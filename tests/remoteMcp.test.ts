@@ -174,6 +174,18 @@ test("MCP and REST never give Convex a session longer than the pairing", async t
     await hubspot(post(), { params: Promise.resolve({ path: ("crm/v3/objects/contacts/" + suffix).split("/") }) });
     assert.equal(expiries.has("users:me"), suffix === "search" || suffix === "batch/read", suffix);
   }
+  const { POST: runTool } = await import("../src/app/api/v1/tools/[name]/route.ts");
+  const approvals = (action: string) => runTool(new Request("http://localhost/api/v1/tools/canon_approvals", {
+    method: "POST", headers, body: JSON.stringify({ action, args: action === "list" ? {} : { id: "pending" } }),
+  }), { params: Promise.resolve({ name: "canon_approvals" }) });
+  for (const action of ["list", "get"]) {
+    assert.equal((await approvals(action)).status, 200);
+    assert.ok(expiries.has("mcpApprovals:" + action));
+  }
+  const blocked = await approvals("confirm");
+  assert.equal(blocked.status, 403);
+  assert.match(await blocked.text(), /read-only/i);
+  assert.ok(!expiries.has("mcpApprovals:claim"));
   assert.match(await (await write()).text(), /read-only/i);
   assert.ok(!expiries.has("agentFeedback:submit"));
   readOnly = false;

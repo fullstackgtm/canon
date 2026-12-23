@@ -13,6 +13,9 @@ function fake(deny: string[] = []) {
     const name = getFunctionName(ref as never);
     if (deny.includes(name)) throw new ConvexError("Only admins and managers can merge records");
     calls.push({ name, args });
+    if (name === "objects:describe") return { methods: ["merge", "undoMerge"].map(name => ({ name, allowed: true })) };
+    if (name === "recordMerges:prepareUndo") return { object: "account", survivorId: "a" };
+    if (name === "mcpApprovals:hold") return null;
     return { ok: true };
   };
   return { calls, client: { query: answer, mutation: answer, action: answer } as unknown as V1Client };
@@ -34,11 +37,9 @@ test("REST writes call the same functions, and a role refusal is a 403", async (
   await changeAssociation(f.client, { op: "set_parent", accountId: "a", parentId: null });
   await setDealRole(f.client, "s1", { contactId: "c1", role: "signer", reason: "sent the order form" });
   const logged = await logActivity(f.client, { object: "call", values: {}, targets: [{ object: "contact", id: "c1" }] });
-  assert.deepEqual(f.calls.map((c) => [c.name, (c.args as { tool?: string; action?: string }).action ?? null]).slice(0, 4), [
-    ["mcpApprovals:restMode", "account_merge"], ["recordMerges:merge", null], ["mcpApprovals:restMode", "account_undo_merge"], ["recordMerges:undo", null],
-  ]);
-  assert.deepEqual(f.calls.map((c) => c.name), [
-    "mcpApprovals:restMode", "recordMerges:merge", "mcpApprovals:restMode", "recordMerges:undo", "duplicates:dismiss", "associations:setParent", "dealCommittee:setRole", "activityTargets:logScoped",
+  assert.deepEqual(f.calls.filter(c => c.name === "mcpApprovals:hold").map(c => (c.args as { action: string }).action), ["account_merge", "account_undo_merge"]);
+  assert.deepEqual(f.calls.filter(c => !["mcpApprovals:hold", "objects:describe", "recordMerges:prepareUndo"].includes(c.name)).map(c => c.name), [
+    "recordMerges:merge", "recordMerges:undo", "duplicates:dismiss", "associations:setParent", "dealCommittee:setRole", "activityTargets:logScoped",
   ]);
   assert.equal(logged.status, 201);
   const denied = fake(["recordMerges:merge"]);

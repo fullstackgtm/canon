@@ -398,6 +398,25 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Pick<Method,
   return null;
 }
 
+/**
+ * The records a call lists, checked before anything is read, as the function it wraps checks them: a records method's
+ * ids (duplicates.dismiss, recordMerges.preview) and a merge's losers, each named once and at most the merge dialog's
+ * limit. Over the limit, nothing past it is admitted or read.
+ */
+export function listProblems(method: NonNullable<ReturnType<typeof callableMethodOf>>, call: { id?: string; ids?: string[]; args?: Record<string, unknown> }): Extract<MethodResult, { status: "invalid" }> | null {
+  const lists: Array<[field: string, ids: unknown, min: number, max: number]> = [];
+  if (method.decl.target === "records") lists.push(["ids", call.ids, 2, GROUP_IDS_MAX]);
+  if (method.name === "merge") lists.push(["loserIds", call.args?.loserIds, 1, GROUP_IDS_MAX - 1]);
+  for (const [field, ids, min, max] of lists) {
+    if (!Array.isArray(ids)) continue;
+    const named = ids.map((x) => (typeof x === "string" ? x.trim() : x));
+    const message = named.length < min || named.length > max ? `Name ${min} to ${max} records`
+      : new Set(named).size !== named.length || (field === "loserIds" && named.includes(call.id?.trim())) ? "Name each record once" : null;
+    if (message) return { status: "invalid", ...(call.id !== undefined ? { id: call.id } : {}), errors: [{ field, message }] };
+  }
+  return null;
+}
+
 /** Whether the caller may run the method on this record, or why not. A record they do not see reads as missing. */
 export function admitRecord(caller: MethodCaller, { decl }: Pick<Method, "decl"> & Partial<Method>, record: MethodRecord | null): string | null {
   if (!record?.seen) return "Record not found";

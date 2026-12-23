@@ -1,8 +1,8 @@
 /**
  * What a write's answer says about whether it did what it was asked. Each hosted write names one of these readers next
  * to its function (_canonJobTools.ts `m` and `a`, CanonTool `refused`), and the compiler asks for one wherever the
- * function answers more than nothing or an id. Shared by /mcp (isError), the canon CLI (its exit code follows isError)
- * and Ask Canon.
+ * function answers more than nothing or an id. Shared by /mcp (isError), the canon CLI (its exit code follows isError),
+ * the record API and Ask Canon.
  */
 
 /**
@@ -87,4 +87,13 @@ export const method: Refusal<Save & { value?: unknown }> = (answer) => {
 export function refusedValue(answer: unknown, why: string): Record<string, unknown> {
   if (isObject(answer)) return { ...answer, refused: why };
   return { ok: false, refused: why, ...(answer === null || answer === undefined || answer === false ? {} : { result: answer }) };
+}
+
+/** An argument a tool checks itself, outside its schema and Convex validators. */
+export class ToolArgumentError extends Error {
+  readonly field: string;
+  constructor(field: string, message: string) {
+    super(message);
+    this.field = field;
+  }
 }

@@ -17,7 +17,7 @@ import { accessOf } from "../../../../convex/lib/access.ts";
 import { describeObject, type DescribedObject } from "../../../../convex/lib/objects/describe.ts";
 import { dealCreateArgs, upsertAccount, upsertContact } from "../../../../convex/lib/objects/createArgs.ts";
 import { claimsUnique, isLedgerObjectName, MULTI_VALUES_MAX, resolveOrgObject, STANDARD_OBJECTS, type FieldDef } from "../../../../convex/lib/objects/registry.ts";
-import { API_VERSION, ApiRecordSchema, ErrorBody, ObjectsBody, OPERATIONS, TIMELINE_OBJECTS, WriteBody, WriteResult, type ObjectGate, type Operation, type QueryParam } from "./_contract.ts";
+import { API_VERSION, ApiRecordSchema, ErrorBody, MethodAccepted, ObjectsBody, OPERATIONS, Pending, TIMELINE_OBJECTS, WriteBody, WriteResult, type ObjectGate, type Operation, type QueryParam } from "./_contract.ts";
 import { V1_ERROR_CODES, V1_STATUS, type V1Client, type V1ErrorCode } from "./_lib.ts";
 import { api } from "../../../../convex/_generated/api.js";
 
@@ -251,7 +251,12 @@ function pathValues(op: Operation, param: string, d?: DescribedObject): Schema {
 function operation(op: Operation, shared: Record<string, Schema>, d?: DescribedObject): Schema {
   const name = d ? pascal(d.apiName) : "";
   const named = { record: `${name}Get`, list: `${name}Page`, write: `${name}WriteResult` } as const;
-  const bodyOf = (s: NonNullable<Operation["responses"][number]>) => (typeof s === "string" ? ref(named[s]) : fromZod(s));
+  const bodyOf = (s: NonNullable<Operation["responses"][number]>) => {
+    if (typeof s === "string") return ref(named[s]);
+    if (s === Pending) return ref("Pending");
+    if (s === MethodAccepted) return ref("MethodAccepted");
+    return fromZod(s);
+  };
   const params = [
     ...[...pathOf(op.route, d?.apiName).matchAll(/\{([^}]+)\}/g)].map(([, p]) => ({ name: p, in: "path", required: true, schema: { type: "string", ...pathValues(op, p, d) } })),
     ...(op.query ?? []).map((p) => (d?.versionRequired && p.name === "expectedVersion" ? { ...parameter(p), required: true }
@@ -291,14 +296,14 @@ export function buildOpenApi(objects: readonly DescribedObject[], opts: { server
     info: {
       title: "Canon record API",
       version: API_VERSION,
-      description: `REST access to a Canon workspace's records (docs/record-api.md). ${opts.workspace ? "This document is the calling workspace's: its own objects and fields, as the caller's role sees them." : "This document covers the standard objects as an admin sees them; GET /api/v1/openapi.json gives a workspace's own, with its custom objects and fields."} \`x-stability\` is \`stable\` for what docs/record-api.md documents and \`preview\` for what may still change; \`x-canon-undescribed\` marks a part not described yet.`,
+      description: `REST access to a Canon workspace's records and hosted tools (docs/record-api.md). ${opts.workspace ? "This document is the calling workspace's: its own objects and fields, as the caller's role sees them." : "This document covers the standard objects as an admin sees them; GET /api/v1/openapi.json gives a workspace's own, with its custom objects and fields."} \`x-stability\` is \`stable\` for what docs/record-api.md documents and \`preview\` for what may still change; \`x-canon-undescribed\` marks a part not described yet.`,
     },
     servers: [{ url: opts.server }],
     security: [{ bearer: [] }],
-    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Changes" }, { name: "Jobs" }, { name: "Workspace" }],
+    tags: [...readable.map((d) => ({ name: d.pluralLabel })), { name: "Relationships" }, { name: "Changes" }, { name: "Tools" }, { name: "Jobs" }, { name: "Workspace" }],
     paths,
     components: {
-      schemas: { ...Object.assign({}, ...readable.map(objectSchemas)), Error: fromZod(ErrorBody) },
+      schemas: { ...Object.assign({}, ...readable.map(objectSchemas)), Error: fromZod(ErrorBody), Pending: fromZod(Pending), MethodAccepted: fromZod(MethodAccepted) },
       parameters: shared,
       responses: errorComponents(),
       securitySchemes: {

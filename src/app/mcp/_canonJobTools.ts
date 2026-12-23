@@ -37,7 +37,7 @@ export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "actio
 export const local = (run: LocalStep["run"], args = "{}"): LocalStep => ({ kind: "local", args, risk: "read", run });
 export const dangerous = (step: ConvexStep): ConvexStep => ({ ...step, risk: "dangerous" });
 
-async function call(convex: ConvexHttpClient, step: Step, args: Record<string, unknown>, request?: Request) {
+async function call(convex: Pick<ConvexHttpClient, "query" | "mutation" | "action">, step: Step, args: Record<string, unknown>, request?: Request) {
   if (step.kind === "server") {
     if (!request) throw new Error("Research start requires an HTTP request");
     const response = await startResearch(new Request(new URL("/api/lead-magnet/start", request.url), {
@@ -58,7 +58,7 @@ async function call(convex: ConvexHttpClient, step: Step, args: Record<string, u
 export function groupTool(name: string, summary: string, actions: Record<string, Step>): CanonTool {
   const names = Object.keys(actions) as [string, ...string[]];
   return {
-    name,
+    name, summary,
     title: name.replace(/^canon_/, "").replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()),
     description: `${summary}\nActions and their args:\n${names.map((n) => `- ${n} [${actions[n].risk}]: ${actions[n].args}`).join("\n")}`,
     inputSchema: {
@@ -67,6 +67,7 @@ export function groupTool(name: string, summary: string, actions: Record<string,
     },
     risk: names.some((n) => actions[n].risk === "dangerous") ? "dangerous" : names.some((n) => actions[n].risk === "write") ? "write" : "read",
     riskFor: (input) => actions[String(input.action)]?.risk ?? "dangerous",
+    actionDescriptions: Object.fromEntries(names.map((n) => [n, actions[n].args])),
     actionRisks: Object.fromEntries(names.map((n) => [n, actions[n].risk])),
     refused: (answer, input) => {
       const step = actions[String(input.action)];

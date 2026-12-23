@@ -18,13 +18,13 @@ import { apiLimiter, limitsFrom, rateHeaders, tokenKey, type Decision, type Rate
 
 export const V1_ERROR_CODES = [
   "unauthorized", "forbidden", "unknown_object", "not_found", "invalid_request",
-  "validation_failed", "version_conflict", "idempotency_key_reused", "unsupported", "rate_limited", "not_configured", "internal",
+  "validation_failed", "tool_refused", "version_conflict", "idempotency_key_reused", "unsupported", "rate_limited", "payload_too_large", "not_configured", "internal",
 ] as const;
 export type V1ErrorCode = (typeof V1_ERROR_CODES)[number];
 
 export const V1_STATUS: Record<V1ErrorCode, number> = {
   unauthorized: 401, forbidden: 403, unknown_object: 404, not_found: 404, invalid_request: 400,
-  validation_failed: 422, version_conflict: 409, idempotency_key_reused: 422, unsupported: 405, rate_limited: 429, not_configured: 503, internal: 500,
+  validation_failed: 422, tool_refused: 422, version_conflict: 409, idempotency_key_reused: 422, unsupported: 405, rate_limited: 429, payload_too_large: 413, not_configured: 503, internal: 500,
 };
 
 export class V1Error extends Error {
@@ -48,15 +48,20 @@ export type V1Client = Pick<ConvexHttpClient, "query" | "mutation" | "action">;
 
 const bearer = (request: Request) => request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? null;
 
+function requireAccess(readOnly: boolean | undefined, kind: RateKind) {
+  if (readOnly && kind !== "read") throw new V1Error("forbidden", "This agent has read-only access.");
+}
+
 /**
  * A client acting as the token's user, and the keys the rate limits count it under, or a V1Error. A request
  * without a token is the demo user on a local stack only.
  */
-export async function authorize(request: Request, env: Record<string, string | undefined> = process.env, kind: RateKind = request.method === "GET" ? "read" : "write"): Promise<{ client: V1Client; credential: string; workspace: string }> {
+async function authorize(request: Request, env: Record<string, string | undefined>, kind: RateKind | undefined): Promise<{ client: V1Client; credential: string; workspace: string; readOnly?: boolean }> {
   const url = env.NEXT_PUBLIC_CONVEX_URL;
   if (!url) throw new V1Error("not_configured", "NEXT_PUBLIC_CONVEX_URL is not configured");
   const client = new ConvexHttpClient(url);
   const token = bearer(request);
+  let readOnly = false;
   if (!token) {
     if (env.NODE_ENV === "production") throw new V1Error("unauthorized", "Pass a Bearer token in the Authorization header");
     return { client, credential: "local", workspace: "local" };
@@ -65,7 +70,8 @@ export async function authorize(request: Request, env: Record<string, string | u
   if (token.startsWith("fsgtm_")) {
     const who = await client.action(api.agentIdentity.resolveCliToken, { cliToken: token });
     if (!who) throw new V1Error("unauthorized", "Unknown or revoked token");
-    if (who.readOnly && kind !== "read") throw new V1Error("forbidden", "This agent has read-only access.");
+    readOnly = who.readOnly === true;
+    if (kind) requireAccess(readOnly, kind);
     if (!who.cliTokenId) throw new V1Error("not_configured", PAIRING_UNAVAILABLE.message, undefined, PAIRING_UNAVAILABLE.headers);
     const config = serviceJwtConfig(env);
     if (!config) throw new V1Error("not_configured", "CLI tokens are not enabled on this deployment");
@@ -77,11 +83,11 @@ export async function authorize(request: Request, env: Record<string, string | u
   const me = await client.query(api.users.me, {}).catch(() => null);
   if (!me) throw new V1Error("unauthorized", "The token does not identify a workspace user");
   // A session JWT is reissued every minute, so a session's budget is its user's; a paired token has its own.
-  return { client, credential: token.startsWith("fsgtm_") ? tokenKey(token) : `user:${me._id}`, workspace: `workspace:${me.orgId}` };
+  return { client, readOnly, credential: token.startsWith("fsgtm_") ? tokenKey(token) : `user:${me._id}`, workspace: `workspace:${me.orgId}` };
 }
 
 export async function authenticate(request: Request, env: Record<string, string | undefined> = process.env): Promise<V1Client> {
-  return (await authorize(request, env)).client;
+  return (await authorize(request, env, request.method === "GET" ? "read" : "write")).client;
 }
 
 /** Map what Convex throws to a stable code. Messages from `ConvexError`s are written for callers; internal ones are not echoed. */
@@ -133,12 +139,8 @@ export async function jsonBody(request: Request): Promise<unknown> {
   }
 }
 
-/**
- * Where the workspace holds a dangerous MCP action for approval, an agent's same change over the record API (and the
- * HubSpot and Salesforce-shaped APIs, which share these helpers) is refused: they have no hold-and-confirm flow, so the
- * agent makes the call through /mcp, which holds it. A person's own session is never held.
- */
-export async function requireUnheld(client: Pick<V1Client, "query">, tool: string, action?: string): Promise<void> {
+/** Compatibility clients treat every 2xx as applied, so only they refuse instead of holding. */
+export async function requireUnheld(client: V1Client, tool: string, action?: string): Promise<undefined> {
   const mode = await client.query(api.mcpApprovals.restMode, { tool, ...(action ? { action } : {}) });
   if (mode !== "agent" && mode !== "elicitation" && mode !== "browser") return;
   const name = action ? `${tool}.${action}` : tool;
@@ -150,27 +152,49 @@ export async function requireUnheld(client: Pick<V1Client, "query">, tool: strin
  * and turn anything thrown into the error envelope. Every answer carries the RateLimit headers. A GET counts as a
  * read and anything else as a write, unless `rateKind` says otherwise.
  */
-export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>, rateKind?: (params: P, request: Request) => RateKind) {
+export function v1Route<P, C extends { kind: RateKind } = never>(
+  handler: (client: V1Client, request: Request, params: P, call: C) => Promise<V1Result>,
+  rateKind?: ((params: P, request: Request) => RateKind) | { kind: (params: P) => RateKind | undefined; prepare: (request: Request, params: P) => Promise<C> },
+) {
   return async (request: Request, context: { params: Promise<P> }): Promise<Response> => {
     let headers: Record<string, string> = {};
     try {
       const params = await context.params;
-      const kind: RateKind = rateKind?.(params, request) ?? (request.method === "GET" ? "read" : "write");
+      const fixed = typeof rateKind === "object" ? rateKind.kind(params) : rateKind?.(params, request) ?? (request.method === "GET" ? "read" : "write");
       const limits = limitsFrom(process.env);
       const now = Date.now();
-      // A paired token already out of requests is refused before its auth costs two Convex calls.
       const token = bearer(request);
-      if (token?.startsWith("fsgtm_") && apiLimiter.exhausted(`${tokenKey(token)}:${kind}`, limits.token[kind], now)) {
-        throw rateLimited(apiLimiter.admit([{ key: `${tokenKey(token)}:${kind}`, limit: limits.token[kind] }], now));
-      }
-      const { client, credential, workspace } = await authorize(request, process.env, kind);
-      const decision = apiLimiter.admit([
+      const scopes = (credential: string, kind: RateKind, workspace?: string) => [
         { key: `${credential}:${kind}`, limit: limits.token[kind] },
-        { key: `${workspace}:${kind}`, limit: limits.workspace[kind] },
-      ], now);
-      headers = rateHeaders(decision);
-      if (!decision.allowed) throw rateLimited(decision);
-      const result = await handler(client, request, params);
+        ...(workspace ? [{ key: `${workspace}:${kind}`, limit: limits.workspace[kind] }] : []),
+      ];
+      const kinds: RateKind[] = fixed ? [fixed] : ["write", "read"];
+      const full = (credential: string, workspace?: string) => kinds.every(kind =>
+        scopes(credential, kind, workspace).some(({ key, limit }) => apiLimiter.exhausted(key, limit, now)));
+      if (token?.startsWith("fsgtm_") && full(tokenKey(token))) {
+        throw rateLimited(apiLimiter.admit(scopes(tokenKey(token), kinds[0]!), now));
+      }
+      const { client, credential, workspace, readOnly } = await authorize(request, process.env, fixed);
+      const admit = (decision: Decision) => {
+        headers = rateHeaders(decision);
+        if (!decision.allowed) throw rateLimited(decision);
+      };
+      if (fixed) admit(apiLimiter.admit(scopes(credential, fixed, workspace), Date.now()));
+      else {
+        // Mixed actions share a parsing ceiling, even if a caller keeps sending a spent kind.
+        if (full(credential, workspace)) throw rateLimited(apiLimiter.admit(scopes(credential, "write", workspace), now));
+        admit(apiLimiter.admit([
+          { key: `${credential}:tool-body`, limit: limits.token.read + limits.token.write },
+          { key: `${workspace}:tool-body`, limit: limits.workspace.read + limits.workspace.write },
+        ], Date.now()));
+      }
+      const call = typeof rateKind === "object" ? await rateKind.prepare(request, params) : undefined;
+      const kind = fixed ?? call!.kind;
+      if (!fixed) {
+        requireAccess(readOnly, kind);
+        admit(apiLimiter.admit(scopes(credential, kind, workspace), Date.now()));
+      }
+      const result = await handler(client, request, params, call as C);
       return Response.json(result.body, { status: result.status, headers });
     } catch (error) {
       const response = errorResponse(toV1Error(error));

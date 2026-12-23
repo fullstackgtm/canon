@@ -299,7 +299,7 @@ export const survivorOf = internalQuery({
   args: { orgId: v.id("organizations"), mergeId: v.string() },
   handler: async (ctx, a) => {
     const merge = await mergeOf(ctx, a.orgId, a.mergeId);
-    return merge ? { object: merge.object, survivorId: merge.survivorId } : null;
+    return merge ? { object: merge.object, survivorId: merge.survivorId, undone: merge.undoneAt !== undefined } : null;
   },
 });
 
@@ -501,6 +501,28 @@ export async function mergeAs(
   return { mergeId, survivorId: a.survivorId };
 }
 
+async function undoTarget(ctx: ActionCtx, caller: ActionCaller, mergeId: string): Promise<{ object: PartyObject; survivorId: string }> {
+  if (!mayMerge(caller)) throw new ConvexError("Only admins and managers can undo a merge");
+  if (caller.access.preview) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
+  // Undo restores the losers: only a merge whose survivor the caller sees (CP14).
+  const merge = await ctx.runQuery(internal.recordMerges.survivorOf, { orgId: caller.orgId as Id<"organizations">, mergeId });
+  if (!merge || !(await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId)) throw new ConvexError("Merge not found");
+  if (merge.undone) throw new ConvexError("This merge was already undone");
+  return { object: merge.object, survivorId: merge.survivorId };
+}
+
+/** Resolve an undo for approval with the same scoped record-service visibility as execution. */
+export const prepareUndo = action({
+  args: { mergeId: v.string(), id: v.optional(v.string()) },
+  returns: v.object({ object, survivorId: v.string() }),
+  handler: async (ctx, { mergeId, id }): Promise<{ object: PartyObject; survivorId: string }> => {
+    const target = await undoTarget(ctx, await requireCaller(ctx), mergeId);
+    if (id !== undefined && id.trim() !== target.survivorId &&
+      await ctx.runQuery(internal.objects.resolvePartyTarget, { object: target.object, id: id.trim() }) !== target.survivorId) throw new ConvexError("Merge not found");
+    return target;
+  },
+});
+
 /** Undo a merge from its history entry: the merged records, their edges and the survivor's values come back. */
 export const undo = action({
   args: { mergeId: v.string() },
@@ -513,11 +535,7 @@ export const undo = action({
  * `link:<id>`, `deal:<id>`, `enrollment:<id>` or `step:<id>`.
  */
 export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: string, opts: { settle?: boolean } = {}): Promise<{ kept: string[] }> {
-  if (!mayMerge(caller)) throw new ConvexError("Only admins and managers can undo a merge");
-  if (caller.access.preview) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
-  // Undo restores the losers: only a merge whose survivor the caller sees (CP14).
-  const merge = await ctx.runQuery(internal.recordMerges.survivorOf, { orgId: caller.orgId as Id<"organizations">, mergeId });
-  if (!merge || !(await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId)) throw new ConvexError("Merge not found");
+  const merge = await undoTarget(ctx, caller, mergeId);
   const out = await ctx.runMutation(internal.recordMerges.revert, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, mergeId });
   if (opts.settle) await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
   return { kept: out.kept.filter((field) => !hiddenFields(caller.access, merge.object).includes(field)) };

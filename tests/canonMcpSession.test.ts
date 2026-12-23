@@ -51,6 +51,24 @@ for (const revision of ["2026-07-28", "2025-11-25", "2025-06-18"]) test(`streama
     assert.match(init.instructions, /canon_whoami/);
     assert.equal((init.serverInfo ?? init._meta["io.modelcontextprotocol/serverInfo"]).version, process.env.RELEASE_GIT_SHA ?? "local");
     const listed = (await request("tools/list")).tools;
+    if (revision === "2026-07-28") {
+      const { GET: list } = await import("../src/app/api/v1/tools/route.ts");
+      const { GET: detail } = await import("../src/app/api/v1/tools/[name]/route.ts");
+      const previous = process.env.NEXT_PUBLIC_CONVEX_URL;
+      process.env.NEXT_PUBLIC_CONVEX_URL = "http://127.0.0.1:3210";
+      try {
+        const req = new Request("http://localhost/api/v1/tools");
+        const catalog = await (await list(req, { params: Promise.resolve({}) })).json();
+        assert.deepEqual(catalog.tools.map((t: { name: string }) => t.name).sort(), listed.map((t: { name: string }) => t.name).sort());
+        for (const { name, inputSchema } of listed) {
+          const tool = await (await detail(req, { params: Promise.resolve({ name }) })).json();
+          assert.deepEqual(tool.inputSchema, inputSchema, name);
+        }
+      } finally {
+        if (previous === undefined) delete process.env.NEXT_PUBLIC_CONVEX_URL;
+        else process.env.NEXT_PUBLIC_CONVEX_URL = previous;
+      }
+    }
     const docs = await request("tools/call", { name: "get_docs", arguments: {} });
     assert.equal(docs.isError, undefined);
     assert.ok(docs.content[0].text.length > 0);
@@ -109,7 +127,7 @@ test("all registered calls pass the dangerous gate, and confirm executes only st
   const { saved } = await import("../src/app/mcp/_outcome.ts");
   const { z } = await import("zod/v4");
   const { readFileSync } = await import("node:fs");
-  assert.equal((readFileSync("src/app/mcp/_handler.ts", "utf8").match(/tool\.run\(/g) ?? []).length, 1);
+  assert.equal((readFileSync("src/app/mcp/_execute.ts", "utf8").match(/tool\.run\(/g) ?? []).length, 1);
   let runs = 0, held: Record<string, unknown> | null = null, consumed = false;
   canonTools.push({ name: "canon_gate_probe", title: "Probe", description: "Test dangerous gate", inputSchema: { value: z.string() }, risk: "dangerous", refused: saved, run: async (_convex, args) => { runs++; return args.value === "stale" ? { status: "conflict", version: 3 } : args; } });
   const interval = globalThis.setInterval;

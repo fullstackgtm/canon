@@ -79,7 +79,7 @@ async function modeFor(ctx: QueryCtx, user: Doc<"users">, tool: string, action?:
 export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.string()), args: v.any(), argsHash: v.string(), requested: v.optional(mode), continuationHash: v.optional(v.string()), canElicit: v.optional(v.boolean()) }, handler: async (ctx, args) => {
   const user = await requireUser(ctx);
   const clientId = await agentClientOf(ctx);
-  if (!clientId) throw new ConvexError("An MCP connection is required.");
+  if (!clientId) return null;
   let effective = await modeFor(ctx, user, args.tool, args.action, args.requested);
   if (effective === "elicitation" && (!args.canElicit || !args.continuationHash)) effective = "browser";
   if (effective === "automatic") return null;
@@ -92,7 +92,7 @@ export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.st
   if (effective === "browser") await ctx.scheduler.runAfter(0, internal.approvalNotices.refresh, { id, held: true });
   return id;
 } });
-/** The workspace's approval mode for a dangerous change made by an agent outside /mcp (the record API and its HubSpot and Salesforce-shaped twins); a person's own session is never held. */
+/** The workspace's approval mode for a dangerous change made by an agent through a HubSpot or Salesforce compatibility route; a person's own session is never held. */
 export const restMode = query({ args: { tool: v.string(), action: v.optional(v.string()) }, handler: async (ctx, { tool, action }) => {
   if (!await ctx.auth.getUserIdentity() || !await agentClientOf(ctx)) return "automatic" as const;
   const user = await requireUser(ctx);

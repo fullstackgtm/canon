@@ -52,6 +52,7 @@ test("pending calls bind user, workspace and stored args; human decisions, expir
       error => error instanceof V1Error && errorResponse(error).status === 403 && error.details?.approval === "browser");
     await assert.rejects(() => M.claim.handler(ctx, { id: held }));
     issuer = "https://clerk.test";
+    assert.equal(await M.hold.handler(ctx, input), null);
     await M.decide.handler(ctx, { id: held, approve: true });
     issuer = "https://service.test";
     azp = "another-client";
@@ -132,7 +133,7 @@ test("a person sees who asked even after revocation, without leaking another mem
   assert.equal((await M.get.handler(ctx, { id: "call-named" })).agentName, "worker");
 });
 
-test("an agent's dangerous record-API change is refused where the workspace holds it, by an old key not yet moved too; a person's session is not", async () => {
+test("an agent's dangerous record-API change follows the workspace policy, by an old key not yet moved too; a person's session is not", async () => {
   const old = process.env.CANON_SERVICE_JWT_ISSUER;
   process.env.CANON_SERVICE_JWT_ISSUER = "https://service.test";
   try {
@@ -150,12 +151,6 @@ test("an agent's dangerous record-API change is refused where the workspace hold
   } finally {
     if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
   }
-  const { mergeRecords } = await import("../src/app/api/v1/_relations.ts");
-  const calls: string[] = [];
-  const asked: unknown[] = [];
-  const client = { query: async (_ref: unknown, args: unknown) => (asked.push(args), "browser"), action: async () => { calls.push("merge"); return {}; } };
-  await assert.rejects(() => mergeRecords(client as never, "contact", { survivorId: "a", loserIds: ["b"] }), (e: { code?: string }) => e.code === "forbidden");
-  assert.deepEqual([calls, asked], [[], [{ tool: "canon_call", action: "contact_merge" }]]);
 });
 
 test("a method's key and the key of the tool it replaces hold each other, the stricter override winning", async () => {
@@ -267,7 +262,7 @@ async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Reco
   const ran: Array<Record<string, unknown>> = [];
   const approvals = (ref: never, args: Record<string, unknown>) => M[getFunctionName(ref).split(":")[1]!]!.handler(ctx, args);
   const client = {
-    query: approvals, mutation: approvals,
+    query: (ref: never, args: Record<string, unknown>) => getFunctionName(ref) === "objects:describe" ? { methods: [{ name: "merge", allowed: true }] } : approvals(ref, args), mutation: approvals,
     action: async (ref: never, args: Record<string, unknown>) => { assert.equal(getFunctionName(ref), "objects:callScoped"); ran.push(args); return answer(args); },
   };
   const handler = createCanonMcpHandler({ clientFor: () => client as never, budgetFor: () => ({ allowed: true, limit: 100, resetSeconds: 60 }) });
@@ -279,7 +274,7 @@ async function mcpWorkspace(overrides: Record<string, Mode>, answer: (args: Reco
     const result = JSON.parse(text.startsWith("event:") ? text.split("\n").find((line) => line.startsWith("data: "))!.slice(6) : text).result;
     return result.isError ? { error: result.content?.[0]?.text as string } : result.structuredContent;
   };
-  return { db, ctx, ran, tool, close: () => handler.close() };
+  return { db, ctx, ran, tool, client, close: () => handler.close() };
 }
 
 async function withServiceIssuer(run: () => Promise<void>) {
@@ -294,6 +289,39 @@ async function withServiceIssuer(run: () => Promise<void>) {
     if (old === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER; else process.env.CANON_SERVICE_JWT_ISSUER = old;
   }
 }
+
+test("REST and MCP can confirm each other's held calls once, only as the same agent", () => withServiceIssuer(async () => {
+  const { mergeRecords } = await import("../src/app/api/v1/_relations.ts");
+  const { callTool, prepareCall } = await import("../src/app/api/v1/_tools.ts");
+  const w = await mcpWorkspace({}, undefined, "agent");
+  try {
+    const identity = await w.ctx.auth.getUserIdentity();
+    for (const _id of ["first", "second"]) await w.db.insert("cliTokens", { _id, orgId: "acme", userId: "ada" });
+    const as = (agent: string) => { w.ctx.auth.getUserIdentity = async () => ({ ...identity, azp: "canon-cli:" + agent, canon_cli_token: agent }); };
+    as("first");
+    const merge = { object: "contact", method: "merge", id: "con_a", args: { loserIds: ["con_b"], picks: { email: "con_b" } } };
+    const held = await mergeRecords(w.client as never, "contact", { survivorId: merge.id, ...merge.args });
+    assert.equal(held.status, 202);
+    const confirm = { action: "confirm", args: { id: (held.body as { pendingActionId: string }).pendingActionId } };
+    as("second");
+    assert.ok((await w.tool("canon_approvals", confirm)).error);
+    assert.deepEqual(w.ran, []);
+    as("first");
+    assert.equal((await w.tool("canon_approvals", confirm)).status, "applied");
+    assert.ok((await w.tool("canon_approvals", confirm)).error);
+    const { pendingActionId } = await w.tool("canon_call", merge);
+    const rest = async () => {
+      const request = new Request("http://localhost/api/v1/tools/canon_approvals", { method: "POST", body: JSON.stringify({ action: "confirm", args: { id: pendingActionId } }) });
+      return callTool(w.client as never, request, await prepareCall(request, "canon_approvals"));
+    };
+    as("second");
+    await assert.rejects(rest);
+    as("first");
+    assert.equal((await rest()).status, 200);
+    await assert.rejects(rest);
+    assert.deepEqual(w.ran, [merge, merge]);
+  } finally { await w.close(); }
+}));
 
 test("workspace approval holds outbound actions and paid runs before execution", () => withServiceIssuer(async () => {
   const w = await mcpWorkspace({}, undefined, "agent");

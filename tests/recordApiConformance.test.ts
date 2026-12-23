@@ -14,7 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ConvexError, convexToJson, jsonToConvex, type Value } from "convex/values";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
-import { workspaceMode, type ApprovalMode } from "../convex/lib/mcpApproval.ts";
+import { type ApprovalMode } from "../convex/lib/mcpApproval.ts";
 import type { OrgObjectExtension } from "../convex/lib/objects/registry.ts";
 import { OPERATIONS } from "../src/app/api/v1/_contract.ts";
 
@@ -35,11 +35,11 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
+const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {
-  "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }),
+  "lib.ts": (real) => ({ ...real, agentClientOf: async () => "canon-cli:fixture", getCurrentUser: async () => user, requireUser: async () => user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => (user.orgId === orgId ? user : null) }),
   "lib/llmResolver.ts": (real) => ({ ...real, resolveLlm: async () => websitePlanConnected ? { provider: "chatgpt", model: "fixture" } : null }),
   "../engine/src/publicHttp.ts": (real) => ({
     ...real,
@@ -60,6 +60,7 @@ const M = loadConvex(FILES, {
 // ---- the workspace ----
 
 const db = memoryDb({
+  mcpApprovalPolicy: [{ _id: "policy", orgId: ORG, mode: "automatic", overrides: {} }],
   organizations: [{ _id: ORG, name: "Acme", defaultCurrency: "USD" }],
   users: [ADMIN, REP, OUTSIDER, GONE],
   objectDefs: [{ _id: "objectDefs:project", orgId: ORG, ...PROJECT, updatedAt: 1 }],
@@ -78,6 +79,7 @@ const STUBS: Record<string, unknown> = {
   "duplicates:dismiss": null,
   "recordMerges:preview": { fields: [], records: [], picks: {} },
   "recordMerges:merge": { mergeId: "merge_1", survivorId: "acc_a" },
+  "recordMerges:prepareUndo": { object: "account", survivorId: "acc_a" },
   "recordMerges:undo": { kept: ["acc_b"] },
   "associations:related": { people: [], companies: [], parent: null },
   "associations:link": { ok: true }, "associations:unlink": { ok: true }, "associations:makePrimary": { ok: true }, "associations:setParent": { ok: true },
@@ -267,6 +269,9 @@ test("every described operation answers as the document says, through the real r
   const live = (await call([staticDoc], "get", "/openapi.json")).body as Doc;
   assert.deepEqual(Object.keys(live.paths).filter((p) => p.includes("custom_project")).sort(), ["/records/custom_project", "/records/custom_project/groups", "/records/custom_project/{id}", "/records/custom_project/{id}/methods/{method}", "/records/custom_project/{id}/restore"]);
   const both = [live, staticDoc];
+  await call(both, "get", "/tools");
+  await call(both, "get", "/tools/canon_approvals");
+  await call(both, "post", "/tools/canon_approvals", { body: { action: "list", args: {} } });
   const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }>; methods: Array<{ name: string; allowed: boolean }> }> };
   assert.ok(objects.data.find((o) => o.object === "custom_project")!.fields.some((f) => f.apiName === "custom.budget"));
   assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true], ["activities", true]]);
@@ -285,10 +290,37 @@ test("every described operation answers as the document says, through the real r
   assert.equal((await call(both, "patch", `/records/lead/${leadId}`, { body: { values: { company: "X" }, expectedVersion: 0 } })).status, 409);
   assert.equal((await call(both, "post", "/records/lead", { body: { values: { company: "No name" } }, invalid: true })).status, 422);
   assert.equal((await call(both, "get", "/records/lead", { query: [["sort", "company:sideways"]], invalid: true })).status, 400);
+  const refused = await call(both, "post", "/tools/canon_research", { body: { action: "start", args: {} } });
+  assert.deepEqual([refused.status, refused.body], [422, { error: { code: "tool_refused", message: "Enter a company domain." } }]);
+  const staleTool = await call(both, "post", "/tools/canon_update_record", { body: { object: "lead", id: leadId, values: { company: "X" }, expectedVersion: 0 } });
+  assert.equal(staleTool.status, 422);
+  const toolRefusal = (staleTool.body as { error: { code: string; value: { status: string } } }).error;
+  assert.deepEqual([toolRefusal.code, toolRefusal.value.status], ["tool_refused", "conflict"]);
   await call(both, "get", "/records/lead/groups", { query: [["field", "status"]] });
-  await call(both, "delete", `/records/lead/${leadId}`);
+  const archived = await call(both, "delete", `/records/lead/${leadId}`);
   await call(both, "get", "/records/lead", { query: [["deleted", "true"]] });
-  await call(both, "post", `/records/lead/${leadId}/restore`);
+  const restore = `/records/lead/${leadId}/restore`;
+  const { version } = archived.body as { version: number };
+  await db.patch("policy", { overrides: { "canon_records.archive": "agent" } });
+  try {
+    const before = db.rows("pendingActions").length;
+    assert.equal((await call(both, "post", restore, { query: [["expectedVersion", "0"]] })).status, 409);
+    assert.equal((await call(both, "post", "/records/lead/missing/restore")).status, 404);
+    assert.equal(db.rows("pendingActions").length, before);
+    const held = await call(both, "post", restore, { query: [["expectedVersion", String(version)]] });
+    assert.equal(held.status, 202);
+    assert.equal((await call(both, "get", `/records/lead/${leadId}`)).body.data.status, "deleted");
+    const { pendingActionId } = held.body as { pendingActionId: string };
+    const stored = await db.get(pendingActionId);
+    assert.equal(stored?.tool, "canon_delete_record");
+    assert.deepEqual(stored?.args, { object: "lead", streamId: leadId, restore: true, expectedVersion: version });
+    const confirm = { action: "confirm", args: { id: pendingActionId } };
+    const ran = await call(both, "post", "/tools/canon_approvals", { body: confirm });
+    assert.equal(ran.status, 200, JSON.stringify(ran.body));
+    assert.deepEqual([ran.body.status, ran.body.value.status], ["ran", "applied"]);
+  } finally {
+    await db.patch("policy", { overrides: {} });
+  }
   assert.equal((await call(both, "get", "/records/lead/kNotARecord")).status, 404);
 
   // What changed: the lead's own events, and no more once they are read.
@@ -461,20 +493,21 @@ test("a method over HTTP is held, refused and hidden as the routes and canon_cal
   assert.equal((await call([staticDoc], "post", `/records/deal/${deal}/methods/setRole`, { body: { args: { contactId: person, role: "champion" } } })).status, 200);
   assert.deepEqual(people(), [person]);
 
-  // A workspace that holds the old tool's action holds the method for an agent (restMode answers as for one).
+  // Even when restMode reports automatic, the policy at hold time governs both forms.
   const held = { mode: "automatic" as ApprovalMode, overrides: { "canon_deal_roles.remove": "agent" as ApprovalMode } };
-  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  await db.patch("policy", held);
   try {
-    const error = async (method: string, path: string, body?: unknown) => {
-      const res = await call([staticDoc], method, path, { ...(body ? { body } : {}), invalid: true });
-      return [res.status, (res.body as { error: { code: string; approval?: string } }).error.code, (res.body as { error: { approval?: string } }).error.approval];
-    };
-    const route = await error("delete", `/deals/${deal}/roles/${person}`);
-    assert.deepEqual(route, [403, "forbidden", "agent"]);
-    assert.deepEqual(await error("post", `/records/deal/${deal}/methods/removeRole`, { args: { contactId: person } }), route);
+    const route = await call([staticDoc], "delete", `/deals/${deal}/roles/${person}`);
+    const method = await call([staticDoc], "post", `/records/deal/${deal}/methods/removeRole`, { body: { args: { contactId: person } } });
+    for (const res of [route, method]) {
+      assert.equal(res.status, 202);
+      const pending = res.body as { status: string; pendingActionId: string };
+      assert.equal(pending.status, "pending");
+      assert.deepEqual((await db.get(pending.pendingActionId))?.args, { object: "deal", method: "removeRole", id: deal, args: { contactId: person } });
+    }
     assert.deepEqual(people(), [person]);
   } finally {
-    STUBS["mcpApprovals:restMode"] = "automatic";
+    await db.patch("policy", { overrides: {} });
   }
 
   // A refusal toV1Error has no rule for is still a 403 when the role may not run the method; no lookup runs.
@@ -516,14 +549,18 @@ test("the live record method route starts a workspace rule and keeps the existin
   assert.ok(((method?.schema as Schema).enum as string[]).includes(name));
 
   const held = { mode: "automatic" as const, overrides: { "canon_automations.run_on_record": "agent" as const } };
-  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  await db.patch("policy", held);
   try {
-    const rejected = await call([live], "post", path, { body: {} });
-    assert.equal(rejected.status, 403);
+    const pending = await call([live], "post", path, { body: {} });
+    assert.equal(pending.status, 202);
+    assert.equal((pending.body as { status: string }).status, "pending");
   } finally {
-    STUBS["mcpApprovals:restMode"] = "automatic";
+    await db.patch("policy", { overrides: {} });
   }
   assert.equal((await call([], "post", `/records/deal/methods/${name}`, { body: {} })).status, 405);
+  const toolStart = await call([live], "post", "/tools/canon_call", { body: { object: "deal", id: deal, method: name } });
+  const answer = toolStart.body as { status: string; tool: string; value: { status: string } };
+  assert.deepEqual([toolStart.status, answer.status, answer.tool, answer.value.status], [200, "ran", "canon_call", "started"]);
   const started = await call([live], "post", path, { body: {} });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   const { job } = started.body as { job: { id: string; kind: string } };
@@ -531,7 +568,7 @@ test("the live record method route starts a workspace rule and keeps the existin
   assert.equal((polled.body as { data: { state: string } }).data.state, "running");
 });
 
-test("links, a parent, a merge and its undo run by method over HTTP; a held merge or line replacement is refused, and a stale amount is 409", async () => {
+test("links, a parent, a merge and its undo run by method over HTTP; a held merge or line replacement waits, and a stale amount is 409", async () => {
   const company = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "m5b-one.example", name: "Merge One" } } })).body as { id: string }).id;
   const other = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "m5b-two.example", name: "Merge Two" } } })).body as { id: string }).id;
   const person = ((await call([staticDoc], "post", "/records/contact", { body: { values: { fullName: "Mia Method", accountDomain: "m5b-one.example" } } })).body as { id: string }).id;
@@ -543,26 +580,55 @@ test("links, a parent, a merge and its undo run by method over HTTP; a held merg
   assert.deepEqual((await method(`/records/account/${company}/methods/setParent`, { parentId: other })).body, { status: "applied", id: company });
   assert.ok(db.rows("associations").some((e) => e.association === "account_parent" && e.active && e.fromId === company && e.toId === other));
 
-  // Where the workspace holds canon_duplicates.merge or archiving records, an agent's merge or line replacement over HTTP is refused.
+  // Where the workspace holds canon_duplicates.merge or archiving records, the corresponding methods wait.
   const held = { mode: "automatic" as ApprovalMode, overrides: { "canon_duplicates.merge": "agent" as ApprovalMode, canon_delete_record: "agent" as ApprovalMode } };
-  STUBS["mcpApprovals:restMode"] = ({ tool, action }: { tool: string; action?: string }) => workspaceMode(held, tool, action);
+  await db.patch("policy", held);
   try {
-    const refused = async (path: string, args: Record<string, unknown>) => {
-      const r = await method(path, args, true);
-      return [r.status, (r.body as { error: { code: string; approval?: string } }).error.code, (r.body as { error: { approval?: string } }).error.approval];
-    };
-    assert.deepEqual(await refused(`/records/account/${company}/methods/merge`, { loserIds: [other], picks: {} }), [403, "forbidden", "agent"]);
-    assert.deepEqual(await refused(`/records/deal/${deal}/methods/replaceLineItems`, { expected: [], lines: [] }), [403, "forbidden", "agent"]);
+    for (const r of [
+      await method(`/records/account/${company}/methods/merge`, { loserIds: [other], picks: {} }),
+      await method(`/records/deal/${deal}/methods/replaceLineItems`, { expected: [], lines: [] }),
+    ]) assert.deepEqual([r.status, (r.body as { status: string }).status], [202, "pending"]);
     assert.equal(db.rows("recordMerges").length, 0);
+    const before = db.rows("pendingActions").length;
+    assert.equal((await call([staticDoc], "post", "/records/account/merge", { body: { survivorId: company, loserIds: [company] } })).status, 422);
+    assert.equal((await call([], "delete", "/records/unknown/bad")).status, 404);
+    assert.equal((await call([], "delete", "/records/activity/bad")).status, 405);
+    user = REP;
+    assert.equal((await call([staticDoc], "delete", `/records/account/${company}`)).status, 403);
+    assert.equal(db.rows("pendingActions").length, before);
   } finally {
-    STUBS["mcpApprovals:restMode"] = "automatic";
+    user = ADMIN;
+    await db.patch("policy", { overrides: {} });
   }
 
   const merged = await method(`/records/account/${company}/methods/merge`, { loserIds: [other], picks: {} });
   const { value } = merged.body as { value: { mergeId: string; survivorId: string } };
   assert.deepEqual([merged.status, value.survivorId, typeof value.mergeId], [200, company, "string"]);
+  delete STUBS["recordMerges:prepareUndo"];
+  await db.patch("policy", { mode: "agent" });
+  try {
+    const undoPath = `/merges/${value.mergeId}/undo`;
+    user = REP;
+    assert.equal((await call([staticDoc], "post", undoPath)).status, 403);
+    user = { ...ADMIN, role: "manager" };
+    await db.insert("rolePermissions", { _id: "rolePermissions:manager", orgId: ORG, role: "manager", rules: [{ object: "account", visibility: "own", unowned: true }] });
+    const pending = await call([staticDoc], "post", undoPath);
+    assert.equal(pending.status, 202, JSON.stringify(pending.body));
+    const row = await db.get((pending.body as { pendingActionId: string }).pendingActionId);
+    assert.deepEqual(row?.args, { object: "account", id: company, method: "undoMerge", args: { mergeId: value.mergeId } });
+  } finally {
+    user = ADMIN;
+    await db.delete("rolePermissions:manager");
+    await db.patch("policy", { mode: "automatic" });
+  }
   const undone = await method(`/records/account/${company}/methods/undoMerge`, { mergeId: value.mergeId });
   assert.deepEqual([undone.status, undone.body], [200, { status: "applied", id: company, value: { kept: [] } }]);
+  await db.patch("policy", { mode: "agent" });
+  try {
+    assert.equal((await call([staticDoc], "post", `/merges/${value.mergeId}/undo`)).status, 400);
+  } finally {
+    await db.patch("policy", { mode: "automatic" });
+  }
   assert.equal((await method(`/records/account/${company}/methods/undoMerge`, { mergeId: value.mergeId }, true)).status, 400);
   assert.equal((await call([staticDoc], "post", `/records/contact/${person}/methods/activities`, { body: {} })).status, 200);
 
@@ -588,7 +654,8 @@ test("archiving a company or person through the API is the dashboard's archive (
   // lists and the record's state are proved on a local stack; this proves the path, the actor and the refusals.
   for (const [object, values] of [["account", { domain: "archive.example", name: "Archive Co" }], ["contact", { fullName: "Ari Archive", accountDomain: "archive.example" }]] as const) {
     const id = ((await call([staticDoc], "post", `/records/${object}`, { body: { values } })).body as { id: string }).id;
-    assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`)).body.status, "applied");
+    const archived = (await call([staticDoc], "delete", `/records/${object}/${id}`)).body;
+    assert.equal(archived.status, "applied");
     assert.equal((await call([staticDoc], "delete", `/records/${object}/${id}`)).body.status, "unchanged");
     const entries = (await db.query("ledgerEntries").collect()) as unknown as Array<{ object: string; actor: unknown; body: unknown }>;
     assert.equal(entries.filter((e) => e.object === object && JSON.stringify(e.body).includes('"delete"')).map((e) => JSON.stringify(e.actor)).at(-1), JSON.stringify({ kind: "user", id: "users:ada" }));
@@ -599,7 +666,11 @@ test("archiving a company or person through the API is the dashboard's archive (
     } finally {
       user = ADMIN;
     }
-    STUBS["objects:list"] = () => { throw new Error("Session ended after restore"); };
+    // The archived row is visible before the hold. Only the readback after the write fails.
+    STUBS["objects:list"] = ({ deleted }: { deleted?: boolean }) => {
+      if (deleted) return { rows: [archived.data] };
+      throw new Error("Session ended after restore");
+    };
     try {
       const receipt = (await call([staticDoc], "post", `/records/${object}/${id}/restore`)).body;
       assert.equal(receipt.status, "applied");

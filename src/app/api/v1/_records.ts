@@ -5,6 +5,7 @@
  * Convex function the MCP `canon_*` record tools call, as the token's user:
  * nothing here writes around the evidence gate or the version check.
  */
+import { checkArchive, holdChange } from "./_tools.ts";
 import { api } from "../../../../convex/_generated/api.js";
 import type { Id } from "../../../../convex/_generated/dataModel.js";
 import { FILTER_OPS, type FilterOp, type ReportBucket } from "../../../../modules/kernel/reportLanguage.ts";
@@ -291,12 +292,24 @@ export async function updateRecord(client: V1Client, object: string, id: string,
  * Archive or restore, through the dashboard's function for the object (src/lib/recordLifecycle.ts). A role that may
  * not archive is refused by that function (403), as on the dashboard; 405 is for an object with no archive at all.
  */
-async function lifecycle(client: V1Client, object: string, id: string, searchParams: URLSearchParams, op: LifecycleOp): Promise<V1Result> {
+async function lifecycle(client: V1Client, object: string, id: string, searchParams: URLSearchParams, op: LifecycleOp, surface: "canon" | "compat"): Promise<V1Result> {
   const def = await describe(client, object);
-  if (!def.canDelete && !hasRecordWrites(def, object)) throw new V1Error("unsupported", `${object} records cannot be deleted or restored through the API`);
+  checkArchive(def, object);
   readQuery(VERSION_QUERY, searchParams, false);
   const raw = searchParams.get("expectedVersion");
-  const result = await byId(object, id, () => setRecordLifecycle(client, { object, id, op, ...(raw !== null ? { expectedVersion: Number(raw) } : {}) }));
+  const versionArg = raw === null ? {} : { expectedVersion: Number(raw) };
+  if (surface === "canon") {
+    const input = { object, streamId: id, ...versionArg };
+    if (op === "restore") {
+      const { version } = await fetchRecord(client, def, object, id, true);
+      if (input.expectedVersion !== undefined && input.expectedVersion !== version) throw versionConflict({ version, expectedVersion: input.expectedVersion });
+      // Bind even a versionless restore to what the person reviews. Line items require an explicit version.
+      if (object !== "lineItem") input.expectedVersion = version;
+    }
+    const held = await holdChange(client, "canon_delete_record", { ...input, ...(op === "restore" ? { restore: true } : {}) });
+    if (held) return held;
+  }
+  const result = await byId(object, id, () => setRecordLifecycle(client, { object, id, op, ...versionArg }));
   if (!def.register) return saved(client, def, object, result as SaveResult, false);
   if (result.status === "conflict") throw versionConflict(result);
   if (result.status === "invalid") {
@@ -313,8 +326,8 @@ async function lifecycle(client: V1Client, object: string, id: string, searchPar
   return { status: 200, body: { status: result.status, id, version, data: { ...record, version } } };
 }
 
-export const deleteRecord = async (client: V1Client, object: string, id: string, params: URLSearchParams) => {
-  await requireUnheld(client, "canon_delete_record");
-  return lifecycle(client, object, id, params, "delete");
+export const deleteRecord = async (client: V1Client, object: string, id: string, params: URLSearchParams, surface: "canon" | "compat" = "compat") => {
+  if (surface === "compat") await requireUnheld(client, "canon_delete_record");
+  return lifecycle(client, object, id, params, "delete", surface);
 };
-export const restoreRecord = (client: V1Client, object: string, id: string, params: URLSearchParams) => lifecycle(client, object, id, params, "restore");
+export const restoreRecord = (client: V1Client, object: string, id: string, params: URLSearchParams) => lifecycle(client, object, id, params, "restore", "canon");

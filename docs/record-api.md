@@ -50,6 +50,70 @@ header in `~/.canon/record-api.headers` (mode `0600`), replacing `<token>`
 with your credential. Keep the file outside your checkout. curl reads the
 header from the file so the token stays out of command arguments and history.
 
+## Hosted tools and approvals
+
+Use the same paired token for the record routes, tools and `/mcp`. The token
+stays in the workspace where it was paired. The `/api/v1` routes, including
+tools, do not use `?workspace=<id>` to select a workspace.
+
+A read-only pairing can list and describe tools and run read actions over
+POST, including `canon_changes`, `canon_reports` run and `canon_approvals`
+list and get. Writes and confirmations return 403. For a pairing with write
+access, **Ask me**, **Run without asking** and the admin's action rules apply
+to both tool calls and native record changes as they do on `/mcp`.
+
+1. `GET /api/v1/tools` lists the tools available on this server. Each entry in
+   `tools` gives its name, title, description, risk and, where applicable,
+   `actionRisks`.
+2. `GET /api/v1/tools/<name>` adds the MCP `inputSchema` and the full description.
+   For a grouped tool, look up `actions.<action>.inputSchema` and its argument
+   description. Many actions accept an open `args` object. Their Convex
+   functions check the individual fields. For workspace methods, use
+   `GET /api/v1/objects` to see the arguments and permissions.
+3. `POST /api/v1/tools/<name>` takes the MCP arguments directly. Send `{}` for
+   a tool with no arguments. The JSON body limit is 4 MiB. A `200` response
+   gives `status: "ran"`, the requested `tool` name and the tool's own answer in
+   `value`. When you confirm with `canon_approvals`, `value` is the stored call's
+   answer.
+   Tools with both reads and writes check a body parsing limit equal to the
+   sum of the two budgets before charging the action to its own budget.
+   Malformed calls count as writes unless the tool is read-only.
+
+```sh
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/tools/canon_whoami" --json '{}'
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/tools/canon_approvals" --json '{"action":"list","args":{}}'
+```
+
+**`ran` does not mean applied.** Read `value` before reporting success or
+retrying. These examples show parts of different tools' answers.
+
+| Example inside `value` | What happened |
+| --- | --- |
+| `{"status":"applied"}` | The change took effect. |
+| `{"upserted":0,"proposed":3}` | Three changes await review. A module may instead return a plan ID in `proposed` or a list of proposals. |
+| `{"patchPlanId":"plan_1"}` | Use the ID to look up the patch plan and check its state. |
+| `{"jobId":"job_1"}` | The import was queued. Use the import tool's status action to check progress. |
+| `{"unprocessed":["acc_2"]}` | A bulk call did not reach this record. Retry only the listed IDs. |
+
+Only a held tool call answers `202 pending`. The tool has not run. Native
+record routes also use 202 for a `started` job or a `proposed` change, so
+check the top-level `status` on those routes.
+
+For `pending`, keep `pendingActionId` and follow `next`. In `browser` mode, ask the
+person to approve in **Settings → Approvals** first. HTTP uses browser approval
+when the policy asks for form elicitation. In `agent` mode you can confirm
+directly. Send only the ID, using the same paired token that made the call.
+
+```sh
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/tools/canon_approvals" \
+  --json '{"action":"confirm","args":{"id":"<pendingActionId>"}}'
+```
+
+You can also confirm over `/mcp`, or confirm an MCP browser or agent hold over
+HTTP. Confirmation consumes the stored call before it runs. If the response
+is lost, use the `get` action with the same ID and check the record before
+submitting another change. A refusal can follow partial work or a paid lookup.
+
 ## Writes and proposals
 
 Writes call the same Convex functions as the MCP `canon_*` record tools.
@@ -104,7 +168,9 @@ and update the deal projection without changing its amount.
 | `forbidden` | 403 | agent token, or the user's role cannot do this (for example a rep archiving a company, or creating a deal) |
 | `unknown_object`, `not_found` | 404 | no such object or record |
 | `invalid_request` | 400 | malformed body, query or filter |
-| `validation_failed` | 422 | values rejected by the object's fields |
+| `payload_too_large` | 413 | the tool arguments exceed 4 MiB |
+| `validation_failed` | 422 | invalid tool arguments or values rejected by the object's fields |
+| `tool_refused` | 422 | the tool refused a write or confirmation. Check `error.message`, the answer in `error.value` when present and `error.url` for account setup |
 | `version_conflict` | 409 | `expectedVersion` is stale |
 | `idempotency_key_reused` | 422 | an `Idempotency-Key` sent again with a different request |
 | `unsupported` | 405 | the route or object has no such verb (the answer's `Allow` header lists the route's methods) |
@@ -114,8 +180,7 @@ and update the deal projection without changing its amount.
 ## Rate limits
 
 Each token has a budget of requests a minute, and so does each workspace, so
-several tokens in one workspace cannot multiply it. Reads (`GET`) and writes
-(every other method) are counted separately.
+several tokens in one workspace cannot multiply it. Reads and writes have separate budgets. Tools and methods count by the action they run, even on `POST`. Other routes count `GET` as a read and other verbs as writes.
 
 | budget | reads a minute | writes a minute | variable |
 |---|---|---|---|
@@ -132,7 +197,8 @@ Every answer carries `RateLimit-Limit`, `RateLimit-Remaining` and
 `RateLimit-Reset` (seconds). They describe the tightest budget that applies.
 Past it, the answer is `429` with `Retry-After` (seconds) and
 `{"error": {"code": "rate_limited", ...}}`. A request refused this way did
-nothing and is not counted. Retrying it after `Retry-After` is safe, a create
+nothing and uses no action budget. A mixed tool can still spend its body
+parsing allowance. Retrying it after `Retry-After` is safe, a create
 included. A create that timed out is safe to retry only with an
 `Idempotency-Key` (see Create).
 
@@ -221,10 +287,13 @@ curl -X PATCH -H "@$HOME/.canon/record-api.headers" -H "Content-Type: applicatio
 curl -X DELETE -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID"
 ```
 
-**Restore.**
+**Restore.** A paired agent's restore follows the archive approval rule.
+Canon checks the record is visible and rejects a stale `expectedVersion` with
+409 before asking for approval. If omitted, a held restore uses the version
+Canon read. A line item always requires an explicit version.
 
 ```sh
-curl -X POST -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID/restore"
+curl -X POST -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/records/lead/$ID/restore?expectedVersion=4"
 ```
 
 Deal create takes the arguments of `canon_create_deal` in `values`: `name`,
@@ -344,16 +413,12 @@ A lead's and a custom object's records take `logActivity` too, with the same
 arguments as a company's. Every one of them, and every company, person and deal,
 reads its activities with `activities`.
 
-Without a saved workspace policy, both new and existing paired tokens get
-`403` with `approval: "browser"` for record archives and dangerous methods.
-The same rule applies to matching HubSpot and Salesforce routes. REST cannot
-collect approvals. Submit the change through `/mcp` for human review. For
-trusted unattended workflows, an admin can allow specific actions across the
-workspace under Settings → Agents and API → Approvals.
+For paired agents, Canon holds archives, restores and dangerous methods under the same
+policy as `/mcp`. The default is browser approval. A held record route returns
+`202 pending`. [Confirm the stored call](#hosted-tools-and-approvals) to run it
+once and receive its tool answer. The HubSpot and Salesforce compatibility
+routes return `403` on a hold because their clients treat any 2xx as success.
 
-A `dangerous` method is held as `canon_call` holds it: when the workspace holds
-`canon_call.deal_remove_role` for approval, a paired token's call answers `403`
-with `approval`, and the agent makes the change through `/mcp`.
 `deal.replaceLineItems` archives the lines it leaves out, so it is `dangerous`
 too, and a hold on `canon_delete_record` holds it. A company's and a person's
 `merge` are one action for approvals, as are their `undoMerge`s: an override
@@ -417,9 +482,7 @@ npx openapi-typescript canon.json -o canon.d.ts
 ```
 
 Use the API from your own code: a sync job, a form, an integration that
-reads and writes records on a schedule. Use `/mcp` for an agent. Its tools
-cover these operations and more (research, plays, reports), describe
-themselves, and return errors an agent can act on.
+reads and writes records on a schedule. For research, plays and reports, use the same tools through `/api/v1/tools` or `/mcp`.
 
 ## Change feed
 

@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Canon record API",
-    "version": "1.3.0",
-    "description": "REST access to a Canon workspace's records (docs/record-api.md). This document covers the standard objects as an admin sees them; GET /api/v1/openapi.json gives a workspace's own, with its custom objects and fields. `x-stability` is `stable` for what docs/record-api.md documents and `preview` for what may still change; `x-canon-undescribed` marks a part not described yet."
+    "version": "1.4.0",
+    "description": "REST access to a Canon workspace's records and hosted tools (docs/record-api.md). This document covers the standard objects as an admin sees them; GET /api/v1/openapi.json gives a workspace's own, with its custom objects and fields. `x-stability` is `stable` for what docs/record-api.md documents and `preview` for what may still change; `x-canon-undescribed` marks a part not described yet."
   },
   "servers": [
     {
@@ -56,6 +56,9 @@
       "name": "Changes"
     },
     {
+      "name": "Tools"
+    },
+    {
       "name": "Jobs"
     },
     {
@@ -63,6 +66,315 @@
     }
   ],
   "paths": {
+    "/tools": {
+      "get": {
+        "operationId": "listTools",
+        "summary": "List hosted tools and their risks",
+        "tags": [
+          "Tools"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "risk": {
+                            "type": "string",
+                            "enum": [
+                              "read",
+                              "write",
+                              "dangerous"
+                            ]
+                          },
+                          "actionRisks": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string",
+                              "enum": [
+                                "read",
+                                "write",
+                                "dangerous"
+                              ]
+                            }
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "title",
+                          "description",
+                          "risk"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "tools"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-12-22"
+      }
+    },
+    "/tools/{name}": {
+      "get": {
+        "operationId": "describeTool",
+        "summary": "Describe a tool and its argument schemas",
+        "tags": [
+          "Tools"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "risk": {
+                      "type": "string",
+                      "enum": [
+                        "read",
+                        "write",
+                        "dangerous"
+                      ]
+                    },
+                    "actionRisks": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "read",
+                          "write",
+                          "dangerous"
+                        ]
+                      }
+                    },
+                    "inputSchema": {
+                      "type": "object",
+                      "additionalProperties": {}
+                    },
+                    "actions": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "risk": {
+                            "type": "string",
+                            "enum": [
+                              "read",
+                              "write",
+                              "dangerous"
+                            ]
+                          },
+                          "inputSchema": {
+                            "type": "object",
+                            "additionalProperties": {}
+                          },
+                          "description": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "risk",
+                          "inputSchema"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "title",
+                    "description",
+                    "risk",
+                    "inputSchema"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-12-22"
+      },
+      "post": {
+        "operationId": "callTool",
+        "summary": "Run a hosted tool with its MCP arguments",
+        "tags": [
+          "Tools"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": {},
+                "description": "Tool arguments as described by GET /tools/{name}"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ran",
+                      "description": "The call ran. It may have proposed, queued or partially processed a change."
+                    },
+                    "tool": {
+                      "type": "string",
+                      "description": "The requested tool, including canon_approvals for a confirmation"
+                    },
+                    "value": {
+                      "description": "The tool's own answer. Check status, proposed, patchPlanId, jobId or unprocessed to learn the outcome."
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "tool",
+                    "value"
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "405": {
+            "$ref": "#/components/responses/405"
+          },
+          "409": {
+            "$ref": "#/components/responses/409"
+          },
+          "413": {
+            "$ref": "#/components/responses/413"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "stable",
+        "x-since": "2026-12-22"
+      }
+    },
     "/records/account": {
       "get": {
         "operationId": "listAccount",
@@ -1753,6 +2065,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -1945,6 +2267,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ContactWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -2145,6 +2477,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -2337,6 +2679,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LeadWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -2537,6 +2889,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -2729,6 +3091,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NoteWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -2929,6 +3301,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -3121,6 +3503,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeetingWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -3321,6 +3713,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -3513,6 +3915,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -3720,6 +4132,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -3782,6 +4204,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AccountWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -3852,6 +4284,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -3914,6 +4356,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DealWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -3984,6 +4436,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -4046,6 +4508,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TaskWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -4116,6 +4588,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -4178,6 +4660,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CallWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -4248,6 +4740,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -4314,6 +4816,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -4376,6 +4888,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -4449,6 +4971,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LineItemWriteResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -6381,6 +6913,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -6467,6 +7009,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -6531,6 +7083,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -6542,6 +7104,9 @@
           },
           "404": {
             "$ref": "#/components/responses/404"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
           },
           "429": {
             "$ref": "#/components/responses/429"
@@ -6729,6 +7294,16 @@
                   "required": [
                     "data"
                   ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
                 }
               }
             }
@@ -6960,6 +7535,16 @@
               }
             }
           },
+          "202": {
+            "description": "Held for review",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pending"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/400"
           },
@@ -6971,6 +7556,9 @@
           },
           "404": {
             "$ref": "#/components/responses/404"
+          },
+          "422": {
+            "$ref": "#/components/responses/422"
           },
           "429": {
             "$ref": "#/components/responses/429"
@@ -7404,112 +7992,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -7852,112 +8339,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -8298,112 +8684,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -8738,112 +9023,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -9177,112 +9361,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -9610,112 +9693,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -10043,112 +10025,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -10474,112 +10355,11 @@
             }
           },
           "202": {
-            "description": "Started: a job method's run, to read at GET /jobs/<kind>/<id>",
+            "description": "Check status. For started, read GET /jobs/<kind>/<id>. For pending, follow next to approve and confirm.",
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "applied",
-                            "unchanged"
-                          ]
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "version": {
-                          "description": "The record's version after a method that writes the record itself",
-                          "type": "integer"
-                        },
-                        "created": {
-                          "description": "The record the method made (201)",
-                          "type": "object",
-                          "properties": {
-                            "object": {
-                              "type": "string"
-                            },
-                            "id": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "object",
-                            "id"
-                          ]
-                        },
-                        "value": {
-                          "description": "What a write answers beyond the record, such as a merge's mergeId"
-                        }
-                      },
-                      "required": [
-                        "status"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "started"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "job": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "kind": {
-                              "type": "string",
-                              "enum": [
-                                "companyPeople",
-                                "dealState",
-                                "automationRun"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "kind"
-                          ],
-                          "description": "Read it at GET /jobs/<kind>/<id>"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "job"
-                      ]
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "const": "done"
-                        },
-                        "id": {
-                          "description": "The record the method ran on; absent for a method on several records or on the object",
-                          "type": "string"
-                        },
-                        "value": {
-                          "description": "The method's result, or what a read method read"
-                        }
-                      },
-                      "required": [
-                        "status",
-                        "value"
-                      ]
-                    }
-                  ]
+                  "$ref": "#/components/schemas/MethodAccepted"
                 }
               }
             }
@@ -11131,7 +10911,7 @@
                                     "write",
                                     "dangerous"
                                   ],
-                                  "description": "A workspace can hold a dangerous method for approval; an agent's call is then refused with 403 and made through /mcp"
+                                  "description": "A held method answers 202 pending. Confirm it through POST /tools/canon_approvals."
                                 },
                                 "heldAs": {
                                   "description": "The older MCP action whose approval setting also holds this method",
@@ -16558,10 +16338,12 @@
                   "not_found",
                   "invalid_request",
                   "validation_failed",
+                  "tool_refused",
                   "version_conflict",
                   "idempotency_key_reused",
                   "unsupported",
                   "rate_limited",
+                  "payload_too_large",
                   "not_configured",
                   "internal"
                 ]
@@ -16588,6 +16370,13 @@
                   ]
                 }
               },
+              "value": {
+                "description": "tool_refused carries the tool's answer. The call may have had side effects."
+              },
+              "url": {
+                "description": "Where to connect an external account",
+                "type": "string"
+              },
               "currentVersion": {
                 "type": "integer"
               },
@@ -16602,7 +16391,7 @@
                 "type": "string"
               },
               "approval": {
-                "description": "403: the workspace holds this action for approval; make the call through /mcp",
+                "description": "Approval mode for a compatibility client that cannot accept a pending response",
                 "type": "string",
                 "enum": [
                   "agent",
@@ -16627,6 +16416,106 @@
         },
         "required": [
           "error"
+        ]
+      },
+      "Pending": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "pending"
+          },
+          "pendingActionId": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "browser"
+            ]
+          },
+          "next": {
+            "type": "string",
+            "description": "How to approve and confirm this stored call once through POST /tools/canon_approvals"
+          }
+        },
+        "required": [
+          "status",
+          "pendingActionId",
+          "mode",
+          "next"
+        ]
+      },
+      "MethodAccepted": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "started"
+              },
+              "id": {
+                "description": "The record the method ran on; absent for a method on several records or on the object",
+                "type": "string"
+              },
+              "job": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "companyPeople",
+                      "dealState",
+                      "automationRun"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind"
+                ],
+                "description": "Read it at GET /jobs/<kind>/<id>"
+              }
+            },
+            "required": [
+              "status",
+              "job"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "pending"
+              },
+              "pendingActionId": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "browser"
+                ]
+              },
+              "next": {
+                "type": "string",
+                "description": "How to approve and confirm this stored call once through POST /tools/canon_approvals"
+              }
+            },
+            "required": [
+              "status",
+              "pendingActionId",
+              "mode",
+              "next"
+            ]
+          }
         ]
       }
     },
@@ -16849,8 +16738,18 @@
           }
         }
       },
+      "413": {
+        "description": "`payload_too_large`",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
       "422": {
-        "description": "`validation_failed`, `idempotency_key_reused`",
+        "description": "`validation_failed`, `tool_refused`, `idempotency_key_reused`",
         "content": {
           "application/json": {
             "schema": {
