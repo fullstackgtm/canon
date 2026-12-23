@@ -18,6 +18,7 @@
  */
 import { ConvexError } from "convex/values";
 import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
+import { decodeWindows1252 } from "../emailLog/mime.ts";
 import { ensureEntity } from "../canon/ledger.ts";
 import { accountExternalIds, contactExternalIds, normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import {
@@ -98,6 +99,17 @@ function delimiterOf(src: string): string {
     else if (!quoted && src[i] in count) count[src[i] as keyof typeof count]++;
   }
   return count[";"] > count[","] && count[";"] >= count["\t"] ? ";" : count["\t"] > count[","] ? "\t" : ",";
+}
+
+export function decodeCsv(bytes: ArrayBuffer): string {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // Convex can return undefined for invalid UTF-8 where browsers throw TypeError.
+    if (typeof text === "string") return text;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  return decodeWindows1252(new Uint8Array(bytes));
 }
 
 /** The records of an RFC 4180 file: quoted cells, "" escapes, CRLF, a leading BOM, commas, semicolons or tabs. A blank line is an empty record. */

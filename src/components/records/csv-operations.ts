@@ -2,7 +2,7 @@ import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { ViewerClient, ViewerOutcome, ViewerSession } from "@/lib/viewer-session";
 import { api } from "../../../convex/_generated/api.js";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { parseCsv } from "../../../convex/lib/objects/csvImport.ts";
+import { decodeCsv, parseCsv } from "../../../convex/lib/objects/csvImport.ts";
 import { customCsvLookups, planCustomCsv, resolveCustomCsv, type CsvMember, type CsvTargets } from "../../../convex/lib/objects/customCsv.ts";
 import { IN_VALUES_MAX, LIST_LIMIT_MAX } from "../../../convex/lib/objects/listSpec.ts";
 import type { FieldDef } from "../../../convex/lib/objects/registry";
@@ -30,7 +30,7 @@ export function chooseCsvFile(
     const digest = await client.step(() => crypto.subtle.digest("SHA-256", bytes));
     await client.mutation(api.csvImports.claimUpload, { storageId, sha256: btoa(String.fromCharCode(...new Uint8Array(digest))) });
     const preview = await client.action(api.csvImports.preview, { ...options, storageId });
-    const sample = await client.step(() => picked.slice(0, 65536).text());
+    const sample = decodeCsv(bytes).slice(0, 65536);
     return { file: { name: picked.name, storageId }, preview, samples: parseCsv(sample).slice(1, 1 + SAMPLE_ROWS) };
   }, publish, onError);
 }
@@ -91,7 +91,7 @@ export function importCustomCsv(
   onError: (cause: unknown) => undefined,
 ) {
   return session.run(async (client) => {
-    const plan = planCustomCsv(input.fields, await client.step(() => input.file.text()));
+    const plan = planCustomCsv(input.fields, decodeCsv(await client.step(() => input.file.arrayBuffer())));
     if (!plan.mapped.length) throw new Error(`No column matches a ${input.label.toLowerCase()} field. Name the columns as the fields are named.`);
     if (!input.members) throw new Error("The workspace's members are still loading; try again in a moment");
     const targets = new Map<string, CsvTargets>();

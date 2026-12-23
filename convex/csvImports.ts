@@ -37,7 +37,7 @@ import { referenceErrors } from "./lib/recordReferences";
 import { mergedAwayMessage } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
-  autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
+  autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, decodeCsv, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
   importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
   type CompanyInstruction, type CompanyLink, type ReadRow, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
@@ -714,7 +714,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const owner = await ctx.runQuery(internal.csvImports.uploadOwner, { storageId: a.storageId });
   const blob = owner === a.orgId ? await ctx.storage.get(a.storageId) : null;
   if (!blob) throw new ConvexError("The uploaded file is gone; upload it again");
-  const text = await blob.text();
+  const text = decodeCsv(await blob.arrayBuffer());
   const records = parseCsv(text);
   if (records.length < 2) throw new ConvexError("The file needs a header row and at least one row");
   if (records.length - 1 > IMPORT_ROWS_MAX) throw new ConvexError(`Import at most ${IMPORT_ROWS_MAX.toLocaleString("en-US")} rows at a time`);

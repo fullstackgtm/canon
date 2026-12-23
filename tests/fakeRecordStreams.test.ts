@@ -218,3 +218,28 @@ test("with no record service and 6,000 worked companies and people, one company'
   t.diagnostic(`most in one fake transaction: ${w.queries.most} queries, ${w.queries.mostReads} documents`);
   assert.ok(w.queries.most < 100 && w.queries.mostReads < 100, `most in one fake transaction: ${w.queries.most} queries, ${w.queries.mostReads} documents`);
 });
+
+test("a merge offers and keeps a custom value found only on the discarded record", async () => {
+  for (const object of ["account", "contact"] as const) {
+    const w = await world([], [{ id: "con_dup", accountId: "acc_wrk", fullName: "Ada", status: "new", updatedAt: 1 }]);
+    const [survivorId, duplicate] = object === "account" ? ["acc_wrk", "acc_mkt"] : ["con_ada", "con_dup"];
+    const apiName = "custom.region";
+    await w.db.insert("objectDefs", { orgId: ORG, apiName: object, registryVersion: 1, updatedAt: 1,
+      customFields: [
+        { fieldId: apiName, apiName, label: "Region", type: "text" },
+        { fieldId: "custom.old", apiName: "custom.old", label: "Old", type: "text", archivedAt: 1 },
+        { fieldId: "custom.code", apiName: "custom.code", label: "Code", type: "text", uniqueClaiming: 1 },
+      ] });
+    await w.write({ object, id: duplicate, values: { [apiName]: "West" }, idempotencyKey: "region" });
+    const merges = M["recordMerges.ts"]!;
+    const preview = await merges.preview!.handler(w.ctx, { object, ids: [survivorId, duplicate] });
+    const field = (name: string) => plain(preview.fields).find((f: { apiName: string }) => f.apiName === name);
+    assert.equal(field("custom.old"), undefined);
+    assert.equal(field("custom.code")?.fixed, true);
+    assert.deepEqual(field(apiName), { apiName, label: "Region", fixed: false });
+    assert.equal(preview.picks[apiName], duplicate);
+    const picks = Object.fromEntries(Object.entries(preview.picks).filter(([, id]) => id !== survivorId));
+    await merges.merge!.handler(w.ctx, { object, survivorId, loserIds: [duplicate], picks });
+    assert.equal((await w.listed(object, survivorId)).values[apiName], "West");
+  }
+});

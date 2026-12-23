@@ -62,7 +62,7 @@ test("a custom CSV cannot send the next lookup page or the remaining 26 writes t
         ? { status: "invalid", errors: [{ message: "Required" }] } : { status: "applied" }));
     }, stop);
     const file = new File([text], "example.csv");
-    file.text = () => f.step("file", text);
+    file.arrayBuffer = () => f.step("file", new TextEncoder().encode(text).buffer);
     const pending = importCustomCsv(f.session, { file, fields, label: "Sample", object: "sample", members: [] }, (result) => {
       assert.equal(result.created, 50);
       assert.match(result.problems[0], /52/);
@@ -71,6 +71,21 @@ test("a custom CSV cannot send the next lookup page or the remaining 26 writes t
     if (stop) await f.cancel(pending, stop === "write51");
     else assert.equal(await pending, "published");
     assert.deepEqual(f.trace, stop ? sequence.slice(0, sequence.indexOf(stop) + 1) : [...sequence, "published"]);
+  }
+});
+
+test("CSV samples preserve Excel accents and UTF-8 when a character crosses the sample boundary", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ storageId: "file" }));
+  const f = fixture(() => "https://upload.invalid");
+  const excel = new File(["Name\nJos", Uint8Array.of(0xe9, 32, 79, 0x92), "Neil"], "excel.csv");
+  const prefix = new TextEncoder().encode("\uFEFFName\nJosé O’Neil\n");
+  const utf8 = new File([prefix, "a".repeat(65535 - prefix.length), "é"], "utf8.csv");
+  for (const file of [excel, utf8]) {
+    let name: string | undefined;
+    await chooseCsvFile(f.session, file, { object: "contact" }, ({ samples }) => {
+      name = samples[0][0];
+    }, f.fail);
+    assert.equal(name, "José O’Neil");
   }
 });
 
