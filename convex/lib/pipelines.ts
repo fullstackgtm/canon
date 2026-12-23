@@ -5,8 +5,8 @@
  * forecast category. A stage belongs to exactly one pipeline, so a deal's
  * pipeline is the one that holds its stage: a deal whose stage is outside its
  * pipeline cannot be stored. The first pipeline is the default; it also holds
- * every stage no pipeline claims, such as one a CRM sync registers later. An
- * org with no stored pipeline has one virtual default holding every stage.
+ * every unremoved stage no pipeline claims, such as one a CRM sync registers later. An
+ * org with no stored pipeline has one virtual default.
  */
 import type { PicklistOption } from "./objects/registry";
 
@@ -67,7 +67,8 @@ function defaultConfigs(options: readonly PicklistOption[]): StageConfig[] {
 
 /** The org's pipelines, default first. A stage claimed twice stays with the older pipeline. */
 export function resolvePipelines(options: readonly PicklistOption[], stored: readonly StoredPipeline[]): Pipeline[] {
-  const byValue = new Map(options.map((o) => [o.value, o]));
+  const available = options.filter((o) => !o.removedFromPipeline);
+  const byValue = new Map(available.map((o) => [o.value, o]));
   const withLabel = (c: StageConfig): PipelineStage => ({ ...c, label: byValue.get(c.value)!.label, active: byValue.get(c.value)!.active });
   const claimed = new Set<string>();
   const pipelines: Pipeline[] = [...stored].sort((a, b) => a.createdAt - b.createdAt).map((p, i) => ({
@@ -76,7 +77,7 @@ export function resolvePipelines(options: readonly PicklistOption[], stored: rea
     isDefault: i === 0,
     stages: p.stages.filter((s) => byValue.has(s.value) && !claimed.has(s.value) && claimed.add(s.value)).map(withLabel),
   }));
-  const unclaimed = defaultConfigs(options.filter((o) => !claimed.has(o.value))).map(withLabel);
+  const unclaimed = defaultConfigs(available.filter((o) => !claimed.has(o.value))).map(withLabel);
   if (pipelines.length === 0) return [{ id: null, name: DEFAULT_PIPELINE_NAME, isDefault: true, stages: unclaimed }];
   pipelines[0].stages.push(...unclaimed);
   return pipelines;
@@ -205,7 +206,12 @@ export function planImportedPipelines(
       for (let k = 2; k < 50; k++) candidates.push(`${s.name} (${process.name}) ${k}`);
       const value = candidates.find(mine) ?? candidates.find(free)!;
       holder.set(value, key);
-      if (!nextOptions.some((o) => o.value === value)) nextOptions.push({ value, label: s.name, active: true });
+      const index = nextOptions.findIndex((o) => o.value === value);
+      if (index < 0) nextOptions.push({ value, label: s.name, active: true });
+      else if (nextOptions[index].removedFromPipeline) {
+        nextOptions[index] = { ...nextOptions[index], active: true };
+        delete nextOptions[index].removedFromPipeline;
+      }
       if (!stages.some((x) => x.value === value)) stages.push({ value, probability: s.probability, forecastCategory: s.forecastCategory });
       for (const recordTypeId of process.recordTypeIds) placements.push({ recordTypeId, stageName: s.name, value });
     }
@@ -224,6 +230,7 @@ export function planImportedPipelines(
 
 /** A pipeline as the settings form sends it, complete. A stage with no `value` is new. */
 export type PipelineInput = {
+  removedStages?: readonly string[];
   target: { kind: "new" } | { kind: "existing"; id: string | null };
   name: string;
   stages: ReadonlyArray<{ value: string | null; label: string; probability: number; forecastCategory: ForecastCategory }>;
@@ -240,8 +247,7 @@ function slug(label: string, taken: ReadonlySet<string>): string {
 
 /**
  * Check a pipeline save against the org's stages and pipelines, and return
- * the stage options and pipeline rows to write. A pipeline keeps every stage
- * it holds (removing one would move its deals) and cannot take another's.
+ * the stage options and pipeline rows to write. Omissions must match explicit removals.
  * The first save stores the virtual default, so it stays the default.
  */
 export function planPipelineSave(options: readonly PicklistOption[], stored: readonly StoredPipeline[], input: PipelineInput): PipelinePlan {
@@ -276,8 +282,26 @@ export function planPipelineSave(options: readonly PicklistOption[], stored: rea
     seen.add(value);
     stages.push({ value, probability: s.probability, forecastCategory: s.forecastCategory });
   }
-  const dropped = target?.stages.find((s) => !seen.has(s.value));
-  if (dropped) return { ok: false, error: `${dropped.label} cannot be removed` };
+  const removed = new Set(input.removedStages);
+  const dropped = target?.stages.filter((s) => !seen.has(s.value)) ?? [];
+  if (removed.size !== (input.removedStages?.length ?? 0) || removed.size !== dropped.length || dropped.some((s) => !removed.has(s.value))) {
+    return { ok: false, error: "The stage list changed. Reopen the pipeline and try again." };
+  }
+  if (removed.size) {
+    if (!nextOptions.some((o) => seen.has(o.value) && o.active)) return { ok: false, error: "Keep at least one active stage." };
+    if (stored.some((p) => p.id !== target?.id && p.stages.some((s) => removed.has(s.value)))) {
+      return { ok: false, error: "Another pipeline also uses this stage." };
+    }
+    for (const [i, option] of nextOptions.entries()) {
+      if (removed.has(option.value)) nextOptions[i] = { ...option, active: false, removedFromPipeline: true };
+    }
+  }
+
+  const previous = stored.find((p) => p.id === target?.id);
+  if (previous) {
+    const retired = new Set(nextOptions.filter((o) => o.removedFromPipeline).map((o) => o.value));
+    stages.push(...previous.stages.filter((s) => retired.has(s.value)));
+  }
 
   const writes: PipelineWrite[] = [];
   const virtualDefault = pipelines[0].id === null ? pipelines[0] : null;

@@ -178,7 +178,10 @@ export function planHubspotPipelines(options: readonly PicklistOption[], stored:
     for (const s of p.stages) {
       const option = { value: String(s.id), label: s.label.trim().slice(0, 80) || String(s.id), active: !s.archived && !p.archived, ...stageOutcomeOf(s) };
       const i = next.findIndex((o) => o.value === option.value);
-      if (i >= 0) next[i] = { ...next[i], ...option };
+      if (i >= 0) {
+        next[i] = { ...next[i], ...option };
+        if (option.active) delete next[i].removedFromPipeline;
+      }
       else next.push(option);
     }
   }

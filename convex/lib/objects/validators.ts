@@ -24,6 +24,7 @@ export const partyFieldValue = v.union(v.string(), v.number(), v.boolean(), v.nu
 export const fieldValue = v.union(factValue, v.array(v.string()));
 
 export const picklistOption = v.object({ value: v.string(), label: v.string(), active: v.boolean(), color: v.optional(v.string()),
+  removedFromPipeline: v.optional(v.boolean()),
   outcome: v.optional(v.object({ probability: v.number(), forecastCategory: v.union(...FORECAST_CATEGORIES.map((c) => v.literal(c))) })) });
 
 /** A custom field's rule (lib/objects/rules.ts). */
@@ -213,6 +214,7 @@ export const customObjectsCreateArgs = { label: v.string(), pluralLabel: v.strin
 export const customObjectsEditArgs = { apiName: v.string(), label: v.optional(v.string()), pluralLabel: v.optional(v.string()), icon: v.optional(v.union(...OBJECT_ICONS.map((i) => v.literal(i)))) };
 export const customObjectsSetArchivedArgs = { apiName: v.string(), archived: v.boolean() };
 export const pipelinesSaveArgs = {
+  removedStages: v.optional(v.array(v.string())),
   pipelineId: v.union(v.id("dealPipelines"), v.literal("default"), v.null()),
   name: v.string(),
   stages: v.array(v.object({ value: v.union(v.string(), v.null()), label: v.string(), probability: v.number(), forecastCategory: v.union(...FORECAST_CATEGORIES.map((c) => v.literal(c))) })),

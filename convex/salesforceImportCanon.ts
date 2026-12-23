@@ -193,7 +193,7 @@ export const preparePipelines = internalMutation({
     const rows = await ctx.db.query("dealPipelines").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).take(100);
     const stored = rows.map((r) => ({ id: r._id as string, name: r.name, stages: r.stages, createdAt: r.createdAt }));
     const plan = planImportedPipelines(options, stored, args.processes);
-    if (plan.options.length !== options.length) {
+    if (plan.options.some((option, i) => option !== options[i])) {
       const picklistOptions = toStored({ ...ext?.picklistOptions, stage: plan.options });
       if (row) await ctx.db.patch(row._id, { picklistOptions, updatedAt: Date.now() });
       else await ctx.db.insert("objectDefs", { orgId: args.orgId, apiName: "deal", registryVersion: 0, customFields: [], picklistOptions, updatedAt: Date.now() });

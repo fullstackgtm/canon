@@ -15,8 +15,8 @@ import { FlowCanvas, FlowRows, FlowSwitch, type FlowNode } from "@/components/fl
 const CATEGORY_LABELS: Record<ForecastCategory, string> = {
   omit: "Omitted", pipeline: "Pipeline", best_case: "Best case", commit: "Commit", closed_won: "Closed won", closed_lost: "Closed lost",
 };
-type DraftStage = { value: string | null; label: string; probability: number; forecastCategory: ForecastCategory };
-type Draft = { pipelineId: Id<"dealPipelines"> | "default" | null; name: string; stages: DraftStage[] };
+type DraftStage = { active: boolean; value: string | null; label: string; probability: number; forecastCategory: ForecastCategory };
+type Draft = { pipelineId: Id<"dealPipelines"> | "default" | null; name: string; stages: DraftStage[]; removed: { stage: DraftStage; index: number }[] };
 
 const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 const input = "border border-border bg-background px-2 py-1 text-sm";
@@ -28,7 +28,7 @@ const CLOSED = new Set<ForecastCategory>(["closed_won", "closed_lost"]);
  * A pipeline as a flow: open stages in order, and each closed stage (won or lost) a branch off the last open one, so
  * the canvas shows where deals exit.
  */
-function pipelineNodes(stages: ReadonlyArray<DraftStage>, edit?: { set: (i: number, patch: Partial<DraftStage>) => void; move: (i: number, by: number) => void }): FlowNode[] {
+function pipelineNodes(stages: ReadonlyArray<DraftStage>, edit?: { remove: (i: number) => void; canRemove: (i: number) => boolean; set: (i: number, patch: Partial<DraftStage>) => void; move: (i: number, by: number) => void }): FlowNode[] {
   const open = stages.filter((s) => !CLOSED.has(s.forecastCategory));
   const closed = stages.filter((s) => CLOSED.has(s.forecastCategory));
   const id = (s: (typeof stages)[number]) => s.value ?? `new-${stages.indexOf(s)}`;
@@ -59,6 +59,7 @@ function StageFields({ stage, i, last, edit }: { stage: DraftStage; i: number; l
     <div className="flex gap-1">
       <button type="button" aria-label="Move earlier" disabled={i === 0} onClick={() => edit.move(i, -1)} className={btn}><ArrowUp className="h-3 w-3" /></button>
       <button type="button" aria-label="Move later" disabled={i === last} onClick={() => edit.move(i, 1)} className={btn}><ArrowDown className="h-3 w-3" /></button>
+      <button type="button" disabled={!edit.canRemove(i)} onClick={() => edit.remove(i)} className={btn}>Remove stage</button>
     </div>
   </div>;
 }
@@ -82,11 +83,27 @@ export function PipelinesTab() {
       return { ...d, stages };
     });
 
+  const canRemove = (i: number) => !busy && Boolean(draft?.stages.some((s, j) => j !== i && s.active));
+  const remove = (i: number) => {
+    if (!draft || !canRemove(i)) return;
+    const stage = draft.stages[i];
+    setDraft({
+      ...draft,
+      stages: draft.stages.filter((_, j) => j !== i),
+      removed: stage.value === null ? draft.removed : [...draft.removed, { stage, index: i }],
+    });
+  };
+
   async function submit() {
     if (!draft) return;
     setBusy(true);
     try {
-      await save(draft);
+      await save({
+        pipelineId: draft.pipelineId,
+        name: draft.name,
+        stages: draft.stages.map(({ value, label, probability, forecastCategory }) => ({ value, label, probability, forecastCategory })),
+        removedStages: draft.removed.map(({ stage }) => stage.value!),
+      });
       setDraft(null);
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -98,7 +115,7 @@ export function PipelinesTab() {
   const editor = draft && (
     <section className="space-y-3 border border-primary bg-card p-4">
       <input aria-label="Pipeline name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Pipeline name" className={`${input} w-64 font-medium`} />
-      <FlowSwitch id="pipeline-editor" canvas={<FlowCanvas scenario={{ id: "pipeline-draft", title: draft.name || "Pipeline", nodes: pipelineNodes(draft.stages, { set: setStage, move }) }} height={340} empty="Add a stage." />} list={
+      <FlowSwitch id="pipeline-editor" canvas={<FlowCanvas scenario={{ id: "pipeline-draft", title: draft.name || "Pipeline", nodes: pipelineNodes(draft.stages, { set: setStage, move, remove, canRemove }) }} height={340} empty="Add a stage." />} list={
       <table className="w-full text-sm">
         <thead className="text-left text-xs font-medium text-muted-foreground">
           <tr><th className="py-1">Stage</th><th className="py-1">Probability %</th><th className="py-1">Forecast category</th><th /></tr>
@@ -115,13 +132,25 @@ export function PipelinesTab() {
               <td className="whitespace-nowrap py-1">
                 <button type="button" aria-label="Move up" disabled={i === 0} onClick={() => move(i, -1)} className={btn}><ArrowUp className="h-3 w-3" /></button>
                 <button type="button" aria-label="Move down" disabled={i === draft.stages.length - 1} onClick={() => move(i, 1)} className={btn}><ArrowDown className="h-3 w-3" /></button>
+                <button type="button" disabled={!canRemove(i)} onClick={() => remove(i)} className={btn}>Remove stage</button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>} />
+      <p className="text-xs text-muted-foreground">Keep at least one active stage. Only stages without deals can be removed. Archived deals count too.</p>
+      {draft.removed.map((item) => (
+        <div key={item.stage.value} className="flex items-center gap-2 text-sm">
+          Remove {item.stage.label} on save
+          <button type="button" className={btn} disabled={busy} onClick={() => {
+            const stages = [...draft.stages];
+            stages.splice(item.index, 0, item.stage);
+            setDraft({ ...draft, stages, removed: draft.removed.filter((r) => r !== item) });
+          }}>Undo</button>
+        </div>
+      ))}
       <div className="flex gap-2">
-        <button type="button" onClick={() => setDraft({ ...draft, stages: [...draft.stages, { value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>Add stage</button>
+        <button type="button" onClick={() => setDraft({ ...draft, stages: [...draft.stages, { active: true, value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>Add stage</button>
         <span className="flex-1" />
         <button type="button" onClick={() => setDraft(null)} className={btn}>Cancel</button>
         <button type="button" disabled={busy} onClick={() => void submit()} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save</button>
@@ -136,7 +165,7 @@ export function PipelinesTab() {
           <section key={p.id ?? "default"} className="border border-border bg-card p-4">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="font-medium">{p.name}{p.isDefault && <span className="ml-2 text-xs text-muted-foreground">Default</span>}</h2>
-              <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ pipelineId: targetOf(p), name: p.name, stages: p.stages.map(({ value, label, probability, forecastCategory }) => ({ value, label, probability, forecastCategory })) })} className={btn}>Edit</button>
+              <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ removed: [], pipelineId: targetOf(p), name: p.name, stages: p.stages })} className={btn}>Edit</button>
             </div>
             <FlowSwitch id="pipelines" canvas={<FlowCanvas scenario={{ id: `pipeline-${p.id ?? "default"}`, title: p.name, nodes: pipelineNodes(p.stages) }} height={300} />} list={
               <ol className="flex flex-wrap gap-1 text-xs">
@@ -146,7 +175,7 @@ export function PipelinesTab() {
         ),
       )}
       {draft?.pipelineId === null ? editor : (
-        <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ pipelineId: null, name: "", stages: [{ value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>New pipeline</button>
+        <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ removed: [], pipelineId: null, name: "", stages: [{ active: true, value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>New pipeline</button>
       )}
     </div>
   );
