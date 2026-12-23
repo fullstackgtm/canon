@@ -13,11 +13,11 @@ import { resolveQuery, validateQueryFields, type DataComponent, type DataQuery }
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import type { ListResponse } from "../../../convex/lib/objects/listSpec";
 import type { AggregateResponse } from "../../../convex/lib/objects/reportSpec";
-import { formatMoney } from "../../../modules/kernel/text";
+import { useWorkspaceMoney } from "./money";
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "./record-context";
 import { ReportChart } from "../reports/report-chart";
-import { present, type FieldInfo } from "../reports/present";
+import { present, recordAmount, type FieldInfo } from "../reports/present";
 import type { PageSection } from "../../../recipes";
 
 import { projectedPast } from "../../../convex/lib/objects/views";
@@ -94,10 +94,11 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
   </section>;
 }
 export function DataResult({ kind, query: q, answer, compact = false }: { kind: DataComponent; query: DataQuery; answer: Answer; compact?: boolean }) {
+  const { currency } = useWorkspaceMoney();
   if ("aggregate" in answer && "aggregate" in q) {
     const fieldOf = (name: string): FieldInfo | undefined => { const f = answer.fields.find((f) => f.apiName === name); return f ? { label: f.label ?? name, type: f.type ?? "text" } : undefined; };
     const groupBy = "groupBy" in q ? [q.groupBy] : [];
-    const p = present({ groupBy, measures: [q.aggregate] }, answer.aggregate, groupBy.map((g) => fieldOf(g.field)), [q.aggregate.fn === "count" ? undefined : fieldOf(q.aggregate.field)]);
+    const p = present({ groupBy, measures: [q.aggregate] }, answer.aggregate, groupBy.map((g) => fieldOf(g.field)), [q.aggregate.fn === "count" ? undefined : fieldOf(q.aggregate.field)], [], [], currency);
     if (kind === "metric") return <p className="record-metric tabular-nums">{p.format(0, p.total[0])}</p>;
     if (!answer.aggregate.rows) return <p className="record-value text-muted-foreground">No matching records.</p>;
     return <ReportChart p={{ ...p, groups: p.groups.slice(0, q.limit) }} kind="bar" />;
@@ -111,7 +112,7 @@ export function DataResult({ kind, query: q, answer, compact = false }: { kind: 
     const f = answer.fields.find((f) => f.apiName === name || f.fieldId === name);
     const value = f ? row.values[f.fieldId] : name === "createdAt" ? row.createdAt : row.updatedAt;
     if (value == null) return "—";
-    if (f?.type === "currency" && typeof value === "number") return formatMoney(value, typeof row.values.currency === "string" ? row.values.currency : "USD", 2);
+    if (f?.type === "currency" && typeof value === "number") return recordAmount(value, row.values.currency, currency, 2);
     if (f?.type === "checkbox") return value ? "Yes" : "No";
     if (f?.type === "picklist") return f.options?.find((option) => option.value === value)?.label ?? String(value);
     return Array.isArray(value) ? value.join(", ") : String(value);

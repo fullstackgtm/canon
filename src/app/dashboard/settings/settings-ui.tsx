@@ -86,7 +86,7 @@ export function useSettingsSummaries(viewer: SettingsViewer): Record<SettingsAre
             ["Fiscal year", `${fiscalYearLabel(org.fiscalYearStartMonth)} ${fiscalQuarterLabel(org.fiscalYearStartMonth)}`],
             ["Currency", org.defaultCurrency],
             ["Timezone", org.timezone.replace(/_/g, " ")],
-            ...(viewer.needed("targets") && targets ? [[`${fiscalYearName(targets.year, targets.fyStart)} target`, targets.plan ? money(targets.plan.total) : "Not set"] as SettingsFact] : []),
+            ...(viewer.needed("targets") && targets ? [[`${fiscalYearName(targets.year, targets.fyStart)} target`, targets.plan ? money(targets.plan.total, org.defaultCurrency) : "Not set"] as SettingsFact] : []),
           ],
         }
       : { facts: [] },

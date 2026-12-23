@@ -9,15 +9,16 @@ import { buildPlan, parseAmount, parseTargets, planInput, type PlanChoices } fro
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { SettingsTabs } from "./settings-ui";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { money } from "@/components/reports/pacing-chart";
+import { usePacingMoney } from "@/components/reports/pacing-chart";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
 import type { Roster } from "../../../../convex/targets";
 
 const CALENDAR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 type History = { months: number[]; reps: Record<string, number>; truncated: boolean };
 
-/** An amount typed in dollars ("1.2M", "$450,000"), shown and stored in cents. */
+/** An amount typed in major currency units ("1.2M", "$450,000"), shown and stored in cents. */
 function AmountCell({ value, locked, onSet, onUnlock, big, readOnly }: { value: number; locked: boolean; onSet: (cents: number) => void; onUnlock: () => void; big?: boolean; readOnly?: boolean }) {
+  const money = usePacingMoney();
   const [text, setText] = useState<string | null>(null);
   if (readOnly) return <span className={cn("tabular-nums", big && "font-display text-2xl")}>{money(value)}</span>;
   const commit = () => {
@@ -58,6 +59,7 @@ const defaults = (year: number, last: number): PlanChoices => ({
 });
 
 export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }: { year: number; fyStart: number; saved: PlanChoices | null; roster: Roster; canEdit: boolean; onDone: () => void }) {
+  const money = usePacingMoney();
   // The fiscal year's months in order: its first is the month it starts in.
   const monthNames = CALENDAR.map((_, i) => CALENDAR[(i + fyStart - 1) % 12]);
   const name = (fy: number) => fiscalYearName(fy, fyStart);

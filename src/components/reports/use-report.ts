@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceMoney } from "../records/money";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "convex/react";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -40,12 +41,13 @@ export function useReportDescriptions(spec: Pick<ReportSpec, "object" | "groupBy
 
 /** A run result as people read it, labelled from the result's own spec. */
 export function usePresented(result: RunResult | null): Presented | null {
+  const { currency } = useWorkspaceMoney();
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const { desc, relations, keyDescs } = useReportDescriptions(result?.spec ?? null);
   if (!result) return null;
   const s = result.spec;
   const keyFields = s.groupBy.map((g, i) => info(keyDescs[i], g.field));
-  return present(s, result, keyFields, s.measures.map((m) => (m.field ? info(desc, m.field) : undefined)), team ?? [], s.groupBy.map((g) => relations.find((r) => r.via === g.via)?.label));
+  return present(s, result, keyFields, s.measures.map((m) => (m.field ? info(desc, m.field) : undefined)), team ?? [], s.groupBy.map((g) => relations.find((r) => r.via === g.via)?.label), currency);
 }
 
 type RunArgs = { reportId: Id<"reports"> } | { spec: ReportSpec };

@@ -49,16 +49,19 @@ export function waterfall(
 }
 
 /**
- * A waterfall's values as text: money (in cents) as dollars, a fraction as a percent, else a number. Full money keeps
+ * A waterfall's values as text: money (in cents) in workspace currency, a fraction as a percent, else a number. Full money keeps
  * its cents, as the KPI figures do; `compact` abbreviates.
  */
-export function waterfallFigure(format: string | undefined, compact: boolean) {
-  const n = new Intl.NumberFormat("en-US", compact ? { notation: "compact", maximumFractionDigits: 1 } : { maximumFractionDigits: 2 });
-  const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export function waterfallFigure(format: string | undefined, compact: boolean, currency = "USD") {
+  const n = new Intl.NumberFormat("en-US", compact ? { notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 } : { maximumFractionDigits: 2 });
+  const money = new Intl.NumberFormat("en-US", {
+    style: "currency", currency,
+    ...(compact ? { notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  });
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   return (v: number) => {
     const sign = v < 0 ? "−" : "", a = Math.abs(v);
-    if (format === "money") return `${sign}$${(compact ? n : money).format(a / 100)}`;
+    if (format === "money") return `${sign}${money.format(a / 100)}`;
     return `${sign}${format === "percent" ? pct.format(a) : n.format(a)}`;
   };
 }

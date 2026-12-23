@@ -13,7 +13,7 @@ import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useUrlState } from "@/lib/url-state";
 import { getErrorMessage } from "@/lib/utils";
 import { Board } from "./dashboard-view";
-import { money } from "./pacing-chart";
+import { usePacingMoney } from "./pacing-chart";
 import { fiscalYearName } from "../../../modules/kernel/pacing";
 import { PacingView } from "./pacing-view";
 
@@ -32,6 +32,7 @@ const FIXED_PAGES = [
  * never splits into a second navigator. `?d=` opens a dashboard; `?view=targets`, the old address of the targets editor, opens it in Settings.
  */
 export function ReportsHome() {
+  const money = usePacingMoney();
   const [url, setUrl] = useUrlState({ d: "", view: "" });
   const router = useRouter();
   const current = useQuery(api.targets.get, {});

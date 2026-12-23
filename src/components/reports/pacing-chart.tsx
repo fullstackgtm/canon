@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceMoney } from "../records/money";
 import { useEffect, useRef, useState } from "react";
 import { targetLine, type Grain, type Period, type TargetShape } from "../../../modules/kernel/pacing";
 import { AXIS, GRID, SERIES } from "./report-chart";
@@ -9,12 +10,19 @@ export { SERIES };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** Cents as people read them: $1.24M, $412k, $950. */
-export function money(cents: number): string {
+export function money(cents: number, currency: string): string {
   const n = cents / 100;
-  if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
-  if (Math.abs(n) >= 1e3) return `$${Math.round(n / 1e3)}k`;
-  return `$${Math.round(n)}`;
+  const millions = Math.abs(n) >= 1e6;
+  const thousands = Math.abs(n) >= 1e3;
+  const digits = millions ? 2 : 0;
+  const value = n / (millions ? 1e6 : thousands ? 1e3 : 1);
+  return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value)
+    + (millions ? "M" : thousands ? "k" : "");
+}
+
+export function usePacingMoney() {
+  const { currency } = useWorkspaceMoney();
+  return (cents: number) => money(cents, currency);
 }
 
 export type ChartSeries = { id: string; label: string; color: string; period: Period; line: (number | null)[]; target: number | null; current: boolean };
@@ -45,6 +53,7 @@ function labelsAt(series: ChartSeries[], x: (d: number) => number, y: (v: number
 export function PacingChart({ series, shape, curve, perSeries, grain, today }: {
   series: ChartSeries[]; shape: TargetShape; curve: (f: number) => number; perSeries: boolean; grain: Grain; today: number;
 }) {
+  const money = usePacingMoney();
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(900);
   const [hover, setHover] = useState<number | null>(null);
