@@ -67,6 +67,41 @@ test("HubSpot moves a primary company it chose, keeps one a person chose, and sa
   assert.deepEqual(w.claims(), []);
 });
 
+test("scheduled HubSpot moves only an existing ledger primary and respects a person's choice", async () => {
+  const w = world();
+  const contactStream = await w.db.insert("canonEntities", { orgId: "org", entityType: "contact" });
+  const companyStream = await w.db.insert("canonEntities", { orgId: "org", entityType: "account" });
+  const active = { lifecycle: { status: "active" }, fields: {}, orgId: "org" };
+  await w.db.insert("recordRows", { ...active, streamId: contactStream });
+  const company = await w.db.insert("recordRows", { ...active, streamId: companyStream });
+  const identity = await w.db.insert("canonExternalIds", { orgId: "org", entityId: contactStream, provider: "hubspot:contact", externalId: "hs-1" });
+  const alias = await w.db.insert("canonEntities", { orgId: "org", entityType: "contact", mergedInto: contactStream });
+  await w.db.insert("canonExternalIds", { orgId: "org", entityId: alias, provider: "hubspot:contact", externalId: "merged-alias" });
+  const move = (ref = "hs-1") => files["hubspotImport.ts"].writeLinks.handler(w.ctx(), {
+    orgId: "org", links: [{ kind: "primaryCompany", ref, contactId: "con_1", companyId: "acc_b", contactStream, companyStream }],
+  });
+  await move();
+  assert.deepEqual(await w.companies(), []);
+  await w.hubspotCompanies(["acc_a", "acc_c"]);
+  await move("merged-alias");
+  assert.deepEqual(await w.companies(), ["acc_a*", "acc_c"]);
+  await w.db.patch(company, { lifecycle: { status: "deleted" } });
+  await move();
+  assert.deepEqual(await w.companies(), ["acc_a*", "acc_c"]);
+  await w.db.patch(company, active);
+  await w.db.patch(contactStream, { mergedInto: "another-contact" });
+  await move();
+  assert.deepEqual(await w.companies(), ["acc_a*", "acc_c"]);
+  await w.db.patch(contactStream, { mergedInto: undefined });
+  await w.db.delete(identity);
+  await move("merged-alias");
+  assert.deepEqual((await w.companies()).sort(), ["acc_a", "acc_b*", "acc_c"]);
+  await w.person({ op: "makePrimary", fromId: "con_1", toId: "acc_c" });
+  await move("merged-alias");
+  assert.deepEqual((await w.companies()).sort(), ["acc_a", "acc_b", "acc_c*"]);
+  assert.deepEqual(w.claims(), ["acc_b*"]);
+});
+
 test("confirming the existing primary once keeps a later CRM change as a disagreement", async () => {
   for (const origin of ["register", "hubspot"]) for (const op of ["link", "makePrimary"]) {
     const w = world();

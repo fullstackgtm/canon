@@ -13,15 +13,15 @@ import { getCurrentUser, requireCap } from "./lib";
 import { accessFor, requireUnrestricted } from "./permissions";
 import { narrowsReads } from "./lib/access";
 
-import { edgeStore } from "./associations";
+import { edgeStore, mergedRecords } from "./associations";
 import { dealOfStream, legacyRolesOf } from "./dealCommittee";
 import { applyEdgeCommand, seedDealRoles, type EdgeCommand } from "./lib/objects/associations";
 import { DEAL_ROLES, STANDARD_OBJECTS, resolveObjectDef, type DealRole, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { ID } from "./lib/canon/identity";
-import { asEntry, asState, loadDef } from "./objects";
+import { asEntry, asState, loadDef, readStore } from "./objects";
 import { appendObservations } from "./observations";
-import { save, type SaveCommand } from "./lib/objects/write";
+import { materialize, save, type SaveCommand, WRITE_FOLD_CAP } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
 import { fieldValue, picklistOption } from "./lib/objects/validators";
 import { IMPORT_OBJECTS, nameStages, planHubspotPipelines, rawStages, retireUnnamedStages, unseenDeal, type CustomField, type ImportObject } from "./lib/hubspotImport";
@@ -210,7 +210,7 @@ export const partyRefs = internalQuery({
         ? await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first()
         : await ctx.db.query("crmContacts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first();
       const key = row ? (args.object === "account" ? (row as Doc<"crmAccounts">).domain : (row as Doc<"crmContacts">).email) : undefined;
-      return { crmId, streamId: ext ? ((await survivorOf(ctx, ext.entityId)) as string) : null, key: key?.trim().toLowerCase() || null };
+      return { crmId, streamId: ext ? await survivorOf(ctx, ext.entityId) : null, key: key?.trim().toLowerCase() || null };
     }));
   },
 });
@@ -338,7 +338,29 @@ export const retireStages = internalMutation({
   },
 });
 
+async function activeParty(ctx: QueryCtx, orgId: Id<"organizations">, stream: Id<"canonEntities">, object: "account" | "contact") {
+  const entity = await ctx.db.get(stream);
+  if (!entity || entity.orgId !== orgId || entity.entityType !== object || entity.mergedInto) return false;
+  const record = await materialize(readStore(ctx), stream, WRITE_FOLD_CAP);
+  return record?.complete && record.state.lifecycle.status === "active";
+}
+
+async function hubspotContactId(ctx: QueryCtx, orgId: Id<"organizations">, stream: Id<"canonEntities">) {
+  async function directId(entityId: Id<"canonEntities">) {
+    const ids = await ctx.db.query("canonExternalIds").withIndex("by_entityId", q => q.eq("entityId", entityId)).take(50);
+    return ids.find(id => id.provider === ID.crmContact("hubspot"))?.externalId;
+  }
+  const direct = await directId(stream);
+  if (direct) return direct;
+  for await (const child of mergedRecords(ctx, orgId, stream)) {
+    const inherited = await directId(child._id);
+    if (inherited) return inherited;
+  }
+}
+
 const linkArg = v.union(
+  v.object({ kind: v.literal("primaryCompany"), ref: v.string(), contactId: v.union(v.string(), v.null()), companyId: v.union(v.string(), v.null()),
+    contactStream: v.id("canonEntities"), companyStream: v.id("canonEntities") }),
   v.object({ kind: v.literal("companies"), ref: v.string(), contactId: v.string(), seed: v.optional(v.string()), companyIds: v.array(v.string()) }),
   v.object({ kind: v.literal("parent"), ref: v.string(), accountId: v.string(), parentId: v.string() }),
   v.object({ kind: v.literal("people"), ref: v.string(), streamId: v.string(), members: v.array(v.object({ contactId: v.string(), role: v.union(...DEAL_ROLES.map((r) => v.literal(r))) })) }),
@@ -351,7 +373,7 @@ const linkArg = v.union(
  * is already there is unchanged, so a re-run writes nothing new. Returns the HubSpot records whose edges were refused.
  */
 export const writeLinks = internalMutation({
-  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), userId: v.id("users"), links: v.array(linkArg) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), userId: v.optional(v.id("users")), links: v.array(linkArg) },
   handler: async (ctx, a) => {
     if (a.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
@@ -359,19 +381,27 @@ export const writeLinks = internalMutation({
     const out = { applied: 0, failed: [] as Array<{ ref: string; message: string }> };
     for (const l of a.links) {
       const edgeCtx = hubspotEdges(a.orgId, `hubspot:${l.ref}`, now);
+      const cmds: EdgeCommand[] = [];
       if (l.kind === "people") {
         const deal = await dealOfStream(ctx, a.orgId, l.streamId);
         if (!deal) { out.failed.push({ ref: l.ref, message: "Deal not found" }); continue; }
         await seedDealRoles(store, a.orgId, l.streamId, await legacyRolesOf(ctx, deal._id));
+        for (const m of l.members) cmds.push({ op: "setRole", dealId: l.streamId, contactId: m.contactId, role: m.role as DealRole });
+      } else if (l.kind === "parent") {
+        cmds.push({ op: "setParent", accountId: l.accountId, parentId: l.parentId });
+      } else if (l.kind === "primaryCompany") {
+        if (l.contactId && !(await store.edgesFrom(a.orgId, "contact_account", l.contactId, 1)).length) continue;
+        if (!await activeParty(ctx, a.orgId, l.contactStream, "contact") || !await activeParty(ctx, a.orgId, l.companyStream, "account")) continue;
+        if (await hubspotContactId(ctx, a.orgId, l.contactStream) !== l.ref) continue;
+        if (!l.contactId || !l.companyId) {
+          out.failed.push({ ref: l.ref, message: "Waiting for the register" });
+          continue;
+        }
+        cmds.push({ op: "link", fromId: l.contactId, toId: l.companyId, primary: true });
+      } else {
+        l.companyIds.forEach((toId, i) => cmds.push({ op: "link", fromId: l.contactId, toId, ...(i === 0 ? { primary: true } : {}) }));
+        cmds.push({ op: "keepOnly", association: "contact_account", fromId: l.contactId, toIds: l.companyIds });
       }
-      const cmds: EdgeCommand[] = l.kind === "parent"
-        ? [{ op: "setParent", accountId: l.accountId, parentId: l.parentId }]
-        : l.kind === "people"
-          ? l.members.map((m) => ({ op: "setRole" as const, dealId: l.streamId, contactId: m.contactId, role: m.role as DealRole }))
-          : [
-            ...l.companyIds.map((toId, i) => ({ op: "link" as const, fromId: l.contactId, toId, ...(i === 0 ? { primary: true } : {}) })),
-            { op: "keepOnly" as const, association: "contact_account" as const, fromId: l.contactId, toIds: l.companyIds },
-          ];
       for (const cmd of cmds) {
         const res = await applyEdgeCommand(store, edgeCtx, cmd, l.kind === "companies" ? l.seed : undefined);
         if (res.status === "invalid") {
