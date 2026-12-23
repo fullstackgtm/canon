@@ -75,7 +75,7 @@ function AutomaticMerges({ reload }: { reload: () => Promise<void> }) {
         Merge exact duplicates by itself
       </button>
       <p>Each night, Canon merges untouched copies only when the name, current company and LinkedIn profile or personal email match and no details would be lost. Every group is listed here for at least three days first. Canon merges at most 50 people in seven days, fewer in a small workspace.</p>
-      {enabled && notice && notice.plans.length > 0 && (
+      {notice && notice.plans.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">Review {notice.plans.length} {notice.plans.length === 1 ? "group" : "groups"} Canon plans to merge from {new Date(notice.after).toLocaleDateString()}</summary>
           <ul className="mt-2 max-h-60 space-y-2 overflow-auto">
@@ -176,6 +176,7 @@ function DuplicatesPage() {
   return (
     <ViewFrame
       title="Duplicates"
+      actions={[{ id: "data-health", label: "Data health", href: "/dashboard/data-health" }]}
       description="Records that look like the same company or person, strongest match first. Merge a group into one record, or mark it as not duplicates and it stays out of this list."
       controls={
         <div role="tablist" aria-label="Duplicates of" className="flex">

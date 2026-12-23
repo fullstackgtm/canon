@@ -94,6 +94,7 @@ import type * as customObjects from "../customObjects.js";
 import type * as customerHealth from "../customerHealth.js";
 import type * as dashboard from "../dashboard.js";
 import type * as dashboards from "../dashboards.js";
+import type * as dataHealth from "../dataHealth.js";
 import type * as dataModel from "../dataModel.js";
 import type * as dealChats from "../dealChats.js";
 import type * as dealCommittee from "../dealCommittee.js";
@@ -864,6 +865,7 @@ declare const fullApi: ApiFromModules<{
   customerHealth: typeof customerHealth;
   dashboard: typeof dashboard;
   dashboards: typeof dashboards;
+  dataHealth: typeof dataHealth;
   dataModel: typeof dataModel;
   dealChats: typeof dealChats;
   dealCommittee: typeof dealCommittee;

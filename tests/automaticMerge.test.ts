@@ -137,7 +137,9 @@ test("the notice limits the first run and the weekly limit counts only merges st
 
 test("nothing merges before a list named it, and the lists follow the seven-day limit", async () => {
   const orgId = "organizations:1";
-  const nightly = loadConvex(["nightlyMerges.ts"])["nightlyMerges.ts"];
+  const nightly = loadConvex(["nightlyMerges.ts"], {
+    "permissions.ts": real => ({ ...real, unrestrictedUser: async () => ({ _id: "users:1", role: "admin", orgId }) }),
+  })["nightlyMerges.ts"];
   const db = memoryDb({ organizations: [{ _id: orgId }], users: [{ _id: "users:1", isActive: true, name: "Admin", role: "admin", orgId }] });
   const groups = Array.from({ length: 30 }, (_, i) => ({ name: "Anna", survivorId: "a" + i, loserIds: ["b" + i] }));
   type State = { enabled: boolean; noticedAt?: number; notice?: { after: number; plans: typeof groups }; run: { reason?: string; merged: number } };
@@ -179,6 +181,10 @@ test("nothing merges before a list named it, and the lists follow the seven-day 
   assert.equal(db.rows("notifications").length, 2);
   assert.deepEqual(await night([], 1), [0, 10]);
   assert.deepEqual(await night([], 1, 8), [0, undefined]);
+  // Switched off and on again, a list whose date has passed starts over.
+  assert.deepEqual(await night(rest), [0, 10]);
+  for (const enabled of [false, true]) await nightly.setEnabled.handler({ db }, { enabled });
+  assert.deepEqual(await night(rest), [0, 10]);
   assert.equal(state().enabled, true);
 });
 

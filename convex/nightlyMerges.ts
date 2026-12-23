@@ -67,7 +67,8 @@ export const setEnabled = mutation({
     const state = await mergeState(ctx, org._id);
     if (state.enabled === enabled) return;
     if (state.run && state.run.phase !== "done") state.run = done(state.run, "Switched off by an admin.");
-    await saveMergeState(ctx, org._id, { ...state, enabled, resetAt: enabled ? Date.now() : state.resetAt });
+    // The list ends here. Switched on again later, its groups would merge that night without three more days on the page.
+    await saveMergeState(ctx, org._id, { ...state, enabled, notice: undefined, resetAt: enabled ? Date.now() : state.resetAt });
   },
 });
 

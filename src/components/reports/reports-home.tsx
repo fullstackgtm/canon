@@ -23,6 +23,7 @@ const TARGETS_HREF = "/dashboard/settings/targets";
 const FIXED_PAGES = [
   { name: "Revenue and forecast", href: "/dashboard/revenue" },
   { name: "Customer health", href: "/dashboard/health" },
+  { name: "Data health", href: "/dashboard/data-health" },
   { name: "Stage history and time in stage", href: "/dashboard/reports?view=stages" },
 ];
 

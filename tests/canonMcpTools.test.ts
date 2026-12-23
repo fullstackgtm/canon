@@ -43,7 +43,7 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
 
 
 const READ_ACTIONS = new Set([
-  "employmentChecks:forPerson", "employmentChecks:suggestions",
+  "dataHealth:read", "employmentChecks:forPerson", "employmentChecks:suggestions",
   "recordChanges:list",
   "csvImports:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",

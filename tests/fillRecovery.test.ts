@@ -8,7 +8,7 @@ let now = Date.now();
 let response = 503;
 const ceilings: string[] = [];
 const env: Record<string, string> = { TREG_TOKEN: "test-transport" };
-const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.ts", "researchSessions.ts", "addRecords.ts", "companyWebFacts.ts"], {
+const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.ts", "researchSessions.ts", "addRecords.ts", "companyWebFacts.ts", "dataHealth.ts"], {
   "lib.ts": m => ({ ...m, requireUser: async () => ({ _id: "users:admin", orgId, role: "admin" }), requireCap: async () => ({ orgId }) }),
   "lib/icpsInterface.ts": m => ({ ...m, readIcps: async () => { throw new Error("upgrading"); } }),
   "records.ts": (m) => ({ ...m, callerOf: async () => ({ orgId, userId: "users:admin", role: "admin", access: {} }), clientFor: () => ({
@@ -268,6 +268,8 @@ test("a newer search cancels a scheduled retry, and an empty successful search e
   assert.equal(w.queue.length, 0);
   assert.equal(w.db.rows("notifications").length, 0);
   assert.equal((w.db.rows("providerPacing")[0].fillHealth as { failures: number[] }).failures.length, 0);
+  const { page } = await w.call("internal.dataHealth.importsPage", { orgId, at: now, cursor: null }) as { page: unknown[] };
+  assert.deepEqual(structuredClone(page), ["failed", { found: false, retried: false }]);
 });
 
 test("a free source reporting a charge fails closed and notifies only the starter", async () => {

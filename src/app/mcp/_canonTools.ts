@@ -273,6 +273,13 @@ export const canonRecordTools: CanonTool[] = [
     run: (convex) => convex.action(api.canonGate.reviewQueueScoped, {}),
   },
   {
+    name: "canon_data_health", title: "Data health",
+    description: "Read workspace import outcomes, job checks and duplicates. Work emails counts people with a verified address out of everyone whose primary company is in an active ICP. Restricted roles get an access notice instead of counts. A null section is unavailable. Times are in milliseconds since epoch.",
+    inputSchema: {},
+    risk: "read",
+    run: async convex => (await convex.action(api.dataHealth.read, {})) ?? { note: "You need access to all workspace records to see data health." },
+  },
+  {
     name: "canon_hygiene_audit", title: "Hygiene audit",
     description: "Audit the synced workspace without writing. Returns totals by rule, coverage, skipped checks and up to 20 sample findings with dry-run operations. Set rule to focus the sample.",
     inputSchema: { rule: z.string().optional(), staleDealDays: z.number().int().positive().optional() },

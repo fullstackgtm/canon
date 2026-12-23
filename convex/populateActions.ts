@@ -1417,7 +1417,8 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
 }): Promise<Id<"backgroundJobs">> {
   const { orgId, sessionId, roots, title, detail, stage, starter, capMicro } = args;
   const now = Date.now();
-  const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0 };
+  // A zero says the search found no companies. Without it, Data health can't tell that from an older run that never counted them.
+  const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, accounts: 0 };
   if (capMicro !== undefined) {
     counters.cap_micro = capMicro;
     counters.spent_micro = 0;
@@ -1519,7 +1520,7 @@ export const restartFill = internalMutation({
     if (await runningFills(ctx, job.orgId, !!plan.starter && !plan.ruleId) >= MAX_RUNNING) return deferRetry(ctx, job, args.giveUpAt);
     if (run) await ctx.db.patch(run._id, { state: "collecting" });
     // Keep the task sequence monotonic across attempts. Old completion receipts remain valid.
-    const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, fillAttempt: plan.attempt + 1, nextTaskId: job.counters?.nextTaskId ?? 0 };
+    const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, accounts: 0, fillAttempt: plan.attempt + 1, nextTaskId: job.counters?.nextTaskId ?? 0 };
     await scheduleChildren(ctx, counters, { jobId, sessionId: plan.sessionId }, plan.roots);
     if (plan.sessionId && !plan.staged) await ctx.db.patch(plan.sessionId, { contactsNote: "Trying the search again…", updatedAt: now });
     await ctx.db.patch(jobId, {
