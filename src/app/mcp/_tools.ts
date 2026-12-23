@@ -33,6 +33,7 @@ export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } 
   tokens never do.
 - REST: ${siteUrl()}/api/v1, with the same paired token. Its OpenAPI
   document is ${siteUrl()}/api/v1/openapi.json.
+- What changed since you last looked: canon_changes, or GET /api/v1/changes.
 - No browser where you run: pair with the device flow. A person approves
   your code in any browser. Steps: ${siteUrl()}/auth.md`;
   return `# CanonCRM

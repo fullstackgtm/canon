@@ -9,6 +9,8 @@ import { z } from "zod";
 import { AGENT_SOURCES } from "../../../../convex/lib/canon/gate.ts";
 import { JOB_KINDS } from "../../../../convex/lib/objects/methods.ts";
 import { DEAL_ROLES } from "../../../../convex/lib/objects/registry.ts";
+import { CHANGES_DEFAULT, CHANGES_MAX } from "../../../../convex/lib/recordChanges.ts";
+import { RECORD_EVENTS } from "../../../../convex/lib/recordWebhooks.ts";
 import { LIST_LIMIT_MAX } from "../../../../convex/lib/objects/listSpec.ts";
 import { FILTER_OPS, REPORT_BUCKETS } from "../../../../modules/kernel/reportLanguage.ts";
 import { V1_ERROR_CODES, V1Error, type V1ErrorCode } from "./_lib.ts";
@@ -44,6 +46,14 @@ export const GROUP_QUERY: readonly QueryParam[] = [
 
 export const VERSION_QUERY: readonly QueryParam[] = [
   { name: "expectedVersion", schema: z.string().regex(/^\d+$/), message: "expectedVersion must be a non-negative integer", description: "Fail with 409 instead of acting when the record has moved past this version." },
+];
+
+export const CHANGES_QUERY: readonly QueryParam[] = [
+  { name: "cursor", schema: z.string().min(1), message: "cursor must be the cursor of an earlier answer", description: "The `cursor` of the previous answer. Without one the feed starts from now." },
+  { name: "from", schema: z.enum(["start"]), message: "from must be start", description: "Without a cursor: `start` reads the whole history." },
+  { name: "limit", schema: z.string().regex(/^\d+$/), message: "limit must be a whole number", description: `Changes read per page, 1 to ${CHANGES_MAX}; ${CHANGES_DEFAULT} by default.` },
+  { name: "objects", schema: z.string().min(1), message: "objects must be comma-separated object names", description: "Only these objects, comma-separated." },
+  { name: "events", schema: z.string().min(1), message: `events must be comma-separated: ${RECORD_EVENTS.join(", ")}`, description: `Only these events, comma-separated: ${RECORD_EVENTS.map((e) => `\`${e}\``).join(", ")}.` },
 ];
 
 /** The values of `params` named in `spec`, each checked against its pattern; an unknown name is refused when `strict`. */
@@ -211,6 +221,26 @@ export const ObjectsBody = z.object({
   })),
 });
 
+export const ChangesBody = z.object({
+  data: z.array(z.object({
+    event: z.enum(RECORD_EVENTS),
+    object: z.string(),
+    id: z.string().describe("The id the record routes take, for an object they serve: a link (`association`) and an archived custom object have none"),
+    changedFields: z.array(z.string()),
+    values: z.record(z.string(), z.unknown()).describe("The new value of each changed field; empty for a delete or restore"),
+    version: z.number().describe("The record's version after the change. Order one record's changes by it"),
+    at: z.string(),
+    seq: z.number(),
+    shard: z.number(),
+    eventId: z.string().describe("Unique in the workspace, and the same as the record webhook's"),
+    by: z.record(z.string(), z.unknown()).describe("Who made the change: a user, an agent, a connector or Canon"),
+    via: z.string().optional().describe("The agent connection it was made through"),
+    mine: z.boolean().describe("Made by the caller, through the agent connection that is reading"),
+  })),
+  cursor: z.string().describe("Pass it back to read what happens next. Keep it even when `data` is empty"),
+  hasMore: z.boolean().describe("More changes are ready now. A page can be empty while this is true"),
+});
+
 /** A relationship route's answer: `data` is what the Convex function behind it returns. */
 export const DataBody = z.object({ data: z.unknown() });
 
@@ -346,6 +376,7 @@ export const OPERATIONS: readonly Operation[] = [
     responses: { 200: JobBody }, errors: ["not_found"], undescribed: "A job's `result`: its fields depend on its `kind`.",
   },
   { id: "salesforceSpotCheck", route: "salesforce/spot-check", method: "post", summary: "What Canon holds for imported Salesforce records", stability: "preview", since: "2026-10-10", body: SpotCheckBody, responses: { 200: DataBody }, errors: ["invalid_request"], undescribed: UNDESCRIBED_DATA },
+  { id: "changes", route: "changes", method: "get", summary: "What changed since a cursor", stability: "preview", since: "2026-12-22", tag: "Changes", query: CHANGES_QUERY, responses: { 200: ChangesBody }, errors: ["invalid_request"] },
   { id: "objects", route: "objects", method: "get", summary: "The workspace's objects and their fields", stability: "preview", since: "2026-11-09", responses: { 200: ObjectsBody }, errors: [] },
   { id: "openapi", route: "openapi.json", method: "get", summary: "This document, for the caller's workspace", stability: "preview", since: "2026-11-09", responses: { 200: z.record(z.string(), z.unknown()) }, errors: [] },
   {

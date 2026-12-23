@@ -397,7 +397,7 @@ leaves the document, so the document cannot drift from the API.
 
 Each operation carries `x-stability`. `stable` marks what this page
 documents; `preview` marks what may still change (the Salesforce spot check,
-workspace export and import, methods and jobs, and the two documents
+workspace export and import, methods and jobs, the change feed, and the two documents
 themselves).
 `x-canon-undescribed` lists what is not described yet. The relationship
 routes' `data` is the Convex function's answer and has no declared shape
@@ -420,6 +420,49 @@ Use the API from your own code: a sync job, a form, an integration that
 reads and writes records on a schedule. Use `/mcp` for an agent. Its tools
 cover these operations and more (research, plays, reports), describe
 themselves, and return errors an agent can act on.
+
+## Change feed
+
+`GET /api/v1/changes`, and the `canon_changes` tool on `/mcp`, answer what
+changed since a cursor. Use them where a webhook can't reach: an agent in a
+terminal or a sandbox has no public URL. A webhook tells you sooner.
+
+```sh
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/changes"                   # start from now
+curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/changes?cursor=v1.k57..."  # what happened since
+```
+
+The answer is `{ "data": [...], "cursor": "...", "hasMore": false }`; the tool
+calls the list `changes`. Keep the
+cursor, even when `data` is empty, and pass it next time. While `hasMore` is true, ask
+again at once; a page can be empty then, because `limit` (1 to 200, 100 by
+default) counts the changes read, before the ones you may not see or did not ask
+for are left out. `from=start` reads the whole history. `objects` and `events`
+take comma-separated names.
+
+Each change is a webhook's body (below), with the same `eventId`, and also says
+who made it: `by`, the agent connection it came through (`via`), and `mine`,
+true when you made it through the connection that is reading. Skip `mine` to avoid reacting to
+your own work.
+
+What to expect:
+
+- Your role decides what you see. Records and fields it hides are left out. For
+  a role that sees part of the workspace, a record that leaves its sight sends
+  no event, and a deletion may not appear.
+- One record's changes come in order. Changes to different records may not;
+  sort by `at` if it matters.
+- Merges, and proposals waiting for review, are not events. An accepted
+  proposal is. A company or person in the market that nobody has worked has no
+  history, so it doesn't appear.
+- Links between records (`association`) go only to a role that sees
+  the whole workspace. `/api/v1/records` doesn't serve them, so their `id`
+  can't be looked up there; nor can an archived custom object's.
+- `id` is the id the record routes and lists use, also for a company or person a
+  CRM brought in.
+- If a page fails because its records are very large, ask with a smaller `limit`.
+- A cursor belongs to one workspace and its history. If the workspace's data is
+  cleared, its old cursors are refused: read the records again and start a new one.
 
 ## Webhooks
 

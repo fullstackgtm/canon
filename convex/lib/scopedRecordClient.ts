@@ -26,6 +26,7 @@ import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, type OwnerScop
 import { accountCriterionFields, personCriterionFields } from "./icpCriteria.ts";
 import type { AccountsFilter } from "./recordContract.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
+import { sha256Hex } from "./webCrypto.ts";
 
 /** The contract whose legacy account and contact lists honour a visibility scope; an older service would ignore it. */
 const SCOPE_CONTRACT = "1.29.0";
@@ -81,6 +82,34 @@ export async function visibleValues(client: RecordClient, ws: string, object: "a
 
 /** Which of `domains` name a company `client` sees (lowercased): signals and heat are keyed by a company's domain. */
 export const visibleDomains = (client: RecordClient, ws: string, domains: readonly string[]) => visibleValues(client, ws, "account", "domain", domains);
+
+/** A company or person known by its stream alone, with the domains or emails it holds. */
+export type StreamRef = { object: "account" | "contact"; stream: string; keys: string[] };
+
+/**
+ * The register ids of streams Convex knows none for: a CRM brought the record first, and the projector made or matched
+ * its row, which names the stream. The row is found by the domain or email it was matched on, else by the id the service
+ * gives a row that has neither (services/record-service/src/register.ts idFor), live or archived. A stream not projected
+ * yet is left out. For the bare client: who may see the record is judged before.
+ */
+export async function registerIdsOfStreams(client: RecordClient, ws: string, refs: readonly StreamRef[]): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const object of ["account", "contact"] as const) {
+    for (const field of [object === "account" ? "domain" : "email", "id"]) {
+      for (const deleted of [false, true]) {
+        const missing = refs.filter((r) => r.object === object && !found.has(r.stream));
+        const values = [...new Set(field === "id"
+          ? await Promise.all(missing.map(async (r) => `${object === "account" ? "acc" : "con"}_s_${(await sha256Hex(r.stream)).slice(0, 20)}`))
+          : missing.flatMap((r) => r.keys))];
+        for (let i = 0; i < values.length; i += LIST_LIMIT_MAX) {
+          const page = await client.listRegister(ws, object, { fields: [], skipCount: true, filter: [{ field, op: "in", value: values.slice(i, i + LIST_LIMIT_MAX) }], limit: LIST_LIMIT_MAX, ...(deleted ? { deleted } : {}) });
+          for (const row of page.rows) if (row.stream) found.set(row.stream, row.id);
+        }
+      }
+    }
+  }
+  return found;
+}
 
 /** A company or person a Convex query could not judge (permissions.ts sightJudge): its record-service id, or a company's domain. */
 export type Pending = { object: "account" | "contact"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };

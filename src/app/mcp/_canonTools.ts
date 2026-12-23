@@ -26,6 +26,8 @@ import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
 import { allRejected, ran, refusedValue, saved, type Why } from "./_outcome.ts";
 import { editParty } from "./_partyEdit.ts";
+import { CHANGES_MAX } from "../../../convex/lib/recordChanges.ts";
+import { RECORD_EVENTS } from "../../../convex/lib/recordWebhooks.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
 import { MODULE_OBJECT } from "../../../modules/kernel/objects.ts";
 
@@ -334,6 +336,19 @@ export const canonRecordTools: CanonTool[] = [
     inputSchema: { q: z.string().min(1).max(200), objects: z.array(listedObject).optional(), limit: z.number().int().min(1).max(50).optional() },
     risk: "read",
     run: (convex, args) => convex.action(api.objects.search, args as never),
+  },
+  {
+    name: "canon_changes", title: "Record changes",
+    description: "What changed in the workspace's records since a cursor: created, updated, deleted and restored records with their changed fields and who made each change (mine: true for your own). Call once without a cursor to start from now, or with from \"start\" for the whole history; pass the answer's cursor next time, and call again at once while hasMore is true. A page can be empty while hasMore is true. One record's changes come in order; different records' may not. Merges and changes waiting for review are not included.",
+    inputSchema: {
+      cursor: z.string().optional().describe("The cursor of the previous answer, unchanged"),
+      from: z.literal("start").optional().describe("Without a cursor: read the whole history"),
+      limit: z.number().int().min(1).max(CHANGES_MAX).optional(),
+      objects: z.array(z.string()).min(1).optional().describe("Only these objects, by apiName"),
+      events: z.array(z.enum(RECORD_EVENTS)).min(1).optional(),
+    },
+    risk: "read",
+    run: (convex, args) => convex.action(api.recordChanges.list, args as never),
   },
   {
     name: "canon_get_record", title: "Get record",

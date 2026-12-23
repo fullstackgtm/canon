@@ -53,6 +53,9 @@
       "name": "Relationships"
     },
     {
+      "name": "Changes"
+    },
+    {
       "name": "Jobs"
     },
     {
@@ -10809,6 +10812,158 @@
         "x-canon-undescribed": "`data` is what the Convex function behind the route returns; it has no declared validator yet."
       }
     },
+    "/changes": {
+      "get": {
+        "operationId": "changes",
+        "summary": "What changed since a cursor",
+        "tags": [
+          "Changes"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/changes.cursor"
+          },
+          {
+            "$ref": "#/components/parameters/from"
+          },
+          {
+            "$ref": "#/components/parameters/changes.limit"
+          },
+          {
+            "$ref": "#/components/parameters/objects"
+          },
+          {
+            "$ref": "#/components/parameters/events"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "event": {
+                            "type": "string",
+                            "enum": [
+                              "record.created",
+                              "record.updated",
+                              "record.deleted",
+                              "record.restored"
+                            ]
+                          },
+                          "object": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string",
+                            "description": "The id the record routes take, for an object they serve: a link (`association`) and an archived custom object have none"
+                          },
+                          "changedFields": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "values": {
+                            "type": "object",
+                            "additionalProperties": {},
+                            "description": "The new value of each changed field; empty for a delete or restore"
+                          },
+                          "version": {
+                            "type": "number",
+                            "description": "The record's version after the change. Order one record's changes by it"
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "seq": {
+                            "type": "number"
+                          },
+                          "shard": {
+                            "type": "number"
+                          },
+                          "eventId": {
+                            "type": "string",
+                            "description": "Unique in the workspace, and the same as the record webhook's"
+                          },
+                          "by": {
+                            "type": "object",
+                            "additionalProperties": {},
+                            "description": "Who made the change: a user, an agent, a connector or Canon"
+                          },
+                          "via": {
+                            "description": "The agent connection it was made through",
+                            "type": "string"
+                          },
+                          "mine": {
+                            "type": "boolean",
+                            "description": "Made by the caller, through the agent connection that is reading"
+                          }
+                        },
+                        "required": [
+                          "event",
+                          "object",
+                          "id",
+                          "changedFields",
+                          "values",
+                          "version",
+                          "at",
+                          "seq",
+                          "shard",
+                          "eventId",
+                          "by",
+                          "mine"
+                        ]
+                      }
+                    },
+                    "cursor": {
+                      "type": "string",
+                      "description": "Pass it back to read what happens next. Keep it even when `data` is empty"
+                    },
+                    "hasMore": {
+                      "type": "boolean",
+                      "description": "More changes are ready now. A page can be empty while this is true"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "cursor",
+                    "hasMore"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          },
+          "500": {
+            "$ref": "#/components/responses/500"
+          },
+          "503": {
+            "$ref": "#/components/responses/503"
+          }
+        },
+        "x-stability": "preview",
+        "x-since": "2026-12-22"
+      }
+    },
     "/objects": {
       "get": {
         "operationId": "objects",
@@ -16580,6 +16735,53 @@
         "in": "query",
         "required": true,
         "description": "The record's register id",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "changes.cursor": {
+        "name": "cursor",
+        "in": "query",
+        "description": "The `cursor` of the previous answer. Without one the feed starts from now.",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "from": {
+        "name": "from",
+        "in": "query",
+        "description": "Without a cursor: `start` reads the whole history.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "start"
+          ]
+        }
+      },
+      "changes.limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Changes read per page, 1 to 200; 100 by default.",
+        "schema": {
+          "type": "string",
+          "pattern": "^\\d+$"
+        }
+      },
+      "objects": {
+        "name": "objects",
+        "in": "query",
+        "description": "Only these objects, comma-separated.",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "events": {
+        "name": "events",
+        "in": "query",
+        "description": "Only these events, comma-separated: `record.created`, `record.updated`, `record.deleted`, `record.restored`.",
         "schema": {
           "type": "string",
           "minLength": 1
