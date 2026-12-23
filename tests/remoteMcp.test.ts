@@ -133,11 +133,12 @@ test("MCP and REST never give Convex a session longer than the pairing", async t
   };
   t.after(() => { process.env = previous; });
   const expiresAt = Date.now() + 60_000;
+  let readOnly = false;
   const expiries = new Map<string, number>();
   t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
     const { path } = JSON.parse(String(init.body));
     const answer = (value: unknown) => Response.json({ status: "success", value, logLines: [] });
-    if (path === "agentIdentity:resolveCliToken") return answer({ clerkUserId: "ada", clerkOrgId: "acme", cliTokenId: "paired", expiresAt });
+    if (path === "agentIdentity:resolveCliToken") return answer({ clerkUserId: "ada", clerkOrgId: "acme", cliTokenId: "paired", expiresAt, readOnly });
     const payload = new Headers(init.headers).get("authorization")?.split(".")[1];
     if (payload) expiries.set(path, JSON.parse(Buffer.from(payload, "base64url").toString()).exp);
     return answer(path === "users:me" ? { _id: "ada", orgId: "acme" } : null);
@@ -153,5 +154,33 @@ test("MCP and REST never give Convex a session longer than the pairing", async t
   await rest(new Request("http://localhost/api/v1", { headers }), { params: Promise.resolve({}) });
   for (const path of ["agentConnections:record", "agentIdentityData:whoami", "users:me"]) {
     assert.equal(expiries.get(path), Math.floor(expiresAt / 1000), path);
+  }
+
+  const write = () => mcpPost(new Request("http://localhost/mcp?approval=agent", {
+    method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: {
+      name: "canon_feedback", arguments: { category: "other", message: "example" },
+    } }),
+  }));
+  const record = (method: string) => rest(new Request("http://localhost/api/v1", { headers, method }), { params: Promise.resolve({}) });
+  readOnly = true;
+  assert.equal((await record("GET")).status, 200);
+  assert.equal((await record("POST")).status, 403);
+  const { POST: spotCheck } = await import("../src/app/api/v1/salesforce/spot-check/route.ts");
+  const post = () => new Request("http://localhost/api/v1", { method: "POST", headers, body: "{}" });
+  assert.equal((await spotCheck(post(), { params: Promise.resolve({}) })).status, 400, "a POST read reaches validation");
+  const { POST: hubspot } = await import("../src/app/hubspot/[...path]/route.ts");
+  for (const suffix of ["search", "batch/read", "batch/create", "batch/archive"]) {
+    expiries.delete("users:me");
+    await hubspot(post(), { params: Promise.resolve({ path: ("crm/v3/objects/contacts/" + suffix).split("/") }) });
+    assert.equal(expiries.has("users:me"), suffix === "search" || suffix === "batch/read", suffix);
+  }
+  assert.match(await (await write()).text(), /read-only/i);
+  assert.ok(!expiries.has("agentFeedback:submit"));
+  readOnly = false;
+  assert.equal((await record("POST")).status, 200);
+  await (await write()).text();
+  assert.ok(expiries.has("agentFeedback:submit"));
+  for (const query of ["workspace=", "workspace=one&workspace=two"]) {
+    assert.equal((await mcpPost(new Request("http://localhost/mcp?" + query, { method: "POST", headers }))).status, 400);
   }
 });

@@ -161,7 +161,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_whoami", title: "Current user",
-    description: "The member, role, workspace and agent for this connection. approvalMode is the workspace default for dangerous calls. Only automatic runs without waiting, and individual tools can have overrides.",
+    description: "The member, role, workspace and agent for this connection. workspaces lists active memberships by id. access and approvalMode reflect this connection. expiresAt is the pairing expiry in milliseconds. Only automatic runs without waiting, and individual tools can have overrides.",
     inputSchema: {},
     outputSchema: z.looseObject({
       _id: z.string().optional(), _creationTime: z.number().optional(),
@@ -170,6 +170,8 @@ export const canonRecordTools: CanonTool[] = [
       isActive: z.boolean().optional(), createdAt: z.number().optional(),
       capabilities: z.array(z.string()).optional(),
       workspaceName: z.string().nullable().optional(), agentName: z.string().nullable().optional(),
+      workspaces: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
+      access: z.enum(["readOnly", "readWrite"]).optional(), expiresAt: z.number().nullable().optional(), renews: z.boolean().optional(),
       approvalMode: z.enum(["automatic", "agent", "elicitation", "browser"]).optional(),
       found: z.literal(false).optional(), note: z.string().optional(),
     }),

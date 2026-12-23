@@ -96,6 +96,16 @@ async function outcome(db: Db, ref: string, args: Record<string, unknown>): Prom
 
 test("a member turned off on the Team page can't use their paired token on any path", async () => {
   const db = workspace();
+  await db.patch("tok-bo-acme", { approvals: "automatic" });
+  await db.patch("tok-ada", { approvals: "ask" });
+  await db.patch("tok-bo-beta", { approvals: "automatic" });
+  for (const cliToken of [T.boAcme, T.ada]) {
+    for (const ref of ["cliAuthActions.mintProviderToken", "cliPatchPlanActions.reportLifecycle", "cliPatchPlanActions.claimApply"]) {
+      await assert.rejects(call(db, undefined, ref, { cliToken, provider: "hubspot", status: "approved" }), /Run without asking/);
+    }
+  }
+  await db.patch("tok-ada", { approvals: undefined });
+  await db.patch("tok-bo-acme", { approvals: undefined });
   // Before: every path accepts Bo's token, and the provider mint hands over the workspace's CRM token.
   assert.equal((await call(db, undefined, "cliAuthActions.mintProviderToken", { cliToken: T.boAcme, provider: "hubspot" })).accessToken, "fake-hubspotActions-token");
   await setActive(db, "bo", false);
@@ -145,6 +155,7 @@ test("a paired bearer can revoke only itself and revoked tokens count as failed 
   assert.ok(await auth(T.boAcme));
   assert.equal((await revoke()).status, 401);
   assert.equal((await revoke("fsgtm_unknown")).status, 401);
+  await db.patch("tok-bo-acme", { access: "readOnly" });
   const response = await revoke(T.boAcme);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");

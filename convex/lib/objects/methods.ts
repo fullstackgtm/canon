@@ -377,6 +377,7 @@ const holds = (caller: MethodCaller, cap: Capability) => can(caller.member, cap)
 /** Whether the caller's role may run the method on its object at all, or why not. */
 export function admitMethod(caller: MethodCaller, { object, decl }: Pick<Method, "object" | "decl"> & Partial<Method>): string | null {
   const { access } = caller;
+  if (decl.kind === "write" && access.readOnly) return "This agent has read-only access.";
   if (decl.kind === "write" && access.preview) return `You are viewing as ${access.preview.asName}: changes are off until you exit the preview`;
   if (!may(access, object, decl.access.may)) return `Your role cannot ${decl.access.may} ${object} records`;
   // A record the role cannot read is one it never finds, whatever else it may do to it.

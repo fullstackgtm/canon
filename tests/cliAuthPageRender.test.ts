@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createElement, type ElementType, type Key, type ReactNode } from "react";
-import { jsx, jsxs } from "react/jsx-runtime";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
@@ -28,14 +28,18 @@ test("CLI decisions require the requester for the entered code, including keyboa
   const stubs: Record<string, unknown> = {
     ...SAFE_STUBS,
     "@/lib/cliPairing": cliPairing,
-    "react/jsx-runtime": { jsx: capture(jsx), jsxs: capture(jsxs) },
+    "react/jsx-runtime": { Fragment, jsx: capture(jsx), jsxs: capture(jsxs) },
     "next/navigation": { useSearchParams: () => new URLSearchParams("code=ABCD-2345") },
     "convex/react": {
       useMutation: () => (args: object) => { decisions.push({ ...args }); return { orgName: "Test" }; },
-      useQuery: (query: string) => query === "list" ? [] : pairing,
+      useQuery: (query: string) => query === "list" ? [] : query === "describe" ? pairing : null,
     },
-    "../../../../convex/_generated/api": { api: { cliAuth: { list: "list", revoke: "revoke", describe: "describe", approve: "approve" } } },
-    "@/components/agent-permissions": { AgentPermissions: () => null },
+    "../../../../convex/_generated/api": { api: { users: { me: "me" }, mcpApprovals: { policy: "policy" }, cliAuth: { list: "list", revoke: "revoke", describe: "describe", approve: "approve" } } },
+    "@/components/ui/select": { SelectField: () => null },
+    "@/components/approval-review": { actionLabel: String },
+    "../../../../convex/lib/capabilities": { can: () => false },
+    "@/lib/toast": { toast: {} },
+    "next/link": { default: "a" },
     "../settings/settings-ui": { SettingsTabs: () => null },
     "@/components/dashboard": { ViewFrame: ({ children }: { children?: ReactNode }) => children },
   };

@@ -1,6 +1,7 @@
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
 import { computeHealth } from "../engine/src/healthScore.ts";
+import { renewalExpiry } from "../convex/lib/agents/attribution.ts";
 import { boundedValue } from "../engine/src/patchPlanWire.ts";
 import { apply as configApply, empty as configEmpty, liveDocument as configLive, transition as configTransition } from "../convex/lib/configLedger/core.ts";
 import { verifiedPricing, websiteRefreshPatch } from "../convex/lib/offerings.ts";
@@ -1008,5 +1009,20 @@ test("an offering refresh writes a price only when the cited capture contains it
     const findings = verifiedPricing(response, captures);
     const patch = websiteRefreshPatch({}, findings, tc.draw(gs.booleans()));
     assert.deepEqual(patch.values, exact === (cited === 0) ? { startingPrice: price } : {});
+  }, settings);
+});
+
+test("pairing use can extend only a live renewing token, never beyond its first year", () => {
+  const day = 86_400_000;
+  hegel.test(tc => {
+    const expiresAt = tc.draw(gs.integers({ minValue: 90, maxValue: 365 })) * day;
+    const now = tc.draw(gs.integers({ minValue: 0, maxValue: 370 })) * day;
+    const renews = tc.draw(gs.booleans());
+    const revokedAt = tc.draw(gs.booleans()) ? 0 : undefined;
+    const next = renewalExpiry({ createdAt: 0, expiresAt, revokedAt, renews }, now)!;
+    assert.ok(next >= expiresAt && next <= 365 * day);
+    if (!renews || revokedAt !== undefined || now >= expiresAt) assert.equal(next, expiresAt);
+    else if (next > expiresAt) assert.equal(next, Math.min(now + 90 * day, 365 * day));
+    else assert.ok(next >= now + 90 * day || next === 365 * day);
   }, settings);
 });

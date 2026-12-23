@@ -4,6 +4,7 @@
  * it and enrolls audiences into it; the worker (convex/linkedinWorker.ts)
  * sends within the account's limits.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ACTIVE_WITHIN_DAYS_CHOICES, ACTIVE_WITHIN_DAYS_DEFAULT, validActiveWithinDays } from "./lib/linkedin/activity";
 import { plannedPlayStep, playOf } from "./dealPlays";
 import { mergedAwayEntity } from "./lib/mergedAway";
@@ -376,6 +377,7 @@ export const previewEnroll = action({
 export const enroll = action({
   args: { cadenceId: v.id("linkedinCadences"), audienceId: v.id("audiences"), expectToEnroll: v.number() },
   handler: async (ctx, args): Promise<{ enrolled: number; skipped: number }> => {
+    await requireWritableAgent(ctx);
     const p = await plan(ctx, args.cadenceId, args.audienceId);
     if (p.caller.access?.preview) throw new ConvexError("Exit the read-only preview before enrolling.");
     if (p.enroll.length !== args.expectToEnroll) throw new ConvexError(`The audience changed: ${p.enroll.length} contacts would join now, not ${args.expectToEnroll}. Preview again.`);

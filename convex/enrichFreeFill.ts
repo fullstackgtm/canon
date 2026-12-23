@@ -11,6 +11,7 @@
  * - `matchChunk`s run in parallel with the reader and each other: index lookup, SEC revenue, fills;
  * - enrichFreeFillRuns.ts merges each chunk's report into the run, which the panel subscribes to.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -233,6 +234,7 @@ async function saveMatches(ctx: ActionCtx, orgId: Id<"organizations">, matches: 
 export const coverage = action({
   args: { runKey: v.string() },
   handler: async (ctx, args): Promise<null> => {
+    await requireWritableAgent(ctx);
     const user = await signedInManager(ctx);
     // The report names companies across the whole portal: only for callers who see every record.
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "CRM coverage checks" });
@@ -296,6 +298,7 @@ export const createPlan = action({
     ({ status: "created" | "partial"; patchPlanId: Id<"patchPlans">; operations: number; more: boolean }
       | { status: "nothing_to_fill" } | { status: "incomplete" }) & { ownedByCanonField: string[]; gaps: Partial<Record<GapReason, number>> }
   > => {
+    await requireWritableAgent(ctx);
     const user = await signedInManager(ctx);
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "fill plans over the CRM" });
     const ownedByCanonField = await ctx.runQuery(internal.fieldConsolidations.ownedFields, { orgId: user.orgId });

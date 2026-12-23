@@ -51,7 +51,7 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
 
   // Marks the user as agent-connected (it unlocks the dashboard). Never fails the request.
   const recordConnection = async (who: { clerkUserId: string; clerkOrgId?: string | null; cliTokenId?: string; expiresAt?: number }, clientId: string | undefined) => {
-    const key = `${who.clerkUserId}|${clientId ?? ""}`;
+    const key = `${who.clerkUserId}|${who.clerkOrgId ?? ""}|${clientId ?? ""}`;
     const now = Date.now();
     if (now - (lastRecorded.get(key) ?? 0) < RECORD_INTERVAL_MS) return;
     const config = jwt.serviceJwtConfig();
@@ -95,10 +95,13 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
       // No bearer -> no auth info; withMcpAuth turns that into an RFC 9728
       // 401 pointing at our protected-resource metadata.
       if (!token) return undefined;
+      const ids = new URL(_request.url).searchParams.getAll("workspace");
+      const workspace = ids[0];
+      if (ids.length && (ids.length !== 1 || !workspace?.trim())) return Response.json({ error: "Supply one workspace id." }, { status: 400 });
       if (token.startsWith("fsgtm_agent_")) return undefined;
       if (token.startsWith("fsgtm_")) {
         // Paired CLI token (headless agents).
-        const who = await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token });
+        const who = await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token, workspace });
         if (!who) return undefined;
         if (!who.cliTokenId) return Response.json(
           { error: "temporarily_unavailable", error_description: jwt.PAIRING_UNAVAILABLE.message },
@@ -114,8 +117,18 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
       const info = verifyClerkToken(clerkAuth, token);
       const userId = (info?.extra as { userId?: string } | undefined)?.userId;
       if (!info || !userId) return undefined;
-      await recordConnection({ clerkUserId: userId, clerkOrgId: null }, info.clientId);
-      return { ...info, extra: { ...info.extra, clerkUserId: userId, clerkOrgId: null, researchRequest: _request } };
+      let clerkOrgId: string | null = null;
+      if (workspace !== undefined) {
+        const config = jwt.serviceJwtConfig();
+        if (!config) return undefined;
+        const convex = new ConvexHttpClient(convexUrl());
+        convex.setAuth(jwt.signServiceJwt(config, { clerkUserId: userId, clientId: info.clientId }));
+        const target = await convex.query(api.agentIdentityData.workspace, { workspaceId: workspace });
+        if (!target) return Response.json({ error: "Workspace unavailable." }, { status: 403 });
+        clerkOrgId = target.clerkOrgId;
+      }
+      await recordConnection({ clerkUserId: userId, clerkOrgId }, info.clientId);
+      return { ...info, extra: { ...info.extra, clerkUserId: userId, clerkOrgId, researchRequest: _request } };
     },
     {
       required: true,

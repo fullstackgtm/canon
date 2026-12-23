@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -31,6 +32,7 @@ export const saveChecks = internalMutation({
 export const review = action({
   args: { module: v.string(), key: v.string() },
   handler: async (ctx, a): Promise<SequencePreflight> => {
+    await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx, { read: true });
     const plan: SequenceVariablePlan = await ctx.runQuery(internal.sequenceVariables.plan, a);
     if (plan.orgId !== caller.orgId || plan.userId !== caller.userId) throw new ConvexError("Sequence reader changed.");

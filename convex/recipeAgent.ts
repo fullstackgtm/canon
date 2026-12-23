@@ -6,6 +6,7 @@
  * parser, its evals run, and its diff. It runs on the requesting person's own ChatGPT plan, never on a Canon key, and
  * refuses without one. It saves nothing: saving is the person's, in the recipe editor. The loop is lib/recipeAgent.ts.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { connectRequired } from "./lib/connectRequired";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
@@ -29,6 +30,7 @@ export const proposeEdit = action({
     object: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<Proposal & { model: string }> => {
+    await requireWritableAgent(ctx);
     const caller: ActionCaller | null = await ctx.runQuery(internal.records.callerContext, {});
     if (!caller) throw new ConvexError("Not authenticated");
     const request = args.request.trim();

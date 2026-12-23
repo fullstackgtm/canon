@@ -1,3 +1,4 @@
+import { CRM_APPROVAL_REQUIRED } from "../../../../convex/lib/agents/attribution.ts";
 import { trustedClientIp } from "../../../lib/clientIp.ts";
 import { USER_CODE_ALPHABET } from "../../../lib/cliPairing.ts";
 import { signServiceJwt } from "../../../lib/canonServiceJwt.ts";
@@ -90,6 +91,7 @@ export const INVALID_CLI_TOKEN = "Invalid or revoked CLI token";
  */
 export function invalidCliTokenResponse(error: unknown): Response | null {
   const data = error instanceof ConvexError ? error.data : undefined;
+  if (data === CRM_APPROVAL_REQUIRED) return Response.json({ error: data }, { status: 403 });
   return data === INVALID_CLI_TOKEN
     ? Response.json({ error: INVALID_CLI_TOKEN }, { status: 401 })
     : null;

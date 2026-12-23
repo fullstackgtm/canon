@@ -2,8 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, query, mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agentClientOf, requireCap, requireUser, storedAgentName } from "./lib";
-import { approvalMode, retireOverrides, workspaceMode } from "./lib/mcpApproval";
+import { agentClientOf, currentPairing, requireCap, requireUser, storedAgentName } from "./lib";
+import { type ApprovalMode, approvalMode, retireOverrides, workspaceMode } from "./lib/mcpApproval";
 
 const mode = v.union(v.literal("automatic"), v.literal("agent"), v.literal("elicitation"), v.literal("browser"));
 const idArgs = { id: v.id("pendingActions") };
@@ -65,11 +65,22 @@ export const retireApprovalKeys = internalMutation({
     return { ...totals, done: page.isDone };
   },
 });
+export async function agentPolicy(ctx: QueryCtx, user: Doc<"users">) {
+  const [policy, token] = await Promise.all([policyFor(ctx, user.orgId), currentPairing(ctx)]);
+  const mode: ApprovalMode = token?.approvals === undefined ? policy?.mode ?? "browser"
+    : token.approvals === "automatic" && user.isActive && user.role === "admin" ? "automatic" : "browser";
+  return { mode, overrides: policy?.overrides ?? {} };
+}
+
+async function modeFor(ctx: QueryCtx, user: Doc<"users">, tool: string, action?: string, requested?: ApprovalMode) {
+  return approvalMode(workspaceMode(await agentPolicy(ctx, user), tool, action), requested);
+}
+
 export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.string()), args: v.any(), argsHash: v.string(), requested: v.optional(mode), continuationHash: v.optional(v.string()), canElicit: v.optional(v.boolean()) }, handler: async (ctx, args) => {
   const user = await requireUser(ctx);
   const clientId = await agentClientOf(ctx);
   if (!clientId) throw new ConvexError("An MCP connection is required.");
-  let effective = approvalMode(workspaceMode(await policyFor(ctx, user.orgId), args.tool, args.action), args.requested);
+  let effective = await modeFor(ctx, user, args.tool, args.action, args.requested);
   if (effective === "elicitation" && (!args.canElicit || !args.continuationHash)) effective = "browser";
   if (effective === "automatic") return null;
   if (JSON.stringify(args.args).length > 100000) throw new ConvexError("Approval arguments exceed 100 KB.");
@@ -85,7 +96,7 @@ export const hold = mutation({ args: { tool: v.string(), action: v.optional(v.st
 export const restMode = query({ args: { tool: v.string(), action: v.optional(v.string()) }, handler: async (ctx, { tool, action }) => {
   if (!await ctx.auth.getUserIdentity() || !await agentClientOf(ctx)) return "automatic" as const;
   const user = await requireUser(ctx);
-  return workspaceMode(await policyFor(ctx, user.orgId), tool, action);
+  return modeFor(ctx, user, tool, action);
 } });
 async function visibleApproval(ctx: QueryCtx, { continuationHash: _proof, ...row }: Doc<"pendingActions">) {
   return { ...row, agentName: await storedAgentName(ctx, row.orgId, row.userId, row.clientId) };
@@ -122,7 +133,7 @@ export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), 
   const row = await own(ctx, id);
   if (await agentClientOf(ctx) !== row.clientId) throw new ConvexError("Confirm through the original MCP client.");
   if (row.expiresAt <= Date.now()) throw new ConvexError("Approval expired; submit a new call.");
-  const effective = approvalMode(approvalMode(workspaceMode(await policyFor(ctx, row.orgId), row.tool, row.action), row.mode), requested);
+  const effective = await modeFor(ctx, await requireUser(ctx), row.tool, row.action, approvalMode(row.mode, requested));
   if (row.mode === "elicitation") {
     if (!continuationHash || continuationHash !== row.continuationHash || typeof approve !== "boolean" || row.status !== "pending") throw new ConvexError("Invalid approval continuation.");
     if (effective === "browser") throw new ConvexError("Browser approval is now required; submit a new call.");

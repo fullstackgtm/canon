@@ -52,7 +52,7 @@ const bearer = (request: Request) => request.headers.get("authorization")?.match
  * A client acting as the token's user, and the keys the rate limits count it under, or a V1Error. A request
  * without a token is the demo user on a local stack only.
  */
-export async function authorize(request: Request, env: Record<string, string | undefined> = process.env): Promise<{ client: V1Client; credential: string; workspace: string }> {
+export async function authorize(request: Request, env: Record<string, string | undefined> = process.env, kind: RateKind = request.method === "GET" ? "read" : "write"): Promise<{ client: V1Client; credential: string; workspace: string }> {
   const url = env.NEXT_PUBLIC_CONVEX_URL;
   if (!url) throw new V1Error("not_configured", "NEXT_PUBLIC_CONVEX_URL is not configured");
   const client = new ConvexHttpClient(url);
@@ -65,6 +65,7 @@ export async function authorize(request: Request, env: Record<string, string | u
   if (token.startsWith("fsgtm_")) {
     const who = await client.action(api.agentIdentity.resolveCliToken, { cliToken: token });
     if (!who) throw new V1Error("unauthorized", "Unknown or revoked token");
+    if (who.readOnly && kind !== "read") throw new V1Error("forbidden", "This agent has read-only access.");
     if (!who.cliTokenId) throw new V1Error("not_configured", PAIRING_UNAVAILABLE.message, undefined, PAIRING_UNAVAILABLE.headers);
     const config = serviceJwtConfig(env);
     if (!config) throw new V1Error("not_configured", "CLI tokens are not enabled on this deployment");
@@ -149,12 +150,12 @@ export async function requireUnheld(client: Pick<V1Client, "query">, tool: strin
  * and turn anything thrown into the error envelope. Every answer carries the RateLimit headers. A GET counts as a
  * read and anything else as a write, unless `rateKind` says otherwise.
  */
-export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>, rateKind?: (params: P) => RateKind) {
+export function v1Route<P>(handler: (client: V1Client, request: Request, params: P) => Promise<V1Result>, rateKind?: (params: P, request: Request) => RateKind) {
   return async (request: Request, context: { params: Promise<P> }): Promise<Response> => {
     let headers: Record<string, string> = {};
     try {
       const params = await context.params;
-      const kind: RateKind = rateKind?.(params) ?? (request.method === "GET" ? "read" : "write");
+      const kind: RateKind = rateKind?.(params, request) ?? (request.method === "GET" ? "read" : "write");
       const limits = limitsFrom(process.env);
       const now = Date.now();
       // A paired token already out of requests is refused before its auth costs two Convex calls.
@@ -162,7 +163,7 @@ export function v1Route<P>(handler: (client: V1Client, request: Request, params:
       if (token?.startsWith("fsgtm_") && apiLimiter.exhausted(`${tokenKey(token)}:${kind}`, limits.token[kind], now)) {
         throw rateLimited(apiLimiter.admit([{ key: `${tokenKey(token)}:${kind}`, limit: limits.token[kind] }], now));
       }
-      const { client, credential, workspace } = await authorize(request);
+      const { client, credential, workspace } = await authorize(request, process.env, kind);
       const decision = apiLimiter.admit([
         { key: `${credential}:${kind}`, limit: limits.token[kind] },
         { key: `${workspace}:${kind}`, limit: limits.workspace[kind] },

@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { isListPage } from "../recipes/blocks";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 /**
@@ -613,6 +614,7 @@ async function trial(ctx: ActionCtx, args: { recipeId?: string; changes: Record<
 export const runEvals = action({
   args: { recipeId: v.optional(recipeIdValidator), changes: v.record(v.string(), settingValue) },
   handler: async (ctx, args): Promise<{ recipeId: string; revision: number | null; diff: Diff; evals: EvalResult[] }> => {
+    await requireWritableAgent(ctx);
     const t = await trial(ctx, args);
     return { recipeId: t.recipeId, revision: t.parent, diff: t.diff, evals: t.evals };
   },
@@ -625,6 +627,7 @@ export const runEvals = action({
 export const proposeSettings = action({
   args: { recipeId: v.optional(recipeIdValidator), changes: v.record(v.string(), settingValue), note: v.string() },
   handler: async (ctx, args): Promise<{ revision: number; diff: Diff; evals: EvalResult[]; next: string }> => {
+    await requireWritableAgent(ctx);
     const t = await trial(ctx, args);
     if (!t.diff.length) throw new ConvexError("These changes match the settings in force: there is nothing to propose.");
     const revision: number = await ctx.runMutation(internal.recipes.storeProposal, { recipeId: t.recipeId, parent: t.parent, settings: t.settings as Record<string, number | string | string[]>, note: args.note, evals: t.evals });
@@ -782,6 +785,7 @@ export const installState = internalQuery({
 export const previewInstall = action({
   args: { source: v.optional(v.string()), markdown: v.optional(v.string()) },
   handler: async (ctx, args) => {
+    await requireWritableAgent(ctx);
     if ((args.source === undefined) === (args.markdown === undefined)) throw new ConvexError("Preview a source or a pasted customization.md, not both.");
     const state: InstallState = await ctx.runQuery(internal.recipes.installState, {});
     let from: { source: string; pinned: PinnedSource; private: boolean } | null = null;
@@ -929,6 +933,7 @@ function changes(from: RecipeDefinition, to: RecipeDefinition) {
 export const checkUpgrade = action({
   args: { recipeId: v.string() },
   handler: async (ctx, args) => {
+    await requireWritableAgent(ctx);
     const base: UpgradeBase = await ctx.runQuery(internal.recipes.upgradeBase, { recipeId: args.recipeId });
     const from = { version: base.pkg.version, ref: base.pkg.source.ref, sha: base.pkg.source.sha, revision: base.revision };
     const reader = await openSource(base.pkg.source, base.connections);

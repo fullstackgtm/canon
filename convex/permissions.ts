@@ -11,7 +11,7 @@ import { CAPABILITIES } from "../modules/kernel/capabilities.ts";
 import { ConvexError, v } from "convex/values";
 import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { currentPairing, getCurrentUser, requireUser } from "./lib";
 import { activeRoleIn } from "./lib/membership";
 import type { OwnerScope } from "./lib/objects/listSpec";
 import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields, intersectScopes, narrowsReads, ownerScope, permissionOf, refuseNarrowed, unhideableFields, viewerAccessHash, type Access, type ObjectRule, type RoleKey } from "./lib/access";
@@ -58,7 +58,8 @@ export async function accessFor(ctx: QueryCtx, user: Doc<"users">): Promise<Acce
       return accessAs(ctx, user.orgId, preview.asUserId, role ?? "other", { adminId: user._id, asUserId: preview.asUserId, asName: target?.name ?? "a former member" });
     }
   }
-  return accessAs(ctx, user.orgId, user._id, user.role);
+  const access = await accessAs(ctx, user.orgId, user._id, user.role);
+  return (await currentPairing(ctx))?.access === "readOnly" ? { ...access, readOnly: true } : access;
 }
 
 /**
@@ -252,6 +253,7 @@ export const requireUnrestrictedCaller = internalQuery({
 /** The caller's access, or a refusal: for writes, which a preview never makes. */
 export async function requireWriteAccess(ctx: MutationCtx, user: Doc<"users">): Promise<Access> {
   const access = await accessFor(ctx, user);
+  if (access.readOnly) throw new ConvexError("This agent has read-only access.");
   if (access.preview) throw new ConvexError(`You are viewing as ${access.preview.asName}: changes are off until you exit the preview`);
   return access;
 }

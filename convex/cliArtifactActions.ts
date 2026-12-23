@@ -30,7 +30,7 @@ export const upsert = action({
 export const get = action({
   args: { cliToken: v.string(), kind: v.union(v.literal("icp"), v.literal("signal_run"), v.literal("lead_run")), key: v.string() },
   handler: async (ctx, args): Promise<ReadResult | null> => {
-    const token = await requireCliToken(ctx, args.cliToken);
+    const token = await requireCliToken(ctx, args.cliToken, { enforcesReadOnly: true });
     const artifact: Doc<"cliArtifacts"> | null = await ctx.runQuery(internal.cliArtifacts.getForCli, { orgId: token.orgId, kind: args.kind, key: args.key });
     if (!artifact) return null;
     return { artifactId: artifact._id, kind: artifact.kind, key: artifact.key, label: artifact.label, domain: artifact.domain, document: artifact.document, sourceVersion: artifact.sourceVersion, revision: artifact.currentRevision ?? 1, documentSha256: artifact.documentSha256, origin: artifact.origin ?? "cli", updatedAt: artifact.updatedAt };

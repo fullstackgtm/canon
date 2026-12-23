@@ -22,7 +22,7 @@ export const mintProviderToken = action({
     provider: v.union(v.literal("hubspot"), v.literal("salesforce")),
   },
   handler: async (ctx, args): Promise<MintedProviderConnection> => {
-    const token = await liveCliToken(ctx, args.cliToken);
+    const token = await liveCliToken(ctx, args.cliToken, { requiresAutomatic: true });
     if (!token) throw new ConvexError("Invalid or revoked CLI token");
 
     await ctx.runQuery(internal.cliAuth.requireProviderPrincipal, { orgId: token.orgId, userId: token.userId });

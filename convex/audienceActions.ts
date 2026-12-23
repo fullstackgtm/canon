@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { relatedPorts } from "./lib/outbound/related";
 import { relatedCondition, type RelatedCondition } from "./lib/objects/validators";
 import { integrationFetch } from "./lib/integrationHttp";
@@ -187,6 +188,7 @@ export const preview = action({
 export const exportCsv = action({
   args: { audienceId: v.id("audiences") },
   handler: async (ctx, args): Promise<{ csv: string; count: number }> => {
+    await requireWritableAgent(ctx);
     const caller = await requireMember(ctx, { read: true });
     const { contacts } = await audienceContacts(ctx, caller, args.audienceId);
     const rows: MemberRow[] = contacts.map((c) => ({ contactId: c.id, ...(emailKey(c.email) ? { email: emailKey(c.email) } : {}), outcome: "exported" }));
@@ -243,6 +245,7 @@ export const exportViewCsv = action({
 export const push = action({
   args: { audienceId: v.id("audiences"), campaignId: v.string(), expectToSend: v.number(), provider: v.optional(sequencerId) },
   handler: async (ctx, args): Promise<PushResult & { target: string }> => {
+    await requireWritableAgent(ctx);
     const caller = await requireIntegrations(ctx);
     const provider = args.provider ?? "instantly";
     campaignOrThrow(provider, args.campaignId);

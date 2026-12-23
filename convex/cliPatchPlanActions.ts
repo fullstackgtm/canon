@@ -8,8 +8,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 
 type CliIdentity = { _id: Id<"cliTokens">; orgId: Id<"organizations">; userId: Id<"users"> };
 
-async function authenticate(ctx: ActionCtx, cliToken: string): Promise<CliIdentity> {
-  const token = await requireCliToken(ctx, cliToken);
+async function authenticate(ctx: ActionCtx, cliToken: string, options?: Parameters<typeof requireCliToken>[2]): Promise<CliIdentity> {
+  const token = await requireCliToken(ctx, cliToken, options);
   // A plan audits and writes the whole CRM: only for a token whose user sees all of it (CP14).
   await ctx.runQuery(internal.permissions.requireUnrestrictedPrincipal, { orgId: token.orgId, userId: token.userId, what: "patch plans over the CRM" });
   return token;
@@ -25,7 +25,7 @@ export const get = action({
     runRecord?: unknown;
     operationReceipts: Array<{ packageOpId: string; status: string; error?: string; providerData?: unknown; updatedAt: number }>;
   } | null> => {
-    const token = await authenticate(ctx, args.cliToken);
+    const token = await authenticate(ctx, args.cliToken, { enforcesReadOnly: true });
     const plan: (Doc<"patchPlans"> & { revocationVersion: number }) | null = await ctx.runQuery(internal.cliPatchPlans.getByExternalId, { orgId: token.orgId, externalPlanId: args.externalPlanId });
     if (!plan) return null;
     const operationReceipts = await ctx.runQuery(internal.cliPatchPlans.getOperationReceipts, {
@@ -78,7 +78,7 @@ export const reportLifecycle = action({
     operationReceipts: v.optional(v.array(v.any())),
   },
   handler: async (ctx, args): Promise<{ patchPlanId: Id<"patchPlans">; status: string }> => {
-    const token = await authenticate(ctx, args.cliToken);
+    const token = await authenticate(ctx, args.cliToken, { requiresAutomatic: args.status === "approved" });
     return ctx.runMutation(internal.cliPatchPlans.reportLifecycle, {
       orgId: token.orgId, userId: token.userId, externalPlanId: args.externalPlanId,
       documentSha256: args.documentSha256, status: args.status, approvedOperationIds: args.approvedOperationIds,
@@ -100,7 +100,7 @@ export const claimApply = action({
     claimId: string | null;
     expiresAt?: number; documentSha256: string; approvedOperationIds: string[]; valueOverrides: unknown;
   }> => {
-    const token = await authenticate(ctx, args.cliToken);
+    const token = await authenticate(ctx, args.cliToken, { requiresAutomatic: true });
     return ctx.runMutation(internal.cliPatchPlans.claimApply, {
       orgId: token.orgId,
       externalPlanId: args.externalPlanId,

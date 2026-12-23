@@ -6,6 +6,7 @@
  * that passes is stored as a proposal from "ask-canon" with its replay, waiting for an admin to approve it on the page.
  * A local stack answers with a stand-in (lib/automationAgentStandIn.ts), so a local check never spends a real plan.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import type { FunctionArgs } from "convex/server";
 import { action, type ActionCtx } from "./_generated/server";
@@ -45,6 +46,7 @@ export const importRoutine = action({
     goal: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<AskResult> => {
+    await requireWritableAgent(ctx);
     if (args.tools.length > 40 || args.samplePrompts.length > 10) throw new ConvexError("A routine lists at most 40 tools and 10 prompts.");
     const request = routineRequest({ ...args, occurrences: Math.max(1, Math.floor(args.occurrences)) });
     return askAndPropose(ctx, { request, agent: ROUTINE_IMPORT_AGENT, noteHead: `Imported from ${args.source.slice(0, 60)} (seen ${Math.floor(args.occurrences)}x, ${args.cadence}).` });

@@ -19,7 +19,7 @@ import {
 import { companyFindingValidator, teamShapeValidator, onboardingAnswersValidator, startingPlanValidator, researchEventValidator } from "./lib/startingPlan";
 import { v } from "convex/values";
 import { marketSegmentsValidator } from "./lib/segments/validator";
-import { agentVia } from "./lib/agents/attribution";
+import { agentVia, pairingFields } from "./lib/agents/attribution";
 import { PAUSE_REASON_KEYS } from "./lib/agents/standing";
 import * as objectValidators from "./lib/objects/validators";
 import { listFilter, reportSpec } from "../modules/kernel/reportValidators";
@@ -1636,6 +1636,7 @@ export default defineSchema({
 
   // CLI broker auth: device-flow pairing requests and long-lived CLI tokens.
   cliAuthRequests: defineTable({
+    ...pairingFields,
     deviceCodeHash: v.string(),
     userCode: v.string(),
     status: v.union(
@@ -1660,6 +1661,7 @@ export default defineSchema({
     .index("by_expiresAt", ["expiresAt"]),
 
   cliTokens: defineTable({
+    ...pairingFields,
     orgId: v.id("organizations"),
     userId: v.id("users"),
     tokenHash: v.string(),

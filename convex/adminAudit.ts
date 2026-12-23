@@ -62,7 +62,7 @@ export const list = query({
     const candidates: Array<{ id: string; source: Source; at: number; row: () => Promise<AuditRow> }> = [
       ...operations.map(r => ({ id: r._id as string, source: "operations" as const, at: r.createdAt, row: async (): Promise<AuditRow> => {
         const client = r.operation === "automation_rule.propose" ? r.details?.agent : r.operation === "conversation_intake.stop" ? r.details?.client : undefined;
-        return { id: r._id, source: "operations", at: r.createdAt, actorId: await scopedActorId(r.userId), actor: await memberName(r.userId, typeof client === "string" ? client : undefined), operation: r.operation, target: r.patchPlanId ?? r.agentId ?? "Workspace", fields: { verb: r.verb, status: r.status } };
+        return { id: r._id, source: "operations", at: r.createdAt, actorId: await scopedActorId(r.userId), actor: await memberName(r.userId, typeof client === "string" ? client : undefined), operation: r.operation, target: r.operation.startsWith("pairing.") ? r.details.id : r.patchPlanId ?? r.agentId ?? "Workspace", fields: { verb: r.verb, status: r.status } };
       } })),
       ...modules.map(r => ({ id: r._id as string, source: "modules" as const, at: r.at, row: async (): Promise<AuditRow> => {
         const actorId = r.actor.kind === "user" || r.actor.kind === "agent" ? r.actor.userId : null;

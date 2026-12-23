@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { v } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -38,7 +39,10 @@ export const forAccount = cachedForAccount;
 
 export const researchForAccount = action({
   args: { accountId: v.string(), expectedDomain: v.string() },
-  handler: (ctx, { accountId, expectedDomain }) => systemsForAccount(ctx, accountId, expectedDomain),
+  handler: async (ctx, { accountId, expectedDomain }) => {
+    await requireWritableAgent(ctx);
+    return systemsForAccount(ctx, accountId, expectedDomain);
+  },
 });
 
 export const get = internalQuery({

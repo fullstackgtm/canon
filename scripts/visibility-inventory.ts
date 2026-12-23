@@ -212,6 +212,28 @@ function argsOf(fn: Fn & Body, source: ts.SourceFile): Array<[string, string]> {
   return out;
 }
 
+/** Include method dispatch tables and grouped tools, even when they pass the reference as a value. */
+export function uncheckedHostedCalls() {
+  const refs = new Set<string>();
+  const files = ["mcp", "api/v1", "api/lead-magnet/start", "hubspot", "services"].flatMap(dir => convexFiles(join(ROOT, "src/app", dir)));
+  for (const file of [...files, join(ROOT, "src/lib/module-op.ts")]) {
+    const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true);
+    for (const ref of refsOf({ node: source, text: source.text }, source).fnRefs) refs.add(ref);
+  }
+  return [...refs].sort().flatMap(ref => {
+    const dot = ref.lastIndexOf(".");
+    const mod = allModules().get(ref.slice(0, dot));
+    const fn = mod?.fns.get(ref.slice(dot + 1));
+    if (!mod || !fn) return [ref];
+    if (fn.kind === "query" || !fn.isPublic) return [];
+    const { calls, text } = entry(mod, fn);
+    const check = fn.kind === "mutation"
+      ? ["requireUser", "requireCap", "getCurrentUser", "moduleScope"].some(c => calls.has(c))
+      : calls.has("requireWritableAgent") || /\b(?:requireCaller|admitCaller)\(\w+\)/.test(text);
+    return check ? [] : [ref];
+  });
+}
+
 export function inventory(): Entry[] {
   const out: Entry[] = [];
   for (const mod of allModules().values()) {

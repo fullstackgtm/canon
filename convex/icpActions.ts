@@ -3,6 +3,7 @@
  * Derive an ICP from a company's website (the signup research's model call) and save it, inactive unless it
  * is the first. It runs on the caller's connected ChatGPT plan; without one, on the deployment's OpenRouter key.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { forcedToolCall } from "../engine/src/llm.ts";
 import { WEBSITE_ICP_DERIVE_SCHEMA } from "../engine/src/portable/icpDeriveContract.ts";
 import { DEFAULT_ICP_DERIVATION_MODEL, OPENROUTER_API_BASE } from "../engine/src/icpDerive.ts";
@@ -55,6 +56,7 @@ async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users
 export const deriveFromWebsite = action({
   args: { domain: v.string() },
   handler: async (ctx, args): Promise<{ icpId: Id<"icps"> }> => {
+    await requireWritableAgent(ctx);
     const { orgId, userId } = await ctx.runQuery(internal.icps.editor, {});
     let domain: string;
     try {

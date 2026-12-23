@@ -6,6 +6,7 @@
  * It stops at the agreed cap, waits when the workspace
  * runs out of credits, and holds what it finds for review like any Market fill.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, query } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -41,6 +42,7 @@ export const sources = query({
 export const start = action({
   args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+    await requireWritableAgent(ctx);
     // Who may run a fill, and how many are running: the same rule as every Add records fill.
     const { orgId, running, starter } = await ctx.runQuery(internal.addRecords.scope, {});
     if (running >= 3) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);

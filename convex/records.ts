@@ -472,6 +472,7 @@ export async function requireCaller(ctx: ActionCtx, opts: { read?: boolean } = {
 /** requireCaller's refusals of a caller read some other way (objects.writeTarget): signed out, or a preview that writes. */
 export function admitCaller(caller: ActionCaller | null, opts: { read?: boolean } = {}): ActionCaller {
   if (!caller) throw new ConvexError("Not authenticated");
+  if (caller.access.readOnly && !opts.read) throw new ConvexError("This agent has read-only access.");
   if (caller.access.preview && !opts.read) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
   return caller;
 }

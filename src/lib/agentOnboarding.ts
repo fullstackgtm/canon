@@ -16,7 +16,7 @@ function pairingSteps(origin: string): AgentClient["steps"] {
     { text: "With Docker Compose, run these commands in the install directory. The host needs no Node installation.", code: "docker compose exec canoncrm npm run canon -- login\ndocker compose exec canoncrm npm run canon -- whoami\ndocker compose exec canoncrm npm run canon -- mcp-config" },
     { text: "On any computer with Node.js 22.15 or newer, download the CLI from this site. It is one file. In Windows PowerShell, type curl.exe instead of curl.", code: `curl -fsSL ${origin}/cli/canon.mjs -o canon.mjs\nnode canon.mjs login --url ${origin}\nnode canon.mjs whoami --url ${origin}\nnode canon.mjs mcp-config --url ${origin}` },
     { text: "Open the link from your terminal. Check the site address and sign in as the owner or a member who can manage API tokens. The agent will act as that member. If the dashboard opens instead, reopen the printed link." },
-    { text: "Compare the code and reported device name with your terminal. Approve only a login you started. Choose Deny if either differs." },
+    { text: "Compare the code and reported device name with your terminal. Approve only a login you started. Choose Deny if either differs. Choose read only or read and write. Active admins can skip the usual approval step. Action rules still apply." },
     { text: "Check the member, role and workspace in whoami. The client setup hides the token. Only the person pairing the device should use --show-token in a private terminal to fill in private client JSON. Keep tokens out of commands, chat, logs and shared files." },
     { text: `Reconnect your client to ${mcpUrl(origin)} and ask it to call canon_whoami. Check that the same member, role and workspace appear before making changes.` },
     { text: `Revoke a token at ${origin}/dashboard/cli-auth. Admins can also open Settings > Agents and API > Paired agents.` },
@@ -110,6 +110,6 @@ ${instructions.join("\n\n")}
 
 The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}. This install accepts paired tokens only.
 The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json anywhere else. CANON_HOME overrides the directory.
-Tokens expire after 90 days. Logging out of the CLI only removes the local copy.
+Tokens stay in the paired workspace. They expire after 90 days unless you choose renewal on use, which extends access for 90 days at a time up to one year. Check access and expiry with canon whoami. Logging out of the CLI only removes the local copy.
 `;
 }
