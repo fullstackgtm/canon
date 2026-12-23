@@ -60,7 +60,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "sampleData.load", "sampleData.status",
   ],
   "Starts, stops or runs a workspace job (a sync or import of the connected CRM, a signal check, a suggestion run); returns a job id or counts, and what it writes is judged where it is read": [
-    "expleeActions.connect", "granola.disconnect", "granola.setFolders", "providerTests.run", "staging.discard",
+    "expleeActions.connect", "granola.disconnect", "granola.setFolders", "providerTests.run",
   ],
   "A website's domain (the user's own company, a homepage visitor's), not a record in the register": [
     "icpActions.deriveFromWebsite", "researchSessions.claim",

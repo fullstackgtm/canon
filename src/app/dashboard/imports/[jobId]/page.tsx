@@ -6,6 +6,7 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Inbox, Loader2 } from "lucide-react";
 import { api } from "../../../../../convex/_generated/api";
+import type { FunctionReturnType } from "convex/server";
 import type { Doc, Id } from "../../../../../convex/_generated/dataModel";
 import { LEVELS } from "../../../../../convex/lib/addRecords";
 import { NONE, cellFromKey, facetOf, hasKeywords, needsCount, selects, totalsOf, type FacetDim, type Keywords, type Selection, type Terms } from "../../../../../convex/lib/staging";
@@ -55,8 +56,13 @@ function SearchAgain({ fill }: { fill: { status: string; retryAt?: number; origi
 export default function StagedRunPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const run = useQuery(api.staging.run, { jobId: jobId as Id<"backgroundJobs"> });
+  if (run === undefined) return <ViewFrame title="Review"><LoadingRows /></ViewFrame>;
+  return <Review key={jobId} jobId={jobId} run={run} />;
+}
+
+function Review({ jobId, run }: { jobId: string; run: FunctionReturnType<typeof api.staging.run> }) {
   const direct = useQuery(api.addRecords.directFill, run === null ? { jobId: jobId as Id<"backgroundJobs"> } : "skip");
-  const [selection, setSelection] = useState<Selection>({});
+  const [selection, setSelection] = useState<Selection>(run?.newOnly ? { existing: "new" } : {});
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<"contact" | "account">("contact");
   const approve = useMutation(api.staging.approve);
@@ -90,7 +96,8 @@ export default function StagedRunPage() {
 
   const cells = useMemo(() => (keywordKey ? keywordCells ?? [] : runCells ?? []), [keywordKey, keywordCells, runCells]);
   const all = useMemo(() => totalsOf(runCells ?? []), [runCells]);
-  useEffect(() => { if (all.accounts && !all.contacts) setView("account"); }, [all.accounts, all.contacts]);
+  const initial = useMemo(() => totalsOf(runCells ?? [], run?.newOnly ? { existing: "new" } : {}), [runCells, run?.newOnly]);
+  useEffect(() => { if (initial.accounts && !initial.contacts) setView("account"); }, [initial.accounts, initial.contacts]);
   // With keywords, the sample comes from the count: the records it kept per cell, under the rest of the selection.
   const querySample = useQuery(api.staging.sample, run && !keywordKey ? { jobId: jobId as Id<"backgroundJobs">, kind: view, selection, limit: 50 } : "skip");
   const sample = useMemo(() => {
@@ -100,7 +107,7 @@ export default function StagedRunPage() {
   }, [keywordKey, keywordCount, querySample, view, selection]);
   const kept = useMemo(() => totalsOf(cells, selection), [cells, selection]);
 
-  if (run === undefined || (run === null && direct === undefined)) return <ViewFrame title="Review"><LoadingRows /></ViewFrame>;
+  if (run === null && direct === undefined) return <ViewFrame title="Review"><LoadingRows /></ViewFrame>;
   if (direct) return (
     <ViewFrame title={direct.title}>
       <div className="space-y-3 border border-border bg-card p-4 text-sm">
@@ -184,7 +191,7 @@ export default function StagedRunPage() {
         </div>
       )}
       {(run.state === "discarding" || run.state === "discarded") && (
-        <div className="mb-4 border border-border bg-card px-4 py-3 text-sm text-muted-foreground">This run was discarded. Records already added stay in your CRM.</div>
+        <div className="mb-4 border border-border bg-card px-4 py-3 text-sm text-muted-foreground">{run.fill?.status === "failed" ? run.fill.detail : run.emptySummary ?? "This run was discarded. Records already added stay in your CRM."}</div>
       )}
       {run.truncated && (
         <p className="mb-4 text-xs text-muted-foreground">This run has more combinations than the breakdown shows; counts are partial.</p>

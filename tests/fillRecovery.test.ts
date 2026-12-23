@@ -11,12 +11,19 @@ const env: Record<string, string> = { TREG_TOKEN: "test-transport" };
 const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.ts", "researchSessions.ts", "addRecords.ts"], {
   "lib.ts": m => ({ ...m, requireUser: async () => ({ orgId, role: "admin" }), requireCap: async () => ({ orgId }) }),
   "lib/icpsInterface.ts": m => ({ ...m, readIcps: async () => { throw new Error("upgrading"); } }),
-  "records.ts": (m) => ({ ...m, clientFor: () => ({
+  "records.ts": (m) => ({ ...m, callerOf: async () => ({ orgId, userId: "users:admin", role: "admin", access: {} }), clientFor: () => ({
+    listRegister: async (_ws: string, object: string) => ({ rows: object === "account"
+      ? ["known.test", "mixed.test"].map(domain => ({ values: { domain } }))
+      : [{ values: { linkedinUrl: "https://www.linkedin.com/in/known" } }] }),
     upsertAccounts: async () => ({ upserted: 1 }), upsertContacts: async () => response === 298 ? ({ upserted: 0, rejected: [{ index: 0, reason: "invalid" }] }) : { upserted: 1 },
     contractVersion: async () => "1.5.0", list: async () => ({ total: 500 }), listContacts: async () => ({ total: 3000 }),
   }) }),
   "lib/twins.ts": (m) => ({ ...m, twinFetch: async (_url: string, init: RequestInit) => {
     ceilings.push(new Headers(init.headers).get("X-Treg-Route-Max-Cost") ?? "missing");
+    if (response === 295) return Response.json({ data: [
+      { first_name: "Known", employee_linkedin: "https://www.linkedin.com/in/known", company_name: "Known", company_url: "known.test" },
+      { first_name: "New", employee_linkedin: "https://www.linkedin.com/in/new", company_name: "Mixed", company_url: "mixed.test" },
+    ] });
     if (response === 296) return Response.json({
       data: [{ first_name: "Sample", company_name: "Example", company_url: "example.test" }],
       meta: { has_more: true, next_cursor: "next" },
@@ -60,8 +67,167 @@ function fixture(blockAtSlot = false) {
     await call(next.ref, next.args);
     return next;
   }
-  return { db, queue, begin, step, call };
+  const block = modules["staging.ts"].heldImportBlock as unknown as (ctx: unknown, org: string, key: string) => Promise<unknown>;
+  return { db, queue, begin, step, call, ctx, blocked: () => block(ctx, orgId, "market") };
 }
+
+test("expiry settles lost signup and rule tasks once, preserving only actual reviews", async t => {
+  for (const kind of ["signup", "retry", "rule", "partial", "old signup", "old partial"]) await t.test(kind, async () => {
+    const w = fixture();
+    const signup = kind.endsWith("signup") || kind === "retry";
+    const partial = kind.endsWith("partial");
+    const jobId = await w.begin(signup ? {} : { stage: true, icpKey: "market", ruleId: "automationRules:one", actsAs: "users:admin" });
+    if (kind === "retry") {
+      response = 503;
+      for (let i = 0; i < 3; i++) await w.step();
+    }
+    if (partial) await w.call("internal.staging.addBatch", { jobId, source: "quickenrich",
+      accounts: [{ domain: "new.test", name: "New", existing: false }], contacts: [] });
+    const task = w.queue.shift()!;
+    const old = kind.startsWith("old");
+    const prior = { ...await w.db.get(sessionId) };
+    if (kind === "rule") {
+      const started = now;
+      now += 24 * 3_600_000 + 12 * 60_000;
+      await w.call("internal.staging.expire", {});
+      assert.equal(w.queue.length, 0);
+      assert.ok(await w.blocked());
+      assert.equal((await w.db.get(jobId))?.status, "processing");
+      now = started + 25 * 3_600_000;
+    } else now += (old ? 96 : 25) * 3_600_000;
+    await w.call("internal.staging.expire", {});
+    await w.call("internal.staging.expire", {});
+    while (w.queue[0]?.at <= now) await w.step();
+    const job = await w.db.get(jobId);
+    assert.equal(job?.fillPlan, undefined);
+    assert.equal(job?.status, partial ? "completed" : "failed");
+    assert.equal(Boolean(await w.blocked()), partial);
+    if (kind === "retry") {
+      await w.call("internal.staging.expire", {});
+      assert.equal(w.queue.length, 0);
+    }
+    if (kind === "partial") {
+      const review = w.db.rows("stagedRuns")[0];
+      const approvalId = await w.db.insert("backgroundJobs", { orgId, status: "processing", startedAt: now });
+      await w.db.patch(review._id, { state: "approving", approval: { jobId: approvalId }, expiresAt: now - 1 });
+      assert.ok(await w.blocked());
+      now += 25 * 3_600_000;
+      assert.equal(await w.blocked(), null);
+      await w.db.delete(approvalId);
+      assert.equal(await w.blocked(), null);
+      await w.db.patch(review._id, { state: "ready" });
+      assert.equal(await w.blocked(), null);
+    }
+    await w.call(task.ref, task.args);
+    assert.equal(w.db.rows("notifications").length, old ? 0 : 1);
+    if (old) assert.deepEqual(await w.db.get(sessionId), prior);
+  });
+});
+
+test("a rule finding only known people on its successful page does not retry or alert on a partial search", async () => {
+  const w = fixture();
+  const jobId = await w.begin({ stage: true, icpKey: "market", ruleId: "automationRules:one", actsAs: "users:admin" });
+  const job = await w.db.get(jobId);
+  await w.db.patch(jobId, { counters: { ...job?.counters as object, people: 10, searches: 1 } });
+  response = 503;
+  for (let i = 0; i < 3; i++) await w.step();
+  assert.equal(job?.status, "completed");
+  assert.equal(job?.fillPlan, undefined);
+  assert.equal(w.db.rows("notifications").length, 0);
+  assert.equal(await w.blocked(), null);
+});
+
+test("three waiting rules leave room for a person's fill", async () => {
+  const w = fixture();
+  for (let i = 0; i < 3; i++) await w.begin({ stage: true, ruleId: "automationRules:" + i }, { i });
+  const scope = () => modules["addRecords.ts"].scope.handler(w.ctx, {});
+  assert.equal((await scope()).running, 0);
+  await w.begin({ stage: true, starter: "users:admin" });
+  assert.equal((await scope()).running, 1);
+});
+
+test("twenty simultaneous rule fills leave a signup a short wait and defer excess pages without an attempt", async () => {
+  const w = fixture();
+  const provider = "quickenrich";
+  const take = (jobId: string) => w.call("internal.populateActions.takeSlot", { provider, jobId }) as Promise<number>;
+  const ids: string[] = [];
+  for (let i = 0; i < 20; i++) ids.push(await w.begin({ stage: true, ruleId: "automationRules:" + i }, { i }));
+  for (const id of ids) await take(id);
+  const signup = await w.begin();
+  const delay = await take(signup) - now;
+  assert.ok(delay <= 3000, `signup waited ${delay} ms`);
+  const page = w.queue.find(t => t.args.jobId === ids.at(-1))!;
+  await w.call(page.ref, { ...page.args, attempt: 1 });
+  const later = w.queue.at(-1)!;
+  assert.equal(later.args.jobId, page.args.jobId);
+  assert.equal(later.args.attempt, 1);
+  assert.ok(later.at >= now + 60_000 && later.at <= now + 300_000);
+  const job = await w.db.get(ids.at(-1)!);
+  assert.equal((job?.counters as Record<string, number>).waitingUntil, later.at);
+});
+
+test("a rule reaching its deadline keeps partial results without reporting a provider outage or starting over", async () => {
+  const w = fixture();
+  const jobId = await w.begin({ stage: true, icpKey: "market", ruleId: "automationRules:one", actsAs: "users:admin" });
+  await w.call("internal.staging.addBatch", { jobId, source: "quickenrich", accounts: [
+    { domain: "new.test", name: "New", existing: false },
+  ], contacts: [] });
+  now += 86_400_000 - 1;
+  await w.db.insert("providerPacing", { provider: "quickenrich", nextSlotAt: now + 10_000, pausedUntil: 0 });
+  await w.step();
+  assert.equal(w.queue[0].at, now + 1);
+  await w.step();
+  const job = await w.db.get(jobId);
+  assert.equal(job?.fillPlan, undefined);
+  assert.equal(w.db.rows("stagedRuns")[0].state, "ready");
+  assert.equal(w.db.rows("providerPacing")[0].fillHealth, undefined);
+  assert.equal(w.db.rows("notifications").length, 1);
+});
+
+test("only a rule prunes existing rows, retains the new person's company and notifies its owner once", async () => {
+  for (const rule of [true, false]) {
+    const w = fixture();
+    response = 295;
+    const jobId = await w.begin({ stage: true, ...(rule ? { icpKey: "market", ruleId: "automationRules:one", actsAs: "users:admin" } : {}) });
+    await w.step();
+    await w.call("internal.populateActions.finishJob", { jobId });
+    assert.deepEqual(w.db.rows("stagedRecords").map(r => r.domain ?? r.fullName),
+      rule ? ["mixed.test", "New"] : ["known.test", "mixed.test", "Known", "New"]);
+    assert.deepEqual(w.db.rows("notifications").map(n => [n.userId, n.link]), rule ? [["users:admin", "/dashboard/imports/" + jobId]] : []);
+    if (rule) {
+      assert.equal(w.queue.length, 1);
+      assert.equal(w.queue[0].at - now, 7 * 86_400_000);
+      await w.step();
+      assert.equal(w.db.rows("notifications").length, 2);
+    }
+  }
+});
+
+test("auto-import closes only an all-existing review and counts each new person once", async () => {
+  const tray = [];
+  for (const existing of [false, true]) {
+    const w = fixture();
+    const jobId = await w.begin({ stage: true, icpKey: "market", ruleId: "automationRules:one" });
+    const batch = {
+      jobId, source: "quickenrich", accounts: [{ domain: "sample.test", name: "Sample", existing: true }],
+      contacts: [{ fullName: "Sample Buyer", accountDomain: "sample.test", existing }],
+    };
+    await w.call("internal.staging.addBatch", batch);
+    await w.call("internal.staging.addBatch", batch);
+    const { task } = w.queue.shift()!.args;
+    await w.call("internal.populateActions.recordTask", { jobId, task, people: 1, children: [], startNames: !existing, namesQueued: existing ? 0 : 1 });
+    if (!existing) await w.call("internal.populateActions.addNames", { jobId, names: 1 });
+    const job = await w.db.get(jobId);
+    const progress = JSON.stringify([job?.detail, job?.phases]);
+    if (!existing) await w.call("internal.populateActions.recordTask", { jobId, people: 0, children: [], namesDone: true });
+    await w.call("internal.populateActions.finishJob", { jobId });
+    tray.push([progress, (await w.db.get(jobId))?.detail]);
+    const [review] = w.db.rows("stagedRuns");
+    assert.equal(review.state, existing ? "discarding" : "ready");
+    assert.equal((review.newRows as { contacts: number }).contacts, existing ? 0 : 1);
+  }
+  assert.deepEqual(tray[0], tray[1]);
+});
 
 test("a failed signup search stays failed in a full workspace, then retries only three times and alerts admins once", async () => {
   const w = fixture();

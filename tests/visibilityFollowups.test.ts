@@ -331,6 +331,13 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   const before = db.checkpoint();
   await byTitle("Engineer"); // Only the company survives.
   db.rollback(before);
+  await db.patch("stagedRuns:r", { newRows: { accounts: 0, contacts: 1 } });
+  await rules({ object: "account", visibility: "own", unowned: false });
+  await assert.rejects(fn("staging.discard").handler(ctx, { jobId }));
+  await db.patch("stagedRuns:r", { newRows: undefined, expiresAt: Date.now() - 1 });
+  await rules({ object: "account" });
+  await assert.rejects(approve());
+  await db.patch("stagedRuns:r", { expiresAt: Date.now() + 60_000 });
   await rules({ object: "account", edit: false });
   await assert.rejects(approve(), /edit account/);
   await rules(locked("contact", "title"));

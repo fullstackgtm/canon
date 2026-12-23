@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { PopulateTask } from "../populateActions";
 import { workspaceMembers } from "../permissions";
@@ -14,6 +14,29 @@ type Plan = NonNullable<Job["fillPlan"]>;
 type Failure = NonNullable<Job["fillErrors"]>[string];
 const HOUR = 3_600_000;
 const delays = [HOUR / 2, 6 * HOUR, 24 * HOUR];
+
+export const MAX_JOB_MS = 24 * HOUR;
+// Allow the longest queue wait (two minutes plus jitter) and a full ten-minute action.
+export const FILL_GRACE_MS = (3 + 10) * 60_000;
+export const MAX_RUNNING = 3;
+
+export function canProgress(job: Job, now: number) {
+  return job.status === "processing" ? job.startedAt + MAX_JOB_MS + FILL_GRACE_MS > now
+    : job.status === "failed" && job.fillPlan?.retryAt !== undefined && job.fillPlan.retryAt + FILL_GRACE_MS > now;
+}
+
+export function staleForNotice(job: Job, now: number) {
+  return now - job.startedAt > 3 * 24 * HOUR;
+}
+
+export async function runningFills(ctx: QueryCtx, orgId: Id<"organizations">, forPerson = false) {
+  const since = Date.now() - MAX_JOB_MS;
+  const jobs = ctx.db.query("backgroundJobs");
+  const running = forPerson
+    ? jobs.withIndex("by_org_kind_status_rule_startedAt", q => q.eq("orgId", orgId).eq("kind", "contact_sweep").eq("status", "processing").eq("fillPlan.ruleId", undefined).gte("startedAt", since))
+    : jobs.withIndex("by_orgId_and_kind_and_status_and_startedAt", q => q.eq("orgId", orgId).eq("kind", "contact_sweep").eq("status", "processing").gte("startedAt", since));
+  return (await running.take(MAX_RUNNING)).length;
+}
 
 export function fillStatus(job: Job) {
   return { status: job.status, detail: job.detail ?? null, retryAt: job.fillPlan?.retryAt, origin: job.fillOrigin };
@@ -44,6 +67,7 @@ const endings = {
   processing: [4, "We could not save the records."],
   invalid: [4, "The source rejected the search. Check the filters."],
   timeout: [3, "The source kept the search waiting for 24 hours."],
+  rule_timeout: [4, "The import reached its 24-hour limit. The search is incomplete."],
   transport: [2, "We could not reach the data source."],
   source: [1, "The data source could not complete the search."],
 } as const;
@@ -70,6 +94,13 @@ export function freeRoots(roots: PopulateTask[]): roots is Extract<PopulateTask,
 }
 
 export async function cancelRetry(ctx: MutationCtx, job: Job) {
+  if (job.status === "failed" && job.fillPlan?.staged && job.fillPlan.icpKey) {
+    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", job._id)).first();
+    if (run?.state === "ready") {
+      await ctx.db.patch(run._id, { state: "discarding" });
+      await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: job._id });
+    }
+  }
   await ctx.db.patch(job._id, { fillPlan: undefined, fillKey: undefined, updatedAt: Date.now() });
 }
 
@@ -108,7 +139,7 @@ export async function registerFill(ctx: MutationCtx, jobId: Id<"backgroundJobs">
 }
 
 export async function notifyFailure(ctx: MutationCtx, job: Job) {
-  if (job.fillNotified) return;
+  if (job.fillNotified || staleForNotice(job, Date.now())) return;
   const starter = job.fillStarter ?? job.fillPlan?.starter;
   const members = await workspaceMembers(ctx, job.orgId);
   const recipients = starter && members.some(m => m.id === starter) ? [starter] : members.filter(m => m.role === "admin").map(m => m.id);
@@ -138,24 +169,29 @@ async function sourceHealth(ctx: MutationCtx, job: Job, provider: string, now: n
   }
 }
 
-export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts: number; contacts: number } | null, now: number): Promise<{ status: "failed" | "completed"; people: number; detail: string; fillPlan?: Plan }> {
+export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts: number; contacts: number; needsReview: boolean; run: Doc<"stagedRuns"> } | null, now: number): Promise<{ status: "failed" | "completed"; people: number; detail: string; fillPlan?: Plan }> {
   const c = job.counters ?? {};
-  const people = staged?.contacts ?? c.people ?? 0;
+  const newOnly = !!staged?.run.newRows;
+  const people = newOnly ? c.people ?? 0 : staged?.contacts ?? c.people ?? 0;
   const accounts = staged?.accounts ?? c.accounts ?? 0;
-  const found = people + accounts;
+  const found = Boolean(people || accounts || staged?.contacts);
   const limited = !!(c.skipped || c.abandoned || c.capped || c.waiting_credits);
   const failed = !!(c.failed || c.stopped || limited);
-  const status: "completed" | "failed" = !found && failed && !c.stoppedByUser ? "failed" : "completed";
+  const lostSignup = !staged && job.fillPlan?.sessionId && c.abandoned && !canProgress(job, now);
+  const status: "completed" | "failed" = (lostSignup || (!found && failed)) && !c.stoppedByUser ? "failed" : "completed";
   const notes: string[] = [];
   if (c.stoppedByUser) notes.push("Stopped by a workspace member.");
-  if (found) {
+  if (newOnly) {
+    if (staged.needsReview) notes.push("Review the new matches before adding them to your CRM.");
+    else if (status === "completed" && !c.stoppedByUser) notes.push("Nothing new today.");
+  } else if (found) {
     const counts = [
       accounts && (accounts === 1 ? "1 company" : accounts.toLocaleString("en-US") + " companies"),
       people && (people === 1 ? "1 person" : people.toLocaleString("en-US") + " people"),
     ].filter(Boolean);
     // The same company can be accepted on more than one page. Staging deduplicates across pages.
     notes.push((!staged && c.tasks > 1 ? "Found about " : "Found ") + counts.join(" and ") + ".");
-    if (staged) notes.push("Review the results before adding them to your CRM.");
+    if (staged?.needsReview) notes.push("Review the results before adding them to your CRM.");
   } else if (!failed && !c.stoppedByUser) notes.push("No matches. Widen your market and try again.");
   if (c.searchFailures) notes.push(`${c.searchFailures} of ${c.searches} ${c.searches === 1 ? "search" : "searches"} failed.`);
   const errors = Object.entries(job.fillErrors ?? {}).filter(([provider]) => provider !== "names" && c["failed_" + provider]).map(([, error]) => error);
@@ -167,7 +203,7 @@ export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts:
   const plan = job.fillPlan;
   if (plan?.attempt) notes.push(`Automatic retry ${plan.attempt} of ${delays.length}.`);
   const outcome = notes.join(" ");
-  if (!c.stoppedByUser && !plan?.roots.every(root => root.source === "quickenrich" && root.transport === "fake")) {
+  if (!staleForNotice(job, now) && !c.stoppedByUser && !plan?.roots.every(root => root.source === "quickenrich" && root.transport === "fake")) {
     for (const provider of ["quickenrich", "leadsforge", "icypeas", "prospeo", "crustdata"]) {
       const failure = c["failed_" + provider] ? job.fillErrors?.[provider] : undefined;
       if (failure && isSourceFailure(failure.code)) {
@@ -178,7 +214,7 @@ export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts:
   if (status === "failed") {
     const delay = plan && delays[plan.attempt];
     const retryable = errors.filter(e => e.code !== "processing");
-    if (plan && delay !== undefined && c.cap_micro === undefined && freeRoots(plan.roots)
+    if (canProgress(job, now) && plan && delay !== undefined && c.cap_micro === undefined && freeRoots(plan.roots)
         && retryable.length && retryable.every(e => ["timeout", "source", "transport", "paused"].includes(reason(e.code)))
         && !c.notFree && !c.capped && !c.skipped && !c.waiting_credits
         && job.fillKey && (await latest(ctx, job.orgId, job.fillKey))?._id === job._id) {

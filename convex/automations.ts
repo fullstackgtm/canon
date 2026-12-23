@@ -36,6 +36,7 @@ import { paginationOptsValidator } from "convex/server";
  *
  * Versions: admins and their agents save drafts and publish versions.
  */
+import { requireImportAccess } from "./lib/csvImportAccess";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -43,6 +44,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, getCurrentUser, memberInOrg, requireUser, storedAgentName } from "./lib";
 import { accessFor, entitySight, principalAccess, requireWriteAccess, roleIn, workspaceMembers } from "./permissions";
+import { notifyMembers } from "./lib/notifications";
 import { lockedFields, refuseNarrowed, type Access } from "./lib/access";
 import { callerClient, principalClient, requireCaller } from "./records";
 import { localTime, validTimezone } from "./lib/linkedin/limits";
@@ -56,6 +58,7 @@ import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { DEAL_READ_ONLY, LEAD_READ_ONLY } from "./lib/objects/describe";
 import { attachTargets } from "./activityTargets";
 import { readIcps, readIcpNodes, type IcpRow } from "./lib/icpsInterface";
+import { heldImportBlock } from "./staging";
 import { fillsFull, importIcpPeople } from "./addRecords";
 import { hostOf, sendStep } from "./lib/automationOutbound";
 import { wireSize } from "./lib/objects/tail";
@@ -566,6 +569,10 @@ export const setStatus = mutation({
   },
 });
 
+function importsPeople(rule: Doc<"automationRules">) {
+  return rule.object === "icp" && rule.actions.some(a => a.kind === "call_method" && a.method === "importPeople");
+}
+
 export async function setRuleStatus(ctx: MutationCtx, user: Doc<"users">, rule: Doc<"automationRules">, status: Doc<"automationRules">["status"]) {
   if (status === "active" && rule.pausedReason === IMPORTED_RULE && (await configHead(ctx, user.orgId, configVersions.streamFor(rule.configStream ?? rule._id)))?.live === null) throw new ConvexError("Publish the imported draft before resuming this rule");
   if (rule.status === status) return null;
@@ -573,14 +580,14 @@ export async function setRuleStatus(ctx: MutationCtx, user: Doc<"users">, rule: 
   if (status === "paused") {
     await ctx.db.patch(rule._id, { status: "paused", pausedReason: `Paused by ${user.name}`, updatedAt: now });
   } else {
-    // A rule whose Slack channel lost its mapping stays paused until an admin maps it again. Nothing else is
-    // checked again here: the rule already has a published document.
+    const takeOver = importsPeople(rule);
+    if (takeOver) await requireIcpImporter(ctx, rule.orgId, user._id);
     for (const { step } of walkSteps(rule.actions)) {
       const unmapped = step.kind === "notify_slack" ? await slackProblem(ctx, user.orgId, step.channel) : null;
       if (unmapped) throw new ConvexError(unmapped);
     }
     // A resumed schedule waits for its next slot: the slots it missed while paused never run.
-    await ctx.db.patch(rule._id, { status: "active", pausedReason: undefined, ...(await restartAt(ctx, rule, rule.trigger, now)), updatedAt: now });
+    await ctx.db.patch(rule._id, { status: "active", pausedReason: undefined, ...(takeOver ? { actsAs: user._id } : {}), ...(await restartAt(ctx, rule, rule.trigger, now)), updatedAt: now });
   }
   const stream = configVersions.streamFor(rule.configStream ?? rule._id);
   await configVersions.initialize(ctx, user.orgId, stream, rule);
@@ -905,6 +912,21 @@ export const runs = query({
     const rows = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id)).order("desc").take(RUNS_SHOWN);
     const linked = new Map<string, string | null>();
     for (const r of rows) if (r.streamId && isRegisterAutomationObject(r.object) && !linked.has(r.streamId)) linked.set(r.streamId, await registerIdOf(ctx, r.streamId));
+    for (const run of rows) {
+      if (!run.icpKey) continue;
+      for (const step of run.steps) {
+        const jobId = step.importJobId;
+        if (step.status !== "done" || !jobId) continue;
+        const review = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", jobId)).first();
+        if (review?.orgId !== rule.orgId || !review.summary) continue;
+        step.detail = review.summary;
+        // Only adminReader can read this log. Shared job text and notifications never carry these counts.
+        if (review.newRows && (review.newRows.accounts || review.newRows.contacts)) {
+          const { accounts, contacts } = review.newRows;
+          step.detail = `${accounts} new ${accounts === 1 ? "company" : "companies"} and ${contacts} new ${contacts === 1 ? "person" : "people"}. ${review.summary}`;
+        }
+      }
+    }
     return rows.map((r) => ({
       id: r._id, streamId: r.streamId ?? null, icpKey: r.icpKey ?? null, recordId: r.streamId ? linked.get(r.streamId) ?? null : null, object: r.object, title: r.title, event: r.event, change: r.change ?? null, matched: r.matched,
       status: r.status, reason: r.reason ?? null, depth: r.depth, steps: r.steps, resumeAt: r.resumeAt ?? null, version: r.version ?? null, createdAt: r.createdAt, finishedAt: r.finishedAt ?? null, triggeredAt: r.triggeredAt ?? null,
@@ -947,6 +969,40 @@ async function pause(ctx: MutationCtx, rule: Doc<"automationRules">, reason: str
     await configVersions.initialize(ctx, rule.orgId, stream, rule);
     await writeConfig(ctx, rule.orgId, stream, { kind: "status", status: "paused" }, { person: null, via: "system" }, reason);
   }
+}
+
+async function requireIcpImporter(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {
+  const { actor } = await requireImportAccess(ctx, { orgId, userId }, "an ICP import", "principal");
+  if (!can(actor, "automations.manage")) throw new ConvexError(refusal("automations.manage"));
+  return actor;
+}
+
+export async function icpImporter(ctx: QueryCtx, orgId: Id<"organizations">, id: Id<"users">) {
+  try {
+    return await requireIcpImporter(ctx, orgId, id);
+  } catch (error) {
+    if (error instanceof ConvexError) return null;
+    throw error;
+  }
+}
+
+const IMPORT_ACCESS_LOST = "The member who runs this rule left or lost permission to manage imports.";
+
+export async function checkImporter(ctx: MutationCtx, rule: Doc<"automationRules">, id = actsAsOf(rule)) {
+  if (await icpImporter(ctx, rule.orgId, id)) return true;
+  if (rule.status === "active" && id === actsAsOf(rule) && rule.object === "icp") {
+    await pause(ctx, rule, IMPORT_ACCESS_LOST);
+    if (rule.slotRun && !rule.slotRun.done) {
+      await ctx.db.patch(rule._id, { slotRun: { ...rule.slotRun, done: true, leaseUntil: Date.now(), note: IMPORT_ACCESS_LOST } });
+    }
+    const admins = (await workspaceMembers(ctx, rule.orgId)).filter(m => m.role === "admin");
+    await notifyMembers(ctx, rule.orgId, admins.map(m => m.id), {
+      source: { kind: "automation", ruleId: rule._id }, subject: "Auto-import paused",
+      message: IMPORT_ACCESS_LOST + " Resume the rule to run it under your account.",
+      link: "/dashboard/automations?rule=" + rule._id,
+    });
+  }
+  return false;
 }
 
 const CREATOR_GONE = "Paused: the member this rule acts as is no longer in this workspace";
@@ -1464,15 +1520,15 @@ export const step = internalMutation({
     if (rule.status !== "active") throw new ConvexError(rule.pausedReason ?? "The rule is paused");
     // A run does its version's actions as the admin who published that version, never as whoever approved a later one.
     const as = run.actsAs ?? actsAsOf(rule);
+    if (run.object === "icp" && action.kind === "call_method" && action.method === "importPeople") {
+      await claimStep(ctx, run, index, now);
+      return { done: false, icpJob: { ref, at: now } };
+    }
     const p = await principalOf(ctx, rule, as);
     if (!p) {
       if (as !== actsAsOf(rule)) throw new ConvexError("The admin who published the version this run started under is no longer a member of this workspace");
       await pause(ctx, rule, CREATOR_GONE);
       throw new ConvexError("The rule's creator is no longer a member of this workspace");
-    }
-    if (run.object === "icp" && action.kind === "call_method" && action.method === "importPeople") {
-      await claimStep(ctx, run, index, now);
-      return { done: false, icpJob: { ref, at: now } };
     }
     // A job, or an API source's method (its call leaves Convex): the executor runs it in its action (objects.ts runAutomationJob).
     const api = action.kind === "call_method" && parseApiMethodName(action.method) !== null;
@@ -1556,6 +1612,22 @@ export const runIcpImportJob = internalMutation({
     const step = stepAt(run.actions ?? rule.actions, claim.ref);
     const args = step?.kind === "call_method" && step.method === "importPeople" && step.maxCredits === undefined ? importPeopleArgs(step.args) : null;
     if (!args) throw new ConvexError("Invalid Import people step");
+    const as = run.actsAs ?? actsAsOf(rule);
+    if (!await checkImporter(ctx, rule, as)) {
+      await recordFailure(ctx, run, index, IMPORT_ACCESS_LOST, Date.now());
+      return true;
+    }
+    if (args.review === "hold") {
+      const block = await heldImportBlock(ctx, run.orgId, run.icpKey);
+      if (block) {
+        const now = Date.now();
+        const steps = run.steps.map((s, i): Step => s.status !== "pending" ? s : {
+          ...s, status: "skipped", ...(i === index ? { detail: block.reason, importJobId: block.jobId } : {}),
+        });
+        await ctx.db.patch(runId, { status: "skipped", reason: block.reason, steps, finishedAt: now, leaseUntil: now });
+        return true;
+      }
+    }
     // Fills are capped per workspace (addRecords MAX_RUNNING). Several ICPs share a slot, so a run waits for a free
     // fill instead of failing; past ICP_IMPORT_WAITS it fails and says why.
     if (await fillsFull(ctx, run.orgId)) {
@@ -1566,7 +1638,7 @@ export const runIcpImportJob = internalMutation({
       await ctx.db.patch(run._id, { steps, status: "waiting", resumeAt: at, leaseUntil: at });
       return true;
     }
-    const importJobId = await importIcpPeople(ctx, run.orgId, run.actsAs ?? actsAsOf(rule), run.icpKey, args, run.ruleId);
+    const importJobId = await importIcpPeople(ctx, run.orgId, as, run.icpKey, args, run.ruleId);
     return finishClaimedJob(ctx, run, index, { detail: args.review === "hold" ? "Started an import for review" : "Started an import", importJobId });
   },
 });
@@ -1660,7 +1732,9 @@ export const icpSlot = internalMutation({
     const state = rule?.slotRun;
     if (!rule || rule.object !== "icp" || rule.trigger.kind !== "schedule" || rule.status !== "active" || !state || state.done || state.slot !== slot) return;
     const now = Date.now();
-    if (!(await memberInOrg(ctx, actsAsOf(rule), rule.orgId))) {
+    if (importsPeople(rule)) {
+      if (!await checkImporter(ctx, rule)) return;
+    } else if (!(await memberInOrg(ctx, actsAsOf(rule), rule.orgId))) {
       await ctx.db.patch(rule._id, { status: "paused", pausedReason: CREATOR_GONE, slotRun: { ...state, done: true, leaseUntil: now, note: CREATOR_GONE }, updatedAt: now });
       return;
     }

@@ -22,7 +22,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { getCurrentUser, memberInOrg } from "./lib";
+import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
 import { startPopulation, type PopulateTask } from "./populateActions";
 import type { Icp } from "../engine/src/icp";
 import { companyMatches, companyName, peoplePage, tregKey } from "./lib/providers/treg";
@@ -43,15 +43,14 @@ import {
 } from "./lib/addRecords";
 import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
-import { fillStatus } from "./lib/fillRecovery";
+import { fakeModel } from "./lib/modules/ai";
+import { fillStatus, MAX_RUNNING, runningFills } from "./lib/fillRecovery";
 import { isFillJob } from "./lib/runs";
+import { knowsExisting } from "./staging";
 import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
 import { allValuesOf } from "./lib/objects/registry";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
 import { listOf, parseQuery } from "../modules/kernel/icpQuery";
-
-/** Fills one workspace may have running at once. */
-const MAX_RUNNING = 3;
 
 const personaValidator = v.object({ levels: v.array(v.string()), departments: v.array(v.string()), titles: v.array(v.string()), countries: v.optional(v.array(v.string())) });
 const marketValidator = v.object({ industries: v.array(v.string()), employeeBands: v.array(v.string()), countries: v.array(v.string()) });
@@ -84,15 +83,6 @@ export const context = query({
   },
 });
 
-async function runningFills(ctx: QueryCtx, orgId: Id<"organizations">): Promise<number> {
-  const since = Date.now() - 24 * 60 * 60 * 1000;
-  const jobs = await ctx.db.query("backgroundJobs")
-    .withIndex("by_orgId_and_kind_and_status_and_startedAt", (q) =>
-      q.eq("orgId", orgId).eq("kind", "contact_sweep").eq("status", "processing").gte("startedAt", since))
-    .take(MAX_RUNNING);
-  return jobs.length;
-}
-
 /** Whether the workspace already runs as many fills as it may: an auto-import waits for a free one instead of failing. */
 export async function fillsFull(ctx: QueryCtx, orgId: Id<"organizations">): Promise<boolean> {
   return (await runningFills(ctx, orgId)) >= MAX_RUNNING;
@@ -103,21 +93,20 @@ function checkFillAvailability(running: number) {
   if (running >= MAX_RUNNING) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
 }
 
-function marketRoot(market: IcpSpec["market"], persona: Persona, exclude?: IcpExclude): PopulateTask {
+function marketRoot(market: IcpSpec["market"], persona: Persona, exclude?: IcpExclude): Extract<PopulateTask, { source: "quickenrich" }> {
   return { kind: "people", source: "quickenrich", query: marketQueries(market, persona, exclude).quickenrich };
 }
 
-/** Resolve the approved member and current ICP in the transaction that starts the fill. */
+/** The executor checks the approved member in this transaction. */
 export async function importIcpPeople(
   ctx: MutationCtx, orgId: Id<"organizations">, actsAs: Id<"users">, icpKey: string, args: ImportPeopleArgs, ruleId?: Id<"automationRules">,
 ): Promise<Id<"backgroundJobs">> {
-  const member = await memberInOrg(ctx, actsAs, orgId);
-  if (!member || !isManager(member)) throw new ConvexError("The member this rule acts as may no longer import records.");
   const icp = (await readIcps(ctx, orgId)).find((row) => row.key === icpKey && row.active);
   if (!icp) throw new ConvexError("The ICP is no longer active.");
   const { market, persona, exclude } = icp.spec;
   if (!marketIsNarrow(market)) throw new ConvexError("Pick at least one industry, company size or country on the ICP.");
-  checkFillAvailability(await runningFills(ctx, orgId));
+  const fake = args.review === "hold" && isDevAuthBypassEnabled() && fakeModel();
+  if (!fake) checkFillAvailability(await runningFills(ctx, orgId));
 
   const roots = args.includeBuyer ? [marketRoot(market, persona, exclude)] : [];
   const nodes = args.personas.length ? await readIcpNodes(ctx, orgId) : [];
@@ -133,6 +122,7 @@ export async function importIcpPeople(
     }, { ...exclude, titles: [...exclude.titles, ...listOf(clauses, "title", true)] }));
   }
   if (!roots.length) throw new ConvexError("None of this step's personas is under this ICP any more. Choose the buyer or a persona in the rule.");
+  if (fake) for (const root of roots) root.transport = "fake";
   return startPopulation(ctx, undefined, orgId, roots, {
     title: `Auto-import: ${icp.name}`, detail: `Searching the market for ${icp.name}…`,
   }, { stage: args.review === "hold", icpKey, ruleId, actsAs });
@@ -145,7 +135,7 @@ export const scope = internalQuery({
     const caller = admitCaller(await callerOf(ctx));
     if (!isManager(caller)) throw new ConvexError("Only admins and managers can add records from data sources.");
     const orgId = caller.orgId as Id<"organizations">;
-    return { orgId, starter: caller.userId as Id<"users">, running: await runningFills(ctx, orgId) };
+    return { orgId, starter: caller.userId as Id<"users">, running: await runningFills(ctx, orgId, true) };
   },
 });
 
@@ -355,7 +345,8 @@ export const recentFills = query({
     const user = await getCurrentUser(ctx);
     if (!user || !isManager(user)) return [];
     const runs = await ctx.db.query("stagedRuns").withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId)).order("desc").take(20);
-    return Promise.all(runs.map(async ({ jobId, title, state, createdAt }) => {
+    const visible = knowsExisting(await accessFor(ctx, user)) ? runs : runs.filter(r => !r.newRows);
+    return Promise.all(visible.map(async ({ jobId, title, state, createdAt }) => {
       const job = await ctx.db.get(jobId);
       const result = job?.orgId === user.orgId ? fillStatus(job) : { status: null, detail: null };
       return { jobId, title, state, createdAt, ...result };
