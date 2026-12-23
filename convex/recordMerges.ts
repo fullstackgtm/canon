@@ -20,7 +20,7 @@ import { FACTS_PER_ATTRIBUTE, dealDef, dealEntity, dealStores, identitySeed, par
 import { edgeStore, settleAfterCommit } from "./associations";
 import { mergedAway } from "./lib/mergedAway";
 import { callerClient, clientFor, contactSnapshotOf, handedOverFor, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
-import { lockedFields, may } from "./lib/access";
+import { hiddenFields, lockedFields, may } from "./lib/access";
 import { foldAll, project } from "./lib/objects/fold";
 import { DEAL_ATTRIBUTES } from "./lib/canon/attributes";
 import { ensureDealStream } from "./lib/canon/dealLedger";
@@ -31,6 +31,7 @@ import { fromStored } from "./lib/objects/validators";
 import { moveEnrollment } from "./lib/sequences/lifecycle";
 import { fieldClaimStore } from "./lib/fieldClaimStore";
 import { linkedActivities } from "./lib/activities";
+import { writtenRows } from "./lib/syncUnchanged";
 import { asEntry, asState, registerStreamOf } from "./objects";
 import {
   defaultPicks, encodeUndo, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
@@ -93,21 +94,22 @@ function mergeStores(ctx: MutationCtx, orgId: Id<"organizations">, undo?: Doc<"r
     get dealInitReads() { return initializationReads; },
     async dealsOfCompany(orgId, companyId) {
       const rows = await ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId as Id<"organizations">).eq("companyId", companyId)).take(201);
-      if (rowsById.size + rows.length <= 200) for (const row of rows) {
+      // A deal the sync has reserved but not written gets its company when that write lands.
+      const written = writtenRows(rows);
+      if (rows.length <= 200 && rowsById.size + written.length <= 200) for (const row of written) {
         const stream = await existingDealStream(ctx, row);
         // ensureDealStream reads every deal attribute plus company and owner. Allow for identity,
         // mirror and ledger lookups too when this is the first write to an older deal.
         if (!stream || !await edges.getHotRow(stream)) initializationReads += DEAL_ATTRIBUTES.length + 10;
         rowsById.set(row._id, { row, stream });
       }
-      return rows.map((d) => d._id);
+      return (rows.length > 200 ? rows : written).map((d) => d._id);
     },
     async setDealCompany(dealId, from, to, change) {
       const cached = rowsById.get(dealId);
       const deal = cached?.row ?? await ctx.db.get(dealId as Id<"deals">);
-      if (!deal || deal.companyId !== from || deal.archivedAt !== undefined) {
+      if (!deal || deal.companyId !== from) {
         if (change.undo) return null;
-        if (deal?.archivedAt !== undefined) throw new MergeError("Restore archived deals before merging these companies.");
         throw new MergeError("A deal changed company. Try the merge again.");
       }
       definition ??= dealDef(ctx, orgId);
@@ -134,7 +136,7 @@ async function moveDealCompany(
     if (init.status === "deferred") throw new MergeError("A deal has too much history to move safely.");
   }
   const current = await materialize(stores.objects, streamId, WRITE_FOLD_CAP);
-  if (change.undo && (!current?.complete || current.state.lifecycle.status !== "active")) return null;
+  if (change.undo && (!current?.complete || !["active", "deleted"].includes(current.state.lifecycle.status))) return null;
   if (current && !current.complete) throw new MergeError("A deal has too much history to move safely.");
   const state = current?.state;
   let field = state?.fields.companyId;
@@ -161,9 +163,9 @@ async function moveDealCompany(
   };
   const result = await save(stores.objects, {
     orgId, def, now, actor: { kind: "user", id: change.userId }, source: { kind: "import", ref },
-  }, { op: "revert", streamId, mergeId: change.mergeId, fields: [{ fieldId, fold }] });
+  }, { op: "revert", streamId, mergeId: change.mergeId, fields: [{ fieldId, fold }], archived: true });
   if (change.undo && result.status !== "applied") return null;
-  if (result.status !== "applied") throw new MergeError("A deal could not move. Restore archived deals before merging.");
+  if (result.status !== "applied") throw new MergeError("A deal could not move. Try the merge again.");
   await stores.patchRow(deal._id, { companyId: to, updatedAt: now });
   return factId;
 }
@@ -518,7 +520,7 @@ export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: stri
   if (!merge || !(await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId)) throw new ConvexError("Merge not found");
   const out = await ctx.runMutation(internal.recordMerges.revert, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, mergeId });
   if (opts.settle) await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
-  return { kept: out.kept };
+  return { kept: out.kept.filter((field) => !hiddenFields(caller.access, merge.object).includes(field)) };
 }
 
 /** A merge as its history entry shows it: who merged what, and whether it was undone. */

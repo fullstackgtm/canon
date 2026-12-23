@@ -439,6 +439,24 @@ test("undo dismisses the pair even when the restored company is later absorbed b
   await assert.rejects(join("acc_1", "acc_2"), { name: "ConvexError" });
 });
 
+test("an archived deal follows its company through a merge and its undo and stays archived", async () => {
+  const w = world(MEMBERS);
+  w.as(ADMIN);
+  const deal = () => w.db.rows("deals").find((d) => d._id === "deals:d")!;
+  await w.db.patch("deals:d", { companyId: "acc_3" });
+  await w.fn("objects.remove", { object: "deal", streamId: DEAL });
+  assert.ok(deal().archivedAt);
+  const { mergeId } = await merged("account")(w);
+  assert.equal(deal().companyId, "acc_1");
+  assert.ok(deal().archivedAt);
+  assert.equal((await w.fn("recordMerges.undo", { mergeId })).kept.length, 0);
+  assert.equal(deal().companyId, "acc_3");
+  assert.ok(deal().archivedAt);
+  // The ledger agrees with the row: a restore brings it back at its own company.
+  await w.fn("objects.restore", { object: "deal", streamId: DEAL });
+  assert.deepEqual([deal().companyId, deal().archivedAt], ["acc_3", undefined]);
+});
+
 test("a company with more deals than a merge can read stays visible", async () => {
   const w = world(MEMBERS);
   w.as(ADMIN);
