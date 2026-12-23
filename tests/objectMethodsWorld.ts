@@ -30,7 +30,9 @@ const CONTACT_2 = { id: "con_2", accountId: "acc_1", fullName: "Ada Lovelace", t
 /** A company at another domain: a merge refuses two companies whose domain makes them one already. */
 const ACCOUNT_3 = { id: "acc_3", domain: "babbage.example", name: "Babbage Engines", updatedAt: "2026-12-01T00:00:00Z" };
 const ACCOUNTS = [ACCOUNT, ACCOUNT_2, ACCOUNT_3];
-const CONTACTS = [CONTACT, CONTACT_2];
+// Somebody else at another company, no copy of the two above.
+const CONTACT_3 = { id: "con_3", accountId: "acc_3", fullName: "Grace Hopper", title: "CTO", updatedAt: "2026-12-01T00:00:00Z" };
+const CONTACTS = [CONTACT, CONTACT_2, CONTACT_3];
 const REGISTER = new Set([...ACCOUNTS, ...CONTACTS].map((r) => r.id));
 const sees = (access: Access, id: string) => REGISTER.has(id) && !signedIn.hides.includes(id) && canSeeRecord(access, id.startsWith("acc_") ? "account" : "contact", true, null);
 /** A register row as listRegister returns it. */

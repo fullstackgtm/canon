@@ -19,6 +19,7 @@ function render() {
   const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
   let state = 0;
   const stubs: Record<string, unknown> = {
+    "@/components/crm/employment-check": { EmploymentCheck: empty },
     react: { ...require("react"), useState: (initial: unknown) => [state++ === 0 ? { ...data, members } : initial, empty] },
     "next/link": { default: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
     "convex/react": { useQuery: () => undefined },

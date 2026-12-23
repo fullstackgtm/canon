@@ -161,6 +161,10 @@ export const firstLinkedinScoped = action({
 export const eraseContact = internalMutation({
   args: { orgId: v.id("organizations"), contactId: v.string() },
   handler: async (ctx, args) => {
+    for (const table of ["employmentChecks", "nightlyEmailAttempts"] as const) {
+      const row = await ctx.db.query(table).withIndex("by_orgId_contactId", q => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).unique();
+      if (row) await ctx.db.delete(row._id);
+    }
     const log = contactLog(ctx, args.orgId);
     // The messages conversation intake read from them go with the observations that point at them.
     for (const row of await log.unerased(args.contactId, ERASE_BATCH)) await eraseMessageOfKey(ctx, args.orgId, row.body.key);

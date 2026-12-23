@@ -1,3 +1,4 @@
+import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
 import { computeHealth } from "../engine/src/healthScore.ts";
@@ -1009,6 +1010,33 @@ test("an offering refresh writes a price only when the cited capture contains it
     const findings = verifiedPricing(response, captures);
     const patch = websiteRefreshPatch({}, findings, tc.draw(gs.booleans()));
     assert.deepEqual(patch.values, exact === (cited === 0) ? { startingPrice: price } : {});
+  }, settings);
+});
+
+test("job evidence needs the exact profile and is independent of both search orders", () => {
+  hegel.test(tc => {
+    const profile = "https://www.linkedin.com/in/lee-example";
+    const target = { profile, fullName: "Lee Example", domain: "example.com", company: "Example", at: Date.UTC(2026, 3) };
+    const page = () => Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 4 })) }, () => ({
+      firstname: "Lee", lastname: "Example",
+      profileUrl: tc.draw(gs.sampledFrom([profile, profile + "2", "", "https://notlinkedin.com/in/lee-example"])),
+      lastCompanyWebsite: tc.draw(gs.sampledFrom(["https://www.example.com/", "https://www.example.com/jobs", "jobs.next.org", "next.org", "", "example.co.jp", "next.github.io", "linkedin.com/company/next"])),
+      lastJobStartDate: tc.draw(gs.sampledFrom(["01-2026", "13-2026", "01-2027", ""])),
+      lastCompanyName: tc.draw(gs.sampledFrom(["Example", "Next", "Example Holdings PLC"])),
+    }));
+    const current = page(), past = page();
+    const total = (rows: unknown[]) => tc.draw(gs.sampledFrom([rows.length, rows.length, undefined, rows.length + 1]));
+    const first = { leads: current, total: total(current) }, second = { leads: past, total: total(past) };
+    const result = readEmployment(target, first, second);
+    assert.deepEqual(result, readEmployment(target, { ...first, leads: current.reverse() }, { ...second, leads: past.reverse() }));
+    if (result.kind !== "unclear") assert.equal(first.total, current.length);
+    if (result.kind === "listed") assert.ok(current.some(r => r.profileUrl === profile && r.lastCompanyWebsite === "https://www.example.com/"));
+    if (result.kind === "moved") {
+      assert.equal(second.total, past.length);
+      assert.equal(result.domain, "next.org");
+      assert.equal(current.length, 0);
+      assert.ok(past.some(r => r.profileUrl === profile && r.lastCompanyWebsite === "next.org" && r.lastJobStartDate === "01-2026" && r.lastCompanyName === "Next"));
+    }
   }, settings);
 });
 

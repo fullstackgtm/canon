@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+crons.cron("check current employers", "0 0 * * *", internal.nightlyPeople.sweep, {});
 crons.cron("find verified emails for ICP buyers", "0 0 * * *", internal.nightlyEmails.sweep, {});
 
 crons.interval("recover stalled event turns", { minutes: 5 }, internal.agentTurns.sweepStale, {});

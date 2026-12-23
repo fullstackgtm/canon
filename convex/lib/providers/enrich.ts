@@ -7,6 +7,7 @@
 import type { ActionCtx } from "../../_generated/server";
 import type { Id } from "../../_generated/dataModel";
 import type { TregResult } from "../treg";
+import { ROW_LIMIT, type EmploymentPage } from "../employment";
 import { meter } from "./meter";
 import { tregFor, tregKey } from "./treg";
 
@@ -38,3 +39,21 @@ export const enrichCompanyProfile = <T>(ctx: ActionCtx, a: { orgId: string; doma
 /** Whether a person still works at `company` (LeadMagic's job change detector on treg). */
 export const checkJobChange = <T>(ctx: ActionCtx, a: { orgId: string; profileUrl: string; company: string; maxCostUsd: number }, read: (res: TregResult) => T | null) =>
   lookUp(ctx, { orgId: a.orgId, body: { profile_url: a.profileUrl, company_name: a.company }, maxCostUsd: a.maxCostUsd, capability: "person.enrich", feature: "job_change", endpoint: "leadmagic.x.job-change-detector", timeoutMs: 60_000 }, read);
+
+export async function employmentPage(ctx: ActionCtx, orgId: string, name: { first: string; last: string }, domain: string, past: boolean, key: string) {
+  const query = {
+    firstname: { include: [name.first] }, lastname: { include: [name.last] },
+    [past ? "pastCompanyWebsite" : "currentCompanyWebsite"]: { include: [domain] },
+  };
+  const endpoint = "icypeas.people.search", feature = "nightly_people";
+  const res = await tregFor("people.search", {
+    endpoint, body: { query, pagination: { size: ROW_LIMIT } }, idempotencyKey: key, maxCostUsd: 0.0038,
+    baseUrl: process.env.TREG_BASE_URL, timeoutMs: 15_000, meta: { customer: orgId, feature },
+  });
+  const page = res.body as EmploymentPage | null;
+  const ok = res.status === 200 && Array.isArray(page?.leads) && page.leads.every(r => r && typeof r === "object" && !Array.isArray(r));
+  await meter(ctx, { orgId, provider: "treg", capability: "people.search", feature, endpoint, callId: res.callId,
+    costMicro: res.costMicro ?? 0, outcome: ok && page?.leads.length ? "hit" : "miss" });
+  if (!ok || !page) throw new Error("People search failed.");
+  return page;
+}

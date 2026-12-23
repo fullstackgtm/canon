@@ -354,7 +354,7 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_get_record", title: "Get record",
-    description: "Current role-visible values, including custom fields, and version. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. Use register ids for company/person edits and lookups, stream ids for other edits.",
+    description: "Current role-visible values, including custom fields, and version. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. A person includes employment when checked. Use canon_records decide_job_change for a suggested move. Use register ids for company/person edits and lookups, stream ids for other edits.",
     inputSchema: { id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: z.string().regex(MODULE_OBJECT).optional().describe("Only for a module's record, with its id: module.<slug>.<collection>") },
     risk: "read",
     run: async (convex, args) => {

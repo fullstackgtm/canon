@@ -6,16 +6,20 @@
  * the plan at the rate card's markup on what treg charged (Ryan, 2026-10-13: enrichment always costs credits), and,
  * for a person, is saved as their profile page so research can quote it. Nothing is charged for one not found.
  */
+import { ConvexError } from "convex/values";
+import { peopleOfCompany } from "../associations";
+import { personProfile } from "./employment";
 import type { ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { clientFor, editRecord, registerRowOf, waitForProjector } from "../records";
 import { promoteContacts } from "./recordPromotion";
+import type { RegisterRead } from "./canon/partyLedger";
 import type { RecordClient } from "./recordClient";
-import type { Access } from "./access";
+import { canSeeRecord, may, ownerScope, refuseLockedWrite, type Access } from "./access";
 import { paidCallsAllowed } from "./treg";
 import { MICRO, creditsForCost } from "./creditPacks";
-import { arrivalNote, departureEvidence, departureNote, readJobChange } from "./jobChange";
+import { arrivalNote, departureEvidence, departureNote, readJobChange, type JobChange } from "./jobChange";
 import { checkJobChange, enrichCompanyProfile, enrichmentReady, enrichPersonProfile } from "./providers/enrich";
 import { companyDomain } from "./providers/treg";
 import { companyPatch, personPatch, profilePage, readCompany, readRoutedPerson, sameEmployer, type EnrichPatch } from "./enrichProfile";
@@ -175,48 +179,7 @@ export async function checkJobChanges(
       if (!(await ctx.runMutation(internal.credits.charge, { orgId, ref, amountMicro: JOB_CHECK_CREDITS * MICRO, note: `Job change check: ${p.fullName}` }))) { broke = true; return; }
       await ctx.runAction(internal.credits.meterCharge, { ref, provider: "leadmagic" }).catch((e) => console.warn(`job check: Metronome report failed: ${e instanceof Error ? e.message.slice(0, 160) : e}`));
       if (!jc.changed) return;
-      const note = departureNote(p.company, jc);
-      const [anchored] = await promoteContacts(ctx, sees, orgId, [p.id]);
-      if (anchored) {
-        await ctx.runMutation(internal.researchAgents.recordDeparture, {
-          orgId, userId: caller.userId as Id<"users">, slug: employedSlug, recordId: p.id, entityId: anchored.entityId, evidence: departureEvidence(jc, p.linkedinUrl),
-        });
-      }
-      // The old contact keeps the record of their time here.
-      await ctx.runMutation(internal.canon.ensureCustomFields, { orgId, object: "contact", fields: [{ attribute: "custom.job_change", value: note }] });
-      await editRecord(ctx, caller, {
-        object: "contact", id: p.id, patch: { "custom.job_change": note }, idempotencyKey: `${ref}:left`, found: { provider: "leadmagic", callId },
-      }, "edit", { settle: true });
-      const domain = jc.company ? await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null) : null;
-      let movedTo: string | null = null;
-      try {
-        if (domain && jc.company) {
-          const client = clientFor(ctx);
-          const company = await client.upsertAccounts(caller.orgId, { records: [{ domain, name: jc.company }], source: "job_change", idempotencyKey: `${ref}:account`, fill: "missing", keepExisting: true });
-          if (!company.ids[0] || ((company.created === 0 || company.redirected) && !await sees.get(caller.orgId, company.ids[0])))
-            return void departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
-          // Added by name, then given the profile: an upsert by profile URL would land on the old contact's id, which is the URL's.
-          const added = await client.upsertContacts(caller.orgId, {
-            records: [{ fullName: p.fullName, accountDomain: domain, ...(jc.title ? { title: jc.title } : {}) }],
-            source: "job_change", idempotencyKey: `${ref}:contact`, fill: "missing", keepExisting: true,
-          });
-          const newId = added.ids[0];
-          if (newId && newId !== p.id && ((added.created !== 0 && !added.redirected) ||
-            (await sees.getContact(caller.orgId, newId))?.accountId === company.ids[0])) {
-            const [oldRow, newRow] = await Promise.all([p.id, newId].map((id) => registerRowOf(client, orgId, "contact", id)));
-            await ctx.runMutation(internal.objects.transferJobProfile, {
-              orgId, userId: caller.userId as Id<"users">, ref, callId, from: p.id, to: newId,
-              oldRow, newRow, profile: p.linkedinUrl, note: arrivalNote(p.company, jc),
-            });
-            movedTo = jc.company;
-            await waitForProjector(ctx, client, orgId);
-          }
-        }
-      } catch {
-        // The paid result still reports a departure if either contact changed before the transfer.
-        console.warn("The job change was recorded. Check the new contact before retrying.");
-      }
-      departures.push({ id: p.id, name: p.fullName, left: p.company, note, movedTo });
+      departures.push(await saveDeparture(ctx, caller, sees, p, jc, ref, { callId, employedSlug }));
     } catch (error) {
       console.warn(`job check: ${p.fullName} failed: ${error instanceof Error ? error.message.slice(0, 200) : error}`);
     }
@@ -227,4 +190,101 @@ export async function checkJobChanges(
   const moved = departures.map((d) => `${d.name}: ${d.note}${d.movedTo ? ` Added as a contact at ${d.movedTo}.` : ""}`);
   const short = broke ? "The workspace ran out of credits, so the rest weren't checked for job changes." : null;
   return { departures, note: [...moved, short].filter(Boolean).join(" ") || null };
+}
+
+async function checkDestination(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, companyId: string, company: string, p: PersonToCheck, ref: string) {
+  const people = await peopleOfCompany(ctx, client, orgId, companyId,
+    `${company} has too many people to check for a copy. Add ${p.fullName} there by hand and dismiss this.`);
+  const name = (s: string) => s.normalize().trim().toLowerCase().replace(/\s+/g, " ");
+  for (const person of people) {
+    if (personProfile(person.linkedinUrl) === personProfile(p.linkedinUrl)) {
+      throw new ConvexError(`${company} already has this LinkedIn profile. Check the person there and dismiss this suggestion.`);
+    }
+    if (name(person.name) !== name(p.fullName)) continue;
+    // Only this attempt's unfinished insert can pass. The service must also replay its creation receipt.
+    const row = await client.getContact(orgId, person.id);
+    if (!row || !("source" in row) || row.source !== ref) {
+      throw new ConvexError(`${company} already has a ${p.fullName}. If it is the same person, add the LinkedIn profile there and dismiss this.`);
+    }
+  }
+}
+
+type DepartureSource = { callId: Id<"providerCalls">; employedSlug: string } | {
+  domain: string; destinationId: string | null; confirm: (companyId: string) => Promise<void>;
+  commit: (receipt: { id: string; created: number; redirected: boolean }, companyId: string, note: string, arrival: string, oldRow: RegisterRead, newRow: RegisterRead) => Promise<void>;
+};
+
+export async function saveDeparture(
+  ctx: ActionCtx, caller: Caller, sees: RecordClient, p: PersonToCheck, jc: JobChange, ref: string, source: DepartureSource,
+): Promise<Departure> {
+  const orgId = caller.orgId as Id<"organizations">;
+  const note = departureNote(p.company, jc);
+  const out: Departure = { id: p.id, name: p.fullName, left: p.company, note, movedTo: null };
+  if ("callId" in source) {
+    const [anchored] = await promoteContacts(ctx, sees, orgId, [p.id]);
+    if (anchored) await ctx.runMutation(internal.researchAgents.recordDeparture, {
+      orgId, userId: caller.userId as Id<"users">, slug: source.employedSlug, recordId: p.id, entityId: anchored.entityId, evidence: departureEvidence(jc, p.linkedinUrl),
+    });
+  }
+  const ensureNote = () => ctx.runMutation(internal.canon.ensureCustomFields, { orgId, object: "contact", fields: [{ attribute: "custom.job_change", value: note }] });
+  if ("callId" in source) await ensureNote();
+  if ("callId" in source) await editRecord(ctx, caller, {
+    object: "contact", id: p.id, patch: { "custom.job_change": note }, idempotencyKey: `${ref}:left`, found: { provider: "leadmagic", callId: source.callId },
+  }, "edit", { settle: true });
+  if (!jc.company) return out;
+  const domain = "domain" in source ? source.domain :
+    await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null);
+  if (!domain) return out;
+  try {
+    const client = clientFor(ctx);
+    const scope = "commit" in source && ownerScope(caller.access, "account", true);
+    const accountScope = scope ? { field: "ownerId" as const, unowned: scope.unowned, owners: [...scope.owners] } : undefined;
+    let companyId = "commit" in source ? source.destinationId : null;
+    if (!companyId) {
+      if ("commit" in source) {
+        if (!may(caller.access, "account", "create") || !canSeeRecord(caller.access, "account", true, null)) return out;
+        refuseLockedWrite(caller.access, "account", ["name", "domain"]);
+      }
+      const company = await client.upsertAccounts(orgId, {
+        records: [{ domain, name: jc.company }], source: "commit" in source ? ref : "job_change",
+        idempotencyKey: `${ref}:account`, fill: "missing", keepExisting: true, accountScope,
+      });
+      companyId = company.ids[0];
+      if (!companyId) return out;
+      if ("commit" in source) {
+        if (company.created !== 1 || company.redirected) return out;
+      } else if ((company.created === 0 || company.redirected) && !await sees.get(orgId, companyId)) return out;
+    }
+    if ("commit" in source) {
+      await source.confirm(companyId);
+      await checkDestination(ctx, sees, orgId, companyId, jc.company, p, ref);
+    }
+    // Upserting by profile would match the old contact. Give the new row the profile after it has its own id.
+    const added = await client.upsertContacts(orgId, {
+      records: [{ fullName: p.fullName, ...("commit" in source ? { accountId: companyId } : { accountDomain: domain }), ...(jc.title ? { title: jc.title } : {}) }],
+      source: "commit" in source ? ref : "job_change", idempotencyKey: `${ref}:contact`, fill: "missing", keepExisting: true, accountScope,
+    });
+    const newId = added.ids[0];
+    if (!newId || newId === p.id || ((!added.created || added.redirected) && (await sees.getContact(orgId, newId))?.accountId !== companyId)) return out;
+    const arrival = arrivalNote(p.company, jc);
+    const [oldRow, newRow] = await Promise.all([p.id, newId].map(id => registerRowOf(client, orgId, "contact", id)));
+    if ("commit" in source) {
+      if (added.created !== 1 || added.redirected) throw new ConvexError(`${jc.company} already has a ${p.fullName}. If it is the same person, add the LinkedIn profile there and dismiss this.`);
+      await ensureNote();
+      await source.commit({ id: newId, created: added.created, redirected: !!added.redirected }, companyId, note, arrival, oldRow, newRow);
+    } else {
+      await ctx.runMutation(internal.objects.transferJobProfile, {
+        orgId, userId: caller.userId as Id<"users">, ref, callId: source.callId, from: p.id, to: newId,
+        oldRow, newRow, profile: p.linkedinUrl, note: arrival,
+      });
+      out.movedTo = jc.company;
+      await waitForProjector(ctx, client, orgId);
+    }
+    return { ...out, movedTo: jc.company };
+  } catch (error) {
+    if ("commit" in source) throw error;
+    // The paid result still reports a departure if either contact changed before the transfer.
+    console.warn("The job change was recorded. Check the new contact before retrying.");
+    return out;
+  }
 }

@@ -3,10 +3,12 @@ import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
+import { needsPast, readEmployment } from "../convex/lib/employment.ts";
 import { creditMonth, MICRO } from "../convex/lib/creditPacks.ts";
 
 const orgId = "organizations:workspace", userId = "users:owner";
 const admin = { _id: userId, orgId, name: "Owner", role: "admin", isActive: true };
+let viewer = admin;
 const base = { status: "new", source: "test", updatedAt: 1, version: 1, fieldUpdatedAt: {} } as const;
 const account: AccountRow = { ...base, id: "company", domain: "example.com", icpIds: ["buyers"], name: "Example", fit: 1, segmentIds: [], traits: {} };
 const person = (id: string): ContactRow => ({ ...base, id, accountId: account.id, fullName: id + " Taylor", title: "VP Sales" });
@@ -19,8 +21,8 @@ let now: number | undefined;
 const errors: unknown[][] = [];
 let atFreeFinder: (() => unknown) | undefined;
 let freeEmail: string | undefined;
-const handlers = loadConvex(["nightlyEmails.ts", "credits.ts", "records.ts", "objects.ts", "emailPatterns.ts", "populateActions.ts", "hubspot.ts", "salesforce.ts", "canonEntities.ts", "associations.ts"], {
-  "lib.ts": r => ({ ...r, agentClientOf: async () => agent ? "cli" : null, getCurrentUser: async () => admin, requireUser: async () => admin }),
+const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentChecks.ts", "nightlyEmails.ts", "credits.ts", "records.ts", "objects.ts", "emailPatterns.ts", "populateActions.ts", "hubspot.ts", "salesforce.ts", "canonEntities.ts", "associations.ts"], {
+  "lib.ts": r => ({ ...r, agentClientOf: async () => agent ? "cli" : null, getCurrentUser: async () => viewer, requireUser: async () => viewer }),
   "lib/recordClient.ts": r => ({ ...r, recordClient: () => records }),
   "lib/icpsInterface.ts": r => ({ ...r, readIcps: async () => [{ key: "buyers", active: true, spec: {
     persona: { levels: [], departments: [], titles: ["VP Sales"] }, exclude: { titles: [] },
@@ -30,9 +32,23 @@ const handlers = loadConvex(["nightlyEmails.ts", "credits.ts", "records.ts", "ob
   console: { ...console, error: (...args: unknown[]) => errors.push(args) },
   Date: class extends Date { static now() { return now ?? Date.now(); } },
   process: { env: { TREG_TOKEN: "mock", TREG_BASE_URL: "http://mock.invalid", TREG_PAID_CALLS: "on" } },
-  fetch: async (url: string) => {
+  fetch: async (url: string, init: RequestInit) => {
     const u = new URL(url);
     assert.equal(u.hostname, "mock.invalid");
+    if (u.pathname.includes("icypeas")) {
+      const { query, pagination } = JSON.parse(String(init.body));
+      assert.equal(pagination.size, 10);
+      assert.equal(new Headers(init.headers).get("X-Treg-Route-Max-Cost"), "0.0038");
+      const name = query.firstname.include[0];
+      calls.push(name);
+      await inFlight?.();
+      if (name === "Fail") throw new Error("No response");
+      const moved = name === "Moved";
+      const row = { firstname: name, lastname: "Taylor", profileUrl: "https://www.linkedin.com/in/" + name,
+        lastCompanyWebsite: moved ? "https://www.next.org/" : "example.com", lastCompanyName: moved ? "Next" : "Example", lastJobStartDate: "01-2026" };
+      const leads = name === "Miss" || (moved && !query.pastCompanyWebsite) ? [] : [row];
+      return Response.json({ leads, total: leads.length });
+    }
     if (u.pathname.includes("getleadsio")) { await atFreeFinder?.(); return Response.json({ results: freeEmail ? [{ success: true, email: freeEmail }] : [] }); }
     if (u.pathname.includes("millionverifier")) { verifications.push(u.searchParams.get("email")!); return Response.json({ result: "invalid" }); }
     if (u.pathname.includes("bounceban")) { verifications.push(u.searchParams.get("email")!); return Response.json({ status: "verifying" }); }
@@ -57,6 +73,7 @@ function setup(names: string[], org = {}) {
   atFreeFinder = undefined;
   freeEmail = undefined;
   agent = false;
+  viewer = admin;
   const db = memoryDb({
     organizations: [{ _id: orgId, nightlyEmailOwner: userId, memberVisitAt: Date.now(), ...org }],
     users: [admin, { ...admin, _id: "users:second", name: "Second" }],
@@ -66,6 +83,7 @@ function setup(names: string[], org = {}) {
   const jobs: Array<{ ref: string; args: unknown }> = [];
   const run = async (ref: unknown, args: unknown) => {
     const [, file, fn] = String(ref).split(".");
+    if (fn === "heads") return { defs: [] };
     if (fn === "workspaceKeys") return ["deepline"];
     return handlers[file + ".ts"][fn].handler(ctx, args);
   };
@@ -552,4 +570,197 @@ test("a new buyer above a partial page comes before due retries", async () => {
   await start();
   await drain();
   assert.deepEqual(calls, ["Zoe", "Ari", "Miss"]);
+});
+
+test("job checks prioritize bounces, keep interrupted attempts and debit only saved searches with rows", async () => {
+  const { db, ctx, store, mutation, drain } = setup([], { nightlyPeopleOwner: userId });
+  await store.putAccounts(orgId, [account]);
+  const names = ["Blocked", "Suppressed", "Miss", "Fail", "Moved", "Listed"];
+  await store.putContacts(orgId, names.map(id => ({ ...person(id), linkedinUrl: "https://linkedin.com/in/" + id, email: id.toLowerCase() + "@example.com" })));
+  await db.insert("suppressions", { orgId, kind: "email", value: "suppressed@example.com", source: "unsubscribe", state: "active" });
+  await db.insert("observations", { orgId, subject: { object: "contact", contactId: "Listed" }, observedAt: Date.now(),
+    body: { type: "email", event: { kind: "received", reply: "bounce", hardBounce: true } } });
+  const run = async () => {
+    await db.patch(orgId, { nightlyPeopleRun: undefined });
+    await Promise.all([1, 2].map(() => mutation("internal.nightlyPeople.start", { orgId })));
+    return drain();
+  };
+  assert.equal((await run()).peopleCredits, 2);
+  assert.deepEqual(calls, ["Listed", "Fail", "Miss", "Miss", "Moved", "Moved"]);
+  const checks = db.rows("employmentChecks");
+  assert.equal(checks.length, 4);
+  assert.equal(checks.find(c => c.contactId === "Fail")?.result, undefined);
+  assert.equal((await run()).peopleCredits, 2);
+  assert.equal(calls.length, 6);
+  const move = checks.find(c => c.contactId === "Moved")!;
+  await db.patch(move._id, { result: { ...move.result as object, month: "12-2025" } });
+  await handlers["employmentChecks.ts"].respond.handler(ctx, { contactId: "Moved", at: move.at, destinationId: null, destinationName: "Next", decision: "dismiss" });
+  await db.patch(move._id, { at: Date.now() - 31 * 86400000 });
+  assert.equal((await run()).peopleCredits, 3);
+  assert.equal((await db.get(move._id))?.decision, "dismissed");
+});
+
+test("an opt-out during a job check prevents a second call, a saved result and a debit", async () => {
+  const { db, store, mutation, drain } = setup([], { nightlyPeopleOwner: userId });
+  await store.putAccounts(orgId, [account]);
+  await store.putContacts(orgId, [{ ...person("Moved"), linkedinUrl: "https://linkedin.com/in/Moved" }]);
+  inFlight = () => db.insert("suppressions", { orgId, contactId: "Moved", state: "active" });
+  await mutation("internal.nightlyPeople.start", { orgId });
+  assert.equal((await drain()).peopleCredits, 0);
+  assert.deepEqual(calls, ["Moved"]);
+  assert.equal(db.rows("employmentChecks")[0].result, undefined);
+});
+
+test("a profile edit in the ledger wins while the register still shows the person who was checked", async () => {
+  const { db, store, mutation, drain } = setup([], { nightlyPeopleOwner: userId });
+  const row = { ...person("Moved"), linkedinUrl: "https://linkedin.com/in/Moved" };
+  await store.putAccounts(orgId, [account]);
+  await store.putContacts(orgId, [row]);
+  let edited = false;
+  inFlight = async () => {
+    if (calls.length !== 2) return;
+    const edit = await mutation("internal.objects.writeFor", { orgId, userId, object: "contact", id: row.id,
+      values: { linkedinUrl: "https://www.linkedin.com/in/other" }, admitted: [], handedOver: true,
+      row: { snapshot: row }, idempotencyKey: "correct-profile" }) as { status: string };
+    edited = edit.status === "applied";
+  };
+  await mutation("internal.nightlyPeople.start", { orgId });
+  assert.equal((await drain()).peopleCredits, 0);
+  assert.ok(edited);
+  assert.equal(db.rows("employmentChecks")[0].result, undefined);
+});
+
+const movedPerson = { ...person("Moved"), linkedinUrl: "https://linkedin.com/in/Moved" };
+const nextCompany = { ...account, id: "new-company", domain: "next.org", name: "Next" };
+
+async function jobFixture(extra: Partial<ContactRow> = {}, linked = false) {
+  const w = setup([], { nightlyPeopleOwner: userId });
+  await w.store.putAccounts(orgId, [account, nextCompany]);
+  await w.store.putContacts(orgId, [{ ...movedPerson, ...extra }]);
+  if (linked) for (const company of [account, nextCompany]) await w.db.insert("associations", {
+    orgId, association: "contact_account", fromId: "Moved", toId: company.id, active: true, primary: company === account,
+  });
+  await w.mutation("internal.nightlyPeople.start", { orgId });
+  await w.drain();
+  return { ...w, check: w.db.rows("employmentChecks")[0] };
+}
+
+test("a secondary employer is not a move", async () => {
+  const { check } = await jobFixture({}, true);
+  assert.equal((check.result as { kind: string }).kind, "unclear");
+});
+
+test("a register link follows the original company after undoing a merge", async () => {
+  const redirected = { viaAccountId: nextCompany.id, viaTargetId: account.id };
+  const { check } = await jobFixture(redirected);
+  assert.equal(check.accountId, nextCompany.id);
+});
+
+test("a role without the company field sees no job check", async () => {
+  const { db, ctx, check } = await jobFixture();
+  await db.patch("users:second", { role: "rep" });
+  await db.insert("accessPreviews", { orgId, userId, asUserId: "users:second", expiresAt: Date.now() + 60000 });
+  await db.insert("rolePermissions", { orgId, role: "rep", rules: [{ object: "contact", fields: [{ apiName: "accountId", level: "hidden" }] }] });
+  assert.equal(await handlers["employmentChecks.ts"].visible.handler(ctx, { row: { ...check, linked: account.id, secondary: [], emails: [], phones: [], gone: false } }), null);
+});
+
+test("erasing a person removes both kinds of nightly check", async () => {
+  const { db, mutation } = await jobFixture();
+  await db.insert("nightlyEmailAttempts", { orgId, contactId: "Moved", at: Date.now(), outcome: "miss" });
+  await mutation("internal.observations.eraseContact", { orgId, contactId: "Moved" });
+  assert.equal(db.rows("employmentChecks").length + db.rows("nightlyEmailAttempts").length, 0);
+});
+
+test("Accept leaves a namesake and the old person unchanged", async () => {
+  const { store, ctx, check, db } = await jobFixture();
+  const namesake = { ...person("Other"), accountId: nextCompany.id, fullName: movedPerson.fullName };
+  await store.putContacts(orgId, [namesake]);
+  const before = await store.allContacts(orgId);
+  await assert.rejects(handlers["employmentChecks.ts"].respond.handler(ctx, { contactId: "Moved", at: check.at, destinationId: nextCompany.id, destinationName: nextCompany.name, decision: "accept" }), /Moved Taylor/);
+  assert.deepEqual(await store.allContacts(orgId), before);
+  assert.equal(db.rows("ledgerEntries").length, 0);
+});
+
+const jobs = handlers["employmentChecks.ts"];
+const jobTarget = { profile: movedPerson.linkedinUrl, domain: "eu.example.com", company: "Example", fullName: movedPerson.fullName, at: Date.UTC(2026, 3) };
+const pastRow = { firstname: "Moved", lastname: "Taylor", profileUrl: jobTarget.profile, lastCompanyWebsite: "next.org", lastCompanyName: "Next", lastJobStartDate: "01-2026" };
+
+test("a current namesake without a usable matching profile rules out a move and a second search", () => {
+  for (const profileUrl of [undefined, "bad", "https://linkedin.com/in/other"]) {
+    const current = { leads: [{ ...pastRow, profileUrl }], total: 1 };
+    assert.equal(needsPast(jobTarget, current), false);
+    assert.equal(readEmployment(jobTarget, current, { leads: [pastRow], total: 1 }).kind, "unclear");
+  }
+});
+
+test("only a bare source address can identify the next employer", () => {
+  const verdict = (lastCompanyWebsite: string) => readEmployment(jobTarget, { leads: [], total: 0 },
+    { leads: [{ ...pastRow, lastCompanyWebsite }], total: 1 }).kind;
+  for (const url of ["https://opencorporates.com/companies/us_de/123", "https://jobs.next.org", "next.org/jobs", "next.org?hi", "next.org:443", "indeed.co.uk"]) {
+    assert.equal(verdict(url), "unclear", url);
+  }
+  assert.equal(verdict("https://www.next.org/"), "moved");
+});
+
+test("a hidden destination never appears in a check, suggestion or record and cannot be acted on", async () => {
+  const { ctx, store, db, check } = await jobFixture();
+  await store.putAccounts(orgId, [{ ...nextCompany, ownerId: "users:second" }]);
+  viewer = { ...admin, role: "rep" };
+  await db.insert("rolePermissions", { orgId, role: "rep", rules: [{ object: "account", visibility: "own", unowned: true }] });
+  const contactId = movedPerson.id;
+  const personRead = await jobs.forPerson.handler(ctx, { contactId });
+  const suggested = await jobs.suggestions.handler(ctx, { cursor: null });
+  const record = await handlers["objects.ts"].read.handler(ctx, { id: contactId });
+  assert.ok(record.contact);
+  assert.deepEqual([personRead?.result?.kind, suggested.rows.length, record.employment?.result?.kind], [undefined, 0, undefined]);
+  for (const decision of ["accept", "dismiss"]) {
+    await assert.rejects(jobs.respond.handler(ctx, { contactId, at: check.at, decision, destinationId: null, destinationName: "Next" }), /no longer available/);
+  }
+  assert.equal((await db.get(check._id))?.decision, undefined);
+});
+
+test("a move identifies the CRM company and neither decision follows a rename", async () => {
+  const { ctx, store, check } = await jobFixture();
+  const contactId = movedPerson.id;
+  await store.putAccounts(orgId, [{ ...nextCompany, name: "Unrelated Employer" }]);
+  const shown = await jobs.forPerson.handler(ctx, { contactId });
+  await store.putAccounts(orgId, [{ ...nextCompany, name: "Changed" }]);
+  for (const decision of ["accept", "dismiss"]) {
+    await assert.rejects(jobs.respond.handler(ctx, { contactId, at: check.at, decision, destinationId: shown.destinationId, destinationName: shown.result.company }), /no longer available/);
+  }
+  assert.equal(shown.result.company, "Unrelated Employer");
+  assert.equal(shown.destinationId, nextCompany.id);
+  assert.equal((await store.allContacts(orgId)).length, 1);
+});
+
+test("a parent or sibling is not a move", async () => {
+  const { ctx, db } = await jobFixture();
+  const parent = (fromId: string, toId: string) => db.insert("associations", { orgId, association: "account_parent", fromId, toId, active: true });
+  const edge = await parent(account.id, nextCompany.id);
+  const read = () => jobs.forPerson.handler(ctx, { contactId: movedPerson.id });
+  assert.equal((await read()).result.kind, "unclear");
+  await db.patch(edge, { toId: "parent" });
+  await parent(nextCompany.id, "parent");
+  assert.equal((await read()).result.kind, "unclear");
+});
+
+test("a new destination that appeared since display requires a fresh decision, and duplicates are unclear", async () => {
+  const { ctx, store, check } = await jobFixture();
+  const contactId = movedPerson.id;
+  await assert.rejects(jobs.respond.handler(ctx, { contactId, at: check.at, decision: "dismiss", destinationId: null, destinationName: "Next" }), /no longer available/);
+  await store.putAccounts(orgId, [{ ...nextCompany, id: "duplicate" }]);
+  assert.equal((await jobs.forPerson.handler(ctx, { contactId })).result.kind, "unclear");
+});
+
+test("an incomplete company roster stops Accept before adding a contact", async () => {
+  const { ctx, store, check, db } = await jobFixture();
+  await store.putContacts(orgId, Array.from({ length: 201 }, (_, i) => ({ ...person("Other" + i), accountId: nextCompany.id })));
+  const accept = () => jobs.respond.handler(ctx, { contactId: movedPerson.id, at: check.at, decision: "accept",
+    destinationId: nextCompany.id, destinationName: nextCompany.name });
+  await assert.rejects(accept(), /Next.*Moved Taylor/);
+  for (let i = 0; i < 201; i++) await db.insert("associations", {
+    orgId, association: "contact_account", fromId: "Other" + i, toId: nextCompany.id, active: true, primary: true,
+  });
+  await assert.rejects(accept(), /Next.*Moved Taylor/);
+  assert.equal((await store.allContacts(orgId)).length, 202);
 });

@@ -329,9 +329,26 @@ export const nightlyEmailSettings = query({
     if (!user || !org) return null;
     const saved = (await backgroundRows(ctx, org._id, "email")).filter(r => !r.pending);
     return {
+      peopleEnabled: !!org.nightlyPeopleOwner, peopleCredits: (await backgroundRows(ctx, org._id, "people")).length,
       enabled: !!org.nightlyEmailOwner, canManage: can(user, "billing.manage") && !(await accessFor(ctx, user)).preview,
       emails: saved.length, credits: saved.length * CREDIT_RATES.verifiedEmail, lastRun: org.nightlyEmailRun ?? null,
     };
+  },
+});
+
+export const setNightlyPeople = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, { enabled }) => {
+    const user = await requireUser(ctx);
+    if (!can(user, "billing.manage")) throw new ConvexError(refusal("billing.manage"));
+    const org = await ctx.db.get(user.orgId);
+    if (!org) throw new ConvexError("Workspace not found.");
+    const run = org.nightlyPeopleRun;
+    await ctx.db.patch(org._id, {
+      nightlyPeopleSignup: undefined, nightlyPeopleOwner: enabled ? user._id : undefined,
+      ...(!await agentClientOf(ctx) ? { memberVisitAt: Date.now() } : {}),
+      ...(run && (!enabled || org.nightlyPeopleOwner !== user._id) ? { nightlyPeopleRun: { ...run, stopped: true } } : {}),
+    });
   },
 });
 

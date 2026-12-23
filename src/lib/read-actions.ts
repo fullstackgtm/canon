@@ -12,6 +12,7 @@ const READS = [
   api.companyPeople.read, api.companySystems.cachedForAccount, api.companyWebFacts.cachedForAccount,
   api.conversationView.forRecord, api.dealCommittee.forCompany, api.dealCommittee.forDeal, api.dealPlays.get,
   api.dealPlays.list, api.deals.accountMatches, api.deals.forCompanyScoped, api.deals.overview, api.duplicates.list, api.icps.sizes, api.icpTree.counts,
+  api.employmentChecks.forPerson, api.employmentChecks.suggestions,
   api.icpWinners.read, api.linkedinWarmPaths.forContact, api.marketSize.facets, api.marketSources.read,
   api.modules.pacing, api.modules.readiness, api.modules.records, api.modules.report, api.objects.groups,
   api.objects.historyScoped, api.objects.job, api.objects.list, api.objects.read, api.objects.search,

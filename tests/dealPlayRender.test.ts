@@ -142,6 +142,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     return result;
   } };
   const stubs: Record<string, unknown> = {
+    "@/components/crm/employment-check": { EmploymentCheck: empty },
     ...SAFE_STUBS,
     "@/components/integration-gate": {
       IntegrationGate: ({ children }: { children: ReactNode }) => children,

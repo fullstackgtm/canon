@@ -295,6 +295,7 @@ export const upsertFromClerk = internalMutation({
     const orgId = await ctx.db.insert("organizations", {
       clerkOrgId: args.clerkOrgId,
       nightlyEmailSignup: true,
+      nightlyPeopleSignup: true,
       name: args.name,
       slug: args.slug,
       fiscalYearStartMonth: 1,

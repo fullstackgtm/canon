@@ -9,7 +9,7 @@ import * as gs from "@hegeldev/hegel/generators";
 import type { Access, ObjectRule } from "../convex/lib/access.ts";
 import { ID } from "../convex/lib/canon/identity.ts";
 import type { EntryBody } from "../convex/lib/objects/fold.ts";
-import { STANDARD_OBJECTS, resolveObjectDef } from "../convex/lib/objects/registry.ts";
+import { STANDARD_OBJECTS, resolveObjectDef, type FieldId } from "../convex/lib/objects/registry.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
@@ -46,6 +46,7 @@ function workspace(entries: ReturnType<typeof entry>[], rules: ObjectRule[] = []
     users: [{ _id: AVERY, orgId: ORG, role: "rep", isActive: true }, { _id: ADMIN, orgId: ORG, role: "admin", isActive: true }],
     rolePermissions: [{ _id: "rolePermissions:rep", orgId: ORG, role: "rep", rules }],
     canonEntities: [
+      { _id: "canonEntities:worker", orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: "worker", createdAt: 1 },
       ...["atlas", "northstar"].map((id) => ({ _id: `canonEntities:${id}`, orgId: ORG, entityType: "account", projectionTable: "recordAccounts", projectionId: id, createdAt: 1 })),
       // Synced from the CRM before the register held it; its register id came later.
       { _id: "canonEntities:mirror", orgId: ORG, entityType: "account", projectionTable: "crmAccounts", projectionId: "crmAccounts:m", createdAt: 1 },
@@ -112,6 +113,18 @@ test("a role that sees its own companies reads their changes only, without its h
   const narrowed = await reader(db, AVERY);
   caller = { ...caller, access: { ...caller.access, teamOwners: [AVERY, ADMIN] } };
   await assert.rejects(narrowed({ from: "start" }), /access changed/);
+});
+
+test("a job change note cannot name a hidden employer in the person feed", async () => {
+  const values = { "custom.job_change": "Left Atlas. Now at Northstar.", linkedinUrl: "https://linkedin.com/in/worker" };
+  const db = workspace([entry(2, 1, "worker", "contact", {
+    kind: "assert", status: "accepted", assertions: Object.entries(values).map(([key, value]) => ({ fieldId: key as FieldId, value })),
+  } as EntryBody, 2)], [{ object: "account", visibility: "own" }]);
+  const all = await (await reader(db, ADMIN))({ from: "start" });
+  assert.deepEqual(all.changes[0]?.values, values);
+  const limited = await (await reader(db, AVERY))({ from: "start" });
+  assert.deepEqual(limited.changes.map(c => [c.changedFields, c.values]), [[["linkedinUrl"], { linkedinUrl: values.linkedinUrl }]]);
+  assert.equal(limited.cursor, all.cursor);
 });
 
 test("following the cursor reads every entry once, in order within a shard, however the pages fall", async () => {

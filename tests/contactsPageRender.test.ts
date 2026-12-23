@@ -21,6 +21,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 });
 const stubs: Record<string, unknown> = {
+    "@/components/crm/employment-check": { JobChanges: empty },
     ...SAFE_STUBS,
   "@/components/integration-gate": { CapabilityGate: ({ children }: { children: ReactNode }) => children },
   "next/link": { default: empty },
@@ -87,4 +88,28 @@ test("contacts header keeps table controls without legacy discovery and explanat
   assert.match(html, /data-loading="true"/);
   assert.ok(!html.includes(legacyNote), "discovery notes must not appear above contacts");
 
+});
+
+test("Job changes reads past 50 inaccessible suggestions to reach a visible move", async () => {
+  const source = readFileSync(new URL("../src/components/crm/employment-check.tsx", import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const calls: unknown[] = [];
+  let completion: Promise<unknown> | undefined;
+  const action = async (_ref: unknown, { cursor }: { cursor: unknown }) => {
+    calls.push(cursor);
+    return cursor ? { rows: [{ contactId: "visible" }], cursor: null } : { rows: [], cursor: "after-50" };
+  };
+  const session = { run: (work: (c: { action: typeof action }) => Promise<unknown>, publish: () => void) => completion = work({ action }).then(publish) };
+  const local = {
+    ...stubs,
+    react: { useEffect: (f: () => void) => f(), useState: (v: unknown) => [v, empty] },
+    "../../../convex/_generated/api": { api: { employmentChecks: {} } },
+    "@/components/shell/viewer-session": { useViewerSession: () => session },
+    "@/components/records/record-target": {},
+  } as Record<string, unknown>;
+  const component = {} as { JobChanges: () => void };
+  runInNewContext(outputText, { exports: component, require: (key: string) => local[key] ?? require(key) });
+  component.JobChanges();
+  await completion;
+  assert.deepEqual(calls, [null, "after-50"]);
 });

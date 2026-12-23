@@ -7,7 +7,7 @@ import { agentClientOf } from "./lib";
 import { dealVisible, principalAccess, unrestrictedUser, workspaceMembers } from "./permissions";
 import type { Access } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
-import { applyAsUser, changeAs, crmParentsOf, edgesOf } from "./associations";
+import { applyAsUser, changeAs, crmParentsOf, currentParent } from "./associations";
 import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
 import { editRecord, requireCaller } from "./records";
 import type { EdgeResult } from "./lib/objects/associations";
@@ -241,11 +241,6 @@ async function canonParents(ctx: QueryCtx, orgId: Id<"organizations">, ids: stri
     parents: Object.fromEntries(rows.map((r) => [r.id, r.parent])) as Record<string, string | null>,
     crmParents: Object.fromEntries(rows.filter((r) => r.crm.length).map((r) => [r.id, r.crm])) as Record<string, Awaited<ReturnType<typeof crmParentsOf>>>,
   };
-}
-
-/** A company's parent in Canon now: its oldest active parent link, the one the scan reads. */
-async function currentParent(ctx: QueryCtx, orgId: Id<"organizations">, accountId: string): Promise<string | null> {
-  return (await edgesOf(ctx, orgId, "account_parent", "from", accountId)).active[0]?.toId ?? null;
 }
 
 /**

@@ -68,9 +68,9 @@ function WorkspaceVisit() {
   const pathname = usePathname();
   const org = useOptionalQuery(api.organizations.current);
   useEffect(() => {
-    if (!org?.nightlyEmailOwner || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
+    if (!(org?.nightlyEmailOwner || org?.nightlyPeopleOwner) || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
     void session.run(client => client.mutation(api.nightlyEmails.visit, {}), () => undefined, () => undefined);
-  }, [session, pathname, org?.nightlyEmailOwner, org?.memberVisitAt]);
+  }, [session, pathname, org?.nightlyEmailOwner, org?.nightlyPeopleOwner, org?.memberVisitAt]);
   return null;
 }
 

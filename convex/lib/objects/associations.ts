@@ -100,7 +100,7 @@ export type LinkOwner = { by: "crm"; provider: CrmProvider; ref: string } | { by
 /** Edges one record may have per association; a read of them is one bounded index range. */
 export const EDGES_PER_RECORD_MAX = 200;
 /** How far up a company's parents a new parent is checked for a cycle. */
-const PARENT_DEPTH_MAX = 32;
+export const PARENT_DEPTH_MAX = 32;
 
 /** `createdAt`: when the source made a link, for an edge this creates (a CRM import's own date); its writes are dated `now`. */
 export type EdgeContext = { orgId: string; source: EntrySource; actor: EntryActor; now: number; createdAt?: number };

@@ -20,7 +20,9 @@ import { callerClient, requireCaller } from "./records";
 import { isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, peopleOfCompany, rowsById } from "./associations";
-import { mergedAway, mergedAwayMessage } from "./lib/mergedAway";
+import { survivorOf } from "./canon";
+import { registerIdOf, registerStreamOf } from "./objects";
+import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, seedDealRoles, type EdgeResult, type LegacyDealRole, type StoredDisagreement } from "./lib/objects/associations";
 import { DEAL_ROLES, type DealRole } from "./lib/objects/registry";
 import type { RecordClient } from "./lib/recordClient";
@@ -60,16 +62,67 @@ export const legacyRolesOf = async (ctx: QueryCtx, dealId: Id<"deals">) => (awai
 /** One person on a deal. `snapshot` is the name and title a legacy row kept, for a contact the register no longer lists. */
 type Member = { contactId: string; role: DealRole; reason: string | null; snapshot: { name: string; title: string | null } | null };
 
-/** A deal's people: its active edges, or its legacy rows while it has no edge at all. */
-export async function membersOf(ctx: QueryCtx, orgId: Id<"organizations">, deal: Doc<"deals">, streamId: string): Promise<Member[]> {
+async function committeeRows(
+  ctx: QueryCtx, orgId: Id<"organizations">, deal: Doc<"deals">, streamId: string, limit = EDGES_PER_RECORD_MAX,
+): Promise<{ active: boolean; member: Member }[]> {
   const edges = await ctx.db.query("associations")
     .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", orgId).eq("association", "deal_contact").eq("fromId", streamId))
-    .take(EDGES_PER_RECORD_MAX);
+    .take(limit);
   if (edges.length) {
-    return edges.filter((e) => e.active).sort((a, b) => a.createdAt - b.createdAt)
-      .map((e) => ({ contactId: e.toId, role: e.label as DealRole, reason: e.reason ?? null, snapshot: null }));
+    return edges.sort((a, b) => a.createdAt - b.createdAt)
+      .map((e) => ({ active: e.active, member: { contactId: e.toId, role: e.label as DealRole, reason: e.reason ?? null, snapshot: null } }));
   }
-  return (await legacyRows(ctx, deal._id)).map((r) => ({ contactId: r.contactId, role: r.slot, reason: r.reason ?? null, snapshot: { name: r.contactName, title: r.title ?? null } }));
+  return (await legacyRows(ctx, deal._id)).map((r) => ({
+    active: true, member: { contactId: r.contactId, role: r.slot, reason: r.reason ?? null, snapshot: { name: r.contactName, title: r.title ?? null } },
+  }));
+}
+
+/** A deal's people: its active edges, or its legacy rows while it has no edge at all. */
+export async function membersOf(ctx: QueryCtx, orgId: Id<"organizations">, deal: Doc<"deals">, streamId: string): Promise<Member[]> {
+  const rows = await committeeRows(ctx, orgId, deal, streamId);
+  return rows.filter((r) => r.active).map((r) => r.member);
+}
+
+/** Null when the merge chain or the survivor's register id is beyond the lookup limit. */
+export async function currentContact(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) {
+  const merged = await mergedAwayEntity(ctx, orgId, "contact", contactId);
+  if (!merged) return contactId;
+  const survivor = await ctx.db.get(await survivorOf(ctx, merged._id));
+  return survivor && !survivor.mergedInto && survivor.orgId === orgId && survivor.entityType === "contact"
+    ? await registerIdOf(ctx, survivor, "contact") : null;
+}
+
+async function archivedContact(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) {
+  const stream = await registerStreamOf(ctx, orgId, "contact", contactId);
+  if (!stream) return false;
+  const entry = await ctx.db.query("ledgerEntries").withIndex("by_streamId_kind_version", (q) =>
+    q.eq("streamId", stream).eq("body.kind", "lifecycle")).order("desc").first();
+  return entry?.body.kind === "lifecycle" && (entry.body.op === "delete" || entry.body.op === "erase");
+}
+
+/** A deal's people with merged ones under their survivor. People no merge touched read exactly as `membersOf` lists them.
+ * A merged person's place goes to the survivor, unless the survivor was removed or stands on the deal in another role.
+ * An unresolved merge reserves its place so a later holder cannot take its message. */
+export async function currentMembers(ctx: QueryCtx, orgId: Id<"organizations">, deal: Doc<"deals">, streamId: string): Promise<(Member & { unavailable?: boolean })[]> {
+  const rows = await committeeRows(ctx, orgId, deal, streamId, EDGES_PER_RECORD_MAX + 1);
+  // A partial list could miss the survivor's removal, so a merged person's place stays unresolved in it.
+  const partial = rows.length > EDGES_PER_RECORD_MAX;
+  const active = rows.filter((r) => r.active);
+  const ids = await Promise.all(active.map(({ member }) => currentContact(ctx, orgId, member.contactId)));
+  const seen = new Set<string>();
+  const members = active.flatMap(({ member }, i) => {
+    const contactId = ids[i];
+    const moved = contactId !== member.contactId;
+    if (!contactId || (partial && moved)) return [{ ...member, snapshot: null, unavailable: true }];
+    const own = moved ? rows.filter((r) => r.member.contactId === contactId) : [];
+    const same = own.find((r) => r.active && r.member.role === member.role);
+    const key = `${contactId}:${member.role}`;
+    if (seen.has(key) || (own.length && !same)) return [];
+    seen.add(key);
+    return [moved ? same?.member ?? { ...member, contactId, snapshot: null } : member];
+  });
+  const archived = await Promise.all(members.map((m) => archivedContact(ctx, orgId, m.contactId)));
+  return members.filter((_, i) => !archived[i]);
 }
 
 const streamOfDeal = async (ctx: QueryCtx, orgId: Id<"organizations">, dealId: Id<"deals">) =>
@@ -87,7 +140,7 @@ export const dealPeople = internalQuery({
     if (!user || !deal || !sees(args.access, deal)) return null;
     const access = await accessFor(ctx, user);
     if (!dealVisible(access, deal)) return null;
-    return { companyId: deal.companyId ?? null, canEdit: mayEdit(user, deal) && may(access, "deal", "edit"), members: await membersOf(ctx, args.orgId, deal, args.streamId) };
+    return { companyId: deal.companyId ?? null, canEdit: mayEdit(user, deal) && may(access, "deal", "edit"), members: await currentMembers(ctx, args.orgId, deal, args.streamId) };
   },
 });
 
@@ -184,6 +237,12 @@ export async function changeDealPeople(
   if (cmd.op === "setRole" && (await mergedAway(ctx, orgId, "contact", [contactId])).length) return { status: "invalid", message: mergedAwayMessage(contactId) };
   const source = claim ? { kind: claim.provider, ref: claim.crmRef } : { kind: "user" as const, ref: `user:${userId}` };
   const edgeCtx = { orgId, source, actor: { kind: "user" as const, id: userId }, now: Date.now() };
+  // Seeding after a merge leaves only the original link. Give the survivor its own removal without changing undo's link.
+  if (cmd.op === "removeFromDeal" && !await store.findEdge(orgId, "deal_contact", streamId, contactId)
+    && (await currentMembers(ctx, orgId, deal, streamId)).some((m) => m.contactId === contactId)) {
+    const added = await applyEdgeCommand(store, edgeCtx, { op: "setRole", dealId: streamId, contactId, role: "involved" });
+    if (added.status === "invalid") return added;
+  }
   const result = await applyEdgeCommand(store, edgeCtx, cmd.op === "setRole"
     ? { op: "setRole", dealId: streamId, contactId, role: cmd.role, ...(cmd.reason ? { reason: cmd.reason } : {}) }
     : { op: "removeFromDeal", dealId: streamId, contactId });
@@ -310,6 +369,7 @@ export const forDeal = action({
     ]);
     const atCompany = new Set(people.map((p) => p.id));
     const members = data.members.flatMap((m): DealPerson[] => {
+      if (m.unavailable) return [];
       const row = contacts.get(m.contactId);
       const name = row?.title || (restricted ? null : m.snapshot?.name);
       if (!name) return [];

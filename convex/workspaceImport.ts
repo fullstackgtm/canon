@@ -149,7 +149,9 @@ const parentOf = (table: string) => {
  */
 async function actorsIn(ctx: QueryCtx, orgId: Id<"organizations">, modules = false): Promise<string[]> {
   const why: string[] = [];
-  if ((await ctx.db.get(orgId))?.nightlyEmailOwner) why.push("nightly email search is on in Billing and usage");
+  const org = await ctx.db.get(orgId);
+  if (org?.nightlyPeopleOwner) why.push("nightly people checks are on in Billing and usage");
+  if (org?.nightlyEmailOwner) why.push("nightly email search is on in Billing and usage");
   // A module that is on runs its schedules and watches on what the import writes. `begin` turns them all off.
   if (modules) for (const { pkg } of await enabledModules(ctx, orgId)) why.push(`the module ${pkg.moduleId} is on`);
   if (await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).first()) why.push("it has an active automation rule");

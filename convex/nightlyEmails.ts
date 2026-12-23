@@ -38,7 +38,7 @@ export const visit = mutation({
     if (await agentClientOf(ctx)) return;
     const user = await getCurrentUser(ctx);
     const org = user && await ctx.db.get(user.orgId);
-    if (org?.nightlyEmailOwner && Date.now() - (org.memberVisitAt ?? 0) >= 3600_000) {
+    if (org && (org.nightlyEmailOwner || org.nightlyPeopleOwner) && Date.now() - (org.memberVisitAt ?? 0) >= 3600_000) {
       await ctx.db.patch(org._id, { memberVisitAt: Date.now() });
     }
   },
@@ -64,7 +64,16 @@ async function stop(ctx: MutationCtx, orgId: Org["_id"], run: Run, reason: strin
 
 async function owner(ctx: MutationCtx, org: Org, run: Run): Promise<ActionCaller | null> {
   if (!org.nightlyEmailOwner) return null;
-  const user = await memberInOrg(ctx, org.nightlyEmailOwner, org._id);
+  const caller = await nightlyCaller(ctx, org, org.nightlyEmailOwner);
+  if (caller) return caller;
+  const reason = "The member who turned this on lost billing or contact access.";
+  await ctx.db.patch(org._id, { nightlyEmailOwner: undefined });
+  await notifyCreditAdmins(ctx, org._id, "Nightly email search turned off", reason + " An admin can turn it back on.");
+  return stop(ctx, org._id, run, reason);
+}
+
+export async function nightlyCaller(ctx: QueryCtx, org: Org, id: Doc<"users">["_id"]): Promise<ActionCaller | null> {
+  const user = await memberInOrg(ctx, id, org._id);
   const access = user && await accessAs(ctx, org._id, user._id, user.role);
   const readable = access && ["account", "contact"].every(object => {
     const permission = permissionOf(access, object);
@@ -74,13 +83,10 @@ async function owner(ctx: MutationCtx, org: Org, run: Run): Promise<ActionCaller
       ["email", "emailStatus"].every(f => mayWriteField(access, "contact", f))) {
     return { orgId: org._id, userId: user._id, role: user.role, name: user.name, access };
   }
-  const reason = "The member who turned this on lost billing or contact access.";
-  await ctx.db.patch(org._id, { nightlyEmailOwner: undefined });
-  await notifyCreditAdmins(ctx, org._id, "Nightly email search turned off", reason + " An admin can turn it back on.");
-  return stop(ctx, org._id, run, reason);
+  return null;
 }
 
-async function buyers(ctx: QueryCtx, orgId: Org["_id"]) {
+export async function buyers(ctx: QueryCtx, orgId: Org["_id"]) {
   const active = (await readIcps(ctx, orgId)).filter(i => i.active);
   if (!active.length) return null;
   const fit = await modelSettings(ctx, orgId, "scoring.fit");
@@ -155,7 +161,7 @@ export function nightlyTarget() {
 }
 export type Target = ReturnType<typeof nightlyTarget>["type"];
 
-async function blocked(ctx: QueryCtx, orgId: Org["_id"], id: string, a: Pick<Target, "domain" | "fullName" | "phones" | "linkedinUrl">, email?: string) {
+export async function blocked(ctx: QueryCtx, orgId: Org["_id"], id: string, a: Pick<Target, "domain" | "fullName" | "phones" | "linkedinUrl">, email?: string) {
   if (await ctx.db.query("suppressions").withIndex("by_orgId_and_contactId_and_state", q =>
     q.eq("orgId", orgId).eq("contactId", id).eq("state", "active")).first()) return true;
   const domains = [a.domain, email?.split("@")[1]].filter((d): d is string => !!d);
@@ -174,7 +180,7 @@ async function blocked(ctx: QueryCtx, orgId: Org["_id"], id: string, a: Pick<Tar
 }
 
 // Read the named row itself. Following a merge to its survivor could spend on the wrong person.
-async function active(ctx: QueryCtx, orgId: Org["_id"], object: "contact" | "account", id: string, stream?: string): Promise<Record<string, unknown> | null> {
+export async function active(ctx: QueryCtx, orgId: Org["_id"], object: "contact" | "account", id: string, stream?: string, employment = false): Promise<Record<string, unknown> | null> {
   const key = stream ? ctx.db.normalizeId("canonEntities", stream) :
     (await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", q => q.eq("orgId", orgId).eq("projectionId", id)).first())?._id ??
     (await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
@@ -187,8 +193,13 @@ async function active(ctx: QueryCtx, orgId: Org["_id"], object: "contact" | "acc
   if (row && row.lifecycle.status !== "active") return null;
   // A research anchor has no stream yet. A winning clear overrides the register.
   const values: Record<string, unknown> = row?.values ?? {};
-  if (object === "account") return row?.meta.domain?.factId ? { domain: companyDomain(String(values.domain ?? "")) } : {};
-  if ((row?.meta.fullName?.factId && !values.fullName) || (row?.meta.title?.factId && !values.title)) return null;
+  if (employment && row) {
+    for (const field of ["domain", "name", "linkedinUrl", "fullName", "ownerId"]) {
+      if (row.meta[field]?.factId && values[field] == null) values[field] = "";
+    }
+  }
+  if (object === "account") return employment ? values : row?.meta.domain?.factId ? { domain: companyDomain(String(values.domain ?? "")) } : {};
+  if ((row?.meta.fullName?.factId && !values.fullName) || (!employment && row?.meta.title?.factId && !values.title)) return null;
   if (/^Left /i.test(String(values["custom.job_change"] ?? ""))) return null;
   const slug = (await orgRecipe(ctx, orgId)).plays?.people.slugs.employed ?? "still_at_company";
   const facts = await ctx.db.query("facts").withIndex("by_entity_attribute_observedAt", q =>

@@ -49,7 +49,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/leadConversion.ts#finish": "conversion writes the records it created or matched itself",
   "convex/leadConversion.ts#convert": "conversion writes the records it created or matched itself",
   "convex/lib/researchEnrich.ts#writeAndCharge": "a research run's answer",
-  "convex/lib/researchEnrich.ts#checkJobChanges": "a job change check's answer",
+  "convex/lib/researchEnrich.ts#saveDeparture": "a job change check's answer",
   "convex/moduleRecords.ts#applyMeeting": "a module proposal a person approved",
   "convex/moduleRecords.ts#applyRecordRows": "a module proposal a person approved",
   "convex/devPerfSeed.ts#seedDb": "the local stack's seed",
