@@ -34,10 +34,10 @@ import { linkedActivities } from "./lib/activities";
 import { writtenRows } from "./lib/syncUnchanged";
 import { asEntry, asState, registerStreamOf } from "./objects";
 import {
-  defaultPicks, encodeUndo, MergeError, mergeableFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
+  defaultPicks, encodeUndo, MergeError, mergeableFields, mergePreviewFields, mergeParties, MERGE_RECORDS_MAX, unmergeParties,
   type MergeCell, type MergeStores, type MergeUndo,
 } from "./lib/canon/partyMerge";
-import { isRegisterKept, standing } from "./lib/canon/partyLedger";
+import { standing } from "./lib/canon/partyLedger";
 import { isHandedOver } from "./lib/objects/registerKept";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountRow, ContactRow } from "./lib/recordContract";
@@ -365,9 +365,10 @@ const checkIds = (ids: readonly string[]) => {
  */
 export const streamCells = internalQuery({
   args: { orgId: v.id("organizations"), object, records: v.array(v.object({ id: v.string(), stream: v.union(v.string(), v.null()) })) },
-  handler: async (ctx, a): Promise<Record<string, { version: number; cells: Record<string, MergeCell> }>> => {
+  handler: async (ctx, a) => {
     const ext = await ctx.db.query("objectDefs").withIndex("by_orgId_apiName", (q) => q.eq("orgId", a.orgId).eq("apiName", a.object)).unique();
     const def = resolveObjectDef(STANDARD_OBJECTS[a.object], ext ? fromStored<OrgObjectExtension>(ext) : undefined);
+    const fields = mergePreviewFields(def);
     const out: Record<string, { version: number; cells: Record<string, MergeCell> }> = {};
     for (const record of a.records) {
       const id = (record.stream ? ctx.db.normalizeId("canonEntities", record.stream) : null) ?? await registerStreamOf(ctx, a.orgId, a.object, record.id);
@@ -380,8 +381,7 @@ export const streamCells = internalQuery({
       if (!state) continue;
       const row = project(def, state);
       const cells: Record<string, MergeCell> = {};
-      for (const f of def.fields) {
-        if (f.system || f.type === "formula") continue;
+      for (const f of fields) {
         const meta = row.meta[f.fieldId];
         const fact = meta?.factId ? state.fields[f.fieldId]?.candidates.find((c) => c.factId === meta.factId) : undefined;
         cells[f.apiName] = { value: row.values[f.fieldId] ?? null, sourceKind: meta?.sourceKind ?? null, at: fact ? fact.validFrom ?? fact.observedAt : null };
@@ -389,7 +389,11 @@ export const streamCells = internalQuery({
       // The version of what was read: the stream's, which can be past the register row's.
       out[record.id] = { version: state.version, cells };
     }
-    return out;
+    return {
+      streamed: out,
+      listed: fields.map(({ apiName, label }) => ({ apiName, label })),
+      all: mergeableFields(def).map((f) => f.apiName),
+    };
   },
 });
 
@@ -414,11 +418,9 @@ export const preview = action({
     // The records as the caller sees them (CP14): one they cannot see is not in the list.
     const client = callerClient(ctx, caller);
     const rows = await liveRows(client, caller.orgId, a.object, a.ids);
-    const streamed = await ctx.runQuery(internal.recordMerges.streamCells, {
+    const { streamed, listed, all } = await ctx.runQuery(internal.recordMerges.streamCells, {
       orgId: caller.orgId as Id<"organizations">, object: a.object, records: rows.map((r) => ({ id: r.id, stream: r.stream ?? null })),
     });
-    const def = resolveObjectDef(STANDARD_OBJECTS[a.object]);
-    const listed = def.fields.filter((f) => !f.system && f.type !== "formula" && !isRegisterKept(a.object, f.apiName));
     const records = rows.map((r) => ({
       id: r.id, title: r.title || r.id, version: streamed[r.id]?.version ?? r.version,
       // A row nobody has worked has no stream: its values are the register's, as an import from the row.
@@ -429,7 +431,6 @@ export const preview = action({
     // While the record service does not own a handed-over field (a contact's emailStatus below HANDOVER_CONTRACT) a merge
     // that picks it is refused (lib/canon/partyMerge.ts), so it is not offered: the survivor keeps its own, and a default
     // merge goes through. A caller who names it anyway is still refused.
-    const all = mergeableFields(def).map((f) => f.apiName);
     const handedOver = await handedOverFor(clientFor(ctx), a.object, all);
     const pickable = all.filter((field) => handedOver !== false || !isHandedOver(a.object, field));
     return {

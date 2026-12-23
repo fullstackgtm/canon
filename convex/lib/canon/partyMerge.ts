@@ -22,7 +22,7 @@
 import { foldAll, project, type FieldFold, type FoldState, type MergedRecord, type RevertedField } from "../objects/fold.ts";
 import { MergeError, checkRepointSize, repointEdges, restoreEdges, type EdgeContext, type EdgeStore, type TouchedEdge } from "../objects/associations.ts";
 import { materialize, save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
-import type { FieldValue, ResolvedObjectDef } from "../objects/registry.ts";
+import { claimsUnique, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
 import { handoverPendingMessage, isHandedOver } from "../objects/registerKept.ts";
 import { handedOverDates, isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
@@ -103,9 +103,16 @@ async function stateOf(s: PartyStores, streamId: string): Promise<FoldState | nu
   return foldAll(entries);
 }
 
-/** The fields a merge picks values for: every writable field except the unique ones (a domain or email stays the survivor's). */
+function mergeFields(def: ResolvedObjectDef) {
+  return def.fields.filter((f) => !f.system && f.type !== "formula" && !isRegisterKept(def.apiName as PartyObject, f.apiName));
+}
+
+export function mergePreviewFields(def: ResolvedObjectDef) {
+  return mergeFields(def).filter((f) => f.archivedAt === undefined);
+}
+
 export function mergeableFields(def: ResolvedObjectDef) {
-  return def.fields.filter((f) => !f.system && f.type !== "formula" && !f.unique && !isRegisterKept(def.apiName as PartyObject, f.apiName));
+  return mergePreviewFields(def).filter((f) => !claimsUnique(f));
 }
 
 /** One record's value of one field in the merge dialog, with the source it came from and when it became true. */
@@ -219,7 +226,7 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
   const ctx = { orgId: c.orgId, def, source, actor, now: c.now };
   const from: MergedRecord[] = loserStreams.map((streamId, i) => ({
     streamId, recordId: c.losers[i].recordId, title: String(rows[i + 1].values[def.titleFieldId] ?? ""),
-    values: mergeableFields(def).flatMap((f) => {
+    values: mergeFields(def).filter((f) => !f.unique).flatMap((f) => {
       const value = rows[i + 1].values[f.fieldId] ?? null;
       return value === null ? [] : [{ fieldId: f.fieldId, value, sourceKind: rows[i + 1].meta[f.fieldId]?.sourceKind ?? null }];
     }),

@@ -51,10 +51,19 @@ const CP1252: Record<number, number> = {
   0x9a: 0x161, 0x9b: 0x203a, 0x9c: 0x153, 0x9e: 0x17e, 0x9f: 0x178,
 };
 
+export function decodeWindows1252(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    const chunk = bytes.subarray(i, i + 8192);
+    out += String.fromCharCode(...Uint16Array.from(chunk, (b) => CP1252[b] ?? b));
+  }
+  return out;
+}
+
 function decodeBytes(bytes: Uint8Array, charset: string | undefined): string {
   const cs = (charset ?? "utf-8").trim().toLowerCase().replace(/^"|"$/g, "");
   if (/^(iso-?8859-1|latin-?1|us-ascii|ascii)$/.test(cs)) return binaryOf(bytes);
-  if (/^(windows-1252|cp1252)$/.test(cs)) return Array.from(bytes, (b) => String.fromCharCode(CP1252[b] ?? b)).join("");
+  if (/^(windows-1252|cp1252)$/.test(cs)) return decodeWindows1252(bytes);
   try {
     return new TextDecoder(cs).decode(bytes);
   } catch {
