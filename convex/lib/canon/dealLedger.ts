@@ -116,7 +116,7 @@ export async function ensureDealStream(s: DealStores, a: { dealId: string; row?:
  */
 export async function writeDealLifecycle(
   s: DealStores,
-  a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; op: "delete" | "restore"; by: { userId: string } | { provider: "hubspot"; crmId: string }; now: number; expectedVersion?: number },
+  a: { orgId: string; def: ResolvedObjectDef; dealId: string; streamId: string; op: "delete" | "restore"; by: { userId: string } | { provider: "hubspot" | "salesforce"; crmId: string }; now: number; expectedVersion?: number },
 ): Promise<SaveResult> {
   const init = await ensureDealStream(s, { dealId: a.dealId, orgId: a.orgId, def: a.def, streamId: a.streamId, now: a.now });
   if (init.status === "deferred") return { status: "invalid", errors: [{ field: "streamId", message: "This deal's history is still being converted. Try again in a minute." }] };

@@ -12,7 +12,7 @@ import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
-import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealValues } from "./canon";
+import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealLifecycle, saveDealValues } from "./canon";
 import { crmDealValues } from "./lib/canon/dealLedger";
 import { shardOf } from "./lib/objects/write";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
@@ -653,7 +653,7 @@ export const unchangedDeals = internalQuery({
         ctx.db.query("deals").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", deal.crmId)).first(),
         deal.accountId ? Promise.resolve(deal.accountId) : accountOf(deal.accountCrmId),
       ]);
-      if (existing && existing.syncHash === dealSyncHash(deal, dealSyncValue(deal, accountId, args.instanceUrl, now), await follows)) rows.add(deal.crmId, existing, now);
+      if (existing && existing.crmGoneAt === undefined && existing.syncHash === dealSyncHash(deal, dealSyncValue(deal, accountId, args.instanceUrl, now), await follows)) rows.add(deal.crmId, existing, now);
     }));
     return rows.out;
   },
@@ -893,6 +893,15 @@ export const upsertDeals = internalMutation({
         .first();
       const value = dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now);
 
+      // Undo only the archive we wrote. A later manual archive has a different timestamp.
+      if (existing?.crmProvider === PROVIDER && existing.crmGoneAt !== undefined) {
+        if (existing.archivedAt === existing.crmGoneAt) {
+          const restored = await saveDealLifecycle(ctx, existing, "restore", { provider: PROVIDER, crmId: deal.crmId });
+          if (restored.status !== "applied" && restored.status !== "unchanged") throw new ConvexError("Could not restore Salesforce deal");
+        }
+        await ctx.db.patch(existing._id, { crmGoneAt: undefined, lastSyncAt: now });
+      }
+
       // A deal the sync wrote with these values before writes nothing to its ledger stream; its sync time is stamped
       // at most daily.
       const syncHash = dealSyncHash(deal, value, follows);
@@ -945,12 +954,59 @@ export const markSyncOpen = internalMutation({
   },
 });
 
+export const salesforceConnection = v.object({
+  connectedAt: v.number(), instanceUrl: v.string(), externalOrgId: v.optional(v.string()),
+});
+
+export function sameSalesforceConnection(current: Partial<Infer<typeof salesforceConnection>>, expected: Infer<typeof salesforceConnection>) {
+  return current.connectedAt === expected.connectedAt && current.instanceUrl === expected.instanceUrl && current.externalOrgId === expected.externalOrgId;
+}
+
+export const archiveArgs = {
+  orgId: v.id("organizations"), crmIds: v.array(v.string()),
+  sync: v.object({ ...salesforceConnection.fields, integrationId: v.id("integrations"), startedAt: v.number(), fullSyncAt: v.number() }),
+};
+
+function unseenOpportunity(deal: Doc<"deals">, connectedAt: number, startedAt: number): deal is Doc<"deals"> & { crmId: string; lastSyncAt: number } {
+  return deal.crmProvider === PROVIDER && Boolean(deal.crmId) && deal.archivedAt === undefined && deal.crmGoneAt === undefined
+    && deal.lastSyncAt !== undefined && deal.lastSyncAt !== NOT_WRITTEN && deal.lastSyncAt >= connectedAt && deal.lastSyncAt < startedAt;
+}
+
+// A newer incremental read can leave both fullSyncAt and an unchanged deal's lastSyncAt intact.
+// Its open mark invalidates the whole job before reads begin, then modifiedSince takes over.
+export function ownsCleanup(current: Doc<"integrations"> | null, orgId: Id<"organizations">, sync: Infer<typeof archiveArgs.sync>) {
+  const cursors = current?.syncCursors;
+  return current?.isActive && current._id === sync.integrationId && current.orgId === orgId && current.provider === PROVIDER
+    && cursors?.fullSyncAt === sync.fullSyncAt && cursors.modifiedSince === sync.fullSyncAt && cursors.openSince === undefined
+    && sameSalesforceConnection(current, sync);
+}
+
+export const archiveGoneDeals = internalMutation({
+  args: archiveArgs,
+  handler: async (ctx, { orgId, crmIds, sync }) => {
+    const current = await ctx.db.get(sync.integrationId);
+    if (!ownsCleanup(current, orgId, sync)) return 0;
+    holdWakes(ctx);
+    let archived = 0;
+    for (const crmId of crmIds) {
+      const deal = await ctx.db.query("deals").withIndex("by_orgId_crmId", q => q.eq("orgId", orgId).eq("crmId", crmId)).first();
+      if (!deal || !unseenOpportunity(deal, sync.connectedAt, sync.startedAt)) continue;
+      const result = await saveDealLifecycle(ctx, deal, "delete", { provider: PROVIDER, crmId });
+      if (result.status !== "applied" && result.status !== "unchanged") continue;
+      await ctx.db.patch(deal._id, { crmGoneAt: (await ctx.db.get(deal._id))?.archivedAt });
+      archived++;
+    }
+    return archived;
+  },
+});
+
 /**
  * Record a completed sync: the next one reads records modified since `modifiedSince` (the sync's start). Only a run
  * that finished as a success records anything, and it clears only its own open mark (as hubspot.ts setSyncCursors).
  */
 export const setSyncCursors = internalMutation({
-  args: { orgId: v.id("organizations"), syncRunId: v.id("integrationSyncRuns"), modifiedSince: v.number(), fullSyncAt: v.optional(v.number()), mappingsKey: v.string() },
+  args: { orgId: v.id("organizations"), syncRunId: v.id("integrationSyncRuns"), modifiedSince: v.number(), fullSyncAt: v.optional(v.number()), mappingsKey: v.string(),
+    cleanup: v.optional(v.object({ ...salesforceConnection.fields, crmIds: v.array(v.string()), cursor: v.union(v.string(), v.null()), limit: v.number() })) },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.syncRunId);
     if (run?.status !== "success") return;
@@ -969,6 +1025,14 @@ export const setSyncCursors = internalMutation({
         ...(args.fullSyncAt !== undefined ? { fullSyncAt: args.fullSyncAt } : {}),
       },
     });
+    const { cleanup, fullSyncAt, orgId } = args;
+    if (cleanup && fullSyncAt !== undefined && integration.isActive && run.integrationId === integration._id &&
+        run.orgId === orgId && run.provider === PROVIDER && sameSalesforceConnection(integration, cleanup)) {
+      const { crmIds, cursor, limit, ...identity } = cleanup;
+      await ctx.scheduler.runAfter(0, internal.salesforceActions.archiveGone, {
+        orgId, crmIds, cursor, limit, sync: { ...identity, integrationId: integration._id, startedAt: run.startedAt, fullSyncAt },
+      });
+    }
   },
 });
 
@@ -985,15 +1049,19 @@ export const accountsByCrmIds = internalQuery({
 /**
  * One page of the org's Salesforce deals, totalled for organizations.crmCounts (rows carry rawData, so pages stay
  * small). A full sync stamps every deal it reads, so a deal not synced since `seenSince` (the last full sync's start)
- * was not in Salesforce then: deleted there, it no longer counts.
+ * drops out of the Salesforce totals. Only a positive deletion check can archive it in Canon.
  */
 export const dealTotalsPage = internalQuery({
-  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), seenSince: v.optional(v.number()) },
+  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), seenSince: v.optional(v.number()), connectedAt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
+    const unseen: string[] = [];
     for (const deal of page.page) {
       if (deal.crmProvider !== PROVIDER) continue;
+      if (args.connectedAt !== undefined && args.seenSince !== undefined && unseenOpportunity(deal, args.connectedAt, args.seenSince)) {
+        unseen.push(deal.crmId);
+      }
       if (args.seenSince !== undefined && (deal.lastSyncAt ?? 0) < args.seenSince) continue;
       totals.deals++;
       if (!deal.isClosed) {
@@ -1003,7 +1071,7 @@ export const dealTotalsPage = internalQuery({
       if (deal.isWon) totals.wonRevenue += deal.amount ?? 0;
       if (!deal.primaryRepId) totals.unownedDeals++;
     }
-    return { totals, cursor: page.isDone ? null : page.continueCursor };
+    return { totals, unseen, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

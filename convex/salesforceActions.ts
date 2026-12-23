@@ -1,5 +1,7 @@
 "use node";
 
+import { archiveArgs, ownsCleanup, salesforceConnection, sameSalesforceConnection } from "./salesforce";
+import { goneDealsMax } from "./lib/hubspotImport";
 import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
@@ -174,6 +176,7 @@ export async function credentialsForOrg(ctx: any, orgId: Id<"organizations">) {
 
   return {
     accessToken,
+    integrationId: integration._id, connectedAt: integration.connectedAt, externalOrgId: integration.externalOrgId,
     instanceUrl: integration.instanceUrl as string,
     fieldMappings: integration.fieldMappings as FieldMappings | undefined,
   };
@@ -533,6 +536,7 @@ type SyncObject = (typeof SYNC_OBJECTS)[number];
 const STAGE_INDEX: Record<SyncObject, number> = { accounts: 1, contacts: 2, deals: 3 };
 
 const syncStateValidator = v.object({
+  connection: v.optional(salesforceConnection),
   owners: v.optional(v.array(v.object({ crmOwnerId: v.string(), userId: v.id("users") }))),
   syncRunId: v.id("integrationSyncRuns"),
   orgId: v.id("organizations"),
@@ -637,8 +641,10 @@ async function syncAllForOrg(
     progress.note("planning the sync");
     const integration = await ctx.runQuery(internal.salesforce.getIntegration, { orgId });
     const { connector, accessToken, instanceUrl, fieldMappings } = await syncConnector(ctx, orgId);
+    let externalOrgId = integration?.externalOrgId;
     if (!integration?.displayName) {
       const identity = await fetchSalesforceIdentity(accessToken, undefined, instanceUrl);
+      externalOrgId ??= identity?.organization_id;
       await ctx.runMutation(internal.salesforce.updateSyncStatus, {
         orgId,
         status: "in_progress",
@@ -674,6 +680,8 @@ async function syncAllForOrg(
       syncRunId,
       orgId,
       mode: plan.mode,
+      ...(plan.mode === "full" && integration?.connectedAt !== undefined && integration.instanceUrl === instanceUrl
+        ? { connection: { connectedAt: integration.connectedAt, instanceUrl, externalOrgId } } : {}),
       ...(window ? { since: window.since } : {}),
       until,
       mappingsKey: key,
@@ -1103,6 +1111,48 @@ function syncCounts(state: SyncState): SyncCounts {
   };
 }
 
+/** Leave room for one more 500-row page within ten 200-ID requests per action. */
+const PROBE_BATCH = 1500;
+
+export const archiveGone = internalAction({
+  args: { ...archiveArgs, limit: v.number(), cursor: v.union(v.string(), v.null()), confirmed: v.optional(v.array(v.string())) },
+  handler: async (ctx, { orgId, crmIds, sync, limit, cursor, confirmed = [] }): Promise<null> => {
+    const current = await ctx.runQuery(internal.salesforce.getIntegration, { orgId });
+    if (!ownsCleanup(current, orgId, sync)) return null;
+    const creds = await credentialsForOrg(ctx, orgId);
+    if (creds.integrationId !== sync.integrationId || !sameSalesforceConnection(creds, sync)) return null;
+    const { connector } = salesforceConnectorFromCredentials(creds.accessToken, creds.instanceUrl, creds.fieldMappings);
+    // Carry only confirmed IDs between actions. No writes until every page fits the cap.
+    for (let pages = 0; cursor && crmIds.length < PROBE_BATCH && pages < 20; pages++) {
+      const page = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
+        orgId, cursor, seenSince: sync.startedAt, connectedAt: sync.connectedAt,
+      });
+      crmIds.push(...page.unseen);
+      cursor = page.cursor;
+    }
+    const gone = confirmed.concat(await connector.deletedOpportunityIds(crmIds));
+    if (gone.length > limit) {
+      console.warn(`Salesforce confirmed ${gone.length} deletions above the sync limit of ${limit}. None archived.`);
+      return null;
+    }
+    if (cursor) {
+      await ctx.scheduler.runAfter(0, internal.salesforceActions.archiveGone, { orgId, sync, cursor, limit, confirmed: gone, crmIds: [] });
+      return null;
+    }
+    const wakes = bulkWaker(ctx, orgId);
+    let archived = 0;
+    try {
+      for (const batch of chunk(gone, DEAL_SYNC_BATCH)) {
+        archived += await wakes.write(() => ctx.runMutation(internal.salesforce.archiveGoneDeals, { orgId, crmIds: batch, sync }));
+      }
+    } finally {
+      await wakes.finish();
+    }
+    if (archived) await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId });
+    return null;
+  },
+});
+
 async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter): Promise<SyncCounts> {
   const { orgId, syncRunId, totals } = state;
   await stopIfEnded(ctx, syncRunId);
@@ -1111,10 +1161,19 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   // scanning 10k+ rows. A full sync saw every account and person; an incremental one adds those it created. Deal
   // totals change with any deal, so they are summed from the mirror. Amounts are cents.
   const deals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
+  const connection = state.mode === "full" && !totals.skippedDeals ? state.connection : undefined;
+  const unseen: string[] = [];
+  let remaining: string | null = null;
   let cursor: string | null = null;
   do {
     const seenSince = state.mode === "full" ? state.until : state.fullSyncAt;
-    const page: { totals: typeof deals; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, { orgId, cursor, ...(seenSince !== undefined ? { seenSince } : {}) });
+    const page: { totals: typeof deals; unseen: typeof unseen; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
+      orgId, cursor, seenSince, connectedAt: connection?.connectedAt,
+    });
+    if (connection && !remaining) {
+      unseen.push(...page.unseen);
+      if (unseen.length >= PROBE_BATCH) remaining = page.cursor;
+    }
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
     cursor = page.cursor;
   } while (cursor);
@@ -1146,6 +1205,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
       orgId,
       syncRunId,
       modifiedSince: state.until,
+      ...(connection && unseen.length ? { cleanup: { ...connection, crmIds: unseen, cursor: remaining, limit: Math.min(8000, goneDealsMax(deals.deals)) } } : {}),
       mappingsKey: state.mappingsKey,
       ...(state.mode === "full" ? { fullSyncAt: state.until } : {}),
     });
