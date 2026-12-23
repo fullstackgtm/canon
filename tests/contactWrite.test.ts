@@ -66,10 +66,14 @@ const stubClient = {
   }),
 };
 
-const M = loadConvex(["objects.ts", "records.ts", "canon.ts", "recordMerges.ts", "ledgerFeed.ts"], {
+const M = loadConvex(["sequenceVariables.ts", "credits.ts", "objects.ts", "records.ts", "canon.ts", "recordMerges.ts", "ledgerFeed.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
   "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => stubClient }),
-  "lib/providers/emailFind.ts": (real) => ({ ...real, findWorkEmail: async () => { lookup.calls.push("email"); await lookup.during?.(); return { email: lookup.email, emailStatus: lookup.email ? "valid" : "not_found", provider: "treg", call: "providerCalls:call", paid: Boolean(lookup.email) }; } }),
+  "lib/providers/emailFind.ts": (real) => ({ ...real, verifyExistingEmail: async () => {
+    lookup.calls.push("verify");
+    await lookup.during?.();
+    return lookup.email ? { status: lookup.email === "invalid" ? "invalid" : "valid", found: { provider: "treg:millionverifier", callId: "providerCalls:check" } } : null;
+  }, findWorkEmail: async () => { lookup.calls.push("email"); await lookup.during?.(); return { email: lookup.email, emailStatus: lookup.email ? "valid" : "not_found", provider: "treg", call: "providerCalls:call", paid: Boolean(lookup.email) }; } }),
   "lib/providers/phoneFind.ts": (real) => ({ ...real, findPhone: async () => { lookup.calls.push("phone"); return { status: lookup.phone ? "found" : "not_found", phone: lookup.phone, provider: "treg", call: "providerCalls:phone" }; } }),
   "lib/providers/meter.ts": (real) => ({ ...real, resolveFor: async () => ({ chain: [{ provider: "treg" }] }) }),
 }, { Date: TickingDate });
@@ -96,6 +100,7 @@ async function world(opts: { ownership?: Array<Record<string, unknown>>; members
     canonFieldOwnership: (opts.ownership ?? []).map((o) => ({ orgId: ORG, updatedBy: ADMIN, updatedAt: 0, ...o })),
   });
   const run = (ref: unknown, args: unknown): Promise<any> => {
+    if (String(ref) === "internal.sequenceVariables.plan") return Promise.resolve({ orgId: ORG, userId: (signedIn as { _id: string })._id, moduleId: "@canon/sequences", usesEmail: true, recipients: [{ contactId: "con_ada" }] });
     const parts = String(ref).split(".");
     return M[`${parts.slice(1, -1).join("/")}.ts`]![parts.at(-1)!]!.handler(ctx, args);
   };
@@ -706,4 +711,55 @@ test("a job transfer checks both live profiles and gives the URL to just the new
   const replacement = "https://linkedin.com/in/different";
   await fill(replacement);
   assert.equal((await w.hot(from)).values.linkedinUrl, replacement);
+});
+
+test("sequence checks promote imports, release incomplete attempts and charge once even before projection", async () => {
+  const w = await world();
+  const email = "Ada@atlas.example";
+  await w.person("con_ada", { email }, false);
+  const verify = () => M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email });
+  const spent = () => w.db.rows("creditLedger").reduce((n, row) => n - Number(row.amountMicro), 0);
+  assert.equal(await verify(), "pending");
+  assert.equal(spent(), 0);
+  lookup.email = email;
+  lookup.during = async () => { await assert.rejects(verify(), /already checking/); };
+  assert.equal(await verify(), "valid");
+  const row = await w.hot("con_ada");
+  assert.deepEqual([row.values.email, row.values.emailStatus], [email, "valid"]);
+  assert.equal(await verify(), "changed");
+  assert.deepEqual([lookup.calls.length, spent(), service.edits.length], [2, 1_000_000, 0]);
+});
+
+test("changing the imported address during verification discards the verdict and releases the credit", async () => {
+  const w = await world();
+  const email = "ada@atlas.example";
+  const person = await w.person("con_ada", { email }, false);
+  lookup.email = email;
+  lookup.during = async () => { person.email = "replacement@atlas.example"; };
+  await assert.rejects(M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), /Contact changed/);
+  assert.equal(w.entries(), 0);
+  assert.ok(w.db.rows("creditLedger").every(row => !row.pending && row.amountMicro === 0));
+});
+
+test("checking a padded import preserves hidden fields and bills a saved invalid verdict", async () => {
+  const w = await world({ members: [{ id: "users:ana", role: "limited", rules: [{ object: "contact", fields: [{ apiName: "title", level: "hidden" }] }] }] });
+  const email = " Ada@atlas.example ";
+  await w.person("con_ada", { email, title: "VP Sales", ownerId: "users:ana" }, false);
+  await w.as("users:ana");
+  lookup.email = "invalid";
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "invalid");
+  await w.as(ADMIN);
+  const row = await w.hot("con_ada");
+  assert.deepEqual([row.values.title, row.values.email.trim(), row.values.emailStatus], ["VP Sales", email.trim(), "invalid"]);
+  assert.equal(w.db.rows("creditLedger").reduce((n, r) => n - Number(r.amountMicro), 0), 1_000_000);
+});
+
+test("verification skips an import that would attach to another person's email identity before spending", async () => {
+  const w = await world();
+  const email = "ada@atlas.example";
+  await w.person("con_other", { email });
+  await w.person("con_ada", { email }, false);
+  lookup.email = email;
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "changed");
+  assert.deepEqual([lookup.calls.length, w.db.rows("creditLedger").length, await w.streamOf("con_ada")], [0, 0, undefined]);
 });

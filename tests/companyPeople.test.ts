@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyPerson, findCompanyPeople, signedReviewReplies, type PeoplePorts } from "../convex/lib/tam/companyPeople.ts";
-import { findVerifiedWorkEmail, type EmailPattern } from "../convex/lib/emailFinder.ts";
+import { verifyAddress, findVerifiedWorkEmail, type EmailPattern } from "../convex/lib/emailFinder.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const context = { companyType: "Paving contractor", whatYouSell: "Estimating software", buyerTitles: ["Project director"], departments: ["Estimating", "Operations", "Engineering"] };
@@ -70,7 +70,7 @@ function emailLookup(script: { known?: EmailPattern; verify?: Record<string, str
     if (!script.hunter) return Response.json({ errors: [{ id: "not_found" }] }, { status: 404 });
     return Response.json({ data: { email: script.hunter.email, verification: script.hunter.status ? { status: script.hunter.status } : null } }, { headers: { "X-Treg-Cost-Micro": "24500" } });
   }) as typeof fetch;
-  const run = () => findVerifiedWorkEmail({ token: "fixture", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: script.known, fetchImpl,
+  const run = (background = false) => findVerifiedWorkEmail({ beforeCall: background ? async () => {} : undefined, token: "fixture", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: script.known, fetchImpl,
     learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => script.free ?? true, allowPaidFinder: async () => script.paid ?? true,
     receipt: async (endpoint, r, hit) => { receipts.push([endpoint.split(".")[0], r.costMicro, hit]); } });
   return { run, calls, learned, receipts };
@@ -124,6 +124,8 @@ test("Hunter's own verdict stands; only an answer without one is verified", () =
   const acceptAll = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "accept_all" }, bounceban: { "jane.brown@paving.example": "deliverable" } });
   assert.deepEqual(await acceptAll.run(), { email: "jane.brown@paving.example", emailStatus: "valid", provider: "treg:hunter", paid: true });
   assert.deepEqual(acceptAll.calls, ["getleadsio", "hunter", "bounceban:jane.brown@paving.example"]);
+  const risky = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "accept_all" }, bounceban: { "jane.brown@paving.example": "risky" } });
+  assert.equal((await risky.run(true)).emailStatus, "catch_all");
   const unresolved = emailLookup({ hunter: { email: "jane.brown@paving.example", status: "accept_all" } });
   assert.deepEqual(await unresolved.run(), { email: null, emailStatus: "catch_all", provider: "treg:millionverifier" }, "an unresolved catch-all is never saved");
 
@@ -179,3 +181,21 @@ test("a job hold charges only saved contacts and found emails, releases unused c
     assert.equal(db.rows("creditLedger").reduce((sum, r) => sum + Number(r.amountMicro), 0), -7000000);
   } finally { if (oldPaid === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = oldPaid; }
 });
+
+test("only explicit verification results can charge an imported address", async () => withPaidCalls(async () => {
+  for (const [catchAll, body, expected] of [
+    [false, { result: "ok" }, "valid"], [false, { result: "invalid" }, "invalid"],
+    [false, { result: "unknown" }, "not_checked"], [false, {}, "not_checked"],
+    [true, { status: "success", result: "risky", is_accept_all: true }, "catch_all"],
+    [true, { status: "verifying" }, "not_checked"], [true, { status: "error", result: "deliverable" }, "not_checked"],
+    [true, { status: "success", result: "undeliverable" }, "invalid"],
+    [true, { status: "success", result: "deliverable" }, "valid"],
+  ] as const) {
+    const result = await verifyAddress({ token: "fixture", meta: {}, timeoutMs: 1000, receipt: async () => {},
+      fetchImpl: async url => {
+        assert.equal(new URL(String(url)).searchParams.get("email"), "Sam@example.test");
+        return Response.json(body);
+      } }, "Sam@example.test", catchAll);
+    assert.equal(result.emailStatus, expected);
+  }
+}));

@@ -18,7 +18,7 @@ const ROOT = join(import.meta.dirname, "..");
 const ENTRIES = {
   treg: /(?<!function )\btregCall\(/,
   deepline: /(?<!function )\bcreateDeeplineClient\(|\.findWorkEmail\(/,
-  hostedEmail: /(?<!function )\b(findVerifiedWorkEmail|findWorkEmailViaTreg|findWorkEmailViaGetleads)\(/,
+  hostedEmail: /(?<!function )\b(verifyAddress|findVerifiedWorkEmail|findWorkEmailViaTreg|findWorkEmailViaGetleads)\(/,
   hostedPhone: /(?<!function )\bfindPhoneViaTreg\(/,
   peopleSearch: /\b(quickEnrichPage|quickEnrichTam|searchLeads|leadsforgeTam|QUICKENRICH_SEARCH|LEADSFORGE_SEARCH)\b|["'`](quickenrich|leadsforge)\.people\.search["'`]/,
   companyLookup: /(?<!function )\b(companyNameFor|companiesNamed|domainForName|identifyCompanies|identifyCompanyDetails)\(/,
@@ -40,12 +40,12 @@ const ADAPTERS = new Set(["convex/lib/emailFinder.ts", "convex/lib/deepline.ts",
 const LATER: Record<string, readonly Use[]> = { "convex/expleeActions.ts": ["people.search"] };
 
 const CENSUS: Record<string, Partial<Record<Entry, readonly Use[]>>> = {
-  "convex/lib/providers/emailFind.ts": { deepline: ["email.find"], hostedEmail: ["email.find"] },
+  "convex/lib/providers/emailFind.ts": { deepline: ["email.find"], hostedEmail: ["email.find", "email.verify"] },
   "convex/lib/providers/phoneFind.ts": { hostedPhone: ["phone.find"] },
   "convex/lib/providers/treg.ts": { peopleSearch: ["people.search"], treg: ["phone.find", "person.enrich", "company.enrich", "people.search"] },
   "convex/lib/providers/meter.ts": { receipt: ["receipt"] },
   "convex/lib/providers/linkedin.ts": { unipile: ["linkedin.send", "linkedin.read"] },
-  "convex/lib/emailFinder.ts": { treg: ["email.find", "email.verify"], hostedEmail: ["email.find"] },
+  "convex/lib/emailFinder.ts": { treg: ["email.find", "email.verify"], hostedEmail: ["email.find", "email.verify"] },
   "convex/lib/phoneFinder.ts": { treg: ["phone.find"] },
   "convex/lib/companyenrich.ts": { treg: ["company.enrich"], companyLookup: ["company.enrich"] },
   "convex/lib/crustdata.ts": { treg: ["company.enrich"] },

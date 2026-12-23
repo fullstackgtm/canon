@@ -48,12 +48,12 @@ test("Settings shows each capability's provider and key source, and bring-your-o
   const treg = ["TREG_TOKEN:deployment:false"], unipile = ["UNIPILE_API_KEY:deployment:false", "UNIPILE_DSN:deployment:false"];
   assert.deepEqual(view([], {}), [
     { capability: "email.find", ready: false, serving: null, keys: ["DEEPLINE_API_KEY:workspace:false", ...treg] },
-    ...["phone.find", "person.enrich", "company.enrich", "people.search"].map((capability) => ({ capability, ready: false, serving: null, keys: treg })),
+    ...["email.verify", "phone.find", "person.enrich", "company.enrich", "people.search"].map((capability) => ({ capability, ready: false, serving: null, keys: treg })),
     { capability: "linkedin.send", ready: false, serving: null, keys: unipile },
     { capability: "linkedin.read", ready: false, serving: null, keys: unipile },
   ]);
   const hosted = { TREG_TOKEN: "t", UNIPILE_API_KEY: "k", UNIPILE_DSN: "api1.unipile.com:1" };
-  assert.deepEqual(view([], hosted).map((c) => c.serving), ["treg", "treg", "treg", "treg", "treg", "unipile", "unipile"]);
+  assert.deepEqual(view([], hosted).map((c) => c.serving), ["treg", "treg", "treg", "treg", "treg", "treg", "unipile", "unipile"]);
   assert.deepEqual(view(["deepline"], hosted)[0], { capability: "email.find", ready: true, serving: "deepline", keys: ["DEEPLINE_API_KEY:workspace:true", "TREG_TOKEN:deployment:true"] });
   assert.equal(view([], { UNIPILE_API_KEY: "k" }).find((c) => c.capability === "linkedin.send")?.ready, false);
   // Each capability shows its own cost and limits: Find phone its allowance, an enrichment its credits.

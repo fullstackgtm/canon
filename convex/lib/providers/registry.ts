@@ -10,6 +10,7 @@
  *
  * Pure: no database access, no network, no Node-only imports.
  */
+import { CREDIT_RATES } from "../creditPacks.ts";
 import { PROVIDER_CAPABILITIES, type ProviderCapability, type ProviderConsent, type ProviderDecl, type ProviderKey, type ProviderLimit } from "../../../modules/kernel/providers.ts";
 import { INTEGRATIONS_AVAILABLE, type IntegrationEnv } from "../integrationsAvailable.ts";
 
@@ -44,11 +45,12 @@ export const PROVIDERS = {
   treg: {
     id: "treg",
     label: "Canon data (treg)",
-    capabilities: ["email.find", "phone.find", "person.enrich", "company.enrich", "people.search"],
+    capabilities: ["email.find", "email.verify", "phone.find", "person.enrich", "company.enrich", "people.search"],
     keys: deploymentKeys("treg"),
     cost: "free",
     terms: {
       "email.find": { limits: [{ max: EMAIL_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_EMAIL_HITS_PER_MONTH, per: "month", counts: "hits" }], note: `On Canon's hosted service, a workspace that hasn't bought credits gets ${FREE_PAID_EMAIL_HITS_PER_MONTH} paid hits a month` },
+      "email.verify": { cost: { credits: CREDIT_RATES.emailVerification, per: "hit" }, limits: [{ max: EMAIL_LOOKUPS_PER_DAY, per: "day", counts: "calls" }], note: "One credit per completed check, including invalid addresses. Shares the daily email lookup limit." },
       "phone.find": { limits: [{ max: PHONE_LOOKUPS_PER_DAY, per: "day", counts: "calls" }, { max: PAID_PHONE_HITS_PER_MONTH, per: "month", counts: "hits" }], note: `On Canon's hosted service, a workspace that hasn't bought credits gets ${FREE_PAID_PHONE_HITS_PER_MONTH} paid hits a month` },
       "person.enrich": { cost: { credits: 8, per: "hit" }, note: "A profile found costs 1 to 3 credits, by what it cost Canon; a job change check costs 8." },
       "company.enrich": { cost: { credits: 1, per: "hit" }, note: "A company profile Research finds costs 1 credit; a company's name or domain is looked up free." },

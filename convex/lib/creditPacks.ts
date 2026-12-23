@@ -23,6 +23,7 @@ export const CREDIT_RATES = {
   contact: 1,
   /** A verified work email, charged only when one is found. */
   verifiedEmail: 5,
+  emailVerification: 1,
   emailSend: 1,
   /** A LinkedIn invite or message. */
   linkedinAction: 1,

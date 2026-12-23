@@ -8,9 +8,9 @@ import type { ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { createDeeplineClient, DeeplineError, DEEPLINE_EMAIL_ENDPOINT } from "../deepline";
-import { findVerifiedWorkEmail, type EmailStep, type EmailResult, type VerifiedEmail } from "../emailFinder";
+import { verifyAddress, findVerifiedWorkEmail, type EmailStep, type EmailResult, type VerifiedEmail } from "../emailFinder";
 import { decryptFromStorage } from "../tokenHelpers";
-import { TregRefusal } from "../treg";
+import { paidCallsAllowed, TregRefusal } from "../treg";
 import type { PaidLookupLimit, PaidLookupReservation, PaidLookupReservationId } from "../spendLimits";
 import { runChain, type KeySource } from "./registry";
 import { meter, resolveFor } from "./meter";
@@ -107,4 +107,25 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
   } finally {
     if (paidReservation) await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: paidHit || (!!a.background && mayHaveCharged), mayHaveCharged });
   }
+}
+
+/** Check exactly the supplied address. Never search for a replacement. */
+export async function verifyExistingEmail(ctx: ActionCtx, orgId: string, email: string) {
+  const token = process.env.TREG_TOKEN;
+  const resolution = await resolveFor(ctx, orgId, "email.verify");
+  if (!token || !paidCallsAllowed() || !resolution.chain.length) throw new ConvexError("Email verification is unavailable here.");
+  const refused = await ctx.runMutation(internal.records.reserveEmailLookup, { orgId });
+  if (refused) throw new ConvexError(lookupLimitMessage("email", refused));
+  let call: Id<"providerCalls"> | undefined;
+  const check = (catchAll: boolean) => verifyAddress({
+    token, baseUrl: process.env.TREG_BASE_URL, meta: { customer: orgId, feature: "verify_email" }, timeoutMs: 20_000,
+    receipt: async (endpoint, r) => {
+      call = await meter(ctx, { orgId, provider: "treg", capability: "email.verify", feature: "verify_email", endpoint,
+        callId: r.callId, costMicro: r.costMicro ?? 0, outcome: r.status === 200 ? "hit" : "miss" });
+    },
+  }, email, catchAll);
+  let result = await check(false);
+  if (result.emailStatus === "catch_all") result = await check(true);
+  if (!call || result.emailStatus === "not_checked") return null;
+  return { status: result.emailStatus, found: { provider: result.provider, callId: call } };
 }
