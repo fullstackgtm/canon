@@ -20,7 +20,7 @@ import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FilterBar, isComplete } from "../records/filter-bar";
 import type { TeamMember } from "../records/fields";
-import { money, PacingChart, SERIES, type ChartSeries } from "./pacing-chart";
+import { usePacingMoney, PacingChart, SERIES, type ChartSeries } from "./pacing-chart";
 
 type Pacing = PacingResult;
 type PlanDoc = PacingPlan;
@@ -96,6 +96,7 @@ export function PacingView(props: ExplorerProps) {
 }
 
 export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: ExplorerProps & { sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
+  const money = usePacingMoney();
   const session = useViewerSession();
   const [url, setUrl] = useUrlState({ m: "booked", g: "quarter", c: "3", s: "", tm: "plan", ts: "historical", pc: "" });
   const source = sources.find((s) => s.id === url.m) ?? sources[0];
@@ -297,6 +298,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
 
 /** The current period broken down, each row against its own target and pace; picking one narrows the page to it. */
 function Breakdown({ title, rows, onPick }: { title: string; rows: { id: string; name: string; got: number; target: number | null; pace: number | null }[]; onPick: (id: string) => void }) {
+  const money = usePacingMoney();
   if (!rows.length) return null;
   const scale = Math.max(1, ...rows.map((r) => Math.max(r.got, r.target ?? 0)));
   return (

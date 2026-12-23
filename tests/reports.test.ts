@@ -62,6 +62,17 @@ test("a report reads as its fields mean: stages in pipeline order, dates as buck
   assert.deepEqual([p.measureLabels[0], p.format(0, p.total[0])], ["Sum of Amount", "$237,001"]);
 });
 
+test("a later currency measure uses workspace money in tables and compact chart labels", () => {
+  const p = present(
+    { groupBy: [], measures: [{ fn: "count" }, { fn: "avg", field: "amount" }] },
+    { groups: [], subtotals: [], total: [2, 120050], rows: 2, truncated: false },
+    [], [undefined, { label: "Amount", type: "currency" }], [], [], "EUR",
+  );
+  assert.equal(p.format(0, 2), "2");
+  assert.equal(p.format(1, 120050), "€1,200.50");
+  assert.equal(p.formatCompact(1, 120050), "€1.2K");
+});
+
 test("a second key never reorders the first: months stay in order across stages", () => {
   const p = present(
     { groupBy: [{ field: "closeDate", bucket: "month" }, { field: "stage" }], measures: [{ fn: "count" }] },

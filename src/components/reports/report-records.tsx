@@ -1,5 +1,6 @@
 "use client";
 
+import { useWorkspaceMoney } from "../records/money";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -10,7 +11,7 @@ import { LoadingRows } from "@/components/dashboard";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { recordHref } from "@/components/records/record-target";
 import { getErrorMessage } from "@/lib/utils";
-import type { FieldInfo, Presented } from "./present";
+import { recordAmount, type FieldInfo, type Presented } from "./present";
 import { keyKindOf, pickFilters, type ListFilter } from "./pick-filter";
 import type { ChartPick } from "./report-chart";
 
@@ -36,8 +37,6 @@ export function pickHandler(spec: ReportSpec, p: Presented, fieldOf: (name: stri
   };
 }
 
-const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(cents / 100);
-
 /**
  * The records a clicked mark stands for, in a side panel: each opens its record. Sorted by the report's measured field
  * (largest first) when it has one, so the records that make the number come first.
@@ -45,6 +44,7 @@ const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "curren
 export function ReportRecords({ spec, pick, fieldOf, onClose }: {
   spec: ReportSpec; pick: RecordsPick | null; fieldOf: (name: string) => FieldInfo | undefined; onClose: () => void;
 }) {
+  const { currency } = useWorkspaceMoney();
   const session = useViewerSession();
   const measured = spec.measures.find((m) => m.fn !== "count" && m.field)?.field;
   const mf = measured ? fieldOf(measured) : undefined;
@@ -61,7 +61,7 @@ export function ReportRecords({ spec, pick, fieldOf, onClose }: {
     return () => { live = false; };
   }, [key, session]); // eslint-disable-line react-hooks/exhaustive-deps
   const ready = answer.key === key ? answer : null;
-  const show = (v: unknown) => (typeof v === "number" && (mf?.type === "currency" || mf?.returns === "currency") ? money(v) : v == null || v === "" ? "—" : String(v));
+  const show = (v: unknown, rowCurrency: unknown) => (typeof v === "number" && (mf?.type === "currency" || mf?.returns === "currency") ? recordAmount(v, rowCurrency, currency, 0) : v == null || v === "" ? "—" : String(v));
   return (
     <Sheet open={pick !== null} onOpenChange={(o) => { if (!o) onClose(); }}>
       <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-xl">
@@ -83,7 +83,7 @@ export function ReportRecords({ spec, pick, fieldOf, onClose }: {
                 {ready.rows.map((r) => (
                   <tr key={r.id} className="border-b border-border">
                     <td className="py-2 pr-3"><Link href={recordHref(spec.object, r.id)} className="underline-offset-2 hover:underline">{r.title || "Untitled"}</Link></td>
-                    {measured && <td className="py-2 text-right tabular-nums">{show(r.values[measured])}</td>}
+                    {measured && <td className="py-2 text-right tabular-nums">{show(r.values[measured], r.values.currency)}</td>}
                   </tr>
                 ))}
               </tbody>

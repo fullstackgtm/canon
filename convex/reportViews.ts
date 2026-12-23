@@ -28,7 +28,8 @@ export const buildContext = internalQuery({
   args: { reportId: v.id("reports"), viewId: v.optional(v.id("reportViews")) },
   handler: async (ctx, a) => {
     const { report, view } = await context(ctx, a.reportId, a.viewId);
-    return { report, version: view?.version ?? 0 };
+    const org = await ctx.db.get(report.orgId);
+    return { report, version: view?.version ?? 0, currency: org?.defaultCurrency || "USD" };
   },
 });
 export const publish = internalMutation({
@@ -57,7 +58,7 @@ export const create = action({
     const fields = run.fields;
     const info = (name: string) => fields.find(f => f.name === name);
     const members = await ctx.runQuery(api.users.list, {});
-    const p = present(run.spec, run, run.spec.groupBy.map(g => info(g.field)), run.spec.measures.map(m => info(m.field ?? "")), members);
+    const p = present(run.spec, run, run.spec.groupBy.map(g => info(g.field)), run.spec.measures.map(m => info(m.field ?? "")), members, [], c.currency);
     const format = (i: number, n: number | null) => run.spec.display?.shares?.[i]
       ? n === null || !p.total[i] ? "-" : (n / p.total[i]! * 100).toFixed(1) + "%"
       : p.format(i, n);

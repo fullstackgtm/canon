@@ -50,6 +50,8 @@ test("a waterfall chart draws a call's steps with a start, and takes none of a g
 });
 
 test("a waterfall's full money labels keep their cents; compact ones abbreviate", () => {
+  assert.equal(waterfallFigure("money", true, "EUR")(120000), "€1.2K");
+  assert.equal(waterfallFigure("money", false, "GBP")(-12500), "−£125.00");
   const full = waterfallFigure("money", false), short = waterfallFigure("money", true);
   assert.deepEqual([full(75_000_050), full(-1_234_599), full(0), short(75_000_050), short(-1_234_599)], ["$750,000.50", "−$12,345.99", "$0.00", "$750K", "−$12.3K"]);
   assert.deepEqual([waterfallFigure("percent", false)(0.125), waterfallFigure(undefined, false)(1234.5)], ["12.5%", "1,234.5"]);

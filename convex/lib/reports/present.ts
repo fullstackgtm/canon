@@ -45,10 +45,15 @@ export function bucketLabel(day: string, bucket: ReportBucket): string {
 
 const isMoney = (f: FieldInfo | undefined) => f?.type === "currency" || (f?.type === "formula" && f.returns === "currency");
 
-const dollars = (cents: number, digits: number) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: digits, minimumFractionDigits: digits }).format(cents / 100);
+const amount = (cents: number, currency: string, digits: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: digits, minimumFractionDigits: digits }).format(cents / 100);
+export function recordAmount(cents: number, rowCurrency: unknown, currency: string, digits: number) {
+  const code = typeof rowCurrency === "string" ? rowCurrency.trim() : "";
+  return amount(cents, /^[a-z]{3}$/i.test(code) ? code : currency, digits);
+}
+
 const plain = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 });
 
 export function present(
   spec: Pick<ReportSpec, "groupBy" | "measures">,
@@ -58,7 +63,9 @@ export function present(
   team: readonly Member[] = [],
   /** The label of the relation a key follows ("Company"), by group index. */
   viaLabels: readonly (string | undefined)[] = [],
+  currency = "USD",
 ): Presented {
+  const compactMoney = new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 });
   const names = new Map(team.map((m) => [m._id, m.name]));
   const labelOf = (i: number, v: Scalar | null): string => {
     const f = keyFields[i];
@@ -109,8 +116,8 @@ export function present(
     additive: spec.measures[0]?.fn === "count" || spec.measures[0]?.fn === "sum",
     whole: spec.measures[0]?.fn === "count",
     // A rate (pctTrue) is a share, 0 to 1, read as a percent.
-    format: (i, v) => (v === null ? "-" : spec.measures[i].fn === "pctTrue" ? `${(v * 100).toFixed(1)}%` : money(i) ? dollars(v, spec.measures[i].fn === "avg" ? 2 : 0) : spec.measures[i].fn === "count" ? v.toLocaleString("en-US") : plain.format(v)),
-    formatCompact: (i, v) => (spec.measures[i].fn === "pctTrue" ? `${Math.round(v * 100)}%` : money(i) ? `$${compact.format(v / 100)}` : compact.format(v)),
+    format: (i, v) => (v === null ? "-" : spec.measures[i].fn === "pctTrue" ? `${(v * 100).toFixed(1)}%` : money(i) ? amount(v, currency, spec.measures[i].fn === "avg" ? 2 : 0) : spec.measures[i].fn === "count" ? v.toLocaleString("en-US") : plain.format(v)),
+    formatCompact: (i, v) => (spec.measures[i].fn === "pctTrue" ? `${Math.round(v * 100)}%` : money(i) ? compactMoney.format(v / 100) : compact.format(v)),
   };
 }
 

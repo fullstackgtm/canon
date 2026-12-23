@@ -86,11 +86,11 @@ export function specOf(shape: ReportShape, chart: ChartKind = "table"): ReportSp
 }
 
 /** A result as Canon's report table and charts read it: each key's and measure's label and type, members by name. */
-function presentRun(run: Run, members: ReportEnv["members"], records = "records"): Presented {
+function presentRun(run: Run, members: ReportEnv["members"], currency: string | undefined, records = "records"): Presented {
   const byName = new Map<string, FieldInfo>(run.fields.map((f) => [f.name, { label: f.label, type: f.type, ...(f.options ? { options: f.options } : {}) }]));
   byName.set("createdAt", { label: "Created", type: "datetime" });
   byName.set("updatedAt", { label: "Last modified", type: "datetime" });
-  const p = present(run.spec, run, run.spec.groupBy.map((g) => byName.get(g.field)), run.spec.measures.map((m) => (m.field ? byName.get(m.field) : undefined)), members.map((m) => ({ _id: m.id, name: m.name })));
+  const p = present(run.spec, run, run.spec.groupBy.map((g) => byName.get(g.field)), run.spec.measures.map((m) => (m.field ? byName.get(m.field) : undefined)), members.map((m) => ({ _id: m.id, name: m.name })), [], currency);
   // Metrics read in plain words ("Total amount", "Number of deals"), as the builder names them.
   const named = { ...p, measureLabels: run.spec.measures.map((m) => metricName(m, byName.get(m.field ?? "")?.label ?? m.field ?? "", records)) };
   return shared(leadPaired(named), run.spec.display?.shares);
@@ -343,7 +343,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
   }, [pipelines]);
   // A click on a bar, slice or point lists the records behind it, where the source is Canon's own records.
   const [pick, setPick] = useState<RecordsPick | null>(null);
-  const p = useMemo(() => (result ? presentRun(result, env.members, env.palette[result.spec.object]?.title ?? "records") : null), [result, env.members, env.palette]);
+  const p = useMemo(() => (result ? presentRun(result, env.members, env.currency, env.palette[result.spec.object]?.title ?? "records") : null), [result, env.members, env.palette, env.currency]);
   const [name, setName] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -802,7 +802,7 @@ export function shapeChart(p: Presented, n: Pick<Of<"chart">, "order" | "dir" | 
   let out = p;
   const pct = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1 });
   if (n.format === "percent") out = { ...out, format: (i, v) => (i === 0 && v !== null ? pct.format(v) : p.format(i, v)), formatCompact: (i, v) => (i === 0 ? pct.format(v) : p.formatCompact(i, v)), whole: false };
-  if (n.format === "money") out = { ...out, format: (i, v) => (i === 0 && v !== null ? new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(v / 100) : p.format(i, v)), formatCompact: (i, v) => (i === 0 ? new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(v / 100) : p.formatCompact(i, v)) };
+  if (n.format === "money") out = { ...out, format: (i, v) => (i === 0 && v !== null ? new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(v / 100) : p.format(i, v)), formatCompact: (i, v) => (i === 0 ? new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 }).format(v / 100) : p.formatCompact(i, v)) };
   const two = out.keyLabels.length > 1;
   const byValue = (a: { values: (number | null)[] }, b: { values: (number | null)[] }) => ((b.values[0] ?? -Infinity) - (a.values[0] ?? -Infinity)) * (n.dir === "asc" ? -1 : 1);
   let groups = out.groups, subtotals = out.subtotals;
@@ -818,7 +818,7 @@ export function ModuleSavedReportTile({ report, env }: {
   report: FunctionReturnType<typeof api.modules.savedReports>[number] | undefined; env: ReportEnv;
 }) {
   const { result, error, retry } = useReportRun(env.module, report?.spec ?? null, report?._id);
-  const p = useMemo(() => result ? presentRun(result, env.members, env.palette[result.spec.object]?.title ?? "records") : null, [result, env.members, env.palette]);
+  const p = useMemo(() => result ? presentRun(result, env.members, env.currency, env.palette[result.spec.object]?.title ?? "records") : null, [result, env.members, env.palette, env.currency]);
   const chartP = useMemo(() => result && p ? foldTop(p, result.spec.measures.map((m) => m.fn), 10, !!result.spec.groupBy[0]?.bucket) : null, [result, p]);
   if (!report) return <p className="text-xs text-muted-foreground">This report is no longer available.</p>;
   if (error) return <ReportError error={error} retry={retry} />;
@@ -837,7 +837,7 @@ function ReportShapeChart({ n, env }: { n: Of<"chart">; env: ReportEnv }) {
   const palette = env.palette[n.report!.collection];
   const spec = useMemo(() => specOf(n.report!, chartKind(n.kind)), [n]);
   const { result, error, retry } = useReportRun(env.module, palette && !palette.none ? spec : null);
-  const p = useMemo(() => (result ? shapeChart(presentRun(result, env.members, env.palette[result.spec.object]?.title ?? "records"), n, env.currency) : null), [result, env.members, env.palette, n, env.currency]);
+  const p = useMemo(() => (result ? shapeChart(presentRun(result, env.members, env.currency, env.palette[result.spec.object]?.title ?? "records"), n, env.currency) : null), [result, env.members, env.palette, n, env.currency]);
   if (!palette || palette.none) return null;
   return <ChartFrame title={n.title} error={error} retry={retry}>{p ? <ReportChart p={p} kind={chartKind(n.kind)} /> : null}</ChartFrame>;
 }
@@ -907,7 +907,7 @@ function RowsChart({ n, env, rows, onPick }: { n: Of<"chart">; env: ReportEnv; r
       ? a.keys[0] - b.keys[0] : String(a.keys[0]).localeCompare(String(b.keys[0])));
     const spec = { groupBy: keysOf.map((k) => ({ field: k, ...(kind(k) === "date" ? { bucket } : {}) })), measures: [n.y ? { fn: "sum" as const, field: n.y } : { fn: "count" as const }] };
     return shapeChart(present(spec, { groups: sorted(groups), subtotals: sorted(subs), total: [total], rows: rows.rows.length, truncated: false },
-      keysOf.map(info), [n.y ? { label: info(n.y).label, type: rows.kinds[n.y] === "number" && /amount|pipeline|money/i.test(n.y) ? "currency" : "number" } : undefined], env.members.map((m) => ({ _id: m.id, name: m.name }))), n, env.currency);
+      keysOf.map(info), [n.y ? { label: info(n.y).label, type: rows.kinds[n.y] === "number" && /amount|pipeline|money/i.test(n.y) ? "currency" : "number" } : undefined], env.members.map((m) => ({ _id: m.id, name: m.name })), [], env.currency), n, env.currency);
   }, [n, rows, env.members, env.currency]);
   return <ChartFrame title={n.title} note={rows.complete ? undefined : `Drawn from the first ${rows.rows.length} rows only.`}><ReportChart p={p} kind={chartKind(n.kind)} onPick={onPick} /></ChartFrame>;
 }
@@ -916,14 +916,14 @@ function RowsChart({ n, env, rows, onPick }: { n: Of<"chart">; env: ReportEnv; r
  * A waterfall of a call's value: its `start` field, then each row of `rows` as a signed step (`y`) labeled by `x`, in
  * the call's order, then its `end` field. When the end disagrees with the steps, a note says by how much.
  */
-function WaterfallRows({ n, rows, totals, onPick }: { n: Of<"chart">; rows: RowsEnv; totals: { start: unknown; end: unknown }; onPick?: ChartPick }) {
+function WaterfallRows({ n, rows, totals, onPick, currency }: { currency?: string; n: Of<"chart">; rows: RowsEnv; totals: { start: unknown; end: unknown }; onPick?: ChartPick }) {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
   const w = useMemo(() => waterfall(
     { label: n.startLabel ?? "Start", value: num(totals.start) },
     rows.rows.map((r) => ({ label: String(valueAt(r, n.x!) ?? ""), value: num(valueAt(r, n.y!)) })),
     { label: n.endLabel ?? "End", value: totals.end === undefined || totals.end === null ? null : num(totals.end) },
   ), [n, rows, totals.start, totals.end]);
-  const full = waterfallFigure(n.format, false), short = waterfallFigure(n.format, true);
+  const full = waterfallFigure(n.format, false, currency), short = waterfallFigure(n.format, true, currency);
   const note = w.gap === null ? undefined : `The steps add up to ${full(w.bars.at(-1)!.to - w.gap)}, but the end is ${full(w.bars.at(-1)!.to)}: ${full(Math.abs(w.gap))} isn't shown as a step.`;
   return (
     <ChartFrame title={n.title} note={note}>
@@ -935,7 +935,7 @@ function WaterfallRows({ n, rows, totals, onPick }: { n: Of<"chart">; rows: Rows
 
 /** `onPick`: a click on a bar opens the page the chart's `link` names, filled from the bar (docs/modules.md, "Reports and charts"). */
 export function ModuleChart({ n, env, rows, totals, onPick }: { n: Of<"chart">; env: ReportEnv; rows: RowsEnv | null; totals?: { start: unknown; end: unknown }; onPick?: ChartPick }) {
-  if (n.kind === "waterfall") return rows && totals ? <WaterfallRows n={n} rows={rows} totals={totals} onPick={onPick} /> : null;
+  if (n.kind === "waterfall") return rows && totals ? <WaterfallRows currency={env.currency} n={n} rows={rows} totals={totals} onPick={onPick} /> : null;
   if (n.report) return <ReportShapeChart n={n} env={env} />;
   return rows ? <RowsChart n={n} env={env} rows={rows} onPick={onPick} /> : null;
 }
