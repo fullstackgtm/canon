@@ -49,7 +49,6 @@ export async function createOrUpdateUser(ctx: MutationCtx, args: UserArgs): Prom
     clerkOrgId: `convex_${key}`, name: "My workspace", slug: `convex-${key}`,
     fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
   });
-  await ctx.db.insert("automaticMergeSettings", { orgId, state: { enabled: true, ready: true } });
   await seedEnablements(ctx, orgId, now);
   await seedDefaultModules(ctx, orgId);
   const userId = await ctx.db.insert("users", {

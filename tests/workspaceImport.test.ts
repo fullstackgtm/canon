@@ -455,7 +455,7 @@ test("an exported workspace imports into an empty one and exports back the same,
   const w = world();
   const a = await buildA(w);
   const { db, A, B, rex } = w;
-  await db.insert("automaticMergeSettings", { orgId: A, state: { enabled: true, ready: true } });
+  await db.insert("automaticMergeSettings", { orgId: A, state: { enabled: true } });
   await db.patch(A, { nightlyEmailOwner: w.ada, memberVisitAt: Date.now(), nightlyEmailRun: { startedAt: 1, lookups: 2, found: 1 } });
   await db.insert("notifications", { orgId: A, userId: w.ada, source: { kind: "module", moduleId: "core:agent-approvals" }, at: 1, message: "Review" });
   await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:agent-approvals", mode: "off", at: 1 });
@@ -475,7 +475,7 @@ test("an exported workspace imports into an empty one and exports back the same,
   const report = await importWorkspace(importTransport(db, key), before.files);
   assert.deepEqual([...report.refusals, ...report.unmapped], []);
   const destination = await db.get(B);
-  assert.deepEqual(structuredClone(of(db, "automaticMergeSettings", B)[0].state), { enabled: false, ready: false });
+  assert.deepEqual(structuredClone(of(db, "automaticMergeSettings", B)[0].state), { enabled: false });
   assert.equal(destination?.nightlyEmailOwner, undefined);
   assert.equal(destination?.memberVisitAt, undefined);
   assert.equal(destination?.nightlyEmailRun, undefined);

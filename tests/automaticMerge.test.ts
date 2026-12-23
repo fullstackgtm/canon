@@ -61,7 +61,7 @@ test("automatic merges leave bridged groups, shared mailboxes and service-only d
   }
 });
 
-test("the notice limits the first run and the weekly brake counts only merges still in effect", async () => {
+test("the notice limits the first run and the weekly limit counts only merges still in effect", async () => {
   const orgId = "organizations:1";
   const modules = loadConvex(["nightlyMerges.ts", "organizations.ts"], {
     "lib.ts": real => ({ ...real, getCurrentUser: async () => ({ orgId, role: "member", _id: "rep" }) }),
@@ -85,18 +85,18 @@ test("the notice limits the first run and the weekly brake counts only merges st
   });
   const t = Date.now() - 1000;
   const expired = t - 11 * 60_000;
-  await scan(expired, { ready: false });
+  await scan(expired, {});
   assert.equal(await admit(expired), null);
-  await scan(t, { ready: false });
+  await scan(t, {});
   await nightly.admit.handler({ db }, { orgId, startedAt: t, plans: [], people: 100, skipped: 0, failed: 0, partial: false });
   assert.equal(db.rows("notifications").length, 0);
-  await scan(t + 1, { ready: false });
+  await scan(t + 1, {});
   await nightly.admit.handler({ db }, { orgId, startedAt: t + 1, plans: [pair], people: 100, skipped: 0, failed: 0, partial: false });
   assert.ok(state().notice!.after > Date.now() + 2 * 86_400_000);
   assert.equal(db.rows("notifications").length, 1);
   const memberOrg = await modules["organizations.ts"].current.handler({ db }, {});
   assert.ok(memberOrg && !("automaticMerges" in memberOrg));
-  await scan(t + 2, { ...state(), notice: { ...state().notice, after: 0 } });
+  await scan(t + 2, { ...state(), notice: { ...state().notice, after: t } });
   assert.deepEqual(await admit(t + 2), [pair]);
   assert.equal(await admit(t + 2), null);
   await nightly.finish.handler({ db }, { orgId, startedAt: t + 2, reason: "Timeout" });
@@ -114,7 +114,7 @@ test("the notice limits the first run and the weekly brake counts only merges st
   await scan(t + 4.5, state());
   await nightly.admit.handler({ db }, { orgId, startedAt: t + 4.5, plans: [], people: 100, skipped: 1, failed: 0, partial: false });
   const reviewing = structuredClone(state());
-  await nightly.finish.handler({ db }, { orgId, startedAt: t + 4.5, dismissed: [JSON.stringify(["a", "b"])] });
+  await nightly.finish.handler({ db }, { orgId, startedAt: t + 4.5 });
   assert.equal(state().notice, undefined);
   await scan(t + 5, reviewing);
   assert.deepEqual(await admit(t + 5), [pair]);
@@ -125,14 +125,61 @@ test("the notice limits the first run and the weekly brake counts only merges st
   await db.insert("recordMerges", { ...recent, undoneAt: Date.now() });
   await db.insert("recordMerges", { ...recent, automaticAt: Date.now() - 8 * 86_400_000 });
   await db.insert("recordMerges", recent);
-  await scan(t + 6, state());
+  const listed = { notice: { after: t, plans: [pair, later] } };
+  await scan(t + 6, listed);
   assert.deepEqual(await admit(t + 6), [pair, later]);
   await db.insert("recordMerges", { ...recent, losers: ["e"] });
-  await scan(t + 7, state());
-  assert.equal((await admit(t + 7)).length, 0);
-  assert.equal(state().enabled, false);
-  assert.equal(await admit(t + 7), null);
+  await scan(t + 7, listed);
+  assert.deepEqual(await admit(t + 7), [pair]);
+  assert.equal(state().enabled, true);
+  assert.equal(db.rows("notifications").length, 1);
+});
+
+test("nothing merges before a list named it, and the lists follow the seven-day limit", async () => {
+  const orgId = "organizations:1";
+  const nightly = loadConvex(["nightlyMerges.ts"])["nightlyMerges.ts"];
+  const db = memoryDb({ organizations: [{ _id: orgId }], users: [{ _id: "users:1", isActive: true, name: "Admin", role: "admin", orgId }] });
+  const groups = Array.from({ length: 30 }, (_, i) => ({ name: "Anna", survivorId: "a" + i, loserIds: ["b" + i] }));
+  type State = { enabled: boolean; noticedAt?: number; notice?: { after: number; plans: typeof groups }; run: { reason?: string; merged: number } };
+  const id = await db.insert("automaticMergeSettings", { orgId, state: { enabled: true } });
+  const state = () => db.rows("automaticMergeSettings")[0].state as State;
+  let startedAt = Date.now() - 1000;
+  /** One night after an open list's three days: the scan finds `plans` and merges what it may. Returns the merged and the listed groups. */
+  const night = async (plans: typeof groups, failed = 0, daysOver = 0) => {
+    const before = state();
+    await db.patch(id, { state: { ...before, notice: before.notice && { ...before.notice, after: Date.now() - 1 - daysOver * 86_400_000 },
+      run: { phase: "scan", startedAt: ++startedAt, merged: 0, skipped: 0, failed: 0, partial: false } } });
+    const merged: typeof groups = await nightly.admit.handler({ db }, { orgId, startedAt, plans, people: 1000, skipped: 0, failed, partial: false });
+    for (const p of merged) {
+      assert.ok(before.notice?.plans.some(l => l.survivorId === p.survivorId));
+      await db.insert("recordMerges", { orgId, automaticAt: Date.now(), losers: p.loserIds });
+    }
+    state().run.merged = merged.length;
+    await nightly.finish.handler({ db }, { orgId, startedAt, summary: { failed, skipped: 0 } });
+    return [merged.length, state().notice?.plans.length];
+  };
+  assert.deepEqual(await night(groups), [0, 20]);
+  // The admin merged the listed groups by hand. The ten the list had no room for get their own.
+  const rest = groups.slice(20);
+  assert.deepEqual(await night(rest), [0, undefined]);
+  assert.deepEqual(await night(rest), [0, 10]);
+  assert.deepEqual(await night(rest), [10, undefined]);
+  // A single new group in a workspace that merged before is listed as well.
+  assert.deepEqual(await night(groups.slice(0, 1)), [0, 1]);
+  assert.deepEqual(await night(groups.slice(0, 1)), [1, undefined]);
+  assert.deepEqual(await night(groups), [0, 9]);
+  assert.deepEqual(await night(groups), [9, undefined]);
+  assert.deepEqual(await night(groups), [0, undefined]);
+  assert.match(state().run.reason!, /20 people in seven days/);
+  assert.equal(db.rows("notifications").length, 1);
+  // A week later there is room and another notice. A group that errors every night can't keep the list open for good.
+  for (const merge of db.rows("recordMerges")) await db.delete(merge._id);
+  await db.patch(id, { state: { ...state(), noticedAt: Date.now() - 8 * 86_400_000 } });
+  assert.deepEqual(await night(rest), [0, 10]);
   assert.equal(db.rows("notifications").length, 2);
+  assert.deepEqual(await night([], 1), [0, 10]);
+  assert.deepEqual(await night([], 1, 8), [0, undefined]);
+  assert.equal(state().enabled, true);
 });
 
 test("module references include batch members, queued calls and upgrades, confined to the workspace", async () => {
@@ -202,9 +249,12 @@ test("personal enrichment and values waiting for review protect both copies", as
   const waiting = await db.insert("pendingActions", { orgId, status: "pending", expiresAt: Date.now() + 60_000, args: { targets: ["stream-b"] } });
   assert.equal((await inspect()).survivorId, "con_b");
   await db.delete(waiting);
-  const patch = await db.insert("patchPlans", { orgId, status: "draft", args: {}, document: { "stream-b": true } });
+  const patch = await db.insert("patchPlans", { orgId, status: "draft", args: {}, document: { "stream-b": true }, valueOverrides: { size: BigInt(5) } });
   assert.equal((await inspect()).survivorId, "con_b");
   await db.delete(patch);
+  const large = await Promise.all(Array.from({ length: 6 }, () => db.insert("patchPlans", { orgId, status: "draft", document: "x".repeat(750_000) })));
+  assert.match((await inspect()).reason, /pending changes/);
+  for (const row of large) await db.delete(row);
   for (let i = 0; i < 101; i++) await db.insert("pendingActions", { orgId, status: "pending", expiresAt: 1, args: { targets: ["con_b"] } });
   assert.equal((await inspect()).survivorId, "con_a");
   const entry = db.rows("ledgerEntries")[0];
