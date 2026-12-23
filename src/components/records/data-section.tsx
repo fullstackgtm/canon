@@ -13,17 +13,18 @@ import { resolveQuery, validateQueryFields, type DataComponent, type DataQuery }
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import type { ListResponse } from "../../../convex/lib/objects/listSpec";
 import type { AggregateResponse } from "../../../convex/lib/objects/reportSpec";
+import { dealMoney } from "../../../convex/lib/pipelines";
 import { useWorkspaceMoney } from "./money";
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from "@/components/ui/table";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "./record-context";
 import { ReportChart } from "../reports/report-chart";
-import { present, recordAmount, type FieldInfo } from "../reports/present";
+import { present, type FieldInfo } from "../reports/present";
 import type { PageSection } from "../../../recipes";
 
 import { projectedPast } from "../../../convex/lib/objects/views";
 import type { BoardSaves } from "./board-view";
 import { DataWriteResult } from "./data-write-section";
-import type { ObjectDescription } from "./fields";
+import { formatValue, type CellValue, type FieldDescription, type ObjectDescription } from "./fields";
 import type { Context } from "../../../recipes/conditions";
 
 type DataRecord = { id: string; values: Record<string, unknown>; company?: { domain: string; stream?: string } };
@@ -94,11 +95,11 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
   </section>;
 }
 export function DataResult({ kind, query: q, answer, compact = false }: { kind: DataComponent; query: DataQuery; answer: Answer; compact?: boolean }) {
-  const { currency } = useWorkspaceMoney();
+  const money = useWorkspaceMoney();
   if ("aggregate" in answer && "aggregate" in q) {
     const fieldOf = (name: string): FieldInfo | undefined => { const f = answer.fields.find((f) => f.apiName === name); return f ? { label: f.label ?? name, type: f.type ?? "text" } : undefined; };
     const groupBy = "groupBy" in q ? [q.groupBy] : [];
-    const p = present({ groupBy, measures: [q.aggregate] }, answer.aggregate, groupBy.map((g) => fieldOf(g.field)), [q.aggregate.fn === "count" ? undefined : fieldOf(q.aggregate.field)], [], [], currency);
+    const p = present({ groupBy, measures: [q.aggregate] }, answer.aggregate, groupBy.map((g) => fieldOf(g.field)), [q.aggregate.fn === "count" ? undefined : fieldOf(q.aggregate.field)], [], [], money.currency);
     if (kind === "metric") return <p className="record-metric tabular-nums">{p.format(0, p.total[0])}</p>;
     if (!answer.aggregate.rows) return <p className="record-value text-muted-foreground">No matching records.</p>;
     return <ReportChart p={{ ...p, groups: p.groups.slice(0, q.limit) }} kind="bar" />;
@@ -112,10 +113,10 @@ export function DataResult({ kind, query: q, answer, compact = false }: { kind: 
     const f = answer.fields.find((f) => f.apiName === name || f.fieldId === name);
     const value = f ? row.values[f.fieldId] : name === "createdAt" ? row.createdAt : row.updatedAt;
     if (value == null) return "—";
-    if (f?.type === "currency" && typeof value === "number") return recordAmount(value, row.values.currency, currency, 2);
-    if (f?.type === "checkbox") return value ? "Yes" : "No";
-    if (f?.type === "picklist") return f.options?.find((option) => option.value === value)?.label ?? String(value);
-    return Array.isArray(value) ? value.join(", ") : String(value);
+    if (!f) return String(value);
+    // As the record's own fields read; a row that names its currency (a deal) keeps it.
+    const currency = dealMoney({ amount: 0, currency: row.values.currency })?.currency ?? money.currency;
+    return formatValue(f as FieldDescription, value as CellValue, undefined, { ...money, currency });
   };
   const link = (row: ListResponse["rows"][number]) => "unlinked" in answer && answer.unlinked?.includes(row.id) ? <span>{row.title}</span> : <span className="inline-flex items-center gap-1"><RecordLink object={q.object} id={row.id} className={compact ? "whitespace-normal [overflow-wrap:anywhere] hover:underline" : "hover:underline"}>{row.title}</RecordLink>{!compact && <RecordQuickView object={q.object} id={row.id} label={row.title} />}</span>;
   if (kind === "list") return <ul className="divide-y divide-border">{answer.rows.rows.map((row) => <li key={row.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2 record-value">{link(row)}<span className="break-words text-muted-foreground">{q.columns.filter((c) => c !== "recordTitle").map((c) => cell(row, c)).join(" · ")}</span></li>)}</ul>;
