@@ -219,27 +219,38 @@ test("with no record service and 6,000 worked companies and people, one company'
   assert.ok(w.queries.most < 100 && w.queries.mostReads < 100, `most in one fake transaction: ${w.queries.most} queries, ${w.queries.mostReads} documents`);
 });
 
-test("a merge offers and keeps a custom value found only on the discarded record", async () => {
+test("a merge offers and keeps a custom value found only on the discarded record, never an archived or unique one", async () => {
   for (const object of ["account", "contact"] as const) {
     const w = await world([], [{ id: "con_dup", accountId: "acc_wrk", fullName: "Ada", status: "new", updatedAt: 1 }]);
     const [survivorId, duplicate] = object === "account" ? ["acc_wrk", "acc_mkt"] : ["con_ada", "con_dup"];
     const apiName = "custom.region";
-    await w.db.insert("objectDefs", { orgId: ORG, apiName: object, registryVersion: 1, updatedAt: 1,
+    const defId = await w.db.insert("objectDefs", { orgId: ORG, apiName: object, registryVersion: 1, updatedAt: 1,
       customFields: [
         { fieldId: apiName, apiName, label: "Region", type: "text" },
-        { fieldId: "custom.old", apiName: "custom.old", label: "Old", type: "text", archivedAt: 1 },
-        { fieldId: "custom.code", apiName: "custom.code", label: "Code", type: "text", uniqueClaiming: 1 },
+        { fieldId: "custom.old", apiName: "custom.old", label: "Old", type: "text" },
+        { fieldId: "custom.code", apiName: "custom.code", label: "Code", type: "text" },
       ] });
-    await w.write({ object, id: duplicate, values: { [apiName]: "West" }, idempotencyKey: "region" });
+    await w.write({ object, id: duplicate, values: { [apiName]: "West", "custom.old": "Legacy", "custom.code": "D-2" }, idempotencyKey: "region" });
+    // Filled first, then archived and made unique.
+    const { customFields } = await w.db.get(defId) as unknown as { customFields: Array<{ apiName: string }> };
+    await w.db.patch(defId, { customFields: customFields.map((f) => ({ ...f, ...(f.apiName === "custom.old" ? { archivedAt: 1 } : f.apiName === "custom.code" ? { uniqueClaiming: 1 } : {}) })) });
     const merges = M["recordMerges.ts"]!;
     const preview = await merges.preview!.handler(w.ctx, { object, ids: [survivorId, duplicate] });
     const field = (name: string) => plain(preview.fields).find((f: { apiName: string }) => f.apiName === name);
     assert.equal(field("custom.old"), undefined);
     assert.equal(field("custom.code")?.fixed, true);
+    assert.equal(plain(preview.records).find((r: { id: string }) => r.id === duplicate).cells["custom.code"].value, "D-2");
+    assert.deepEqual([preview.picks["custom.old"], preview.picks["custom.code"]], [undefined, undefined]);
     assert.deepEqual(field(apiName), { apiName, label: "Region", fixed: false });
     assert.equal(preview.picks[apiName], duplicate);
-    const picks = Object.fromEntries(Object.entries(preview.picks).filter(([, id]) => id !== survivorId));
-    await merges.merge!.handler(w.ctx, { object, survivorId, loserIds: [duplicate], picks });
-    assert.equal((await w.listed(object, survivorId)).values[apiName], "West");
+    const picks = Object.fromEntries(Object.entries(preview.picks as Record<string, string>).filter(([, id]) => id !== survivorId));
+    const merge = (picked: Record<string, string>) => merges.merge!.handler(w.ctx, { object, survivorId, loserIds: [duplicate], picks: picked });
+    for (const name of ["custom.old", "custom.code"]) {
+      await assert.rejects(merge({ ...picks, [name]: duplicate }), new RegExp(name));
+      assert.ok(await w.listed(object, duplicate), "a refused pick merges nothing");
+    }
+    await merge(picks);
+    const kept = (await w.listed(object, survivorId)).values;
+    assert.deepEqual([kept[apiName], kept["custom.code"] ?? null], ["West", null]);
   }
 });
