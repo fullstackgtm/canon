@@ -13,6 +13,7 @@ const button = "border border-border px-2 py-1 text-xs font-medium hover:bg-mute
 export function NightlyEmails() {
   const settings = useQuery(api.credits.nightlyEmailSettings, {});
   const save = useMutation(api.credits.setNightlyEmails);
+  const savePeople = useMutation(api.credits.setNightlyPeople);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!settings) return null;
@@ -34,6 +35,19 @@ export function NightlyEmails() {
     <p className="text-muted-foreground">{lastRun
       ? <>Last run · {new Date(lastRun.startedAt).toLocaleDateString()} · {lastRun.found} found in {lastRun.lookups} {lastRun.lookups === 1 ? "lookup" : "lookups"}. {lastRun.reason ?? "Running now."}</>
       : "No runs yet."}</p>
+    <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+      <h2 id="nightly-people" className="font-semibold">Check where people work</h2>
+      <Switch aria-labelledby="nightly-people" checked={settings.peopleEnabled} disabled={!canManage || busy}
+        onCheckedChange={async enabled => {
+          setBusy(true);
+          setError(false);
+          try { await savePeople({ enabled }); }
+          catch { setError(true); }
+          finally { setBusy(false); }
+        }} />
+    </div>
+    <p className="text-muted-foreground">Canon checks up to 10 people a night and suggests job changes for review. Each person found uses one free credit.</p>
+    <p className="tabular-nums">This month · {settings.peopleCredits} of 100 free credits used</p>
     {!canManage && <p>Only admins can change this setting.</p>}
     {error && <p role="alert">Could not save this setting. Try again.</p>}
   </section>;

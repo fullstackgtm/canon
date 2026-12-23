@@ -355,6 +355,7 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   if (firstSignup) {
     await ctx.db.patch(org._id, {
       signupInvestigation: { state: "pending", sessionId: session._id },
+      ...(org.nightlyPeopleSignup ? { nightlyPeopleOwner: can(user, "billing.manage") ? user._id : undefined, nightlyPeopleSignup: undefined, memberVisitAt: now } : {}),
       ...(org.nightlyEmailSignup ? { nightlyEmailOwner: can(user, "billing.manage") ? user._id : undefined, nightlyEmailSignup: undefined, memberVisitAt: now } : {}),
     });
   }

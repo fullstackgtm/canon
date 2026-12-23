@@ -1,5 +1,6 @@
 "use client";
 
+import { EmploymentCheck } from "@/components/crm/employment-check";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
 
@@ -225,6 +226,7 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
                       the new primary is the read's to show. */}
                   {remove && <button type="button" disabled={busy || remove.disabled} onClick={() => void run((client) => client.action(api.associations.unlink, { contactId, accountId: c.id }), { list: "companies", remove: c.id })} className={linkBtn}>{remove.label}</button>}
                 </span>
+                {c.primary && !c.pending && <EmploymentCheck contactId={contactId} accountId={c.id} />}
               </li>
             );
           })}
@@ -385,7 +387,8 @@ export function DealRelations({ streamId }: { streamId: string }) {
             <tbody>
               {data.members.map((m) => (
                 <tr key={m.contactId} className="border-t border-border">
-                  <td className="py-2"><RecordLink object={"contact"} id={m.contactId} className="underline">{m.name}</RecordLink></td>
+                  <td className="py-2"><RecordLink object={"contact"} id={m.contactId} className="underline">{m.name}</RecordLink>
+                    <EmploymentCheck contactId={m.contactId} /></td>
                   <td className="py-2">{m.title ?? "—"}</td>
                   <td className="py-2">
                     {data.canEdit ? (

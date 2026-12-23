@@ -1,3 +1,4 @@
+import { employmentResult } from "./lib/employment";
 import { auditCoverage } from "./lib/workspaceAudit";
 import * as configLedger from "./lib/configLedger/validators";
 import { networkProfile } from "./lib/linkedin/networkValidators";
@@ -115,6 +116,9 @@ export default defineSchema({
     // `creditUnit` marks a balance already converted from the old dollar unit (lib/creditPacks.ts).
     creditBalanceMicro: v.optional(v.number()),
     creditUnit: v.optional(v.literal("credits")),
+    nightlyPeopleOwner: v.optional(v.id("users")),
+    nightlyPeopleSignup: v.optional(v.boolean()),
+    nightlyPeopleRun: v.optional(v.object({ startedAt: v.number(), attempts: v.number(), stopped: v.optional(v.boolean()) })),
     nightlyEmailOwner: v.optional(v.id("users")),
     nightlyEmailSignup: v.optional(v.boolean()),
     memberVisitAt: v.optional(v.number()),
@@ -167,6 +171,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_nightlyPeopleOwner", ["nightlyPeopleOwner"])
     .index("by_nightlyEmailOwner", ["nightlyEmailOwner"])
     .index("by_clerkOrgId", ["clerkOrgId"])
     .index("by_slug", ["slug"])
@@ -5106,6 +5111,7 @@ export default defineSchema({
     shard: v.number(),
     seq: v.number(),
   })
+    .index("by_orgId_hardBounce_observedAt", ["orgId", "body.event.hardBounce", "observedAt"])
     .index("by_orgId_subjectDomain_observedAt", ["orgId", "subject.domain", "observedAt"])
     .index("by_orgId_subjectDomain_bodyKey", ["orgId", "subject.domain", "body.key"])
     .index("by_orgId_subjectContactId_bodyKey", ["orgId", "subject.contactId", "body.key"])
@@ -6394,6 +6400,18 @@ export default defineSchema({
     orgId: v.id("organizations"),
     storageId: v.id("_storage"),
   }).index("by_storageId", ["storageId"]),
+
+  employmentChecks: defineTable({
+    orgId: v.id("organizations"), contactId: v.string(), at: v.number(),
+    profile: v.string(), accountId: v.string(), domain: v.string(), fullName: v.string(), company: v.string(),
+    phase: v.union(v.literal("current"), v.literal("past"), v.literal("done")),
+    result: v.optional(employmentResult),
+    decision: v.optional(v.union(v.literal("accepted"), v.literal("dismissed"))),
+    claim: v.optional(v.object({ key: v.string(), until: v.number() })),
+    dismissed: v.array(v.string()),
+  })
+    .index("by_orgId_contactId", ["orgId", "contactId"])
+    .index("by_orgId_result_decision_at", ["orgId", "result.kind", "decision", "at"]),
 
   nightlyEmailAttempts: defineTable({
     orgId: v.id("organizations"), contactId: v.string(), at: v.number(),

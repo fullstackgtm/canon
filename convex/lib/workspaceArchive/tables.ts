@@ -45,7 +45,7 @@ const global = (why: string): ArchiveEntry => ({ class: "global", why });
 
 const MEMBER_FIELDS = ["email", "name", "role", "managerId", "title", "department", "isActive", "startDate", "endDate"] as const;
 
-export const NIGHTLY_EMAIL_FIELDS = ["nightlyEmailOwner", "nightlyEmailSignup", "memberVisitAt", "nightlyEmailRun", "nightlyEmailScan"] as const;
+export const NIGHTLY_EMAIL_FIELDS = ["nightlyEmailOwner", "nightlyEmailSignup", "memberVisitAt", "nightlyEmailRun", "nightlyEmailScan", "nightlyPeopleOwner", "nightlyPeopleSignup", "nightlyPeopleRun"] as const;
 
 export const ARCHIVE_TABLES = {
   // Sign-in, billing and the Clerk mapping stay with the deployment that issued them.
@@ -381,6 +381,7 @@ export const ARCHIVE_TABLES = {
   csvFailurePages: local(),
   csvUploads: local(),
   nightlyEmailAttempts: local(),
+  employmentChecks: local(),
   emailLookups: local(),
   providerCallMonthlyUsage: local("monthly totals of deployment-local provider receipts"),
   providerCalls: local("metered provider calls billed by this deployment"),

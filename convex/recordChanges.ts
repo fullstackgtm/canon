@@ -9,7 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { orgObjectDefs } from "./ledgerFeed";
 import { agentClientOf, getCurrentUser } from "./lib";
-import { hiddenFields, narrowsReads, permissionOf, viewerAccessHash } from "./lib/access";
+import { hiddenFields, narrowsReads, ownerScope, permissionOf, viewerAccessHash } from "./lib/access";
 import { agentVia, PAIRED_CLIENT_PREFIX } from "./lib/agents/attribution";
 import type { EntryBody } from "./lib/objects/fold";
 import { associationObjectDef } from "./lib/objects/registry";
@@ -102,6 +102,10 @@ export const page = internalQuery({
     const judge = sightJudge(ctx, [access], new Set(args.admitted));
     // A link names two records, and its entry can't be judged by either: only a role that sees everything reads one.
     const links = !narrowsReads(access);
+    // A departure or arrival note names both employers, including the one outside this contact's record.
+    const contactHidden = hiddenFields(access, "contact");
+    if (ownerScope(access, "account", true) || hiddenFields(access, "account").includes("name") ||
+        contactHidden.includes("accountId") || contactHidden.includes("title")) contactHidden.push("custom.job_change");
     const client = await agentClientOf(ctx);
     // A pairing is one agent's; an app a person signed in to, and Ask Canon, share one client among members.
     const mine = (row: Doc<"ledgerEntries">) => client !== null && row.via?.client === client
@@ -114,7 +118,7 @@ export const page = internalQuery({
       if ((args.objects && !args.objects.includes(row.object)) || (row.object === ASSOCIATION && !links)) continue;
       const event = eventOf({ ...row, body: fromStored<EntryBody>(row.body) }, defs.get(row.object), "");
       if (!event || (args.events && !args.events.includes(event.event))) continue;
-      const visible = withoutHidden(event, hiddenFields(access, row.object));
+      const visible = withoutHidden(event, row.object === "contact" ? contactHidden : hiddenFields(access, row.object));
       if (!visible) continue;
       if (!seen.has(row.streamId)) {
         const entity = await ctx.db.get(row.streamId);

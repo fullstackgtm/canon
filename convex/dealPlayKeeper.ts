@@ -38,9 +38,9 @@ const CHECK_EVERY_MS = 20 * 3_600_000;
 const PLAYS_PER_TICK = 8;
 const DAY = 86_400_000;
 
-/** Steps worth drafting: planned, not yet done by a touch, for a person, on a drafted channel, with no draft. */
+/** Steps worth drafting: planned, not yet done by a touch, for a person, on a drafted channel, with no draft and no person's message kept. */
 function draftable(plane: ControlPlane, s: PlayStep, horizon: string | null): boolean {
-  return s.state === "planned" && !s.doneBy && !s.draft && Boolean(s.targetId) && playsFor(plane.recipe).drafts.channels.includes(s.channel)
+  return s.state === "planned" && s.queuedAt === null && !s.doneBy && !s.draft && !s.draftKept && Boolean(s.targetId) && playsFor(plane.recipe).drafts.channels.includes(s.channel)
     && plane.people.some((p) => p.contactId === s.targetId) && (horizon === null || (s.dueOn !== null && s.dueOn <= horizon));
 }
 
@@ -227,6 +227,7 @@ export const draftStep = action({
     const plane = await buildPlane(ctx, caller, args.streamId);
     const step = plane?.steps.find((s) => s.id === args.stepId);
     if (!plane || !step) throw new ConvexError("Step not found");
+    if (step.draftKept && !step.draft) throw new ConvexError("This step keeps a message somebody wrote to a person who was merged or archived. Write the new message yourself to replace it.");
     if (!draftable(plane, { ...step, draft: step.draft?.by === "keeper" ? null : step.draft }, null)) {
       throw new ConvexError("Only a planned email, LinkedIn or call step for someone on the deal can be drafted");
     }
@@ -239,7 +240,8 @@ export const draftStep = action({
       : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
     const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner");
     if (!draft) throw new ConvexError("The model returned no draft. Try again.");
-    await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
+    const saved = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
+    if (!saved) throw new ConvexError("The step changed. Reload the deal to see the current draft.");
     return draft;
   },
 });
@@ -297,6 +299,7 @@ export const firstTouches = action({
       }
     }
     const drafted = drafts.length ? await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId, streamId: args.streamId, drafts }) : 0;
+    if (!drafted) error ??= "No new drafts were saved.";
     return { drafted, error };
   },
 });

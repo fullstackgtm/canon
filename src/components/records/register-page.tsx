@@ -533,7 +533,7 @@ function ContactSections(p: Page) {
     ...usePartyRecordBlocks(p),
     ...dataRenderers({ id, values: row.values }, desc.fields, "contact", p.ctx),
     aiFields: (section) => aiFields.length > 0 ? <AiFieldsPanel fields={aiFields} answers={aiAnswers?.[id]} contactId={id} actions={sectionActions(section)} ctx={p.ctx} title={section.title} /> : null,
-    related: (section) => <ContactRelations contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
+    related: (section) => <ContactRelations key={JSON.stringify([id, row.accountId, row.values.linkedinUrl])} contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     composeEmail: (section) => <ComposeEmail contactId={id} email={emailOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,

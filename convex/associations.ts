@@ -242,22 +242,31 @@ const associationName = v.union(v.literal("contact_account"), v.literal("account
 
 /** A record's active edges of one association, out of it (`from`) or into it (`to`), and whether it ever had one. */
 export const edges = internalQuery({
-  args: { orgId: v.id("organizations"), association: associationName, side: v.union(v.literal("from"), v.literal("to")), id: v.string() },
-  handler: (ctx, args): Promise<{ active: EdgeRow[]; worked: boolean; accountIds?: string[] }> => edgesOf(ctx, args.orgId, args.association, args.side, args.id),
+  args: { orgId: v.id("organizations"), association: associationName, side: v.union(v.literal("from"), v.literal("to")), id: v.string(), tooMany: v.optional(v.string()) },
+  handler: (ctx, args): Promise<{ active: EdgeRow[]; worked: boolean; accountIds?: string[] }> => edgesOf(ctx, args.orgId, args.association, args.side, args.id, args.tooMany),
 });
 
+const tooManyLinks = "Too many company links to check.";
+
+/** A company's parent in Canon now: its oldest active parent link, the one the scan reads. */
+export async function currentParent(ctx: QueryCtx, orgId: Id<"organizations">, accountId: string, requireComplete = false): Promise<string | null> {
+  return (await edgesOf(ctx, orgId, "account_parent", "from", accountId, requireComplete ? tooManyLinks : undefined)).active[0]?.toId ?? null;
+}
+
 /** A record's edges of one association, oldest first: the `edges` query, and the same read inside a mutation. */
-export async function edgesOf(ctx: QueryCtx, orgId: Id<"organizations">, association: Infer<typeof associationName>, side: "from" | "to", id: string) {
+export async function edgesOf(ctx: QueryCtx, orgId: Id<"organizations">, association: Infer<typeof associationName>, side: "from" | "to", id: string, tooMany?: string) {
   const ends = association === "contact_account" && side === "to" ? await companyIds(ctx, orgId, id) : [id];
   const read = (end: string, limit: number) => (side === "from"
     ? ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", q => q.eq("orgId", orgId).eq("association", association).eq("fromId", end))
     : ctx.db.query("associations").withIndex("by_orgId_association_toId", q => q.eq("orgId", orgId).eq("association", association).eq("toId", end))).take(limit);
   if (!ends.length) return { active: [], worked: false, accountIds: [] };
-  const rows = (await read(ends[0], EDGES_PER_RECORD_MAX)).map(asEdgeRow);
+  const limit = EDGES_PER_RECORD_MAX + (tooMany ? 1 : 0);
+  const rows = (await read(ends[0], limit)).map(asEdgeRow);
   for (const end of ends.slice(1)) {
-    if (rows.length >= EDGES_PER_RECORD_MAX) break;
-    rows.push(...(await read(end, EDGES_PER_RECORD_MAX - rows.length)).map(asEdgeRow));
+    if (rows.length >= limit) break;
+    rows.push(...(await read(end, limit - rows.length)).map(asEdgeRow));
   }
+  if (tooMany && rows.length > EDGES_PER_RECORD_MAX) throw new ConvexError(tooMany);
   const active = rows.filter(r => r.active).sort((a, b) => a.createdAt - b.createdAt);
   if (association !== "contact_account") return { active, worked: rows.length > 0 };
   const shown = side === "from" ? await Promise.all(active.map(e => displayedCompanyEdge(ctx, orgId, e)))
@@ -505,11 +514,12 @@ export const linksTo = internalQuery({
 });
 
 /** A company's people: those whose primary company it is first, then anyone else linked to it, by name. */
-export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, accountId: string): Promise<RelatedPerson[]> {
-  const inbound = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id: accountId });
+export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, accountId: string, tooMany?: string): Promise<RelatedPerson[]> {
+  const inbound = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id: accountId, tooMany });
   // Before the projector catches up, the register can still name an absorbed company.
   const filter = inbound.accountIds ? { accountIds: inbound.accountIds } : { accountId };
   const primaryPeople = await client.listContacts(orgId, { filter, limit: EDGES_PER_RECORD_MAX });
+  if (tooMany && primaryPeople.nextCursor) throw new ConvexError(tooMany);
   // A worked person's edges stand over the register, which trails a change until the record service writes it back:
   // one who left this company or moved their primary elsewhere shows so from the change's commit on.
   const links = new Map<string, { worked: boolean; primary: boolean | null }>();
@@ -537,9 +547,19 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
 }
 
 /** Resolve the register's primary company when the person has no association stream yet. */
-export const registerCompany = internalQuery({
-  args: { orgId: v.id("organizations"), id: v.string() },
-  handler: (ctx, { orgId, id }) => liveCompany(ctx, orgId, id),
+export function registerCompanyId(contact: Pick<RegisterListRow, "accountId" | "viaAccountId">) {
+  return contact.accountId ? contact.viaAccountId ?? contact.accountId : undefined;
+}
+
+export async function displayedCompanies(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, linked?: string, requireComplete = false) {
+  const out = await edgesOf(ctx, orgId, "contact_account", "from", contactId, requireComplete ? tooManyLinks : undefined);
+  if (!out.worked && linked) return [{ id: await liveCompany(ctx, orgId, linked), primary: true }];
+  return out.active.map(e => ({ id: e.toId, primary: e.primary })).sort((a, b) => Number(b.primary) - Number(a.primary));
+}
+
+export const contactCompanies = internalQuery({
+  args: { orgId: v.id("organizations"), contactId: v.string(), linked: v.optional(v.string()), requireComplete: v.optional(v.boolean()) },
+  handler: (ctx, a) => displayedCompanies(ctx, a.orgId, a.contactId, a.linked, a.requireComplete),
 });
 
 /**
@@ -558,18 +578,14 @@ export const related = action({
       ctx.runQuery(internal.associations.edges, { orgId, association, side, id: args.id });
 
     if (args.object === "contact") {
-      const [contacts, out, deals, kept] = await Promise.all([
+      const [contacts, deals, kept] = await Promise.all([
         rowsById(client, caller.orgId, "contact", [args.id]),
-        edgesOf("contact_account", "from"),
         ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId: args.id, access: caller.access }),
         ctx.runQuery(internal.associations.claimsOf, { orgId, fromId: args.id }),
       ]);
       const contact = contacts.get(args.id);
       if (!contact) return null;
-      const primary: string | null = !out.worked && contact.accountId
-        ? await ctx.runQuery(internal.associations.registerCompany, { orgId, id: contact.viaAccountId ?? contact.accountId }) : null;
-      const links = (primary ? [{ id: primary, primary: true }] : out.active.map((e) => ({ id: e.toId, primary: e.primary })))
-        .sort((a, b) => Number(b.primary) - Number(a.primary));
+      const links = await ctx.runQuery(internal.associations.contactCompanies, { orgId, contactId: args.id, linked: registerCompanyId(contact) });
       // A CRM's company shows while Canon still differs: the person is not at it, or (primary) it is not their primary.
       const claims = kept.filter((d) => d.association === "contact_account" && d.toId && !links.some((l) => l.id === d.toId && (l.primary || !d.primary)));
       const accounts = await rowsById(client, caller.orgId, "account", [...links.map((l) => l.id), ...claims.map((d) => d.toId!)]);

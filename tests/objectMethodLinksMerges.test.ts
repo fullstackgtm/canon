@@ -473,13 +473,185 @@ test("two live sequence enrollments cannot collapse onto the same person", async
   assert.equal(w.db.rows("recordMerges").length, 0);
 });
 
-test("a planned deal step follows a contact and returns on undo, while the draft stays addressed to its recipient", async () => {
+async function plannedStep(target: { role: string } | { contactId: string }) {
   const w = world(MEMBERS);
   w.as(ADMIN);
-  const id = await w.db.insert("dealPlaySteps", { orgId: ORG, contactId: "con_2", state: "planned", draft: { contactId: "con_2" } });
+  const play = { orgId: ORG, streamId: DEAL };
+  const playId = await w.db.insert("dealPlays", play);
+  const stepId = await w.db.insert("dealPlaySteps", { orgId: ORG, playId, ...target, state: "planned", channel: "linkedin" });
+  const save = (contactId: string) => w.fn("dealPlays.saveDrafts", { ...play, drafts: [{ stepId, contactId, body: "automatic" }] });
+  // Each new link gets its own time: roles go to the earliest holder, and two calls can land in one millisecond.
+  let at = 0;
+  const role = async (contactId: string, role = "user") => {
+    const linked = new Set(w.db.rows("associations").map((e) => e._id));
+    await w.fn("dealCommittee.apply", { ...play, userId: ADMIN, command: { op: "setRole", contactId, role } });
+    for (const e of w.db.rows("associations")) if (!linked.has(e._id)) await w.db.patch(e._id, { createdAt: ++at });
+  };
+  const legacy = (contactId: string, slot = "user") => w.db.insert("dealContacts", {
+    orgId: ORG, dealId: "deals:d", contactId, contactName: contactId, slot, updatedAt: 1, setBy: ADMIN,
+  });
+  const edit = (contactId: string, body: string) => w.fn("dealPlays.setDraft", { streamId: DEAL, stepId, contactId, body });
+  const read = async () => (await w.fn("dealPlays.get", { streamId: DEAL })).steps[0];
+  return { w, stepId, save, role, legacy, edit, read };
+}
+
+test("a role step keeps its first holder through a merge and undo", async (t) => {
+  for (const legacyDeal of [false, true]) {
+    const { w, role, legacy, save } = await plannedStep({ role: "champion" });
+    await (legacyDeal ? legacy : role)("con_2", "champion");
+    const merge = await merged("contact")(w);
+    const during = [await save("con_1"), await save("con_2")];
+    await w.fn("recordMerges.undo", merge);
+    assert.deepEqual([during, await save("con_2")], [[1, 0], 1]);
+  }
+
+  await t.test("a later holder cannot displace the survivor or replace the first holder's note", async () => {
+    const { w, save, role, edit, read } = await plannedStep({ role: "user" });
+    await role("con_2");
+    await role("con_3");
+    await edit("con_2", "Original");
+    const merge = await merged("contact")(w);
+    const during = await read();
+    const saved = await save("con_3");
+    await w.fn("recordMerges.undo", merge);
+    assert.deepEqual([during.targetId, during.draft?.body, saved, (await read()).draft?.body], ["con_1", "Original", 0, "Original"]);
+  });
+
+  await t.test("a survivor already on the deal in another role moves nobody's message", async () => {
+    // The merged person held the step: it passes to the next holder, and the message waits for undo.
+    const held = await plannedStep({ role: "user" });
+    for (const [id, role] of [["con_2"], ["con_3"], ["con_1", "involved"]] as const) await held.role(id, role);
+    await held.edit("con_2", "Original");
+    const merge = await merged("contact")(held.w);
+    const during = await held.read();
+    assert.deepEqual([during.targetId, during.draft, during.draftKept, await held.save("con_3")], ["con_3", null, true, 0]);
+    await held.w.fn("recordMerges.undo", merge);
+    const after = await held.read();
+    assert.deepEqual([after.targetId, after.draft?.body], ["con_2", "Original"]);
+    // The merged person came first in another role: the survivor doesn't jump ahead of the holder.
+    const other = await plannedStep({ role: "user" });
+    for (const [id, role] of [["con_2", "involved"], ["con_3"], ["con_1"]] as const) await other.role(id, role);
+    await other.edit("con_3", "Original");
+    await merged("contact")(other.w);
+    const step = await other.read();
+    assert.deepEqual([step.targetId, step.draft?.body, await other.save("con_1")], ["con_3", "Original", 0]);
+  });
+
+  await t.test("a message written over the keeper's belongs to the survivor", async () => {
+    const { w, role, save, edit, read } = await plannedStep({ role: "user" });
+    await role("con_2");
+    await save("con_2");
+    await w.fn("dealCommittee.removeFromDeal", { streamId: DEAL, contactId: "con_2" });
+    await role("con_1");
+    const merge = await merged("contact")(w);
+    await edit("con_1", "For the survivor");
+    await w.fn("recordMerges.undo", merge);
+    const step = await read();
+    assert.deepEqual([step.targetId, step.draft?.body, await save("con_1")], ["con_1", "For the survivor", 0]);
+  });
+
+  await t.test("without a merge, an old deal's person keeps every role they hold", async () => {
+    const { legacy, read } = await plannedStep({ role: "user" });
+    for (const [id, slot] of [["con_2"], ["con_2", "security"], ["con_3"]] as const) await legacy(id, slot);
+    assert.equal((await read()).targetId, "con_2");
+  });
+
+  await t.test("an archived holder yields to the next person", async () => {
+    const { w, role, read, save } = await plannedStep({ role: "user" });
+    await role("con_2");
+    await role("con_1");
+    const streamId = await w.db.insert("canonEntities", { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: "con_2" });
+    await w.db.insert("ledgerEntries", { orgId: ORG, streamId, version: 1, body: { kind: "lifecycle", op: "delete" } });
+    assert.deepEqual([(await read()).targetId, await save("con_2"), await save("con_1")], ["con_1", 0, 1]);
+  });
+
+  await t.test("a legacy survivor keeps its own role and appears once", async () => {
+    const { w, legacy, save } = await plannedStep({ role: "user" });
+    await legacy("con_2");
+    await legacy("con_1", "security");
+    const merge = await merged("contact")(w);
+    const members = (await w.fn("dealCommittee.forDeal", { streamId: DEAL })).members;
+    const saved = await save("con_1");
+    await w.fn("recordMerges.undo", merge);
+    assert.deepEqual([plain(members.map((m: { role: string }) => m.role)), saved, await save("con_2")], [["security"], 0, 1]);
+  });
+
+  await t.test("a legacy role survives conversion until the survivor is removed or reassigned", async () => {
+    const { w, legacy, role, save, read, edit, stepId } = await plannedStep({ role: "user" });
+    await legacy("con_2");
+    const merge = await merged("contact")(w);
+    assert.equal(await save("con_1"), 1);
+    await role("con_3", "security");
+    const seeded = (await read()).targetId;
+    await w.fn("dealCommittee.removeFromDeal", { streamId: DEAL, contactId: "con_1" });
+    const removed = (await read()).targetId;
+    await edit("con_1", "");
+    assert.equal((await w.db.get(stepId))?.draft, undefined);
+    await role("con_1", "procurement");
+    const survivor = (await w.fn("dealCommittee.forDeal", { streamId: DEAL })).members.find((m: { contactId: string }) => m.contactId === "con_1");
+    assert.deepEqual([seeded, removed, (await read()).targetId, survivor?.role], ["con_1", null, null, "procurement"]);
+    await w.fn("recordMerges.undo", merge);
+    assert.equal((await read()).targetId, "con_2");
+  });
+
+  await t.test("a deal with more links than one read still lists its people and holds a merged person's place", async () => {
+    const { w, role, save } = await plannedStep({ role: "user" });
+    await role("con_2");
+    await role("con_3");
+    const merge = await merged("contact")(w);
+    for (let i = 0; i < 200; i++) await w.db.insert("associations", { orgId: ORG, association: "deal_contact", fromId: DEAL, toId: `left_${i}`, label: "user", active: false, primary: false, createdAt: 1 });
+    const { members } = await w.fn("dealCommittee.dealPeople", { orgId: ORG, userId: ADMIN, streamId: DEAL });
+    assert.deepEqual(plain(members.map((m: { contactId: string; unavailable?: boolean }) => [m.contactId, m.unavailable ?? false])), [["con_2", true], ["con_3", false], ["con_1", false]]);
+    assert.deepEqual([await save("con_1"), await save("con_3")], [0, 0]);
+    await w.fn("recordMerges.undo", merge);
+  });
+
+  await t.test("a merge chain beyond the lookup limit blocks only the affected step", async () => {
+    const { w, role, edit, read, save, stepId } = await plannedStep({ role: "user" });
+    await role("con_2");
+    await role("con_3", "security");
+    await edit("con_2", "Original");
+    const merge = await merged("contact")(w);
+    const survivor = w.db.rows("canonEntities").find((e) => e.projectionId === "con_1")!;
+    let previous = survivor._id;
+    for (let i = 0; i < 8; i++) {
+      const next = await w.db.insert("canonEntities", { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: `hop_${i}` });
+      await w.db.patch(previous, { mergedInto: next });
+      previous = next;
+    }
+    const step = await read();
+    assert.deepEqual([step.targetId, step.draft, await save("hop_7")], [null, null, 0]);
+    // Somebody names another person for the step: it is theirs, with room for a new message.
+    await w.fn("dealPlays.saveStep", { streamId: DEAL, stepId, title: "Reach out", channel: "linkedin", contactId: "con_3" });
+    const named = await read();
+    assert.deepEqual([named.targetId, named.draft, await save("con_3")], ["con_3", null, 0]);
+    await edit("con_3", "Hello");
+    assert.equal((await read()).draft?.body, "Hello");
+    await w.fn("dealPlays.saveStep", { streamId: DEAL, title: "Follow up", channel: "email" });
+    await w.fn("dealPlays.removeStep", { streamId: DEAL, stepId });
+    assert.equal((await read()).title, "Follow up");
+    await w.db.patch(survivor._id, { mergedInto: undefined });
+    await w.fn("recordMerges.undo", merge);
+  });
+});
+
+test("a named step keeps the handwritten draft with its original recipient", async (t) => {
+  const { w, stepId, save, role, edit, read } = await plannedStep({ contactId: "con_2" });
+  await role("con_2");
+  await edit("con_2", "My note");
   const merge = await merged("contact")(w);
-  assert.equal((await w.db.get(id))?.contactId, "con_1");
-  assert.equal(((await w.db.get(id))?.draft as { contactId: string }).contactId, "con_2");
+  assert.equal((await w.db.get(stepId))?.contactId, "con_1");
+  assert.equal(await save("con_1"), 0);
+  assert.equal((await read()).draft.body, "My note");
+
+  await t.test("a restricted viewer cannot see the recipient's message", async () => {
+    w.as("users:teamContacts");
+    const step = await read();
+    assert.deepEqual([step.targetId, step.draft], [null, null]);
+  });
+  w.as(ADMIN);
+  await edit("con_1", "Updated");
   await w.fn("recordMerges.undo", merge);
-  assert.equal((await w.db.get(id))?.contactId, "con_2");
+  const after = await read();
+  assert.deepEqual([after.targetId, after.draft?.body, after.draft?.by], ["con_2", "Updated", "user"]);
 });

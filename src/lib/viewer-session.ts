@@ -25,6 +25,8 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "deals:forCompanyScoped",
   "deals:overview",
   "duplicates:list",
+  "employmentChecks:forPerson",
+  "employmentChecks:suggestions",
   "leadConversion:preview",
   "modules:pacing",
   "modules:pagePdf",

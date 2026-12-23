@@ -22,6 +22,7 @@ import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
+import { employmentOf } from "./employmentChecks";
 import { commitNightlyEmail, nightlyTarget } from "./nightlyEmails";
 import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
@@ -871,39 +872,48 @@ export const transferJobProfile = internalMutation({
   handler: async (ctx, a) => {
     const { orgId, userId } = a;
     const who = { orgId, userId, access: await memberAccess(ctx, orgId, userId) };
-    const key = linkedinKey(a.profile, "contact");
-    if (!key) throw new ConvexError("This contact needs a valid LinkedIn profile.");
-    const transfer = `job-transfer:${key}:${a.ref}`;
-    const old = await writeParty(ctx, who, "contact", {
-      object: "contact", id: a.from, values: { linkedinUrl: null }, idempotencyKey: transfer,
-    }, new Set(), { row: a.oldRow, expect: { linkedinUrl: a.profile } }, true);
-    if (old.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
-    const next = await writeParty(ctx, who, "contact", {
-      object: "contact", id: a.to, values: { linkedinUrl: a.profile, "custom.job_change": a.note }, idempotencyKey: `${a.ref}:joined`,
-    }, new Set(), { row: a.newRow, expect: { linkedinUrl: null }, found: { provider: "leadmagic", callId: a.callId } }, true);
-    const stores = partyStores(ctx);
-    if (next.status !== "applied" || old.streamId === next.streamId ||
-        (await standing(stores, orgId, "contact", old.streamId))?.values.linkedinUrl !== null ||
-        (await standing(stores, orgId, "contact", next.streamId))?.values.linkedinUrl !== a.profile) {
-      throw new ConvexError("The profile could not move. Both contacts kept their original profiles.");
-    }
-    // A later fill releases the clear. Retire earlier copies of this profile, or a higher-ranked
-    // CRM or import candidate would then win over the new profile.
-    const field = (await stores.objects.getHotRow(old.streamId))?.fields.linkedinUrl;
-    if (field) {
-      const candidates = field.candidates.filter((c) => typeof c.value !== "string" || linkedinKey(c.value, "contact") !== key);
-      if (candidates.length !== field.candidates.length) {
-        const def = await stores.defWith(orgId, "contact", {});
-        const fieldId = def.byApiName.get("linkedinUrl")!.fieldId;
-        const retired = await save(stores.objects, {
-          orgId, def, now: Date.now(), actor: { kind: "user", id: userId }, source: { kind: "import", ref: transfer },
-        }, { op: "revert", streamId: old.streamId, mergeId: transfer, fields: [{ fieldId, fold: { ...field, candidates } }] });
-        if (retired.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
-      }
-    }
+    await transferJobProfileIn(ctx, who, a);
     return null;
   },
 });
+
+export async function transferJobProfileIn(ctx: MutationCtx, who: PartyWriter, a: {
+  ref: string; from: string; to: string; oldRow: RegisterRead; newRow: RegisterRead; profile: string; note: string;
+} & ({ callId: Id<"providerCalls"> } | { departure: string; handedOver?: boolean })) {
+  const { orgId, userId } = who;
+  const handedOver = "departure" in a ? a.handedOver : undefined;
+  const key = linkedinKey(a.profile, "contact");
+  if (!key) throw new ConvexError("This contact needs a valid LinkedIn profile.");
+  const transfer = `job-transfer:${key}:${a.ref}`;
+  const old = await writeParty(ctx, who, "contact", {
+    object: "contact", id: a.from, values: { linkedinUrl: null, ...("departure" in a ? { "custom.job_change": a.departure } : {}) }, idempotencyKey: transfer,
+  }, new Set(), { row: a.oldRow, expect: { linkedinUrl: a.profile }, handedOver }, true);
+  if (old.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
+  const next = await writeParty(ctx, who, "contact", {
+    object: "contact", id: a.to, values: { linkedinUrl: a.profile, "custom.job_change": a.note }, idempotencyKey: `${a.ref}:joined`,
+  }, new Set(), { row: a.newRow, expect: { linkedinUrl: null }, handedOver,
+      found: "callId" in a ? { provider: "leadmagic", callId: a.callId } : undefined }, true);
+  const stores = partyStores(ctx);
+  if (next.status !== "applied" || old.streamId === next.streamId ||
+      (await standing(stores, orgId, "contact", old.streamId))?.values.linkedinUrl !== null ||
+      (await standing(stores, orgId, "contact", next.streamId))?.values.linkedinUrl !== a.profile) {
+    throw new ConvexError("The profile could not move. Both contacts kept their original profiles.");
+  }
+  // A later fill releases the clear. Retire earlier copies of this profile, or a higher-ranked
+  // CRM or import candidate would then win over the new profile.
+  const field = (await stores.objects.getHotRow(old.streamId))?.fields.linkedinUrl;
+  if (field) {
+    const candidates = field.candidates.filter((c) => typeof c.value !== "string" || linkedinKey(c.value, "contact") !== key);
+    if (candidates.length !== field.candidates.length) {
+      const def = await stores.defWith(orgId, "contact", {});
+      const fieldId = def.byApiName.get("linkedinUrl")!.fieldId;
+      const retired = await save(stores.objects, {
+        orgId, def, now: Date.now(), actor: { kind: "user", id: userId }, source: { kind: "import", ref: transfer },
+      }, { op: "revert", streamId: old.streamId, mergeId: transfer, fields: [{ fieldId, fold: { ...field, candidates } }] });
+      if (retired.status !== "applied") throw new ConvexError("The previous contact changed. The profile was not moved.");
+    }
+  }
+}
 
 /**
  * For each id, the register row its write must read first (registerRowNeeded, null for none), in one query for a whole
@@ -2605,6 +2615,12 @@ export const read = action({
     const client = callerClient(ctx, caller);
     const record: Awaited<ReturnType<typeof view>> = await admitThenRead(client, caller.orgId,
       (admitted) => ctx.runQuery(internal.objects.readById, { id, admitted }));
+    if (record?.object === "contact") {
+      try {
+        const contactId = await ctx.runQuery(internal.employmentChecks.registerId, { streamId: record.streamId });
+        return contactId ? { ...record, employment: await employmentOf(ctx, caller, contactId) } : record;
+      } catch { return record; }
+    }
     if (record) return record;
     // A company or person with no stream reads at version 0; a linked one at its stream's version, as a list reads it.
     // When the stream is past the register, its standard fields come with its version, so the two always match.
@@ -2623,7 +2639,9 @@ export const read = action({
     const contact = await client.getContact(caller.orgId, id);
     if (!contact) return null;
     const current = await asOf("contact", contact);
-    return current ? { contact: current } : null;
+    if (!current) return null;
+    try { return { contact: current, employment: await employmentOf(ctx, caller, id) }; }
+    catch { return { contact: current }; }
   },
 });
 

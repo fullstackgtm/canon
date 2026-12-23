@@ -1,5 +1,6 @@
 "use client";
 
+import { JobChanges } from "@/components/crm/employment-check";
 import { CapabilityGate } from "@/components/integration-gate";
 
 import { useObjectLabels } from "@/components/records/object-labels";
@@ -329,6 +330,7 @@ function ContactsView() {
         </>,
       })
     )}>
+      <JobChanges />
       <CallSuggestions kind="contact" className="mb-4" />
       <AddRecordsDialog open={adding} onOpenChange={setAdding} object="contact" onAdded={() => setAdded((n) => n + 1)} />
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { EmploymentCheck } from "@/components/crm/employment-check";
 import { useClickPlan } from "@/lib/use-click-plan";
 import { IntegrationActionGate, IntegrationGate } from "@/components/integration-gate";
 
@@ -72,7 +73,7 @@ function writeIcpFilter(key: string, ids: string[]) {
 }
 
 /** The deal's people list: pick, person, the three research columns, researched, contacted, their first touch. */
-const PEOPLE_GRID = "grid grid-cols-[24px_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_5rem_5.5rem_6.5rem] items-start gap-4";
+const PEOPLE_GRID = "grid min-w-[62rem] grid-cols-[24px_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_5rem_5.5rem_6.5rem] items-start gap-4";
 const linkBtn = "text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50";
 
 type Team = ReadonlyArray<{ _id: string; name?: string }>;
@@ -576,7 +577,7 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
   return (
     <div className="grid gap-10">
       {credits.dialog}
-      <section className="grid gap-3">
+      <section className="grid min-w-0 grid-cols-1 gap-3">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <h2 className={head2}>{section.title ?? "Choose who to reach first"}</h2>
           <span className="text-sm text-muted-foreground">{picked.length} picked · {visible.length} of {people.length} shown</span>
@@ -628,7 +629,7 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
         {(!currentRanking || currentRanking.note) && <p role="status" className="text-xs text-muted-foreground">{currentRanking?.note ?? "Comparing ICP buyers for product fit…"}</p>}
         {people.length > 0 && visible.length === 0 && <p className="text-sm text-muted-foreground">No contacts match. Change your search or choose another ICP buyer filter.</p>}
         {people.length === 0 ? <p className="text-sm text-muted-foreground">Nobody at {company} is in Canon yet. Research {company} to find who works there.</p> : (
-          <ul className="divide-y divide-border border-y border-border">
+          <ul className="overflow-x-auto divide-y divide-border border-y border-border">
             <li aria-hidden className={cn(PEOPLE_GRID, label, "py-2")}>
               <span /><span>Person</span><span>Primary goal</span><span>Responsible systems</span><span>New capability</span><span>Researched</span><span>Contacted</span><span>First touch</span>
             </li>
@@ -641,6 +642,7 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                     onChange={() => setPicked(on ? picked.filter((x) => x !== p.contactId) : [...picked, p.contactId!])} className="mt-1" />
                   <span>
                     {p.contactId ? <Link href={recordHref("contact", p.contactId)} className="block font-medium hover:underline">{p.name}</Link> : <span className="block font-medium">{p.name}</span>}
+                    {p.contactId && <EmploymentCheck contactId={p.contactId} />}
                     {p.title && <span className="block text-muted-foreground">{p.title}</span>}
                     <span className="block text-xs text-muted-foreground">
                       {p.source === "deal" ? `On the deal${p.role && p.role !== "involved" ? ` as ${ROLE_LABEL[p.role]}` : ""}` : p.source === "company" ? "In Canon" : "Named by research, not in Canon"}

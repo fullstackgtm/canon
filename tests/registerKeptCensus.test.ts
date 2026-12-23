@@ -46,6 +46,7 @@ const INTERNAL: Record<string, string> = {
   "convex/devObjects.ts": "the local stack's proof",
   "convex/dealHistory.ts": "deals only",
   "convex/stageHistory.ts": "deals only",
+  "convex/dealCommittee.ts": "whether a person on a deal is archived",
   "convex/dealState.ts": "deals only",
   "convex/dealCopies.ts": "whether a person or an agent wrote a deal's links",
   "convex/deals.ts": "deals only",
