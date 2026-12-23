@@ -10,6 +10,7 @@
  * it. The first change to a deal creates its play. Adding cited items and the
  * research run live in dealPlayActions.ts, which reads pages.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 import { safeHttpUrl } from "./lib/safeUrl.ts";
 
@@ -471,6 +472,7 @@ const productOf = (input: string): string | null => {
 export const rankProspects = action({
   args: { streamId: v.string(), input: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ input: string; keys: string[]; note: string | null }> => {
+    await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx, { read: true });
     const key = integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
     if (args.input !== undefined && !isRestricted(caller.access)) {

@@ -234,7 +234,7 @@ export async function pairDevice(base: string, io: { check?: (token: string) => 
     verificationUrl.hostname = publicUrl.hostname;
     verificationUrl.port = publicUrl.port;
   }
-  log(`Sign in as a member who can manage API tokens. The agent will act as that member.\n  ${verificationUrl.href}\nCompare code ${pairing.userCode} and device "${requesterLabel}" with the page. Approve only the login you started. Deny any mismatch.`);
+  log(`Sign in as a member who can manage API tokens. Choose access, approval and expiry for this agent.\n  ${verificationUrl.href}\nCompare code ${pairing.userCode} and device "${requesterLabel}" with the page. Approve only the login you started. Deny any mismatch.`);
   open(verificationUrl.href);
   for (const deadline = Date.now() + pairing.expiresInSeconds * 1000; Date.now() < deadline;) {
     await wait(pairing.intervalSeconds * 1000);
@@ -279,10 +279,18 @@ function connectionError(endpoint: URL, error: unknown): Error {
 }
 
 /** `token`: use this one, or null for OAuth. Left out, a command uses CANON_TOKEN, then the paired token, then OAuth. */
+type Connection = { base: string; workspace?: string };
+
+function mcpUrl(base: string, workspace?: string) {
+  const endpoint = new URL(`${base}/mcp`);
+  if (workspace !== undefined) endpoint.searchParams.set("workspace", workspace);
+  return endpoint;
+}
+
 type ConnectOptions = { interactive: boolean; token?: string | null };
 
-async function connect(base: string, opts: ConnectOptions): Promise<Client> {
-  const endpoint = new URL(`${requestBase(base)}/mcp`);
+async function connect({ base, workspace }: Connection, opts: ConnectOptions): Promise<Client> {
+  const endpoint = mcpUrl(requestBase(base), workspace);
   try {
     return await connectTo(endpoint, base, opts);
   } catch (error) {
@@ -366,8 +374,8 @@ function report(answer: ToolAnswer): void {
   process.exitCode = EXIT.held;
 }
 
-async function callTool(base: string, name: string, args: Record<string, unknown>) {
-  const client = await connect(base, { interactive: false });
+async function callTool(connection: Connection, name: string, args: Record<string, unknown>) {
+  const client = await connect(connection, { interactive: false });
   try {
     report(await client.callTool({ name, arguments: args }) as ToolAnswer);
   } finally {
@@ -377,8 +385,8 @@ async function callTool(base: string, name: string, args: Record<string, unknown
 
 const POLL_MS = 5_000;
 /** Run a held call once a person has approved it, waiting up to `waitSeconds` for them. */
-async function confirmHeld(base: string, id: string, waitSeconds: number) {
-  const client = await connect(base, { interactive: false });
+async function confirmHeld(connection: Connection, id: string, waitSeconds: number) {
+  const client = await connect(connection, { interactive: false });
   const approvals = (action: string) => client.callTool({ name: "canon_approvals", arguments: { action, args: { id } } }) as Promise<ToolAnswer>;
   try {
     for (const deadline = Date.now() + waitSeconds * 1000; ;) {
@@ -388,7 +396,7 @@ async function confirmHeld(base: string, id: string, waitSeconds: number) {
       if (status === "approved" || (status === "pending" && mode === "agent")) return report(await approvals("confirm"));
       if (status !== "pending") throw new CliError(`This call was ${status}; nothing more will run.`, EXIT.failed);
       const left = deadline - Date.now();
-      if (left <= 0) throw new CliError(`Still waiting for approval. Approve it at ${base}/dashboard/settings/approvals, then run this again (--wait <seconds> waits).`, EXIT.held);
+      if (left <= 0) throw new CliError(`Still waiting for approval. Approve it at ${connection.base}/dashboard/settings/approvals, then run this again (--wait <seconds> waits).`, EXIT.held);
       await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
     }
   } finally {
@@ -397,8 +405,8 @@ async function confirmHeld(base: string, id: string, waitSeconds: number) {
 }
 
 /** Every hosted tool, or the one named. */
-async function listTools(base: string, name?: string): Promise<ListedTool[]> {
-  const client = await connect(base, { interactive: false });
+async function listTools(connection: Connection, name?: string): Promise<ListedTool[]> {
+  const client = await connect(connection, { interactive: false });
   try {
     const { tools } = await client.listTools();
     if (name === undefined) return tools;
@@ -535,11 +543,10 @@ async function workspaceCommand(base: string, sub: string | undefined, rest: str
 }
 
 /** The mcpServers entry clients share. */
-const clientConfig = (base: string, token?: string) => ({ mcpServers: { canon: { url: `${base}/mcp`, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) } } });
+const clientConfig = (url: string, token?: string) => ({ mcpServers: { canon: { url, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) } } });
 
 /** Client setup after an OAuth login: the client signs in for itself, so the URL is all it needs. */
-function oauthMcpConfig(base: string): string {
-  const url = `${base}/mcp`;
+function oauthMcpConfig(base: string, url: string): string {
   return `Your client signs in to Canon itself, in a browser.
 
 Claude Code
@@ -549,7 +556,7 @@ Codex
 codex mcp add canon --url ${url}
 
 Cursor (~/.cursor/mcp.json) and other mcpServers clients
-${JSON.stringify(clientConfig(base), null, 2)}
+${JSON.stringify(clientConfig(url), null, 2)}
 
 For an agent with no browser, run canon login --device --url ${base} and then this command again.`;
 }
@@ -565,12 +572,11 @@ function parseArgs(text: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function mcpConfig(base: string, token: string): string {
-  const url = `${base}/mcp`;
+function mcpConfig(url: string, token: string): string {
   return `Keep tokens out of commands, chat, logs and shared files. Use private user configuration only.
 
 Cursor (~/.cursor/mcp.json) and other mcpServers clients
-${JSON.stringify(clientConfig(base, token), null, 2)}
+${JSON.stringify(clientConfig(url, token), null, 2)}
 
 Claude Code (~/.claude.json)
 Merge the canon entry above into your user mcpServers. Add "type": "http" beside "url".
@@ -592,9 +598,14 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
                                        stores a token for scripts and the REST API; used by itself when this
                                        machine has no browser (--browser overrides), or
                                        Canon is self-hosted
+                                       Choose read only or read and write, approval and expiry when pairing.
+                                       Renewal on use extends the 90 days up to one year. Only active admins
+                                       can skip approval. Individual action rules still apply.
   canon mcp-config [--url <url>] [--show-token]   hide the token unless explicitly included in private JSON
   canon logout [--url <url>]
-  canon whoami
+  canon whoami                         list workspace IDs, access, approval mode and expiry
+  canon --workspace <id> whoami        use that workspace for this MCP command (OAuth defaults to home)
+                                       paired tokens stay in their original workspace
   canon deals [--name <text>] [--limit <n>]
   canon deal <dealId> [--known-at <ms>] [--valid-at <ms>]
   canon receipts <dealId> <field>
@@ -635,7 +646,7 @@ token instead of OAuth (headless agents); CANON_EXPORT_KEY for workspace export 
 /** Every option and whether it takes a value. The parser is strict, so an option is never read as another one's value. */
 const OPTIONS = {
   ...Object.fromEntries(["--json", "--version", "--device", "--browser", "--dry-run", "--show-token"].map((name) => [name.slice(2), { type: "boolean" as const }])),
-  ...Object.fromEntries(["--args", "--in", "--known-at", "--limit", "--name", "--out", "--rule", "--status", "--url", "--valid-at", "--wait"].map((name) => [name.slice(2), { type: "string" as const }])),
+  ...Object.fromEntries(["--args", "--in", "--known-at", "--limit", "--name", "--out", "--rule", "--status", "--url", "--valid-at", "--wait", "--workspace"].map((name) => [name.slice(2), { type: "string" as const }])),
   help: { type: "boolean" as const, short: "h" },
 };
 
@@ -667,7 +678,7 @@ const COMMANDS = new Map<string, Takes>([
   ["describe", { words: 2 }],
 ]);
 /** A tool's answer is JSON already; --json makes every other command's result JSON too. */
-const ANY_COMMAND = ["--url", "--json"];
+const ANY_COMMAND = ["--url", "--json", "--workspace"];
 
 /** Refuse whatever the command would ignore, option or word: `logout --dry-run` must not log out. */
 function checkUsed(command: string | undefined, rest: string[], flags: Map<string, string>, twice: string[]) {
@@ -724,12 +735,18 @@ export function exportSlug(slug: string): string {
 export async function main(argv = process.argv.slice(2)) {
   const { positional: [command, ...rest], flags, twice } = parse(argv);
   const base = baseUrl(flags);
+  const workspace = flags.get("--workspace");
+  if (workspace !== undefined && (!workspace.trim() || twice.includes("workspace") || !/^[a-zA-Z0-9_-]+$/.test(workspace))) {
+    throw usage("Supply one workspace id from canon whoami.");
+  }
+  if (workspace && (command === "workspace" || command === "logout")) throw usage("This command does not use an MCP workspace.");
+  const connection = { base, workspace };
   // Help and the version never run the command beside them.
   if (flags.has("--help")) {
     if (command === undefined) console.log(USAGE);
     // This help asks the site, so it must not pick one of two.
     else if (command === "call" && rest[0] && twice.includes("url")) throw usage("Nothing ran: --url was given twice.");
-    else if (command === "call" && rest[0]) console.log(describeTool((await listTools(base, rest[0]))[0]!));
+    else if (command === "call" && rest[0]) console.log(describeTool((await listTools(connection, rest[0]))[0]!));
     else console.log(commandHelp(command));
     return;
   }
@@ -748,7 +765,7 @@ export async function main(argv = process.argv.slice(2)) {
       const paired = !oauth || (!flags.has("--browser") && noLocalBrowser());
       if (paired && oauth) console.error("No browser on this machine, so this pairs it. A member who can manage API tokens must approve; run canon login --browser to sign in with OAuth instead.");
       // Check the sign-in just made, not another credential a command would prefer.
-      const check = async (token: string | null) => (await connect(base, { interactive: !paired, token })).close();
+      const check = async (token: string | null) => (await connect(connection, { interactive: !paired, token })).close();
       if (paired) await pairDevice(base, { check });
       else await check(null);
       // A paired token wins over OAuth in every command, so an earlier one would hide this sign-in.
@@ -762,15 +779,16 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     case "mcp-config": {
+      const url = mcpUrl(base, workspace).href;
       const showToken = flags.has("--show-token");
       const token = process.env.CANON_TOKEN || readCredentials()[base]?.cliToken;
       if (!token && readCredentials()[base]?.tokens) {
         if (showToken) throw new CliError(`This machine signed in with OAuth, which has no token to show. Run canon login --device --url ${base} for one.`, EXIT.auth);
-        return say(flags, clientConfig(base), oauthMcpConfig(base));
+        return say(flags, clientConfig(url), oauthMcpConfig(base, url));
       }
       if (!token) throw new CliError(`Not signed in to ${base}. Run canon login --url ${base} first.`, EXIT.auth);
       const shown = showToken ? token : "<token>";
-      say(flags, clientConfig(base, shown), mcpConfig(base, shown));
+      say(flags, clientConfig(url, shown), mcpConfig(url, shown));
       return advise(flags, ...(flags.has("--json") ? ["Keep tokens out of commands, chat, logs and shared files."] : []),
         ...(showToken ? [] : [`Token hidden. Read from ${credentialsPath()} or CANON_TOKEN. Only use --show-token in a private terminal to fill in the JSON.`]));
     }
@@ -785,32 +803,32 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     case "whoami":
-      return callTool(base, "canon_whoami", {});
+      return callTool(connection, "canon_whoami", {});
     case "deals":
-      return callTool(base, "canon_list_deals", { ...(flags.has("--name") ? { nameContains: flags.get("--name") } : {}), ...(flags.has("--limit") ? { limit: num(flags.get("--limit")) } : {}) });
+      return callTool(connection, "canon_list_deals", { ...(flags.has("--name") ? { nameContains: flags.get("--name") } : {}), ...(flags.has("--limit") ? { limit: num(flags.get("--limit")) } : {}) });
     case "deal":
       if (!rest[0]) throw usage("Usage: canon deal <dealId>");
-      return callTool(base, "canon_get_deal", { dealId: rest[0], ...(flags.has("--known-at") ? { knownAt: num(flags.get("--known-at")) } : {}), ...(flags.has("--valid-at") ? { validAt: num(flags.get("--valid-at")) } : {}) });
+      return callTool(connection, "canon_get_deal", { dealId: rest[0], ...(flags.has("--known-at") ? { knownAt: num(flags.get("--known-at")) } : {}), ...(flags.has("--valid-at") ? { validAt: num(flags.get("--valid-at")) } : {}) });
     case "receipts":
       if (!rest[1]) throw usage("Usage: canon receipts <dealId> <field>");
-      return callTool(base, "canon_field_receipts", { dealId: rest[0], attribute: rest[1] });
+      return callTool(connection, "canon_field_receipts", { dealId: rest[0], attribute: rest[1] });
     case "propose": {
       const path = flags.get("--in");
       if (!path) throw usage("Usage: canon propose --in <batch.json>");
-      return callTool(base, "canon_propose_facts", JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
+      return callTool(connection, "canon_propose_facts", JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
     }
     case "status":
       if (!rest[0]) throw usage("Usage: canon status <batchId>");
-      return callTool(base, "canon_fact_batch_status", { batchId: rest[0] });
+      return callTool(connection, "canon_fact_batch_status", { batchId: rest[0] });
     case "review":
-      return callTool(base, "canon_review_queue", {});
+      return callTool(connection, "canon_review_queue", {});
     case "audit":
-      return callTool(base, "canon_hygiene_audit", flags.has("--rule") ? { rule: flags.get("--rule") } : {});
+      return callTool(connection, "canon_hygiene_audit", flags.has("--rule") ? { rule: flags.get("--rule") } : {});
     case "plans":
-      return callTool(base, "canon_patch_plans", { ...(rest[0] ? { patchPlanId: rest[0] } : {}), ...(flags.has("--status") ? { status: flags.get("--status") } : {}) });
+      return callTool(connection, "canon_patch_plans", { ...(rest[0] ? { patchPlanId: rest[0] } : {}), ...(flags.has("--status") ? { status: flags.get("--status") } : {}) });
     case "automations":
       if (!rest[0]) throw usage("Usage: canon automations <list|get|check|propose|proposals|runs|dry_run|matches_now> [--args <json>]");
-      return callTool(base, "canon_automations", { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
+      return callTool(connection, "canon_automations", { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
     case "records":
     case "integrations":
     case "tam":
@@ -818,35 +836,35 @@ export async function main(argv = process.argv.slice(2)) {
     case "csv-upload": {
       if (!rest[0]) throw usage(`Usage: canon ${command} <action> [--args <json>]`);
       const tool = { records: "canon_records", integrations: "canon_integrations", tam: "canon_tam", audiences: "canon_audiences", "csv-upload": "canon_csv_upload" }[command];
-      return callTool(base, tool, { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
+      return callTool(connection, tool, { action: rest[0], args: flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {} });
     }
     case "workspace":
       return workspaceCommand(base, rest[0], rest.slice(1), flags);
     case "tools": {
-      const tools = await listTools(base);
+      const tools = await listTools(connection);
       if (flags.has("--json")) console.log(JSON.stringify(tools, null, 2));
       else for (const t of tools) console.log(`${t.name.padEnd(26)} ${(t.description ?? "").split(/\.\s|\n/)[0]}`);
       return;
     }
     case "describe": {
       if (!rest[0]) throw usage("Usage: canon describe <tool> [<action>] [--json]");
-      const tool = (await listTools(base, rest[0]))[0]!;
+      const tool = (await listTools(connection, rest[0]))[0]!;
       const text = describeTool(tool, rest[1]);
       console.log(flags.has("--json") ? JSON.stringify(rest[1] ? { ...tool, description: text } : tool, null, 2) : text);
       return;
     }
     case "approvals": {
       const [action = "list", id] = rest;
-      if (action === "list") return callTool(base, "canon_approvals", { action, args: {} });
+      if (action === "list") return callTool(connection, "canon_approvals", { action, args: {} });
       if (!id || !["get", "confirm"].includes(action)) throw usage("Usage: canon approvals [list] | canon approvals get <id> | canon approvals confirm <id> [--wait <seconds>]");
-      if (action === "get") return callTool(base, "canon_approvals", { action, args: { id } });
+      if (action === "get") return callTool(connection, "canon_approvals", { action, args: { id } });
       const wait = num(flags.get("--wait")) ?? 0;
       if (wait < 0) throw usage("--wait takes 0 or more seconds.");
-      return confirmHeld(base, id, wait);
+      return confirmHeld(connection, id, wait);
     }
     case "call":
       if (!rest[0]) throw usage("Usage: canon call <tool> [--args <json>]");
-      return callTool(base, rest[0], flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {});
+      return callTool(connection, rest[0], flags.has("--args") ? parseArgs(readArgs(flags.get("--args")!)) : {});
     default:
       throw usage(`Unknown command: ${command}\n\n${USAGE}`);
   }

@@ -14,13 +14,13 @@ import { internal } from "./_generated/api";
 import { liveCliToken, touchCliToken } from "./cliAuth";
 
 export const resolveCliToken = action({
-  args: { cliToken: v.string() },
-  handler: async (ctx, args): Promise<{ clerkUserId: string; clerkOrgId: string | null; cliTokenId: Id<"cliTokens">; expiresAt?: number } | null> => {
+  args: { cliToken: v.string(), workspace: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ clerkUserId: string; clerkOrgId: string | null; cliTokenId: Id<"cliTokens">; readOnly?: boolean; expiresAt?: number } | null> => {
     if (!args.cliToken.startsWith("fsgtm_") || args.cliToken.startsWith("fsgtm_agent_")) return null;
-    const token = await liveCliToken(ctx, args.cliToken);
-    if (!token) return null;
+    const token = await liveCliToken(ctx, args.cliToken, { enforcesReadOnly: true });
+    if (!token || (args.workspace !== undefined && args.workspace !== token.orgId)) return null;
     await touchCliToken(ctx, token);
     const member = await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: token.userId, orgId: token.orgId });
-    return member && { ...member, cliTokenId: token._id, ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}) };
+    return member && { ...member, ...(token.access === "readOnly" ? { readOnly: true } : {}), cliTokenId: token._id, ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}) };
   },
 });

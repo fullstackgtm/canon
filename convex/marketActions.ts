@@ -1,5 +1,6 @@
 "use node";
 
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -372,6 +373,7 @@ export const runCapture = action({
     ctx,
     args,
   ): Promise<{ runLabel: string; pages: number; failed: number }> => {
+    await requireWritableAgent(ctx);
     const map: MarketMap = await ctx.runQuery(internal.market.getMapForRun, { mapId: args.mapId });
     const config = mapToMarketConfig(map);
     const runLabel = newRunLabel();
@@ -420,6 +422,7 @@ export const runClassify = action({
     | { skipped: string }
     | { runLabel: string; observations: number; model: string; taxonomyProposed: boolean }
   > => {
+    await requireWritableAgent(ctx);
     const map: MarketMap = await ctx.runQuery(internal.market.getMapForRun, { mapId: args.mapId });
     const userId: Id<"users"> | null = await ctx.runQuery(internal.chatgptAuth.currentUserId, {});
     const llm = await resolveLlm(ctx, userId);

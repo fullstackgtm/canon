@@ -3,6 +3,7 @@
  * as a draft, tries its calls on reads it supplies, and a person publishes it on Customization. A draft serves
  * nobody: no scope, page or job looks here. Checks, the install screen and the upgrade are modules.ts's.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -96,6 +97,7 @@ export const keep = internalMutation({
 export const save = action({
   args: { manifest: v.string(), bundle: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ draft: Id<"moduleDrafts">; runs: boolean; preview: Awaited<ReturnType<typeof previewOf>> }> => {
+    await requireWritableAgent(ctx);
     await ctx.runQuery(internal.moduleDrafts.admitDraft, {});
     const built = await localModule(ctx, a, "workspace");
     const { checked: { manifest: m }, code, codeHash, previewHash } = built;
@@ -210,6 +212,7 @@ export const run = action({
     now: v.optional(v.number()), role: v.optional(v.union(v.literal("admin"), v.literal("manager"), v.literal("rep"))),
   },
   handler: async (ctx, a): Promise<RunResult> => {
+    await requireWritableAgent(ctx);
     if (!draftsRun()) throw new ConvexError(RUN_REFUSED);
     // Its isolate is the draft's own: what a trial leaves in the code's memory never reaches a published module's calls.
     const { row, orgId, userId, workspace }: { row: Doc<"moduleDrafts">; orgId: Id<"organizations">; userId: Id<"users">; workspace: { fiscalYearStartMonth: number; currency: string } }

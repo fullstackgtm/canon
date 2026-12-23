@@ -11,6 +11,7 @@
  * internal.salesforceActions.refreshAccessToken.
  */
 import { ConvexError, v } from "convex/values";
+import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -305,6 +306,7 @@ async function runImport(ctx: ActionCtx, orgId: Id<"organizations">): Promise<Im
 export const importMetadata = action({
   args: {},
   handler: async (ctx): Promise<ImportSummary> => {
+    await requireWritableAgent(ctx);
     const orgId: Id<"organizations"> = await ctx.runQuery(internal.salesforceMetadata.callerOrg, {});
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Salesforce metadata import" });
     return runImport(ctx, orgId);

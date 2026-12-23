@@ -11,8 +11,60 @@ import { askTools, recordAskData } from "../convex/lib/ask/tools.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { registerListDef } from "../convex/lib/objects/listSpec.ts";
 import type { OwnerScope } from "../convex/lib/objects/listSpec.ts";
-import { inventory } from "../scripts/visibility-inventory.ts";
+import { inventory, uncheckedHostedCalls } from "../scripts/visibility-inventory.ts";
 import { ALLOWLIST } from "../scripts/visibility-allowlist.ts";
+
+test("hosted mutations and actions refuse read-only pairings unless accounted for", () => {
+  const exceptions = {
+    "Only stamps the authenticated client's connection": ["agentConnections.record"],
+    "A pairing lookup stamps use but grants no write": [
+      "agentIdentity.resolveCliToken",
+    ],
+    "Public research uses the server broker and its own limits": [
+      "researchSessions.startFromServer",
+    ],
+    "Archive transfer requires its own key": [
+      "workspaceImport.begin", "workspaceImport.finish", "workspaceImport.importFile",
+      "workspaceImport.importPage", "workspaceImport.importRegister", "workspaceImport.importUsers",
+      "workspaceTransfer.exportRegister", "workspaceTransfer.exportRegisterInfo",
+    ],
+    "The method declaration selects read or write at requireCaller": [
+      "objects.callScoped",
+    ],
+    "The apply mutation checks the module scope": [
+      "moduleObjects.call", "modules.writeOp",
+    ],
+    "Reads visible ledger changes and returns the cursor without storing it": ["recordChanges.list"],
+    "Counts a market without starting a fill": [
+      "addRecords.previewMarket",
+    ],
+    "Issues a read-only watch ticket": [
+      "piRuntime.watch",
+    ],
+    "Lists Salesforce objects and counts, refreshing the existing access token only as needed": ["salesforceImport.preview"],
+    "Backtests recorded signals without saving the suggested settings": ["signalBacktest.run"],
+    "Counts and samples staged rows without approving or discarding them": ["staging.countSelection"],
+    "Plans Stripe bookings without applying them": ["stripeBookings.preview"],
+    "Reads, previews and aggregates with no workspace write or paid run": [
+      "activityTargets.forRecord", "associations.related", "associations.relatedBatch", "audienceActions.campaigns",
+      "audienceActions.exportViewCsv", "audienceActions.preview", "audienceActions.previewDefinition",
+      "automations.preview", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
+      "canonGate.myBatchStatusScoped", "canonGate.reviewQueueScoped", "companyPeople.read",
+      "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
+      "conversationsApi.thread", "csvImports.preview", "dealCommittee.forCompany", "dealCommittee.forDeal",
+      "dealPlays.get", "dealPlays.list", "duplicates.list", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
+      "icpWinners.read", "icps.stats", "linkedinCadences.previewEnroll", "linkedinCadences.segments",
+      "marketSources.read", "modules.pacing", "modules.previewInstall", "modules.readiness", "modules.records",
+      "modules.stageHistory", "objects.groups", "objects.historyScoped", "objects.job", "objects.list",
+      "objects.read", "objects.search", "prospectResearch.fitPreview", "recordMerges.preview", "records.get",
+      "reportPacing.run", "reports.run", "researchAgents.answersScoped", "researchAgents.contactAnswersScoped",
+      "salesforceImport.spotCheck", "signalWatches.checkFirst", "signals.forAccountScoped",
+      "signals.heatByDomainScoped", "stageHistory.run", "tam.facets", "targets.history",
+      "workspaceRecipes.upstream",
+    ],
+  };
+  assert.deepEqual(uncheckedHostedCalls(), Object.values(exceptions).flat().sort());
+});
 
 // Reps see only their own companies and people (CP14); Avery owns Atlas, Jordan owns Northstar.
 const ownOnly: ObjectRule[] = [{ object: "account", visibility: "own", unowned: false }, { object: "contact", visibility: "own", unowned: false }];

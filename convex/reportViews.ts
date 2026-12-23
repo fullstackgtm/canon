@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -49,6 +50,7 @@ export const publish = internalMutation({
 export const create = action({
   args: { reportId: v.id("reports"), visibility, viewId: v.optional(v.id("reportViews")) },
   handler: async (ctx, a): Promise<{ viewId: Id<"reportViews">; path: string | null }> => {
+    await requireWritableAgent(ctx);
     const c = await ctx.runQuery(internal.reportViews.buildContext, { reportId: a.reportId, viewId: a.viewId });
     const run = await ctx.runAction(api.modules.report, { module: "@canon/reports", reportId: a.reportId });
     if (run.behind) throw new ConvexError("The report is still syncing. Try again shortly.");

@@ -15,7 +15,7 @@ export const POST = v1Route<Record<string, never>>(async (client, request) => {
   }
   const data = await client.action(api.salesforceImport.spotCheck, parsed.data);
   return { status: 200, body: { data } };
-});
+}, () => "read");
 
 const { deny, options } = methodNotAllowed(["POST"]);
 export { deny as GET, deny as PATCH, deny as PUT, deny as DELETE, options as OPTIONS };

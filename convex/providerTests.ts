@@ -10,6 +10,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
+import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalMutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -140,6 +141,7 @@ export const finish = internalMutation({
 export const run = action({
   args: { provider: v.string(), market: marketValidator, persona: personaValidator },
   handler: async (ctx, args): Promise<{ testId: Id<"providerTests">; error?: string }> => {
+    await requireWritableAgent(ctx);
     if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
     if (!paidCallsAllowed()) throw new ConvexError("Paid sources are switched off on this deployment, so tests can't run here.");
     const provider = paidProvider(args.provider)!;

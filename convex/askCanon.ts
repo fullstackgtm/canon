@@ -15,6 +15,7 @@
  * this file writes CRM data. General history lives in the browser; deal chats can retain
  * user questions and checked answers, behind dealChats' live access gate.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -107,6 +108,7 @@ export const send = action({
     history: v.optional(v.array(v.object({ role: v.union(v.literal("user"), v.literal("assistant")), content: v.string() }))),
   },
   handler: async (ctx, args): Promise<AskReply> => {
+    await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx, { read: !args.chatId && !args.useClaude });
     const question = args.question.trim().slice(0, MAX_QUESTION_CHARS);
     if (!question) return { status: "error", message: "Ask a question first." };

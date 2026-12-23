@@ -1,5 +1,6 @@
 "use node";
 
+import { requireWritableAgent } from "./agentIdentityData";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
@@ -514,6 +515,7 @@ export const importRevenue = action({
   handler: async (
     ctx,
   ): Promise<{ bookingsUpdated: number; contracts: number; invoices: number; attached: number; unattached: number }> => {
+    await requireWritableAgent(ctx);
     const user = await requireManagerUser(ctx);
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Stripe revenue import" });
     const options = await stripeOptionsForOrg(ctx, user.orgId);

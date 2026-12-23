@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { reserveDaily, WEBSITE_EXTRACTIONS_PER_DAY } from "./lib/spendLimits";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
@@ -63,7 +64,10 @@ export const forAccount = cachedForAccount;
 
 export const researchForAccount = action({
   args: { accountId: v.string(), expectedDomain: v.string() },
-  handler: (ctx, { accountId, expectedDomain }) => factsForAccount(ctx, accountId, expectedDomain),
+  handler: async (ctx, { accountId, expectedDomain }) => {
+    await requireWritableAgent(ctx);
+    return factsForAccount(ctx, accountId, expectedDomain);
+  },
 });
 
 async function cached(ctx: QueryCtx, { domain }: { domain: string }): Promise<WebsiteCache> {

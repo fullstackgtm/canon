@@ -964,6 +964,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   const agent = system ? null : principal.agent;
   function admission(decl: { roles: readonly string[]; capability?: Capability; system?: true; agent: string; label: string; reason?: string }, write = true, authority: { role: string; capabilities?: readonly string[] } | null = principal.kind === "user" ? { role: access.role, capabilities: principal.capabilities } : null): string | null {
     if (write && !system && !definitionsOwned) return "ICPs remain Canon-owned. This module is read-only until the explicit cutover.";
+    if (write && access.readOnly) return "This agent has read-only access.";
     if (write && access.preview) return PREVIEW_OFF(access.preview.asName);
     if (decl.capability && (decl.system || decl.roles.includes("visitor"))) return "A capability requires member authority.";
     if (decl.system) return system ? null : SYSTEM_ONLY(decl.label);

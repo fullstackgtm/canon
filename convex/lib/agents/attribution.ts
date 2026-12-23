@@ -10,6 +10,14 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "../../_generated/dataModel";
 
+export const CRM_APPROVAL_REQUIRED = 'Pair again with "Run without asking" or use fullstackgtm login <crm> --hosted.';
+
+export const pairingFields = {
+  access: v.optional(v.union(v.literal("readWrite"), v.literal("readOnly"))),
+  approvals: v.optional(v.union(v.literal("ask"), v.literal("automatic"))),
+  renews: v.optional(v.boolean()),
+};
+
 /** The approved name and client, copied before a write leaves the agent's session. */
 export const agentVia = v.object({ client: v.string(), name: v.string() });
 
@@ -25,8 +33,18 @@ export function internalClientId(client: string) {
 }
 
 /** Both a signed session and a direct token lookup end at the same instant, including cached query results. */
-export function pairingIsLive(token: Pick<Doc<"cliTokens">, "revokedAt" | "expiresAt">) {
-  return token.revokedAt === undefined && (token.expiresAt === undefined || Date.now() < token.expiresAt);
+export function pairingIsLive(token: Pick<Doc<"cliTokens">, "revokedAt" | "expiresAt">, now?: number) {
+  return token.revokedAt === undefined && (token.expiresAt === undefined || (now ?? Date.now()) < token.expiresAt);
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+export const TOKEN_TTL_MS = 90 * DAY;
+export const MAX_PAIRING_MS = 365 * DAY;
+
+export function renewalExpiry(token: Pick<Doc<"cliTokens">, "createdAt" | "revokedAt" | "expiresAt" | "renews">, now: number) {
+  if (!token.renews || !pairingIsLive(token, now)) return token.expiresAt;
+  const next = Math.min(now + TOKEN_TTL_MS, token.createdAt + MAX_PAIRING_MS);
+  return Math.max(token.expiresAt ?? 0, next);
 }
 
 /** Normalize before review and when reading pairings made before labels were checked. */

@@ -9,6 +9,7 @@
  * and saveDealEdit), everything else through the object API's `save`, with an
  * `activity_target` edge from each activity to the records it is about.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -1019,7 +1020,10 @@ const startArgs = {
 
 export const start = action({
   args: startArgs,
-  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => ctx.runMutation(internal.csvImports.enqueue, args),
+  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+    await requireWritableAgent(ctx);
+    return ctx.runMutation(internal.csvImports.enqueue, args);
+  },
 });
 
 /** Claim and schedule together so a lost response or double submit follows the same job. */

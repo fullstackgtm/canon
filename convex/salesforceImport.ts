@@ -11,6 +11,7 @@
  */
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
+import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
@@ -56,6 +57,7 @@ async function readerOf(ctx: QueryCtx): Promise<{ orgId: Id<"organizations">; wh
 export const start = action({
   args: { objects: v.optional(v.array(v.string())) },
   handler: async (ctx, args): Promise<{ jobId: Id<"sfImportJobs"> }> => {
+    await requireWritableAgent(ctx);
     const caller = await ctx.runQuery(internal.salesforceImport.importCaller, {});
     if (!caller) throw new ConvexError("Not authenticated");
     if (!can(caller, "imports.run")) throw new ConvexError(refusal("imports.run"));

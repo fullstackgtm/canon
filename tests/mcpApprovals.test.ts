@@ -19,6 +19,19 @@ test("workspace mode and URL form an ordered floor with action-specific override
   const policy = { mode: "browser" as const, overrides: { canon_test: "agent" as const, "canon_test.delete": "browser" as const } };
   assert.equal(workspaceMode(policy, "canon_test", "get"), "agent");
   assert.equal(workspaceMode(policy, "canon_test", "delete"), "browser");
+  const keys = ["canon_delete_record", "canon_records.archive", "canon_call.deal_replace_line_items", "canon_records", "canon_call"];
+  const strictest = (...rules: (Mode | undefined)[]) => MODES.findLast(m => rules.includes(m))!;
+  for (const mode of MODES) for (const overrides of settings(keys)) {
+    const policy = { mode, overrides };
+    const { canon_delete_record: remove, "canon_records.archive": archive, "canon_call.deal_replace_line_items": replace,
+      canon_records: records, canon_call: call } = overrides;
+    const shared = remove || archive ? strictest(remove, archive ?? records) : undefined;
+    const deletion = shared ?? strictest(mode, records);
+    assert.equal(workspaceMode(policy, "canon_records", "archive"), shared ?? records ?? mode);
+    assert.equal(workspaceMode(policy, "canon_delete_record"), deletion);
+    assert.equal(workspaceMode(policy, "canon_call", "deal_replace_line_items"),
+      replace ? strictest(replace, remove, archive ?? records) : strictest(deletion, call));
+  }
 });
 
 test("pending calls bind user, workspace and stored args; human decisions, expiry and consumption are enforced", async () => {
@@ -585,6 +598,43 @@ test("saving the policy with a retired tool's name stores it under the methods",
   }
 });
 
+test("a paired merge runs only while its approver is an admin and no stricter setting holds it", () => withServiceIssuer(async () => {
+  const w = await mcpWorkspace({ "canon_call.account_undo_merge": "browser" });
+  try {
+    const { db, ctx } = w;
+    await db.insert("cliTokens", { _id: "agent", orgId: "acme", userId: "ada", approvals: "automatic" });
+    const identity = await ctx.auth.getUserIdentity();
+    ctx.auth.getUserIdentity = async () => ({ ...identity, azp: "canon-cli:agent", canon_cli_token: "agent" });
+    const merge = () => w.tool("canon_call", { object: "account", id: "acc_1", method: "merge", args: { loserIds: ["acc_3"], picks: {} } });
+    const call = { tool: "canon_call", action: "account_merge" };
+    assert.equal((await merge()).status, "applied");
+    assert.equal(await M.restMode.handler(ctx, call), "automatic");
+
+    assert.equal(await M.restMode.handler(ctx, { ...call, action: "account_undo_merge" }), "browser");
+    const id = await M.hold.handler(ctx, { ...call, args: {}, argsHash: "hash", requested: "agent" });
+    assert.equal((await db.get(id))?.mode, "agent");
+    await db.patch("member_ada", { role: "manager" });
+    assert.equal(await M.restMode.handler(ctx, call), "browser");
+    await assert.rejects(M.claim.handler(ctx, { id }));
+    assert.equal((await merge()).mode, "browser");
+    assert.equal(w.ran.length, 1);
+    await db.patch("agent", { approvals: undefined });
+    assert.equal(await M.restMode.handler({ ...ctx }, call), "automatic");
+    await db.patch("agent", { approvals: "ask" });
+    for (const mode of ["automatic", "agent", "elicitation"]) {
+      await db.patch("policy", { mode });
+      assert.equal(await M.restMode.handler({ ...ctx }, call), "browser");
+    }
+    await db.patch("policy", { overrides: { "canon_call.account_merge": "automatic" } });
+    for (const approvals of ["ask", "automatic"]) {
+      await db.patch("agent", { approvals });
+      assert.equal(await M.restMode.handler({ ...ctx }, call), "automatic", "an action keeps its own rule after demotion");
+    }
+  } finally {
+    await w.close();
+  }
+}));
+
 function approvalInbox(t: import("node:test").TestContext) {
   let now = Date.UTC(2026, 11, 22, 7);
   inboxTime = now;
@@ -657,9 +707,9 @@ test("browser holds share one generic bell notice and one email window per membe
   for (const mode of ["agent", "elicitation"]) await w.hold("Quiet", "canon_call", mode);
   await w.advance(0);
   assert.deepEqual([w.notices().length, w.emails().length], [0, 0]);
-  await w.db.insert("cliTokens", { _id: "nightly", userId: "ada", orgId: "acme", requesterLabel: "Riley" });
+  await w.db.insert("cliTokens", { _id: "nightly", userId: "ada", orgId: "acme", requesterLabel: "Riley", approvals: "ask" });
   await w.db.insert("cliTokens", { _id: "daily", userId: "ada", orgId: "acme", requesterLabel: "Other" });
-  const first = await w.hold("canon-cli:nightly");
+  const first = await w.hold("canon-cli:nightly", "canon_delete_record", "automatic");
   assert.deepEqual([w.notices().length, w.db.rows("approvalEmails").length], [0, 0]);
   await w.advance(0);
   assert.deepEqual(w.notices().map(n => [n.userId, n.orgId, n.link]), [["ada", "acme", "/dashboard/settings/approvals"]]);

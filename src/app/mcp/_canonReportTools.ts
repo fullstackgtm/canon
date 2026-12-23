@@ -26,7 +26,7 @@ const tools: CanonTool[] = [
     "canon_reports",
     "Reports: group and measure any object's records, for example pipeline by stage (deal, groupBy stage, sum of amount) or companies by industry. Values come back per group, per first key (subtotals) and in total, one per measure; currency is in cents. A saved report is private until shared with the workspace.",
     {
-      run: a(api.modules.report, `{ ${SPEC} } or { reportId } -> { groups: [{ keys, values }], subtotals, total, rows, truncated }`, ran),
+      run: readAction(api.modules.report, `{ ${SPEC} } or { reportId } -> { groups: [{ keys, values }], subtotals, total, rows, truncated }`),
       list: q(api.modules.savedReports, "{} -> the caller's reports and the workspace's shared ones"),
       get: q(api.modules.savedReports, "{ reportId }"),
       create: m(api.modules.saveReport, `{ name, shared: boolean, ${SPEC} } -> reportId`),

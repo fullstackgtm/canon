@@ -100,7 +100,9 @@ async function serviceClient(ctx: QueryCtx | MutationCtx | ActionCtx, missingCli
  * (see scopeUserToActiveOrg), not necessarily the stored home org.
  */
 export async function getCurrentUser(ctx: QueryCtx | MutationCtx): Promise<(Doc<"users"> & { capabilities?: readonly string[] }) | null> {
-  return withRole(ctx, (await findUser(ctx))?.user ?? null);
+  const session = await findUser(ctx);
+  if (isMutation(ctx) && session?.token?.access === "readOnly") throw new ConvexError("This agent has read-only access.");
+  return withRole(ctx, session?.user ?? null);
 }
 
 /** Resolve a forwarded action scope without widening the session credential's workspace. */
@@ -175,6 +177,18 @@ export async function storedAgentName(ctx: Reader, orgId: Id<"organizations">, u
   const id = ctx.db.normalizeId("cliTokens", client.slice(PAIRED_CLIENT_PREFIX.length));
   const token = id && await pairedRow(ctx, id);
   return agentName(client, token && token.orgId === orgId && token.userId === userId ? token : undefined);
+}
+
+/** Connection bookkeeping records the authenticated caller even on a read-only pairing. */
+export async function connectionUserId(ctx: MutationCtx) {
+  return (await findUser(ctx))?.user._id;
+}
+
+export async function currentPairing(ctx: QueryCtx) {
+  if (!process.env.CANON_SERVICE_JWT_ISSUER || !(await agentClientOf(ctx))?.startsWith(PAIRED_CLIENT_PREFIX)) return;
+  const session = await findUser(ctx);
+  if (!session?.token) throw new ConvexError("Not authenticated");
+  return session.token;
 }
 
 async function findUser(ctx: QueryCtx | MutationCtx): Promise<Session | null> {

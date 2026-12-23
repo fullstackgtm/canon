@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -13,6 +14,7 @@ import { MICRO, creditsForCost } from "./lib/creditPacks";
 export const forContact = action({
   args: { contactId: v.string() },
   handler: async (ctx, { contactId }): Promise<{ identifier: string | null; stored: boolean; paths: WarmPath[]; indexing?: boolean }> => {
+    await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx, { read: true });
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
     if (!contact) throw new ConvexError("Contact unavailable");

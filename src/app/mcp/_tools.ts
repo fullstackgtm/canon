@@ -21,21 +21,24 @@ export function getLeaderboardText(): string {
 /** llms.txt-style product summary. Keep every claim factual and modest. */
 export function getDocsText({ selfHost = isSelfHost() }: { selfHost?: boolean } = {}): string {
   const accessSection = selfHost
-    ? `- Paired connections get canon_* tools that read and write the
-  user's organization with that user's rights. Details:
+    ? `- Paired connections use the access you approve in one workspace.
+  Call canon_whoami to check access, approval mode and expiry. Details:
   ${siteUrl()}/auth.md`
     : `- CRM-Ops Bench leaderboard: the get_leaderboard tool here, or
   GET ${siteUrl()}/api/public/leaderboard with a
   self-registered agent token (POST /api/agents/register).
 - MCP: ${siteUrl()}/mcp (streamable HTTP). Signed-in connections
-  (OAuth, or a paired token) get canon_* tools that read and write the
-  user's organization with that user's rights. Self-registered agent
-  tokens never do.
+  get canon_* tools within the member’s permissions. Self-registered
+  agent tokens never do. Call canon_whoami for workspace IDs, access,
+  approval mode and expiry. OAuth uses the home workspace unless you set
+  /mcp?workspace=<id> or canon --workspace <id>. Paired tokens stay in
+  their original workspace.
 - REST: ${siteUrl()}/api/v1, with the same paired token. Its OpenAPI
   document is ${siteUrl()}/api/v1/openapi.json.
 - What changed since you last looked: canon_changes, or GET /api/v1/changes.
 - No browser where you run: pair with the device flow. A person approves
-  your code in any browser. Steps: ${siteUrl()}/auth.md`;
+  your code and chooses read only or read and write, approval rules and
+  whether to renew on use. Steps: ${siteUrl()}/auth.md`;
   return `# CanonCRM
 
 A CRM that fills itself and stays clean. When an organization signs up,

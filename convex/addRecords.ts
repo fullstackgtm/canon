@@ -14,6 +14,7 @@
  * CRM and the free sources already know about what the user typed, and
  * `marketSizes` how big a market is, before anything starts.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can } from "./lib/capabilities";
@@ -314,6 +315,7 @@ export const marketSizes = action({
 export const startMarket = action({
   args: { market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
+    await requireWritableAgent(ctx);
     const { orgId, starter } = await requireFill(ctx);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const what = [args.market.industries.slice(0, 2).join(", "), args.market.countries.map((c) => c.toUpperCase()).join(", ")].filter(Boolean).join(" · ");
@@ -328,6 +330,7 @@ export const startMarket = action({
 export const startAccounts = action({
   args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
+    await requireWritableAgent(ctx);
     const { orgId, starter } = await requireFill(ctx);
     const { accounts, invalid } = parseAccountList(args.text);
     if (!accounts.length) throw new ConvexError(invalid.length ? `No company domains found (for example "${invalid[0]}" is not a domain).` : "Paste at least one company domain.");

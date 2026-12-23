@@ -4,6 +4,7 @@
  * with real interest lands as a contact with the reply on its timeline. The key
  * is read and decrypted here and goes nowhere but the X-API-Key header.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
@@ -103,6 +104,7 @@ export const tick = internalAction({
 export const syncNow = action({
   args: {},
   handler: async (ctx): Promise<SyncSummary> => {
+    await requireWritableAgent(ctx);
     const caller = await requireMember(ctx);
     if (!can(caller, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Explee hot-lead sync" });

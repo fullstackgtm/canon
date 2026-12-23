@@ -34,7 +34,7 @@ export const submit = action({
 export const status = action({
   args: { cliToken: v.string(), patchPlanId: v.string() },
   handler: async (ctx, args): Promise<unknown> => {
-    const token = await requireCliToken(ctx, args.cliToken);
+    const token = await requireCliToken(ctx, args.cliToken, { enforcesReadOnly: true });
     const read = (admitted: string[]) => ctx.runQuery(internal.canonGate.batchStatus, { orgId: token.orgId, userId: token.userId, patchPlanId: args.patchPlanId, admitted });
     const first = await read([]);
     // Companies and people only the record service can judge are admitted through the token's user's scoped client (CP14).

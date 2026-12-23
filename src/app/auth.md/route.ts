@@ -85,13 +85,27 @@ POST ${resource}/api/oauth/token   (every \`interval\` seconds)
 -> { access_token, expires_in }
 \`\`\`
 
-The paired token lasts 90 days and works on both surfaces, header only
+The approver chooses read and write or read only. “Ask me” requires approval
+in Canon. “Run without asking” lasts only while the approver is an active
+admin. Individual action rules and stricter client requests still apply.
+Older pairings without a choice follow the workspace rule. The older
+fullstackgtm CLI needs “Run without asking” to write to a CRM with a new
+pairing. Provider login via \`fullstackgtm login <crm> --hosted\` still works.
+Tokens expire after 90 days by default. Renewal on use gives another 90 days
+each time, up to one year from pairing.
+
+Call \`canon_whoami\` for workspace IDs, access, approval mode and expiry.
+OAuth uses the home workspace unless you name an active membership with
+\`/mcp?workspace=<id>\` or \`canon --workspace <id> whoami\`.
+A paired token lists and accesses only the workspace that approved it.
+
+Send the paired token on either surface in the header only
 (\`Authorization: Bearer <token>\`):
 
 - **MCP**: \`${resource}/mcp\`. Call \`canon_whoami\`, then \`get_docs\`.
 - **REST**: \`${resource}/api/v1\`. OpenAPI: \`${resource}/api/v1/openapi.json\`.
 
-Store it as a secret. The person can revoke it in Settings > Agents and API.
+Store it as a secret. The approver can change access or revoke it in Settings > Agents and API > Paired agents.
 
 - **Humans**: sign in at ${resource}/sign-in (Clerk).
 

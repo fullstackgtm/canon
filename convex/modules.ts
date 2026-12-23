@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { scoreReadiness, type Readiness } from "./lib/modules/readiness";
 import { countRecordReadiness, workspaceReadiness } from "./lib/modules/readinessCounts";
 import { reserveWindow } from "./lib/spendLimits";
@@ -972,8 +973,10 @@ async function runAggregate(ctx: ActionCtx, a: { module: string; call: string; r
   const request = { filter: a.spec.filter, groupBy: [{ field: a.spec.owner }], measures: aggregateMeasures(a.spec) };
   const client = clientFor(ctx);
   if (client.mode === "http") {
-    await ctx.runMutation(internal.moduleJobs.initializeReports, { orgId: plan.orgId as Id<"organizations">, moduleId: plan.moduleId });
-    plan = await ctx.runQuery(internal.modules.aggregatePlan, args);
+    if (!plan.projection) {
+      await initializeReports(ctx, plan);
+      plan = await ctx.runQuery(internal.modules.aggregatePlan, args);
+    }
     requireReportReady(plan);
   }
   const res: AggregateResponse = client.mode === "http"
@@ -1123,6 +1126,7 @@ export const prepareCanonResolution = internalAction({
 export const call = action({
   args: { module: v.string(), call: v.string(), args: v.optional(v.record(v.string(), v.any())) },
   handler: async (ctx, a): Promise<CallResult> => {
+    await requireWritableAgent(ctx);
     const authorization: CanonCallAuthorization | null = await ctx.runQuery(internal.modules.callDispatch, { ...a, args: a.args ?? {} });
     if (!authorization) return runCall(ctx, a);
     const input = { ...a, args: a.args ?? {}, authorization };
@@ -1891,6 +1895,11 @@ async function reportProjection(ctx: QueryCtx, scope: ModuleScope) {
 }
 
 const reportSyncing = (): never => { throw new ConvexError({ projectionSyncing: true, message: "This module's report projection is syncing or unavailable. Try again shortly." }); };
+async function initializeReports(ctx: ActionCtx, plan: { orgId: string; moduleId: string }) {
+  await requireWritableAgent(ctx);
+  await ctx.runMutation(internal.moduleJobs.initializeReports, { orgId: plan.orgId as Id<"organizations">, moduleId: plan.moduleId });
+}
+
 function requireReportReady(plan: { projection?: ModuleProjection | null; behind: boolean }) {
   if (!plan.projection || plan.behind) reportSyncing();
 }
@@ -2177,8 +2186,10 @@ async function runReport(ctx: ActionCtx, a: { module: string; spec?: ReportSpec;
   const client = clientFor(ctx);
   const projected = client.mode === "http" && !plan.none && !plan.canon && !isCanonSource(plan.spec.object);
   if (projected) {
-    await ctx.runMutation(internal.moduleJobs.initializeReports, { orgId: plan.orgId as Id<"organizations">, moduleId: plan.moduleId });
-    plan = await ctx.runQuery(internal.modules.reportPlan, a);
+    if (!plan.projection) {
+      await initializeReports(ctx, plan);
+      plan = await ctx.runQuery(internal.modules.reportPlan, a);
+    }
     requireReportReady(plan);
   }
   const { spec, fields } = plan;
@@ -2300,7 +2311,9 @@ export const pacing = action({
  */
 export const report = action({
   args: { module: v.string(), spec: v.optional(reportSpec), reportId: v.optional(v.id("reports")) },
-  handler: (ctx, a): Promise<ReportRun> => runMetrics(ctx, a),
+  handler: async (ctx, a): Promise<ReportRun> => {
+    return runMetrics(ctx, a);
+  },
 });
 
 /** A saved report's spec, as the caller may read it, for a report run that splits it into parts. */
@@ -2593,6 +2606,7 @@ async function exportPeopleCsv(ctx: ActionCtx, a: { module: string; export: stri
 export const exportCsv = action({
   args: { module: v.string(), export: v.string(), args: v.optional(v.record(v.string(), v.any())) },
   handler: async (ctx, a): Promise<{ filename: string; csv: string; rows: number }> => {
+    await requireWritableAgent(ctx);
     const info: ExportSource = await ctx.runQuery(internal.modules.exportSource, { module: a.module, export: a.export, args: a.args ?? {} });
     if (info.source) return exportPeopleCsv(ctx, a, info.source);
     const t = await exportTable(ctx, a, info);
@@ -2607,6 +2621,7 @@ export const exportCsv = action({
 export const exportFile = action({
   args: { module: v.string(), export: v.string(), args: v.optional(v.record(v.string(), v.any())), format: v.union(v.literal("csv"), v.literal("xlsx"), v.literal("pdf")), timeZone: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ filename: string; contentType: string; base64: string; rows: number }> => {
+    await requireWritableAgent(ctx);
     const info: ExportSource = await ctx.runQuery(internal.modules.exportSource, { module: a.module, export: a.export, args: a.args ?? {} });
     if (info.source) {
       if (a.format !== "csv") throw new ConvexError("A people export supports only CSV.");
@@ -2639,6 +2654,7 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 export const pagePdf = action({
   args: { module: v.string(), path: v.array(v.string()), query: v.optional(v.record(v.string(), v.string())), filename: v.optional(v.string()), timeZone: v.optional(v.string()) },
   handler: async (ctx, a): Promise<{ filename: string; contentType: string; base64: string; pages: number }> => {
+    await requireWritableAgent(ctx);
     const doc = await printedPage(ctx, a);
     const bytes = pdf(doc);
     const name = (a.filename ?? doc.title).replace(/[^a-zA-Z0-9 ._-]+/g, " ").trim().slice(0, 80) || "page";

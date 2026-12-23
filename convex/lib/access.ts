@@ -74,6 +74,7 @@ export type Access = {
   teamOwners: readonly string[];
   /** The role's rules by object; empty for admins and for roles with no policy. */
   rules: Readonly<Record<string, ObjectRule>>;
+  readOnly?: boolean;
   /** Set while an admin previews another member: reads as that member, every write refused. */
   preview?: { adminId: string; asUserId: string; asName: string };
 };
@@ -138,7 +139,7 @@ export function requireRowAccess(access: Access, object: "account" | "contact", 
 
 /** Whether the caller may perform `op` on records of `object`. A preview never writes. */
 export function may(access: Access, object: string, op: RecordOp): boolean {
-  if (access.preview && op !== "read") return false;
+  if ((access.preview || access.readOnly) && op !== "read") return false;
   return permissionOf(access, object)[op];
 }
 

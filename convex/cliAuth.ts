@@ -1,12 +1,12 @@
-import { pairingIsLive, pairingLabel } from "./lib/agents/attribution";
+import { CRM_APPROVAL_REQUIRED, pairingFields, pairingIsLive, pairingLabel, renewalExpiry, TOKEN_TTL_MS, MAX_PAIRING_MS } from "./lib/agents/attribution";
 import { rateLimitHit } from "./lib/rateLimit";
 import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { agentClientOf, getCurrentUser, requireUser, withRole } from "./lib";
 import { credentialMember, revokePairing } from "./lib/membership";
-import { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 const crmProviderValidator = v.union(v.literal("hubspot"), v.literal("salesforce"));
 
@@ -22,7 +22,6 @@ const crmProviderValidator = v.union(v.literal("hubspot"), v.literal("salesforce
  */
 
 const PAIRING_TTL_MS = 10 * 60 * 1000;
-const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
 async function sweepExpired(ctx: { db: any }, now: number) {
   const stale = await ctx.db
@@ -175,6 +174,12 @@ export const poll = mutation({
   },
 });
 
+async function requireUnusedTokenHash(ctx: MutationCtx, tokenHash: string) {
+  if (await ctx.db.query("cliTokens").withIndex("by_tokenHash", q => q.eq("tokenHash", tokenHash)).first()) {
+    throw new ConvexError("Could not create token. Try again with a new token.");
+  }
+}
+
 export const claim = mutation({
   args: { deviceCodeHash: v.string(), tokenHash: v.string(), name: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -193,7 +198,9 @@ export const claim = mutation({
       throw new ConvexError("Pairing request expired before it was claimed");
     }
     const now = Date.now();
+    await requireUnusedTokenHash(ctx, args.tokenHash);
     const cliTokenId = await ctx.db.insert("cliTokens", {
+      access: request.access, approvals: request.approvals, renews: request.renews,
       orgId: request.orgId,
       userId: request.userId,
       tokenHash: args.tokenHash,
@@ -207,16 +214,55 @@ export const claim = mutation({
   },
 });
 
+type Choices = Pick<Doc<"cliTokens">, "access" | "approvals" | "renews">;
+
+function choices({ access = "readWrite", approvals, renews = false }: Choices) {
+  return { access, approvals: access === "readOnly" ? "ask" as const : approvals, renews };
+}
+
+async function approver(ctx: MutationCtx, options: Choices) {
+  const user = await requireUser(ctx);
+  if (!can(user, "tokens.manage")) throw new ConvexError(refusal("tokens.manage"));
+  if (await agentClientOf(ctx)) throw new ConvexError("Review this request in Canon as a signed-in member.");
+  if (options.access !== "readOnly" && options.approvals === "automatic" && user.role !== "admin") throw new ConvexError("Only admins can allow actions without asking.");
+  return user;
+}
+
+async function auditPairing(ctx: MutationCtx, user: Pick<Doc<"users">, "_id" | "orgId">, operation: string, id: string, options: Choices) {
+  const { access, approvals, renews } = choices(options);
+  await ctx.db.insert("operationAuditLog", {
+    orgId: user.orgId, userId: user._id, createdAt: Date.now(), operation: "pairing." + operation,
+    verb: [access, approvals ?? "workspace", renews ? "renewing" : "fixed"].join(", "), status: "applied",
+    details: { id, access, approvals, renews },
+  });
+}
+
+export const createToken = mutation({
+  args: { ...pairingFields, name: v.string(), tokenHash: v.string() },
+  handler: async (ctx, args) => {
+    const user = await approver(ctx, args);
+    if (!/^[a-f0-9]{64}$/.test(args.tokenHash)) throw new ConvexError("Invalid token hash");
+    await requireUnusedTokenHash(ctx, args.tokenHash);
+    const now = Date.now();
+    const grant = choices({ approvals: "ask", ...args });
+    const id = await ctx.db.insert("cliTokens", {
+      orgId: user.orgId, userId: user._id, requesterLabel: pairingLabel(args.name), tokenHash: args.tokenHash,
+      ...grant, createdAt: now, expiresAt: now + TOKEN_TTL_MS,
+    });
+    await auditPairing(ctx, user, "created", id, grant);
+    return id;
+  },
+});
+
 export const approve = mutation({
   args: {
+    ...pairingFields,
     requestId: v.optional(v.id("cliAuthRequests")),
     userCode: v.string(),
     decision: v.union(v.literal("approved"), v.literal("denied")),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    if (!can(user, "tokens.manage")) throw new ConvexError(refusal("tokens.manage"));
-    if (await agentClientOf(ctx)) throw new ConvexError("Review this request in Canon as a signed-in member.");
+    const user = await approver(ctx, args.decision === "approved" ? args : {});
     // Accept the old argument shape only to give stale tabs a useful recovery message.
     if (!args.requestId) throw new ConvexError("Refresh the pairing page and check the device before deciding.");
     const code = args.userCode.trim().toUpperCase();
@@ -225,13 +271,16 @@ export const approve = mutation({
         request.status !== "pending" || Date.now() > request.expiresAt) {
       throw new ConvexError("This pairing request is no longer available. Start a new login.");
     }
+    const grant = args.decision === "approved" ? choices({ approvals: "ask", ...args }) : null;
     await ctx.db.patch(request._id, {
       status: args.decision,
+      ...grant,
       orgId: args.decision === "approved" ? user.orgId : undefined,
       userId: args.decision === "approved" ? user._id : undefined,
     });
+    if (grant) await auditPairing(ctx, user, "approved", request._id, grant);
     const org = await ctx.db.get(user.orgId);
-    return { status: args.decision, orgName: org?.name ?? null };
+    return { status: args.decision, orgName: org?.name ?? null, approvals: grant?.approvals };
   },
 });
 
@@ -251,6 +300,8 @@ export const list = query({
         const expired = token.expiresAt !== undefined && Date.now() >= token.expiresAt;
         return {
           _id: token._id,
+          ...choices(token),
+          mine: token.userId === user._id,
           userName: owner?.name ?? "Unknown user",
           requesterLabel: pairingLabel(token.requesterLabel),
           createdAt: token.createdAt,
@@ -264,45 +315,66 @@ export const list = query({
   },
 });
 
+export const changeAccess = mutation({
+  args: { cliTokenId: v.id("cliTokens"), ...pairingFields },
+  handler: async (ctx, args) => {
+    const user = await approver(ctx, args);
+    const token = await ctx.db.get(args.cliTokenId);
+    if (!token || token.orgId !== user.orgId || token.userId !== user._id || !pairingIsLive(token)) {
+      throw new ConvexError("You can only change your own active pairings.");
+    }
+    const next = choices({ ...token, ...args });
+    const cap = token.createdAt + MAX_PAIRING_MS;
+    if (next.renews && cap <= Date.now()) throw new ConvexError("Pair again to renew this token.");
+    const expiresAt = next.renews ? Math.min(token.expiresAt ?? Date.now() + TOKEN_TTL_MS, cap)
+      : token.renews ? Math.min(token.expiresAt ?? Infinity, Date.now() + TOKEN_TTL_MS) : token.expiresAt;
+    await ctx.db.patch(token._id, { ...next, expiresAt });
+    await auditPairing(ctx, user, "changed", token._id, next);
+  },
+});
+
 export const revoke = mutation({
   args: { cliTokenId: v.id("cliTokens") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    if (!can(user, "tokens.manage")) throw new ConvexError(refusal("tokens.manage"));
+    const user = await approver(ctx, {});
     const token = await ctx.db.get(args.cliTokenId);
     if (!token || token.orgId !== user.orgId) throw new ConvexError("CLI token not found");
     if (token.revokedAt) return { ok: true, alreadyRevoked: true };
     await revokePairing(ctx, args.cliTokenId);
+    await auditPairing(ctx, user, "revoked", token._id, token);
     return { ok: true };
   },
 });
 
 export const getTokenByHash = internalQuery({
-  args: { tokenHash: v.string() },
+  args: { requiresAutomatic: v.optional(v.boolean()), enforcesReadOnly: v.optional(v.boolean()), tokenHash: v.string() },
   handler: async (ctx, args) => {
     const token = await ctx.db
       .query("cliTokens")
       .withIndex("by_tokenHash", (q) => q.eq("tokenHash", args.tokenHash))
       .unique();
-    if (!token || !pairingIsLive(token)) return null;
+    if (!token || !pairingIsLive(token) || (token.access === "readOnly" && !args.enforcesReadOnly)) return null;
     // Bound to the workspace it was paired in: its member must be active there now, and still hold what pairing took
     // (approve's tokens.manage, or the CRM OAuth's integrations.manage), read now and not when it was paired.
     const member = await withRole(ctx, await credentialMember(ctx, await ctx.db.get(token.userId), token.orgId));
     if (!member || !(can(member, "tokens.manage") || can(member, "integrations.manage"))) return null;
-    return { _id: token._id, orgId: token.orgId, userId: token.userId, expiresAt: token.expiresAt, lastUsedAt: token.lastUsedAt ?? null };
+    if (args.requiresAutomatic && token.approvals !== undefined && (token.approvals !== "automatic" || member.role !== "admin")) {
+      throw new ConvexError(CRM_APPROVAL_REQUIRED);
+    }
+    return { _id: token._id, access: token.access, orgId: token.orgId, userId: token.userId, expiresAt: token.expiresAt, lastUsedAt: token.lastUsedAt ?? null };
   },
 });
 
 /** The query tracks revocation and membership. A cached result can outlive its expiry, so check the action's clock too. */
-export async function liveCliToken(ctx: ActionCtx, raw: string) {
+export async function liveCliToken(ctx: ActionCtx, raw: string, options: { enforcesReadOnly?: true; requiresAutomatic?: boolean } = {}) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash });
+  const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash, ...options });
   return token && pairingIsLive(token) ? token : null;
 }
 
-export async function requireCliToken(ctx: ActionCtx, raw: string) {
-  const token = await liveCliToken(ctx, raw);
+export async function requireCliToken(ctx: ActionCtx, raw: string, options?: Parameters<typeof liveCliToken>[2]) {
+  const token = await liveCliToken(ctx, raw, options);
   if (!token) throw new ConvexError("Invalid or revoked CLI token");
   await touchCliToken(ctx, token);
   return token;
@@ -312,7 +384,7 @@ export const revokeFromServer = mutation({
   args: { tokenHash: v.string() },
   handler: async (ctx, args): Promise<boolean> => {
     await requireAuthBroker(ctx);
-    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, args);
+    const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { ...args, enforcesReadOnly: true });
     if (!token) return false;
     await revokePairing(ctx, token._id);
     return true;
@@ -348,7 +420,8 @@ export const touchToken = internalMutation({
     // Parallel requests can all find the stamp stale; the first writes it and the rest, retried, find it fresh.
     const token = await ctx.db.get(args.cliTokenId);
     const now = Date.now();
-    if (token && lastUsedIsStale(token.lastUsedAt, now)) await ctx.db.patch(args.cliTokenId, { lastUsedAt: now });
+    if (!token || !pairingIsLive(token, now) || !lastUsedIsStale(token.lastUsedAt, now)) return;
+    await ctx.db.patch(args.cliTokenId, { lastUsedAt: now, expiresAt: renewalExpiry(token, now) });
   },
 });
 

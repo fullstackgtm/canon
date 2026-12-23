@@ -33,6 +33,7 @@ const stubs: Record<string, unknown> = {
   "convex/values": values,
   "./_generated/server": { action: register, internalMutation: register, internalQuery: register },
   "./_generated/api": { api: {}, internal: { dealPlays: { load: "load", apply: "apply" }, dealCommittee: { dealPeople: "dealPeople" } } },
+  "./agentIdentityData": {},
   "./records": { requireCaller: async () => caller, callerClient: () => ({}) },
   "./lib": { memberInOrg: async (_ctx: unknown, id: string, orgId: string) => id === user._id && orgId === user.orgId ? user : null },
   "./lib/access": { may: () => true, isRestricted: () => false },

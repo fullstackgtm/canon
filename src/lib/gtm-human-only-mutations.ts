@@ -4,6 +4,8 @@
  * Legacy registry entries do not establish hosted coverage.
  */
 export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
+  "api.cliAuth.changeAccess": "only the person who paired an agent can change its access",
+  "api.cliAuth.createToken": "only a person can grant a new credential",
   "api.agents.setOwner": "the owner can change the agent and pays for its turns, so only a person transfers control",
   "api.canonGate.setAutoAcceptRule": "an agent cannot lower the review threshold for its own proposals",
   "api.researchAgents.setAutoAccept": "lowering an AI field’s threshold can immediately accept the agent’s waiting answers",

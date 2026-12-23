@@ -174,6 +174,7 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
             const decision = budgetFor(ctx.http?.authInfo, kind);
             if (!decision.allowed) return rateLimited(decision, kind);
             try {
+              if (kind !== "read" && ctx.http?.authInfo?.extra?.readOnly) throw new Error("This agent has read-only access.");
               const convex = await clientFor(ctx.http?.authInfo);
               const { value, refused } = await execute(tool, convex, args, ctx.http?.authInfo?.extra?.researchRequest as Request | undefined, ctx);
               if (isInputRequiredResult(value)) return value;

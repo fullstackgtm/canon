@@ -123,12 +123,12 @@ test("the first owner registers only with the install's setup code", () => {
 
 test("paired CLI tokens resolve active members and remain agents in convex auth mode", async () => {
   const env = { CANON_AUTH: "convex", CANON_SERVICE_JWT_ISSUER: "https://crm.test/service" };
-  const loaded = loadConvex(["agentIdentity.ts", "agentIdentityData.ts", "lib.ts", "apiIdempotency.ts", "cliRunsActions.ts"], {}, { process: { env } });
+  const loaded = loadConvex(["agentIdentity.ts", "agentIdentityData.ts", "cliAuth.ts", "lib.ts", "apiIdempotency.ts", "cliRunsActions.ts"], {}, { process: { env } });
   const user = { _id: "user", clerkUserId: "member-key", orgId: "org", role: "admin", isActive: true };
   const db = memoryDb({ users: [user], organizations: [{ _id: "org", clerkOrgId: "workspace-key" }] });
   const token = `fsgtm_${"b".repeat(64)}`;
   const tokenRow = { _id: "token", userId: "user", orgId: "org", lastUsedAt: Date.now(), expiresAt: Date.now() + 60_000 };
-  const resolve = () => loaded["agentIdentity.ts"].resolveCliToken.handler({
+  const resolve = (workspace?: string) => loaded["agentIdentity.ts"].resolveCliToken.handler({
     runQuery: async (ref: unknown, args: Record<string, unknown>) => {
       if (String(ref) === "internal.cliAuth.getTokenByHash") {
         assert.equal(args.tokenHash, Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))).toString("hex"));
@@ -136,8 +136,9 @@ test("paired CLI tokens resolve active members and remain agents in convex auth 
       }
       return loaded["agentIdentityData.ts"].clerkIdentity.handler({ db }, args);
     },
-  }, { cliToken: token });
-  const resolved = await resolve();
+  }, { cliToken: token, workspace });
+  assert.equal(await resolve("elsewhere"), null);
+  const resolved = await resolve("org");
   assert.deepEqual(JSON.parse(JSON.stringify(resolved)), { clerkUserId: "member-key", clerkOrgId: "workspace-key", cliTokenId: "token", expiresAt: tokenRow.expiresAt });
   tokenRow.expiresAt = 1;
   assert.equal(await resolve(), null, "the action refuses a cached lookup after expiry");
@@ -160,11 +161,32 @@ test("paired CLI tokens resolve active members and remain agents in convex auth 
   const keys = loaded["apiIdempotency.ts"];
   const transaction = () => ({ db, auth: { getUserIdentity: async () => ({ ...claims, issuer: claims.iss, subject: claims.sub }) } });
   const binding = await keys.claim.handler(transaction(), { key: "upsert", request: { object: "account" }, attempt: "first" });
+  const human = { db, auth: { getUserIdentity: async () => ({ subject: "user|session", issuer: "https://convex.test" }) } };
+  await loaded["cliAuth.ts"].changeAccess.handler(human, { cliTokenId: "token", access: "readOnly" });
+  assert.equal(db.rows("operationAuditLog").at(-1)?.operation, "pairing.changed");
+  await assert.rejects(keys.claim.handler(transaction(), { key: "again", request: {}, attempt: "second" }), /read-only/);
+  const reader = { ...transaction(), db: { ...db, insert: undefined } };
+  const identity = loaded["agentIdentityData.ts"];
+  assert.equal((await identity.whoami.handler(reader, {})).access, "readOnly");
+  assert.equal(await identity.workspace.handler(reader, { workspaceId: "org" }), null);
+  await db.insert("organizations", { _id: "second", clerkOrgId: "team" });
+  const membership = await db.insert("orgMemberships", { userId: user._id, orgId: "second", isActive: true, role: "rep" });
+  const oauth = { ...reader, auth: { getUserIdentity: async () => ({ issuer: claims.iss, subject: claims.sub, azp: "client" }) } };
+  assert.equal((await identity.whoami.handler(reader, {})).workspaces.length, 1);
+  const select = () => identity.workspace.handler(oauth, { workspaceId: "second" });
+  assert.equal((await select())?.clerkOrgId, "team");
+  assert.equal((await identity.whoami.handler(oauth, {})).workspaces.length, 2);
+  await db.patch("user", { isActive: false });
+  assert.equal((await select())?.clerkOrgId, "team");
+  await db.patch("user", { isActive: true });
+  await db.patch(membership, { isActive: false });
+  assert.equal(await select(), null);
+  assert.equal((await identity.whoami.handler(oauth, {})).workspaces.length, 1);
   await db.patch("token", { revokedAt: Date.now() });
   assert.equal(await call(), null);
   await keys.settle.handler(transaction(), { ...binding, committed: true });
   assert.equal(db.rows("apiIdempotencyKeys")[0].result, null, "revocation cannot undo the register's commit");
-  await db.patch("token", { revokedAt: undefined });
+  await db.patch("token", { revokedAt: undefined, access: "readWrite" });
   await db.patch("user", { orgId: "home" });
   await db.insert("orgMemberships", { userId: user._id, orgId: "org", role: "admin", isActive: true });
   assert.equal((await call())?.orgId, "org", "compare with the active membership, not home");

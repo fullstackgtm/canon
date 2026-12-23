@@ -72,6 +72,7 @@ const NOT_A_CREDENTIAL: Record<string, string> = {
   "convex/users.ts#patchFromClerk": "Clerk's profile events",
   "convex/users.ts#deactivateFromClerk": "Clerk's account deletion",
   "convex/users.ts#removeMembershipFromClerk": "Clerk's membership removal",
+  "convex/cliAuth.ts#requireUnusedTokenHash": "checks for a collision before issuance and never resolves a caller",
   "convex/cliAuth.ts#poll": "a pending pairing's status, by its device code",
   "convex/cliAuth.ts#claim": "turns an approved pairing into a token, which getTokenByHash then gates",
   "convex/agentAuth.ts#validate": "a public agent registration: public endpoints only, no workspace",

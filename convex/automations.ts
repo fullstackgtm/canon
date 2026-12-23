@@ -1,3 +1,4 @@
+import { requireWritableAgent } from "./agentIdentityData";
 import { fnv1a32 } from "../engine/src/portable/hash.ts";
 import { IMPORTED_RULE } from "./lib/workspaceArchive/actors";
 import * as configVersions from "./lib/configLedger/automations";
@@ -2111,6 +2112,7 @@ export const replay = action({
     object: v.optional(v.string()), trigger: v.optional(triggerValidator), conditions: v.optional(v.array(conditionValidator)), actions: v.optional(v.array(actionValidator)),
   },
   handler: async (ctx, args): Promise<ReplayResult | { schedule: true } | { onDemand: true }> => {
+    await requireWritableAgent(ctx);
     await requireCaller(ctx, { read: true });
     const job: ReplayJob | null = await ctx.runQuery(internal.automations.replayJob, args);
     if (!job) throw new ConvexError("Only admins manage automation rules");

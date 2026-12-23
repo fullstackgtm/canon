@@ -15,7 +15,7 @@ type CheckpointResult = { checkpoint: unknown; version: number; updatedAt: numbe
 export const get = action({
   args: keyArgs,
   handler: async (ctx, args): Promise<CheckpointResult | null> => {
-    const token = await requireCliToken(ctx, args.cliToken);
+    const token = await requireCliToken(ctx, args.cliToken, { enforcesReadOnly: true });
     const row = await ctx.runQuery(internal.acquisitionCheckpoints.get, {
       orgId: token.orgId,
       key: args.key,

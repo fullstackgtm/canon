@@ -9,6 +9,7 @@
  * - `writeRun` applies a run's writes (or undoes them) as one unit once a person approves it, a chunk at a time,
  *   through the engine's compare-and-set apply. It is the only function here that writes to a CRM.
  */
+import { requireWritableAgent } from "./agentIdentityData";
 import { salesforceUrl } from "./lib/salesforceUrl.ts";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
@@ -345,6 +346,7 @@ const SUGGEST_SCHEMA = {
 export const suggest = action({
   args: { id: v.id("fieldConsolidations"), ai: v.boolean() },
   handler: async (ctx, args): Promise<{ added: number; ai: "done" | "no_llm" | "skipped" | "failed"; detail?: string }> => {
+    await requireWritableAgent(ctx);
     const s = await setup(ctx, args.id);
     const profiles = (await ctx.runQuery(api.fieldConsolidations.get, { id: args.id }))?.profiles ?? [];
     // A quantity has no value map: suggest each source's scale into the standard's units from the values read.
@@ -654,6 +656,7 @@ const WRITE_PAGE = 500;
 export const preview = action({
   args: { id: v.id("fieldConsolidations") },
   handler: async (ctx, args): Promise<Id<"fieldConsolidationRuns">> => {
+    await requireWritableAgent(ctx);
     const s = await setup(ctx, args.id);
     if (!s.destinations.length) throw new ConvexError("Add a destination first: a column the field writes or shadows.");
     const runId = await ctx.runMutation(internal.fieldConsolidations.startRun, { id: args.id, userId: s.userId, settingsVersion: s.doc.settingsVersion ?? 0 });
@@ -875,6 +878,7 @@ export const writeRun = internalAction({
 export const createUndoPlan = action({
   args: { id: v.id("fieldConsolidations"), patchPlanId: v.id("patchPlans") },
   handler: async (ctx, args): Promise<{ patchPlanId: Id<"patchPlans">; operations: number }> => {
+    await requireWritableAgent(ctx);
     const s = await setup(ctx, args.id);
     const applied = await ctx.runQuery(internal.fieldConsolidations.appliedOperations, { id: args.id, patchPlanId: args.patchPlanId });
     if (!applied.operations.length) throw new ConvexError("That plan has no applied changes to undo yet.");
