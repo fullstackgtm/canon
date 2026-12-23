@@ -330,7 +330,7 @@ export async function crmPartyTakenValues(ctx: MutationCtx, object: PartyObject,
 
 /** Archive or restore a deal, by a person or by the CRM that no longer has it (see lib/canon/dealLedger.ts writeDealLifecycle). */
 export async function saveDealLifecycle(
-  ctx: MutationCtx, deal: Doc<"deals">, op: "delete" | "restore", by: { userId: Id<"users"> } | { provider: "hubspot"; crmId: string }, expectedVersion?: number,
+  ctx: MutationCtx, deal: Doc<"deals">, op: "delete" | "restore", by: { userId: Id<"users"> } | { provider: "hubspot" | "salesforce"; crmId: string }, expectedVersion?: number,
 ) {
   const streamId = await dealEntity(ctx, deal, "userId" in by ? { kind: "user", userId: by.userId } : { kind: by.provider, crmId: by.crmId });
   return writeDealLifecycle(dealStores(ctx), {

@@ -1,3 +1,4 @@
+import { normalizeSfId } from "../sync/salesforceImport/mapping.ts";
 import { normalizeForComparison } from "../connector.ts";
 import {
   SALESFORCE_DEFAULT_FIELD_MAPPINGS,
@@ -48,6 +49,7 @@ export const SALESFORCE_SYNC_PAGE_SIZE = 2000;
 export type SalesforceWritableConnector = GtmConnector & Required<Pick<GtmConnector, "applyOperation" | "readField">> & {
   readPage<O extends SalesforceSyncObject>(object: O, after: string | null, window?: SalesforceSyncWindow): Promise<SalesforceSyncPage<O>>;
   countRecords(object: SalesforceSyncObject, window?: SalesforceSyncWindow): Promise<number | undefined>;
+  deletedOpportunityIds(ids: readonly string[]): Promise<string[]>;
   readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]>;
   fetchUsers(): Promise<CanonicalUser[]>;
 };
@@ -238,9 +240,9 @@ export function createSalesforceConnector(
     return text ? JSON.parse(text) : null;
   }
 
-  async function query(soql: string, onPage?: (fetched: number) => void): Promise<any[]> {
+  async function query(soql: string, onPage?: (fetched: number) => void, endpoint: "query" | "queryAll" = "query"): Promise<any[]> {
     const records: any[] = [];
-    let next: string | undefined = `/services/data/${apiVersion}/query?q=${encodeURIComponent(soql)}`;
+    let next: string | undefined = `/services/data/${apiVersion}/${endpoint}?q=${encodeURIComponent(soql)}`;
     const seen = new Set<string>();
     while (next) {
       // Defend against a repeated nextRecordsUrl (would loop forever).
@@ -494,6 +496,25 @@ export function createSalesforceConnector(
       rows: records.map((row) => map(row)) as SalesforceSyncPage<O>["rows"],
       next: records.length >= SALESFORCE_SYNC_PAGE_SIZE && last ? String(last) : null,
     };
+  }
+
+  /** Missing rows can be hidden or purged. Only a matching recycle-bin record proves deletion. */
+  async function deletedOpportunityIds(ids: readonly string[]): Promise<string[]> {
+    const requested = new Map<string, string>();
+    for (const id of ids) {
+      if (!id.startsWith("006")) continue;
+      const canonical = normalizeSfId(id.slice(0, 15));
+      if (canonical && (id.length === 15 || canonical === id)) requested.set(id, canonical);
+    }
+    const valid = [...new Set(requested.values())];
+    const deleted = new Set<string>();
+    for (let i = 0; i < valid.length; i += 200) {
+      const batch = valid.slice(i, i + 200);
+      const list = batch.map(id => `'${id}'`).join(", ");
+      const rows = await query(`SELECT Id, IsDeleted FROM Opportunity WHERE IsDeleted = true AND Id IN (${list})`, undefined, "queryAll");
+      for (const row of rows) if (row.IsDeleted === true && batch.includes(row.Id)) deleted.add(row.Id);
+    }
+    return [...requested].filter(([, id]) => deleted.has(id)).map(([id]) => id);
   }
 
   /** Accounts by Id, whenever modified: the accounts a sync's people and opportunities name that its window missed. */
@@ -1151,6 +1172,7 @@ export function createSalesforceConnector(
     readPage,
     countRecords,
     readAccountsByIds,
+    deletedOpportunityIds,
     fetchUsers,
     applyOperation,
     applyCreateContactsBatch,

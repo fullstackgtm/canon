@@ -1,3 +1,4 @@
+import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
@@ -1093,5 +1094,24 @@ test("pairing use can extend only a live renewing token, never beyond its first 
     if (!renews || revokedAt !== undefined || now >= expiresAt) assert.equal(next, expiresAt);
     else if (next > expiresAt) assert.equal(next, Math.min(now + 90 * day, 365 * day));
     else assert.ok(next >= now + 90 * day || next === 365 * day);
+  }, settings);
+});
+
+test("Salesforce deletion evidence matches the requested opportunity and a literal true", async () => {
+  await hegel.testAsync(async tc => {
+    const id = "006" + String(tc.draw(amount)).padStart(12, "0");
+    const requested = tc.draw(gs.booleans()) ? id : id + "AAA";
+    const deleted = tc.draw(gs.sampledFrom([true, false, "true", null]));
+    const matches = tc.draw(gs.booleans());
+    const connector = createSalesforceConnector({
+      getConnection: () => ({ instanceUrl: "https://example.my.salesforce.com", accessToken: "fixture" }),
+      fetchImpl: async input => {
+        const url = new URL(String(input));
+        assert.ok(url.pathname.endsWith("/queryAll"));
+        assert.ok(url.searchParams.get("q")?.includes("IN ('" + id + "AAA')"));
+        return Response.json({ records: [{ Id: matches ? id + "AAA" : "006999999999999AAA", IsDeleted: deleted }] });
+      },
+    });
+    assert.deepEqual(await connector.deletedOpportunityIds([requested, id + "BBB", "invalid"]), matches && deleted === true ? [requested] : []);
   }, settings);
 });
