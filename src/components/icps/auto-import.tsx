@@ -78,6 +78,11 @@ export function AutoImport({ icpKey, icpName, icpActive }: { icpKey: string; icp
           ? `${when}: finds new people who fit this ICP, at companies in and outside your CRM, and ${review === "hold" ? "holds them for your review" : "adds them straight in"}.`
           : `Keep bringing in new people who fit this ICP, at companies in and outside your CRM. Free sources; ${review === "add" ? "they are added straight in" : "nothing is added until you review it"}.`}
       </p>
+      {on && icpActive && rule.nextSlotAt && (
+        <p className="text-xs text-muted-foreground">
+          Next run {new Date(rule.nextSlotAt).toLocaleString("en-US", { timeZone: states.timezone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} ({states.timezone})
+        </p>
+      )}
       {rule && (
         <div className="flex flex-wrap items-center gap-3 text-xs">
           {on && states.canToggle && (

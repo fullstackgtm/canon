@@ -16,6 +16,7 @@ import { entryOrigin } from "../convex/lib/automations.ts";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
 import { accessOf } from "../convex/lib/access.ts";
 import { localTime } from "../convex/lib/linkedin/limits.ts";
+import { gapKey } from "../convex/lib/icpGap.ts";
 import { emptySpec } from "../convex/lib/icps.ts";
 import { editFixture } from "./partyEditFixture.ts";
 
@@ -32,7 +33,7 @@ const companies = new Map<string, Record<string, unknown>>();
 const contacts = new Map<string, { id: string; accountId: string }>();
 const lookups: Array<{ userId: string; accountId: string; contactId: string; maxCredits: number }> = [];
 const companyReads: Array<{ id: unknown; userIds: string[] }> = [];
-const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts", "icpAutoImport.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {
+const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts", "icpAutoImport.ts", "icps.ts", "icpFills.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; }, agentClientOf: async () => agentClient,
   }),
@@ -301,6 +302,8 @@ test("an ICP slot and dry run select only matching active workspace ICPs, and a 
   await automations.sweep.handler(w.ctx, {});
   const work = w.scheduled.find((s) => s.ref === "internal.automations.icpSlot");
   assert.ok(work);
+  // A role preview changes the viewer, never a scheduled rule's principal.
+  await w.db.insert("accessPreviews", { orgId: ORG, userId: RILEY, asUserId: AVERY, expiresAt: Date.now() + 60_000 });
   await automations.icpSlot.handler(w.ctx, work.args);
   await automations.icpSlot.handler(w.ctx, work.args);
   assert.deepEqual(runs(w).map((r) => r.icpKey), [a, b]);
@@ -343,7 +346,12 @@ test("an admin or their agent toggles an ICP default, and resuming keeps its app
   // Only a rule that imports is the ICP's own: a notice-only rule on the same ICP isn't, and a broader import rule
   // that already covers an ICP stops the switch from adding a second one beside it.
   const other = await insertIcp(w, "Fintech");
-  await rule(w, { ...ICP_IMPORT, name: "Email only", conditions: [{ field: "id", op: "eq", value: other }], actions: [{ kind: "notify_email", to: { kind: "member", userId: RILEY }, subject: "New ICP", message: "Hi" }] });
+  const { ruleId: email } = await rule(w, { ...ICP_IMPORT, name: "Email only", conditions: [{ field: "id", op: "eq", value: other }], actions: [{ kind: "notify_email", to: { kind: "member", userId: RILEY }, subject: "New ICP", message: "Hi" }] });
+  await automations.setStatus.handler(w.ctx, { id: email, status: "paused" });
+  await inPerson(w, await withQuinn(w));
+  const owner = (await w.db.get(email))?.actsAs;
+  await automations.setStatus.handler(w.ctx, { id: email, status: "active" });
+  assert.equal((await w.db.get(email))?.actsAs, owner);
   await rule(w, { ...ICP_IMPORT, name: "Every ICP", conditions: [] });
   const states = await M["icpAutoImport.ts"].states.handler(w.ctx, {});
   assert.equal(states.rules.some((r: { key: string }) => r.key === other), false);
@@ -356,7 +364,57 @@ test("an admin or their agent toggles an ICP default, and resuming keeps its app
   assert.equal(await set(true), ruleId);
 });
 
-test("Import people gates on the current market, approver role, and shared fill capacity before starting a staged job once", async () => {
+test("signup adoption never recreates a deleted rule or reconsiders an ineligible claimant", async () => {
+  for (const role of ["admin", "manager"]) {
+    const w = workspace({ role });
+    const sessionId = await w.db.insert("researchSessions", {
+      claimedByUserId: RILEY, claimedByOrgId: ORG, domain: "sample.test", createdAt: 1, signupAutoImport: "pending",
+      icp: { firmographics: { geos: ["us"] }, persona: {} },
+    });
+    await w.db.insert("organizations", { _id: ORG, createdAt: 2, signupInvestigation: { state: "pending", sessionId } });
+    const ctx = { ...w.ctx, runMutation: async (_ref: unknown, args: unknown) => M["icpAutoImport.ts"].enableAtSignup.handler(w.ctx, args) };
+    const adopt = () => M["icps.ts"].adoptResearch.handler(ctx, { orgId: ORG, sessionId });
+    await adopt();
+    if (role === "admin") {
+      const [created] = rules(w);
+      assert.equal(created.actsAs, RILEY);
+      assert.equal(new Date(created.nextSlotAt).getUTCHours(), 6);
+      const delay = created.nextSlotAt - created.createdAt;
+      assert.ok(delay >= 18 * 3_600_000 && delay < 42 * 3_600_000);
+      await w.db.delete(created._id);
+    } else await w.db.patch(RILEY, { role: "admin" });
+    await adopt();
+    assert.equal(rules(w).length, 0);
+  }
+});
+
+test("losing automation rights pauses an ICP import once and the admin who resumes owns the next run", async () => {
+  const w = workspace();
+  const icpKey = await insertIcp(w, "Software");
+  const other = await withQuinn(w);
+  const { ruleId } = await rule(w, ICP_IMPORT);
+  await w.db.patch(ruleId, { nextSlotAt: Date.now() - 1 });
+  await automations.sweep.handler(w.ctx, {});
+  const slot = w.scheduled.find(s => s.ref === "internal.automations.icpSlot")!;
+  await w.db.patch(RILEY, { role: "manager" });
+  await automations.icpSlot.handler(w.ctx, slot.args);
+  await automations.icpSlot.handler(w.ctx, slot.args);
+  assert.equal((await w.db.get(ruleId))?.status, "paused");
+  assert.deepEqual(w.db.rows("notifications").map(n => n.userId), [other]);
+  assert.equal(runs(w).length, 0);
+  await inPerson(w, other);
+  await automations.setStatus.handler(w.ctx, { id: ruleId, status: "active" });
+  await automations.runIcpNow.handler(w.ctx, { ruleId });
+  assert.deepEqual(runs(w).map(r => [r.icpKey, r.actsAs]), [[icpKey, other]]);
+  const runId = runs(w)[0]._id;
+  const { icpJob } = await automations.step.handler(w.ctx, { runId });
+  await w.db.patch(other, { role: "rep" });
+  await automations.runIcpImportJob.handler(w.ctx, { runId, claim: icpJob });
+  assert.equal((await w.db.get(ruleId))?.status, "paused");
+  assert.equal(w.db.rows("stagedRuns").length, 0);
+});
+
+test("Import people checks the market, waits for capacity and skips an open review", async () => {
   const w = workspace();
   const icpKey = await insertIcp(w, "Software", { narrow: false });
   const persona = await w.db.insert("icpNodes", { orgId: ORG, kind: "persona", icpId: icpKey, name: "Sales", query: "dept:sales -title:intern" });
@@ -377,9 +435,7 @@ test("Import people gates on the current market, approver role, and shared fill 
   };
   let current = claim;
   const execute = () => automations.runIcpImportJob.handler(ctx, { runId, claim: current });
-  await w.db.patch(RILEY, { role: "rep" });
-  await assert.rejects(execute, /may no longer import records/);
-  await w.db.patch(RILEY, { role: "manager" });
+
   await assert.rejects(execute, /industry, company size or country/);
   const spec = emptySpec();
   spec.market.countries = ["us"];
@@ -403,7 +459,22 @@ test("Import people gates on the current market, approver role, and shared fill 
   assert.equal(w.db.rows("backgroundJobs").length, 4);
   assert.equal(runs(w)[0].steps[0].importJobId, staged.jobId);
   assert.equal(runs(w)[0].status, "done");
-  const tasks = w.scheduled.filter((s) => s.ref === "internal.populateActions.runTask").map(({ args }) => args.task as { source: string });
+  for (const state of ["collecting", "ready"]) {
+    if (state === "ready") await w.db.patch(String(staged.jobId), { status: "completed", fillPlan: undefined });
+    await w.db.patch(staged._id, { state });
+    await automations.runIcpNow.handler(ctx, { ruleId });
+    const next = runs(w).at(-1)!;
+    const { icpJob } = await automations.step.handler(ctx, { runId: next._id });
+    await automations.runIcpImportJob.handler(ctx, { runId: next._id, claim: icpJob });
+    assert.deepEqual([next.status, next.steps[0].importJobId], ["skipped", staged.jobId]);
+  }
+  const gapCheck = { key: gapKey(spec), at: Date.now(), market: 200, tam: 0, outcome: "filling" };
+  const gap = () => M["icpFills.ts"].startGapFill.handler(ctx, { orgId: ORG, icpId: icpKey, gapCheck });
+  assert.equal(await gap(), null);
+  await w.db.patch(staged._id, { state: "discarded" });
+  assert.ok(await gap());
+  assert.equal(await gap(), null);
+  const tasks = w.scheduled.filter((s) => s.ref === "internal.populateActions.runTask" && s.args.jobId === staged.jobId).map(({ args }) => args.task as { source: string });
   assert.deepEqual(tasks.map((task) => task.source), ["quickenrich", "quickenrich"]);
 });
 

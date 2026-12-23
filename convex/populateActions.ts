@@ -48,9 +48,9 @@ import { phasesOf } from "./lib/jobPhases";
 import { acceptable, paidProvider } from "./lib/paidProviders";
 import { MICRO, creditsPerRecord } from "./lib/creditPacks";
 import type { Market, Persona } from "./lib/addRecords";
-import { createStagedRun, readyRun, stagePage } from "./staging";
-import { cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill } from "./lib/fillRecovery";
-import { isFillJob } from "./lib/runs";
+import { checkImporter } from "./automations";
+import { createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
+import { MAX_JOB_MS, MAX_RUNNING, canProgress, runningFills, cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill, staleForNotice } from "./lib/fillRecovery";
 
 export type PopulateTask =
   | { kind: "people"; source: "leadsforge"; query: LeadsforgeFilters }
@@ -74,8 +74,6 @@ const SESSION_PUBLISH_MS = 20_000;
 const QE_QUOTA_FLOOR = 500;
 /** A paced call waits in its action for a slot this close; a later slot reschedules the task instead. */
 const SLOT_WAIT_MS = 5_000;
-/** Stop waiting for free allowances this long after the job started. */
-const MAX_JOB_MS = 24 * 60 * 60 * 1000;
 
 /** The treg provider a task spends, and how far apart its sibling tasks start. */
 function providerOf(task: PopulateTask): { provider: string; staggerMs: number } {
@@ -178,7 +176,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
     // The job's deadline holds whatever the provider is doing: a source that keeps
     // refusing would otherwise be retried after every pause, forever.
     if (now - job.startedAt >= MAX_JOB_MS) {
-      const error = args.waitedForSource ? "timeout" : job.counters?.waiting_credits ? "credits" : "processing";
+      const error = job.fillPlan?.ruleId ? "rule_timeout" : args.waitedForSource ? "timeout" : job.counters?.waiting_credits ? "credits" : "processing";
       await recordAndMaybeFinish(ctx, { ...base, abandoned: true, error });
       return null;
     }
@@ -291,7 +289,11 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         // Every job shares one QuickEnrich call rate: wait for this call's slot, or come back when it is far off.
         const slot = args.slot !== undefined && Date.now() - args.slot < 2_000
           ? args.slot
-          : await withRetry(() => ctx.runMutation(internal.populateActions.takeSlot, { provider }));
+          : await withRetry(() => ctx.runMutation(internal.populateActions.takeSlot, { provider, jobId: args.jobId }));
+        if (slot < 0) {
+          await wait(ctx, args, job.startedAt + MAX_JOB_MS, provider, Date.now() + 2 * 60_000, "queue");
+          return null;
+        }
         if (slot - Date.now() > SLOT_WAIT_MS) {
           await ctx.scheduler.runAt(slot, internal.populateActions.runTask, { ...args, slot });
           return null;
@@ -333,7 +335,9 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         if (staged) {
           // Held for review: nothing reaches the CRM until a selection is approved (staging.ts).
           const guessed = new Set(recs.derivedNames);
-          await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts, args.fillAttempt ?? 0);
+          const kept = await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts, args.fillAttempt ?? 0, !!staged.newRows);
+          recs.accounts = kept;
+          recs.derivedNames = kept.filter(a => a.nameGuessed).map(a => a.domain);
         } else {
           // Accounts first: contacts attach to their account by domain.
           await checkCall(ctx, { ...args, saving: true });
@@ -395,7 +399,7 @@ type TaskArgs = { waitedForSource?: boolean; fillAttempt?: number; sessionId?: I
 /** Re-run this task once the provider's pause ends (with jitter, so waiting tasks don't stampede). */
 async function wait(ctx: ActionCtx, args: TaskArgs, deadline: number, provider: string, until: number, reason: string) {
   const at = Math.min(deadline, until + Math.floor(Math.random() * 60_000));
-  await ctx.scheduler.runAt(at, internal.populateActions.runTask, { ...args, attempt: 0, waitedForSource: reason !== OUT_OF_CREDITS && reason !== "workspace_credit_cap" });
+  await ctx.scheduler.runAt(at, internal.populateActions.runTask, { ...args, attempt: reason === "queue" ? args.attempt : 0, waitedForSource: reason !== OUT_OF_CREDITS && reason !== "workspace_credit_cap" });
   await withRetry(() => ctx.runMutation(internal.populateActions.markWaiting, { jobId: args.jobId, provider, until: at, reason }));
 }
 
@@ -895,11 +899,17 @@ async function sleepUntil(at: number) {
   if (ms > 0) await new Promise((r) => setTimeout(r, ms));
 }
 
+// Only kept companies enter the name queue. Its size and progress do not belong in shared jobs.
+function newOnlyFill(job: Doc<"backgroundJobs">) {
+  return job.fillPlan?.staged && job.fillPlan.ruleId !== undefined;
+}
+
 export const addNames = internalMutation({
   args: { jobId: v.id("backgroundJobs"), names: v.number() },
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
     if (!job || job.status !== "processing") return null;
+    if (newOnlyFill(job)) return ctx.db.patch(a.jobId, { updatedAt: Date.now() });
     const counters = { ...(job.counters ?? {}), names: (job.counters?.names ?? 0) + a.names };
     await ctx.db.patch(a.jobId, { counters, detail: progressOf(counters), phases: phasesOf(counters, Date.now()), updatedAt: Date.now() });
     return null;
@@ -953,13 +963,18 @@ export const pause = internalMutation({
 /** Reserve the next call slot for a rate-limited provider (shared by every job). */
 export const takeSlot = internalMutation({
   /** `notAfter`: refuse (without reserving) a slot that would start later than this. */
-  args: { provider: v.string(), count: v.optional(v.number()), notAfter: v.optional(v.number()) },
+  args: { provider: v.string(), count: v.optional(v.number()), notAfter: v.optional(v.number()), jobId: v.optional(v.id("backgroundJobs")) },
   handler: async (ctx, args): Promise<number> => {
     const now = Date.now();
     const row = await ctx.db.query("providerPacing").withIndex("by_provider", (q) => q.eq("provider", args.provider)).unique();
     const { at, next, intervalMs } = nextSlot(row?.nextSlotAt, now, CALLS_PER_MIN[args.provider] ?? 60, args.count ?? 1);
+    // Rule pages can occupy two seconds ahead, leaving the next signup at most one more interval behind them.
+    const job = args.jobId && await ctx.db.get(args.jobId);
+    const notAfter = job?.fillPlan?.ruleId
+      ? Math.min(now + 2_000, job.startedAt + MAX_JOB_MS - 1, args.notAfter ?? Infinity)
+      : args.notAfter;
     // A caller that can't use the slot in time leaves the shared queue where it was.
-    if (args.notAfter !== undefined && at + ((args.count ?? 1) - 1) * intervalMs > args.notAfter) return -at;
+    if (notAfter !== undefined && at + ((args.count ?? 1) - 1) * intervalMs > notAfter) return -at;
     if (row) await ctx.db.patch(row._id, { nextSlotAt: next, updatedAt: now });
     else await ctx.db.insert("providerPacing", { provider: args.provider, pausedUntil: 0, strikes: 0, nextSlotAt: next, updatedAt: now });
     return at;
@@ -1062,11 +1077,14 @@ export const markWaiting = internalMutation({
     if ((c.waitingUntil ?? 0) >= a.until && (c[key] ?? 0) >= a.until) return null;
     c.waitingUntil = Math.max(c.waitingUntil ?? 0, a.until);
     c[key] = Math.max(c[key] ?? 0, a.until);
+    if (a.provider === "name lookup" && newOnlyFill(job)) return ctx.db.patch(a.jobId, { counters: c, updatedAt: Date.now() });
     const mins = Math.max(1, Math.round((a.until - Date.now()) / 60_000));
     if (a.reason === OUT_OF_CREDITS || a.reason === "workspace_credit_cap") c.waiting_credits = 1;
+    const progress = newOnlyFill(job) ? "Daily import in progress" : progressOf(c);
     await ctx.db.patch(a.jobId, {
       counters: c,
-      detail: a.reason === "workspace_credit_cap" ? `${progressOf(c)} · monthly workspace credit cap: waiting for next month or an admin to raise it` : a.reason === OUT_OF_CREDITS ? `${progressOf(c)} · out of credits: buy more in Settings → Billing & usage and the run continues` : `${progressOf(c)} · waiting about ${mins} min for ${/budget_unavailable/.test(a.reason) ? `treg to confirm ${a.provider}'s budget` : `${a.provider}'s ${/rate|429/.test(a.reason) ? "rate limit" : "free allowance"} to reset`}`,
+      detail: a.reason === "queue" ? `${progress} · waiting about ${mins} min for a search slot`
+        : a.reason === "workspace_credit_cap" ? `${progress} · monthly workspace credit cap: waiting for next month or an admin to raise it` : a.reason === OUT_OF_CREDITS ? `${progress} · out of credits: buy more in Settings → Billing & usage and the run continues` : `${progress} · waiting about ${mins} min for ${/budget_unavailable/.test(a.reason) ? `treg to confirm ${a.provider}'s budget` : `${a.provider}'s ${/rate|429/.test(a.reason) ? "rate limit" : "free allowance"} to reset`}`,
       phases: phasesOf(c, Date.now()),
       updatedAt: Date.now(),
     });
@@ -1199,8 +1217,11 @@ export const recordTask = internalMutation({
       // A paid page that ran means credits were there: any wait for them is over.
       if (task.kind === "people" && task.source === "paid" && !a.abandoned) delete c.waiting_credits;
     }
-    if (a.names) add("names", a.names);
-    if (a.namesQueued) add("namesQueued", a.namesQueued);
+    const newOnly = newOnlyFill(job);
+    if (!newOnly) {
+      if (a.names) add("names", a.names);
+      if (a.namesQueued) add("namesQueued", a.namesQueued);
+    }
     if (failure) add("failed", 1);
     if (a.abandoned) add("abandoned", 1);
     if (a.skipped) add("skipped", 1);
@@ -1235,7 +1256,7 @@ export const recordTask = internalMutation({
     if (publish) c.sessionPublishedAt = now;
     await ctx.db.patch(a.jobId, {
       counters: c,
-      detail: finished ? "Counting your new records…" : `${progressOf(c)}${c.waitingUntil ? ` · ${waitingNote(c.waitingUntil, now)}` : ""}`,
+      detail: newOnly ? "Daily import in progress." : finished ? "Counting your new records…" : `${progressOf(c)}${c.waitingUntil ? ` · ${waitingNote(c.waitingUntil, now)}` : ""}`,
       phases: phasesOf(c, now),
       updatedAt: now,
       ...(failure ? { fillErrors: { ...job.fillErrors, [key]: failure } } : {}),
@@ -1251,26 +1272,41 @@ export const finishJob = internalMutation({
   args: { jobId: v.id("backgroundJobs"), sessionId: v.optional(v.id("researchSessions")), accounts: v.optional(v.number()), contacts: v.optional(v.number()) },
   handler: async (ctx, a) => {
     const job = await ctx.db.get(a.jobId);
-    if (!job || job.status !== "processing") return null;
-    const c = job.counters ?? {};
-    if ((c.pending ?? 0) > 0 && !c.stoppedByUser) return null;
+    if (!job) return null;
+    const now = Date.now();
+    if (job.status === "failed" && job.fillPlan?.retryAt && !canProgress(job, now)) {
+      await notifyFailure(ctx, job);
+      await cancelRetry(ctx, job);
+      return null;
+    }
+    if (job.status !== "processing") return null;
+    const c = { ...job.counters };
+    if (c.pending > 0 && !c.stoppedByUser) {
+      if (canProgress(job, now)) return null;
+      c.abandoned = c.pending;
+      c.pending = 0;
+    }
     const org = await ctx.db.get(job.orgId);
     if (!org || org.clerkDeletedAt !== undefined) {
       await ctx.db.patch(a.jobId, { status: "completed", detail: "Workspace deleted.", completedAt: Date.now(), error: undefined, fillPlan: undefined, fillKey: undefined });
       return null;
     }
+    const quiet = staleForNotice(job, now);
     const staged = await readyRun(ctx, a.jobId);
-    const now = Date.now();
-    const result = await settleFill(ctx, job, staged, now);
+    const result = await settleFill(ctx, { ...job, counters: c }, staged, now);
     const { status } = result;
+    if (staged && !result.fillPlan) {
+      const incomplete = c.stopped || c.searchFailures || c.failed || c.skipped || c.abandoned || c.capped || c.waiting_credits;
+      await finishIcpReview(ctx, staged, status === "completed" && !incomplete, result.detail, quiet ? undefined : job.fillPlan?.actsAs);
+    }
     await ctx.db.patch(a.jobId, {
-      status, detail: result.detail, fillPlan: result.fillPlan,
+      status, counters: c, detail: staged?.run.newRows && status === "completed" ? "Daily import finished." : result.detail, fillPlan: result.fillPlan,
       phases: phasesOf(c, now, status, result.people),
       error: status === "failed" ? result.detail : undefined,
       updatedAt: now, completedAt: now,
     });
     const sessionId = job.fillPlan?.sessionId ?? a.sessionId;
-    if (!staged && sessionId && (await ctx.db.get(sessionId))?.claimedByOrgId === job.orgId) {
+    if (!quiet && !staged && sessionId && (await ctx.db.get(sessionId))?.claimedByOrgId === job.orgId) {
       await ctx.db.patch(sessionId, { contactsNote: result.detail, contactsSampled: result.people,
         ...(!job.fillStarter && (result.people || c.accounts) ? { signupAddedRecords: true } : {}), updatedAt: now });
     }
@@ -1388,13 +1424,16 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
   }
   // The retry plan is cleared on the last attempt. Keep the route back to the search.
   const fillOrigin = args.icpKey || (sessionId && !stage) ? "icp"
-    : stage && starter && !sessionId ? (roots.some(root => root.kind === "accounts") ? "accounts" : "people")
+    : stage && starter ? (roots.some(root => root.kind === "accounts") ? "accounts" : "people")
     : undefined;
   const jobId = await ctx.db.insert("backgroundJobs", {
     orgId, kind: "contact_sweep", title, detail, fillStarter: starter, fillOrigin, href: "/dashboard/contacts", phases: [],
     status: "processing", startedAt: now, updatedAt: now,
   });
-  if (stage) await createStagedRun(ctx, { jobId, orgId, title });
+  if (stage) await createStagedRun(ctx, {
+    jobId, orgId, title, icpKey: args.icpKey,
+    ...(args.ruleId ? { newRows: { accounts: 0, contacts: 0 } } : {}),
+  });
   if (capMicro === undefined && freeRoots(roots)) {
     await registerFill(ctx, jobId, orgId, {
       roots, staged: !!stage, sessionId, starter, attempt: 0,
@@ -1416,8 +1455,7 @@ export async function startFreePopulation(ctx: MutationCtx, input: { query: stri
   const query = freePopulationQuery(input.query);
   const fake = fakeModel();
   if (!fake && !process.env.TREG_TOKEN) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
-  const jobs = await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId).gte("startedAt", Date.now() - MAX_JOB_MS)).order("desc").take(51);
-  if (jobs.length > 50 || jobs.filter((j) => isFillJob(j) && j.status === "processing").length >= 3) throw new ConvexError("Three fills are already running, or the running-fill census is incomplete. Wait for one to finish.");
+  if (await runningFills(ctx, user.orgId, true) >= MAX_RUNNING) throw new ConvexError("Three fills are already running. Wait for one to finish.");
   const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
   if (!session) throw new ConvexError("This free population needs a claimed signup research session.");
   const jobId = await initPopulationJob(ctx, {
@@ -1462,8 +1500,12 @@ export const restartFill = internalMutation({
     const memberId = plan.actsAs ?? plan.starter;
     const member = memberId && await memberInOrg(ctx, memberId, job.orgId);
     const rule = plan.ruleId && await ctx.db.get(plan.ruleId);
+    if (rule?.orgId === job.orgId && rule.status === "active" && plan.actsAs === (rule.actsAs ?? rule.createdBy)
+        && !await checkImporter(ctx, rule, plan.actsAs)) {
+      return cancelRetry(ctx, job);
+    }
     const fake = plan.roots.every(root => root.source === "quickenrich" && root.transport === "fake");
-    if (job.counters?.cap_micro !== undefined || job.counters?.notFree || job.counters?.stoppedByUser ||
+    if (!canProgress(job, now) || job.counters?.cap_micro !== undefined || job.counters?.notFree || job.counters?.stoppedByUser ||
         !freeRoots(plan.roots) || !(fake ? fakeModel() : tregKey("people.search")) ||
         (memberId && (!member || !can(member, plan.strategy ? "strategy.edit" : "imports.run"))) ||
         (plan.ruleId && (!rule || rule.orgId !== job.orgId || rule.status !== "active" || (rule.actsAs ?? rule.createdBy) !== plan.actsAs)) ||
@@ -1474,9 +1516,7 @@ export const restartFill = internalMutation({
       await cancelRetry(ctx, job);
       return;
     }
-    const running = await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_kind_and_status_and_startedAt", q =>
-      q.eq("orgId", job.orgId).eq("kind", "contact_sweep").eq("status", "processing").gte("startedAt", now - MAX_JOB_MS)).take(3);
-    if (running.length >= 3) return deferRetry(ctx, job, args.giveUpAt);
+    if (await runningFills(ctx, job.orgId, !!plan.starter && !plan.ruleId) >= MAX_RUNNING) return deferRetry(ctx, job, args.giveUpAt);
     if (run) await ctx.db.patch(run._id, { state: "collecting" });
     // Keep the task sequence monotonic across attempts. Old completion receipts remain valid.
     const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, fillAttempt: plan.attempt + 1, nextTaskId: job.counters?.nextTaskId ?? 0 };

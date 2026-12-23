@@ -5,7 +5,7 @@ import { creditMonth, MICRO } from "../convex/lib/creditPacks.ts";
 
 const user = { _id: "user", orgId: "org", role: "admin" };
 const spec = { market: { industries: ["software development"], countries: [], employeeBands: [] }, persona: { titles: ["Django developer"], levels: [], departments: [] }, exclude: { industries: [], countries: [], titles: [] } };
-const modules = loadConvex(["researchSessions.ts", "tamInvestigations.ts", "marketSources.ts", "credits.ts", "tamInvestigationWorker.ts"], {
+const modules = loadConvex(["researchSessions.ts", "tamInvestigations.ts", "marketSources.ts", "credits.ts", "tamInvestigationWorker.ts", "staging.ts"], {
   "lib.ts": (real) => ({ ...real, requireUser: async () => user, requireCap: async () => user, getCurrentUser: async () => user, agentClientOf: async () => null }),
   "permissions.ts": (real) => ({ ...real, accessFor: async () => ({ role: "admin", rules: {} }) }),
   "lib/access.ts": (real) => ({ ...real, refuseNarrowed: () => undefined }),
@@ -73,9 +73,20 @@ test("free-only holds refuse bought credits and signup pauses until explicit con
   const id = await m["tamInvestigations.ts"].afterImport.handler(ctx, { sessionId: "first" });
   await m["tamInvestigations.ts"].planned.handler(ctx, { investigationId: id, sources: [{ kind: "people_phrase", ref: "Django developer", label: "Developers", estimatedCompanies: 100 }], note: "No directories found." });
   assert.equal((await db.get(id))!.status, "paused_at_cap");
+  const block = m["staging.ts"].heldImportBlock as unknown as (ctx: unknown, org: string, key: string) => Promise<unknown>;
+  // Even a full page of paused investigations leaves the daily search free to run.
+  for (let i = 0; i < 4; i++) {
+    const jobId = await db.insert("backgroundJobs", { orgId: "org", status: "pending" });
+    await db.insert("stagedRuns", { orgId: "org", jobId, icpKey: "icp", state: "collecting" });
+  }
+  await m["staging.ts"].expire.handler(ctx, {});
+  assert.equal(await block(ctx, "org", "icp"), null);
   assert.equal((await db.get("org"))!.creditBalanceMicro, 1000 * MICRO);
   await m["tamInvestigations.ts"].start.handler(ctx, { investigationId: id });
   assert.deepEqual([(await db.get(id))!.status, (await db.get(id))!.freeOnly, (await db.get("org"))!.creditBalanceMicro], ["running", false, 900 * MICRO]);
+  await m["tamInvestigations.ts"].stop.handler(ctx, { investigationId: id });
+  assert.equal(await block(ctx, "org", "icp"), null);
+  assert.equal(await block(ctx, "org", "another"), null);
 });
 
 test("signup starts without a click, reserves remaining free balance and never exceeds its cap", async () => {
@@ -96,6 +107,16 @@ test("signup starts without a click, reserves remaining free balance and never e
   const other = await db.insert("tamCandidates", { investigationId: id, orgId: "org", name: "Other shop", state: "found", keys: {}, sources: [] });
   await m["tamInvestigations.ts"].resolved.handler(resolving, { investigationId: id, candidateId: other, step: 1, domain: "other.example" });
   assert.deepEqual([(await db.get(id))!.status, (await db.get(id))!.spentCredits, (await db.get("org"))!.creditBalanceMicro], ["paused_at_cap", 1, 1000 * MICRO]);
+  const [review] = db.rows("stagedRuns");
+  const before = Date.now();
+  await db.patch(review.jobId as string, { startedAt: before - 16 * 86_400_000 });
+  await db.patch(review._id, { expiresAt: before - 2 * 86_400_000 });
+  await m["tamInvestigations.ts"].start.handler(ctx, { investigationId: id });
+  const block = m["staging.ts"].heldImportBlock as unknown as (ctx: unknown, org: string, key: string) => Promise<unknown>;
+  assert.ok(await block(ctx, "org", "icp"));
+  await m["tamInvestigations.ts"].stop.handler(ctx, { investigationId: id });
+  assert.ok(await block(ctx, "org", "icp"));
+  assert.ok(Number((await db.get(review._id))?.expiresAt) >= before + 14 * 86_400_000);
 });
 
 test("refused and empty directory searches schedule planning once, pinned to the signup run", async () => {

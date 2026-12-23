@@ -7,7 +7,7 @@
  * runs are dropped after STAGED_TTL_MS.
  */
 import { callState } from "./lib/providers/treg";
-import { cancelRetry, fillStatus } from "./lib/fillRecovery";
+import { MAX_JOB_MS, FILL_GRACE_MS, canProgress, cancelRetry, fillStatus } from "./lib/fillRecovery";
 import { discoverySource } from "./lib/tam/investigationValidator";
 import { unionSources, type CandidateSource } from "./lib/tam/dedupe";
 import { can } from "./lib/capabilities";
@@ -15,8 +15,9 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
-import { accessFor } from "./permissions";
+import { getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { notifyMembers } from "./lib/notifications";
+import { accessAs, accessFor } from "./permissions";
 import { lockedFields, mayUpsertPeople, narrowsReads, scopeFor, seesEveryRecord, type Access } from "./lib/access";
 import { importWriteError, requireImportAccess } from "./lib/csvImportAccess";
 import { clientFor } from "./records";
@@ -87,10 +88,9 @@ async function readCells(ctx: QueryCtx | MutationCtx, jobId: Id<"backgroundJobs"
  * Whether the viewer may see which staged records the CRM already has (CP14).
  * A record is marked `existing` against the whole register, so it tells that
  * a company or person exists: only a viewer who sees all of them is told.
- * Everyone else reviews the run as if every record were new.
+ * Other viewers see ordinary runs without that flag and cannot read new-only runs.
  */
-async function knowsExisting(ctx: QueryCtx, user: Doc<"users">): Promise<boolean> {
-  const access = await accessFor(ctx, user);
+export function knowsExisting(access: Access): boolean {
   return seesEveryRecord(access, "account") && seesEveryRecord(access, "contact");
 }
 
@@ -117,9 +117,42 @@ export const create = internalMutation({
   handler: createStagedRun,
 });
 
-export async function createStagedRun(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string }) {
+export async function heldImportBlock(ctx: MutationCtx, orgId: Id<"organizations">, icpKey: string) {
   const now = Date.now();
-  await ctx.db.insert("stagedRuns", { ...a, state: "collecting", createdAt: now, expiresAt: now + STAGED_TTL_MS });
+  const open = (state: "collecting" | "ready" | "approving") => ctx.db.query("stagedRuns")
+    .withIndex("by_orgId_and_icpKey_and_state", q => {
+      const key = q.eq("orgId", orgId).eq("icpKey", icpKey).eq("state", state);
+      return state === "ready" ? key.gt("expiresAt", now) : key;
+    });
+  for (const run of await open("approving").order("desc").take(5)) {
+    const job = run.approval && await ctx.db.get(run.approval.jobId);
+    if (job?.orgId === orgId && canProgress(job, now)) return { jobId: run.jobId, reason: "An import for this ICP is being approved." };
+  }
+  // A paused investigation stays collecting alongside a fill. Settle lost tasks before checking for partial results.
+  for (const run of await open("collecting").order("desc").take(5)) {
+    const job = await ctx.db.get(run.jobId);
+    if (!job || job.orgId !== orgId) continue;
+    if (canProgress(job, now)) return { jobId: run.jobId, reason: "An import for this ICP is still running." };
+    if (job.status === "processing" && job.fillOrigin) await ctx.runMutation(internal.populateActions.finishJob, { jobId: run.jobId });
+  }
+  const ready = await open("ready").take(5);
+  for (const run of ready) {
+    const job = await ctx.db.get(run.jobId);
+    if (!job?.fillPlan?.retryAt) return { jobId: run.jobId, reason: "An import for this ICP is waiting for review." };
+    if (canProgress(job, now)) return { jobId: run.jobId, reason: "An import for this ICP is waiting to retry." };
+    if (job.orgId === orgId) await ctx.runMutation(internal.populateActions.finishJob, { jobId: run.jobId });
+  }
+  if (ready.length > 4) return { reason: "Earlier imports are still being checked." };
+  const signup = await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_staged_and_strategy_and_sessionId", q =>
+    q.eq("orgId", orgId).eq("fillPlan.staged", false).eq("fillPlan.strategy", undefined).gt("fillPlan.sessionId", undefined)).first();
+  return signup && canProgress(signup, now) ? { jobId: signup._id, reason: "The signup import is still in progress." } : null;
+}
+
+export async function createStagedRun(ctx: MutationCtx, a: {
+  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; newRows?: { accounts: number; contacts: number };
+}) {
+  const now = Date.now();
+  await ctx.db.insert("stagedRuns", { ...a, icpKey: a.icpKey ?? null, state: "collecting", createdAt: now, expiresAt: now + STAGED_TTL_MS });
   await ctx.db.patch(a.jobId, { href: `/dashboard/imports/${a.jobId}` });
   return null;
 }
@@ -151,18 +184,24 @@ async function existingKeys(client: RecordClient, ws: string, accounts: StageAcc
  * Stage one page of a fill: mark what the CRM already has, then add the page
  * to the run. Accounts first, as contacts take their company's dimensions.
  */
-export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number) {
+export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number, newOnly = false) {
   const found = await existingKeys(clientFor(ctx), ws, accounts, contacts);
   const rows = {
     accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.has(`a:${normDomain(a.domain)}`) })),
     contacts: contacts.map((c) => ({ ...c, existing: found.has(contactKey(c)) })),
   };
+  if (newOnly) {
+    rows.contacts = rows.contacts.filter(c => !c.existing);
+    const parents = new Set(rows.contacts.map(c => normDomain(c.accountDomain ?? "")));
+    rows.accounts = rows.accounts.filter(a => !a.existing || parents.has(a.domain));
+  }
   // One mutation per slice keeps each well inside a transaction's limits.
   for (let i = 0; i < Math.max(rows.accounts.length, rows.contacts.length); i += 200) {
     await withRetry(() => ctx.runMutation(internal.staging.addBatch, {
       jobId, fillAttempt, source, accounts: rows.accounts.slice(i, i + 200), contacts: rows.contacts.slice(i, i + 200),
     }));
   }
+  return rows.accounts;
 }
 
 /** Every page of a fill touches the same cells, so concurrent tasks conflict; a mutation that failed never committed. */
@@ -202,6 +241,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
   if (run?.state !== "collecting") return null;
   if (!await currentAttempt(ctx, a)) return null;
+  let accounts = 0, contacts = 0;
   for (const acc of a.accounts) {
     const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", acc.domain)).unique();
     const fields = {
@@ -217,6 +257,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     const dims = accountDims(fields, prior?.existing ?? acc.existing);
     const record = { ...defined(fields), ...dims };
     if (!prior) {
+      if (!acc.existing) accounts++;
       await ctx.db.insert("stagedRecords", { jobId: a.jobId, kind: "account", key: acc.domain, source: a.source, domain: acc.domain, ...record, cell: cellKey("account", dims) });
       await bumpCell(ctx, a.jobId, cellKey("account", dims), 1);
       continue;
@@ -246,12 +287,17 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     // A contact needs its company in the run: the CRM attaches it by domain.
     if (!company) continue;
     const dims = contactDims(dimsOf(company), c, c.existing);
+    if (!c.existing) contacts++;
     await ctx.db.insert("stagedRecords", {
       jobId: a.jobId, kind: "contact", key, source: a.source, ...dims,
       accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl }),
       cell: cellKey("contact", dims),
     });
     await bumpCell(ctx, a.jobId, cellKey("contact", dims), 1);
+  }
+  // Count only inserts. Replayed pages and a truncated cell breakdown cannot change the answer.
+  if (run.newRows && (accounts || contacts)) {
+    await ctx.db.patch(run._id, { newRows: { accounts: run.newRows.accounts + accounts, contacts: run.newRows.contacts + contacts } });
   }
   return null;
 }
@@ -291,35 +337,87 @@ export async function readyRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", jobId)).unique();
   if (!run) return null;
   if (run.state === "collecting") await ctx.db.patch(run._id, { state: "ready" });
-  return totalsOf((await readCells(ctx, jobId)).cells);
+  const totals = totalsOf((await readCells(ctx, jobId)).cells);
+  const { accounts, contacts } = run.newRows ?? totals;
+  const needsReview = (run.state === "collecting" || run.state === "ready") && accounts + contacts > 0;
+  return { ...totals, run, needsReview };
 }
 
+export async function finishIcpReview(ctx: MutationCtx, staged: NonNullable<Awaited<ReturnType<typeof readyRun>>>, complete: boolean, detail: string, actsAs?: Id<"users">) {
+  const { run } = staged;
+  if (!run.icpKey || (run.state !== "collecting" && run.state !== "ready")) return;
+  const empty = !staged.needsReview;
+  let summary;
+  if (run.newRows) {
+    summary = complete ? detail : "Search incomplete. " + detail;
+    if (!empty && actsAs && !run.summary) {
+      await reviewNotice(ctx, run, actsAs, "Your daily import has new matches to review", complete ? "Review the matches before adding them to your CRM." : "The search was incomplete. Review the matches it found.");
+      await ctx.scheduler.runAfter(STAGED_TTL_MS / 2, internal.staging.remind, { id: run._id, actsAs });
+    }
+  }
+  await ctx.db.patch(run._id, { summary, ...(empty ? { state: "discarding" as const } : {}) });
+  if (empty) await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: run.jobId });
+}
+
+async function reviewNotice(ctx: MutationCtx, run: Doc<"stagedRuns">, id: Id<"users">, subject: string, message: string) {
+  const user = await memberInOrg(ctx, id, run.orgId);
+  if (!user || !knowsExisting(await accessAs(ctx, run.orgId, id, user.role))) return;
+  await notifyMembers(ctx, run.orgId, [id], {
+    source: { kind: "fill", jobId: run.jobId }, subject, message, link: "/dashboard/imports/" + run.jobId,
+  });
+}
+
+// The completion transaction schedules one mutation per review. No scan of the expiry queue.
+export const remind = internalMutation({
+  args: { id: v.id("stagedRuns"), actsAs: v.id("users") },
+  handler: async (ctx, { id, actsAs }) => {
+    const run = await ctx.db.get(id);
+    if (run?.state === "ready" && run.expiresAt > Date.now()) {
+      await reviewNotice(ctx, run, actsAs, "Your import is waiting for review", "New imports for this ICP wait until you finish this review. It is deleted 14 days after the import starts.");
+    }
+  },
+});
+
 // ───────────────────────────── Review ─────────────────────────────
+
+async function viewerRun(ctx: QueryCtx, jobId: Id<"backgroundJobs">) {
+  const user = await getCurrentUser(ctx);
+  if (!user) return null;
+  const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", jobId)).unique();
+  if (!run || run.orgId !== user.orgId || (run.icpKey && run.state === "ready" && run.expiresAt <= Date.now())) return null;
+  const access = await accessFor(ctx, user);
+  const knows = knowsExisting(access);
+  return run.newRows && !knows ? null : { run, user, knows, access };
+}
 
 /** A staged run for its review page: state, the fill's progress, and every cell. */
 export const run = query({
   args: { jobId: v.id("backgroundJobs") },
   handler: async (ctx, a) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return null;
-    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    if (!run || run.orgId !== user.orgId) return null;
+    const viewer = await viewerRun(ctx, a.jobId);
+    if (!viewer) return null;
+    const { run, user, knows, access } = viewer;
     const job = await ctx.db.get(a.jobId);
     const approvalJob = run.approval ? await ctx.db.get(run.approval.jobId) : null;
-    const access = await accessFor(ctx, user);
-    const knows = seesEveryRecord(access, "account") && seesEveryRecord(access, "contact");
     const { cells, truncated } = await readCells(ctx, a.jobId, knows);
+    const added = approvalJob?.counters?.added ?? approvalJob?.phases[0]?.done ?? 0;
+    const refused = approvalJob?.counters?.refused ?? 0;
+    const detail = run.newRows && approvalJob
+      ? approvalDetail({ added, refused }, approvalJob.status, approvalJob.error)
+      : approvalJob?.detail ?? null;
     return {
       title: run.title,
       state: run.state,
       createdAt: run.createdAt,
       expiresAt: run.expiresAt,
-      canDiscard: isManager(user) && !access.preview,
+      canDiscard: isManager(user) && !access.preview && (!run.newRows || !narrowsReads(access)),
       canApprove: isManager(user) && !access.preview && !narrowsReads(access),
       knowsExisting: knows,
-      fill: job ? { ...fillStatus(job), phases: job.phases } : null,
+      newOnly: knows && !!run.newRows,
+      emptySummary: knows && run.newRows && !run.newRows.accounts && !run.newRows.contacts ? run.summary : undefined,
+      fill: job ? { ...fillStatus(job), detail: run.summary ?? job.detail ?? null, phases: job.phases } : null,
       approval: run.approval
-        ? { jobId: run.approval.jobId, added: approvalJob?.phases[0]?.done ?? 0, refused: approvalJob?.counters?.refused ?? 0, planned: { accounts: run.approval.accounts, contacts: run.approval.contacts }, status: approvalJob?.status ?? null, detail: approvalJob?.detail ?? null, phases: approvalJob?.phases ?? [] }
+        ? { jobId: run.approval.jobId, added, refused, planned: { accounts: run.approval.accounts, contacts: run.approval.contacts }, status: approvalJob?.status ?? null, detail, phases: approvalJob?.phases ?? [] }
         : null,
       cells,
       truncated,
@@ -331,12 +429,10 @@ export const run = query({
 export const sample = query({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), selection: selectionValidator, limit: v.optional(v.number()) },
   handler: async (ctx, a) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return [];
-    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    if (!run || run.orgId !== user.orgId) return [];
+    const viewer = await viewerRun(ctx, a.jobId);
+    if (!viewer) return [];
+    const { knows } = viewer;
     const limit = Math.min(a.limit ?? 50, 100);
-    const knows = await knowsExisting(ctx, user);
     const selection = blindSelection(a.selection as Selection, knows);
     const out: Doc<"stagedRecords">[] = [];
     // Read through the cells the selection keeps, so a rare selection still finds its records.
@@ -369,13 +465,12 @@ const sampleRow = (r: Doc<"stagedRecords">, knows: boolean) => ({
 export const keywordPage = internalQuery({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()) },
   handler: async (ctx, a) => {
-    const user = await getCurrentUser(ctx);
-    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    if (!user || !run || run.orgId !== user.orgId) throw new ConvexError("This run is gone.");
+    const viewer = await viewerRun(ctx, a.jobId);
+    if (!viewer) return null;
+    const { knows } = viewer;
     const page = await ctx.db.query("stagedRecords")
       .withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", a.kind))
       .paginate({ numItems: KEYWORD_PAGE, cursor: a.cursor });
-    const knows = await knowsExisting(ctx, user);
     const rows = page.page.map((r) => ({ ...sampleRow(r, knows), cell: cellKey(a.kind, { ...dimsOf(r), existing: knows && r.existing }) }));
     return { rows, next: page.isDone ? null : page.continueCursor };
   },
@@ -410,7 +505,8 @@ export const countSelection = action({
     for (const kind of ["account", "contact"] as const) {
       let cursor: string | null = null;
       do {
-        const page: { rows: Array<SampleRow & { cell: string }>; next: string | null } = await ctx.runQuery(internal.staging.keywordPage, { jobId: a.jobId, kind, cursor });
+        const page: { rows: Array<SampleRow & { cell: string }>; next: string | null } | null = await ctx.runQuery(internal.staging.keywordPage, { jobId: a.jobId, kind, cursor });
+        if (!page) return { cells: [], sample: [] };
         for (const r of page.rows) {
           const text = { title: r.title ?? undefined, name: r.name ?? undefined, domain: r.domain ?? undefined };
           if (kind === "account" && text.domain) companies.set(text.domain, text);
@@ -452,6 +548,7 @@ export const approve = mutation({
   handler: async (ctx, a): Promise<{ approvalJobId: Id<"backgroundJobs"> }> => {
     const { user, run } = await managedRun(ctx, a.jobId);
     if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The fill is still running. Approve once it finishes." : "This run was already approved or discarded.");
+    if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
     // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
     const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
     const selection = a.selection;
@@ -466,9 +563,9 @@ export const approve = mutation({
     if (!totals.accounts && !totals.contacts) throw new ConvexError("The selection keeps nothing. Widen it, or discard the run.");
     const now = Date.now();
     const approvalJobId = await ctx.db.insert("backgroundJobs", {
-      orgId: run.orgId, kind: "contact_sweep", title: `Add ${fmt(totals.accounts)} accounts and ${fmt(totals.contacts)} contacts`,
+      orgId: run.orgId, kind: "contact_sweep", title: run.newRows ? "Add approved matches" : `Add ${fmt(totals.accounts)} accounts and ${fmt(totals.contacts)} contacts`,
       detail: "Adding the records you approved…", href: "/dashboard/contacts", status: "processing", startedAt: now, updatedAt: now,
-      phases: [{ key: "add", label: "Adding records", status: "processing", count: 0, done: 0, total: totals.accounts + totals.contacts }],
+      phases: [{ key: "add", label: "Adding records", status: "processing", ...(!run.newRows && { count: 0, done: 0, total: totals.accounts + totals.contacts }) }],
     });
     await ctx.db.patch(run._id, {
       state: "approving",
@@ -483,15 +580,16 @@ export const approve = mutation({
 export const discard = mutation({
   args: { jobId: v.id("backgroundJobs") },
   handler: async (ctx, a) => {
-    const { run } = await managedRun(ctx, a.jobId);
+    const { user, run } = await managedRun(ctx, a.jobId);
+    if (run.newRows) await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
     if (run.state !== "ready" && run.state !== "collecting") throw new ConvexError("This run was already approved or discarded.");
     // A fill still running stops; its tasks see the stop and settle.
     const job = await ctx.db.get(a.jobId);
-    if (job?.fillKey || job?.fillPlan) await cancelRetry(ctx, job);
     if (run.state === "collecting") {
       if (job?.status === "processing") await ctx.db.patch(a.jobId, { counters: { ...(job.counters ?? {}), stopped: 1, stoppedByUser: 1 } });
     }
     await ctx.db.patch(run._id, { state: "discarding" });
+    if (job?.fillKey || job?.fillPlan) await cancelRetry(ctx, job);
     await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: a.jobId });
     return null;
   },
@@ -578,6 +676,11 @@ type Receipt = { added: number; refused: number };
 const receiptArgs = { added: v.number(), refused: v.optional(v.number()) };
 const receiptText = (a: { added: number; refused?: number }) =>
   `${fmt(a.added)} record${a.added === 1 ? "" : "s"} added${a.refused ? `, ${fmt(a.refused)} refused` : ""}`;
+
+function approvalDetail(receipt: Receipt, status: Doc<"backgroundJobs">["status"], error?: string) {
+  if (error) return `Stopped after ${receiptText(receipt)}: ${error}`;
+  return status === "completed" ? `${receiptText(receipt)}. Existing records only gained missing fields.` : `${receiptText(receipt)}…`;
+}
 
 /** Record each acknowledged source batch, including any completed before a later batch fails. */
 async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Row[], access: Access, receipt: Receipt) {
@@ -669,9 +772,9 @@ export const approvalProgress = internalMutation({
     if (!job || job.status !== "processing") return null;
     const phase = job.phases[0];
     await ctx.db.patch(job._id, {
-      detail: `${receiptText(a)}…`,
-      counters: { refused: a.refused ?? 0 },
-      phases: [{ ...phase, count: a.added, done: a.added }],
+      detail: run?.newRows ? "Adding the records you approved…" : `${receiptText(a)}…`,
+      counters: { added: a.added, refused: a.refused ?? 0 },
+      phases: run?.newRows ? job.phases : [{ ...phase, count: a.added, done: a.added }],
       updatedAt: Date.now(),
     });
     return null;
@@ -689,9 +792,11 @@ export const settleApproval = internalMutation({
     if (job) {
       await ctx.db.patch(job._id, {
         status, updatedAt: now, completedAt: now,
-        detail: a.error ? `Stopped after ${receiptText(a)}: ${a.error}` : `${receiptText(a)}. Existing records only gained missing fields.`,
-        counters: { refused: a.refused ?? 0 },
-        phases: job.phases.map((p) => ({ ...p, status, count: a.added, done: a.added })),
+        detail: run.newRows
+          ? (a.error ? "Could not finish adding the approved matches." : "Finished adding approved matches.")
+          : approvalDetail({ added: a.added, refused: a.refused ?? 0 }, status, a.error),
+        counters: { added: a.added, refused: a.refused ?? 0 },
+        phases: job.phases.map((p) => ({ ...p, status, ...(!run.newRows && { count: a.added, done: a.added }) })),
         ...(a.error ? { error: a.error } : {}),
       });
     }
@@ -729,6 +834,15 @@ export const expire = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
+    // Finish each job in its own transaction. The next sweep picks up any backlog.
+    for (const origin of ["icp", "people", "accounts"] as const) {
+      const stale = await ctx.db.query("backgroundJobs").withIndex("by_status_origin_startedAt", q =>
+        q.eq("status", "processing").eq("fillOrigin", origin).lte("startedAt", now - MAX_JOB_MS - FILL_GRACE_MS)).take(20);
+      for (const job of stale) await ctx.scheduler.runAfter(0, internal.populateActions.finishJob, { jobId: job._id });
+    }
+    const overdue = await ctx.db.query("backgroundJobs").withIndex("by_retryAt", q =>
+      q.gte("fillPlan.retryAt", 0).lte("fillPlan.retryAt", now - FILL_GRACE_MS)).take(20);
+    for (const job of overdue) await ctx.scheduler.runAfter(0, internal.populateActions.finishJob, { jobId: job._id });
     for (const state of ["ready", "approved"] as const) {
       const due = await ctx.db.query("stagedRuns").withIndex("by_state_and_expiresAt", (q) => q.eq("state", state).lt("expiresAt", now)).take(20);
       for (const run of due) {

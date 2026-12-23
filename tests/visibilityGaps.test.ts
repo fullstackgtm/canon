@@ -198,6 +198,23 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   // Morgan, a manager who sees only his own companies: one cell, nothing marked; "only those" keeps every record, unmarked.
   assert.deepEqual(await review(true), [false, [[3, false]], [false]]);
   assert.deepEqual(await review(false), [true, [[1, true], [2, false]], [true]]);
+  const db = fill(true);
+  await db.patch("stagedRuns:r", { newRows: { accounts: 2, contacts: 0 } });
+  const { ctx } = await as(db, "users:morgan");
+  const args = { jobId: "backgroundJobs:j", selection: {} };
+  assert.equal(await fn("staging.run").handler(ctx, args), null);
+  assert.deepEqual(await fn("staging.sample").handler(ctx, { ...args, kind: "account" }), []);
+  assert.deepEqual(await fn("staging.countSelection").handler(ctx, args), { cells: [], sample: [] });
+
+  // A receipt belongs on the authorized review, even though the shared tray carries no counts.
+  await db.delete("rolePermissions:manager");
+  const approvalId = await db.insert("backgroundJobs", { orgId: ORG, status: "processing", phases: [{ key: "add" }] });
+  await db.patch("stagedRuns:r", { state: "approving", approval: { jobId: approvalId, accounts: 2, contacts: 0 } });
+  await fn("internal.staging.settleApproval").handler(ctx, { jobId: args.jobId, added: 1, refused: 1 });
+  const receipt = (await fn("staging.run").handler(ctx, args)).approval;
+  assert.deepEqual([receipt.added, receipt.refused], [1, 1]);
+  const shared = await db.get(approvalId);
+  assert.doesNotMatch(JSON.stringify([shared?.detail, shared?.phases]), /[0-9]/);
 });
 
 test("hosted research reads keep old selected runs scoped to their field and CP14 principals", async () => {

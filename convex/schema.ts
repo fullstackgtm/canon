@@ -796,6 +796,7 @@ export default defineSchema({
     userId: v.id("users"),
     source: v.union(
       v.object({ kind: v.literal("module"), moduleId: v.string(), collection: v.optional(v.string()), key: v.optional(v.string()) }),
+      v.object({ kind: v.literal("automation"), ruleId: v.id("automationRules"), moduleId: v.optional(v.string()) }),
       v.object({ kind: v.literal("fill"), jobId: v.id("backgroundJobs"), moduleId: v.optional(v.string()) }),
     ),
     message: v.string(),
@@ -4224,6 +4225,7 @@ export default defineSchema({
     ),
     importError: v.optional(v.string()),
     importedAccounts: v.optional(v.number()),
+    signupAutoImport: v.optional(v.union(v.literal("pending"), v.literal("skipped"), v.id("automationRules"))),
     signupAddedRecords: v.optional(v.boolean()),
     contactsSampledAt: v.optional(v.number()),
     contactsSampled: v.optional(v.number()),
@@ -6363,6 +6365,10 @@ export default defineSchema({
     // Running totals for jobs whose parts finish in parallel (e.g. sweep batches).
     counters: v.optional(v.record(v.string(), v.number())),
   }).index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+    .index("by_status_origin_startedAt", ["status", "fillOrigin", "startedAt"])
+    .index("by_retryAt", ["fillPlan.retryAt"])
+    .index("by_org_kind_status_rule_startedAt", ["orgId", "kind", "status", "fillPlan.ruleId", "startedAt"])
+    .index("by_orgId_and_staged_and_strategy_and_sessionId", ["orgId", "fillPlan.staged", "fillPlan.strategy", "fillPlan.sessionId"])
     .index("by_orgId_and_fillKey", ["orgId", "fillKey"])
     .index("by_orgId_and_kind_and_status_and_startedAt", ["orgId", "kind", "status", "startedAt"]),
 
@@ -6519,6 +6525,9 @@ export default defineSchema({
   // A Market or Companies fill held for review (convex/staging.ts): nothing
   // reaches the CRM until a manager approves a selection of it.
   stagedRuns: defineTable({
+    icpKey: v.optional(v.union(v.string(), v.null())),
+    newRows: v.optional(v.object({ accounts: v.number(), contacts: v.number() })),
+    summary: v.optional(v.string()),
     jobId: v.id("backgroundJobs"),
     orgId: v.id("organizations"),
     title: v.string(),
@@ -6540,6 +6549,7 @@ export default defineSchema({
   })
     .index("by_jobId", ["jobId"])
     .index("by_orgId_and_createdAt", ["orgId", "createdAt"])
+    .index("by_orgId_and_icpKey_and_state", ["orgId", "icpKey", "state", "expiresAt"])
     .index("by_state_and_expiresAt", ["state", "expiresAt"]),
 
   // One staged account or contact. `key` is its identity within the run

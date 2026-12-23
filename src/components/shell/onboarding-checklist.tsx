@@ -9,6 +9,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
 import { CreditsMeter } from "@/components/shell/credits-meter";
 import { api } from "../../../convex/_generated/api";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { copyText } from "@/lib/clipboard";
 
 export type OnboardingStep = {
@@ -22,6 +23,17 @@ export type OnboardingStep = {
   completable?: boolean;
   done: boolean;
 };
+
+function SignupImport() {
+  const key = useOptionalQuery(api.icpAutoImport.signupSwitch, {});
+  if (!key) return null;
+  return (
+    <p className="px-2 py-1 text-[11px] text-sidebar-foreground/75">
+      Each morning, new companies and people that match your ICP wait for review.{" "}
+      <Link className="underline" href={`/dashboard/icps?sel=${encodeURIComponent(key)}`}>Auto-import</Link>
+    </p>
+  );
+}
 
 const EXPANDED_KEY = "fsgtm-onboarding-expanded";
 
@@ -109,6 +121,7 @@ export function OnboardingChecklist({
 
       {expanded && (
         <div className="mt-2 flex flex-col gap-0.5">
+          <SignupImport />
           {steps.some((step) => !step.done && (step.skippable || step.completable)) && (
             <p className="px-2 pb-1 text-[11px] text-sidebar-foreground/75">
               Skip and Mark done apply to the whole workspace.

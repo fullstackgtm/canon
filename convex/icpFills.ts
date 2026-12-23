@@ -20,10 +20,8 @@ import { readIcps, type IcpRow } from "./lib/icpsInterface";
 import { interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { systemScope } from "./lib/modules/scope";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
-import { isFillJob } from "./lib/runs";
-
-/** Fills one workspace may have running at once (as addRecords). */
-const MAX_RUNNING = 3;
+import { fillsFull } from "./addRecords";
+import { heldImportBlock } from "./staging";
 /** Rapid edits settle before the check runs. */
 const SETTLE_MS = 30_000;
 
@@ -85,29 +83,27 @@ export const checkWorkspace = internalAction({
   },
 });
 
-/**
- * Claim the fill for these criteria: false when a fill for them already started in the last week, or the
- * workspace already runs MAX_RUNNING fills (then the check is kept as busy and retried on the next change).
- * One transaction, so of two overlapping checks only one claims.
- */
-export const claim = internalMutation({
+/** Claim and queue together so a scheduled import cannot slip between them. */
+export const startGapFill = internalMutation({
   args: { ...gapArgs, gapCheck: icpGapCheckValidator },
-  returns: v.boolean(),
-  handler: async (ctx, args) => {
+  returns: v.union(v.id("backgroundJobs"), v.null()),
+  handler: async (ctx, args): Promise<Id<"backgroundJobs"> | null> => {
     const icp = await loadIcp(ctx, args);
-    if (!icp?.active || gapKey(icp.spec) !== args.gapCheck.key) return false;
+    if (!icp?.active || gapKey(icp.spec) !== args.gapCheck.key) return null;
     const last = icp.gapCheck;
-    if (last && last.key === args.gapCheck.key && last.outcome === "filling" && Date.now() - last.at < REFILL_AFTER_MS) return false;
-    const since = Date.now() - 24 * 60 * 60 * 1000;
-    const recent = await ctx.db.query("backgroundJobs")
-      .withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", icp.orgId).gte("startedAt", since))
-      .take(50);
-    if (recent.filter((j) => isFillJob(j) && j.status === "processing").length >= MAX_RUNNING) {
+    if (last && last.key === args.gapCheck.key && last.outcome === "filling" && Date.now() - last.at < REFILL_AFTER_MS) return null;
+    if (await heldImportBlock(ctx, icp.orgId, icp.key) || await fillsFull(ctx, icp.orgId)) {
       await saveResult(ctx, icp, { ...args.gapCheck, outcome: "busy" });
-      return false;
+      return null;
     }
-    await saveResult(ctx, icp, args.gapCheck);
-    return true;
+    const q = marketQueries(icp.spec.market, icp.spec.persona, icp.spec.exclude);
+    const gap = args.gapCheck.market - args.gapCheck.tam;
+    const jobId = await startPopulation(ctx, undefined, icp.orgId, [{ kind: "people", source: "quickenrich", query: q.quickenrich }], {
+      title: `Fill ${icp.name}`,
+      detail: `About ${gap.toLocaleString("en-US")} companies in this ICP aren't in your CRM yet…`,
+    }, { stage: true, icpKey: icp.key });
+    await saveResult(ctx, icp, { ...args.gapCheck, jobId });
+    return jobId;
   },
 });
 
@@ -165,15 +161,8 @@ export const checkGap = internalAction({
       await ctx.runMutation(internal.icpFills.record, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "unavailable" } });
       return { market, tam, decision, skipped: "unavailable" };
     }
-    // Reserve the fill in one transaction: overlapping checks (rapid edits, several audiences) start one fill.
-    const claimed: boolean = await ctx.runMutation(internal.icpFills.claim, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "filling" } });
-    if (!claimed) return { market, tam, decision, skipped: "busy" };
-    const q = marketQueries(icp.spec.market, icp.spec.persona, icp.spec.exclude);
-    const jobId: Id<"backgroundJobs"> = await startPopulation(ctx, undefined, icp.orgId, [{ kind: "people", source: "quickenrich", query: q.quickenrich }], {
-      title: `Fill ${icp.name}`,
-      detail: `About ${decision.gap.toLocaleString("en-US")} companies in this ICP aren't in your CRM yet…`,
-    }, { stage: true, icpKey: icp.key });
-    await ctx.runMutation(internal.icpFills.record, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "filling", jobId } });
+    const jobId = await ctx.runMutation(internal.icpFills.startGapFill, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "filling" } });
+    if (!jobId) return { market, tam, decision, skipped: "busy" };
     return { market, tam, decision, jobId };
   },
 });

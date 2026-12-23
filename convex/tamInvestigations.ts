@@ -9,7 +9,7 @@ import { refuseNarrowed } from "./lib/access";
 import { readIcps, type IcpRow } from "./lib/icpsInterface";
 import { chargeHeldCredits, creditState, holdCredits, settleHold } from "./credits";
 import { CREDIT_RATES, MICRO, creditMonth } from "./lib/creditPacks";
-import { addStagedBatch, createStagedRun, readyRun } from "./staging";
+import { addStagedBatch, createStagedRun, finishIcpReview, readyRun, STAGED_TTL_MS } from "./staging";
 import { appendEvent, creditReservation, INVESTIGATION_TRIGGERS, transition, type InvestigationStatus, type InvestigationTrigger } from "./lib/tam/investigation";
 import { candidateKeys, dedupeCandidates, unionSources } from "./lib/tam/dedupe";
 import { candidateFields, planSource } from "./lib/tam/investigationValidator";
@@ -72,7 +72,7 @@ async function createInvestigation(ctx: MutationCtx, user: Pick<Doc<"users">, "_
   const now = Date.now();
   const jobId = await ctx.db.insert("backgroundJobs", { orgId: user.orgId, kind: "contact_sweep", title: `Map ${icp.name}`, href: "/dashboard/icps", status: "pending", phases: [], startedAt: now, updatedAt: now, counters: { cap_micro: capCredits * MICRO, spent_micro: 0 } });
   const id = await ctx.db.insert("tamInvestigations", { orgId: user.orgId, jobId, icpId: icp.key, trigger, freeOnly: INVESTIGATION_TRIGGERS[trigger].freeOnly, status: "planning", plan: { sources: [] }, estimateCredits: 0, capCredits, spentCredits: 0, counts: { found: 0, duplicates: 0, rejected: 0, kept: 0 }, events: [{ at: now, stage: "planning", message: trigger === "signup" ? "Started for you after signup. Finding directories from your imported accounts, then mapping your market with up to 500 free monthly credits. You can stop this run." : "Choosing sources and company-specific role phrases. Planning is free." }], progress: { phase: "source", step: 0, sourceIndex: 0, page: 1 }, createdBy: user._id, createdAt: now, updatedAt: now });
-  await createStagedRun(ctx, { jobId, orgId: user.orgId, title: `Map ${icp.name}` });
+  await createStagedRun(ctx, { jobId, orgId: user.orgId, icpKey: icp.key, title: `Map ${icp.name}` });
   await ctx.db.patch(jobId, { href: `/dashboard/icps/investigations/${id}` });
   await ctx.scheduler.runAfter(0, trigger === "signup" ? internal.tamInvestigationWorker.signupSearch : internal.tamInvestigationWorker.makePlan, { investigationId: id });
   await ctx.scheduler.runAfter((trigger === "signup" ? 18 : 9) * 60_000, internal.tamInvestigations.expire, { investigationId: id, step: 0 });
@@ -109,7 +109,10 @@ export const start = mutation({
     creditReservation(run.estimateCredits, capCredits, run.spentCredits);
     if (capCredits <= run.spentCredits) throw new ConvexError("Increase the cap to continue this investigation.");
     const job = await ctx.db.get(run.jobId);
-    await ctx.db.patch(run.jobId, { counters: { ...job?.counters, cap_micro: capCredits * MICRO }, status: "processing", updatedAt: Date.now() });
+    const now = Date.now();
+    const staged = await ctx.db.query("stagedRuns").withIndex("by_jobId", q => q.eq("jobId", run.jobId)).unique();
+    if (staged?.state === "collecting") await ctx.db.patch(staged._id, { expiresAt: now + STAGED_TTL_MS });
+    await ctx.db.patch(run.jobId, { counters: { ...job?.counters, cap_micro: capCredits * MICRO }, status: "processing", startedAt: now, updatedAt: now });
     run = { ...run, capCredits, freeOnly: false };
     const amount = creditReservation(Math.max(run.estimateCredits, run.spentCredits), capCredits, run.spentCredits);
     const held = amount === 0 || await reserve(ctx, run, amount);
@@ -144,7 +147,10 @@ async function schedule(ctx: MutationCtx, run: Doc<"tamInvestigations">) {
 async function finish(ctx: MutationCtx, run: Doc<"tamInvestigations">, to: InvestigationStatus, message: string) {
   if (run.reservation) await settleHold(ctx, { ref: run.reservation.ref, chargeMicro: 0 });
   await ctx.db.patch(run._id, { status: transition(run.status, to), reservation: undefined, updatedAt: Date.now(), events: appendEvent(run.events, { at: Date.now(), stage: to, message }) });
-  if (to !== "paused_at_cap") await readyRun(ctx, run.jobId);
+  if (to !== "paused_at_cap") {
+    const staged = await readyRun(ctx, run.jobId);
+    if (staged) await finishIcpReview(ctx, staged, to === "done", message);
+  }
   await ctx.db.patch(run.jobId, { status: to === "failed" ? "failed" : to === "paused_at_cap" ? "pending" : "completed", detail: message, updatedAt: Date.now(), ...(to === "done" || to === "failed" ? { completedAt: Date.now() } : {}) });
 }
 export const load = internalQuery({ args, handler: async (ctx, a) => {

@@ -5,9 +5,11 @@
  * rule beside it.
  */
 import { ConvexError, v } from "convex/values";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { adminReader, publishVersion, saveVersion, requireAdmin, setRuleStatus, timezoneOf } from "./automations";
+import { icpImporter, adminReader, publishVersion, saveVersion, requireAdmin, setRuleStatus, timezoneOf } from "./automations";
+import { marketIsNarrow } from "./lib/addRecords";
+import { nextSlot } from "./lib/automations";
 import { getCurrentUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { readIcps } from "./lib/icpsInterface";
@@ -54,7 +56,7 @@ export const states = query({
       canEditRule: !!admin,
       timezone: await timezoneOf(ctx, user.orgId),
       rules: [...own].map(([key, rule]) => ({
-        key, id: rule._id, status: rule.status, trigger: rule.trigger, pausedReason: rule.pausedReason ?? null, review: importStep(rule)?.review ?? "hold",
+        key, id: rule._id, nextSlotAt: rule.nextSlotAt, status: rule.status, trigger: rule.trigger, pausedReason: rule.pausedReason ?? null, review: importStep(rule)?.review ?? "hold",
       })),
       broader: [...broader].map(([key, rule]) => ({ key, id: rule._id, name: rule.name, trigger: rule.trigger, review: importStep(rule)?.review ?? "hold" })),
     };
@@ -80,12 +82,53 @@ export const set = mutation({
       return rule._id;
     }
     if (!enabled) return null;
-    const proposal = await saveVersion(ctx, user, {
-      name: `Auto-import: ${icp.name}`, object: "icp",
-      trigger: { kind: "schedule", cadence: "daily", minute: 360 },
-      conditions: [{ field: "id", op: "eq", value: icpKey }],
-      actions: [{ kind: "call_method", method: "importPeople" }],
-    }, { agent: null, live: true });
-    return publishVersion(ctx, user, proposal, true);
+    return createDefault(ctx, user, icp);
+  },
+});
+
+async function createDefault(ctx: MutationCtx, user: Doc<"users">, icp: { name: string; key: string }) {
+  const proposal = await saveVersion(ctx, user, {
+    name: `Auto-import: ${icp.name}`, object: "icp",
+    trigger: { kind: "schedule", cadence: "daily", minute: 360 },
+    conditions: [{ field: "id", op: "eq", value: icp.key }],
+    actions: [{ kind: "call_method", method: "importPeople" }],
+  }, { agent: null, live: true });
+  return publishVersion(ctx, user, proposal, true);
+}
+
+export const enableAtSignup = internalMutation({
+  args: { orgId: v.id("organizations"), sessionId: v.id("researchSessions") },
+  handler: async (ctx, { orgId, sessionId }): Promise<Id<"automationRules"> | null> => {
+    const session = await ctx.db.get(sessionId);
+    const org = await ctx.db.get(orgId);
+    if (!session?.claimedByUserId || session.claimedByOrgId !== orgId || session.signupAutoImport !== "pending" ||
+        org?.signupInvestigation?.sessionId !== sessionId || org.createdAt < session.createdAt) return null;
+    const user = await icpImporter(ctx, orgId, session.claimedByUserId);
+    if (!user) return null;
+    const icp = (await readIcps(ctx, orgId)).find(i => i.source === "research" && i.sourceDomain === session.domain);
+    if (!icp?.active || !marketIsNarrow(icp.spec.market)) return null;
+    const { own, broader } = await importRules(ctx, orgId, [icp.key]);
+    if (own.has(icp.key) || broader.has(icp.key)) return null;
+    const id = await createDefault(ctx, user, icp);
+    const rule = await ctx.db.get(id);
+    if (rule?.trigger.kind === "schedule") {
+      const after = rule.createdAt + 18 * 3_600_000 - 1;
+      await ctx.db.patch(id, { nextSlotAt: nextSlot(rule.trigger, after, await timezoneOf(ctx, orgId)) });
+    }
+    return id;
+  },
+});
+
+export const signupSwitch = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const sessionId = (await ctx.db.get(user.orgId))?.signupInvestigation?.sessionId;
+    const id = sessionId && (await ctx.db.get(sessionId))?.signupAutoImport;
+    if (!id || id === "pending" || id === "skipped") return null;
+    const rule = await ctx.db.get(id);
+    if (rule?.orgId !== user.orgId || rule.status !== "active" || rule.version !== 1 || rule.object !== "icp") return null;
+    return matchingIcps(await readIcps(ctx, user.orgId), rule.conditions)[0]?.key ?? null;
   },
 });

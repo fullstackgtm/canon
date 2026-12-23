@@ -295,6 +295,12 @@ export const adoptResearch = internalMutation({
   handler: async (ctx, args) => {
     const session = await ctx.db.get(args.sessionId);
     if (!session?.icp || session.claimedByOrgId !== args.orgId) return false;
+    // A failed nested mutation rolls back the entire rule and version, without rolling back adoption.
+    const decide = async () => {
+      if (session.signupAutoImport !== "pending") return;
+      const ruleId = await ctx.runMutation(internal.icpAutoImport.enableAtSignup, args).catch(() => null);
+      await ctx.db.patch(session._id, { signupAutoImport: ruleId ?? "skipped" });
+    };
     if (await interfaceOwner(ctx, args.orgId)) {
       const existing = await readIcps(ctx, args.orgId);
       const anyActive = existing.some((i) => i.active);
@@ -313,6 +319,7 @@ export const adoptResearch = internalMutation({
           keys.push(result.key);
         }
       }
+      await decide();
       return !anyActive;
     }
     await assertLegacyIcpsWritable(ctx, args.orgId);
@@ -331,6 +338,7 @@ export const adoptResearch = internalMutation({
       await insertResearchNodes(ctx, args.orgId, icpId, spec, session.claimedByUserId, nodes);
       await invalidateFit(ctx, args.orgId);
     }
+    await decide();
     return !anyActive;
   },
 });

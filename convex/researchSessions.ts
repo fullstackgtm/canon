@@ -351,13 +351,15 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   }
   const researchDomain = org && org.createdAt >= session.createdAt && !org.domain ? companyDomain(session.domain) : null;
   if (org && researchDomain) await ctx.db.patch(org._id, { domain: researchDomain, domainSource: "research" });
-  if (org && org.createdAt >= session.createdAt && !org.signupInvestigation) {
+  const firstSignup = org && org.createdAt >= session.createdAt && !org.signupInvestigation;
+  if (firstSignup) {
     await ctx.db.patch(org._id, {
       signupInvestigation: { state: "pending", sessionId: session._id },
       ...(org.nightlyEmailSignup ? { nightlyEmailOwner: can(user, "billing.manage") ? user._id : undefined, nightlyEmailSignup: undefined, memberVisitAt: now } : {}),
     });
   }
   await ctx.db.patch(session._id, {
+    ...(firstSignup && session.icp ? { signupAutoImport: "pending" as const } : {}),
     claimedByOrgId: user.orgId,
     claimedByUserId: user._id,
     claimedAt: now,
