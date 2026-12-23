@@ -10,7 +10,7 @@ import { open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
-  PrepareResearchBody, CommitResearchBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AggregateBatchBody, type AggregateBatchResponse, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
+  PrepareResearchBody, CommitResearchBody, RegisterIdsBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AggregateBatchBody, type AggregateBatchResponse, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
   ListContactsBody, ListObjectsBody, OBJECT_NAME_RE, ProspectFacetsBody, ProspectLookupBody, ProspectSearchBody, RescoreBody, IcpTreeCountsBody, TerritoryTreeBody, SegmentCountBody, UpsertAccountsBody, UpsertContactsBody,
   UpsertObjectsBody, WORKSPACE_ID_RE, ListBatchBody, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
@@ -24,7 +24,7 @@ import { HttpError } from "./errors.ts";
 import { metrics, renderMetrics } from "./metrics.ts";
 import * as ops from "./ops.ts";
 import { PdlIndex } from "./pdl.ts";
-import { listBatch, listProjected, listRegister, searchProjected } from "./projectionQuery.ts";
+import { listBatch, listProjected, listRegister, registerIds, searchProjected } from "./projectionQuery.ts";
 import { aggregateObject, aggregateObjectBatch } from "./aggregate.ts";
 import { aggregateModuleDocs, syncModuleDocs } from "./moduleDocs.ts";
 import { inboundMatchInput } from "./core/kernel/inboundMatchInput.ts";
@@ -315,6 +315,10 @@ export function createApp(cfg: Config) {
   wsRoute("POST", "register/(account|contact)/list", "register.list", async ({ ws, params, body }) => {
     const b = parse(ProjectionListBody, await body());
     return registry.with(ws, (w) => listRegister(w, params[0] as RegisterObject, b));
+  });
+  wsRoute("POST", "register/(account|contact)/ids", "register.ids", async ({ ws, params, body }) => {
+    const { streams } = parse(RegisterIdsBody, await body());
+    return registry.with(ws, (w) => registerIds(w, params[0] as RegisterObject, streams));
   });
   wsRoute("POST", "p/([^/]+)/aggregate", "projection.aggregate", async ({ ws, params, body }) => {
     const o = objectName(params[0]);

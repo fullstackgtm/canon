@@ -4,6 +4,7 @@
  * (observed 2026-10-06). Used beside Crustdata to resolve domain-guessed
  * account names: an exact domain match gave the real name for 30 of 32.
  */
+import { ConvexError } from "convex/values";
 import { tregCall, type TregMeta } from "./treg.ts";
 import { normDomain } from "./peopleSources.ts";
 
@@ -42,8 +43,10 @@ export async function companiesNamed(opts: { token: string; name: string; meta: 
     token: opts.token, endpoint: COMPANYENRICH_AUTOCOMPLETE, query: { query: opts.name.trim() }, meta: opts.meta, free: true,
     baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, fetchImpl: opts.fetchImpl,
   });
-  if (res.status !== 200) return [];
-  const rows = Array.isArray(res.body) ? (res.body as Array<{ domain?: string; name?: string }>) : [];
+  if (res.status === 404) return [];
+  if (res.status !== 200) throw new ConvexError(`CompanyEnrich autocomplete failed: HTTP ${res.status}`);
+  if (!Array.isArray(res.body)) throw new ConvexError("CompanyEnrich returned an invalid autocomplete response");
+  const rows = res.body as Array<{ domain?: string; name?: string }>;
   return rows.flatMap((r) => (r.domain && r.name ? [{ name: r.name.trim(), domain: normDomain(r.domain) }] : []));
 }
 

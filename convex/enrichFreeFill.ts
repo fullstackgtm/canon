@@ -113,8 +113,8 @@ async function lookupIndex(ctx: ActionCtx, domains: string[]): Promise<{ index: 
 /** Time a chunk may spend on the rate-limited free providers before leaving the rest unmatched. */
 const PROVIDER_BUDGET_MS = 4 * 60_000;
 
-/** A free treg call, retried while treg or the provider says to wait, until the deadline. */
-async function patiently<T>(deadline: number, call: () => Promise<T>): Promise<T | null> {
+/** A free treg call, retried while treg or the provider says to wait, until the deadline. Undefined means failure or timeout. Null is a completed miss. */
+async function patiently<T>(deadline: number, call: () => Promise<T>): Promise<T | undefined> {
   for (let attempt = 0; Date.now() < deadline; attempt++) {
     try {
       return await call();
@@ -123,14 +123,14 @@ async function patiently<T>(deadline: number, call: () => Promise<T>): Promise<T
       const limited = error instanceof TregRefusal ? error.status === 429 || error.status === 503 : /HTTP (429|503)/.test(String(error));
       if (!limited) {
         console.warn("free fill: provider call failed", error instanceof Error ? error.message : error);
-        return null;
+        return undefined;
       }
       const wait = Math.max(1000, Math.min(30_000, (retryAt ?? 0) - Date.now() || 2000 * 2 ** attempt));
-      if (Date.now() + wait > deadline) return null;
+      if (Date.now() + wait > deadline) return undefined;
       await new Promise((r) => setTimeout(r, wait));
     }
   }
-  return null;
+  return undefined;
 }
 
 async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>) {
@@ -172,9 +172,10 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
   const missing = companies.filter((c) => gaps.get(c.id) === "notFound" || gaps.get(c.id) === "namesDisagree");
   const missingDomains = [...new Set(missing.map(domainOf).filter((d): d is string => Boolean(d)))];
   const crust = new Map<string, SharedCompanyDetail>();
-  for (let i = 0; i < missingDomains.length && Date.now() < deadline; i += IDENTIFY_BATCH) {
+  for (let i = 0; i < missingDomains.length; i += IDENTIFY_BATCH) {
+    if (Date.now() >= deadline) { complete = false; break; }
     const found = await patiently(deadline, () => identifyDetails({ domains: missingDomains.slice(i, i + IDENTIFY_BATCH), meta, timeoutMs: timeoutMs() }));
-    if (found === null) complete = false;
+    if (found === undefined) complete = false;
     for (const [d, row] of found ?? []) crust.set(d, row);
   }
   for (const c of missing) {
@@ -192,8 +193,8 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
   await pool(nameless, 5, async (c) => {
     if (Date.now() >= deadline) { complete = false; return; }
     const d = await patiently(deadline, () => companyDomain({ name: c.properties.name!, meta, timeoutMs: timeoutMs() }));
-    if (d) resolved.set(c.id, d);
-    else complete = false;
+    if (d === undefined) complete = false;
+    else if (d) resolved.set(c.id, d);
   });
   if (resolved.size) {
     const { index: byName, lookup: nameLookup } = await lookupIndex(ctx, [...new Set(resolved.values())]);
@@ -207,7 +208,7 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
       }
     }
   }
-  return { matches, gaps, lookup, complete: complete && Date.now() < deadline };
+  return { matches, gaps, lookup, complete };
 }
 
 /**

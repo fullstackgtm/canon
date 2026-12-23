@@ -209,7 +209,8 @@ export const fanout = internalMutation({
         object: r.object, version: r.version, seq: r.seq, shard: r.shard, observedAt: r.observedAt, source: r.source, body: fromStored<EntryBody>(r.body),
         ...(r.redactedAt !== undefined ? { redactedAt: r.redactedAt } : {}),
       }));
-      // The id a receiver can use against /api/v1/records: a company's or person's register id, else the stream id.
+      // The id a receiver can use against /api/v1/records: a company's or person's register id, else the stream id. Only the
+      // record service knows the register id of one a CRM brought first, so the delivery fills that in (payloadOf).
       for (const r of page.items) {
         const entity = await ctx.db.get(r.streamId);
         recordIds.set(`${shard}.${r.seq}`, entity && (entity.projectionTable === "recordAccounts" || entity.projectionTable === "recordContacts") ? entity.projectionId : r.streamId);
@@ -249,6 +250,8 @@ async function automationDepthOf(ctx: MutationCtx, d: Doc<"recordWebhookDeliveri
 }
 
 /** Start one attempt: only a pending delivery that is due, and the attempt holds it for LEASE_MS so a second sender backs off. */
+type Unnamed = { orgId: Id<"organizations">; object: "account" | "contact"; stream: Id<"canonEntities"> };
+
 export const claim = internalMutation({
   args: { deliveryId: v.id("recordWebhookDeliveries") },
   handler: async (ctx, args) => {
@@ -271,7 +274,11 @@ export const claim = internalMutation({
       return null;
     }
     await ctx.db.patch(d._id, { attempts: d.attempts + 1, nextAttemptAt: now + LEASE_MS });
-    return { url: endpoint.url, secret: endpoint.secret, payload: d.payload, eventId: d.deliveryKey ?? `${d.shard}.${d.seq}`, event: d.event, ...(await automationDepthOf(ctx, d)) };
+    // A company or person queued under its stream id. A rule's call goes out as the rule wrote it.
+    const party = !d.deliveryKey && (d.object === "account" || d.object === "contact") ? d.object : null;
+    const stream = party && ctx.db.normalizeId("canonEntities", (JSON.parse(d.payload) as { id: string }).id);
+    const unnamed: Unnamed | null = party && stream ? { orgId: d.orgId, object: party, stream } : null;
+    return { unnamed, url: endpoint.url, secret: endpoint.secret, payload: d.payload, eventId: d.deliveryKey ?? `${d.shard}.${d.seq}`, event: d.event, ...(await automationDepthOf(ctx, d)) };
   },
 });
 
@@ -297,6 +304,16 @@ export const settle = internalMutation({
   },
 });
 
+/**
+ * What a delivery sends. A company or person queued under its stream id goes out under its register id: the record
+ * service made or matched its row, perhaps only now. Throws, so the delivery is retried, while the service can't say or
+ * has not caught up in half the attempt's lease.
+ */
+async function payloadOf(ctx: ActionCtx, payload: string, unnamed: Unnamed): Promise<string> {
+  const id: string | null = await ctx.runAction(internal.records.idOfStream, { ...unnamed, timeoutMs: LEASE_MS / 2 });
+  return id ? JSON.stringify({ ...JSON.parse(payload), id }) : payload;
+}
+
 async function sendOne(ctx: ActionCtx, deliveryId: Id<"recordWebhookDeliveries">): Promise<void> {
   const job = await ctx.runMutation(internal.recordWebhooks.claim, { deliveryId });
   if (!job) return;
@@ -304,6 +321,7 @@ async function sendOne(ctx: ActionCtx, deliveryId: Id<"recordWebhookDeliveries">
   try {
     const problem = destinationProblem(job.url, allowLoopbackWebhooks());
     if (problem) return void (await settle({ ok: false, error: problem, retry: false }));
+    const payload = job.unnamed ? await payloadOf(ctx, job.payload, job.unnamed) : job.payload;
     const timestamp = Math.floor(Date.now() / 1000);
     const headers = {
       "content-type": "application/json",
@@ -311,13 +329,13 @@ async function sendOne(ctx: ActionCtx, deliveryId: Id<"recordWebhookDeliveries">
       "x-canon-event": job.event,
       "x-canon-delivery": job.eventId,
       "x-canon-timestamp": String(timestamp),
-      "x-canon-signature": await signWebhook(await decryptFromStorage(job.secret), timestamp, job.payload),
+      "x-canon-signature": await signWebhook(await decryptFromStorage(job.secret), timestamp, payload),
       ...(job.automationDepth !== undefined ? { [AUTOMATION_DEPTH_HEADER]: String(job.automationDepth) } : {}),
     };
     const res: WebhookPostResult = await ctx.runAction(internal.moduleWebActions.postWebhook, {
       url: job.url,
       headers,
-      body: job.payload,
+      body: payload,
       timeoutMs: RECEIVER_TIMEOUT_MS,
     });
     if (!res.ok) return void (await settle({ ok: false, error: res.error, retry: res.retry }));

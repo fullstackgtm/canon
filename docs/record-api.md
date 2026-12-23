@@ -459,7 +459,8 @@ What to expect:
   the whole workspace. `/api/v1/records` doesn't serve them, so their `id`
   can't be looked up there; nor can an archived custom object's.
 - `id` is the id the record routes and lists use, also for a company or person a
-  CRM brought in.
+  CRM brought in. A change from before a merge keeps the id of the record it was
+  made to, which answers 404 while that record is merged away.
 - If a page fails because its records are very large, ask with a smaller `limit`.
 - A cursor belongs to one workspace and its history. If the workspace's data is
   cleared, its old cursors are refused: read the records again and start a new one.
@@ -493,7 +494,8 @@ workspace's events.
 ```
 
 `id` is the id the verbs above take (a company's or person's register id, else
-the record id). `values` holds the new value of each changed field, by apiName;
+the record id). That holds for one a CRM brought in too, so its first event can
+arrive a moment later than others. `values` holds the new value of each changed field, by apiName;
 a create carries every value it set, a delete or restore carries none. `at` is
 when the change was observed. `eventId` is `<shard>.<seq>`, unique in the
 workspace: dedupe on it. Order a record's events by `version`, not by arrival.

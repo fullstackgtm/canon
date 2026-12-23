@@ -2,16 +2,18 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { memberInOrg } from "../lib";
-import { accessFor } from "../permissions";
+import { accessAs, accessFor } from "../permissions";
 import { may, narrowsReads, refuseLockedWrite, refuseNarrowed, type Access } from "./access";
 import { can, refusal } from "./capabilities";
 import { cellDomain } from "./objects/csvImport";
 import { importOf } from "./csvImportJob";
 
-export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"organizations">; userId: Id<"users"> }, what = "a CSV import") {
+export async function requireImportAccess(ctx: QueryCtx, scope: { orgId: Id<"organizations">; userId: Id<"users"> }, what = "a CSV import", as: "caller" | "principal" = "caller") {
   const actor = await memberInOrg(ctx, scope.userId, scope.orgId);
   if (!actor || !can(actor, "imports.run")) throw new ConvexError(refusal("imports.run"));
-  const access = await accessFor(ctx, actor);
+  // memberInOrg already resolved the current principal and role. A background
+  // page uses that role directly, independent of the admin's interactive preview.
+  const access = as === "principal" ? await accessAs(ctx, scope.orgId, scope.userId, actor.role) : await accessFor(ctx, actor);
   refuseNarrowed(access, what);
   return { actor, access };
 }

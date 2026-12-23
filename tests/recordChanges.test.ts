@@ -3,7 +3,6 @@
  * nothing. The first test runs the real functions on the shape of tests/visibilityGaps.test.ts.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
@@ -56,7 +55,8 @@ function workspace(entries: ReturnType<typeof entry>[], rules: ObjectRule[] = []
     ],
     canonExternalIds: [
       { _id: "canonExternalIds:m", orgId: ORG, provider: ID.recordAccount, externalId: "acc_mirror", entityId: "canonEntities:mirror" },
-      { _id: "canonExternalIds:s", orgId: ORG, provider: ID.domain, externalId: "synced.example", entityId: "canonEntities:synced" },
+      // The CRM moved it to a domain another company holds here.
+      { _id: "canonExternalIds:s", orgId: ORG, provider: ID.domain, externalId: "atlas.example", entityId: "canonEntities:synced" },
     ],
     ledgerEntries: entries,
     ledgerShardHeads: [...heads].map(([shard, seq]) => ({ _id: `ledgerShardHeads:${shard}`, orgId: ORG, shard, seq })),
@@ -71,9 +71,7 @@ async function reader(db: ReturnType<typeof memoryDb>, userId: string) {
 }
 
 test("a role that sees its own companies reads their changes only, without its hidden fields, and the cursor still passes the rest", async () => {
-  // The id the service gives a row without a domain (services/record-service/src/register.ts idFor).
-  const noDomain = `acc_s_${createHash("sha256").update("canonEntities:nodomain").digest("hex").slice(0, 20)}`;
-  await store.putAccounts(ORG, ([["atlas", AVERY], ["northstar", ADMIN], ["acc_synced", ADMIN, "synced"], [noDomain, ADMIN, "nodomain"]] as const).map(([id, ownerId, stream]) =>
+  await store.putAccounts(ORG, ([["atlas", AVERY], ["northstar", ADMIN], ["acc_synced", ADMIN, "synced"], ["acc_nodomain", AVERY, "nodomain"]] as const).map(([id, ownerId, stream]) =>
     ({ id, domain: stream === "nodomain" ? "" : `${stream ?? id}.example`, name: id, fit: 0.5, status: "new", segmentIds: [], source: "pdl", updatedAt: 1, version: 1, ownerId, ...(stream ? { stream: `canonEntities:${stream}` } : {}) }) as AccountRow));
   const db = workspace([
     entry(2, 1, "atlas", "account", set("account", { name: "Atlas", industry: "software" })),
@@ -86,13 +84,17 @@ test("a role that sees its own companies reads their changes only, without its h
   ], [{ object: "account", visibility: "own", unowned: false, fields: [{ apiName: "industry", level: "hidden" }] }]);
 
   const rep = await (await reader(db, AVERY))({ from: "start" });
-  assert.deepEqual(rep.changes.map((c) => [c.event, c.id, c.changedFields, c.values]), [["record.created", "atlas", ["name"], { name: "Atlas" }]]);
+  assert.deepEqual(rep.changes.map((c) => [c.event, c.id, c.changedFields, c.values]), [
+    ["record.created", "atlas", ["name"], { name: "Atlas" }],
+    // Its own row judges a company the CRM brought first, not a domain: one is seen without any, one is hidden though it shares atlas's.
+    ["record.created", "acc_nodomain", ["name"], { name: "No domain" }],
+  ]);
   assert.equal(rep.hasMore, false);
   const admin = await reader(db, ADMIN);
   const all = await admin({ from: "start" });
   assert.deepEqual(all.changes.map((c) => [c.eventId, c.object, c.mine]), [["2.1", "account", false], ["2.2", "account", true], ["5.1", "account", false], ["7.1", "association", false], ["9.1", "account", false], ["10.1", "account", false], ["11.1", "account", false]]);
   // The id is the one the record routes take, also for a company the CRM brought first.
-  assert.deepEqual(all.changes.map((c) => c.id), ["atlas", "atlas", "northstar", "canonEntities:link", "acc_mirror", "acc_synced", noDomain]);
+  assert.deepEqual(all.changes.map((c) => c.id), ["atlas", "atlas", "northstar", "canonEntities:link", "acc_mirror", "acc_synced", "acc_nodomain"]);
   // An app that members sign in to has one client for all of them, so a teammate's change is not the reader's own.
   client = "claude-desktop";
   const shared = workspace([entry(2, 1, "atlas", "account", set("account", { name: "Atlas" })), entry(2, 2, "atlas", "account", set("account", { name: "Atlas Inc" }))]);

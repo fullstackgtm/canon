@@ -240,3 +240,53 @@ test("a rejected claim in a bounded delivery batch still settles siblings and sc
   assert.equal(scheduled[0].args.deliveryId, "d8");
   assert.equal(scheduled[0].args.continueOrg, orgId);
 });
+
+test("a company a CRM brought first goes out under its register id, waiting for its row, and is retried while the record service can't say", async () => {
+  const account = plainObjectDef(resolveObjectDef(STANDARD_OBJECTS.account));
+  const orgId = "org1";
+  const rows = new Map<string, string>();
+  let down = true;
+  let waits = 0;
+  const { "recordWebhooks.ts": rw, "records.ts": records } = loadConvex(["recordWebhooks.ts", "records.ts"], {
+    "lib/tokenHelpers.ts": (real) => ({ ...real, decryptFromStorage: async () => "whsec_test" }),
+    "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => ({
+      mode: "http",
+      registerIds: async () => { if (down) throw new Error("Record service is down"); return rows; },
+      nudgeProjector: async () => { waits++; rows.set("canonEntities:acme", "acc_acme"); },
+    }) }),
+  });
+  const db = memoryDb({
+    users: [{ _id: "admin", orgId, role: "admin", isActive: true }],
+    canonEntities: [
+      { _id: "canonEntities:acme", orgId, entityType: "account", projectionTable: "crmAccounts", projectionId: "crmAccounts:1" },
+      { _id: "canonEntities:known", orgId, entityType: "account", projectionTable: "recordAccounts", projectionId: "acc_known" },
+    ],
+    recordWebhookEndpoints: [{ _id: "ep", orgId, createdBy: "admin", enabled: true, cursors: {}, url: "https://hooks.example.com/x", secret: "enc", events: ["record.created"], objects: ["account"] }],
+    ledgerEntries: ["acme", "known"].map((id, i) => ({
+      ...entry(i + 1, 1, { kind: "assert", status: "accepted", assertions: [{ fieldId: account.fields.find((f) => f.apiName === "name")!.fieldId, value: id }] }, "account"),
+      _id: `row${i}`, orgId, streamId: `canonEntities:${id}`,
+    })),
+  });
+  const nameOf = (ref: unknown) => String(ref).split(".").pop()!;
+  const queue: { name: string; args: any }[] = [];
+  const scheduler = { runAfter: async (_delay: number, ref: unknown, args: unknown) => queue.push({ name: nameOf(ref), args }) };
+  const sent: string[] = [];
+  const ctx = {
+    db, scheduler,
+    runMutation: (ref: unknown, args: unknown) => rw[nameOf(ref)].handler({ db, scheduler }, args),
+    runQuery: async () => ({}),
+    runAction: async (ref: unknown, args: any): Promise<unknown> => {
+      if (nameOf(ref) === "idOfStream") return records.idOfStream.handler(ctx, args);
+      sent.push(JSON.parse(args.body).id);
+      return { ok: true, status: 200 };
+    },
+  };
+  await rw.fanout.handler(ctx, { orgId });
+  await rw.deliver.handler(ctx, queue.shift()!.args);
+  assert.deepEqual(sent, ["acc_known"], "nothing goes out under an id the record API refuses");
+  down = false;
+  const retry = queue.shift()!.args;
+  await db.patch(retry.deliveryId, { nextAttemptAt: 0 });
+  await rw.deliver.handler(ctx, retry);
+  assert.deepEqual([sent, waits], [["acc_known", "acc_acme"], 1]);
+});

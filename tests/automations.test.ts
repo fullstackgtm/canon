@@ -812,7 +812,7 @@ test("a webhook step queues a signed record-webhook delivery of the record, and 
   // The receiver dedupes on the step's own key; once Riley leaves, the queued call is refused instead of sent.
   const claimed = await recordWebhooks.claim.handler(w.ctx, { deliveryId: delivery._id });
   // The call carries its chain's depth, one past its run's, so a webhook rule it reaches starts deeper.
-  assert.deepEqual(plain([claimed?.eventId, claimed?.automationDepth]), [delivery.deliveryKey, 1]);
+  assert.deepEqual(plain([claimed?.eventId, claimed?.automationDepth, claimed?.unnamed]), [delivery.deliveryKey, 1, null], "a rule's call goes out as the rule wrote it");
   await w.db.patch(delivery._id, { nextAttemptAt: 0 });
   await w.db.patch(RILEY, { isActive: false });
   assert.equal(await recordWebhooks.claim.handler(w.ctx, { deliveryId: delivery._id }), null);

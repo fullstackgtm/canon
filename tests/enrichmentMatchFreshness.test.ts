@@ -29,12 +29,14 @@ test("consolidation ignores old-domain enrichment but accepts normalized current
 test("a coverage check with no match clears a record's cached enrichment", async () => {
   const db = memoryDb({ enrichmentMatches: [{ _id: "match", orgId: "org", recordId: "1", domain: "old.example", source: "pdl", values: {} }] });
   let indexFails = true;
+  let providerStatus = 200;
   let domain = "new.example";
   const loaded = loadConvex(["enrichFreeFill.ts", "enrichmentMatches.ts"], {
     "records.ts": (r) => ({ ...r, clientFor: () => ({ mode: "memory", lookupShared: async () => { if (indexFails) throw new Error("Unavailable"); return []; } }) }),
-    "lib/providers/treg.ts": (r) => ({ ...r, tregKey: () => undefined }),
+    "lib/treg.ts": (r) => ({ ...r, tregCall: async () => ({ status: providerStatus, body: [] }) }),
     "hubspotActions.ts": (r) => ({ ...r, accessTokenForOrg: async () => ({ accessToken: "fixture" }) }),
-  }, { URLSearchParams, fetch: async () => new Response(JSON.stringify({ results: [{ id: "1", properties: { domain } }] })) });
+  }, { URLSearchParams, process: { env: { TREG_TOKEN: "fixture" } },
+    fetch: async () => new Response(JSON.stringify({ results: [{ id: "1", properties: { domain, name: "Northstar Data" } }] })) });
   const ctx = {
     runQuery: async (ref: unknown) => String(ref).endsWith("users.me") ? { orgId: "org", role: "admin" } : String(ref).endsWith("ownedFields") ? [] : true,
     runMutation: async (ref: unknown, args: any) => {
@@ -57,6 +59,16 @@ test("a coverage check with no match clears a record's cached enrichment", async
   domain = "new.example";
   indexFails = false;
   assert.equal((await plan()).status, "nothing_to_fill");
-  await loaded["enrichFreeFill.ts"].matchChunk.handler(ctx, { orgId: "org", runKey: "run", companies: [{ id: "1", properties: { domain: "new.example" } }] });
+  domain = "";
+  const coverage = () => loaded["enrichFreeFill.ts"].matchChunk.handler(ctx, { orgId: "org", runKey: "run", companies: [{ id: "1", properties: { name: "Northstar Data" } }] });
+  providerStatus = 502;
+  await coverage();
+  assert.equal(db.rows("enrichmentMatches").length, 1);
+  assert.equal((await plan()).status, "incomplete");
+  providerStatus = 200;
+  assert.equal((await plan()).status, "nothing_to_fill");
+  providerStatus = 404;
+  assert.equal((await plan()).status, "nothing_to_fill");
+  await coverage();
   assert.equal(db.rows("enrichmentMatches").length, 0);
 });
