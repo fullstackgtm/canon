@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planPipelineSave, resolvePipelines, stageOf, type PipelineWrite, type StoredPipeline } from "../convex/lib/pipelines.ts";
+import { planImportedPipelines, planPipelineSave, resolvePipelines, stageOf, type PipelineWrite, type StoredPipeline } from "../convex/lib/pipelines.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, withPicklistOption, type PicklistOption } from "../convex/lib/objects/registry.ts";
 
 const stageOptions = (picklistOptions?: Record<string, readonly PicklistOption[]>) => {
@@ -35,7 +35,7 @@ test("an org with no pipeline gets a default holding every stage, and keeps it w
   ]);
 });
 
-test("a stage belongs to one pipeline: a pipeline cannot take another's stage or drop its own", () => {
+test("a stage belongs to one pipeline: a pipeline cannot take another's stage or silently drop its own", () => {
   const options = stageOptions();
   const first = planPipelineSave(options, [], {
     target: { kind: "new" }, name: "Renewals", stages: [{ value: null, label: "Renewed", probability: 100, forecastCategory: "closed_won" }],
@@ -55,4 +55,57 @@ test("a stage belongs to one pipeline: a pipeline cannot take another's stage or
   assert.equal(stageOf(pipelines, "renewed")?.pipeline.name, "Renewals");
   assert.equal(stageOf(pipelines, "renewed")?.stage.label, "Renewed!");
   assert.equal(stageOf(pipelines, "proposal")?.pipeline.name, "Sales pipeline");
+});
+
+test("only explicit removals disappear from the default, and CRM writes can restore them", () => {
+  const options = [...stageOptions(), { value: "old", label: "Legacy", active: false }];
+  const [pipeline] = resolvePipelines(options, []);
+  const input = {
+    target: { kind: "existing" as const, id: null }, name: pipeline.name,
+    stages: pipeline.stages.slice(1), removedStages: ["prospecting"],
+  };
+  for (const removedStages of [[], ["proposal"], ["prospecting", "prospecting"], ["prospecting", "unknown"]]) {
+    assert.equal(planPipelineSave(options, [], { ...input, removedStages }).ok, false);
+  }
+  const plan = planPipelineSave(options, [], input);
+  assert.ok(plan.ok);
+  const stored = store(plan.writes);
+  const saved = resolvePipelines(plan.options, stored);
+  assert.equal(stageOf(saved, "prospecting"), null);
+  assert.equal(stageOf(saved, "old")?.stage.active, false);
+  assert.equal(plan.options.find((o) => o.value === "prospecting")?.active, false);
+  const ext = withPicklistOption(STANDARD_OBJECTS.deal, { registryVersion: 0, customFields: [], picklistOptions: { stage: plan.options } }, "stage", "prospecting")!;
+  assert.equal(stageOf(resolvePipelines(stageOptions(ext.picklistOptions), stored), "prospecting")?.stage.active, true);
+  const imported = planImportedPipelines(plan.options, stored, [{
+    name: pipeline.name, recordTypeIds: [], stages: [{ name: "prospecting", probability: 10, forecastCategory: "pipeline" }],
+  }]);
+  assert.equal(stageOf(resolvePipelines(imported.options, store(imported.writes)), "prospecting")?.stage.active, true);
+});
+
+test("removal cannot leave only inactive stages or expose a duplicate claim", () => {
+  const options = [stageOptions()[0], { value: "old", label: "Old", active: false }];
+  const [pipeline] = resolvePipelines(options, []);
+  const input = { target: { kind: "existing" as const, id: null }, name: pipeline.name, stages: pipeline.stages.slice(1), removedStages: ["prospecting"] };
+  assert.equal(planPipelineSave(options, [], input).ok, false);
+  const rows = ["one", "two"].map((id, createdAt) => ({ id, createdAt, name: id, stages: pipeline.stages }));
+  assert.equal(planPipelineSave(options.map((o) => ({ ...o, active: true })), rows, { ...input, target: { kind: "existing", id: "one" } }).ok, false);
+});
+
+test("a CRM write restores a removed stage to its own pipeline even after another save", () => {
+  const options = stageOptions();
+  const [base] = resolvePipelines(options, []);
+  const stored: StoredPipeline[] = [
+    { id: "sales", name: "Sales", stages: base.stages.slice(2), createdAt: 0 },
+    { id: "other", name: "Other", stages: base.stages.slice(0, 2), createdAt: 1 },
+  ];
+  const input = { target: { kind: "existing" as const, id: "other" }, name: "Other", stages: [base.stages[1]] };
+  const removed = planPipelineSave(options, stored, { ...input, removedStages: ["prospecting"] });
+  assert.ok(removed.ok);
+  stored[1].stages = removed.writes[0].stages;
+  assert.equal(stageOf(resolvePipelines(removed.options, stored), "prospecting"), null);
+  const again = planPipelineSave(removed.options, stored, input);
+  assert.ok(again.ok);
+  const restored = withPicklistOption(STANDARD_OBJECTS.deal, { registryVersion: 0, customFields: [], picklistOptions: { stage: again.options } }, "stage", "prospecting")!;
+  const pipelines = resolvePipelines(stageOptions(restored.picklistOptions), [stored[0], { ...stored[1], stages: again.writes[0].stages }]);
+  assert.equal(stageOf(pipelines, "prospecting")?.pipeline.id, "other");
 });

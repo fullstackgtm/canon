@@ -1,10 +1,10 @@
 import { pipelinesSaveArgs } from "./lib/objects/validators";
-import { ConvexError, v } from "convex/values";
+import { ConvexError } from "convex/values";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, logDataModelChange } from "./lib";
 import { accessFor, visibleDeals } from "./permissions";
-import { canReadDealMoney, permissionOf } from "./lib/access";
+import { canReadDealMoney, fieldLevel, permissionOf, seesEveryRecord } from "./lib/access";
 import { planPipelineSave, resolvePipelines, totalDealMoney, type Pipeline, type PipelineInput } from "./lib/pipelines";
 import type { Provenance } from "../recipes/templates.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
@@ -72,8 +72,14 @@ export const save = mutation({
   args: pipelinesSaveArgs,
   handler: async (ctx, args) => {
     const user = await requireCap(ctx, "pipelines.edit");
+    if (args.removedStages?.length) {
+      const access = await accessFor(ctx, user);
+      if (access.preview || !seesEveryRecord(access, "deal") || fieldLevel(access, "deal", "stage") === "hidden") {
+        throw new ConvexError("Ask an admin who can see all deals and their stages to remove this stage.");
+      }
+    }
     const target = args.pipelineId === null ? { kind: "new" as const } : { kind: "existing" as const, id: args.pipelineId === "default" ? null : args.pipelineId };
-    await savePipeline(ctx, user.orgId, { target, name: args.name, stages: args.stages });
+    await savePipeline(ctx, user.orgId, { target, name: args.name, stages: args.stages, removedStages: args.removedStages });
     await logDataModelChange(ctx, user, { object: "deal", kind: "pipeline_saved", summary: `Saved pipeline ${args.name.trim()}` });
     return null;
   },
@@ -84,6 +90,13 @@ export async function savePipeline(ctx: MutationCtx, orgId: Id<"organizations">,
   const { defRow, ext, options, stored } = await readState(ctx, orgId);
   const plan = planPipelineSave(options, stored, input);
   if (!plan.ok) throw new ConvexError(plan.error);
+  for (const value of input.removedStages ?? []) {
+    const deal = await ctx.db.query("deals").withIndex("by_orgId_stage_archivedAt", (q) => q.eq("orgId", orgId).eq("stage", value)).first();
+    if (deal) {
+      const label = options.find((o) => o.value === value)?.label;
+      throw new ConvexError(`Undo removal of ${label}. A deal still uses this stage. Archived deals count too.`);
+    }
+  }
   const picklistOptions = toStored({ ...ext?.picklistOptions, stage: plan.options });
   if (defRow) await ctx.db.patch(defRow._id, { picklistOptions, updatedAt: Date.now() });
   else await ctx.db.insert("objectDefs", { orgId, apiName: "deal", registryVersion: 0, customFields: [], picklistOptions, updatedAt: Date.now() });
