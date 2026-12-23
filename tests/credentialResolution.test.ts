@@ -81,6 +81,7 @@ const NOT_A_CREDENTIAL: Record<string, string> = {
   "convex/modules.ts#transition": "names who signed a module's evidence; the transition signs the caller in",
   "convex/lib/modules/visitors.ts#visitorScope": "an outside visitor's link and session on a module share: no member",
   "convex/operatorDashboards.ts#get": "Canon's operator dashboard, gated by an operator link",
+  "convex/operatorLoop.ts#board": "Canon's operator loop page, gated by an operator link",
   "convex/operatorTools.ts#clerkIdentity": "Canon's operator tools, gated by an operator allowlist, not a workspace",
   "convex/operatorTools.ts#createState": "Canon's operator sign-in state",
   "convex/operatorTools.ts#consumeState": "Canon's operator sign-in state",
