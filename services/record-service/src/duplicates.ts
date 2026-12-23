@@ -41,6 +41,10 @@ export function registerDuplicateKeys(c: DuckDBConnection) {
 }
 
 export async function registerDuplicates(w: Workspace, object: DuplicateObject, limit: number, scope?: { owners: readonly string[]; unowned: boolean }): Promise<DuplicatesResponse> {
+  return w.snapshot(c => duplicatesIn(c, object, limit, scope));
+}
+
+export async function duplicatesIn(c: DuckDBConnection, object: DuplicateObject, limit: number, scope?: { owners: readonly string[]; unowned: boolean }): Promise<DuplicatesResponse> {
   // A scope (CP14, 1.29.0): candidates among the records the caller sees, so a group never names a hidden one.
   const params: Record<string, string> = {};
   const visible = scope ? ` AND ${legacyScopeSql(scope, params)}` : "";
@@ -53,17 +57,15 @@ export async function registerDuplicates(w: Workspace, object: DuplicateObject, 
     : `list_concat(['l' || dup_linkedin(linkedinUrl),
         CASE WHEN accountId <> '' AND contains(dup_person(name), ' ') THEN 'p' || dup_person(name) || '@' || accountId END],
         list_distinct(list_transform(list_prepend(email, coalesce(additionalEmails, [])), e -> 'e' || dup_email(e))))`;
-  const rows = await w.snapshot(async (c) => {
-    const count = await one(c, `SELECT count(*) AS n FROM ${source}`, params);
-    if (Number(count!.n) > DUPLICATE_SCAN_MAX) throw new HttpError(422, `duplicate detection reads at most ${DUPLICATE_SCAN_MAX} records in memory; narrow the scope`);
-    // Keep even generic shared keys. Dropping part of a large bucket can make
-    // it fall under the core's bucket cap and manufacture a match.
-    return all(c, `WITH live AS MATERIALIZED (SELECT rowid AS pos, ${columns} FROM ${source}),
-      keys AS MATERIALIZED (SELECT pos, unnest(${keys}) AS k FROM live),
-      shared AS (SELECT k FROM keys WHERE k IS NOT NULL GROUP BY k HAVING count(*) > 1)
-      SELECT * EXCLUDE (pos) FROM live SEMI JOIN (SELECT pos FROM keys JOIN shared USING (k)) USING (pos)
-      ORDER BY pos`, params);
-  });
+  const count = await one(c, `SELECT count(*) AS n FROM ${source}`, params);
+  if (Number(count!.n) > DUPLICATE_SCAN_MAX) throw new HttpError(422, `duplicate detection reads at most ${DUPLICATE_SCAN_MAX} records in memory; narrow the scope`);
+  // Keep even generic shared keys. Dropping part of a large bucket can make
+  // it fall under the core's bucket cap and manufacture a match.
+  const rows = await all(c, `WITH live AS MATERIALIZED (SELECT rowid AS pos, ${columns} FROM ${source}),
+    keys AS MATERIALIZED (SELECT pos, unnest(${keys}) AS k FROM live),
+    shared AS (SELECT k FROM keys WHERE k IS NOT NULL GROUP BY k HAVING count(*) > 1)
+    SELECT * EXCLUDE (pos) FROM live SEMI JOIN (SELECT pos FROM keys JOIN shared USING (k)) USING (pos)
+    ORDER BY pos`, params);
   const groups = findDuplicates(object, rows.map((r): DuplicateRow => ({
     id: String(r.id), name: String(r.name ?? ""), domain: str(r.domain), email: str(r.email),
     ...(Array.isArray(r.additionalEmails) && r.additionalEmails.length ? { otherEmails: r.additionalEmails.map(String) } : {}), linkedinUrl: str(r.linkedinUrl), accountId: str(r.accountId), detail: str(r.detail),

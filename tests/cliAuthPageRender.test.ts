@@ -60,7 +60,7 @@ test("CLI decisions require the requester for the entered code, including keyboa
     assert.equal(html.includes(pending.requesterLabel), decisions.length > count);
   }
   assert.deepEqual(decisions, [
-    { requestId: "request", userCode: "ABCD-2345", decision: "approved" },
+    { requestId: "request", userCode: "ABCD-2345", decision: "approved", access: "readWrite", approvals: "ask", renews: false },
     { requestId: "request", userCode: "ABCD-2345", decision: "denied" },
   ]);
 });

@@ -3,7 +3,8 @@ import { agentAttribution, agentClientOf, currentPairing, getCurrentUser } from 
 import { agentPolicy } from "./mcpApprovals";
 import { internal } from "./_generated/api";
 import { internalClientId, PAIRED_CLIENT_PREFIX } from "./lib/agents/attribution";
-import { type ActionCtx, internalQuery, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { type ActionCtx, internalQuery, query, type QueryCtx } from "./_generated/server";
 import { credentialMember } from "./lib/membership";
 
 /** Actions that can spend or send before a mutation must check the pairing first. */
@@ -32,16 +33,31 @@ export const clerkIdentity = internalQuery({
   },
 });
 
+/** The person an outside app signed in as, even if their home membership has ended. Null for a paired token, which has one workspace. */
+async function oauthPerson(ctx: QueryCtx) {
+  const identity = await ctx.auth.getUserIdentity();
+  const client = await agentClientOf(ctx);
+  if (!identity || !client || internalClientId(client)) return null;
+  return ctx.db.query("users").withIndex("by_clerkUserId", q => q.eq("clerkUserId", identity.subject)).unique();
+}
+
+/** The workspaces a person is an active member of, `current` first. */
+async function workspacesOf(ctx: QueryCtx, person: Doc<"users">, current: Id<"organizations">) {
+  const memberships = await ctx.db.query("orgMemberships").withIndex("by_userId", q => q.eq("userId", person._id)).collect();
+  const ids = new Set([current, person.orgId, ...memberships.flatMap(m => m.isActive ? [m.orgId] : [])]);
+  return (await Promise.all([...ids].map(id => workspaceOf(ctx, person, id)))).filter(org => org !== null);
+}
+
+async function workspaceOf(ctx: QueryCtx, person: Doc<"users">, id: Id<"organizations">) {
+  const org = await credentialMember(ctx, person, id) && await ctx.db.get(id);
+  return org ? { id, name: org.name } : null;
+}
+
 export const workspace = query({
   args: { workspaceId: v.string() },
   handler: async (ctx, { workspaceId }) => {
-    const identity = await ctx.auth.getUserIdentity();
-    const client = await agentClientOf(ctx);
     const orgId = ctx.db.normalizeId("organizations", workspaceId);
-    if (!identity || !client || internalClientId(client) || !orgId) return null;
-    // The signed OAuth subject identifies the person even if their home membership has ended.
-    const user = await ctx.db.query("users").withIndex("by_clerkUserId", q => q.eq("clerkUserId", identity.subject)).unique();
-    const member = await credentialMember(ctx, user, orgId);
+    const member = orgId && await credentialMember(ctx, await oauthPerson(ctx), orgId);
     const org = member && await ctx.db.get(orgId);
     return org?.clerkOrgId ? { clerkOrgId: org.clerkOrgId } : null;
   },
@@ -51,21 +67,17 @@ export const whoami = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user) return null;
+    if (!user) {
+      const person = await oauthPerson(ctx);
+      const workspaces = person ? await workspacesOf(ctx, person, person.orgId) : [];
+      return workspaces.length ? { found: false as const, workspaces, note: "You are no longer in your home workspace. Name one of these with /mcp?workspace=<id> or canon --workspace <id>." } : null;
+    }
     const [stored, agent, policy, token] = await Promise.all([
       ctx.db.get(user._id), agentAttribution(ctx), agentPolicy(ctx, user), currentPairing(ctx),
     ]);
     if (!stored) return null;
-    const ids = new Set([user.orgId]);
-    if (!token) {
-      ids.add(stored.orgId);
-      const memberships = await ctx.db.query("orgMemberships").withIndex("by_userId", q => q.eq("userId", user._id)).collect();
-      for (const m of memberships) if (m.isActive) ids.add(m.orgId);
-    }
-    const workspaces = (await Promise.all([...ids].map(async id => {
-      const org = await credentialMember(ctx, stored, id) && await ctx.db.get(id);
-      return org ? { id, name: org.name } : null;
-    }))).filter(org => org !== null);
+    const paired = token && await workspaceOf(ctx, stored, user.orgId);
+    const workspaces = token ? (paired ? [paired] : []) : await workspacesOf(ctx, stored, user.orgId);
     return {
       ...user, workspaces, workspaceName: workspaces.find(org => org.id === user.orgId)?.name ?? null,
       agentName: agent?.via.name ?? null, access: token?.access ?? "readWrite", approvalMode: policy.mode,

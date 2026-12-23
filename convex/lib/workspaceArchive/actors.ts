@@ -286,6 +286,14 @@ export const CENSUS: readonly Mechanism[] = [
     runs: ["internal.dialer.reapExpired", "registerDialerRoutes"],
   },
   {
+    key: "nightly-merges", does: "merge untouched copies of the same person",
+    gate: "convex/nightlyMerges.ts current checks the switch and refuses a running import",
+    arrives: "the source's switch and pending work stay there. Finish leaves automatic merges off here",
+    imported: [],
+    here: [],
+    runs: ["internal.nightlyMerges.sweep"],
+  },
+  {
     key: "nightly-emails", does: "find verified emails and check employers using free credits",
     gate: "nightlyEmails and nightlyPeople check the owner and run before each call and save",
     arrives: "the switch and credit ledger stay on their deployment. Import requires the destination switch to be off",

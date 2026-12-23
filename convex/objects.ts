@@ -1217,7 +1217,7 @@ const party = (call: Run) => call.object as Party;
  */
 type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | `${Exclude<MethodObject, "offering">}.activities`
   | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
-  | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
+  | "contact.setAutomaticMerges" | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
 const duplicates: Runner = async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.duplicates.list, { object: party(call) }) });
 const previewMerge: Runner = async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.recordMerges.preview, { object: party(call), ids: call.ids ?? [] }) });
@@ -1327,6 +1327,10 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   "contact.related": related,
   "account.duplicates": duplicates,
   "contact.duplicates": duplicates,
+  "contact.setAutomaticMerges": async (ctx, call) => {
+    await ctx.runMutation(api.nightlyMerges.setEnabled, { enabled: call.args.enabled as boolean });
+    return { status: "applied" };
+  },
   "account.previewMerge": previewMerge,
   "contact.previewMerge": previewMerge,
   "account.dismissDuplicates": dismissDuplicates,

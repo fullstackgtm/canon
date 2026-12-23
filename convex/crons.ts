@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+crons.cron("merge exact duplicate people", "0 0 * * *", internal.nightlyMerges.sweep, {});
 crons.cron("check current employers", "0 0 * * *", internal.nightlyPeople.sweep, {});
 crons.cron("find verified emails for ICP buyers", "0 0 * * *", internal.nightlyEmails.sweep, {});
 

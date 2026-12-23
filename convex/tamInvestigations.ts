@@ -149,6 +149,7 @@ async function finish(ctx: MutationCtx, run: Doc<"tamInvestigations">, to: Inves
   await ctx.db.patch(run._id, { status: transition(run.status, to), reservation: undefined, updatedAt: Date.now(), events: appendEvent(run.events, { at: Date.now(), stage: to, message }) });
   if (to !== "paused_at_cap") {
     const staged = await readyRun(ctx, run.jobId);
+    if (staged?.needsReview) await ctx.db.patch(staged.run._id, { expiresAt: Date.now() + STAGED_TTL_MS });
     if (staged) await finishIcpReview(ctx, staged, to === "done", message);
   }
   await ctx.db.patch(run.jobId, { status: to === "failed" ? "failed" : to === "paused_at_cap" ? "pending" : "completed", detail: message, updatedAt: Date.now(), ...(to === "done" || to === "failed" ? { completedAt: Date.now() } : {}) });

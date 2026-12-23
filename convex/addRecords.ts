@@ -344,8 +344,11 @@ export const recentFills = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user || !isManager(user)) return [];
-    const runs = await ctx.db.query("stagedRuns").withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId)).order("desc").take(20);
-    const visible = knowsExisting(await accessFor(ctx, user)) ? runs : runs.filter(r => !r.newRows);
+    const runs = ctx.db.query("stagedRuns");
+    const permitted = knowsExisting(await accessFor(ctx, user))
+      ? runs.withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId))
+      : runs.withIndex("by_orgId_and_newRows_and_createdAt", q => q.eq("orgId", user.orgId).eq("newRows", undefined));
+    const visible = await permitted.order("desc").take(20);
     return Promise.all(visible.map(async ({ jobId, title, state, createdAt }) => {
       const job = await ctx.db.get(jobId);
       const result = job?.orgId === user.orgId ? fillStatus(job) : { status: null, detail: null };

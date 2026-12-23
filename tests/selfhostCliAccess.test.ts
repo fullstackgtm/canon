@@ -68,7 +68,7 @@ test("canon login against a self-hosted Canon pairs through its device flow and 
     return Response.json(status === "approved" ? { status, cliToken: token } : { status });
   }) as typeof fetch;
   try {
-    await pairDevice("https://crm.example.com", { fetchImpl, open: (url) => opened.push(url), wait: async () => {}, log: (line) => lines.push(line) });
+    await pairDevice("https://crm.example.com", { name: "Nightly  sync", fetchImpl, open: (url) => opened.push(url), wait: async () => {}, log: (line) => lines.push(line) });
     assert.deepEqual(JSON.parse(readFileSync(join(home, "credentials.json"), "utf8")), { "https://crm.example.com": { cliToken: token } });
     const output: string[] = [];
     const log = console.log;
@@ -93,6 +93,7 @@ test("canon login against a self-hosted Canon pairs through its device flow and 
     } finally { console.log = log; }
     assert.deepEqual(opened, ["https://crm.example.com/dashboard/cli-auth?code=ABCD-EFGH"]);
     assert.equal(requests.filter((r) => r.startsWith("/api/cli/auth/poll")).length, 2, "it polls until the pairing is approved");
+    assert.match(requests[0]!, /"requesterLabel":"Nightly sync, canon CLI on /);
     assert.ok(lines.join("\n").includes("ABCD-EFGH") && !lines.join("\n").includes(token), "it shows the code to approve, never the token");
     polls.push("approved");
     writeFileSync(join(home, "credentials.json"), JSON.stringify({ "https://crm.example.com": { cliToken: "working" } }));

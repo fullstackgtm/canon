@@ -260,7 +260,13 @@ const refreshFromWebsite = {
 export const CORE_METHODS = {
   account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
   contact: {
-    logActivity, related, duplicates, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
+    setAutomaticMerges: {
+      ...writeOne, target: "object", risk: "dangerous", capability: "automations.manage", access: { may: "read", row: "visible" },
+      label: "Set automatic duplicate merges",
+      description: "Admins can turn nightly exact duplicate merges on or off. Read duplicates for the current setting.",
+      args: { type: "object", value: { enabled: field({ type: "boolean" }, "Merge exact duplicate people nightly") } },
+    },
+    logActivity, related, duplicates: { ...duplicates, description: duplicates.description + " Admins also see automaticMerges." }, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. For lookups a person starts, workspaces with a connected Deepline account use Deepline first. A person who already has an email answers it without a lookup."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },

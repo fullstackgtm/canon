@@ -132,7 +132,10 @@ export const decide = mutation({ args: { ...idArgs, approve: v.boolean() }, hand
 export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), continuationHash: v.optional(v.string()), approve: v.optional(v.boolean()) }, handler: async (ctx, { id, requested, continuationHash, approve }) => {
   const row = await own(ctx, id);
   if (await agentClientOf(ctx) !== row.clientId) throw new ConvexError("Confirm through the original MCP client.");
-  if (row.expiresAt <= Date.now()) throw new ConvexError("Approval expired; submit a new call.");
+  // First: every answer below tells the caller to submit a new call, which would repeat one that ran.
+  if (row.status === "denied") throw new ConvexError("A person denied this call. Nothing ran.");
+  if (row.status === "executed") throw new ConvexError("This approval was already used, so nothing more will run. Check the record before you ask again.");
+  if (row.status === "expired" || row.expiresAt <= Date.now()) throw new ConvexError("Approval expired; submit a new call.");
   const effective = await modeFor(ctx, await requireUser(ctx), row.tool, row.action, approvalMode(row.mode, requested));
   if (row.mode === "elicitation") {
     if (!continuationHash || continuationHash !== row.continuationHash || typeof approve !== "boolean" || row.status !== "pending") throw new ConvexError("Invalid approval continuation.");
@@ -140,7 +143,9 @@ export const claim = mutation({ args: { ...idArgs, requested: v.optional(mode), 
     await ctx.db.patch(id, { status: approve ? "approved" : "denied", decidedBy: row.userId, decidedAt: Date.now(), decisionSource: "elicitation" });
     if (!approve) return null;
   } else if (effective === "elicitation") throw new ConvexError("Human confirmation is now required; submit a new call.");
-  if (!["pending", "approved"].includes(row.status) || (effective === "browser" && row.status !== "approved")) throw new ConvexError("Approval is not ready or has already been consumed. Browser approval may be required; submit a new call if the workspace policy changed.");
+  if (effective === "browser" && row.status !== "approved") {
+    throw new ConvexError(row.mode === "browser" ? "This call is still waiting for a person to approve it in Canon. Nothing has run." : "A person must now approve this in Canon. Nothing has run. Submit a new call.");
+  }
   // Consume before the external side effect. A crash may leave an unknown result, but cannot replay a destructive call.
   await ctx.db.patch(id, { status: "executed", result: "Execution claimed; result not yet available. Do not retry the original operation without checking its state." });
   return row;

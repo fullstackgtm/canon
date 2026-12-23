@@ -2,7 +2,7 @@
  * Clerk's membership and organization events, sent signed to the real `/clerk-webhook` handler (convex/http.ts) in
  * process. A member turned off in Canon stays off until a person in Canon turns them back on; Clerk turns back on only
  * a member Clerk turned off. Clerk deleting an organization turns its members off, revokes what Canon issued them
- * there, pauses its agents and rules, and deletes nothing.
+ * there, pauses its agents and rules, and removes temporary review keys.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -122,10 +122,12 @@ test("a member turned off in Canon at home keeps the other workspace when Clerk 
 
 test("Clerk deleting an organization turns its members off, revokes their credentials there, pauses its agents and rules and keeps its data", async () => {
   const db = workspace();
+  for (const orgId of ["acme", "beta"]) await db.insert("reviewedPeople", { orgId });
   assert.equal(await send(db, "organization.deleted", { id: "org_acme" }, false), 401);
   assert.equal((await db.get("m-ada"))!.isActive, true);
   assert.equal(await send(db, "organization.deleted", { id: "org_acme", deleted: true }), 200);
   for (const id of ["ada", "cy", ...REPS]) assert.deepEqual(await active(db, id), [false, false], id);
+  assert.deepEqual(db.rows("reviewedPeople").map(r => r.orgId), ["beta"]);
   // Bo keeps Beta, which becomes Bo's home.
   assert.deepEqual([(await db.get("m-bo"))!.isActive, (await db.get("m-bo-beta"))!.isActive, (await db.get("bo"))!.orgId, (await db.get("bo"))!.isActive], [false, true, "beta", true]);
   assert.deepEqual([Boolean((await db.get("tok-bo-acme"))!.revokedAt), Boolean((await db.get("tok-bo-beta"))!.revokedAt)], [true, false]);

@@ -35,7 +35,7 @@ const plays = recipes.defaultPlays("fsgtm-enterprise-deal")!;
 const empty = () => null;
 const step = (title: string, dueOn: string | null, extra = {}) => ({
   id: title, title, dueOn, channel: "email", state: "planned", targetId: "person", contactId: "person",
-  role: null, ownerUserId: null, origin: "user", doneBy: null, draft: null, ...extra,
+  role: null, ownerUserId: null, origin: "user", doneBy: null, draft: null, aside: [], ...extra,
 });
 const steps = [
   step("Undated action", null), step("Later action", "2026-12-01"),
@@ -323,6 +323,14 @@ test("empty and completed plans keep a path to add a next step without exposing 
   assert.match(page.render(), /Completed action/);
   const readOnly = harness(steps, false).render();
   assert.doesNotMatch(readOnly, /Review draft|Prepare outreach|Add a step|Mark done"(?! disabled)/);
+  // A message for somebody the step is no longer for shows to people who can change the play, also when nobody holds the step.
+  const message = { contactId: "left", name: "Former buyer", merged: false, subject: "Hello", body: "Old message", at: 1 };
+  const passedOn = [step("Passed on", null, { targetId: null, contactId: null, aside: [message] })];
+  assert.match(harness(passedOn).render(), /<summary[^>]*>Message written to Former buyer<\/summary>[\s\S]*Hello[\s\S]*Old message[\s\S]*Copy[\s\S]*Remove/);
+  // The name is the person they became, so the page doesn't claim it was written to that person.
+  message.merged = true;
+  assert.match(harness(passedOn).render(), /Message written to somebody merged into Former buyer/);
+  assert.doesNotMatch(harness(passedOn, false).render(), /Old message/);
 });
 
 test("contact picking defaults to buyers, searches titles, and selects more than five without losing hidden picks", () => {

@@ -27,7 +27,7 @@ test("workspace mode and URL form an ordered floor with action-specific override
       canon_records: records, canon_call: call } = overrides;
     const shared = remove || archive ? strictest(remove, archive ?? records) : undefined;
     const deletion = shared ?? strictest(mode, records);
-    assert.equal(workspaceMode(policy, "canon_records", "archive"), shared ?? records ?? mode);
+    for (const action of ["archive", "restore"]) assert.equal(workspaceMode(policy, "canon_records", action), shared ?? records ?? mode);
     assert.equal(workspaceMode(policy, "canon_delete_record"), deletion);
     assert.equal(workspaceMode(policy, "canon_call", "deal_replace_line_items"),
       replace ? strictest(replace, remove, archive ?? records) : strictest(deletion, call));
@@ -370,7 +370,9 @@ test("a workspace that holds canon_duplicates.merge holds merge through canon_ca
     assert.deepEqual(w.ran, []);
     assert.deepEqual(await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } }), { status: "applied", id: "acc_1", value: { mergeId: "m1", survivorId: "acc_1" } });
     assert.deepEqual(w.ran, [merge]);
-    assert.match((await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } })).error, /already been consumed|not ready/);
+    // Still true past the deadline: "submit a new call" would repeat a merge that ran.
+    await w.db.patch(held.pendingActionId, { expiresAt: 0 });
+    assert.match((await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } })).error, /already used/);
     // A stored call whose arguments changed after the hold fails its integrity check and runs nothing.
     const again = await w.tool("canon_call", merge);
     await w.db.patch(again.pendingActionId, { args: { ...merge, args: { loserIds: ["acc_2"], picks: {} } } });

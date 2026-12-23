@@ -2,7 +2,7 @@
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAction } from "convex/react";
+import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { Copy, GitMerge, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { DuplicateCard, DuplicatesView } from "../../../../convex/duplicates";
@@ -31,6 +31,91 @@ const TABS: ReadonlyArray<{ object: PartyObject; label: string }> = [
   { object: "account", label: "Companies" },
   { object: "contact", label: "People" },
 ];
+
+function MergePeople({ ids, labels, past }: { ids: string[]; labels: string[]; past?: boolean }) {
+  return ids.map((id, i) => (
+    <p key={id} className="break-words">
+      {i === 0 ? (past ? "Kept" : "Keep") : (past ? "Merged" : "Merge")} ·{" "}
+      <RecordLink object="contact" id={id} className="underline">{labels[i]}</RecordLink>
+    </p>
+  ));
+}
+
+function AutomaticMerges({ reload }: { reload: () => Promise<void> }) {
+  const state = useQuery(api.nightlyMerges.status);
+  const history = usePaginatedQuery(api.nightlyMerges.history, state ? {} : "skip", { initialNumItems: 5 });
+  const setEnabled = useMutation(api.nightlyMerges.setEnabled);
+  const undo = useAction(api.recordMerges.undo);
+  const [busy, setBusy] = useState(false);
+  if (!state) return null;
+  const { run, notice, enabled } = state;
+
+  async function change(mergeId?: string) {
+    setBusy(true);
+    try {
+      if (mergeId) {
+        await undo({ mergeId });
+        void toast.success("Merge undone. Canon won't merge these two on its own again.");
+        await reload();
+      } else await setEnabled({ enabled: !enabled });
+    } catch (cause) {
+      void toast.error(getErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="mb-6 space-y-3 border border-border p-4 text-xs" aria-label="Automatic merges">
+      <button type="button" role="switch" aria-checked={enabled} disabled={busy} onClick={() => void change()}
+        className="flex items-center gap-3 text-left text-sm font-medium disabled:opacity-50">
+        <span className={cn("flex h-5 w-9 shrink-0 items-center rounded-full p-0.5", enabled ? "justify-end bg-primary" : "bg-muted-foreground")}>
+          <span className="size-4 rounded-full bg-background" />
+        </span>
+        Merge exact duplicates by itself
+      </button>
+      <p>Each night, Canon merges untouched copies only when the name, current company and LinkedIn profile or personal email match and no details would be lost.</p>
+      {notice && notice.plans.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-medium">Review {notice.plans.length} {notice.plans.length === 1 ? "group" : "groups"} before the first run on or after {new Date(notice.after).toLocaleDateString()}</summary>
+          <ul className="mt-2 max-h-60 space-y-2 overflow-auto">
+            {notice.plans.map(p => (
+              <li key={p.survivorId} className="break-all">
+                <MergePeople ids={[p.survivorId, ...p.loserIds]} labels={p.labels ?? [p.name, ...p.loserIds.map(() => p.name)]} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div aria-live="polite" className="text-muted-foreground">
+        {run ? (
+          <>
+            <p>{run.phase === "done" ? "Last run" : "Running"} · {new Date(run.startedAt).toLocaleString()} · {run.merged} {run.merged === 1 ? "group" : "groups"} merged · {run.skipped} {run.skipped === 1 ? "group" : "groups"} skipped · {run.failed} {run.failed === 1 ? "error" : "errors"}</p>
+            {run.reason && <p className="font-medium text-foreground">{run.reason}</p>}
+            {run.partial && <p>Only the first 200 groups were checked.</p>}
+            {run.lastSkip && <p>Last group skipped · {run.lastSkip}</p>}
+          </>
+        ) : "No runs yet."}
+      </div>
+      <h2 className="border-t border-border pt-3 text-sm font-medium">Merged automatically</h2>
+      {history.status === "Exhausted" && !history.results.length && <p className="text-muted-foreground">No automatic merges yet.</p>}
+      <ul className="divide-y divide-border">
+        {history.results.map(m => (
+          <li key={m._id} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0 break-words">
+              <MergePeople past ids={[m.survivorId, ...m.losers.map(l => l.id)]} labels={m.labels ?? [m.losers[0].title, ...m.losers.map(l => l.title)]} />
+              <span className="text-muted-foreground">{new Date(m.at).toLocaleString()}</span>
+              <p>Same {m.rule === "linkedin" ? "LinkedIn profile" : "personal email"}, same name, same company</p>
+            </div>
+            {m.undone ? <span className="text-muted-foreground">Undone</span> :
+              <button type="button" className={btn} disabled={busy} onClick={() => void change(m.mergeId)}>Undo</button>}
+          </li>
+        ))}
+      </ul>
+      {history.status === "CanLoadMore" && <button type="button" className={btn} onClick={() => history.loadMore(5)}>Older merges</button>}
+    </section>
+  );
+}
 
 function DuplicatesPage() {
   const names = useObjectLabels();
@@ -109,6 +194,7 @@ function DuplicatesPage() {
         </div>
       }
     >
+      {object === "contact" && <AutomaticMerges reload={load} />}
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : view === null ? (

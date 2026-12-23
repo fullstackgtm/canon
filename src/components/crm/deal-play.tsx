@@ -990,6 +990,7 @@ function Plan({ data, busy, run, team, section, page }: PlaySection<"plan">) {
                       {!done && s.state === "planned" && canEdit && DRAFTABLE.includes(s.channel) && data.people.some((p) => p.contactId === s.targetId) && (
                         <StepDraft data={data} step={s} busy={busy} run={run} page={page} collapsed />
                       )}
+                      {!done && s.state === "planned" && canEdit && s.aside.length > 0 && <AsideMessages streamId={streamId} step={s} busy={busy} run={run} />}
                     </td>
                     <td className="w-6 py-2 text-right">
                       {slot(actions, "plan", at, {
@@ -1254,13 +1255,52 @@ function StepDraft(props: { data: ControlPlane; step: PlayStep; busy: boolean; r
   );
 }
 
+const messageText = (m: { subject: string | null; body: string }) => (m.subject ? `${m.subject}\n\n${m.body}` : m.body);
+
+/** Copy a message, saying so in the viewer. */
+function useCopyMessage() {
+  const session = useViewerSession();
+  return (text: string) => void session.run(
+    (client) => client.step(() => copyText(text, { success: null, failure: null })),
+    (copied) => {
+      if (copied) void viewerToast(session).success("Copied");
+      else void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand.");
+    },
+    (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
+  );
+}
+
+/** Who a message was written to. After a merge only the person they became has a name here. */
+const writtenTo = (m: PlayStep["aside"][number]) => (m.merged ? `somebody merged into ${m.name}` : m.name);
+
+/** Messages people wrote while the step was for somebody else. They stay here when the step changes hands or a merge moves it. */
+function AsideMessages({ streamId, step, busy, run }: { streamId: string; step: PlayStep; busy: boolean; run: Run }) {
+  const copy = useCopyMessage();
+  return (
+    <details className="mt-2 text-xs">
+      <summary className="cursor-pointer text-muted-foreground">{step.aside.length === 1 ? `Message written to ${writtenTo(step.aside[0])}` : `${step.aside.length} messages written to other people`}</summary>
+      {step.aside.map((m) => (
+        <div key={m.contactId} className="mt-2 border-l-2 border-border pl-3">
+          <p className="text-muted-foreground">To {writtenTo(m)} · {formatRelativeTime(m.at)}</p>
+          {m.subject && <p className="mt-1 text-sm font-medium">{m.subject}</p>}
+          <p className="mt-1 whitespace-pre-wrap text-sm">{m.body}</p>
+          <div className="mt-1.5 flex gap-2">
+            <button type="button" className={linkBtn} onClick={() => copy(messageText(m))}>Copy</button>
+            <button type="button" disabled={busy} className={linkBtn} onClick={() => void run((client) => client.action(api.dealPlays.setDraft, { streamId, stepId: step.id, contactId: m.contactId, body: "", at: m.at }), "Removed")}>Remove</button>
+          </div>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 /**
  * A step's message: the keeper's draft (or a person's), editable in place. An email step sends from the user's
  * linked Gmail, and the sent email completes the step as a touch. A LinkedIn step copies the note and opens the
  * profile; the touch completes it once it lands.
  */
 function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane; step: PlayStep; busy: boolean; run: Run; page: PageSpec }) {
-  const session = useViewerSession();
+  const copyMessage = useCopyMessage();
   const { useClaude } = useClickPlan();
   const mail = useQuery(api.emailAccounts.mine);
   const linkedin = useQuery(api.linkedin.mine);
@@ -1275,15 +1315,8 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   // An email reads, copies and sends as paragraphs, so a draft saved before the keeper wrote them does too.
   const draftBody = d ? (step.channel === "email" ? emailParagraphs(d.body) : d.body) : "";
   const edit = () => { setSubject(d?.subject ?? ""); setBody(draftBody); setEditing(true); };
-  const save = () => void run((client) => client.action(api.dealPlays.setDraft, { streamId: data.streamId, stepId: step.id, contactId: person.contactId, subject, body }), undefined, () => { setEditing(false); });
-  const copy = () => void session.run(
-    (client) => client.step(() => copyText(d!.subject ? `${d!.subject}\n\n${draftBody}` : draftBody, { success: null, failure: null })),
-    (copied) => {
-      if (copied) void viewerToast(session).success("Copied");
-      else void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand.");
-    },
-    (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
-  );
+  const save = () => void run((client) => client.action(api.dealPlays.setDraft, { streamId: data.streamId, stepId: step.id, contactId: person.contactId, subject, body, at: body.trim() ? undefined : d?.at }), undefined, () => { setEditing(false); });
+  const copy = () => copyMessage(messageText({ subject: d!.subject, body: draftBody }));
   const byLine = d && <span className="text-muted-foreground">{d.by === "keeper" ? `Drafted by the keeper ${formatRelativeTime(d.at)}` : "Your draft"}</span>;
   const actions = panelActions(page, "draftPanel");
   const ctx = { ...pageContext(data), ...stepContext(data, step), "gmail.linked": Boolean(sender), "linkedin.sender": Boolean(liSender) };

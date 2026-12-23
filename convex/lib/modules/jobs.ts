@@ -1,3 +1,4 @@
+import { personReferences } from "../objects/automaticMerge";
 import { activityHead, activityWatchHash, retainedSourcePublication } from "./activityCapture";
 import { publicationStatus } from "./activityPublication";
 import { manifestOf, packageRow } from "./packages";
@@ -814,4 +815,13 @@ export async function advanceConnectorFeed(ctx: MutationCtx, orgId: Org, moduleI
     else await ctx.db.patch(fill._id, { cursor: p.next, error: undefined });
   }
   return true;
+}
+
+export async function checkJobReferences(ctx: QueryCtx, orgId: Id<"organizations">,
+  options: { cursor: string | null; numItems: number; maximumBytesRead: number }, ids: string[]) {
+  const { check, linked } = personReferences(ids);
+  const { page, continueCursor, isDone } = await ctx.db.query("moduleJobs")
+    .withIndex("by_orgId_moduleId_job_key", q => q.eq("orgId", orgId)).paginate(options);
+  for (const job of page) check(job);
+  return { linked: [...linked], continueCursor, isDone };
 }

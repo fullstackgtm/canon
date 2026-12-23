@@ -23,7 +23,7 @@ let signedIn: Record<string, unknown> | null = null;
 let caller: { orgId: string; userId: string; access: Access } | null = null;
 let records: ReturnType<typeof createFakeRecordClient>;
 const requireSigned = async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; };
-const M = loadConvex(["objects.ts", "patchPlans.ts", "gtm.ts", "dialer.ts", "observations.ts", "recordMerges.ts", "cliRuns.ts", "salesforceImport.ts", "canonGate.ts", "canonEntities.ts", "staging.ts", "competitive.ts", "permissions.ts"], {
+const M = loadConvex(["objects.ts", "patchPlans.ts", "gtm.ts", "dialer.ts", "observations.ts", "recordMerges.ts", "cliRuns.ts", "salesforceImport.ts", "canonGate.ts", "canonEntities.ts", "staging.ts", "addRecords.ts", "competitive.ts", "permissions.ts"], {
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: requireSigned,
     requireCap: async () => { const u = await requireSigned(); if (u.role !== "admin" && u.role !== "manager") throw new Error("managers only"); return u; },
@@ -334,7 +334,11 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   await db.patch("stagedRuns:r", { newRows: { accounts: 0, contacts: 1 } });
   await rules({ object: "account", visibility: "own", unowned: false });
   await assert.rejects(fn("staging.discard").handler(ctx, { jobId }));
-  await db.patch("stagedRuns:r", { newRows: undefined, expiresAt: Date.now() - 1 });
+  const denied = await refusal(approve());
+  assert.ok(denied);
+  await db.patch("stagedRuns:r", { state: "discarded" });
+  assert.equal(await refusal(approve()), denied);
+  await db.patch("stagedRuns:r", { state: "ready", newRows: undefined, expiresAt: Date.now() - 1 });
   await rules({ object: "account" });
   await assert.rejects(approve());
   await db.patch("stagedRuns:r", { expiresAt: Date.now() + 60_000 });
@@ -409,4 +413,12 @@ test("a preview blocks a new staged approval but does not suspend an admitted on
   await fn("internal.staging.promote").handler(ctx, { jobId, kind: "account", cursor: null, added: 0 });
   const page = await records.listRegister(ORG, "account", { limit: 10 });
   assert.ok(page.rows.some(r => r.values.domain === "new.example"));
+});
+
+test("daily imports cannot push a manual review out of a restricted manager's recent fills", async () => {
+  const db = seed({ stagedRuns: [{ _id: "manual", orgId: ORG, jobId: "first" }] });
+  for (let i = 0; i < 20; i++) await db.insert("stagedRuns", { orgId: ORG, jobId: String(i), newRows: { accounts: 0, contacts: 0 } });
+  const { ctx } = await as(db, MORGAN);
+  const fills = await fn("addRecords.recentFills").handler(ctx, {});
+  assert.deepEqual(fills.map((f: { jobId: string }) => f.jobId), ["first"]);
 });

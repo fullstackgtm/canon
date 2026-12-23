@@ -86,6 +86,7 @@ const STUBS: Record<string, unknown> = {
   "dealCommittee:forDeal": [], "dealCommittee:setRole": { ok: true }, "dealCommittee:removeFromDeal": { ok: true },
   "activityTargets:forRecord": { activities: [], projectedThrough: {} },
   "salesforceImport:spotCheck": [],
+  "moduleObjects:describe": { methods: [["create", "object"], ["update", "record"]].map(([op, target]) => ({ name: `op:visits.${op}`, label: op, target, allowed: true })) },
 };
 
 type Kind = "query" | "mutation" | "action";
@@ -301,12 +302,20 @@ test("every described operation answers as the document says, through the real r
   await call(both, "get", "/records/lead", { query: [["deleted", "true"]] });
   const restore = `/records/lead/${leadId}/restore`;
   const { version } = archived.body as { version: number };
-  await db.patch("policy", { overrides: { "canon_records.archive": "agent" } });
+  await db.patch("policy", { overrides: { "canon_records.archive": "agent", "canon_module.op": "agent" } });
   try {
     const before = db.rows("pendingActions").length;
     assert.equal((await call(both, "post", restore, { query: [["expectedVersion", "0"]] })).status, 409);
     assert.equal((await call(both, "post", "/records/lead/missing/restore")).status, 404);
+    const op = { object: "module.visit-log.visits", method: "op:visits.update", id: "visit", args: { data: {} } };
+    for (const [status, never] of [[422, {}], [422, { id: undefined }], [422, { method: "op:visits.create" }], [404, { method: "op:visits.nosuch" }]] as const) {
+      assert.equal((await call(both, "post", "/tools/canon_call", { body: { ...op, ...never } })).status, status, JSON.stringify(never));
+    }
     assert.equal(db.rows("pendingActions").length, before);
+    // Held as /mcp holds them: the handler ignores a reason on an op, and restoring many records is restoring one.
+    for (const [tool, body] of [["canon_call", { ...op, expectedVersion: 1, reason: "typo" }], ["canon_records", { action: "restore", args: { object: "lead", streamIds: [leadId] } }]] as const) {
+      assert.equal((await call(both, "post", `/tools/${tool}`, { body })).status, 202, tool);
+    }
     const held = await call(both, "post", restore, { query: [["expectedVersion", String(version)]] });
     assert.equal(held.status, 202);
     assert.equal((await call(both, "get", `/records/lead/${leadId}`)).body.data.status, "deleted");

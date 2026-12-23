@@ -8,13 +8,13 @@ let now = Date.now();
 let response = 503;
 const ceilings: string[] = [];
 const env: Record<string, string> = { TREG_TOKEN: "test-transport" };
-const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.ts", "researchSessions.ts", "addRecords.ts"], {
-  "lib.ts": m => ({ ...m, requireUser: async () => ({ orgId, role: "admin" }), requireCap: async () => ({ orgId }) }),
+const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.ts", "researchSessions.ts", "addRecords.ts", "companyWebFacts.ts"], {
+  "lib.ts": m => ({ ...m, requireUser: async () => ({ _id: "users:admin", orgId, role: "admin" }), requireCap: async () => ({ orgId }) }),
   "lib/icpsInterface.ts": m => ({ ...m, readIcps: async () => { throw new Error("upgrading"); } }),
   "records.ts": (m) => ({ ...m, callerOf: async () => ({ orgId, userId: "users:admin", role: "admin", access: {} }), clientFor: () => ({
     listRegister: async (_ws: string, object: string) => ({ rows: object === "account"
       ? ["known.test", "mixed.test"].map(domain => ({ values: { domain } }))
-      : [{ values: { linkedinUrl: "https://www.linkedin.com/in/known" } }] }),
+      : ["known", "returning"].map(slug => ({ values: { linkedinUrl: "https://www.linkedin.com/in/" + slug } })) }),
     upsertAccounts: async () => ({ upserted: 1 }), upsertContacts: async () => response === 298 ? ({ upserted: 0, rejected: [{ index: 0, reason: "invalid" }] }) : { upserted: 1 },
     contractVersion: async () => "1.5.0", list: async () => ({ total: 500 }), listContacts: async () => ({ total: 3000 }),
   }) }),
@@ -23,6 +23,7 @@ const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.
     if (response === 295) return Response.json({ data: [
       { first_name: "Known", employee_linkedin: "https://www.linkedin.com/in/known", company_name: "Known", company_url: "known.test" },
       { first_name: "New", employee_linkedin: "https://www.linkedin.com/in/new", company_name: "Mixed", company_url: "mixed.test" },
+      { first_name: "Returning", employee_linkedin: "https://www.linkedin.com/in/returning", company_name: "Fresh", company_url: "fresh.test" },
     ] });
     if (response === 296) return Response.json({
       data: [{ first_name: "Sample", company_name: "Example", company_url: "example.test" }],
@@ -192,7 +193,7 @@ test("only a rule prunes existing rows, retains the new person's company and not
     await w.step();
     await w.call("internal.populateActions.finishJob", { jobId });
     assert.deepEqual(w.db.rows("stagedRecords").map(r => r.domain ?? r.fullName),
-      rule ? ["mixed.test", "New"] : ["known.test", "mixed.test", "Known", "New"]);
+      rule ? ["mixed.test", "fresh.test", "New"] : ["known.test", "mixed.test", "fresh.test", "Known", "New", "Returning"]);
     assert.deepEqual(w.db.rows("notifications").map(n => [n.userId, n.link]), rule ? [["users:admin", "/dashboard/imports/" + jobId]] : []);
     if (rule) {
       assert.equal(w.queue.length, 1);
@@ -634,4 +635,85 @@ test("resuming a resolver wakes its name worker and old refusal text stays priva
   await w.call("internal.populateActions.resumeProvider", { provider });
   assert.equal(await w.db.get(id), null);
   assert.deepEqual(w.queue.map(row => [row.ref, row.args.workerId, row.at]), [["internal.populateActions.runNames", "w1", now]]);
+});
+
+test("daily decisions release the next import before saving 90 days of review history for the workspace and ICP", async t => {
+  for (const decision of ["discard", "approve", "expire"]) await t.test(decision, async () => {
+    const w = fixture();
+    const domain = "buyer.test";
+    const person = { accountDomain: domain, existing: false, fullName: "Lee", linkedinUrl: "https://www.linkedin.com/in/Lee/", email: "Lee@buyer.test" };
+    const second = { accountDomain: domain, existing: false, fullName: "Pat", title: "Engineer" };
+    const stage = async (jobId: string, org = orgId, icpKey = "market", daily = true) => {
+      const id = await w.db.insert("stagedRuns", { jobId, orgId: org, icpKey, state: "collecting", expiresAt: now + 86400000,
+        ...(daily && { newRows: { accounts: 0, contacts: 0 } }) });
+      const returning = decision === "approve" ? { ...person, email: "lee@buyer.test", linkedinUrl: undefined }
+        : { ...person, email: undefined, linkedinUrl: "https://linkedin.com/in/lee" };
+      const batch = { jobId, source: "quickenrich", accounts: [{ name: "Buyer", domain, existing: false }],
+        contacts: jobId === "namesake" ? [{ ...second, fullName: person.fullName }] : [jobId === "first" ? person : returning, second] };
+      await w.call("internal.staging.addBatch", batch);
+      await w.call("internal.staging.addBatch", batch);
+      await w.db.patch(id, { state: "ready" });
+      return w.db.rows("stagedRecords").filter(r => r.jobId === jobId).length;
+    };
+    assert.equal(await stage("first"), 3);
+    let save;
+    if (decision === "expire") {
+      now += 2 * 86400000;
+      await w.call("internal.staging.expire", {});
+    } else {
+      const decide = () => decision === "discard" ? w.call("api.staging.discard", { jobId: "first" })
+        : w.call("api.staging.approve", { jobId: "first", selection: { keywords: { title: { include: ["Engineer"] } } } });
+      await decide();
+      await assert.rejects(decide());
+      const page = w.queue.findIndex(task => task.ref === "internal.staging.rememberPage");
+      assert.ok(page >= 0);
+      [save] = w.queue.splice(page, 1);
+    }
+    while (w.queue[0]?.at <= now) await w.step();
+    assert.equal(w.db.rows("stagedRuns")[0].state, decision === "approve" ? "approved" : "discarded");
+    assert.equal(await w.blocked(), null);
+    if (save) await w.call(save.ref, save.args);
+    w.queue.sort((a, b) => a.at - b.at);
+    while (w.queue[0]?.at <= now) await w.step();
+    if (decision === "discard") assert.equal(w.db.rows("stagedRecords").length, 0);
+    now += 86400000;
+    assert.equal(await stage("next"), decision === "expire" ? 3 : 0);
+    if (decision === "expire") return;
+    assert.equal(w.db.rows("stagedRuns")[1].passedOver, 2);
+    assert.equal(await stage("namesake"), 2);
+    assert.equal(await stage("other", orgId, "another"), 3);
+    assert.equal(await stage("elsewhere", "organizations:other"), 3);
+    assert.equal(await stage("manual", orgId, "market", false), 3);
+    now += 89 * 86400000;
+    assert.equal(await stage("later"), 3);
+    if (decision === "discard") {
+      await w.call("api.staging.discard", { jobId: "later" });
+      const deadline = now + 86400000;
+      while (w.queue[0]?.at <= deadline) {
+        if (w.queue[0].ref === "internal.staging.rememberPage") w.queue.shift();
+        else await w.step();
+      }
+      assert.equal(w.db.rows("stagedRecords").some(row => row.jobId === "later"), false);
+    }
+  });
+});
+
+test("a later review cannot remember an erased person under a shorter name or anyone else at that domain", async () => {
+  const w = fixture();
+  await w.call("internal.companyWebFacts.erasePerson", { domain: "example.com", fullName: "Ada Lovelace", reason: "Deletion request" });
+  now += 86400000;
+  const jobId = "later";
+  const id = await w.db.insert("stagedRuns", { orgId, icpKey: "market", jobId, state: "collecting",
+    createdAt: now, expiresAt: now + 86400000, newRows: { accounts: 0, contacts: 0 } });
+  const accounts = ["example.com", "other.com"].map(domain => ({ domain, name: domain, existing: false }));
+  await w.call("internal.staging.addBatch", { jobId, source: "quickenrich", accounts, contacts: [
+    { accountDomain: "example.com", existing: false, fullName: "Ada", email: "ada@example.com" },
+    { accountDomain: "example.com", existing: false, fullName: "Grace" },
+    { accountDomain: "other.com", existing: false, fullName: "Pat" },
+  ] });
+  await w.db.patch(id, { state: "ready" });
+  await w.call("api.staging.discard", { jobId });
+  while (w.queue.length) await w.step();
+  assert.deepEqual(w.db.rows("reviewedPeople").map(r => r.domain), ["other.com"]);
+  assert.equal(w.db.rows("stagedRecords").length, 0);
 });

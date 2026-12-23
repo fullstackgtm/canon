@@ -312,6 +312,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       return { ...found, hits };
     },
     matchInbound, csvCompanyContacts, registerIds,
+    automaticDuplicates: undefined,
     async listDuplicates(ws, object, limit) {
       await loadHidden();
       const found = await base.listDuplicates(ws, object, limit, await legacyScope(base, accesses, object));

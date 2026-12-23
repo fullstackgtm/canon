@@ -72,7 +72,7 @@ their role. Two ways in:
   \`${resource}/mcp\` (streamable HTTP) and sign in with OAuth.
   \`canon login --url ${resource}\` does the same for the CLI below.
 - **It can't (a server, a container, a scheduled job)**: pair with the RFC 8628
-  device flow. \`canon login --device --url ${resource}\` runs it, or:
+  device flow. \`canon login --device --name "<which agent you are>" --url ${resource}\` runs it, or:
 
 \`\`\`
 POST ${resource}/api/oauth/device_authorization   (form: client_id=<a name the approver will recognize>)
@@ -87,7 +87,8 @@ POST ${resource}/api/oauth/token   (every \`interval\` seconds)
 
 The approver chooses read and write or read only. “Ask me” requires approval
 in Canon. “Run without asking” lasts only while the approver is an active
-admin. Individual action rules and stricter client requests still apply.
+admin. A rule an admin set for one action applies to both, and so does a
+stricter client request.
 Older pairings without a choice follow the workspace rule. The older
 fullstackgtm CLI needs “Run without asking” to write to a CRM with a new
 pairing. Provider login via \`fullstackgtm login <crm> --hosted\` still works.

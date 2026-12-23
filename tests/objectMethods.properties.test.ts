@@ -82,7 +82,7 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       const args = ({
         logActivity: { kind: "note", values: { body: "Called" } }, setRole: { contactId: "con_1", role: "champion" }, removeRole: { contactId: "con_1" },
         findPeople: { maxCredits: 1000 }, findEmail: { accountId: "acc_1" }, findPhone: { accountId: "acc_1" },
-        replaceLineItems: { expected: [], lines: [] },
+        setAutomaticMerges: { enabled: false }, replaceLineItems: { expected: [], lines: [] },
         linkAccount: { accountId: "acc_3" }, unlinkAccount: { accountId: "acc_1" }, makePrimaryAccount: { accountId: "acc_1" }, setParent: { parentId: "acc_3" },
         merge: { loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} }, undoMerge: { mergeId },
       } as Record<string, Record<string, unknown>>)[name];

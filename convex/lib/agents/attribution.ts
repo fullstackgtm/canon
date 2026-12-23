@@ -9,6 +9,7 @@
  */
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "../../_generated/dataModel";
+import { cleanLabel } from "./label.ts";
 
 export const CRM_APPROVAL_REQUIRED = 'Pair again with "Run without asking" or use fullstackgtm login <crm> --hosted.';
 
@@ -49,8 +50,7 @@ export function renewalExpiry(token: Pick<Doc<"cliTokens">, "createdAt" | "revok
 
 /** Normalize before review and when reading pairings made before labels were checked. */
 export function pairingLabel(raw?: string) {
-  const clean = raw?.normalize("NFKC").replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]+/gu, " ").trim();
-  const label = clean && Array.from(clean).slice(0, 120).join("").trimEnd();
+  const label = raw && cleanLabel(raw);
   if (!label || /^ask *canon$/i.test(label) || internalClientId(label.toLowerCase())) return "unknown device";
   return label;
 }

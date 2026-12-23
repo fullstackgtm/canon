@@ -22,6 +22,14 @@ import { visitorDomain, visitorEmail, visitorEmailAllowed } from "../../../modul
 import { queueWorkspaceEmail } from "../outbound/queue";
 import { secretsEqual } from "./fileSecurity";
 
+/** A share addressed or attributed to a person keeps their record, even after expiry. */
+export async function contactHasShare(ctx: QueryCtx, orgId: Id<"organizations">, id: string) {
+  return Boolean(await ctx.db.query("moduleShareGrants").withIndex("by_orgId_issuedTo_contactId",
+    q => q.eq("orgId", orgId).eq("issuedTo.contactId", id)).first() ||
+    await ctx.db.query("moduleShareGrants").withIndex("by_orgId_attribution_contact_id",
+      q => q.eq("orgId", orgId).eq("attribution.contact.id", id)).first());
+}
+
 const DAY = 86_400_000;
 export const sharesEnabled = () => process.env.MODULE_SHARES === "on" || isDevAuthBypassEnabled();
 const refuse = (message: string): never => { throw new ConvexError(message); };

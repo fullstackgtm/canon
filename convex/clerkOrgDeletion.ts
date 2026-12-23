@@ -1,8 +1,9 @@
+import { saveMergeState } from "./lib/automaticMergeState";
 import { clearHealthCheck } from "./lib/healthCheck";
 /**
  * Clerk deleted an organization (`organization.deleted`, convex/http.ts): every member is turned off there as Clerk
  * turns one off (users.endMembershipFromClerk, which revokes what Canon issued them), its agents and automation rules
- * are paused, and nothing is deleted. A workspace of any size is worked a page at a time, each page its own
+ * are paused, and temporary daily review keys are removed. A workspace of any size is worked a page at a time, each page its own
  * transaction scheduling the next, so a retried event or a crash midway just walks the pages again.
  */
 import { v } from "convex/values";
@@ -53,6 +54,11 @@ const STEPS: Array<(ctx: MutationCtx, orgId: Id<"organizations">, cursor: string
     return { done: page.isDone, cursor: page.continueCursor };
   },
   (ctx, orgId, cursor) => revokeOrgShareGrantsPage(ctx, orgId, cursor, PAGE),
+  async (ctx, orgId) => {
+    const keys = await ctx.db.query("reviewedPeople").withIndex("by_orgId_and_icpKey_and_key", q => q.eq("orgId", orgId)).take(400);
+    for (const key of keys) await ctx.db.delete(key._id);
+    return { done: keys.length < 400, cursor: null };
+  },
 ];
 
 async function run(ctx: MutationCtx, orgId: Id<"organizations">, step: number, cursor: string | null) {
@@ -67,6 +73,7 @@ export const deleteFromClerk = internalMutation({
     const org = await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", args.clerkOrgId)).first();
     if (!org) return null;
     if (!org.clerkDeletedAt) await ctx.db.patch(org._id, { clerkDeletedAt: Date.now() });
+    await saveMergeState(ctx, org._id, { enabled: false, ready: false });
     await clearHealthCheck(ctx, org._id);
     await run(ctx, org._id, 0, null);
     return null;

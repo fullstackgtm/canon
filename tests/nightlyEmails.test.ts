@@ -733,6 +733,35 @@ test("a move identifies the CRM company and neither decision follows a rename", 
   assert.equal((await store.allContacts(orgId)).length, 1);
 });
 
+test("a company synced with a full website is recognized, and one without a website is not", async () => {
+  const { ctx, db } = await jobFixture();
+  const entityId = await db.insert("canonEntities", { orgId, entityType: "account", projectionTable: "recordAccounts", projectionId: nextCompany.id, label: "Next" });
+  const set = (version: number, value: string | null) => db.insert("ledgerEntries", { orgId, streamId: entityId, version, object: "account", shard: 0, seq: version, observedAt: version,
+    source: { kind: "salesforce", ref: "001:" + version }, actor: { kind: "integration", id: "salesforce" },
+    body: { kind: "assert", status: "accepted", assertions: [{ fieldId: "domain", value }] } });
+  const read = async () => { const shown = await jobs.forPerson.handler(ctx, { contactId: movedPerson.id }); return shown && [shown.result.kind, shown.destinationId]; };
+  await set(1, "https://www.next.org/");
+  assert.deepEqual(await read(), ["moved", nextCompany.id]);
+  // A page on another company's site doesn't make the two one company.
+  await set(2, "https://www.next.org/partners/other-business");
+  assert.equal(await read(), null);
+  await set(3, null);
+  assert.equal(await read(), null);
+});
+
+test("a company that claims the address without being listed there is not offered as a new one", async () => {
+  const { ctx, db, store } = await jobFixture();
+  await store.putAccounts(orgId, [{ ...nextCompany, domain: "elsewhere.org" }]);
+  const read = async () => { const shown = await jobs.forPerson.handler(ctx, { contactId: movedPerson.id }); return shown && [shown.result.kind, shown.destinationId]; };
+  // Research ties an address to a company without a claim, and nothing takes it back when the website changes.
+  const holder = await db.insert("canonEntities", { orgId, entityType: "account", projectionTable: "recordAccounts", projectionId: nextCompany.id, label: "Next" });
+  await db.insert("canonExternalIds", { orgId, entityId: holder, provider: "domain", externalId: "next.org" });
+  assert.deepEqual(await read(), ["moved", null]);
+  // A company merged into another keeps its claim, and one synced from the CRM claims the address before it is listed.
+  await db.insert("canonExternalIds", { orgId, entityId: holder, provider: "unique:account.domain", externalId: "next.org" });
+  assert.equal(await read(), null);
+});
+
 test("a parent or sibling is not a move", async () => {
   const { ctx, db } = await jobFixture();
   const parent = (fromId: string, toId: string) => db.insert("associations", { orgId, association: "account_parent", fromId, toId, active: true });

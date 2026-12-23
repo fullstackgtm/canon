@@ -36,6 +36,7 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "contact.related": api.associations.related,
   "account.duplicates": api.duplicates.list,
   "contact.duplicates": api.duplicates.list,
+  "contact.setAutomaticMerges": api.nightlyMerges.setEnabled,
   "account.previewMerge": api.recordMerges.preview,
   "contact.previewMerge": api.recordMerges.preview,
   "account.dismissDuplicates": api.duplicates.dismiss,

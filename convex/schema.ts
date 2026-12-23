@@ -36,7 +36,7 @@ import { icpSpecValidator } from "../modules/kernel/icpSpec";
 import { targetPlanFields } from "./lib/reports/validators";
 import { FORECAST_CATEGORIES } from "./lib/pipelines";
 import * as automation from "../modules/kernel/automation";
-import { draftReviewValidator, dealRole, playChannel, playItemKind, playOrigin } from "./lib/plays/validators";
+import { dealRole, playChannel, playDraft, playItemKind, playOrigin } from "./lib/plays/validators";
 import { stateValidator, stateSummaryValidator } from "./lib/plays/state";
 import { recordingPolicyFields } from "./lib/recordingPolicy";
 import { provenanceValidator } from "../recipes/templates.ts";
@@ -237,7 +237,8 @@ export default defineSchema({
     items: v.array(proposalItem),
     decidedBy: v.optional(v.id("users")), decidedAt: v.optional(v.number()), decisionNote: v.optional(v.string()),
     createdAt: v.number(), updatedAt: v.number(),
-  }).index("by_orgId_and_status", ["orgId", "status"])
+  }).index("by_orgId_sourceRecord", ["orgId", "sourceContext.recordId"])
+    .index("by_orgId_and_status", ["orgId", "status"])
     .index("by_orgId_and_createdBy", ["orgId", "createdBy"]),
 
   // Each saved recipe.md of a workspace recipe (docs/recipes.md, "Customizing in the app"). Rows are never rewritten
@@ -607,7 +608,9 @@ export default defineSchema({
       deal: v.optional(v.object({ id: v.string(), streamId: v.string(), companyId: v.string() })),
       contact: v.optional(v.object({ id: v.string(), email: v.string() })),
     })),
-  }).index("by_tokenHash", ["tokenHash"])
+  }).index("by_orgId_issuedTo_contactId", ["orgId", "issuedTo.contactId"])
+    .index("by_orgId_attribution_contact_id", ["orgId", "attribution.contact.id"])
+    .index("by_tokenHash", ["tokenHash"])
     .index("by_publicId", ["publicId"])
     .index("by_expiryNoticeAt", ["expiryNoticeAt"])
     .index("by_orgId_moduleId_collection_key", ["orgId", "moduleId", "collection", "key"]),
@@ -1732,7 +1735,8 @@ export default defineSchema({
     expiresAt: v.number(), createdAt: v.number(), decidedBy: v.optional(v.id("users")), decidedAt: v.optional(v.number()),
     continuationHash: v.optional(v.string()), decisionSource: v.optional(v.union(v.literal("browser"), v.literal("elicitation"))),
     result: v.optional(v.string()),
-  }).index("by_userId_and_createdAt", ["userId", "createdAt"])
+  }).index("by_orgId_status_expiresAt", ["orgId", "status", "expiresAt"])
+    .index("by_userId_and_createdAt", ["userId", "createdAt"])
     .index("by_userId_and_orgId_and_mode_and_status_and_expiresAt", ["userId", "orgId", "mode", "status", "expiresAt"])
     .index("by_member_client_mode_status_expiry", ["userId", "orgId", "clientId", "mode", "status", "expiresAt"]),
 
@@ -2077,6 +2081,7 @@ export default defineSchema({
     setBy: v.id("users"),
     updatedAt: v.number(),
   })
+    .index("by_orgId_contactId", ["orgId", "contactId"])
     .index("by_dealId", ["dealId"])
     .index("by_dealId_and_contactId", ["dealId", "contactId"]),
 
@@ -2216,6 +2221,8 @@ export default defineSchema({
     origin: playOrigin,
     updatedAt: v.number(),
   })
+    .index("by_orgId_contactId", ["orgId", "contactId"])
+    .index("by_orgId_reportsTo", ["orgId", "reportsTo"])
     .index("by_playId_and_contactId", ["playId", "contactId"]),
 
   dealPlaySteps: defineTable({
@@ -2233,15 +2240,15 @@ export default defineSchema({
     // The message for this touch: the keeper drafts it on the owner's ChatGPT plan; a person edits and sends it.
     // `contactId` is who it was written for: a draft for someone else than the step now targets is not shown or sent.
     // `review` is the model's read of a keeper draft (docs/deal-prep-loop.md); a person's edit drops it.
-    draft: v.optional(v.object({
-      subject: v.optional(v.string()), body: v.string(), contactId: v.optional(v.string()), by: v.union(v.literal("keeper"), v.literal("user")), at: v.number(),
-      review: v.optional(draftReviewValidator),
-    })),
+    draft: v.optional(playDraft),
+    // Messages people wrote on this step to somebody it is no longer for, newest first. A new draft never replaces them.
+    aside: v.optional(v.array(playDraft)),
     // When a LinkedIn step was handed to its sender's cadence worker; the first LinkedIn touch then completes it.
     queuedAt: v.optional(v.number()),
     origin: playOrigin,
     createdAt: v.number(),
   })
+    .index("by_orgId_draft_contactId", ["orgId", "draft.contactId"])
     .index("by_playId", ["playId"])
     .index("by_orgId_and_contactId_and_state", ["orgId", "contactId", "state"]),
 
@@ -2916,6 +2923,8 @@ export default defineSchema({
     createdAt: v.number(),
     decidedAt: v.optional(v.number()),
   })
+    .index("by_orgId_recordId", ["orgId", "recordId"])
+    .index("by_orgId_matchId", ["orgId", "matchId"])
     .index("by_orgId_and_userId_and_status", ["orgId", "userId", "status"])
     .index("by_orgId_and_dealId_and_status", ["orgId", "dealId", "status"])
     .index("by_orgId_and_kind_and_key", ["orgId", "kind", "key"])
@@ -3015,6 +3024,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_orgId_objectId", ["orgId", "objectId"])
     .index("by_orgId", ["orgId"])
     .index("by_patchPlanId", ["patchPlanId"]),
 
@@ -4747,6 +4757,7 @@ export default defineSchema({
     createdAt: v.number(),
     finishedAt: v.optional(v.number()),
   })
+    .index("by_orgId_streamId", ["orgId", "streamId"])
     .index("by_ruleId_and_createdAt", ["ruleId", "createdAt"])
     .index("by_ruleId_and_slot_and_streamId", ["ruleId", "slot", "streamId"])
     .index("by_ruleId_and_slot_and_icpKey", ["ruleId", "slot", "icpKey"])
@@ -4800,6 +4811,7 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
+    .index("by_orgId_routing_contactId", ["orgId", "routing.contactId"])
     .index("by_agentId_and_eventKey", ["agentId", "eventKey"])
     .index("by_agentId_and_status_and_createdAt", ["agentId", "status", "createdAt"])
     .index("by_agentId_and_createdAt", ["agentId", "createdAt"])
@@ -5261,6 +5273,23 @@ export default defineSchema({
     .index("by_entityId", ["entityId"])
     .index("by_orgId", ["orgId"]),
 
+  // Private review labels and job progress must never travel with a member's organization.
+  automaticMergeSettings: defineTable({
+    orgId: v.id("organizations"),
+    state: v.object({
+      enabled: v.boolean(), ready: v.boolean(), resetAt: v.optional(v.number()),
+      notice: v.optional(v.object({
+        after: v.number(), plans: v.array(v.object({ survivorId: v.string(), loserIds: v.array(v.string()), name: v.string(), labels: v.optional(v.array(v.string())) })),
+      })),
+      run: v.optional(v.object({
+        startedAt: v.number(), phase: v.union(v.literal("scan"), v.literal("merge"), v.literal("done")),
+        merged: v.number(), skipped: v.number(), failed: v.number(), partial: v.boolean(),
+        reason: v.optional(v.string()), lastSkip: v.optional(v.string()),
+        remaining: v.optional(v.array(v.string())),
+      })),
+    }),
+  }).index("by_orgId", ["orgId"]),
+
   // A merge of duplicate companies or people (CP15a, lib/canon/partyMerge.ts): its survivor, the records
   // merged into it, and what undoing it needs. The ledger entries are the record; this is their undo.
   recordMerges: defineTable({
@@ -5273,11 +5302,15 @@ export default defineSchema({
     losers: v.array(v.object({ stream: v.id("canonEntities"), recordId: v.string(), title: v.string() })),
     /** MergeUndo as JSON: bounded by MERGE_RECORDS_MAX records and MERGE_EDGES_MAX edges. */
     undo: v.string(),
-    mergedBy: v.id("users"),
+    mergedBy: v.optional(v.id("users")),
+    automatic: v.optional(v.object({ labels: v.optional(v.array(v.string())), rule: v.union(v.literal("email"), v.literal("linkedin")) })),
+    automaticAt: v.optional(v.number()),
     mergedAt: v.number(),
     undoneBy: v.optional(v.id("users")),
     undoneAt: v.optional(v.number()),
   })
+    .index("by_orgId_automaticAt", ["orgId", "automaticAt"])
+    .index("by_orgId_undoneAt_automaticAt", ["orgId", "undoneAt", "automaticAt"])
     .index("by_orgId_and_mergeId", ["orgId", "mergeId"])
     .index("by_orgId_and_survivorStream", ["orgId", "survivorStream"])
     .index("by_orgId_survivorStream_undoneAt", ["orgId", "survivorStream", "undoneAt"]),
@@ -5507,6 +5540,7 @@ export default defineSchema({
     factId: v.string(),
     observedAt: v.number(),
   })
+    .index("by_orgId_streamId", ["orgId", "streamId"])
     .index("by_orgId_observedAt", ["orgId", "observedAt"])
     .index("by_orgId_factId", ["orgId", "factId"]),
 
@@ -5618,6 +5652,7 @@ export default defineSchema({
     at: v.number(),
     by: v.id("users"),
   })
+    .index("by_orgId_contactId", ["orgId", "contactId"])
     .index("by_audienceId_at", ["audienceId", "at"])
     .index("by_audienceId_target_outcome_email", ["audienceId", "target", "outcome", "email"]),
 
@@ -5644,7 +5679,8 @@ export default defineSchema({
     agentId: v.id("agents"),
     turnId: v.id("agentTurns"),
     at: v.number(),
-  }).index("by_audienceId_and_contactId", ["audienceId", "contactId"]),
+  }).index("by_orgId_contactId", ["orgId", "contactId"])
+    .index("by_audienceId_and_contactId", ["audienceId", "contactId"]),
 
   // A user's LinkedIn account, connected through Unipile for invite and message
   // cadences (docs/linkedin-cadences.md). Canon keeps only Unipile's account id,
@@ -6015,7 +6051,8 @@ export default defineSchema({
     orgId: v.id("organizations"), sequenceKey: v.string(), contactId: v.string(), checkedAt: v.number(),
     fullName: v.string(), address: v.string(), emailStatus: v.string(),
     companyId: v.string(), companyName: v.string(), companyDomain: v.string(), companyOwnerId: v.optional(v.string()),
-  }).index("by_orgId_and_sequenceKey_and_contactId", ["orgId", "sequenceKey", "contactId"]),
+  }).index("by_orgId_contactId", ["orgId", "contactId"])
+    .index("by_orgId_and_sequenceKey_and_contactId", ["orgId", "sequenceKey", "contactId"]),
 
   sequenceLaunches: defineTable(sequenceLaunchFields)
     .index("by_orgId_and_moduleId_and_moduleSequenceKey", ["orgId", "moduleId", "moduleSequenceKey"])
@@ -6028,6 +6065,7 @@ export default defineSchema({
     .index("by_launchId_and_state", ["launchId", "state"]),
 
   outboxRequests: defineTable(outboxRequest)
+    .index("by_orgId_frozen_contactId", ["orgId", "frozen.contactId"])
     .index("by_enrollmentId_and_stepKey_and_occurrence", ["enrollmentId", "stepKey", "occurrence"])
     .index("by_launchId_and_state", ["launchId", "state"])
     .index("by_orgId_moduleId_projection_collection_projection_key", ["orgId", "moduleId", "projection.collection", "projection.key"])
@@ -6131,6 +6169,8 @@ export default defineSchema({
     at: v.number(),
   })
     .index("by_idempotencyKey", ["idempotencyKey"])
+    .index("by_orgId_mailboxContact", ["orgId", "mailbox.prepared.recipient.contactId"])
+    .index("by_orgId_refusedContact", ["orgId", "mailboxRefusal.recipient.contactId"])
     .index("by_mailboxEffectKey", ["mailboxEffectKey"])
     .index("by_orgId_and_module_and_cause", ["orgId", "module", "cause"])
     .index("by_state_and_notBefore", ["state", "notBefore"])
@@ -6284,7 +6324,8 @@ export default defineSchema({
     reason: v.optional(v.string()),
     addedBy: v.id("users"),
     addedAt: v.number(),
-  }).index("by_orgId_and_number", ["orgId", "number"]),
+  }).index("by_orgId_contactId", ["orgId", "contactId"])
+    .index("by_orgId_and_number", ["orgId", "number"]),
 
   // A rep's Telnyx telephony credential for browser audio (docs/dialer.md, D2). Canon keeps the id and
   // SIP username only; the browser signs in with a short-lived token, never a password.
@@ -6319,6 +6360,7 @@ export default defineSchema({
     status: v.union(v.literal("pending"), v.literal("dialing"), v.literal("done"), v.literal("skipped")),
     callId: v.optional(v.id("dialerCalls")),
   })
+    .index("by_orgId_contactId", ["orgId", "contactId"])
     .index("by_sessionId_and_position", ["sessionId", "position"])
     .index("by_sessionId_and_status_and_position", ["sessionId", "status", "position"]),
 
@@ -6540,9 +6582,19 @@ export default defineSchema({
     .index("by_jobId_and_domain", ["jobId", "domain"])
     .index("by_jobId_and_resolved", ["jobId", "resolved"]),
 
+  reviewedPeople: defineTable({
+    orgId: v.id("organizations"), icpKey: v.string(), key: v.string(), until: v.number(),
+    domain: v.string(),
+    countedIn: v.optional(v.number()),
+  })
+    .index("by_orgId_and_icpKey_and_key", ["orgId", "icpKey", "key"])
+    .index("by_domain", ["domain"])
+    .index("by_until", ["until"]),
+
   // A Market or Companies fill held for review (convex/staging.ts): nothing
   // reaches the CRM until a manager approves a selection of it.
   stagedRuns: defineTable({
+    passedOver: v.optional(v.number()),
     icpKey: v.optional(v.union(v.string(), v.null())),
     newRows: v.optional(v.object({ accounts: v.number(), contacts: v.number() })),
     summary: v.optional(v.string()),
@@ -6567,6 +6619,7 @@ export default defineSchema({
   })
     .index("by_jobId", ["jobId"])
     .index("by_orgId_and_createdAt", ["orgId", "createdAt"])
+    .index("by_orgId_and_newRows_and_createdAt", ["orgId", "newRows", "createdAt"])
     .index("by_orgId_and_icpKey_and_state", ["orgId", "icpKey", "state", "expiresAt"])
     .index("by_state_and_expiresAt", ["state", "expiresAt"]),
 

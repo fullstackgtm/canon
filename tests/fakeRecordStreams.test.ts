@@ -16,7 +16,7 @@ delete process.env.RECORD_SERVICE_TOKEN;
 const ORG = "organizations:o";
 const ADMIN = "users:admin";
 let signedIn: unknown = null;
-const M = loadConvex(["objects.ts", "records.ts", "canon.ts", "ledgerFeed.ts", "recordMerges.ts", "duplicates.ts", "lib/objects/write.ts"], {
+const M = loadConvex(["objects.ts", "records.ts", "canon.ts", "ledgerFeed.ts", "recordMerges.ts", "duplicates.ts", "nightlyMerges.ts", "lib/objects/write.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
 });
 const plain = <T>(x: T): T => JSON.parse(JSON.stringify(x));

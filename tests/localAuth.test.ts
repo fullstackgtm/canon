@@ -178,6 +178,9 @@ test("paired CLI tokens resolve active members and remain agents in convex auth 
   assert.equal((await identity.whoami.handler(oauth, {})).workspaces.length, 2);
   await db.patch("user", { isActive: false });
   assert.equal((await select())?.clerkOrgId, "team");
+  // Out of the home workspace, an OAuth caller still learns which ids it may name. A paired token doesn't.
+  assert.equal((await identity.whoami.handler(oauth, {})).workspaces.map((org: { id: string }) => org.id).join(), "second");
+  assert.equal(await identity.whoami.handler(reader, {}), null);
   await db.patch("user", { isActive: true });
   await db.patch(membership, { isActive: false });
   assert.equal(await select(), null);

@@ -1,3 +1,4 @@
+import { saveMergeState } from "./lib/automaticMergeState";
 import * as automationConfig from "./lib/configLedger/automations";
 import { draftOf as configDraft, headOf as configHead, restoreArchiveRow, write as writeConfig } from "./lib/configLedger/writer";
 /**
@@ -910,6 +911,7 @@ export const finish = mutation({
       }
       await ctx.db.patch(rule._id, { version: undefined });
     }
+    await saveMergeState(ctx, imp.orgId, { enabled: false, ready: false });
     await ctx.db.patch(imp._id, { status: "done", finishedAt: Date.now() });
     // Fit is computed here, from the ICPs and scoring settings the archive brought: rescore every company against them.
     await invalidateFit(ctx, imp.orgId);

@@ -178,6 +178,7 @@ function Review({ jobId, run }: { jobId: string; run: FunctionReturnType<typeof 
       {run.state === "ready" && (empty || run.fill?.detail) && (
         <div role="status" className="mb-4 space-y-2 border border-border bg-card px-4 py-3 text-sm">
           <p>{run.fill?.status === "failed" && <strong>Import failed. </strong>}{run.fill?.detail || "There are no records to review."}</p>
+          {!!run.passedOver && <p>{fmt(run.passedOver)} {run.passedOver === 1 ? "person" : "people"} left out because you passed on them before.</p>}
           {run.fill?.retryAt && <p>Will try again at {new Date(run.fill.retryAt).toLocaleString()}.</p>}
           {run.fill && <JobPhaseBars phases={run.fill.phases} />}
           {run.fill && <SearchAgain fill={run.fill} />}

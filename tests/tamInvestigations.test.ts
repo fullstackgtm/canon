@@ -48,6 +48,11 @@ test("cap pauses preserve pending candidates and require a user continuation", a
   assert.equal((await db.get("run"))!.status, "paused_at_cap");
   assert.equal((await db.get("reject"))!.state, "found");
   assert.equal((await db.get("stage"))!.state, "collecting");
+  const paused = db.checkpoint();
+  await db.patch("stage", { expiresAt: Date.now() - 1 });
+  await handlers.stop.handler(ctx, { investigationId: "run" });
+  assert.ok(Number((await db.get("stage"))!.expiresAt) > Date.now());
+  db.rollback(paused);
   await assert.rejects(handlers.start.handler(ctx, { investigationId: "run", capCredits: 1 }));
   await handlers.start.handler(ctx, { investigationId: "run", capCredits: 2 });
   await handlers.resolved.handler(ctx, { investigationId: "run", candidateId: "reject", step: 1, domain: "second.com" });

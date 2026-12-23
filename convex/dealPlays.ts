@@ -17,7 +17,7 @@ import { safeHttpUrl } from "./lib/safeUrl.ts";
 import { stateForReader, stateRunOf, stageMismatch, summarizeState, summaryForReader, type StateSummary } from "./lib/plays/state";
 import { mayReadText } from "./lib/conversations/intake";
 import { memberInOrg, userBelongsToOrg } from "./lib";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import type { FunctionReturnType } from "convex/server";
 import { action, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -25,7 +25,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
 import { isRestricted, may, type Access } from "./lib/access";
 import { dealVisible, principalAccess, requireWriteAccess } from "./permissions";
-import { crmRolesOf, currentContact, currentMembers, dealOfStream, mayEdit, membersOf, type CrmRole } from "./dealCommittee";
+import { crmRolesOf, currentContact, currentMembers, dealOfStream, mayEdit, type CrmRole } from "./dealCommittee";
 import { peopleOfCompany, rowsById } from "./associations";
 import { activitiesForRecord } from "./activityTargets";
 import type { DealRole } from "./lib/objects/registry";
@@ -35,7 +35,7 @@ import {
   type DealStage, type Health, type KeeperReport, type Prep, type Prospect,
   type Channel, type Confidence, type Evidence, type ItemKind, type Origin, type StepState, type Thread, type Touch,
 } from "./lib/plays/model";
-import { draftReviewValidator, dealRole, playChannel, playConfidence, playItemKind, playStepState } from "./lib/plays/validators";
+import { draftReviewValidator, dealRole, playChannel, playConfidence, playDraft, playItemKind, playStepState } from "./lib/plays/validators";
 import type { DraftCheck, DraftReview, PointOfView } from "./lib/plays/drafts";
 import { isBuyer } from "./lib/icpGates";
 import { rankBuyers, rankingInput } from "./lib/plays/prospectSelection";
@@ -52,6 +52,8 @@ import { runPlays } from "./lib/recipeRuntime";
 export const ITEMS_MAX = 200;
 export const STEPS_MAX = 100;
 const PEOPLE_MAX = 100;
+/** Messages a step keeps for people it is no longer for. */
+const ASIDE_MAX = 10;
 /** Company people a deal page lists to reach first, at most. */
 const PROSPECTS_MAX = 40;
 /** Committee members whose logs `get` reads, and observations per member. */
@@ -68,18 +70,26 @@ const sees = (access: unknown, deal: Doc<"deals">) => !access || dealVisible(acc
 export const playOf = (ctx: QueryCtx, orgId: Id<"organizations">, streamId: string) =>
   ctx.db.query("dealPlays").withIndex("by_orgId_and_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
 
-async function draftRecipient(ctx: QueryCtx, orgId: Id<"organizations">, draft: Doc<"dealPlaySteps">["draft"]) {
-  return draft?.by === "user" && draft.contactId ? currentContact(ctx, orgId, draft.contactId) : draft?.contactId;
+type StepMessage = Infer<typeof playDraft> & { contactId: string; recipient: string | null };
+
+/**
+ * The messages people wrote on a step, the latest first: its draft when a person wrote it, then those set aside.
+ * `recipient` is who each is for now: a message follows its person through a merge and back through its undo.
+ */
+async function writtenOn(ctx: QueryCtx, step: Doc<"dealPlaySteps">, known = new Map<string, Promise<string | null>>()): Promise<StepMessage[]> {
+  const written = [step.draft, ...(step.aside ?? [])].flatMap((m) => (m?.by === "user" && m.contactId ? [{ ...m, contactId: m.contactId }] : []));
+  for (const { contactId } of written) if (!known.has(contactId)) known.set(contactId, currentContact(ctx, step.orgId, contactId));
+  return Promise.all(written.map(async (m) => ({ ...m, recipient: await known.get(m.contactId)! })));
 }
 
-/** Whether the keeper must leave a person's message alone: it is for whoever the step targets now, its recipient can't be
- * resolved, or the deal's stored links still name them, so only a merge or archiving moved the step and undoing it brings the message back. */
-async function keepsMessage(
-  ctx: QueryCtx, orgId: Id<"organizations">, step: Doc<"dealPlaySteps">, targetId: string | null, stored: (step: Doc<"dealPlaySteps">) => Promise<string | null>,
-) {
-  if (step.draft?.by !== "user") return false;
-  const recipient = await draftRecipient(ctx, orgId, step.draft);
-  return recipient === null || recipient === targetId || await stored(step) === step.draft.contactId;
+/** The message for a person: the one written to them, else to somebody merged into them. A step holds at most one written to each. */
+const messageFor = (written: readonly StepMessage[], contactId: string) =>
+  written.find((m) => m.contactId === contactId) ?? written.find((m) => m.recipient === contactId);
+
+/** What a step keeps beside a new draft: every other message somebody wrote on it. */
+function setAside(written: readonly StepMessage[], replaced?: Infer<typeof playDraft>) {
+  const others = written.filter((m) => m !== replaced).slice(0, ASIDE_MAX);
+  return others.length ? others.map(({ recipient: _, ...draft }) => draft) : undefined;
 }
 
 function roleHolders(members: ReadonlyArray<{ role: DealRole; contactId: string; unavailable?: boolean }>) {
@@ -109,7 +119,7 @@ export const load = internalQuery({
       ctx.db.query("dealPlaySteps").withIndex("by_playId", (q) => q.eq("playId", play._id)).take(STEPS_MAX),
     ]) : [[], [], []];
     const owner = deal.primaryRepId ? await ctx.db.get(deal.primaryRepId) : null;
-    const stored = play && targetForPlay(ctx, play, membersOf);
+    const known = new Map<string, Promise<string | null>>();
     return {
       thesisEnabled: await installedAndEnabled(ctx, args.orgId, "@canon/account-thesis"),
       recipe, page: dealPage, canEdit: mayEdit(user, deal),
@@ -118,9 +128,7 @@ export const load = internalQuery({
         probability: deal.probability ?? null, companyId: deal.companyId ?? null, ownerName: owner?.name ?? null, isClosed: Boolean(deal.isClosed),
       },
       play, items, people,
-      steps: await Promise.all(steps.map(async (step) => ({
-        ...step, draftRecipient: await draftRecipient(ctx, args.orgId, step.draft), draftKept: stored !== null && await keepsMessage(ctx, args.orgId, step, null, stored),
-      }))),
+      steps: await Promise.all(steps.map(async (step) => ({ ...step, written: await writtenOn(ctx, step, known) }))),
     };
   },
 });
@@ -179,8 +187,8 @@ const command = v.union(
     dueOn: optText, state: v.optional(playStepState),
   }),
   v.object({ op: v.literal("removeStep"), stepId: v.id("dealPlaySteps") }),
-  // A person's edit of a step's message; an empty body clears it.
-  v.object({ op: v.literal("setDraft"), stepId: v.id("dealPlaySteps"), contactId: v.string(), subject: optText, body: v.string() }),
+  // A person's edit of a step's message; an empty body clears it. `at` names the message to clear, as the caller read it.
+  v.object({ op: v.literal("setDraft"), stepId: v.id("dealPlaySteps"), contactId: v.string(), subject: optText, body: v.string(), at: v.optional(v.number()) }),
 );
 
 export async function ensurePlay(ctx: MutationCtx, orgId: Id<"organizations">, user: Doc<"users">, deal: Doc<"deals">, streamId: string): Promise<Doc<"dealPlays">> {
@@ -323,10 +331,19 @@ export const apply = internalMutation({
         const step = await mine("dealPlaySteps", c.stepId);
         const body = c.body.trim();
         if (body && await targetForPlay(ctx, play)(step) !== c.contactId) throw new ConvexError("The recipient changed. Reload the deal.");
-        // Rewriting a person's message keeps the recipient it was written for, so undoing a merge returns it to them.
-        const original = step.draft?.by === "user" ? step.draft.contactId : null;
-        const contactId = body && original && await currentContact(ctx, args.orgId, original) === c.contactId ? original : c.contactId;
-        await ctx.db.patch(c.stepId, { draft: body ? { body: clip(body), contactId, ...(c.subject?.trim() ? { subject: clip(c.subject, SHORT_MAX) } : {}), by: "user", at: now } : undefined });
+        const written = await writtenOn(ctx, step);
+        const message = messageFor(written, c.contactId);
+        if (body) {
+          // Rewriting a person's message keeps the recipient it was written for, so undoing a merge returns it to them.
+          const draft = { body: clip(body), contactId: message?.contactId ?? c.contactId, ...(c.subject?.trim() ? { subject: clip(c.subject, SHORT_MAX) } : {}), by: "user" as const, at: now };
+          await ctx.db.patch(c.stepId, { draft, aside: setAside(written, message) });
+        } else {
+          // Clears exactly the message the caller read. A repeated clear never takes one written to somebody merged into the same person.
+          const kept = step.draft?.by === "keeper" ? step.draft : undefined;
+          const cleared = [...written, ...(kept ? [kept] : [])].find((m) => (c.at === undefined ? m.contactId === c.contactId : m.at === c.at));
+          if (!cleared && (message || c.at !== undefined)) throw new ConvexError("This message changed or was already removed. Reload the deal.");
+          await ctx.db.patch(c.stepId, { draft: kept === cleared ? undefined : kept, aside: setAside(written, cleared) });
+        }
         break;
       }
     }
@@ -375,7 +392,7 @@ export const saveStep = action({
 });
 
 export const setDraft = action({
-  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), contactId: v.string(), subject: optText, body: v.string() },
+  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), contactId: v.string(), subject: optText, body: v.string(), at: v.optional(v.number()) },
   handler: (ctx, { streamId, ...draft }): Promise<null> => changePlay(ctx, streamId, { op: "setDraft", ...draft }),
 });
 
@@ -396,8 +413,9 @@ export type PlayStep = {
   ownerUserId: Id<"users"> | null; dueOn: string | null; state: StepState; origin: Origin; createdAt: number; doneBy: Touch | null; queuedAt: number | null;
   /** `checks` are the recipe's rule checks on this draft, run by the recipe runtime when the plane is built. */
   draft: { subject: string | null; body: string; by: "keeper" | "user"; at: number; review: DraftReview | null; checks: DraftCheck[] } | null;
-  /** The step keeps a person's message the keeper doesn't write over, also while a merge or archiving hides it. */
-  draftKept?: boolean;
+  /** Messages people wrote on this step to somebody it isn't for now, when the caller sees who. `merged`: that person is part of `name` now.
+   * `set_draft` with a message's `contactId` and `at` and no body removes it. */
+  aside: Array<{ contactId: string; name: string; merged: boolean; subject: string | null; body: string; at: number }>;
 };
 export type PlayItem = {
   id: Id<"dealPlayItems">; kind: ItemKind; text: string; quote: string | null; sourceUrl: string | null; evidence: Evidence; occurredOn: string | null; origin: Origin; createdAt: number;
@@ -587,7 +605,8 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
     };
     const companyId = deal.companyId;
     // Only people the caller sees: their logs are read and their touches shown (CP14).
-    const contacts = await rowsById(client, orgId, "contact", committee.members.map((m) => m.contactId));
+    const recipients = loaded.steps.flatMap((s) => s.written.flatMap((m) => m.recipient ?? []));
+    const contacts = await rowsById(client, orgId, "contact", [...committee.members.map((m) => m.contactId), ...recipients]);
     const restricted = isRestricted(caller.access);
     const memberIds = committee.members.filter((m) => !m.unavailable).map((m) => m.contactId).filter((id) => contacts.has(id) || !restricted);
     const [companyRows, companyPeople, logs, activities, icps, crmRoles] = await Promise.all([
@@ -632,11 +651,17 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       const step = { id: s._id, title: s.title, channel: s.channel, contactId: s.contactId ?? null, role: s.role ?? null, dueOn: s.dueOn ?? null, state: s.state, createdAt: s.createdAt };
       const target = stepTarget(step, holders);
       const targetId = target && visible.has(target) ? target : null;
+      const draft = targetId ? messageFor(s.written, targetId) ?? (s.draft?.by === "keeper" && s.draft.contactId === targetId ? s.draft : null) : null;
       return {
         ...step, targetId, ownerUserId: s.ownerUserId ?? null, origin: s.origin, doneBy: touchDoing(step, targetId, touches), queuedAt: s.queuedAt ?? null,
-        // A draft written for someone the step no longer targets (its role changed hands) is dropped, never sent to the new holder.
-        draft: targetId && s.draft && s.draftRecipient === targetId ? { subject: s.draft.subject ?? null, body: s.draft.body, by: s.draft.by, at: s.draft.at, review: s.draft.review ?? null } : null,
-        draftKept: s.draftKept,
+        // A draft written for someone the step no longer targets (its role changed hands) is never shown as the new holder's.
+        draft: draft ? { subject: draft.subject ?? null, body: draft.body, by: draft.by, at: draft.at, review: draft.review ?? null } : null,
+        // Whether a restricted caller could see somebody who is merged away now is unknown, so their messages aren't listed.
+        aside: s.written.flatMap((m) => {
+          const merged = m.contactId !== m.recipient;
+          const name = m !== draft && m.recipient && !(merged && restricted) && contacts.get(m.recipient)?.title;
+          return name ? [{ contactId: m.contactId, name, merged, subject: m.subject ?? null, body: m.body, at: m.at }] : [];
+        }),
       };
     }).sort((a, b) => (a.dueOn ?? "9999").localeCompare(b.dueOn ?? "9999") || a.createdAt - b.createdAt);
     const items: PlayItem[] = loaded.items.filter((i) => !i.dismissed).map((i) => ({
@@ -991,15 +1016,15 @@ export const resumeKeeper = internalMutation({
   },
 });
 
-/** Who a step is for, by the deal's current people. `people: membersOf` answers by the stored links, as they were before any merge. */
-function targetForPlay(ctx: QueryCtx, play: Doc<"dealPlays">, people: typeof currentMembers | typeof membersOf = currentMembers) {
+/** Who a step is for, by the deal's current people. */
+function targetForPlay(ctx: QueryCtx, play: Doc<"dealPlays">) {
   let holders: Map<DealRole, string> | undefined;
   return async (step: Doc<"dealPlaySteps">) => {
     if (step.contactId || !step.role) return step.contactId ?? null;
     if (!holders) {
       const deal = await dealOfStream(ctx, play.orgId, play.streamId);
       if (!deal) return null;
-      holders = roleHolders(await people(ctx, play.orgId, deal, play.streamId));
+      holders = roleHolders(await currentMembers(ctx, play.orgId, deal, play.streamId));
     }
     return stepTarget(step, holders);
   };
@@ -1025,12 +1050,13 @@ export const saveDrafts = internalMutation({
     const play = await playOf(ctx, args.orgId, args.streamId);
     if (!play) return 0;
     const target = targetForPlay(ctx, play);
-    const stored = targetForPlay(ctx, play, membersOf);
     let saved = 0;
     for (const d of args.drafts) {
       const step = await plannedPlayStep(ctx, play, d.stepId, d.contactId, target);
-      if (!step || await keepsMessage(ctx, args.orgId, step, d.contactId, stored)) continue;
-      await ctx.db.patch(step._id, { draft: { body: clip(d.body), contactId: d.contactId, ...(d.subject ? { subject: clip(d.subject, SHORT_MAX) } : {}), by: "keeper", at: Date.now(), ...(d.review ? { review: d.review } : {}) } });
+      const written = step && await writtenOn(ctx, step);
+      if (!written || messageFor(written, d.contactId)) continue;
+      const draft = { body: clip(d.body), contactId: d.contactId, ...(d.subject ? { subject: clip(d.subject, SHORT_MAX) } : {}), by: "keeper" as const, at: Date.now(), ...(d.review ? { review: d.review } : {}) };
+      await ctx.db.patch(step._id, { draft, aside: setAside(written) });
       saved++;
     }
     return saved;

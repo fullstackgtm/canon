@@ -50,7 +50,7 @@ export type MergeParty = { recordId: string; streamId?: string; snapshot?: Recor
 export type MergeCommand = {
   orgId: string;
   object: PartyObject;
-  userId: string;
+  userId: string | null;
   now: number;
   mergeId: string;
   survivor: MergeParty;
@@ -148,6 +148,9 @@ const fail = (r: SaveResult, what: string) => {
 };
 
 export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<MergeUndo> {
+  if (c.userId === null && (c.object !== "contact" || Object.keys(c.picks).length || c.seeds.length || c.activityIds.length)) {
+    throw new MergeError("Automatic merges cannot move values or links.");
+  }
   const label = labelOf(c.object);
   const ids = [c.survivor.recordId, ...c.losers.map((l) => l.recordId)];
   if (c.losers.length < 1 || ids.length > MERGE_RECORDS_MAX) throw new MergeError(`Merge 2 to ${MERGE_RECORDS_MAX} records at a time`);
@@ -199,7 +202,7 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
   // merge is refused, not the pick dropped, so nobody is told a merge kept what it did not.
   const handed = Object.keys(values).filter((field) => isHandedOver(c.object, field));
   if (handed.length && c.handedOver === false) throw new MergeError(handoverPendingMessage(handed));
-  if (Object.keys(values).length) {
+  if (c.userId !== null && Object.keys(values).length) {
     // A picked handed-over field (a person's emailStatus) is dated after the survivor's own value, which the record
     // service's clock may have dated ahead of Convex's: a merge has no record-service commit to date it by.
     const validFromOf = await handedOverDates(s, { object: c.object, streamId: survivorStream, fields: Object.keys(values), now: c.now });
@@ -211,8 +214,9 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
   }
   const after = (await stateOf(s, survivorStream))!;
 
-  const actor = { kind: "user" as const, id: c.userId };
-  const ctx = { orgId: c.orgId, def, source: { kind: "user" as const, ref: `user:${c.userId}:${pickKey}` }, actor, now: c.now };
+  const actor = c.userId === null ? { kind: "integration" as const, id: "Canon" } : { kind: "user" as const, id: c.userId };
+  const source = c.userId === null ? { kind: "import" as const, ref: `canon:${pickKey}` } : { kind: "user" as const, ref: `user:${c.userId}:${pickKey}` };
+  const ctx = { orgId: c.orgId, def, source, actor, now: c.now };
   const from: MergedRecord[] = loserStreams.map((streamId, i) => ({
     streamId, recordId: c.losers[i].recordId, title: String(rows[i + 1].values[def.titleFieldId] ?? ""),
     values: mergeableFields(def).flatMap((f) => {
@@ -230,8 +234,8 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
 
   // 4. Edges and deal links move to the survivor.
   const edgeCtx: EdgeContext = { orgId: c.orgId, source: ctx.source, actor, now: c.now };
-  const edges = await repointEdges(s.edges, edgeCtx, links);
-  for (const d of deals) {
+  const edges = c.userId === null ? [] : await repointEdges(s.edges, edgeCtx, links);
+  if (c.userId !== null) for (const d of deals) {
     const factId = await s.setDealCompany(d.dealId, d.companyId, c.survivor.recordId, { userId: c.userId, mergeId: c.mergeId });
     if (!factId) throw new MergeError("A deal changed company. Try the merge again.");
     d.factId = factId;
@@ -242,7 +246,7 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
     survivor: { recordId: c.survivor.recordId, streamId: survivorStream },
     losers: loserStreams.map((streamId, i) => ({ recordId: c.losers[i].recordId, streamId, title: from[i].title })),
     priorClaims: uniqueKeys(def, project(def, after)),
-    pickRef: `user:${c.userId}:${survivorStream}:${pickKey}`,
+    pickRef: c.userId === null ? source.ref : `user:${c.userId}:${survivorStream}:${pickKey}`,
     fields: fieldIds.map((fieldId) => ({ fieldId, before: before.fields[fieldId] ?? null, after: after.fields[fieldId] ?? null })),
     edges, deals,
   };

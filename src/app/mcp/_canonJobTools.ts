@@ -113,7 +113,7 @@ export const canonJobTools: CanonTool[] = [
       create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)", savedRows),
       update: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", bulk), fixed: { op: "update" } },
       archive: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "delete" } }),
-      restore: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "restore" } },
+      restore: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "restore" } }),
     },
   ),
   groupTool(

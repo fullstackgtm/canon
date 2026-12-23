@@ -9753,6 +9753,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "setAutomaticMerges",
                 "duplicates",
                 "previewMerge",
                 "dismissDuplicates"

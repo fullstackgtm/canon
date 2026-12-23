@@ -80,6 +80,11 @@ function singleLists(client: RecordClient, ws: string, queries: ListBatchItem[])
     : client.listObjects(ws, q.object, q.body)));
 }
 
+type AutomaticScan = {
+  people: number; total: number; unchecked?: string;
+  groups: { size: number; rows: { id: string; stream: string | null }[]; linked: string[]; through: Record<string, number> }[];
+};
+
 export type RecordClient = {
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
@@ -136,6 +141,8 @@ export type RecordClient = {
   moduleAggregate(ws: string, body: ModuleAggregateRequest): Promise<AggregateResponse>;
   /** IDs and reasons from the workspace register, for system module calls only. */
   matchInbound(ws: string, input: InboundMatchInput): Promise<InboundMatch>;
+  /** One snapshot of the register, its references and the projection positions (service 1.68.0). */
+  automaticDuplicates?(ws: string, request: { mode: "scan"; ids?: string[] }): Promise<AutomaticScan | null>;
   /** Candidate duplicate groups over the live register, strongest first (service 1.24.0). `total` counts every group, `groups` the first `limit`. */
   /** `scope` (1.29.0): candidates among the records a caller sees only. */
   listDuplicates(ws: string, object: RegisterObject, limit: number, scope?: { field: "ownerId"; owners: string[]; unowned: boolean }): Promise<{ groups: DuplicateGroup[]; total: number }>;
@@ -1134,6 +1141,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     matchInbound: async (ws, input) => {
       if (!atLeastVersion(await contractVersion(), "1.42.0")) throw new Error("Inbound matching needs record service 1.42.0 or newer.");
       return (await call<InboundMatch>(`${w(ws)}/match/inbound`, ws, input))!;
+    },
+    automaticDuplicates: async (ws, automatic) => {
+      if (!atLeastVersion(await contractVersion(), "1.68.0")) throw new Error("Automatic merges need record service 1.68.0 or newer.");
+      return call<AutomaticScan>(`${w(ws)}/register/contact/duplicates`, ws, { automatic }, true, undefined, "never");
     },
     listDuplicates: async (ws, object, limit, scope) => (await call<{ groups: DuplicateGroup[]; total: number }>(`${w(ws)}/register/${object}/duplicates`, ws, { limit, ...(scope ? { scope } : {}) }))!,
     nudgeProjector: async (ws, heads, source, opts) => {

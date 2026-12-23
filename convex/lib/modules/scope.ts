@@ -1,3 +1,4 @@
+import { personReferences } from "../objects/automaticMerge";
 import { webWatchRequest, type WebWatchRequest } from "../../../modules/kernel/webWatch.ts";
 import { adsRequest, type AdsRequest } from "../../../modules/kernel/ads.ts";
 import { boundedInboundRecipients } from './intake';
@@ -4079,4 +4080,15 @@ export async function adminEvents(ctx: QueryCtx, start: number, end: number, tak
   // A bounded take, not paginate: the audit list reads three tables in one query (convex/adminAudit.ts).
   const rows = await ctx.db.query("moduleEvents").withIndex("by_orgId_and_at", q => q.eq("orgId", user.orgId).gte("at", start).lte("at", end)).order("desc").take(take);
   return rows.map(r => ({ _id: r._id, at: r.at, actor: r.actor.kind === "visitor" ? { kind: "visitor" as const } : r.actor, verb: r.verb, moduleId: r.moduleId, collection: r.collection, key: r.key, fields: r.fields, kind: r.kind, fromVersion: r.fromVersion, toVersion: r.toVersion }));
+}
+
+// A disabled module may come back. Check both versions regardless of installation
+// state and keep document contents inside this system query.
+export async function checkPersonReferences(ctx: QueryCtx, orgId: Id<"organizations">,
+  options: { cursor: string | null; numItems: number; maximumBytesRead: number }, ids: string[]) {
+  const { check, linked } = personReferences(ids);
+  const { page, continueCursor, isDone } = await ctx.db.query("moduleDocs")
+    .withIndex("by_orgId_moduleId_collection_key", q => q.eq("orgId", orgId)).paginate(options);
+  for (const doc of page) check(doc);
+  return { linked: [...linked], continueCursor, isDone };
 }
