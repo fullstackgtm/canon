@@ -1,3 +1,4 @@
+import { can } from "./lib/capabilities";
 import { requireAuthBroker } from "./cliAuth";
 import { applyStartingPlan } from "./moduleDefaults";
 import { companyDomain } from "./lib/workspaceDomain";
@@ -351,7 +352,10 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   const researchDomain = org && org.createdAt >= session.createdAt && !org.domain ? companyDomain(session.domain) : null;
   if (org && researchDomain) await ctx.db.patch(org._id, { domain: researchDomain, domainSource: "research" });
   if (org && org.createdAt >= session.createdAt && !org.signupInvestigation) {
-    await ctx.db.patch(org._id, { signupInvestigation: { state: "pending", sessionId: session._id } });
+    await ctx.db.patch(org._id, {
+      signupInvestigation: { state: "pending", sessionId: session._id },
+      ...(org.nightlyEmailSignup ? { nightlyEmailOwner: can(user, "billing.manage") ? user._id : undefined, nightlyEmailSignup: undefined, memberVisitAt: now } : {}),
+    });
   }
   await ctx.db.patch(session._id, {
     claimedByOrgId: user.orgId,

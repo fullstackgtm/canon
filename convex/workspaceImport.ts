@@ -28,7 +28,7 @@ import schema from "./schema";
 import { agentClientOf, getCurrentUser, requireCap, withRole } from "./lib";
 import { can } from "./lib/capabilities";
 import { credentialMember } from "./lib/membership";
-import { entryOf, exported, REGISTER_SECTIONS, type RegisterSection } from "./lib/workspaceArchive/tables";
+import { entryOf, exported, NIGHTLY_EMAIL_FIELDS, REGISTER_SECTIONS, type RegisterSection } from "./lib/workspaceArchive/tables";
 import { decodeRow, foreignLabel, idsIn, importOrder, IMPORT_TABLES, moduleOf, registerIdOf, SELF, SKIPPED, secondPassOf, shapeOf, type Decoded, type RemapEnv, type Shape, type Unmapped } from "./lib/workspaceArchive/importRows";
 import { contractAtLeast, REGISTER_IMPORT_VERSION, registerCounts, registerImport, registerService } from "./lib/workspaceArchive/register";
 import { recordClient } from "./lib/recordClient";
@@ -149,6 +149,7 @@ const parentOf = (table: string) => {
  */
 async function actorsIn(ctx: QueryCtx, orgId: Id<"organizations">, modules = false): Promise<string[]> {
   const why: string[] = [];
+  if ((await ctx.db.get(orgId))?.nightlyEmailOwner) why.push("nightly email search is on in Billing and usage");
   // A module that is on runs its schedules and watches on what the import writes. `begin` turns them all off.
   if (modules) for (const { pkg } of await enabledModules(ctx, orgId)) why.push(`the module ${pkg.moduleId} is on`);
   if (await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId).eq("status", "active")).first()) why.push("it has an active automation rule");
@@ -492,7 +493,10 @@ export const importPage = mutation({
     const map = await mapFor(ctx, imp._id, ids);
     // Settings arrive field by field onto this workspace, which keeps its own sign-in fields; the source's signup research stays there.
     const shape = spec.kind === "self" ? optionalFields(shapeOfTable(args.section)) : shapeOfTable(args.section);
-    if (spec.kind === "self") for (const r of raws) delete r.signupInvestigation;
+    if (spec.kind === "self") for (const r of raws) {
+      delete r.signupInvestigation;
+      for (const key of NIGHTLY_EMAIL_FIELDS) delete r[key];
+    }
     const second = secondPassOf(args.section, shape);
     const deferSelf = !args.pass && !!second;
     const omit = !args.pass ? IMPORT_TABLES[args.section].defer?.fields : undefined;

@@ -286,6 +286,14 @@ export const CENSUS: readonly Mechanism[] = [
     runs: ["internal.dialer.reapExpired", "registerDialerRoutes"],
   },
   {
+    key: "nightly-emails", does: "find verified work emails for ICP buyers using free credits",
+    gate: "convex/nightlyEmails.ts start and reserve check the owner and run",
+    arrives: "the switch and credit ledger stay on their deployment. Import requires the destination switch to be off",
+    imported: [],
+    here: [],
+    runs: ["internal.nightlyEmails.sweep"],
+  },
+  {
     key: "record-webhook", does: "deliver record changes to an admin's URL",
     gate: "convex/recordWebhooks.ts:326 (enabled endpoints), :71 (a new endpoint's cursor starts at the heads)",
     arrives: "endpoints carry their secret and never move; the import stops while one is enabled here (workspaceImport.ts actorsIn)",

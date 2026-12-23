@@ -22,6 +22,7 @@ import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
+import { commitNightlyEmail, nightlyTarget } from "./nightlyEmails";
 import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
@@ -827,12 +828,23 @@ export const writeFor = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"), object: partyObjectArg, id: v.string(), values: inputValues,
     idempotencyKey: v.string(), expectedVersion: v.optional(v.number()), admitted: v.array(v.string()), unchecked: v.optional(v.boolean()),
-    evidence: v.optional(v.string()), automation: v.optional(automationMarkArg), ...partyWriteOpts,
+    evidence: v.optional(v.string()), automation: v.optional(automationMarkArg), nightly: v.optional(nightlyTarget()), ...partyWriteOpts,
   },
   returns: partyWriteResult,
-  handler: async (ctx, { orgId, userId, unchecked, admitted, found, handedOver, row, expect, evidence, automation, ...args }) => {
+  handler: async (ctx, { orgId, userId, unchecked, admitted, found, handedOver, row, expect, evidence, automation, nightly, ...args }) => {
     const access = await memberAccess(ctx, orgId, userId);
-    return writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), { ...partyOpts({ found, handedOver, row, expect, evidence }), ...(automation ? { automation } : {}) }, true);
+    if (nightly) {
+      if (args.object !== "contact" || typeof args.values.email !== "string") throw new ConvexError("Missing email.");
+      await commitNightlyEmail(ctx, orgId, userId, args.id, nightly, args.values.email, args.idempotencyKey);
+    }
+    const result = await writeParty(ctx, { orgId, userId, access: unchecked ? null : access }, args.object, args, new Set(admitted), { ...partyOpts({ found, handedOver, row, expect, evidence }), ...(automation ? { automation } : {}) }, true);
+    if (nightly) {
+      const saved = result.status === "applied" && await view(ctx, orgId, result.streamId as Id<"canonEntities">, GET_FOLD_CAP, new Map(), true);
+      if (!saved || !saved.complete || saved.values.email !== args.values.email || saved.values.emailStatus !== "valid" || typeof args.values.email !== "string") {
+        throw new ConvexError("The verified email could not be saved.");
+      }
+    }
+    return result;
   },
 });
 

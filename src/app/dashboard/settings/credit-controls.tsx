@@ -1,6 +1,7 @@
 "use client";
 
 import type { FunctionReturnType } from "convex/server";
+import { Switch } from "@/components/ui/switch";
 import { useState } from "react";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
@@ -8,6 +9,35 @@ import { ledgerCsvCell } from "../../../../convex/lib/creditUsage";
 
 const input = "border border-border bg-background px-2 py-1 text-sm w-full";
 const button = "border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
+
+export function NightlyEmails() {
+  const settings = useQuery(api.credits.nightlyEmailSettings, {});
+  const save = useMutation(api.credits.setNightlyEmails);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  if (!settings) return null;
+  const { lastRun, canManage, enabled, emails, credits } = settings;
+  return <section className="space-y-2 rounded-xl border border-border bg-card p-5 text-sm">
+    <div className="flex items-center justify-between gap-4">
+      <h2 id="nightly-emails" className="font-semibold">Find emails for best-fit people</h2>
+      <Switch aria-labelledby="nightly-emails" checked={enabled} disabled={!canManage || busy}
+        onCheckedChange={async next => {
+          setBusy(true);
+          setError(false);
+          try { await save({ enabled: next }); }
+          catch { setError(true); }
+          finally { setBusy(false); }
+        }} />
+    </div>
+    <p className="text-muted-foreground">Each night Canon finds verified work emails for buyers in your ideal customer profiles, using up to 200 free credits a month.</p>
+    <p className="tabular-nums">This month · {emails} {emails === 1 ? "email" : "emails"} found · {credits} credits used</p>
+    <p className="text-muted-foreground">{lastRun
+      ? <>Last run · {new Date(lastRun.startedAt).toLocaleDateString()} · {lastRun.found} found in {lastRun.lookups} {lastRun.lookups === 1 ? "lookup" : "lookups"}. {lastRun.reason ?? "Running now."}</>
+      : "No runs yet."}</p>
+    {!canManage && <p>Only admins can change this setting.</p>}
+    {error && <p role="alert">Could not save this setting. Try again.</p>}
+  </section>;
+}
 
 export function CreditControls() {
   const limits = useQuery(api.credits.limits, {});

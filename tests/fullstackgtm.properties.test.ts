@@ -786,6 +786,8 @@ test("thesis suggestions require a buyer quote and never carry an applied grade"
 });
 
 test("an email lookup verifies at most three addresses, never one twice, and guesses only a learned pattern", async () => {
+  const { loadConvex, memoryDb } = await import("./convexHandlers.ts");
+  const limits = loadConvex(["lib/spendLimits.ts"])["lib/spendLimits.ts"] as unknown as typeof import("../convex/lib/spendLimits.ts");
   const old = process.env.TREG_PAID_CALLS;
   process.env.TREG_PAID_CALLS = "on";
   try {
@@ -812,8 +814,33 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
         spentUsd += 0.0245;
         return Response.json({ data: { email: hunter, verification: hunterStatus === "none" ? null : { status: hunterStatus } } });
       }) as typeof fetch;
+      const db = memoryDb({ organizations: [{ _id: "org" }] });
+      const ctx = { db } as unknown as Parameters<typeof limits.reserveBackgroundStep>[0];
+      const admitted: string[] = [];
+      let reservation: import("../convex/lib/spendLimits.ts").PaidLookupReservationId | undefined;
+      let checked = false;
       const result = await findVerifiedWorkEmail({ token: "t", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: known === "none" ? undefined : known, fetchImpl,
-        learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => free, allowPaidFinder: async () => paid, receipt: async () => {} });
+        learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => free, allowPaidFinder: async () => paid,
+        beforeCall: async (step, email) => {
+          const slot = await limits.reserveBackgroundStep(ctx, "org", step, !admitted.length, checked);
+          if ("limit" in slot) assert.fail(slot.limit);
+          reservation = slot.reservationId;
+          checked ||= step === "verify";
+          admitted.push(email ?? step);
+        },
+        receipt: async (endpoint, receipt, hit) => {
+          if (endpoint.startsWith("hunter")) {
+            assert.ok(reservation);
+            await limits.settlePaidLookupSpend(ctx, reservation, Boolean(hit || receipt.costMicro));
+            await limits.settlePaidLookupSpend(ctx, reservation, true);
+          }
+        } });
+      assert.deepEqual(admitted, calls.map(c => c.email || (c.endpoint.startsWith("hunter") ? "paid" : "free")));
+      const hit = admitted.includes("paid") && hunter !== "miss" && hunterStatus !== "invalid";
+      const used = (prefix: string) => db.rows("moduleRateLimits").find(r => String(r.key).startsWith(prefix))?.count ?? 0;
+      assert.equal(used("lookup:month:"), Number(hit));
+      assert.equal(used("lookup:shared:"), Number(hit) * 25 + (calls.some(c => c.email) ? 2 : 0));
+      assert.equal(db.rows("emailLookups")[0]?.count ?? 0, Number(calls.length > 0));
       const verified = calls.filter((c) => c.endpoint.startsWith("millionverifier")).map((c) => c.email);
       assert.ok(verified.length <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
       assert.equal(new Set(verified).size, verified.length, "an address is verified once per lookup");

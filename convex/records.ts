@@ -27,8 +27,9 @@ import { HANDOVER_CONTRACT, isHandedOver } from "./lib/objects/registerKept";
 import { fakeRowsWithStreams, handoverRefusal, KEPT_BY_REGISTER, partyFieldErrors } from "./objects";
 import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./lib/phoneFinder";
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, reserveEmailChecks, settlePaidLookupSpend, type PaidLookupLimit, type PaidLookupReservation } from "./lib/spendLimits";
+import type { Target } from "./nightlyEmails";
 import { TregRefusal } from "./lib/treg";
-import { EmailLookupLimit, findWorkEmail, limitPeriod, lookupLimitMessage, type FoundEmail } from "./lib/providers/emailFind";
+import { EmailLookupLimit, findWorkEmail, limitPeriod, lookupLimitMessage, type BackgroundEmail, type FoundEmail } from "./lib/providers/emailFind";
 import { findPhone as findPhoneOn } from "./lib/providers/phoneFind";
 import { meter, resolveFor } from "./lib/providers/meter";
 import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/registry";
@@ -1024,7 +1025,7 @@ async function writeLookup(
   ctx: ActionCtx, caller: ActionCaller, contact: ContactRow,
   edit: { patch: Record<string, string | number | null>; idempotencyKey: string; found: { provider: string; callId: Id<"providerCalls"> } },
   found: string,
-  automation?: AutomationLookup,
+  automation?: AutomationLookup, nightly?: Target,
 ): Promise<number> {
   const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
   try {
@@ -1041,11 +1042,13 @@ async function writeLookup(
         row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
       };
       out = automation
-        ? await ctx.runMutation(internal.objects.writeFor, { ...request, ...lookupPrincipal(caller), automation: automation.mark })
+        ? await ctx.runMutation(internal.objects.writeFor, { ...request, ...lookupPrincipal(caller), automation: automation.mark,
+          ...(nightly ? { nightly, idempotencyKey: `nightly-email:${caller.orgId}:${nightly.startedAt}:${contact.id}`, expect: { email: null, emailStatus: null } } : {}),
+        })
         : await ctx.runMutation(internal.objects.writeAdmitted, request);
     } catch (cause) {
       const code = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }).code : undefined;
-      if (code !== KEPT_BY_REGISTER) throw cause;
+      if (automation?.nightly || code !== KEPT_BY_REGISTER) throw cause;
       await client.edit(caller.orgId, { object: "contact", id: contact.id, patch: edit.patch, idempotencyKey: edit.idempotencyKey, actorId: caller.userId });
       return 0;
     }
@@ -1060,7 +1063,13 @@ async function writeLookup(
 }
 
 type LookupPrincipal = { orgId: Id<"organizations">; userId: Id<"users"> };
-type AutomationLookup = { maxCredits: number; mark: AutomationMark };
+type AutomationLookup = {
+  maxCredits: number; mark: AutomationMark;
+  nightly?: {
+    startedAt: number; phones: string[];
+    reserve: (target: Target, ...args: Parameters<BackgroundEmail>) => ReturnType<BackgroundEmail>;
+  };
+};
 const lookupPrincipal = (caller: ActionCaller): LookupPrincipal =>
   ({ orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> });
 
@@ -1095,9 +1104,16 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   if (handoverRefusal("contact", ["emailStatus"], await handedOverFor(client, "contact", ["emailStatus"]))) {
     throw new ConvexError(`Find email is paused until the record service is updated to contract ${HANDOVER_CONTRACT}; nothing was looked up. Try again in a few minutes.`);
   }
-  const detail = await (principal ? callerClient(ctx, caller) : client).get(caller.orgId, args.accountId);
-  const contact = detail?.contacts.find((c) => c.id === args.contactId);
-  if (!detail || !contact) throw new ConvexError("Contact not found");
+  const reader = principal ? callerClient(ctx, caller) : client;
+  const nightly = automation?.nightly;
+  const read = async () => {
+    const detail = await reader.get(caller.orgId, args.accountId);
+    const contact = detail?.contacts.find(c => c.id === args.contactId) ??
+      (nightly && detail?.contacts.length === 500 ? await reader.getContact(caller.orgId, args.contactId) : null);
+    if (!detail || !contact || (nightly && contact.accountId !== args.accountId)) throw new ConvexError("Contact not found");
+    return { account: detail.account, contact };
+  };
+  const { account, contact } = await read();
   // A paid lookup runs only on a person the caller sees and may edit (CP14), before any spend.
   requireRowAccess(caller.access, "contact", "edit", contact);
   // A role that may not write the field neither reads it here nor fills it (CP14).
@@ -1108,19 +1124,30 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   if (email) return { status: "already_has_email", email, version: live.version };
   refuseDenied(live);
   requireLookupBudget(automation?.maxCredits, EMAIL_LOOKUP_CREDIT_CAP);
+  if (nightly && (contact.email || contact.emailStatus || live.values.emailStatus)) throw new ConvexError("Contact already checked.");
+  const target = (company: AccountRow, c: ContactRow): Target => ({
+    startedAt: nightly!.startedAt, accountId: company.id, domain: company.domain, fullName: c.fullName, title: c.title ?? "",
+    icpIds: company.icpIds ?? [], accountStream: company.stream, contactStream: c.stream, linkedinUrl: c.linkedinUrl,
+    phones: c.phone ? [...nightly!.phones, c.phone] : nightly!.phones,
+  });
+  const background: BackgroundEmail | undefined = nightly && ((step, email) => nightly.reserve(target(account, contact), step, email));
   let found: FoundEmail;
-  try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: detail.account.domain, ...(principal ? { sources: ["deployment"] } : {}) }); }
+  try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: account.domain, background, ...(principal ? { sources: ["deployment"] } : {}) }); }
   catch (error) {
     if (error instanceof EmailLookupLimit) return { status: "limit_reached", email: null, limit: error.limit, message: error.message };
     if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
     throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
   }
+  if (nightly && found.emailStatus === "not_checked") throw new ConvexError("Email verification unavailable.");
+  if (nightly && (!found.email || found.emailStatus !== "valid")) return { status: "not_found", email: null };
   // A provider that filed no receipt of its own answer (treg's waterfall files one per step) is cited by one here.
   const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
   // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
   // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
   const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
-  const version = await writeLookup(ctx, caller, contact, edit, found.email ? (principal ? "Found work email" : `Found ${found.email}`) : (principal ? "No work email found" : `No work email found for ${contact.fullName}`), automation);
+  const latest = nightly ? await read() : { account, contact };
+  if (nightly && (latest.account.domain !== account.domain || latest.contact.fullName !== contact.fullName || latest.contact.email || latest.contact.emailStatus)) throw new ConvexError("Contact changed.");
+  const version = await writeLookup(ctx, caller, latest.contact, edit, found.email ? (principal ? "Found work email" : `Found ${found.email}`) : (principal ? "No work email found" : `No work email found for ${contact.fullName}`), automation, nightly && target(latest.account, latest.contact));
   // The verdict the lookup stored (a miss may be `not_found`, or `not_checked` when nothing could check it), so a page shows what the record holds.
   return { status: found.email ? "found" : "not_found", email: found.email, paid: found.paid, version, emailStatus: String(edit.patch.emailStatus) };
 }

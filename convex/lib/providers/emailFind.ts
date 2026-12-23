@@ -8,7 +8,7 @@ import type { ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { createDeeplineClient, DeeplineError, DEEPLINE_EMAIL_ENDPOINT } from "../deepline";
-import { findVerifiedWorkEmail, type EmailResult, type VerifiedEmail } from "../emailFinder";
+import { findVerifiedWorkEmail, type EmailStep, type EmailResult, type VerifiedEmail } from "../emailFinder";
 import { decryptFromStorage } from "../tokenHelpers";
 import { TregRefusal } from "../treg";
 import type { PaidLookupLimit, PaidLookupReservation, PaidLookupReservationId } from "../spendLimits";
@@ -17,6 +17,8 @@ import { meter, resolveFor } from "./meter";
 
 /** getleadsio lookups per UTC day across all workspaces. Free to us, but each hit spends one of treg's own getleadsio credits. */
 export const GETLEADS_LOOKUPS_PER_DAY = 200;
+
+export type BackgroundEmail = (step: EmailStep, email?: string) => Promise<PaidLookupReservationId | null>;
 
 /** What a lookup found. `call` is the receipt that carries the answer, when the provider filed one; `paid` marks a Hunter hit. */
 export type FoundEmail = { email: string | null; emailStatus?: VerifiedEmail["emailStatus"]; provider: EmailResult["provider"]; paid: boolean; call: Id<"providerCalls"> | null };
@@ -44,8 +46,8 @@ export class EmailLookupLimit extends Error {
  * hosted allowance is spent, and the hosted path's TregRefusal. A Deepline failure is never the rep's problem while
  * treg can still answer: it is logged and the lookup moves on.
  */
-export async function findWorkEmail(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; sources?: readonly KeySource[] }): Promise<FoundEmail> {
-  const resolution = await resolveFor(ctx, a.orgId, "email.find", { sources: a.sources });
+export async function findWorkEmail(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; sources?: readonly KeySource[]; background?: BackgroundEmail }): Promise<FoundEmail> {
+  const resolution = await resolveFor(ctx, a.orgId, "email.find", { sources: a.background ? ["deployment"] : a.sources });
   return runChain<FoundEmail>(resolution, async ({ provider }, last) => {
     if (provider === "deepline") return deeplineLookup(ctx, a, last);
     const r = await hostedLookup(ctx, a);
@@ -65,21 +67,26 @@ async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: stri
 }
 
 /** Canon's hosted waterfall on treg: a learned pattern's one guess verified, then the free and the paid finders, within the allowances. */
-async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string }): Promise<VerifiedEmail> {
+async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; background?: BackgroundEmail }): Promise<VerifiedEmail> {
   const token = process.env.TREG_TOKEN;
   if (!token) throw new ConvexError("Email lookup is not configured on this deployment.");
-  const refused: PaidLookupLimit | null = await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId });
+  const refused: PaidLookupLimit | null = a.background ? null : await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId });
   if (refused) throw new EmailLookupLimit(refused);
   const knownPattern = await ctx.runQuery(internal.emailPatterns.read, { domain: a.domain });
+  const { background } = a;
   let paidReservation: PaidLookupReservationId | null = null;
   let paidHit = false;
   // Until the paid finder answers without a charge, or refuses the call, it may have billed.
   let mayHaveCharged = true;
   try {
     return await findVerifiedWorkEmail({ ...a, token, meta: { customer: a.orgId, feature: "find_email" }, baseUrl: process.env.TREG_BASE_URL, knownPattern: knownPattern ?? undefined,
+      beforeCall: background && (async (step, email) => {
+        paidReservation = await background(step, email);
+      }),
       learn: async (pattern) => { await ctx.runMutation(internal.emailPatterns.learn, { domain: a.domain, pattern }); },
-      allowFreeFinder: () => ctx.runMutation(internal.populateActions.takeDaily, { provider: "getleadsio", cap: GETLEADS_LOOKUPS_PER_DAY }),
+      allowFreeFinder: () => ctx.runMutation(internal.populateActions.takeDaily, { provider: "getleadsio", cap: a.background ? GETLEADS_LOOKUPS_PER_DAY / 2 : GETLEADS_LOOKUPS_PER_DAY }),
       allowPaidFinder: async () => {
+        if (a.background) return true;
         const reserved: PaidLookupReservation = await ctx.runMutation(internal.records.reservePaidEmailLookup, { orgId: a.orgId });
         if ("limit" in reserved) throw new EmailLookupLimit(reserved.limit);
         paidReservation = reserved.reservationId;
@@ -87,6 +94,10 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
       },
       receipt: async (endpoint, r, hit = r.status === 200) => {
         if (endpoint === "hunter.people.email.find") { paidHit = hit; mayHaveCharged = hit || Boolean(r.costMicro); }
+        if (a.background && paidReservation && endpoint === "hunter.people.email.find") {
+          await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: mayHaveCharged });
+          paidReservation = null;
+        }
         await meter(ctx, { orgId: a.orgId, provider: "treg", capability: "email.find", endpoint, callId: r.callId, costMicro: r.costMicro ?? 0, outcome: hit ? "hit" : "miss" });
       },
     });
@@ -94,6 +105,6 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
     if (error instanceof TregRefusal && !paidHit) mayHaveCharged = false;
     throw error;
   } finally {
-    if (paidReservation) await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: paidHit, mayHaveCharged });
+    if (paidReservation) await ctx.runMutation(internal.records.settlePaidLookup, { reservationId: paidReservation, hit: paidHit || (!!a.background && mayHaveCharged), mayHaveCharged });
   }
 }

@@ -16,12 +16,12 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { notifyMembers } from "./lib/notifications";
-import { workspaceMembers } from "./permissions";
-import { getCurrentUser, requireUser } from "./lib";
+import { accessFor, workspaceMembers } from "./permissions";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { customerFor, origin } from "./billing";
 import { integrationIdentifier, stripeClient } from "./lib/stripeBilling";
 import { addCredits, creditProductId, ensureAccount, ensureCatalog, ingestCharges, metronome, netBalanceCents } from "./lib/metronome";
-import { CREDIT_PACKS, CREDIT_USD, FREE_CREDITS_PER_MONTH, MICRO, creditMonth, packByPrice, packFromSession, paidBalanceMicro, splitSpend } from "./lib/creditPacks";
+import { CREDIT_RATES, CREDIT_PACKS, CREDIT_USD, FREE_CREDITS_PER_MONTH, MICRO, creditMonth, packByPrice, packFromSession, paidBalanceMicro, splitSpend } from "./lib/creditPacks";
 import { dailyUsage, monthOf } from "./lib/creditUsage";
 
 /** A ledger row's amount in micro-credits: rows from before credits became units are dollars. */
@@ -290,6 +290,67 @@ export async function holdCredits(ctx: MutationCtx, a: { orgId: Id<"organization
   return { ok: true };
 }
 
+type BackgroundWork = NonNullable<Doc<"creditLedger">["background"]>;
+
+// At one credit per charge the shared cap bounds this read.
+async function backgroundRows(ctx: QueryCtx, orgId: Id<"organizations">, kind: BackgroundWork) {
+  const rows = await ctx.db.query("creditLedger").withIndex("by_orgId_and_background_and_at", q =>
+    q.eq("orgId", orgId).eq("background", kind).gte("at", monthOf(Date.now()).start)).take(301);
+  if (rows.length > 300) throw new ConvexError("Too many background charges to check the monthly limit.");
+  return rows;
+}
+
+/** Omit the charge for preflight. Recheck and debit in the same transaction as the saved result. */
+export async function backgroundCredits(ctx: MutationCtx, orgId: Id<"organizations">, kind: BackgroundWork, credits: number, charge?: { ref: string; note: string }) {
+  if (!Number.isSafeInteger(credits) || credits < 1) throw new ConvexError("Use whole credits.");
+  const org = await ctx.db.get(orgId);
+  if (!org) throw new ConvexError("Workspace not found.");
+  const total = (rows: Doc<"creditLedger">[]) => rows.reduce((sum, r) => sum - ledgerMicro(r), 0);
+  const amountMicro = credits * MICRO;
+  const emails = total(await backgroundRows(ctx, org._id, "email"));
+  const people = total(await backgroundRows(ctx, org._id, "people"));
+  if (emails + people + amountMicro > 300 * MICRO) return "Reached this month's 300 credits for background work.";
+  if (kind === "email" && emails + amountMicro > 200 * MICRO) return "Reached this month's 200 credits for emails.";
+  if (kind === "people" && people + amountMicro > 100 * MICRO) return "Reached this month's 100 credits for people checks.";
+  if (creditState(org, Date.now()).freeLeftMicro - amountMicro < 500 * MICRO) return "Kept 500 free credits for your team.";
+  if (amountMicro > await monthlyRoom(ctx, org)) return "Reached the workspace credit cap.";
+  if (charge) {
+    if (await ctx.db.query("creditLedger").withIndex("by_ref", q => q.eq("ref", charge.ref)).first()) throw new ConvexError("Already charged.");
+    if (!await take(ctx, org, { ...charge, amountMicro }, { background: kind })) throw new ConvexError("Insufficient credits.");
+  }
+  return null;
+}
+
+export const nightlyEmailSettings = query({
+  args: {},
+  handler: async ctx => {
+    const user = await getCurrentUser(ctx);
+    const org = user && await ctx.db.get(user.orgId);
+    if (!user || !org) return null;
+    const saved = (await backgroundRows(ctx, org._id, "email")).filter(r => !r.pending);
+    return {
+      enabled: !!org.nightlyEmailOwner, canManage: can(user, "billing.manage") && !(await accessFor(ctx, user)).preview,
+      emails: saved.length, credits: saved.length * CREDIT_RATES.verifiedEmail, lastRun: org.nightlyEmailRun ?? null,
+    };
+  },
+});
+
+export const setNightlyEmails = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, { enabled }) => {
+    const user = await requireUser(ctx);
+    if (!can(user, "billing.manage")) throw new ConvexError(refusal("billing.manage"));
+    const org = await ctx.db.get(user.orgId);
+    if (!org) throw new ConvexError("Workspace not found.");
+    const run = org.nightlyEmailRun;
+    await ctx.db.patch(org._id, {
+      nightlyEmailSignup: undefined, nightlyEmailOwner: enabled ? user._id : undefined,
+      ...(!await agentClientOf(ctx) ? { memberVisitAt: Date.now() } : {}),
+      ...(run && !run.reason && (!enabled || org.nightlyEmailOwner !== user._id) ? { nightlyEmailRun: { ...run, reason: "An admin changed the switch." } } : {}),
+    });
+  },
+});
+
 /** Spend `amountMicro` from the workspace, free allowance first, as one ledger row; false when it can't pay. */
 async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: string; amountMicro: number; note: string }, row: Partial<Doc<"creditLedger">>): Promise<boolean> {
   if (!Number.isSafeInteger(a.amountMicro) || a.amountMicro < 0) throw new ConvexError("Invalid credit amount.");
@@ -297,7 +358,7 @@ async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: strin
   const state = creditState(org, at);
   const used = await monthlySpent(ctx, org, at);
   if (org.monthlyCreditCapMicro !== undefined && (used === null || a.amountMicro > capRoom(org.monthlyCreditCapMicro, used))) return false;
-  if (state.freeLeftMicro + state.paidMicro < a.amountMicro) return false;
+  if (state.freeLeftMicro + (row.background ? 0 : state.paidMicro) < a.amountMicro) return false;
   const { freeMicro, paidMicro } = splitSpend(a.amountMicro, state.freeLeftMicro);
   const balance = state.paidMicro - paidMicro;
   await ctx.db.insert("creditLedger", {
@@ -532,15 +593,19 @@ async function monthlyRoom(ctx: QueryCtx, org: Doc<"organizations">): Promise<nu
   return used === null ? 0 : capRoom(org.monthlyCreditCapMicro, used);
 }
 
+export async function notifyCreditAdmins(ctx: MutationCtx, orgId: Id<"organizations">, subject: string, message: string) {
+  const admins = (await workspaceMembers(ctx, orgId)).filter(u => u.role === "admin").map(u => u.id);
+  await notifyMembers(ctx, orgId, admins, {
+    source: { kind: "module", moduleId: "@canon/credits" }, subject, message, link: "/dashboard/settings/billing",
+  });
+}
+
 async function creditAlerts(ctx: MutationCtx, org: Doc<"organizations">, used: number, left: number, month: string) {
   const low = org.lowCreditAlertMicro !== undefined && left <= org.lowCreditAlertMicro && org.creditLowAlertMonth !== month;
   const cap = org.monthlyCreditCapMicro !== undefined && org.creditCapAlertPercent !== undefined && used >= org.monthlyCreditCapMicro * org.creditCapAlertPercent / 100 && org.creditCapAlertMonth !== month;
   if (!low && !cap) return;
-  const admins = (await workspaceMembers(ctx, org._id)).filter(u => u.role === "admin").map(u => u.id);
-  await notifyMembers(ctx, org._id, admins, {
-    source: { kind: "module", moduleId: "@canon/credits" }, subject: "Workspace credits", link: "/dashboard/settings/billing",
-    message: [low ? `Credit balance is low: ${left / MICRO} credits left.` : "", cap ? `Monthly credit cap: ${used / MICRO} of ${org.monthlyCreditCapMicro! / MICRO} credits used or reserved.` : ""].filter(Boolean).join(" "),
-  });
+  await notifyCreditAdmins(ctx, org._id, "Workspace credits",
+    [low ? `Credit balance is low: ${left / MICRO} credits left.` : "", cap ? `Monthly credit cap: ${used / MICRO} of ${org.monthlyCreditCapMicro! / MICRO} credits used or reserved.` : ""].filter(Boolean).join(" "));
   await ctx.db.patch(org._id, { ...(low ? { creditLowAlertMonth: month } : {}), ...(cap ? { creditCapAlertMonth: month } : {}) });
 }
 

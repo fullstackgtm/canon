@@ -149,3 +149,15 @@ test("a signup estimate above 500 reserves only the automatic cap and Stop retur
   await m["tamInvestigations.ts"].stop.handler(ctx, { investigationId: id });
   assert.deepEqual([(await db.get(id))!.status, (await db.get("org"))!.freeCreditsUsedMicro, (await db.get("org"))!.creditBalanceMicro], ["done", 0, 1000 * MICRO]);
 });
+
+test("only a billing admin can authorize nightly email searches at signup", async () => {
+  try {
+    for (const role of ["admin", "manager"]) {
+      user.role = role;
+      const { db, ctx } = fixture();
+      await db.patch("org", { nightlyEmailSignup: true });
+      await modules["researchSessions.ts"].claim.handler(ctx, { token: "first" });
+      assert.equal((await db.get("org"))?.nightlyEmailOwner, role === "admin" ? user._id : undefined);
+    }
+  } finally { user.role = "admin"; }
+});
