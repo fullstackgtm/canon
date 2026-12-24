@@ -15,7 +15,7 @@ import { agentAttribution, agentClientOf, pairedAttribution, currentMemberInOrg,
 import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
 import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
-import { canReadDealMoney, canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
+import { mayWriteField, canReadDealMoney, canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
 import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
 import { scheduleWebhookFanout } from "./recordWebhooks";
@@ -2652,6 +2652,10 @@ export const wakeHeldWrites = internalMutation({
   },
 });
 
+/** The contact is not as it was when its address was checked: nothing is saved or charged, and a team's other checks go on. */
+export const VERIFICATION_CONFLICT = "verification_conflict";
+const verificationConflict = () => new ConvexError({ code: VERIFICATION_CONFLICT, message: "Contact changed. No credit charged." });
+
 /** An import must not acquire a different person's identity through an email alias. */
 export async function verificationIdentityMatches(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, email: string) {
   const owner = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", q =>
@@ -2659,25 +2663,30 @@ export async function verificationIdentityMatches(ctx: QueryCtx, orgId: Id<"orga
   return !owner || owner.entityId === await registerStreamOf(ctx, orgId, "contact", contactId);
 }
 
-// Version zero promotes a register-only import. A status without its matching address must never land.
+// Version zero promotes a register-only import. A status without its matching address must never land: a stream no
+// source ever gave an email (`fillEmail`) takes the checked address with its verdict, in one entry, as Find email does.
 export const saveVerifiedAddress = internalMutation({
   args: {
     orgId: v.id("organizations"), contactId: v.string(), row: registerRead, email: v.string(), previous: v.union(v.null(), v.string()),
-    expectedVersion: v.number(), status: v.union(v.literal("valid"), v.literal("invalid"), v.literal("catch_all")),
+    expectedVersion: v.number(), fillEmail: v.boolean(), status: v.union(v.literal("valid"), v.literal("invalid"), v.literal("catch_all")),
     found: v.object({ provider: v.string(), callId: v.id("providerCalls") }), holdRef: v.string(),
   },
   handler: async (ctx, a) => {
     const user = await requireUser(ctx);
-    if (!await verificationIdentityMatches(ctx, user.orgId, a.contactId, a.email)) throw new ConvexError("Contact identity changed. No credit charged.");
+    if (!await verificationIdentityMatches(ctx, user.orgId, a.contactId, a.email)) throw verificationConflict();
     const held = await ctx.db.query("creditLedger").withIndex("by_ref", q => q.eq("ref", a.holdRef)).unique();
     if (user.orgId !== a.orgId || !held?.pending || held.orgId !== a.orgId) throw new ConvexError("Email verification expired.");
     const access = await requireWriteAccess(ctx, user);
+    // Saving a primary email also takes it out of the person's other emails, which writeParty's field check does not see.
+    if (a.fillEmail && !mayWriteField(access, "contact", "additionalEmails")) throw verificationConflict();
+    // The caller may write; what writeParty still refuses (merged, archived, moved out of their sight) is this contact alone.
     const result = await writeParty(ctx, { orgId: user.orgId, userId: user._id, access, personal: true }, "contact", {
-      object: "contact", id: a.contactId, values: { emailStatus: a.status }, expectedVersion: a.expectedVersion, idempotencyKey: a.holdRef,
-    }, new Set(), { row: a.row, found: a.found, handedOver: true, expect: { email: a.email, emailStatus: a.previous } }, true);
+      object: "contact", id: a.contactId, values: { ...(a.fillEmail ? { email: a.email } : {}), emailStatus: a.status }, expectedVersion: a.expectedVersion, idempotencyKey: a.holdRef,
+    }, new Set(), { row: a.row, found: a.found, handedOver: true, expect: { email: a.fillEmail ? null : a.email, emailStatus: a.previous } }, true)
+      .catch((cause: unknown) => { throw cause instanceof ConvexError ? verificationConflict() : cause; });
     const saved = result.status === "applied" && await view(ctx, user.orgId, result.streamId as Id<"canonEntities">, GET_FOLD_CAP, new Map(), true);
     if (!saved || !saved.complete || typeof saved.values.email !== "string" || saved.values.email.trim() !== a.email.trim() || saved.values.emailStatus !== a.status) {
-      throw new ConvexError("Contact changed or verification could not be saved. No credit charged.");
+      throw verificationConflict();
     }
     await chargeHeldCredits(ctx, { holdRef: a.holdRef, ref: `verified:${held._id}`, amountMicro: CREDIT_RATES.emailVerification * MICRO,
       note: "Sequence email verification", releaseRemainder: true });

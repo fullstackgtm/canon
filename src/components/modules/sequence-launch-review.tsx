@@ -7,6 +7,7 @@ import { CREDIT_RATES } from "../../../convex/lib/creditPacks";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { getErrorMessage } from "@/lib/utils";
+import { credits, plural } from "@/components/crm/add-records/phrases";
 
 const button = "border border-border px-3 py-1.5 text-sm disabled:opacity-50";
 export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onApprove }: { module: string; docKey: string; onClose: () => void; onApprove: (token: string) => Promise<void> }) {
@@ -30,20 +31,25 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
     const targets = review.unchecked;
     stop.current = false;
     setBusy(true); setError(null); setSummary("");
-    let completed = 0, syncing = 0;
+    let completed = 0, skipped = 0, pending = 0;
     try {
       await session.run(async client => {
         for (const [index, target] of targets.entries()) {
           if (stop.current || !session.isActive()) break;
           setProgress(`Checking ${index + 1} of ${targets.length}`);
           const result = await client.action(api.sequenceVariables.verifyEmail, { module, key: sequenceKey, ...target });
-          if (result === "saved_syncing") syncing++;
-          if (result !== "pending" && result !== "changed") completed++;
+          if (result === "pending") pending++;
+          else if (result === "changed" || result === "busy") skipped++;
+          else completed++;
         }
       }, () => {}, cause => { setError(getErrorMessage(cause)); });
       await session.run(client => client.action(api.sequenceVariables.review, { module, key: sequenceKey }), result => {
         setReview(result);
-        setSummary(`${completed} of ${targets.length} checks completed. ${syncing ? "Some saved checks are still syncing. Reopen review shortly." : `${result.unchecked.length} still unchecked.`}`);
+        setSummary([
+          `${completed} of ${targets.length} checks completed.`,
+          ...(pending ? [`${pending} had no answer yet, at no charge.`] : []),
+          ...(skipped ? [`${skipped} skipped at no charge, because the contact changed, you can't edit it or someone else is checking it.`] : []),
+        ].join(" "));
       }, cause => { setError(getErrorMessage(cause)); });
     } finally { setProgress(""); setBusy(false); }
   }
@@ -71,12 +77,13 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
     <p className="text-sm text-muted-foreground">Review the values recipients will see before approving this sequence. Only emails with Canon status valid can receive email steps.</p>
     {!review ? <p>Checking recipients...</p> : <>
       <p className="text-sm">{review.recipients} recipients. Samples for the first {review.samples.length} recipients, across every active template and selected sender.</p>
-      {summary && <p role="status">{summary}</p>}
+      {summary && <p role="status" className="text-sm">{summary}</p>}
       {!!review.unchecked?.length && <section className="space-y-2 border border-border p-3 text-sm">
-        <p>Check {review.unchecked.length} unchecked {review.unchecked.length === 1 ? "address" : "addresses"} at {CREDIT_RATES.emailVerification} credit per completed check, including invalid and catch-all results. Pending or failed checks are free. Only valid addresses can receive email.</p>
+        <p>Check {review.unchecked.length} unchecked {review.unchecked.length === 1 ? "address" : "addresses"} at {credits(CREDIT_RATES.emailVerification)} per completed check, including invalid and catch-all results. Pending or failed checks are free. Only valid addresses can receive email.</p>
         {progress ? <><p role="status">{progress}</p><button className={button} onClick={() => { stop.current = true; }}>Stop after this check</button></>
-          : <button className={button} disabled={busy} onClick={() => void verify()}>Verify emails · up to {review.unchecked.length * CREDIT_RATES.emailVerification} {review.unchecked.length === 1 ? "credit" : "credits"}</button>}
+          : <button className={button} disabled={busy} onClick={() => void verify()}>Verify emails · up to {credits(review.unchecked.length * CREDIT_RATES.emailVerification)}</button>}
       </section>}
+      {review.waiting && <p className="text-sm">{plural(review.waiting.recipients, "address is", "addresses are")} still with the email checker. Reopen this review after {new Date(Math.ceil(review.waiting.retryAt / 60_000) * 60_000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} to check again.</p>}
       <div className="space-y-3" data-testid="sequence-variable-samples">{review.samples.map((sample) => <section key={sample.key} className="border border-border p-3">
         <h3 className="font-medium">{sample.name}</h3>
         {sample.messages.map((message, i) => <div key={i} className="mt-2 space-y-2 text-sm">

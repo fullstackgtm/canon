@@ -6,14 +6,13 @@ import type { FunctionReturnType } from "convex/server";
 import { Check, Loader2, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
-import { count, plural } from "./phrases";
+import { count, credits, plural } from "./phrases";
 import { quiet, textLink } from "./shell";
 
 export type Catalog = NonNullable<FunctionReturnType<typeof api.providerTests.catalog>>;
 export type Provider = Catalog["providers"][number];
 export type ProviderTest = Catalog["tests"][number];
 
-export const credits = (n: number) => plural(Math.floor(n), "credit", "credits");
 const usd = (n: number) => (n >= 0.1 ? `$${n.toFixed(2)}` : n >= 0.001 ? `$${n.toFixed(4)}` : `$${n.toFixed(5)}`);
 
 const searched = (s: Pick<IcpSpec, "market" | "persona">) => JSON.stringify([
