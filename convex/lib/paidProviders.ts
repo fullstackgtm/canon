@@ -29,6 +29,8 @@ export type PaidProvider = {
   endpoint: string;
   /** Catalog estimate, USD per returned record. */
   usdPerRecord: number;
+  /** Rows a credit covers when the source bills whole credits: fewer rows cost as much as this many. */
+  billedRows?: number;
   /** One line on what it is good and less good at, shown in the catalog. */
   note: string;
   /** The request for up to `size` people in the market. */
@@ -92,6 +94,7 @@ export const PAID_PROVIDERS: PaidProvider[] = [
     label: "Icypeas",
     endpoint: "icypeas.people.search",
     usdPerRecord: 0.00038,
+    billedRows: 50,
     note: "Cheapest per record. LinkedIn-sourced profiles with the current company's website.",
     pageSize: 100,
     body: (market, persona, size, cursor) => {

@@ -118,7 +118,9 @@ export default defineSchema({
     creditUnit: v.optional(v.literal("credits")),
     nightlyPeopleOwner: v.optional(v.id("users")),
     nightlyPeopleSignup: v.optional(v.boolean()),
-    nightlyPeopleRun: v.optional(v.object({ startedAt: v.number(), attempts: v.number(), stopped: v.optional(v.boolean()) })),
+    nightlyPeopleRun: v.optional(v.object({
+      startedAt: v.number(), attempts: v.number(), stopped: v.optional(v.boolean()), reason: v.optional(v.string()), completed: v.optional(v.number()),
+    })),
     nightlyEmailOwner: v.optional(v.id("users")),
     nightlyEmailSignup: v.optional(v.boolean()),
     memberVisitAt: v.optional(v.number()),

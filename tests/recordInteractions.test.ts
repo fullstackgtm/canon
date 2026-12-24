@@ -133,11 +133,19 @@ test("a lookup never links a previous answer and Enter picks the active same-nam
   const replies: Array<(ids: string[]) => void> = [];
   const search = async ({ q, objects }: { q: string; objects: string[] }) => {
     const ids = await new Promise<string[]>((resolve) => replies.push(resolve));
-    return { hits: ids.map((id) => ({ id, object: objects[0], title: q + " Street", detail: { domain: id + ".test" } })) };
+    return { hits: ids.map((id) => objects[0] === "deal"
+      ? { id, object: "deal", title: q + " " + id, detail: { stage: id === "named" ? "7001001" : "7001002" } }
+      : { id, object: objects[0], title: q + " Street", detail: { domain: id + ".test" } }) };
   };
   const { RecordPicker } = load("lookup-field", {
     react: React, "@/components/shell/viewer-session": recordViewer((_ref, args: Parameters<typeof search>[0]) => search(args)), "../../../convex/_generated/api": { api: { objects: { search } } },
     "../shell/record-search": recordSearch,
+    "../shell/use-deal-stages": {
+      useDealStages: (enabled: boolean) => enabled ? [
+        { value: "7001001", label: "Renewal due" },
+        { value: "7001002", label: "7001002" },
+      ] : undefined,
+    },
   }) as { RecordPicker: typeof Picker };
   const picked: PickedRecord[] = [];
   const root = createRoot(document.body);
@@ -145,7 +153,7 @@ test("a lookup never links a previous answer and Enter picks the active same-nam
     await React.act(async () => { root.unmount(); });
     for (const key of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) Reflect.deleteProperty(globalThis, key);
   });
-  const render = (object: "account" | "contact") => React.act(async () => {
+  const render = (object: "account" | "contact" | "deal") => React.act(async () => {
     const picker = React.createElement(RecordPicker, { object, label: "Find a record", onPick: (hit) => picked.push({ ...hit }) });
     root.render(React.createElement("label", null, picker));
   });
@@ -200,4 +208,12 @@ test("a lookup never links a previous answer and Enter picks the active same-nam
   await React.act(async () => { document.querySelectorAll('[role="option"]')[1].dispatchEvent(click); });
   assert.deepEqual(picked.at(-1), { id: "second", title: "Lake Street" });
   assert.ok(click.defaultPrevented, "the enclosing label must not activate Change after the pick");
+
+  await render("deal");
+  await type("Renewal");
+  const deals = await startSearch();
+  await deals("named", "pending");
+  const options = document.querySelectorAll('[role="option"]');
+  assert.match(options[0].textContent!, /Renewal due/);
+  assert.equal(options[1].textContent, "Renewal pending");
 });

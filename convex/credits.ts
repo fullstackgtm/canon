@@ -22,6 +22,7 @@ import { customerFor, origin } from "./billing";
 import { integrationIdentifier, stripeClient } from "./lib/stripeBilling";
 import { addCredits, creditProductId, ensureAccount, ensureCatalog, ingestCharges, metronome, netBalanceCents } from "./lib/metronome";
 import { CREDIT_RATES, CREDIT_PACKS, CREDIT_USD, FREE_CREDITS_PER_MONTH, MICRO, creditMonth, packByPrice, packFromSession, paidBalanceMicro, splitSpend } from "./lib/creditPacks";
+import { DAY_MS } from "./lib/spendLimits";
 import { dailyUsage, monthOf } from "./lib/creditUsage";
 
 /** A ledger row's amount in micro-credits: rows from before credits became units are dollars. */
@@ -300,20 +301,29 @@ async function backgroundRows(ctx: QueryCtx, orgId: Id<"organizations">, kind: B
   return rows;
 }
 
+export async function backgroundRoom(ctx: QueryCtx, org: Doc<"organizations">, kind: BackgroundWork) {
+  const total = (rows: Doc<"creditLedger">[]) => rows.reduce((sum, r) => sum - ledgerMicro(r), 0);
+  const emails = total(await backgroundRows(ctx, org._id, "email"));
+  const people = total(await backgroundRows(ctx, org._id, "people"));
+  const limits: [number, string][] = [
+    [300 * MICRO - emails - people, "Reached this month's 300 credits for background work."],
+    kind === "email" ? [200 * MICRO - emails, "Reached this month's 200 credits for emails."]
+      : [100 * MICRO - people, "Reached this month's 100 credits for people checks."],
+    [creditState(org, Date.now()).freeLeftMicro - 500 * MICRO, "Kept 500 free credits for your team."],
+    [await monthlyRoom(ctx, org), "Reached the workspace credit cap."],
+  ];
+  const [room, reason] = limits.reduce((a, b) => a[0] <= b[0] ? a : b);
+  return { remaining: Math.floor(room / MICRO), reason };
+}
+
 /** Omit the charge for preflight. Recheck and debit in the same transaction as the saved result. */
 export async function backgroundCredits(ctx: MutationCtx, orgId: Id<"organizations">, kind: BackgroundWork, credits: number, charge?: { ref: string; note: string }) {
   if (!Number.isSafeInteger(credits) || credits < 1) throw new ConvexError("Use whole credits.");
   const org = await ctx.db.get(orgId);
   if (!org) throw new ConvexError("Workspace not found.");
-  const total = (rows: Doc<"creditLedger">[]) => rows.reduce((sum, r) => sum - ledgerMicro(r), 0);
+  const { remaining, reason } = await backgroundRoom(ctx, org, kind);
+  if (credits > remaining) return reason;
   const amountMicro = credits * MICRO;
-  const emails = total(await backgroundRows(ctx, org._id, "email"));
-  const people = total(await backgroundRows(ctx, org._id, "people"));
-  if (emails + people + amountMicro > 300 * MICRO) return "Reached this month's 300 credits for background work.";
-  if (kind === "email" && emails + amountMicro > 200 * MICRO) return "Reached this month's 200 credits for emails.";
-  if (kind === "people" && people + amountMicro > 100 * MICRO) return "Reached this month's 100 credits for people checks.";
-  if (creditState(org, Date.now()).freeLeftMicro - amountMicro < 500 * MICRO) return "Kept 500 free credits for your team.";
-  if (amountMicro > await monthlyRoom(ctx, org)) return "Reached the workspace credit cap.";
   if (charge) {
     if (await ctx.db.query("creditLedger").withIndex("by_ref", q => q.eq("ref", charge.ref)).first()) throw new ConvexError("Already charged.");
     if (!await take(ctx, org, { ...charge, amountMicro }, { background: kind })) throw new ConvexError("Insufficient credits.");
@@ -329,12 +339,17 @@ export const nightlyEmailSettings = query({
     if (!user || !org) return null;
     const saved = (await backgroundRows(ctx, org._id, "email")).filter(r => !r.pending);
     return {
+      peopleLastRun: org.nightlyPeopleRun ?? null,
       peopleEnabled: !!org.nightlyPeopleOwner, peopleCredits: (await backgroundRows(ctx, org._id, "people")).length,
       enabled: !!org.nightlyEmailOwner, canManage: can(user, "billing.manage") && !(await accessFor(ctx, user)).preview,
       emails: saved.length, credits: saved.length * CREDIT_RATES.verifiedEmail, lastRun: org.nightlyEmailRun ?? null,
     };
   },
 });
+
+export function activePeopleRun(run: Doc<"organizations">["nightlyPeopleRun"], now: number) {
+  return run && !run.stopped && !run.reason && Math.floor(run.startedAt / DAY_MS) === Math.floor(now / DAY_MS) && now - run.startedAt < 3600_000;
+}
 
 export const setNightlyPeople = mutation({
   args: { enabled: v.boolean() },
@@ -347,7 +362,8 @@ export const setNightlyPeople = mutation({
     await ctx.db.patch(org._id, {
       nightlyPeopleSignup: undefined, nightlyPeopleOwner: enabled ? user._id : undefined,
       ...(!await agentClientOf(ctx) ? { memberVisitAt: Date.now() } : {}),
-      ...(run && (!enabled || org.nightlyPeopleOwner !== user._id) ? { nightlyPeopleRun: { ...run, stopped: true } } : {}),
+      ...(run && activePeopleRun(run, Date.now()) && (!enabled || org.nightlyPeopleOwner !== user._id)
+        ? { nightlyPeopleRun: { ...run, stopped: true, reason: "An admin changed the switch." } } : {}),
     });
   },
 });

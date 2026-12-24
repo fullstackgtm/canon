@@ -9,7 +9,7 @@ export const employmentResult = v.union(
 );
 export type EmploymentResult = typeof employmentResult.type;
 export type EmploymentPage = { leads: Record<string, unknown>[]; total?: number };
-export const ROW_LIMIT = 10;
+export const ROW_LIMIT = 50;
 
 const text = (s: unknown) => typeof s === "string" ? s.trim() : "";
 export function personProfile(raw: unknown) {
@@ -49,7 +49,7 @@ function companyKey(s: string) {
   return key.replace(/[^\p{L}\p{N}]/gu, "");
 }
 
-const cut = (p: EmploymentPage) => p.total !== p.leads.length || p.leads.length >= ROW_LIMIT;
+const cut = (p: EmploymentPage) => p.total !== p.leads.length || p.leads.length > ROW_LIMIT;
 
 function sameName(row: Record<string, unknown>, fullName: string) {
   const name = (s: string) => s.normalize().toLowerCase().trim().replace(/\s+/g, " ");
@@ -59,6 +59,15 @@ function sameName(row: Record<string, unknown>, fullName: string) {
 export function needsPast(target: { profile: string; fullName: string }, current: EmploymentPage) {
   const profile = personProfile(target.profile);
   return !!profile && !cut(current) && current.leads.every(r => !sameName(r, target.fullName) && personProfile(r.profileUrl) !== profile);
+}
+
+/**
+ * Whether a page searched for several people at once says this one is still there. Nothing on it tells whose name or
+ * company brought a row in, so the row must have all that this person's own search asks for: name, company website, profile.
+ */
+export function listedTogether(target: Parameters<typeof readEmployment>[0], page: EmploymentPage) {
+  const profile = personProfile(target.profile);
+  return readEmployment(target, page).kind === "listed" && page.leads.some(r => personProfile(r.profileUrl) === profile && sameName(r, target.fullName));
 }
 
 export function readEmployment(

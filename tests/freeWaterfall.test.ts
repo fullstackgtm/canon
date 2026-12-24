@@ -167,16 +167,20 @@ test("CompanyEnrich gives a name only for an exact domain match", async () => {
   assert.equal(await companyNameFor({ token: "t", domain: "bloomerang.co", meta: { customer: "o" }, fetchImpl }), null, "a near miss is not a match");
 });
 
-test("getleadsio person lookup: name + domain -> email at $0; a one-word name is not looked up", async () => {
+test("getleadsio person lookup: name + domain -> email at its price; a one-word name is not looked up", async (t) => {
+  const paid = process.env.TREG_PAID_CALLS;
+  t.after(() => { if (paid === undefined) delete process.env.TREG_PAID_CALLS; else process.env.TREG_PAID_CALLS = paid; });
+  process.env.TREG_PAID_CALLS = "on";
   const seen: RequestInit[] = [];
   const fetchImpl = (async (_url: string, init: RequestInit) => {
     seen.push(init);
-    return Response.json({ ok: true, results: [{ success: true, email: "Alex.Rivera@northstar.example" }] }, { headers: { "X-Treg-Cost-Micro": "0", "X-Treg-Call-Id": "c9" } });
+    // treg's catalog price. It refuses a call whose ceiling is lower.
+    if (Number(new Headers(init.headers).get("X-Treg-Route-Max-Cost")) < 0.009) return Response.json({ detail: { error: "route_max_cost" } }, { status: 402, headers: { "X-Treg-Error": "1" } });
+    return Response.json({ ok: true, results: [{ first_name: "Alex", success: true, data: { full_name: "Alex van Rivera", work_email: "Alex.Rivera@northstar.example", email_status: "VALID" } }] }, { headers: { "X-Treg-Cost-Micro": "9000", "X-Treg-Call-Id": "c9" } });
   }) as unknown as typeof fetch;
   const r = await findWorkEmailViaGetleads({ token: "t", fullName: "Alex van Rivera", domain: "northstar.example", meta: { customer: "o" }, fetchImpl });
-  assert.deepEqual(r, { email: "alex.rivera@northstar.example", status: "found", provider: "treg:getleadsio", costMicro: 0, callId: "c9" });
+  assert.deepEqual(r, { email: "alex.rivera@northstar.example", status: "found", provider: "treg:getleadsio", costMicro: 9000, callId: "c9" });
   assert.deepEqual(JSON.parse(String(seen[0].body)), { items: [{ first_name: "Alex", last_name: "van Rivera", email_domain: "northstar.example" }] });
-  assert.equal((seen[0].headers as Record<string, string>)["X-Treg-Route-Max-Cost"], "0");
   assert.equal((await findWorkEmailViaGetleads({ token: "t", fullName: "Cher", domain: "x.com", meta: { customer: "o" }, fetchImpl })).status, "not_found");
   assert.equal(seen.length, 1);
 });

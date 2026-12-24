@@ -59,14 +59,20 @@ test("review replies require a signed full name and preserve the owner's quote",
   assert.deepEqual(signedReviewReplies([{ text: "We appreciate it!\nJane Brown", url: "https://maps.google.com/review" }, { text: "Thank you for visiting", url: "https://maps.google.com/review" }, { text: "Thanks!\nJane", url: "https://maps.google.com/review" }]), [{ fullName: "Jane Brown", title: "Owner", url: "https://maps.google.com/review", quote: "We appreciate it!\nJane Brown" }]);
 });
 /** A treg fake for the email waterfall: verifier verdicts by address, the free finder's answer, and Hunter's. */
-function emailLookup(script: { known?: EmailPattern; verify?: Record<string, string>; bounceban?: Record<string, string>; getleads?: string | null | "down"; hunter?: { email: string; status?: string } | null; free?: boolean; paid?: boolean }) {
+function emailLookup(script: { known?: EmailPattern; verify?: Record<string, string>; bounceban?: Record<string, string>; getleads?: string | null | "down" | "cut off"; hunter?: { email: string; status?: string } | null; free?: boolean; paid?: boolean }) {
   const calls: string[] = [], learned: string[] = [], receipts: Array<[string, number | null, boolean | undefined]> = [];
   const fetchImpl = (async (url: string | URL | Request) => {
     const u = new URL(String(url)), endpoint = u.pathname.split("/call/")[1], email = u.searchParams.get("email") ?? "";
     calls.push(email ? `${endpoint.split(".")[0]}:${email}` : endpoint.split(".")[0]);
+    if (script.verify?.[email] === "down") return new Response("upstream down", { status: 503 });
     if (endpoint === "millionverifier.people.email.verify") return Response.json({ result: script.verify?.[email] ?? "invalid" });
     if (endpoint === "bounceban.people.email.verify") return Response.json({ status: "success", result: script.bounceban?.[email] ?? "undeliverable" });
-    if (endpoint === "getleadsio.people.enrich.from_person") return script.getleads === "down" ? new Response("upstream down", { status: 503 }) : Response.json({ results: [script.getleads ? { success: true, email: script.getleads } : { success: false }] });
+    if (endpoint === "getleadsio.people.enrich.from_person") {
+      if (script.getleads === "down") return new Response("upstream down", { status: 503 });
+      const charged = { headers: { "X-Treg-Cost-Micro": "9000" } };
+      if (script.getleads === "cut off") return new Response(new ReadableStream({ start: (c) => c.error(new Error("connection reset")) }), charged);
+      return script.getleads ? Response.json({ results: [{ success: true, data: { work_email: script.getleads, email_status: "VALID" } }] }, charged) : Response.json({ results: [{ success: false }] });
+    }
     if (!script.hunter) return Response.json({ errors: [{ id: "not_found" }] }, { status: 404 });
     return Response.json({ data: { email: script.hunter.email, verification: script.hunter.status ? { status: script.hunter.status } : null } }, { headers: { "X-Treg-Cost-Micro": "24500" } });
   }) as typeof fetch;
@@ -112,6 +118,13 @@ test("without a pattern nothing is guessed: the free finder's answer is verified
   const wrong = emailLookup({ getleads: "jb@paving.example", hunter: { email: "jane@paving.example", status: "valid" } });
   assert.equal((await wrong.run()).email, "jane@paving.example");
   assert.deepEqual(wrong.calls, ["getleadsio", "millionverifier:jb@paving.example", "hunter"]);
+
+  // A verifier that is down or can't tell is no rejection: Hunter's own verdict on the same address stands.
+  for (const verdict of ["down", "unknown"]) {
+    const script = { getleads: "jb@paving.example", verify: { "jb@paving.example": verdict } };
+    assert.equal((await emailLookup({ ...script, hunter: { email: "jb@paving.example", status: "valid" } }).run()).email, "jb@paving.example");
+    if (verdict === "down") await assert.rejects(emailLookup({ ...script, hunter: null }).run(), /unavailable/, "an outage is no miss");
+  }
 }));
 
 test("Hunter's own verdict stands; only an answer without one is verified", () => withPaidCalls(async () => {
@@ -143,6 +156,9 @@ test("a free finder outage is filed as a $0 miss and Hunter still answers; a Hun
   const down = emailLookup({ getleads: "down", hunter: { email: "jane.brown@paving.example", status: "valid" } });
   assert.equal((await down.run()).email, "jane.brown@paving.example");
   assert.deepEqual(down.receipts, [["getleadsio", 0, false], ["hunter", 24500, true]]);
+  const cut = emailLookup({ getleads: "cut off", hunter: { email: "jane.brown@paving.example", status: "valid" } });
+  await cut.run();
+  assert.deepEqual(cut.receipts, [["getleadsio", 9000, false], ["hunter", 24500, true]], "a charged answer that breaks off keeps its cost");
 
   const none = emailLookup({ hunter: null });
   assert.deepEqual(await none.run(), { email: null, emailStatus: "invalid", provider: "treg:millionverifier" });

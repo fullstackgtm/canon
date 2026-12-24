@@ -18,8 +18,8 @@ import { INTEGRATIONS_AVAILABLE, type IntegrationEnv } from "../integrationsAvai
 export const EMAIL_LOOKUPS_PER_DAY = 100;
 /**
  * Paid (Hunter) email hits a workspace gets per UTC month on the flat plan. Each costs Canon up to $0.25, so this
- * bounds the one per-use cost that would otherwise scale without limit (docs/pricing.md). The free getleadsio path is
- * not counted.
+ * bounds the one per-use cost that would otherwise scale without limit (docs/pricing.md). getleadsio's hits
+ * ($0.009) have their own daily cap and are not counted.
  */
 export const PAID_EMAIL_HITS_PER_MONTH = 100;
 /** Phone lookups a workspace may run per UTC day. */

@@ -48,7 +48,7 @@ function CrmDetail({ provider }: { provider: "hubspot" | "salesforce" }) {
           rows={[
             ...(connection.displayName ? [["Account", connection.displayName] as [string, ReactNode]] : []),
             ["Last sync", formatRelativeTime(connection.lastSyncAt)],
-            ["Deals updated", connection.lastSyncDealCount ?? 0],
+            [provider === "hubspot" ? "Total deals" : "Total opportunities", connection.lastSyncDealCount ?? "—"],
             ["Schedule", <span key="s" className="capitalize">{connection.syncConfig?.schedule ?? "manual"}</span>],
           ]}
         />

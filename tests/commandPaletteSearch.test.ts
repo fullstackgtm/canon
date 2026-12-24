@@ -28,6 +28,16 @@ test("the palette groups search hits by object, open opportunities, then compani
   ]);
 });
 
+test("deal search shows the workspace stage label and never exposes a pending HubSpot stage ID", () => {
+  const hits = [{ object: "deal", title: "Renewal", id: "s-r", updatedAt: 1, detail: { stage: "7001001" } }];
+  assert.equal(groupSearchHits(hits)[0].records[0].detail, null);
+  for (const label of ["7001001", "Unnamed stage ·1001"]) {
+    assert.equal(groupSearchHits(hits, {}, [{ value: "7001001", label }])[0].records[0].detail, null);
+  }
+  const stages = [{ value: "7001001", label: "Renewal due" }];
+  assert.equal(groupSearchHits(hits, {}, stages)[0].records[0].detail, "Renewal due");
+});
+
 test("deal search only prices amounts with a visible currency, including zero", () => {
   const deal = { object: "deal", title: "Renewal", updatedAt: 1 };
   const [group] = groupSearchHits([
