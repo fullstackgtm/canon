@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { appendHistory } from "../convex/lib/objects/write.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { editFixture } from "./partyEditFixture.ts";
 
@@ -329,6 +330,46 @@ test("N2: with no clock skew, the emailStatus backfill never takes back a person
   assert.equal((await w.hot("con_2")).values.emailStatus, "catch_all", "the register's copy lands where the stream had none");
   const check = await run("checkContactEmailStatus");
   assert.deepEqual(JSON.parse(JSON.stringify(check.samples.map((s: { recordId: string; outcome: string }) => [s.recordId, s.outcome]))), [["con_1", "extra"]]);
+});
+
+test("a status kept from before a changed address cleared it is counted, then cleared; one its history ties to the address shown, or cannot place, stays", async () => {
+  const w = await world();
+  const A = "ada@atlas.example", B = "ada@beacon.example";
+  const objects = M["objects.ts"] as any;
+  const def = await objects.loadDef(w.ctx, ORG, "contact");
+  /** Entries as they were stored then, past the clearing every write does now. */
+  const old = async (id: string, writes: Array<{ values: Record<string, string | null>; ref?: string; copy?: "record" | "register"; confirm?: true }>) => {
+    const stream = (await w.person(id)).stream!;
+    const from = (await w.hot(id)).version;
+    await appendHistory(objects.convexObjectStore(w.ctx), { orgId: ORG, def, now: clock }, stream, writes.map(({ values, ref, copy, confirm }, i) => ({
+      streamId: stream, version: from + 1 + i, observedAt: clock + i, source: copy ? { kind: "import", ref: `${copy}:contact:${id}` } : { kind: "user", ref: ref ? `user:u1:${stream}:${ref}` : "user:u1" }, actor: { kind: "user", id: "u1" },
+      body: confirm ? { kind: "confirm", fieldIds: Object.keys(values) } : { kind: "assert", status: "accepted", assertions: Object.entries(values).map(([fieldId, value]) => ({ fieldId, value: value && fieldId === "email" ? `${id}.${value}` : value })) },
+    })) as never);
+  };
+  await old("con_moved", [{ values: { email: A, emailStatus: "valid" } }, { values: { email: B } }]);
+  await old("con_missed", [{ values: { email: null } }, { values: { emailStatus: "not_found" } }, { values: { email: B } }]);
+  await old("con_picked", [{ values: { email: A } }, { values: { emailStatus: "valid" }, ref: "merge:m1" }]);
+  await old("con_case", [{ values: { email: A, emailStatus: "valid" } }, { values: { email: A.toUpperCase() } }]);
+  await old("con_back", [{ values: { email: A, emailStatus: "valid" } }, { values: { email: B } }, { values: { emailStatus: "valid" }, confirm: true }, { values: { email: A } }]);
+  await old("con_later", [{ values: { email: A } }, { values: { email: B } }, { values: { emailStatus: "valid" } }]);
+  await old("con_unplaced", [{ values: { emailStatus: "valid" } }, { values: { email: B } }]);
+  // The register row's own email and status, then another address; its status alone says nothing of the address.
+  await old("con_seeded", [{ values: { email: A, emailStatus: "valid" }, copy: "record" }, { values: { email: B } }]);
+  await old("con_seeded_kept", [{ values: { email: A, emailStatus: "valid" }, copy: "record" }]);
+  await old("con_copied", [{ values: { email: A } }, { values: { emailStatus: "valid" }, copy: "register" }, { values: { email: B } }]);
+  const run = async (name: string) => {
+    const { counts, samples, done } = await M["records.ts"]![name]!.handler(w.ctx, { orgId: ORG });
+    assert.equal(done, true);
+    return [counts.contacts, counts.stale ?? 0, counts.cleared ?? 0, counts.fits, counts.unknown, samples.map((s: any) => s.recordId).sort().join()];
+  };
+  const entries = w.entries();
+  assert.deepEqual(await run("checkStaleEmailStatus"), [10, 4, 0, 3, 3, "con_missed,con_moved,con_picked,con_seeded"]);
+  assert.equal(w.entries(), entries, "the check writes nothing");
+  assert.deepEqual((await run("clearStaleEmailStatus")).slice(0, 5), [10, 0, 4, 3, 3]);
+  assert.deepEqual((await run("checkStaleEmailStatus")).slice(0, 5), [10, 0, 0, 3, 3]);
+  for (const [id, status] of [["con_moved", null], ["con_missed", null], ["con_picked", null], ["con_seeded", null], ["con_back", "valid"], ["con_seeded_kept", "valid"], ["con_copied", "valid"], ["con_unplaced", "valid"]] as const) {
+    assert.equal((await w.hot(id)).values.emailStatus, status, id);
+  }
 });
 
 test("the emailStatus check's read of a page counts the worked people whose triage status is not new", async () => {

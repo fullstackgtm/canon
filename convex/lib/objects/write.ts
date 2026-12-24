@@ -750,11 +750,6 @@ export function handedOverAt(state: FoldState | null, fields: Iterable<string>, 
   return at;
 }
 
-/** The source of the entry that clears a contact's emailStatus when its address changes. It ranks as a check, so it replaces a check's verdict. */
-export const ADDRESS_CHANGED: Pick<SaveContext, "source" | "actor"> = {
-  source: { kind: "enrichment", ref: "canon:email-changed" }, actor: { kind: "integration", id: "canon" },
-};
-
 /** Whether `entry` leaves a contact showing a new address beside a status it did not bring itself. */
 function outlivesAddress(ctx: SaveContext, before: FoldState | null, entry: LedgerEntry, row: ProjectedRow): boolean {
   if (ctx.def.apiName !== "contact" || !before || (row.values.emailStatus ?? null) === null) return false;
@@ -764,6 +759,17 @@ function outlivesAddress(ctx: SaveContext, before: FoldState | null, entry: Ledg
   const brought = body.kind === "assert" ? body.assertions.map((_, i) => factIdOf(entry.streamId, entry.version, i))
     : body.kind === "decide" ? body.decisions.map((d) => d.fact.factId) : [];
   return !brought.some((id) => id === factId);
+}
+
+/**
+ * Append the entry that clears a contact's emailStatus, over whoever gave it, and answer the state after it. It ranks
+ * as a check, so it replaces a check's verdict.
+ */
+export async function clearVerdict(store: ObjectStore, ctx: Pick<SaveContext, "orgId" | "def" | "now">, state: FoldState, ref = "canon:email-changed", keepHotRow = true): Promise<FoldState> {
+  const clearCtx: SaveContext = { ...ctx, source: { kind: "enrichment", ref }, actor: { kind: "integration", id: "canon" } };
+  const clear: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as FieldId, value: null, validFrom: handedOverAt(state, ["emailStatus"], ctx.now) }] };
+  await append(store, clearCtx, state, clear, keepHotRow, state.streamId);
+  return fold(state, draftOf(clearCtx, state, clear, state.streamId))!;
 }
 
 /**
@@ -788,10 +794,7 @@ async function append(
   const taken = await projectedConflicts(store, ctx, streamId, before && project(ctx.def, before), row);
   if (taken) return taken;
   if (before && !cleared && outlivesAddress(ctx, before, draft, row)) {
-    const clearCtx: SaveContext = { ...ctx, ...ADDRESS_CHANGED };
-    const clear: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as FieldId, value: null, validFrom: handedOverAt(before, ["emailStatus"], ctx.now) }] };
-    await append(store, clearCtx, before, clear, keepHotRow, streamId);
-    return append(store, ctx, fold(before, draftOf(clearCtx, before, clear, streamId)), body, keepHotRow, streamId, true);
+    return append(store, ctx, await clearVerdict(store, ctx, before, undefined, keepHotRow), body, keepHotRow, streamId, true);
   }
   const entry: StoredEntry = { ...draft, seq: await store.nextSeq(ctx.orgId, shard) };
   await store.appendEntry(ctx.orgId, entry);

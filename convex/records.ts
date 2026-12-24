@@ -1314,7 +1314,7 @@ const emailStatusTotals = v.object({
 type EmailStatusTotals = typeof emailStatusTotals.type;
 
 /** Outcomes that need no sample: the row is in step, or the run brought it in step or left a newer value. */
-const SETTLED = new Set(["copied", "same", "held", "equal"]);
+const SETTLED = new Set(["copied", "same", "held", "equal", "none", "fits", "unknown", "cleared"]);
 
 const emailStatusRunArgs = {
   orgId: v.optional(v.id("organizations")),
@@ -1333,11 +1333,11 @@ const EMAIL_STATUS_PAGE_ATTEMPTS = 3;
  * the next invocation it schedules. The last one logs `<name> done {...}` and returns the totals with `done: true`.
  */
 async function runEmailStatuses(
-  ctx: ActionCtx, a: EmailStatusRunArgs, name: "backfillContactEmailStatus" | "checkContactEmailStatus",
+  ctx: ActionCtx, a: EmailStatusRunArgs, name: "backfillContactEmailStatus" | "checkContactEmailStatus" | "checkStaleEmailStatus" | "clearStaleEmailStatus",
   visit: (orgId: Id<"organizations">, rows: RegisterEmailStatus[]) => Promise<RowOutcome[]>,
 ): Promise<EmailStatusTotals & { done: boolean }> {
   const totals: EmailStatusTotals = a.totals ?? { counts: {}, samples: [], failedOrgs: [] };
-  const next = name === "backfillContactEmailStatus" ? internal.records.backfillContactEmailStatus : internal.records.checkContactEmailStatus;
+  const next = internal.records[name];
   const finish = () => {
     console.log(`${name} done ${JSON.stringify(totals)}`);
     return { ...totals, done: true };
@@ -1418,6 +1418,30 @@ export const checkContactEmailStatus = internalAction({
       }));
       return { outcomes, unprocessed: page.unprocessed };
     }, out);
+    return out;
+  }),
+});
+
+/**
+ * How many worked contacts show an emailStatus given for an address they no longer have (issue #2098), before a changed
+ * address cleared it. It reads only and logs `checkStaleEmailStatus done {...}`: `stale` ones are sampled by id.
+ * `unknown` ones stay as they are, most of them copies of a register row whose status the history cannot date.
+ */
+export const checkStaleEmailStatus = internalAction({
+  args: emailStatusRunArgs,
+  handler: async (ctx, a): Promise<EmailStatusTotals & { done: boolean }> => runEmailStatuses(ctx, a, "checkStaleEmailStatus", async (orgId, rows) => {
+    const out: RowOutcome[] = [];
+    await resubmitSplitting(rows, (left) => ctx.runQuery(internal.canon.staleEmailStatuses, { orgId, rows: left }), out);
+    return out;
+  }),
+});
+
+/** Clear the statuses checkStaleEmailStatus counts as `stale`, so those addresses read as unchecked. Resumable; a second run clears none. */
+export const clearStaleEmailStatus = internalAction({
+  args: emailStatusRunArgs,
+  handler: async (ctx, a): Promise<EmailStatusTotals & { done: boolean }> => runEmailStatuses(ctx, a, "clearStaleEmailStatus", async (orgId, rows) => {
+    const out: RowOutcome[] = [];
+    await resubmitSplitting(rows, (left) => ctx.runMutation(internal.canon.clearStaleEmailStatuses, { orgId, rows: left }), out);
     return out;
   }),
 });
