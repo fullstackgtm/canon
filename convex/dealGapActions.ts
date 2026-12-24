@@ -153,21 +153,27 @@ export const search = action({
   handler: async (ctx, args): Promise<{ added: number; message: string }> => {
     const { caller, orgId, deal } = await visibleDeal(ctx, args.streamId);
     if (!may(caller.access, args.kind, "create")) throw new ConvexError(`Your role cannot create ${args.kind === "account" ? "company" : "person"} records`);
-    if (!tregKey("people.search")) throw new ConvexError("Search is not configured on this deployment (TREG_TOKEN is missing)");
     const meta = { customer: orgId, feature: "deal_gaps" };
     const baseUrl = process.env.TREG_BASE_URL;
     const name = coreName(deal.name);
     const proposals: GapProposal[] = [];
     if (args.kind === "account") {
       if (deal.companyId) throw new ConvexError("This deal has a company");
-      const domain = await companyDomain({ name, meta, baseUrl, timeoutMs: 20_000 });
-      if (!domain) return { added: 0, message: `No company named “${name}” found. Add its website on the deal instead.` };
+      if (!tregKey("company.enrich")) return { added: 0, message: "Company search isn’t set up. Create the account first, then link it to this deal." };
+      let domain: string | null;
+      try {
+        domain = await companyDomain({ name, meta, baseUrl, timeoutMs: 20_000 });
+      } catch {
+        return { added: 0, message: "Company search didn’t work. Try again in a moment." };
+      }
+      if (!domain) return { added: 0, message: `No company named “${name}” found. Create the account first, then link it to this deal.` };
       const known = (await byField(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", "domain", [domain])).get(domain);
       proposals.push({
         kind: "account", key: known ? `match:${known.id}` : `domain:${domain}`, ...(known ? { matchId: known.id } : {}),
         values: { name: known?.title ?? name, domain }, via: "search", evidence: `Company search: “${name}” is ${domain}`,
       });
     } else {
+      if (!tregKey("people.search")) throw new ConvexError("People search is unavailable right now.");
       const domain = await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: args.streamId })
         ?? (deal.companyId ? str((await rowsById(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", [deal.companyId])).get(deal.companyId)?.values.domain) : null);
       if (!domain) throw new ConvexError("Find the deal's company first: people are searched at its website");

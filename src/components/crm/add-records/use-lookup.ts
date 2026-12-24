@@ -67,7 +67,7 @@ export function useLookup(ask: Ask): Known {
 
   const index = useMemo(() => ({
     companies: new Map(found.companies.map((c) => [c.domain, c])),
-    names: new Map(found.names.map((n) => [n.name, n.matches])),
+    names: new Map(found.names.map((n) => [n.name, n])),
     // Any of a person's addresses names them, as it does to the importer. An older backend sends only the main one.
     emails: new Map(found.people.flatMap((p) => (p.emails ?? [p.email]).flatMap((email) => (email ? [[email, p] as const] : [])))),
     profiles: new Map(found.people.flatMap((p) => { const s = p.linkedinUrl && slug(p.linkedinUrl); return s ? [[s, p] as const] : []; })),
@@ -75,9 +75,9 @@ export function useLookup(ask: Ask): Known {
 
   return {
     company: (domain) => index.companies.get(domain),
-    matches: (name) => index.names.get(name) ?? [],
+    matches: (name) => index.names.get(name)?.matches ?? [],
     person: (p) => (p.email ? index.emails.get(p.email) : undefined) ?? index.profiles.get((p.linkedinUrl && slug(p.linkedinUrl)) || ""),
-    answered: (value) => asked.get(value) === true,
+    answered: (value) => asked.get(value) === true && !index.names.get(value)?.failed,
     seesAll: found.seesAll,
     checking: key !== null,
   };
