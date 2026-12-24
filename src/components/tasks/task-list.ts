@@ -17,11 +17,16 @@ type TaskList =
   | { state: "loading" | "unavailable"; query: null }
   | { state: "ready"; query: ListQuery; ownerId: string; preview: boolean };
 
+/** A live row can change owner before the filtered list refreshes. */
+export function ownedTasks<T extends { values: Record<string, unknown> }>(rows: readonly T[] | null, ownerId: string | null) {
+  return ownerId && rows ? rows.filter(row => row.values.ownerId === ownerId) : null;
+}
+
 /** My work and its badge must agree on the owner and on which fields can be used in a query. */
 export function taskListFor(
   viewer: TaskViewer | null | undefined,
   desc: TaskDescription | null | undefined,
-  view: "open" | "done" | { dueBy: string },
+  view: "open" | "done" | { dueBy: string; list?: boolean },
 ): TaskList {
   if (viewer === undefined || desc === undefined) return { state: "loading", query: null };
   const unavailable = { state: "unavailable", query: null } as const;
@@ -39,8 +44,8 @@ export function taskListFor(
     { field: "ownerId", op: "eq", value: ownerId },
     { field: "status", op: view === "done" ? "eq" : "neq", value: "completed" },
   ];
-  const badge = typeof view === "object";
-  if (badge) filter.push({ field: "dueDate", op: "lte", value: view.dueBy });
-  const query: ListQuery = { object: "task", filter, ...(badge ? { limit: 1 } : { sort, limit: 200 }) };
+  const due = typeof view === "object";
+  if (due) filter.push({ field: "dueDate", op: "lte", value: view.dueBy });
+  const query: ListQuery = { object: "task", filter, ...(due && !view.list ? { limit: 1 } : { sort, limit: 200 }) };
   return { state: "ready", query, ownerId, preview: mine.preview !== null };
 }

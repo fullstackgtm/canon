@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ChartColumn, CheckSquare, Combine, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
+import { ArrowRight, ChartColumn, Combine, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { ActivityRow } from "@/components/background-activity-tray";
@@ -10,6 +10,7 @@ import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
+import { MyTasks } from "@/components/tasks/my-tasks";
 import { DailyBriefs, Pipeline } from "./pipeline";
 
 const goals = [
@@ -17,7 +18,6 @@ const goals = [
   { id: "people", label: "Find a contact", icon: Users },
   { id: "integrations", label: "Bring in CRM data", icon: Plug },
   { id: "deals", label: "Manage pipeline", icon: TrendingUp },
-  { id: "my-work", label: "Work through tasks", icon: CheckSquare },
   { id: "reports", label: "Explore insights", icon: ChartColumn },
   { id: "automations", label: "Automate a workflow", icon: Zap },
 ];
@@ -46,13 +46,14 @@ export default function HomePage() {
     <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
+          {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
           <DailyImports />
           <DailyBriefs />
           {home && deals && <Pipeline href={deals.href} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
             {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
               <div className="border border-border p-5">
-                <h2 className="font-medium">No recent activity</h2>
+                <h2 className="font-medium">No recent research, imports or syncs</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Track research, imports and syncs here as they run.</p>
               </div>
             ) : groups.map(({ title, entries }) => entries.length > 0 && (

@@ -16,6 +16,8 @@ import { openAskCanon, openRecordBrief, SELLER_PROMPTS } from "@/lib/open-ask-ca
 
 export function DailyBriefs() {
   const session = useViewerSession();
+  const plan = useQuery(api.chatgptAuth.status);
+  if (plan?.status !== "connected") return null;
   return <IntegrationGate feature="chatgpt">
     <section aria-label="Ask Canon" className="border border-border p-4">
       <h2 className="flex items-center gap-2 text-sm font-medium"><MessageSquare className="size-4" /> Ask Canon</h2>
@@ -40,6 +42,7 @@ export function Pipeline({ href }: { href: string }) {
 
 function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boolean }) {
   const session = useViewerSession();
+  const plan = useQuery(api.chatgptAuth.status);
   const description = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const field = (name: string) => description?.fields.find(f => f.apiName === name);
   const stage = field("stage");
@@ -98,14 +101,14 @@ function OpenDeals({ href, showCompanies }: { href: string; showCompanies: boole
                       {stageLabel && <span>{stageLabel}</span>}
                       {amount && <span className="tabular-nums">{amount}</span>}
                     </div>
-                    {field("nextStep") && <p className="mt-1 truncate text-xs text-muted-foreground" title={next || undefined}>
-                      {next ? `Next · ${next}` : "No next step recorded"}
+                    {field("nextStep") && next && <p className="mt-1 truncate text-xs text-muted-foreground" title={next || undefined}>
+                      Next · {next}
                     </p>}
                   </div>
-                  <IntegrationGate feature="chatgpt">
+                  {plan?.status === "connected" && <IntegrationGate feature="chatgpt">
                     <button type="button" aria-label={`Brief me on ${label}`} className="view-action shrink-0"
                       onClick={() => openRecordBrief(session, { object: "deal", id, title: label })}>Brief me</button>
-                  </IntegrationGate>
+                  </IntegrationGate>}
                 </li>
               );
             })}
