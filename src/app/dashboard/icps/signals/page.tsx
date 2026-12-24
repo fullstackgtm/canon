@@ -38,7 +38,7 @@ function Backtest() {
     return () => { live = false; };
   }, [runBacktest, windowDays]);
   const result = answer?.windowDays === windowDays ? answer.value : undefined;
-  const strong = useQuery(api.signalBacktest.strong);
+  const strong = useQuery(api.shell.strongSignals);
   const save = useMutation(api.signalBacktest.setStrong);
   const [picked, setPicked] = useState<SignalClass[] | null>(null);
   const chosen = picked ?? strong?.classes ?? [];

@@ -192,7 +192,7 @@ export const canonJobTools: CanonTool[] = [
       start: { kind: "server", risk: "write", args: "{ domain: string } -> { token }" },
       session: q(api.researchSessions.get, "{ token: string } (the research's status, ICP and market)"),
       claim: m(api.researchSessions.claim, "{ token: string } (call once research is ready; applies the plan and starts import)", ran),
-      status: q(api.researchSessions.forMyOrg, "{} (the claimed research's import and population progress)"),
+      status: q(api.researchView.forMyOrg, "{} (the claimed research's import and population progress)"),
     },
   ),
   groupTool(
@@ -338,7 +338,7 @@ export const canonJobTools: CanonTool[] = [
     "Buying signals (job-board hiring) and the heat score for top accounts, and signal watches: a yes-or-no question asked of each account weekly (an account AI field) with a rule that tasks the account's owner when the answer turns yes. watch_catalog lists the starters and what the workspace watches; watch makes one from a starter key or your own label and question (admins). A watch answers nothing until you run its field on the accounts to watch with canon_ai_fields \"run\", and its rule stays paused until a person resumes it on the Automations page.",
     {
       backtest: readAction(api.signalBacktest.run, "{ windowDays?: 7..365 }"),
-      strong: q(api.signalBacktest.strong),
+      strong: q(api.shell.strongSignals),
       set_strong: m(api.signalBacktest.setStrong, "{ classes: string[] from backtest }"),
       check_first: readAction(api.signalWatches.checkFirst, "{ key, icpId? } -> scope count, weekly/monthly findings and credits, history/default basis and same-source overlap. No paid provider calls; overlap samples are labelled."),
       watch_catalog: q(api.signalWatches.catalog, "{} -> { templates: [{ key, label, question, task, group, watching: { slug, attribute, refresh } | null }], custom: [...], canInstall }"),

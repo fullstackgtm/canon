@@ -130,10 +130,10 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const [converting, setConverting] = useState(false);
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
   // Just the deal page's own recipe (recipes.dealPage), not forOrg's catalogue of every recipe and point.
-  const recipe = useQuery(api.recipes.dealPage, object === "deal" && !layout ? {} : "skip");
+  const recipe = useQuery(api.recipeViews.dealPage, object === "deal" && !layout ? {} : "skip");
   // Shape mode (prototype): an admin reshapes the deal page in words and judges it on this page.
   const custom = pageKind(object) === "custom";
-  const customLayout = useQuery(api.recipes.workspacePage, custom && !layout ? { slug: object } : "skip");
+  const customLayout = useQuery(api.recipeViews.workspacePage, custom && !layout ? { slug: object } : "skip");
   const shapeRecipeId = !layout && !inDialog ? (object === "deal" ? recipe?.id : custom ? customLayout?.recipeId ?? "canon-base" : null) ?? null : null;
   // The editable recipe.md only once the pencil is engaged: at rest the page draws the layered sections above.
   const engaged = useCustomizeEngaged();

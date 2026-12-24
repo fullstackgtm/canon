@@ -10,7 +10,7 @@ import { api } from "../../../convex/_generated/api";
  * dashboard, and if the query fails, the page shows Ledger from globals.css.
  */
 function ThemeVars() {
-  const vars = useOptionalQuery(api.recipes.theme, {});
+  const vars = useOptionalQuery(api.recipeViews.theme, {});
   useEffect(() => {
     if (!vars) return;
     const style = document.body.style;

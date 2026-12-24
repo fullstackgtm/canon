@@ -309,7 +309,7 @@ const findResources: Record<string, FindHandler> = {
     const view = stringArg(args, "view", "context");
     if (view === "readiness") return ctx.runQuery(api.organizations.readiness, {});
     if (view !== "context") throw new ConvexError(`Unsupported organization view: ${view}`);
-    return { primitive: organizationPrimitiveSpec, ...(await ctx.runQuery(api.organizations.context, {})) };
+    return { primitive: organizationPrimitiveSpec, ...(await ctx.runQuery(api.shell.organizationContext, {})) };
   },
   user: async (ctx, args) => {
     const view = stringArg(args, "view", "context");

@@ -68,7 +68,7 @@ export function viewerObserver(
 
     const meQuery = client.watchQuery(api.users.me, {});
     const mineQuery = client.watchQuery(api.permissions.mine, {});
-    const orgQuery = auth.mode === "clerk" ? client.watchQuery(api.organizations.current, {}) : null;
+    const orgQuery = auth.mode === "clerk" ? client.watchQuery(api.shell.organization, {}) : null;
     let signedIn = true;
 
     function read() {

@@ -17,11 +17,11 @@ import { MODULE_ICONS, moreToolsSection, withoutHidden, homeHref, visibleSection
 export function useNav(): { sections: readonly NavSection[]; home: string | null; tools: NavSection | null } {
   const available = useOptionalQuery(api.integrationsAvailable.status);
   const objects = useOptionalQuery(api.customObjects.list);
-  const nav = useOptionalQuery(api.recipes.nav);
-  const storedPages = useOptionalQuery(api.recipes.workspacePages);
+  const nav = useOptionalQuery(api.recipeViews.nav);
+  const storedPages = useOptionalQuery(api.recipeViews.workspacePages);
   const workflow = useCustomizeMode()?.workflow;
   const pages = useMemo(() => [...new Map([...(storedPages ?? []), ...(workflow?.targets.flatMap((t) => (parseRecipe(t.markdown).recipe.workspacePages ?? []).filter((p) => p.slug === t.target)) ?? [])].map((p) => [p.slug, p])).values()], [storedPages, workflow]);
-  const modules = useOptionalQuery(api.modules.list);
+  const modules = useOptionalQuery(api.shell.modules);
   const names = useObjectLabels();
   return useMemo(() => {
     const named = withObjectLabels(visibleSections(nav?.hidden ?? [], modules ?? [], nav?.shown ?? []), (o) => names(o)?.pluralLabel);

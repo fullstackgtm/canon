@@ -78,7 +78,7 @@ export const canonReportTools: CanonTool[] = [...viewTools, ...tools.map((tool):
     const args = { ...((input.args ?? {}) as Record<string, unknown>) };
     const targetRead = tool.name === "canon_pacing" && action !== "run";
     if (!targetRead) {
-      const modules = await convex.query(api.modules.list, {});
+      const modules = await convex.query(api.shell.modules, {});
       if (!modules.some((m) => m.moduleId === "@canon/reports" && m.reportsTakeover && m.nav)) return fallbackTools[tool.name].run(convex, input);
       args.module = "@canon/reports";
     }

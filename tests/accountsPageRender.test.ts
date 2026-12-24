@@ -25,7 +25,7 @@ function renderAccounts(query = "") {
     "convex/react": { useQuery: (ref: unknown) => ref === "describe" ? { canCreate: false } : null, useQueries: () => ({}) },
     "@/lib/use-optional-query": { useOptionalQuery: () => null },
     "../../../../convex/_generated/api": { api: {
-      objects: { describe: "describe" }, records: {}, researchSessions: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {}, signalBacktest: {},
+      objects: { describe: "describe" }, records: {}, researchView: {}, icpVersions: {}, icpsInterface: {}, users: {}, signals: {}, shell: {},
     } },
     "../../../../convex/lib/fitExplain": {},
     "../../../../convex/lib/signalBacktest": { priorityTier: () => "nurture", TIER_PLAY: {} },

@@ -28,7 +28,7 @@ export type SettingsSummary = {
 
 /** Who's looking: admins see every page, admins and managers edit the workspace. */
 export function useSettingsAccess() {
-  const org = useQuery(api.organizations.context)?.organization;
+  const org = useQuery(api.shell.organizationContext)?.organization;
   const role = org?.currentUserRole;
   const features = useQuery(api.integrationsAvailable.status);
   return { loading: org === undefined, isAdmin: role === "admin", canEdit: role === "admin" || role === "manager", features };
@@ -61,7 +61,7 @@ export function useSettingsViewer(): SettingsViewer {
 
 /** One line per area for the Settings table, and the facts its rail shows. */
 export function useSettingsSummaries(viewer: SettingsViewer): Record<SettingsAreaKey, SettingsSummary> {
-  const org = useQuery(api.organizations.context)?.organization;
+  const org = useQuery(api.shell.organizationContext)?.organization;
   const users = useQuery(api.users.context)?.users;
   const permissions = useQuery(api.permissions.settings);
   const credits = useQuery(api.credits.summary);

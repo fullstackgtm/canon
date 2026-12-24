@@ -15,7 +15,7 @@ export function MovedPage() {
   const pathname = usePathname();
   const search = useSearchParams().toString();
   const router = useRouter();
-  const modules = useQuery(api.modules.list);
+  const modules = useQuery(api.shell.modules);
   const target = modules ? movedTo(pathname, modules) : undefined;
   useEffect(() => {
     if (target) router.replace(search ? `${target}?${search}` : target);

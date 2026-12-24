@@ -81,7 +81,7 @@ test("company and person field saves send the version they started from, and a s
     const stale = (args: { expectedVersion?: number }) => args.expectedVersion !== current;
     const { RegisterRecordPage } = load("register-page", {
       react: { ...React, useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(), useEffect: noop, useRef: (current: unknown) => ({ current }), useState: (initial: unknown) => [stateIndex++ === 0 ? row : initial, noop] },
-      "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list", writeScoped: "writeScoped", hotRows: "hotRows" }, records: { edit: "edit" }, recipes: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
+      "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list", writeScoped: "writeScoped", hotRows: "hotRows" }, records: { edit: "edit" }, recipeViews: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
       "convex/react": {
         useQuery: (name: string) => ({ describe: { fields: [], writable: true }, page: { sections: [] }, team: [], perms: { objects: { [object]: { visibility: "all" } } } } as Record<string, unknown>)[name],
       },

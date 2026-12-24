@@ -191,7 +191,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
   const [state, setState] = useListFilters("deals", me?._id, LIST_DEFAULTS, {
     urlOnly: ["split"], previousKey: me?._id ? rangeKey(me._id) : undefined,
   });
-  const fiscalStart = useQuery(api.organizations.context)?.organization?.fiscalYearStartMonth ?? 1;
+  const fiscalStart = useQuery(api.shell.organizationContext)?.organization?.fiscalYearStartMonth ?? 1;
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);

@@ -15,7 +15,7 @@ import { resolveFillPrefill } from "@/lib/fill-prefill";
 
 /** Changes as the workspace's latest fill makes progress: a dependency for reloading a record list. */
 export function useFillTick(): string | null | undefined {
-  return useQuery(api.addRecords.fillTick);
+  return useQuery(api.shell.fillTick);
 }
 
 type AddObject = "account" | "contact";

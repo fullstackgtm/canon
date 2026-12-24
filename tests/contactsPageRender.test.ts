@@ -30,7 +30,7 @@ const stubs: Record<string, unknown> = {
     useQuery: (ref: unknown, args?: unknown) => args === "skip" ? undefined : ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
   },
   "../../../../convex/_generated/api": {
-    api: { objects: { describe: "describe" }, records: {}, usage: {}, researchSessions: {}, users: {} },
+    api: { objects: { describe: "describe" }, records: {}, usage: {}, researchView: {}, users: {} },
   },
   "@/components/dashboard": {
     ViewFrame: ({ title, actions, controls, children }: { title: string; actions: { id: string; label: string; onClick: () => void }[]; controls: (clearFilters: ReactNode) => ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), actions.map((action) => createElement("button", { key: action.id, onClick: action.onClick }, action.label)), controls(null), children),

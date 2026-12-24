@@ -7,7 +7,7 @@ test("Canon report tool aliases preserve arguments and use the authenticated mod
   const calls: Array<[string, unknown]> = [];
   let enabled = true;
   let reportsTakeover = true;
-  const call = async (ref: Parameters<typeof getFunctionName>[0], args: unknown) => { if (getFunctionName(ref) === "modules:list") return enabled ? [{ moduleId: "@canon/reports", nav: {}, reportsTakeover }] : []; calls.push([getFunctionName(ref), args]); return []; };
+  const call = async (ref: Parameters<typeof getFunctionName>[0], args: unknown) => { if (getFunctionName(ref) === "shell:modules") return enabled ? [{ moduleId: "@canon/reports", nav: {}, reportsTakeover }] : []; calls.push([getFunctionName(ref), args]); return []; };
   const client = { query: call, mutation: call, action: call } as never;
   const tool = (name: string) => canonReportTools.find((t) => t.name === name)!;
   await tool("canon_reports").run(client, { action: "run", args: { spec: { object: "deal", filter: [], groupBy: [], measures: [{ fn: "count" }], chart: "number" } } });

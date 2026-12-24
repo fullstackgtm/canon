@@ -45,7 +45,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
         : q === "get" ? { object, title: "Example record", complete: true, lifecycle: { status }, values: {}, version: 1 }
         : q === "dealPage" ? dealPage : [],
     },
-    "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, recipes: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
+    "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, recipeViews: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
     "../../../recipes": recipes,
     "../../../recipes/blocks": { pageKind },
     "./record-summary": recordSummary,

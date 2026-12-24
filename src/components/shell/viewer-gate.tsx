@@ -66,7 +66,7 @@ function Unavailable({ mode }: { mode?: ViewerAuth["mode"] }) {
 function WorkspaceVisit() {
   const session = useViewerSession();
   const pathname = usePathname();
-  const org = useOptionalQuery(api.organizations.current);
+  const org = useOptionalQuery(api.shell.organization);
   useEffect(() => {
     if (!(org?.nightlyEmailOwner || org?.nightlyPeopleOwner) || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
     void session.run(client => client.mutation(api.nightlyEmails.visit, {}), () => undefined, () => undefined);

@@ -18,7 +18,7 @@ const moveClass = "px-2 disabled:opacity-30";
 
 export function useListPageBlocks(object: ListPage, defaultPlaceholder: string) {
   const customizing = useCustomizeMode()?.customizing;
-  const spec = useQuery(api.recipes.listPage, { slug: object });
+  const spec = useQuery(api.recipeViews.listPage, { slug: object });
   const catalogue: Readonly<Record<string, string>> = LIST_FILTERS[object];
   const sectionEditor = useCallback((section: PageSection, apply: (props: RecordProps) => void) => {
     if (section.component === "listToolbar") {

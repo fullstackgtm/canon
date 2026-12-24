@@ -97,7 +97,7 @@ test("dashboard operations cannot import a raw Convex dispatcher or send a notic
 });
 
 test("a new Clerk workspace waits for its webhook instead of refusing, and someone who lost access is refused", () => {
-  let results: Record<string, unknown> = { "users:me": null, "permissions:mine": null, "organizations:current": null };
+  let results: Record<string, unknown> = { "users:me": null, "permissions:mine": null, "shell:organization": null };
   const updates = new Set<() => void>();
   const client = { watchQuery: (ref: FunctionReference<"query">) => ({
     localQueryResult: () => results[getFunctionName(ref)],
@@ -107,7 +107,7 @@ test("a new Clerk workspace waits for its webhook instead of refusing, and someo
   const store = viewerObserver(client as never, { mode: "clerk", userId: "ada", sessionId: "s", organizationId: "workspace", clerk: clerk as never }, () => () => {});
   const off = store.subscribe(() => {});
   const seen = [store.getSnapshot().kind];
-  for (const next of [{ "users:me": me, "permissions:mine": mine, "organizations:current": current }, { "users:me": null, "permissions:mine": null, "organizations:current": null }]) {
+  for (const next of [{ "users:me": me, "permissions:mine": mine, "shell:organization": current }, { "users:me": null, "permissions:mine": null, "shell:organization": null }]) {
     results = next;
     for (const update of [...updates]) update();
     seen.push(store.getSnapshot().kind);

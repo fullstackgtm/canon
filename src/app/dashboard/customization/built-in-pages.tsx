@@ -22,9 +22,9 @@ const FROM_THE_CATALOG: readonly string[] = ["reports"];
  * fills, is left out.
  */
 function useBuiltInPages() {
-  const nav = useQuery(api.recipes.nav);
+  const nav = useQuery(api.recipeViews.nav);
   const available = useQuery(api.integrationsAvailable.status);
-  const modules = useQuery(api.modules.list);
+  const modules = useQuery(api.shell.modules);
   const setShown = useMutation(api.recipes.setNavShown);
   const [busy, setBusy] = useState<string | null>(null);
   const taken = new Set((modules ?? []).flatMap((m) => [m.nav?.id, ...m.links.map((l) => l.id), m.moduleId === "@canon/icps" && m.nav ? "icps" : undefined]));
