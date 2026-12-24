@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { validPageSlug, PAGE_ICONS, RESERVED_PAGE_SLUGS } from "../pages.ts";
 import { pageKind, componentsOf } from "../blocks.ts";
-import { DATA_QUERY_GRAMMAR, isDataComponent, validateDataQuery } from "../data.ts";
-import { parseLayout, pageKeys, LAYOUT_GRAMMAR, type LayoutTree } from "../layout.ts";
+import { dataQueryGrammar, isDataComponent, validateDataQuery } from "../data.ts";
+import { parseLayout, pageKeys, layoutGrammar, type LayoutTree } from "../layout.ts";
 /**
  * A recipe's `recipe.md` read into the data Canon stores and runs (docs/recipes.md, "Writing a recipe"): the
  * frontmatter, the `## Settings` table, the page's sections, its actions, its prompts, which logic runs each play
@@ -1035,20 +1035,19 @@ export function parseRecipe(source: string, opts: { objectFields?: Partial<Recor
 /**
  * Every table that decides what a recipe.md may say, as plain data: tests/recipeFormat.test.ts hashes it against
  * RECIPE_GRAMMAR_SHA256, so the grammar can't change without the format's record of it (recipes/kernel.ts).
+ * Built when asked, as dataQueryGrammar is (recipes/data.ts).
  */
-export const RECORD_PROPS_GRAMMAR = Object.fromEntries(Object.entries(RECORD_PROPS).map(([id, schema]) => [id, z.toJSONSchema(schema)]));
-
-export const RECIPE_GRAMMAR = {
+export const recipeGrammar = () => ({
   workspacePages: { reserved: RESERVED_PAGE_SLUGS, lists: LIST_FILTERS, icons: PAGE_ICONS, nav: ["main", "hidden"] },
-  layout: LAYOUT_GRAMMAR,
-  query: DATA_QUERY_GRAMMAR,
+  layout: layoutGrammar(),
+  query: dataQueryGrammar(),
   frontmatter: { keys: FRONT_KEYS, objects: RECIPE_OBJECTS, sources: RECIPE_SOURCES, permissions: ["read", "llm", "sources"] },
   points: Object.fromEntries(POINT_IDS.map((id) => [id, { kind: POINTS[id].kind, cardinality: POINTS[id].cardinality, binds: POINTS[id].binds }])),
   models: Object.fromEntries(MODEL_POINT_IDS.map((id) => [id, { settings: MODEL_POINTS[id].settings, tables: Object.fromEntries(Object.entries(MODEL_POINTS[id].tables).map(([n, t]) => [n, t.columns])), prose: MODEL_POINTS[id].prose }])),
   settings: { columns: SETTING_COLUMNS, kinds: Object.keys(KIND_LIMITS), roles: DEAL_ROLES, channels: PLAY_CHANNELS, levels: LEVEL_IDS },
   headings: HEADING_ATTRS,
   stages: DEAL_STAGES,
-  recordProps: RECORD_PROPS_GRAMMAR,
+  recordProps: Object.fromEntries(Object.entries(RECORD_PROPS).map(([id, schema]) => [id, z.toJSONSchema(schema)])),
   components: { page: PAGE_COMPONENTS, play: PLAY_COMPONENTS, objects: { ...COMPONENTS, workspace: componentsOf("workspace"), custom: componentsOf("custom") }, panels: PANELS, rest: REST_FIELDS, parts: PARTS },
   fences: KNOWN_FENCES,
   templates: { attrs: TEMPLATE_ATTRS, kinds: TEMPLATE_KIND_IDS },
@@ -1064,4 +1063,4 @@ export const RECIPE_GRAMMAR = {
   logic: { plays: LOGIC_PLAYS, kinds: KINDS, builtins: Object.fromEntries(Object.entries(BUILTINS).map(([name, b]) => [name, { play: b.play, settings: b.settings, table: b.table ?? null }])), checkRules: Object.keys(RULES) },
   data: { bindable: BINDABLE, data: DATA_KEYS, people: PEOPLE_KEYS, field: PEOPLE_FIELD_KEYS, refresh: REFRESH_CADENCES, fit: FIT_CHOICES },
   evals: { keys: EVAL_KEYS, fns: PLAY_FNS },
-};
+});

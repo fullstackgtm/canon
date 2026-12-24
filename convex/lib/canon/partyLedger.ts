@@ -35,7 +35,7 @@ import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus,
 import type { CrmProvider } from "./personHold.ts";
 import { checkUnique, checkUpdate, foldStream, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
-import { reusedEditKeyMessage } from "../recordContract.ts";
+import { reusedEditKeyMessage } from "../recordEditFields.ts";
 
 export type PartyObject = "account" | "contact";
 

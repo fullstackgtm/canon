@@ -17,7 +17,8 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const M = loadConvex(["conversations.ts", "emailAccounts.ts", "conversationExtract.ts", "observations.ts"]);
 /** The same modules with the signed-in member taken from `ctx.user`. */
 const signedIn = loadConvex(["conversations.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }) });
-const { isFillJob, jobEntry, jobShownTo } = loadConvex(["lib/runs.ts"])["lib/runs.ts"] as unknown as {
+const jobFiles = loadConvex(["lib/runs.ts", "lib/jobPhases.ts"]);
+const { isFillJob, jobEntry, jobShownTo } = { ...jobFiles["lib/runs.ts"], ...jobFiles["lib/jobPhases.ts"] } as unknown as {
   isFillJob: (job: unknown) => boolean; jobEntry: (job: unknown, now: number) => { status: string }; jobShownTo: (job: unknown, userId: string) => boolean;
 };
 /** Rows from the loaded modules' realm, as plain values. */

@@ -45,8 +45,6 @@ type Job = Doc<"backgroundJobs">;
 
 /** A member's own job (reading their inbox) is theirs alone; every other job is the workspace's. */
 export const jobShownTo = (job: Pick<Doc<"backgroundJobs">, "userId">, userId: Id<"users">) => !job.userId || job.userId === userId;
-/** Population jobs: the ones the fill capacity checks count (other kinds are reads, not fills). */
-export const isFillJob = (job: Pick<Doc<"backgroundJobs">, "kind">) => job.kind === "contact_sweep";
 
 /** `mayRead` says which imports the caller may read the row values of (importReader); without it, none. */
 export function jobEntry(job: Job, now: number, mayRead?: (job: Job) => boolean): { detail?: string; status: JobPhase["status"]; phases: JobPhase[] } {

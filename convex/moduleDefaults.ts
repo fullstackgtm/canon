@@ -3,11 +3,11 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { MODULE_EXAMPLES } from "../modules/examples/_examples.generated.ts";
-import { moduleSlug, type ModuleManifest } from "../modules/kernel/manifest.ts";
+import { moduleSlug } from "../modules/kernel/manifest.ts";
 import { compareVersions, defaultSlots, planUpgrade } from "../modules/kernel/upgrade.ts";
 import { applyModule, checkModule, setModuleEnabled, switchModule } from "./modules";
 import { enablementRow, manifestOf, packageRow, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
+import { canonExamples, defaultExamples, examplesForOrg, neverHad, type Example } from "./lib/modules/shipped";
 import { hasDocs } from "./lib/modules/scope";
 import { interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { sq1Launches } from "./lib/sequences/bindings";
@@ -15,24 +15,6 @@ import { ensureCursors } from "./lib/modules/jobs";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
 const SWEEP_BATCH = 50;
-
-const canonExamples = () => Object.entries(MODULE_EXAMPLES).map(([slug, ex]) => ({
-  slug, sha: ex.sha, text: ex.manifest, manifest: JSON.parse(ex.manifest) as ModuleManifest, bundle: ex.bundle,
-}));
-
-type Example = ReturnType<typeof canonExamples>[number];
-
-/** The default modules Canon ships, by slug. */
-export const defaultExamples = (): Example[] => canonExamples().filter((ex) => ex.manifest.default);
-
-/** Initial selection also gates delayed installs and pending navigation. */
-export async function examplesForOrg(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">): Promise<Example[]> {
-  const org = await ctx.db.get(orgId);
-  const plan = org?.startingPlan;
-  if (!plan) return defaultExamples();
-  const ids = new Set(plan.modules.map((m) => m.id));
-  return canonExamples().filter((ex) => ids.has(ex.manifest.id));
-}
 
 export async function applyStartingPlan(ctx: MutationCtx, user: Doc<"users">): Promise<void> {
   const org = await ctx.db.get(user.orgId);
@@ -53,11 +35,6 @@ export async function applyStartingPlan(ctx: MutationCtx, user: Doc<"users">): P
 }
 
 type Candidate = Pick<Example, "slug" | "sha">;
-
-/** Whether the workspace has never had the module: no package row and no on or off row. */
-export async function neverHad(ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, moduleId: string): Promise<boolean> {
-  return !(await packageRow(ctx, orgId, moduleId)) && !(await enablementRow(ctx, orgId, moduleId));
-}
 
 async function eligible(ctx: QueryCtx, orgId: Id<"organizations">, ex: Example): Promise<boolean> {
   const row = await packageRow(ctx, orgId, ex.manifest.id);

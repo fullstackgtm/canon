@@ -1,4 +1,4 @@
-import { LAYOUT_GRAMMAR, PAGE_STYLE_GUIDE } from "../recipes/layout.ts";
+import { layoutGrammar, PAGE_STYLE_GUIDE } from "../recipes/layout.ts";
 /**
  * Writes recipes/skills/canon-layout/SKILL.md, the skill an agent reads before it edits a recipe.md, and the module
  * that carries the same text into Convex (recipes/skills/canon-layout/skill.generated.ts). Every list in it comes from
@@ -16,11 +16,12 @@ import { FIELD_SLUG } from "../recipes/fields.ts";
 import { BLOCKS, COMPONENTS } from "../recipes/blocks.ts";
 import { BESIDE, CEILINGS, HOLDS, PAGE_OBJECTS, RECIPE_FORMAT, RECIPE_GRAMMAR_SHA256, REST_FIELDS } from "../recipes/kernel.ts";
 import { RECIPE_MAX_BYTES } from "../recipes/manifest.ts";
-import { KIND_LIMITS, RECIPE_GRAMMAR, RECORD_PROPS_GRAMMAR } from "../recipes/md/parse.ts";
+import { KIND_LIMITS, recipeGrammar } from "../recipes/md/parse.ts";
 import { HEALTH_PARTS, LEAD_FIELDS, LEAD_OPERATORS, MODEL_POINTS, MODEL_POINT_IDS } from "../recipes/models.ts";
 import { POINTS, POINT_IDS } from "../recipes/points.ts";
 import { TEMPLATE_KINDS, TEMPLATE_KIND_IDS } from "../recipes/templates.ts";
 
+const RECIPE_GRAMMAR = recipeGrammar();
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const SKILL_FILE = join(ROOT, "recipes", "skills", "canon-layout", "SKILL.md");
 export const MODULE_FILE = join(ROOT, "recipes", "skills", "canon-layout", "skill.generated.ts");
@@ -370,10 +371,10 @@ export function generate(): { skill: string; module: string } {
     "Use activity for a record's composer and filtered timeline. Omit composer for object defaults or pass [] for a timeline alone. Email creates a mailbox draft on contacts only. Use group upcomingOverdue for an Upcoming & Overdue group followed by Past activity. Use activity in new layouts and preserve timeline in existing recipes.",
     "Under these headings, a fenced props block holds one JSON object. addSection takes props, and setProps replaces them. Use visible field names, relationship IDs from the page context, and action IDs allowed on this object. Highlights shows up to seven fields; path defaults to the deal pipeline or the first available picklist; relatedList defaults to five rows.",
     "Use fieldSection for a group of current-record fields, and relatedRecord with a parentRelationships ID for a single parent card. An actionBar offers the listed record actions in order with the same gates as Highlights. Besides kernel actions, highlights and actionBar actions can name one of the object's methods as \`method.<name>\` (e.g. \`method.regenerateState\`), taken from the object's recordActionMethods in the page context; the page shows it only to roles that may run it, on records that aren't archived, and asks to confirm a dangerous or costly method first. Rich text accepts headings, paragraphs, lists, bold, italic and http(s) links.",
-    ...Object.entries(RECORD_PROPS_GRAMMAR).map(([kind, schema]) => `${code(kind)} props: ${code(JSON.stringify(schema.properties))}.`),
+    ...Object.entries(RECIPE_GRAMMAR.recordProps).map(([kind, schema]) => `${code(kind)} props: ${code(JSON.stringify(schema.properties))}.`),
     "Custom record pages use a heading such as # Details {page=custom_subscription} and contribute through workspace.pages. They open on the object's record route. They can use fields and the record blocks described above.",
     `Standalone workspace pages: heading # Open deals {page=open-deals icon=chart nav=main}. Add workspace.pages to contributes. Lowercase kebab slugs must be unique and cannot name a dashboard route or deal/account/contact. nav=hidden omits the sidebar. Each page holds its own sections and optional layout. Use only table, list, metric, chart, form and board, with no {record:…} references. Editors support addPage {slug,title,icon?}, removePage {slug}, and existing section/query/tree ops with object set to the slug.`,
-    `Layout containers: ${Object.keys(LAYOUT_GRAMMAR.containers).join(", ")}. At most one fenced layout block per page, scoped like headings. Leaves use component#nth (zero-based). Two spaces per level. Unmentioned sections render afterward. Columns need 2–3 children, optional widths. Tabs need one label per child. Cards need a title.`,
+    `Layout containers: ${Object.keys(layoutGrammar().containers).join(", ")}. At most one fenced layout block per page, scoped like headings. Leaves use component#nth (zero-based). Two spaces per level. Unmentioned sections render afterward. Columns need 2–3 children, optional widths. Tabs need one label per child. Cards need a title.`,
     PAGE_STYLE_GUIDE,
     "Only the root stack can carry page style. A root with style and no children keeps the existing section order and grouping. For screenshot requests choose these tokens alongside the layout. Example using existing Velocity sections:",
     '```layout',

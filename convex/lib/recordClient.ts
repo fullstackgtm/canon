@@ -47,7 +47,7 @@ import type {
   UpsertContactsRequest,
   UpsertResponse,
 } from "./recordContract.ts";
-import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordContract.ts";
+import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordEditFields.ts";
 import type { AnnotateRecord, AnnotateResponse, FacetDimension, FacetGroup, FacetsRequest, FacetsResponse } from "./recordContract.ts";
 import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
 import { SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";

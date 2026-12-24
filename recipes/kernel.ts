@@ -30,7 +30,7 @@ import type { Kind } from "./sdk.ts";
  */
 export const RECIPE_FORMAT = "4";
 /**
- * The sha256 of the grammar format RECIPE_FORMAT reads (`RECIPE_GRAMMAR` in recipes/md/parse.ts). A change to the
+ * The sha256 of the grammar format RECIPE_FORMAT reads (`recipeGrammar` in recipes/md/parse.ts). A change to the
  * grammar fails tests/recipeFormat.test.ts until this is updated, and a change that refuses a recipe the old grammar
  * read also bumps RECIPE_FORMAT and adds a changelog entry, so a published recipe fails with one clear line.
  */

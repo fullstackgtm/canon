@@ -90,4 +90,5 @@ export function validateQueryFields(q: DataQuery, def: ResolvedObjectDef, deferr
     compileAggregateRequest(q.object, def, { filter: filters, measures, groupBy }, standardDef);
   }
 }
-export const DATA_QUERY_GRAMMAR = /* @__PURE__ */ (() => Object.fromEntries(DATA_COMPONENTS.map((kind) => [kind, z.toJSONSchema(DATA_QUERIES[kind])])))();
+/** The query each data component takes, as JSON Schema. Built when asked: most Convex functions load this file, on every call. */
+export const dataQueryGrammar = () => Object.fromEntries(DATA_COMPONENTS.map((kind) => [kind, z.toJSONSchema(DATA_QUERIES[kind])]));

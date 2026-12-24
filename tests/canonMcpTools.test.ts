@@ -280,10 +280,20 @@ test("every grouped action calls its Convex function as the kind it is registere
       }
     }
   }
+  // A path kept for older callers re-exports the function from the file it moved to.
+  const registeredAs = (file: string, fn: string): string => {
+    const source = readFileSync(new URL(`../convex/${file}.ts`, import.meta.url), "utf8");
+    const own = new RegExp(`export const ${fn} = (query|mutation|action)\\(`).exec(source)?.[1];
+    if (own) return own;
+    for (const [, names, from] of source.matchAll(/^export \{ (.+) \} from "\.\/(\w+)";$/gm)) {
+      const moved = names.split(", ").map((n) => n.split(" as ")).find((n) => n.at(-1) === fn);
+      if (moved) return registeredAs(from, moved[0]);
+    }
+    return "missing";
+  };
   for (const [name, kind] of kinds) {
     const [file, fn] = name.split(":");
-    const source = readFileSync(new URL(`../convex/${file}.ts`, import.meta.url), "utf8");
-    const actual = new RegExp(`export const ${fn} = (query|mutation|action)\\(`).exec(source)?.[1] ?? "missing";
+    const actual = registeredAs(file, fn);
     assert.equal(kind, actual, `${name} is a ${actual} but an MCP tool calls it as a ${kind}`);
   }
 });

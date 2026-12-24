@@ -10,31 +10,10 @@ import { seedDefaultModules } from "./moduleDefaults";
 import { enabledModules } from "./lib/modules/packages";
 import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { twinFetch } from "./lib/twins";
+import { emptyOrganizationReadiness, organizationReadinessFromRow } from "./lib/organizationReadiness";
 
-function organizationReadinessFromRow(org: any) {
-  const configured = Boolean(org.name && org.fiscalYearStartMonth && org.defaultCurrency && org.timezone);
-  return {
-    noun: "organization",
-    required: true,
-    relevant: true,
-    configured,
-    lifecycle: configured ? "configured" : "needs_settings",
-    signals: { hasName: Boolean(org.name), fiscalYearStartMonth: org.fiscalYearStartMonth, defaultCurrency: org.defaultCurrency, timezone: org.timezone, hierarchySource: org.hierarchySource ?? null },
-    nextActions: configured ? ["connect integrations", "review users"] : ["set organization.settings", "set organization.hierarchy_source"],
-  };
-}
-
-function emptyOrganizationReadiness() {
-  return {
-    noun: "organization",
-    required: true,
-    relevant: false,
-    configured: false,
-    lifecycle: "not_found",
-    signals: { hasName: false, fiscalYearStartMonth: null, defaultCurrency: null, timezone: null, hierarchySource: null },
-    nextActions: ["Sign in to inspect organization readiness"],
-  };
-}
+/** Read where every page loads them, under api.shell; here for the callers of these paths. */
+export { organization as current, organizationContext as context } from "./shell";
 
 const syncScheduleValidator = v.union(
   v.literal("daily"),
@@ -57,39 +36,6 @@ export const readiness = query({
     const org = await ctx.db.get(user.orgId);
     if (!org) return emptyOrganizationReadiness();
     return organizationReadinessFromRow(org);
-  },
-});
-
-function organizationWithoutEmailPolicy(org: Doc<"organizations">): Omit<Doc<"organizations">, "outboundEmailPolicy"> {
-  const row = { ...org };
-  delete row.outboundEmailPolicy;
-  return row;
-}
-
-export const context = query({
-  args: {},
-  handler: async (ctx) => {
-    const features: { outbound: boolean; suppressions: boolean; mailboxGrants?: boolean; outboundEmailPolicy?: boolean } = { outbound: true, suppressions: true, mailboxGrants: true, outboundEmailPolicy: true };
-    const user = await getCurrentUser(ctx);
-    if (!user) return { readiness: emptyOrganizationReadiness(), organization: null, features };
-    const org = await ctx.db.get(user.orgId);
-    return { readiness: org ? organizationReadinessFromRow(org) : emptyOrganizationReadiness(), organization: org ? { ...organizationWithoutEmailPolicy(org), currentUserRole: user.role } : null, features };
-  },
-});
-
-export const current = query({
-  args: {},
-  handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return null;
-
-    const org = await ctx.db.get(user.orgId);
-    if (!org) return null;
-
-    return {
-      ...organizationWithoutEmailPolicy(org),
-      currentUserRole: user.role,
-    };
   },
 });
 
