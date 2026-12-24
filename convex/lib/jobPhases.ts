@@ -1,3 +1,5 @@
+import { MICRO } from "./creditPacks.ts";
+
 /** A population job's progress, as the tray and the Runs tab draw it. */
 export type JobPhase = {
   key: string;
@@ -48,7 +50,7 @@ export function phasesOf(c: Record<string, number>, now: number, final?: "comple
       ...(p !== "accounts" ? { count: c[`people_${p}`] ?? 0 } : {}),
       ...(status === "pending" && c.waiting_credits ? { note: "Out of credits: buy more in Settings → Billing & usage to continue" }
         : status === "pending" ? { note: `Paused by ${p} until ${time(wait)} UTC` }
-        : final && c.capped ? { note: `Stopped at its credit cap ($${((c.cap_micro ?? 0) / 1e6).toFixed(2)})` }
+        : final && c.capped ? { note: `Another page would exceed the ${((c.cap_micro ?? 0) / MICRO).toLocaleString("en-US")}-credit cap` }
         : final && pending > 0 && c.stoppedByUser ? { note: `Stopped: ${pending.toLocaleString("en-US")} not run` }
         : skipped ? { note: `Free allowance used up: ${skipped.toLocaleString("en-US")} skipped` }
         : searchesFailed ? { note: `${searchesFailed.toLocaleString("en-US")} ${searchesFailed === 1 ? "search" : "searches"} failed` } : {}),

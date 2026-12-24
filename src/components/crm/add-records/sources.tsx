@@ -78,7 +78,6 @@ export function SourceChoice({ catalog, source, onSource, free, spec, cap, onCap
       <span className="min-w-0"><span className="block text-base sm:text-sm">{name}</span><span className={`block ${quiet}`}>{note}</span></span>
     </label>
   );
-  const exclusions = spec.exclude.industries.length + spec.exclude.countries.length + spec.exclude.titles.length > 0;
   return (
     <fieldset>
       <legend className="mt-6 mb-1 text-sm font-medium">Search with</legend>
@@ -89,16 +88,15 @@ export function SourceChoice({ catalog, source, onSource, free, spec, cap, onCap
           const all = test?.status === "done" ? fullCost(p, test) : null;
           return (
             <div key={p.id}>
-              {row(p.id, p.label, `${credits(p.creditsPerRecord)} for each person kept. ${p.note}`)}
+              {row(p.id, p.label, `${credits(p.creditsPerRecord)} for each new person kept for review. ${p.note}`)}
               {source === p.id && (
                 <div className="grid gap-3 pb-4 pl-8">
-                  {exclusions && <p className={quiet}>Your exclusions don&apos;t apply to paid sources.</p>}
                   {test && <TestResult test={test} />}
                   {test?.status === "done" && (test.acceptable ?? 0) > 0 && (
                     <>
                       <p className={quiet}>
                         {all !== null
-                          ? `About ${count(test.available!)} people match, so all of them would cost about ${credits(all)}.`
+                          ? `About ${count(test.available!)} people match. Estimated cost before removing duplicates, existing contacts and your own company is ${credits(all)}.`
                           : "This source doesn't say how many people match. It searches until it reaches your limit."}
                       </p>
                       <label className="flex flex-wrap items-center gap-2 text-sm">

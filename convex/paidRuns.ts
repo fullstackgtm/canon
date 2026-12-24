@@ -1,11 +1,3 @@
-/**
- * A paid source run on the whole market (the paid choices of a search in Add accounts or Add people): the
- * population pipeline holds a page's credits before each call and charges the
- * confirmed price for each acceptable contact the source returns, even if
- * it never reaches the CRM (populateActions + credits.ts).
- * It stops at the agreed cap, waits when the workspace
- * runs out of credits, and holds what it finds for review like any Market fill.
- */
 import { requireWritableAgent } from "./agentIdentityData";
 import { ConvexError, v } from "convex/values";
 import { action, query } from "./_generated/server";
@@ -52,7 +44,7 @@ export const start = action({
     const source = sources.find(s => s.provider === provider.id);
     if (!source) throw new ConvexError("This provider needs a completed test with acceptable contacts.");
     if ((args.confirmedCreditsPerRecord !== undefined || await agentClientOf(ctx)) && args.confirmedCreditsPerRecord !== source.creditsPerRecord) {
-      throw new ConvexError("Confirm the current credits per acceptable contact returned by the source from paid_sources.");
+      throw new ConvexError("Confirm the current credits per new contact kept for review from paid_sources.");
     }
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     // The cap has to cover at least one page's hold, or the run could never fetch anything.

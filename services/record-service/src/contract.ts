@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.68.0"; // Contact duplicate scans include projected references and their shard positions.
+export const CONTRACT_VERSION = "1.69.0"; // Contact duplicate checks against incoming profiles.
+// 1.68.0: Contact duplicate scans include projected references and their shard positions.
 // 1.67.0: register/{account,contact}/ids names the row of each ledger stream, archived and merged ones included.
 // 1.66.0: Account and contact upserts opt into merge redirects and return original and landed ids in accepted order.
 // 1.65.0: contacts/list takes `levels`: every match counted by the seniority its title names.
@@ -867,6 +868,7 @@ export const ModuleAggregateBody = AggregateBody.omit({ scope: true, company: tr
 }).strict();
 export type ModuleAggregateBody = z.infer<typeof ModuleAggregateBody>;
 export const DuplicatesBody = z.object({
+  profiles: z.array(z.object({ key: z.string().min(1), fullName: z.string(), accountId: z.string().optional() }).strict()).min(1).max(100).optional(),
   automatic: z.object({ mode: z.literal("scan"), ids: z.array(z.string()).min(2).max(9).optional() }).strict().optional(),
   limit: z.number().int().min(1).max(2000).optional(), scope: LegacyScope.optional() }).strict();
 export type DuplicatesBody = z.infer<typeof DuplicatesBody>;

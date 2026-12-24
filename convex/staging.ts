@@ -183,6 +183,36 @@ async function existingKeys(client: RecordClient, ws: string, accounts: StageAcc
   return found;
 }
 
+export async function preparePaidPage(ctx: ActionCtx, ws: string, accounts: StageAccount[], contacts: ContactInput[]) {
+  const client = clientFor(ctx);
+  const candidates = new Map<string, ContactInput>();
+  for (const c of contacts) {
+    const key = linkedinKey(c.linkedinUrl, "contact");
+    if (key && !candidates.has(key)) candidates.set(key, { ...c, linkedinUrl: "https://www." + key });
+  }
+  const companies = !accounts.length ? { rows: [] } : await client.listRegister(ws, "account", {
+    fields: ["domain"], filter: [{ field: "domain", op: "in", value: accounts.map(a => a.domain) }], limit: 200,
+  });
+  const ids = new Map(companies.rows.map(r => [String(r.values.domain), r.id]));
+  const profiles = [...candidates].map(([key, c]) => ({ key, fullName: c.fullName, accountId: ids.get(c.accountDomain ?? "") }));
+  if (profiles.length) for (const key of await client.existingProfiles(ws, profiles)) candidates.delete(key);
+  return {
+    accounts: accounts.map(a => ({ ...a, existing: ids.has(a.domain) })),
+    contacts: [...candidates.values()].map(c => ({ ...c, existing: false })),
+  };
+}
+
+export async function unstagedContacts(ctx: MutationCtx, jobId: Id<"backgroundJobs">, contacts: typeof stagedContact.type[]) {
+  const fresh = [];
+  for (const c of contacts) {
+    const key = contactKey(c);
+    const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key",
+      q => q.eq("jobId", jobId).eq("kind", "contact").eq("key", key)).first();
+    if (!prior && !c.existing) fresh.push(c);
+  }
+  return fresh;
+}
+
 /**
  * Stage one page of a fill: mark what the CRM already has, then add the page
  * to the run. Accounts first, as contacts take their company's dimensions.
@@ -222,12 +252,12 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const stagedAccount = v.object({
+export const stagedAccount = v.object({
   discoverySources: v.optional(v.array(discoverySource)),
   domain: v.string(), name: v.string(), nameGuessed: v.optional(v.boolean()), industry: v.optional(v.string()), employees: v.optional(v.number()),
   country: v.optional(v.string()), linkedinUrl: v.optional(v.string()), segmentIds: v.optional(v.array(v.string())), existing: v.boolean(),
 });
-const stagedContact = v.object({
+export const stagedContact = v.object({
   accountDomain: v.optional(v.string()), fullName: v.string(), title: v.optional(v.string()), email: v.optional(v.string()),
   linkedinUrl: v.optional(v.string()), existing: v.boolean(),
 });
@@ -280,7 +310,7 @@ async function newMatches(ctx: MutationCtx, run: Doc<"stagedRuns">, batch: { acc
  */
 export const addBatch = internalMutation({
   args: { jobId: v.id("backgroundJobs"), source: v.string(), fillAttempt: v.optional(v.number()), accounts: v.array(stagedAccount), contacts: v.array(stagedContact) },
-  handler: addStagedBatch,
+  handler: async (ctx, a) => (await addStagedBatch(ctx, a))?.domains ?? null,
 });
 
 export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; source: string; fillAttempt?: number; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
@@ -347,7 +377,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
   if (run.newRows && (accounts || contacts)) {
     await ctx.db.patch(run._id, { newRows: { accounts: run.newRows.accounts + accounts, contacts: run.newRows.contacts + contacts } });
   }
-  return batch.accounts.map(a => a.domain);
+  return { domains: batch.accounts.map(a => a.domain), contacts };
 }
 
 /** The object without its undefined fields (Convex rejects explicit undefined in a document). */

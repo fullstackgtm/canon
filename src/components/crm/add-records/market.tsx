@@ -8,6 +8,7 @@ import type { Id } from "../../../../convex/_generated/dataModel";
 import { api } from "../../../../convex/_generated/api";
 import { marketIsNarrow } from "../../../../convex/lib/addRecords";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
+import { excludeCount } from "@/components/crm/icp-fields";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useCurrentVisit } from "@/lib/use-current-visit";
 import { useOptionalQuery } from "@/lib/use-optional-query";
@@ -60,14 +61,16 @@ export function MarketView({ object, start, onStarted }: { object: "account" | "
   const change = (next: IcpSpec) => { setSpec(next); setError(""); };
   const fail = (cause: unknown): undefined => { setError(getErrorMessage(cause)); };
   const { market, persona, exclude } = spec;
+  const unsupported = provider && excludeCount(exclude) > 0;
 
   function go() {
     setError("");
+    if (unsupported) return;
     if (!provider) {
       void run((client) => client.action(api.addRecords.startMarket, { market, persona, exclude }),
         ({ jobId }) => open(jobId, "Searching. Review what it finds before anything is added."), fail);
     } else if (usable) {
-      void run((client) => client.action(api.paidRuns.start, { provider: provider.id, market, persona, capCredits: limit }),
+      void run((client) => client.action(api.paidRuns.start, { provider: provider.id, market, persona, capCredits: limit, confirmedCreditsPerRecord: provider.creditsPerRecord }),
         ({ jobId }) => open(jobId, `${provider.label} is searching. Review what it finds before anything is added.`), fail);
     } else tryIt(provider.id);
   }
@@ -80,6 +83,7 @@ export function MarketView({ object, start, onStarted }: { object: "account" | "
   const running = paid?.tests.some((t) => t.status === "running") ?? false;
   const counted = people.current ? total : null;
   const foot = !narrow ? { label: object === "account" ? "Find companies" : "Find people", note: "Pick an industry, company size or location first.", disabled: true }
+    : unsupported ? { label: "Find people", note: "Paid sources can’t apply exclusions. Choose the free source or remove the exclusions.", disabled: true }
     : provider && usable ? { label: `Find people with ${provider.label}`, note: `Uses up to ${plural(limit, "credit", "credits")}. You review them before they're added.`, disabled: limit < provider.minRunCapCredits || limit > balance }
     : provider ? { label: `Try 25 people from ${provider.label}`, note: provider.testCapUsd > left ? "This month's free tests are used up. They reset on the 1st." : "The test is on us and adds nothing to your CRM.", disabled: running || provider.testCapUsd > left }
     : {
@@ -120,7 +124,7 @@ export function MarketView({ object, start, onStarted }: { object: "account" | "
         {narrow && paid && (
           <SourceChoice catalog={paid} source={source} onSource={(id) => { setSource(id); setCap(null); setError(""); }} spec={spec}
             free={counted !== null ? plural(counted, "person", "people") : "Costs nothing"} cap={limit} onCap={setCap} balance={balance}
-            onTest={provider && !busy && !running && provider.testCapUsd <= left ? () => tryIt(provider.id) : undefined} />
+            onTest={provider && !unsupported && !busy && !running && provider.testCapUsd <= left ? () => tryIt(provider.id) : undefined} />
         )}
       </div>
       <Foot {...foot} error={error} busy={busy} onClick={go} />
