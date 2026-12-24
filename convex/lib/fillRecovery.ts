@@ -59,6 +59,7 @@ const endings = {
   not_free: [6, "The source charged for a free search. Free searches are paused."],
   paused: [3, "The people source is paused."],
   disabled: [5, "The data source is disabled."],
+  provider_limit: [5, "The source reached its search limit. Review the matches found so far."],
   price_changed: [5, "The provider price changed. Review the new price before starting again."],
   unknown_source: [5, "This paid source is no longer available."],
   refused: [5, "The data source refused the search."],

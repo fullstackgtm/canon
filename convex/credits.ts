@@ -498,7 +498,7 @@ export async function settleHold(ctx: MutationCtx, a: { ref: string; chargeMicro
   const balance = paidBalanceMicro(org) + toPaid;
   const now = Date.now();
   const spend = await monthlySpent(ctx, org, now);
-  await ctx.db.patch(row._id, { amountMicro: -a.chargeMicro, freeMicro: held - freeBack, unit: "credits", balanceAfterMicro: balance, pending: false });
+  await ctx.db.patch(row._id, { amountMicro: -a.chargeMicro, freeMicro: held - freeBack, unit: "credits", balanceAfterMicro: balance, pending: false, ...(a.chargeMicro === 0 ? { meteredAt: now } : {}) });
   await ctx.db.patch(row.orgId, {
     creditSpendMonth: spend === null ? undefined : creditMonth(now), creditSpendMicro: spend === null ? undefined : spend - (creditMonth(row.at) === creditMonth(now) ? delta : 0),
     creditBalanceMicro: balance, creditUnit: "credits", ...(toFree ? { freeCreditsUsedMicro: Math.max(0, (org.freeCreditsUsedMicro ?? 0) - toFree) } : {}), updatedAt: Date.now(),

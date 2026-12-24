@@ -12,6 +12,23 @@ describe("duplicate candidates over the register", () => {
     await ctx.app.shutdown();
   });
 
+  it("matches incoming profiles against canonical stored keys and unambiguous names in the same account", async () => {
+    const ws = ctx.client.ws("paid-profiles");
+    await ws.post("provision");
+    const added = await ws.post("accounts/upsert", { records: [{ domain: "buyer.example", name: "Buyer" }], source: "pdl", idempotencyKey: "a" });
+    await ws.post("contacts/upsert", { records: [
+      { accountDomain: "buyer.example", fullName: "José Lee", linkedinUrl: "https://uk.linkedin.com/in/jos%C3%A9/?ref=crm" },
+      { accountDomain: "buyer.example", fullName: "Old Buyer" },
+    ], source: "pdl", idempotencyKey: "c" });
+    const [accountId] = added.json.ids;
+    const result = await ws.post("register/contact/duplicates", { profiles: [
+      { key: "linkedin.com/in/josé", fullName: "J Lee" },
+      { key: "linkedin.com/in/old", fullName: "OLD BUYER", accountId },
+      { key: "linkedin.com/in/new", fullName: "Old Buyer", accountId: "another" },
+    ] });
+    assert.deepEqual(result.json.sort(), ["linkedin.com/in/josé", "linkedin.com/in/old"]);
+  });
+
   it("returns companies and people that share a name, LinkedIn URL or name at one company, with a total", async () => {
     const ws = ctx.client.ws("d1");
     await ws.post("provision");

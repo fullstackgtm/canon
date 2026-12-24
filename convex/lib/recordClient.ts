@@ -67,7 +67,7 @@ import { sameProjection, type ActivityAggregateReceipt, type ActivityAggregateRe
 import { canonicalJson } from "../../modules/kernel/integrity.ts";
 import { ACTIVITY_TYPES, activityReportDef, aggregateRowsInMemory, compileAggregateRequest, type AggregateResponse } from "./objects/reportSpec.ts";
 import { ACTIVITY_OBJECT } from "../../modules/kernel/reportLanguage.ts";
-import { findDuplicates, type DuplicateGroup, type DuplicateObject } from "./objects/duplicates.ts";
+import { linkedinKey, findDuplicates, type DuplicateGroup, type DuplicateObject } from "./objects/duplicates.ts";
 
 export type ListBatchItem = { body: ListRequest } & (
   | { kind: "projection"; object: string }
@@ -85,7 +85,10 @@ type AutomaticScan = {
   groups: { size: number; rows: { id: string; stream: string | null }[]; linked: string[]; through: Record<string, number> }[];
 };
 
+export type IncomingProfile = { key: string; fullName: string; accountId?: string };
+
 export type RecordClient = {
+  existingProfiles(ws: string, profiles: IncomingProfile[]): Promise<string[]>;
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
   /** Returns the contract version or null. With requireHealthy=false it may be cached for 60s. Write gates needing live health must pass true. */
@@ -821,6 +824,15 @@ export function createFakeRecordClient(opts: {
       const source = objects ? await objects.rows(ws, ["lead"]) : { rows: [] };
       return matchInbound(input, await liveAccounts(ws), await liveContacts(ws), source.rows.filter((r) => r.object === "lead" && r.status === "active").map((r) => ({ id: r.id, email: typeof r.values.email === "string" ? r.values.email : null })));
     },
+    async existingProfiles(ws, profiles) {
+      const rows = await liveContacts(ws);
+      const keys = new Set(rows.map(r => linkedinKey(r.linkedinUrl, "contact")));
+      return profiles.filter(p => {
+        if (keys.has(p.key)) return true;
+        const names = rows.filter(r => p.accountId && p.accountId === r.accountId && p.fullName.toLowerCase() === r.fullName.toLowerCase());
+        return names.length === 1 && !names[0].linkedinUrl;
+      }).map(p => p.key);
+    },
     async listDuplicates(ws, object, limit, scope) {
       const rows = object === "account"
         ? (await liveAccounts(ws)).filter((a) => !scope || ownerAdmitted(scope, a.ownerId)).map((a) => ({ id: a.id, name: a.name, domain: a.domain, linkedinUrl: a.linkedinUrl, detail: a.industry }))
@@ -1145,6 +1157,11 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     automaticDuplicates: async (ws, automatic) => {
       if (!atLeastVersion(await contractVersion(), "1.68.0")) throw new Error("Automatic merges need record service 1.68.0 or newer.");
       return call<AutomaticScan>(`${w(ws)}/register/contact/duplicates`, ws, { automatic }, true, undefined, "never");
+    },
+    async existingProfiles(ws, profiles) {
+      const matches = await call<string[]>(`${w(ws)}/register/contact/duplicates`, ws, { profiles });
+      if (!Array.isArray(matches) || !matches.every(key => typeof key === "string")) throw new Error("Invalid contact matches");
+      return matches;
     },
     listDuplicates: async (ws, object, limit, scope) => (await call<{ groups: DuplicateGroup[]; total: number }>(`${w(ws)}/register/${object}/duplicates`, ws, { limit, ...(scope ? { scope } : {}) }))!,
     nudgeProjector: async (ws, heads, source, opts) => {

@@ -105,3 +105,118 @@ test("an agent can only stage a tested source at the confirmed price within its 
   await files["populateActions.ts"].stop.handler(ctx, { jobId: free });
   assert.equal((await db.get(free))?.fillPlan, undefined);
 });
+
+test("a capped paid fill bills only new review contacts and survives interruptions on either side of the commit", async () => {
+  const env = { CANON_SERVICE_JWT_ISSUER: "https://service.test", TREG_TOKEN: "fixture", TREG_PAID_CALLS: "on" };
+  const lead = (firstname: string, domain = "buyer.test") => ({
+    firstname, lastname: "Jones", profileUrl: "https://www.linkedin.com/in/" + firstname,
+    lastCompanyName: "Buyer", lastCompanyWebsite: domain,
+  });
+  const pages = [
+    [lead("Amy"), lead("Amy"), lead("Us", "www.ours.test"), lead("Bad", ""), lead("Known"), lead("Legacy"), lead("josé")],
+    [{ ...lead("Amy", "orphan.test"), profileUrl: "http://uk.linkedin.com/in/AMY/?ref=test" }], [lead("Amy"), lead("Bo")],
+  ];
+  const crm: string[] = [];
+  const keys: string[] = [];
+  let fail = true;
+  const files = loadConvex(["paidRuns.ts", "addRecords.ts", "credits.ts", "staging.ts", "populateActions.ts", "backgroundJobs.ts"], {
+    "lib/twins.ts": m => ({ ...m, twinFetch: async (_url: string, init: RequestInit) => {
+      keys.push(new Headers(init.headers).get("Idempotency-Key")!);
+      const index = Number(JSON.parse(String(init.body)).pagination.token ?? 0);
+      return Response.json({ leads: pages[index], pagination: { token: String(index + 1) } });
+    } }),
+    "records.ts": m => ({ ...m, clientFor: () => ({
+      contractVersion: async () => "1.5.0",
+      listRegister: async () => {
+        if (fail) { fail = false; throw new Error("record service interrupted"); }
+        return { rows: [{ id: "buyer", values: { domain: "buyer.test" } }] };
+      },
+      existingProfiles: async (_ws: string, profiles: { key: string; fullName: string; accountId?: string }[]) =>
+        profiles.filter(p => ["linkedin.com/in/known", "linkedin.com/in/josé"].includes(p.key)
+          || (p.accountId === "buyer" && p.fullName === "Legacy Jones")).map(p => p.key),
+      upsertAccounts: async () => ({ upserted: 1 }),
+      upsertContacts: async (_ws: string, a: { records: { fullName: string }[] }) => {
+        crm.push(...a.records.map(r => r.fullName));
+        return { upserted: a.records.length };
+      },
+    }) }),
+  }, { process: { env } });
+  const db = memoryDb({
+    organizations: [{ _id: "org", domain: "ours.test" }],
+    users: [{ _id: "u", clerkUserId: "caller", role: "admin", isActive: true, orgId: "org" }],
+    providerTests: [{ _id: "test", orgId: "org", provider: "icypeas", status: "done", acceptable: 3, startedAt: 1 }],
+  });
+  const queue: { name: string; args: Record<string, unknown> }[] = [];
+  let loseReply = true, loseRefund = true;
+  async function invoke(ref: unknown, args: unknown): Promise<unknown> {
+    const [, file, name] = String(ref).split(".");
+    const result = await files[file + ".ts"][name].handler(ctx, args);
+    if (name === "recoverPage" && loseRefund && (args as { reason?: string }).reason) {
+      loseRefund = false;
+      throw new Error("lost refund and retry reply");
+    }
+    if (name === "commitPage" && loseReply) { loseReply = false; throw new Error("lost commit reply"); }
+    return result;
+  }
+  const schedule = async (_ms: number, ref: unknown, args: Record<string, unknown>) => { queue.push({ name: String(ref), args }); };
+  const ctx = {
+    db, auth: { getUserIdentity: async () => ({ subject: "caller", issuer: env.CANON_SERVICE_JWT_ISSUER }) },
+    runQuery: invoke, runMutation: invoke, scheduler: { runAfter: schedule, runAt: schedule },
+  };
+  const next = async (fn: string) => {
+    const i = queue.findIndex(item => item.name.endsWith("." + fn));
+    assert.ok(i >= 0, JSON.stringify(queue.map(item => item.name)));
+    const [{ name, args }] = queue.splice(i, 1);
+    await invoke(name, args);
+    return args;
+  };
+  const balance = async () => (await files["credits.ts"].balanceOf.handler(ctx, { orgId: "org" })).spendableMicro;
+  const before = await balance();
+  const runs = files["paidRuns.ts"];
+  const [{ creditsPerRecord: price, minRunCapCredits: min }] = await runs.sources.handler(ctx, {});
+  const { jobId } = await runs.start.handler(ctx, { provider: "icypeas", market, persona, capCredits: min + price, confirmedCreditsPerRecord: price });
+  const [first] = queue.splice(queue.findIndex(item => item.name.endsWith(".runTask")), 1);
+  await invoke("internal.populateActions.reservePage", { ...first.args, ref: "interrupted" });
+  assert.equal(await balance(), before - min * MICRO);
+  await next("recoverPage");
+  assert.equal(await balance(), before);
+  await next("runTask");
+  assert.equal(await balance(), before);
+  await next("runTask");
+  await invoke(first.name, first.args);
+  assert.equal(loseRefund, false);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0] && keys[0] === keys[1]);
+  while (queue.some(t => t.name.endsWith(".runTask"))) await next("runTask");
+  assert.equal(keys.length, 4);
+  assert.equal(await balance(), before - 2 * price * MICRO);
+  assert.equal(db.rows("creditLedger").some(r => r.pending), false);
+  assert.equal(db.rows("stagedRecords").filter(r => r.kind === "contact").length, 2);
+  const staging = files["staging.ts"];
+  const review = await staging.run.handler(ctx, { jobId });
+  assert.equal(review.state, "ready");
+  assert.equal(review.fill.phases[0].count, 2);
+  assert.match(review.fill.phases[0].note, new RegExp((min + price) + "-credit cap"));
+  assert.match(review.fill.detail, /1 company and 2 people/);
+  assert.match(review.fill.detail, new RegExp("Spent " + 2 * price + " credits"));
+  assert.deepEqual(crm, []);
+  await staging.approve.handler(ctx, { jobId, selection: {} });
+  await next("promote");
+  await next("promote");
+  assert.deepEqual(crm.sort(), ["Amy Jones", "Bo Jones"]);
+  assert.equal((await staging.run.handler(ctx, { jobId })).approval.added, 3);
+  assert.equal(await balance(), before - 2 * price * MICRO);
+
+  const second = await runs.start.handler(ctx, { provider: "icypeas", market, persona, capCredits: min, confirmedCreditsPerRecord: price });
+  const last = queue.find(item => item.name.endsWith(".runTask"))!;
+  const exhausted = await invoke("internal.populateActions.reservePage", {
+    ...last.args, task: { ...last.args.task as object, page: 1000 }, ref: "too-many-pages",
+  });
+  assert.equal((exhausted as { reason: string }).reason, "provider_limit");
+  await invoke("internal.populateActions.reservePage", { ...last.args, ref: "lost-reservation" });
+  await invoke("internal.populateActions.recordTask", { jobId: second.jobId, taskId: last.args.taskId, task: last.args.task, people: 0, children: [], error: "processing" });
+  await invoke("internal.populateActions.finishJob", { jobId: second.jobId });
+  assert.match((await staging.run.handler(ctx, second)).fill.detail, /Spent 0 credits/);
+  assert.equal(await balance(), before - 2 * price * MICRO);
+  assert.equal(db.rows("creditLedger").some(r => r.pending || (r.amountMicro === 0 && !r.meteredAt)), false);
+});

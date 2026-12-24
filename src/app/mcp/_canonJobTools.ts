@@ -239,7 +239,7 @@ export const canonJobTools: CanonTool[] = [
       provider_tests: q(api.providerTests.catalog, "{} -> paid sources, test allowance and recent tests"),
       test_provider: dangerous(a(api.providerTests.run, "{ provider, market, persona as preview_market } -> spends test allowance, see testId in provider_tests", ({ error }) => error ? `${error}. Test recorded, check allowance before retrying` : null)),
       paid_sources: q(api.paidRuns.sources, "{} -> eligible providers, creditsPerRecord and minRunCapCredits"),
-      start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for acceptable contacts returned by the source, even if never imported. Check recent_fills before retrying.`, ran)),
+      start_paid: dangerous(a(api.paidRuns.start, `{ provider, ${MARKET}, capCredits: maximum to spend, confirmedCreditsPerRecord: price from paid_sources } -> ${STAGED} Charges for unique new contacts kept for review, even if never imported. Check recent_fills before retrying.`, ran)),
       recent_fills: q(api.addRecords.recentFills, "{} -> staged jobs with review state, status, detail and retryAt (epoch ms) if scheduled. Check before retrying."),
       fill_status: q(api.staging.run, "{ jobId } -> review state and fill { status, detail, retryAt? (epoch ms), phases }, latest approval { status, added, refused, detail } until retry. Check fill.status even when state is ready."),
       sample_fill: q(api.staging.sample, "{ jobId, kind: account|contact, limit?, selection: { region?, industry?, sizeBand?, seniority?, department? (string arrays), existing?: new|existing } }"),

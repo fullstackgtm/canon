@@ -40,6 +40,23 @@ export function registerDuplicateKeys(c: DuckDBConnection) {
   }
 }
 
+export async function existingProfiles(w: Workspace, profiles: { key: string; fullName: string; accountId?: string }[]) {
+  return w.snapshot(async c => {
+    const matches = await all(c, `WITH incoming AS (
+      SELECT unnest(from_json($profiles, '[{"key":"VARCHAR","fullName":"VARCHAR","accountId":"VARCHAR"}]'), recursive := true)
+    )
+    SELECT i.key FROM incoming i JOIN contacts c ON dup_linkedin(c.linkedinUrl) = i.key
+      WHERE c.deletedAt IS NULL
+    UNION
+    SELECT i.key FROM incoming i JOIN contacts c ON c.accountId = i.accountId AND lower(c.fullName) = lower(i.fullName)
+      WHERE c.deletedAt IS NULL AND coalesce(c.linkedinUrl, '') = '' AND coalesce(c.sfId, '') = ''
+      GROUP BY i.key, i.accountId, i.fullName
+      HAVING (SELECT count(*) FROM contacts n WHERE n.deletedAt IS NULL AND n.accountId = i.accountId AND lower(n.fullName) = lower(i.fullName)) = 1`,
+    { profiles: JSON.stringify(profiles) });
+    return matches.map(row => String(row.key));
+  });
+}
+
 export async function registerDuplicates(w: Workspace, object: DuplicateObject, limit: number, scope?: { owners: readonly string[]; unowned: boolean }): Promise<DuplicatesResponse> {
   return w.snapshot(c => duplicatesIn(c, object, limit, scope));
 }
