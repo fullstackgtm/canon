@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useClickPlan } from "@/lib/use-click-plan";
-import { IntegrationGate } from "@/components/integration-gate";
+import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Check, Loader2, Swords } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -40,6 +40,8 @@ function shape(p: Proposal): string {
 export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const run = useQuery(api.icpChallenge.latest);
   const { chatgpt, loading, useClaude } = useClickPlan();
+  // Without data search nothing can look for a market's companies: an accepted one is saved as an ICP instead.
+  const search = useIntegrationAvailable("treg");
   const start = useMutation(api.icpChallenge.start);
   const startWithClaude = useAction(api.icpChallengeActions.startWithClaude);
   const accept = useMutation(api.icpChallenge.accept);
@@ -116,6 +118,11 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
 
         {run?.status === "failed" && run.error && <p className="text-xs text-destructive">{run.error}</p>}
         {error && <p className="text-xs text-destructive">{error}</p>}
+        {!search && run?.proposals.some((p) => p.state === "open") && (
+          <p className="text-xs text-muted-foreground">
+            Save a market to keep it as an ICP. Turn it on from the ICPs page and your accounts are ranked by it too. Canon can&apos;t look for new companies in it here, because data search is off.
+          </p>
+        )}
 
         {run && run.proposals.length > 0 && (
           <ul className="grid gap-2">
@@ -141,7 +148,7 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
                         className="flex items-center gap-1 border border-border px-2 py-1 text-xs hover:border-primary disabled:opacity-60"
                       >
                         {busy === `accept:${p.index}` && <Loader2 className="size-3 animate-spin" />}
-                        Accept and populate
+                        {search ? "Accept and populate" : "Save as an ICP"}
                       </button>
                       <button
                         type="button"
@@ -154,7 +161,7 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
                     </div>
                   )}
                   {p.state === "accepted" && (
-                    <span className="flex shrink-0 items-center gap-1 text-xs text-primary"><Check className="size-3" /> Populating</span>
+                    <span className="flex shrink-0 items-center gap-1 text-xs text-primary"><Check className="size-3" /> {search ? "Populating" : "Saved to your ICPs"}</span>
                   )}
                   {p.state === "dismissed" && <span className="shrink-0 text-xs text-muted-foreground">Dismissed</span>}
                 </div>

@@ -3,6 +3,7 @@ import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } fr
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { hasAgentConnection } from "./agentConnections";
+import { chatgptConnected } from "./chatgptAuth";
 import { spendableMicro } from "./credits";
 import { canSeeRecord, narrowsReads, permissionOf } from "./lib/access";
 import { can } from "./lib/capabilities";
@@ -13,17 +14,20 @@ import { activeRoleIn } from "./lib/membership";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
 
-export const STEP_IDS = ["add_records", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
+export const STEP_IDS = ["add_records", "connect_chatgpt", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
 type StepId = typeof STEP_IDS[number];
 type Member = Awaited<ReturnType<typeof requireUser>>;
-/** When send_email joined the checklist. A workspace from before it that had finished setup doesn't get setup back. */
-const SEND_EMAIL_SINCE = Date.UTC(2026, 11, 24);
-export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["send_email", "research_accounts", "connect_agent", "connect_crm", "invite_team"];
+/** Steps that joined the checklist late, and when. A workspace from before them that had finished setup doesn't get setup back. */
+const LATE_STEP_IDS: readonly StepId[] = ["connect_chatgpt", "send_email"];
+const LATE_STEPS_SINCE = Date.UTC(2026, 11, 24);
+export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["connect_chatgpt", "send_email", "research_accounts", "connect_agent", "connect_crm", "invite_team"];
 
 function checklistIds(org: Doc<"organizations">, allowed: Record<StepId, boolean>) {
   const ids = new Set<StepId>();
   // A claim saves its plan before any accounts have been imported.
   if (!org.onboardingCompletedAt && !org.onboardingDismissedAt) ids.add("add_records");
+  // Suggesting an ICP is the next step, and needs it.
+  ids.add("connect_chatgpt");
   const entryCount = ids.size;
   for (const task of org.startingPlan?.tasks ?? []) {
     const id = STEP_IDS.find((id) => id === task.id);
@@ -80,14 +84,16 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const manual = canSeeRecord(access, "account", true, null) && account.create && !account.fields.domain && !account.fields.name;
   const csv = can(user, "imports.run") && !narrowsReads(access);
   const strategy = can(user, "strategy.edit");
-  const chatgpt = strategy && integrationEnabled("chatgpt") &&
-    (await ctx.db.query("chatgptAuth").withIndex("by_userId", (q) => q.eq("userId", user._id)).unique())?.status === "connected";
+  const connected = await chatgptConnected(ctx, user._id);
+  const chatgpt = strategy && connected;
   const paired = process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
+    // Only where the deployment has no model of its own, so it is what the steps after it run on.
+    connect_chatgpt: strategy && integrationEnabled("chatgpt") && !integrationEnabled("openrouter"),
     review_icp: strategy,
     triage_tam: account.read && account.edit && (!account.fields.status || !account.fields.ownerId),
-    send_email: integrationEnabled("unipile") && account.read && permissionOf(access, "contact").read && permissionOf(access, "contact").fields.email !== "hidden",
+    send_email: account.read && permissionOf(access, "contact").read && permissionOf(access, "contact").fields.email !== "hidden",
     watch_signals: strategy && can(user, "automations.manage") && (chatgpt || integrationEnabled("treg")),
     research_accounts: strategy && account.read && (chatgpt || (integrationEnabled("openrouter") && await spendableMicro(ctx, org) >= RECORD_MICRO)),
     connect_agent: Boolean(process.env.CANON_SERVICE_JWT_ISSUER && process.env.CANON_SERVICE_JWKS) &&
@@ -95,7 +101,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     connect_crm: can(user, "integrations.manage") && Boolean(process.env.TOKEN_ENCRYPTION_KEY?.trim()),
     invite_team: can(user, "members.manage") && invitesEnabled(),
   };
-  return { allowed, manual, csv };
+  return { allowed, manual, csv, connected };
 }
 
 function stepMark(ctx: QueryCtx, orgId: Id<"organizations">, stepId: StepId) {
@@ -129,7 +135,7 @@ export const getSteps = query({
     if (!org) return [];
     const available = await availableSteps(ctx, user, org);
     if (!available) return [];
-    const { allowed, csv } = available;
+    const { allowed, csv, connected } = available;
     let { manual } = available;
     const orgId = user.orgId;
     const ids = checklistIds(org, allowed);
@@ -137,6 +143,8 @@ export const getSteps = query({
     await Promise.all([...ids].map(async (id) => {
       if (await stepMark(ctx, orgId, id)) flags.add(id);
     }));
+
+    if (connected && ids.has("connect_chatgpt")) flags.add("connect_chatgpt");
 
     const planned = Boolean(org.startingPlan?.tasks.length);
     if (planned && ids.has("add_records") && !flags.has("add_records")) {
@@ -185,11 +193,13 @@ export const getSteps = query({
       }
     }
     // Whether the first account was added is partly the page's to know (useOnboardingSteps), so it doesn't count here.
-    if (org.createdAt < SEND_EMAIL_SINCE && [...ids].every((id) => id === "send_email" || id === "add_records" || flags.has(id))) ids.delete("send_email");
+    if (org.createdAt < LATE_STEPS_SINCE && [...ids].every((id) => LATE_STEP_IDS.includes(id) || id === "add_records" || flags.has(id))) for (const id of LATE_STEP_IDS) ids.delete(id);
     return [...ids].map((id) => ({
       id, done: flags.has(id), skippable: SKIPPABLE_STEP_IDS.includes(id),
       task: org.startingPlan?.tasks.find((task) => task.id === id) ?? null,
       crmProvider: id === "connect_crm" ? crmProvider : null,
+      // No mailbox can be linked here: the email is written in Canon and sent from the person's own mail program.
+      handoff: id === "send_email" && !integrationEnabled("unipile"),
       entry: id === "add_records" ? { manual, csv, planned, scope: `${orgId}:${user._id}:${user.role}` } : null,
     }));
   },
@@ -221,6 +231,15 @@ export const skipStep = mutation({
     const id = SKIPPABLE_STEP_IDS.find((id) => id === args.stepId);
     if (!id) throw new ConvexError("This step can't be skipped");
     await markForMember(ctx, user, await ctx.db.get(user.orgId), id);
+  },
+});
+
+/** An email written in Canon went to the member's own mail program, where no mailbox can be linked to send it from here. */
+export const emailHandedOff = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const user = await requireUser(ctx);
+    if (!integrationEnabled("unipile")) await markOnboardingStep(ctx, user.orgId, "send_email");
   },
 });
 

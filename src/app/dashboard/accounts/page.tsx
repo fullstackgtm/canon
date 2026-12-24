@@ -18,6 +18,7 @@ import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
+import { RankingGaps } from "@/components/icps/ranking-gaps";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
@@ -477,6 +478,8 @@ function AccountsView() {
           <Link href="/dashboard/icps" className="underline underline-offset-2 hover:text-foreground">Derive or edit your ICPs</Link>
         </div>
       )}
+
+      {!importing && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${hasFilters ? "" : total}`} onFilled={() => { setChartTick((n) => n + 1); void load(true); }} onAdd={() => setAdding(true)} />}
 
       {listBlocks.chart(<UniverseChart
         object="account"

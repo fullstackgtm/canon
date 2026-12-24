@@ -19,18 +19,23 @@ import { invalidateFit } from "./lib/fitInvalidation";
 import { scheduleGapCheck } from "./icpFills";
 import { marketView } from "./marketSize";
 import { icpMarketFilter } from "./lib/icpGap";
+import { icpGeosToCountries } from "../modules/kernel/icpGeography";
 import { icpSpecValidator, type IcpSpec } from "../modules/kernel/icpSpec";
 import { MAX_ICPS, specBuyer, specFromIcp } from "./lib/icps";
 import { queryToSpec } from "../modules/kernel/icpQuery";
 import { checkQuery, removeSubtree, MAX_NODES } from "./icpTree";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { atLeastVersion } from "./lib/recordClient";
-import type { IcpStats } from "./lib/recordContract";
+import type { AccountsFilter, IcpStats } from "./lib/recordContract";
+import { checkedBasics, type Basic } from "./lib/research/companyBasics";
+import { integrationEnabled } from "./lib/integrationsAvailable";
+import { NONE } from "../modules/kernel/dimensions";
 import { modelSettings } from "./lib/recipes";
 import { assertLegacyIcpsWritable, interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { systemScope } from "./lib/modules/scope";
 import { specToQuery } from "../modules/kernel/icpQuery";
 import { requireOffering, resolveIcpOfferings } from "./offerings";
+import { may } from "./lib/access";
 import { accessFor } from "./permissions";
 import { readIcps } from "./lib/icpsInterface";
 import { researchTree, type ResearchTreeNode } from "../modules/kernel/icpResearchTree";
@@ -369,8 +374,8 @@ export type IcpSizes = Record<string, { market: number | null; tam: number | nul
 
 export const specsForOrg = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: async (ctx, args): Promise<Array<{ id: string; spec: IcpSpec }>> =>
-    (await readIcps(ctx, args.orgId)).map((i) => ({ id: i.key, spec: i.spec })),
+  handler: async (ctx, args): Promise<Array<{ id: string; name: string; active: boolean; spec: IcpSpec }>> =>
+    (await readIcps(ctx, args.orgId)).map((i) => ({ id: i.key, name: i.name, active: i.active, spec: i.spec })),
 });
 
 /**
@@ -400,6 +405,56 @@ export const sizes = action({
       out[icp.id] = { market, tam, members: gate?.members ?? null, unverified: gate?.unverified ?? null };
     }
     return out;
+  },
+});
+
+export type RankingGaps = {
+  total: number;
+  /** Accounts inside some ICP: the ones with a fit to sort by. */
+  ranked: number;
+  hasIcp: boolean;
+  /** Accounts with no value for something an ICP checks. A dimension no ICP checks is absent. */
+  missing: Partial<Record<Basic, number>>;
+  /** ICPs whose market holds accounts that still aren't in it, for want of a matching person there (or an AI-field answer). */
+  buyers: Array<{ name: string; accounts: number; persona: IcpSpec["persona"]; custom: boolean }>;
+  /** Accounts with a website and something missing, for companyBasics.read. Empty for a role that can't edit them. */
+  fillable: string[];
+};
+/** Accounts offered to one press of "read their websites" (companyBasics.read). */
+const FILLABLE = 200;
+
+/**
+ * Why accounts sit outside every ICP and what would rank them, on an install with no data provider to fill the blanks.
+ * Null where one is connected: enrichment fills them there.
+ */
+export const rankingGaps = action({
+  args: {},
+  handler: async (ctx): Promise<RankingGaps | null> => {
+    if (integrationEnabled("treg")) return null;
+    const { orgId } = await ctx.runQuery(internal.icps.viewer, {});
+    const caller = await requireCaller(ctx, { read: true });
+    const client = callerClient(ctx, caller);
+    const count = (filter: AccountsFilter) => client.countSegment(orgId, filter).then((r) => r.total);
+    const total = await count({});
+    const icps: Array<{ id: string; name: string; active: boolean; spec: IcpSpec }> = await ctx.runQuery(internal.icps.specsForOrg, { orgId });
+    const active = icps.filter((i) => i.active);
+    const none = { total, ranked: 0, hasIcp: active.length > 0, missing: {}, buyers: [], fillable: [] };
+    if (!total || !active.length) return none;
+    const ranked = await count({ minFit: 0.001 });
+    if (ranked >= total) return { ...none, ranked };
+    const unset = { industry: { industry: [NONE] }, country: { country: [NONE] }, employees: { sizeBand: [NONE] } } satisfies Record<Basic, AccountsFilter>;
+    const blank = await Promise.all(checkedBasics(active).map(async (key) => [key, await client.list(orgId, { filter: unset[key], limit: FILLABLE })] as const));
+    const buyers = await Promise.all(active.map(async (i) => {
+      const excluded = { excludeIndustries: i.spec.exclude.industries, excludeCountries: icpGeosToCountries(i.spec.exclude.countries) };
+      const accounts = await count({ ...icpMarketFilter(i.spec), criteria: [excluded] }) - await count({ icpId: i.id });
+      return { name: i.name, accounts, persona: i.spec.persona, custom: Boolean(i.spec.custom?.length) };
+    }));
+    return {
+      total, ranked, hasIcp: true,
+      missing: Object.fromEntries(blank.filter(([, page]) => page.total).map(([key, page]) => [key, page.total])),
+      buyers: buyers.filter((b) => b.accounts > 0),
+      fillable: !may(caller.access, "account", "edit") ? [] : [...new Set(blank.flatMap(([, page]) => page.rows.filter((r) => r.domain).map((r) => r.id)))].slice(0, FILLABLE),
+    };
   },
 });
 

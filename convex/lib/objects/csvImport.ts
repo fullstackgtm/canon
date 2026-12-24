@@ -206,7 +206,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
   contact: {
     name: "fullName", firstname: "fullName", lastname: "fullName", emailaddress: "email", workemail: "email", jobtitle: "title", position: "title",
     phonenumber: "phone", mobile: "phone", linkedin: "linkedinUrl", stage: "lifecycleStage", lifecycle: "lifecycleStage",
-    companyname: "company", account: "company", accountname: "company", organization: "company", employer: "company", companydomain: "company",
+    companyname: "company", account: "company", accountname: "company", organization: "company", employer: "company", companydomain: "company", companywebsite: "company",
     associatedcompanies: "companies", othercompanies: "companies",
     [norm("Companies (separated by ;, the first is primary)")]: "companies",
   },

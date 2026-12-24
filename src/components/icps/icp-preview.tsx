@@ -12,6 +12,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { AccountRow } from "../../../convex/lib/recordContract";
 import { AutoImport } from "@/components/icps/auto-import";
+import { useIntegrationAvailable } from "@/components/integration-gate";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -38,6 +39,8 @@ export function IcpPreview({ target, accounts, people, market }: {
 }) {
   const names = useObjectLabels();
   const list = useAction(api.records.list);
+  // With no data provider, accounts often miss what an ICP checks; the list of them says what (RankingGaps).
+  const dataOff = !useIntegrationAvailable("treg");
   const [rows, setRows] = useState<AccountRow[] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   // An active ICP scores its accounts (icpIds), so filter by it; an inactive one is read from its query.
@@ -88,7 +91,7 @@ export function IcpPreview({ target, accounts, people, market }: {
         ) : error ? (
           <p className="text-xs text-muted-foreground">Can&apos;t preview this definition here: {error}</p>
         ) : rows.length === 0 ? (
-          <p className="py-2 text-xs text-muted-foreground">{!byIcp && !lines.length ? "Add a condition to see which match." : `No ${accountsLabel.toLowerCase()} in the CRM match yet.`}</p>
+          <p className="py-2 text-xs text-muted-foreground">{!byIcp && !lines.length ? "Add a condition to see which match." : `No ${accountsLabel.toLowerCase()} in the CRM match yet.`}{dataOff && <> <Link href="/dashboard/accounts" className="underline underline-offset-2 hover:text-foreground">See what they are missing</Link></>}</p>
         ) : (
           <ul className="divide-y divide-border border-y border-border">
             {rows.map((r) => (

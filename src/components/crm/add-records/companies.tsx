@@ -242,7 +242,7 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
           </div>
         ))}
         {!all.length && !ask.length ? null : search ? <BuyersChoice object={object} ctx={ctx} buyers={buyers} setBuyers={setBuyers} many />
-          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Data search is off, so their buyers aren't searched for. Needs TREG_TOKEN." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
+          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Data search is off, so their buyers aren't searched for (it needs TREG_TOKEN). Add the people you know there from a CSV with their names, titles and company website." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
       </div>
       {allowed && (all.length > 0 || ask.length > 0) && <Foot busy={busy} error={error} disabled={known.checking || !all.length || tooMany} onClick={go}
         label={object === "contact" ? `Find buyers at ${companies}` : !search ? `Review ${companies}` : `Add ${companies}${find ? " and find buyers" : ""}`}

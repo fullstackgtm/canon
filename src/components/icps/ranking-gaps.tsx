@@ -1,0 +1,157 @@
+"use client";
+
+/**
+ * Why accounts aren't ranked, and what would rank them, where no data provider fills the blanks an ICP checks
+ * (icps.rankingGaps; null with one, so a workspace that has one never sees this).
+ */
+import { useEffect, useEffectEvent, useState } from "react";
+import Link from "next/link";
+import { useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
+import { Loader2 } from "lucide-react";
+import { api } from "../../../convex/_generated/api";
+import { buyersPhrase, oneOf, plural } from "@/components/crm/add-records/phrases";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { getErrorMessage } from "@/lib/utils";
+
+type Gaps = NonNullable<FunctionReturnType<typeof api.icps.rankingGaps>>;
+const NAMES = { industry: "industry", country: "country", employees: "employee count" } as const;
+/** Companies one call reads or saves (companyBasics.ts). */
+const AT_ONCE = 4;
+type Found = { id: string; name: string; fact: FunctionReturnType<typeof api.companyBasics.read>[number]["facts"][number] };
+const btn = "inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
+const link = "underline underline-offset-2 hover:text-foreground";
+
+export function RankingGaps({ tick, onFilled, onAdd }: {
+  /** Read again when this changes: the list gained, lost or rescored accounts. */
+  tick: string;
+  /** Must change `tick`. */
+  onFilled: () => void;
+  onAdd: () => void;
+}) {
+  const viewer = useViewerSession();
+  const chatgpt = useQuery(api.chatgptAuth.status);
+  const [gaps, setGaps] = useState<Gaps | null>(null);
+  // Accounts read once here. One whose site didn't say isn't offered again.
+  const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
+  // What the websites say, waiting for the person to check it, and the values they unticked.
+  const [found, setFound] = useState<readonly Found[]>([]);
+  const [dropped, setDropped] = useState<ReadonlySet<Found>>(new Set());
+  const [progress, setProgress] = useState("");
+  const [result, setResult] = useState("");
+
+  const refresh = useEffectEvent(() => {
+    void viewer.run((client) => client.action(api.icps.rankingGaps, {}), (next) => { setGaps(next); }, () => undefined);
+  });
+  useEffect(() => { refresh(); }, [tick]);
+
+  if (!gaps || !gaps.total) return null;
+  if (!gaps.hasIcp) {
+    return <Box title="These accounts aren't ranked yet">
+      <p>Canon ranks accounts by how well they match your ideal customer profile, and this workspace has none that is on. <Link href="/dashboard/icps" className={link}>Set one up</Link></p>
+    </Box>;
+  }
+  const missing = (Object.keys(NAMES) as Array<keyof typeof NAMES>).filter((key) => gaps.missing[key]);
+  if (gaps.ranked >= gaps.total) return null;
+  const outside = !missing.length && !gaps.buyers.length;
+  const toRead = gaps.fillable.filter((id) => !tried.has(id));
+
+  async function read() {
+    setResult("");
+    const found: Found[] = [];
+    let failed = 0, stopped = "";
+    for (let i = 0; i < toRead.length && !stopped && viewer.isActive(); i += AT_ONCE) {
+      setProgress(`Reading ${Math.min(i + AT_ONCE, toRead.length)} of ${toRead.length}…`);
+      await viewer.run((client) => client.action(api.companyBasics.read, { accountIds: toRead.slice(i, i + AT_ONCE) }), (rows) => {
+        failed += rows.filter((r) => r.failed).length;
+        found.push(...rows.flatMap((r) => r.facts.map((fact) => ({ id: r.id, name: r.name, fact }))));
+        // A failed read may pass next time, so it stays on offer.
+        setTried((seen) => new Set([...seen, ...rows.filter((r) => !r.failed).map((r) => r.id)]));
+      }, (cause) => { stopped = getErrorMessage(cause); });
+    }
+    setProgress("");
+    setFound((before) => [...before, ...found]);
+    setResult([stopped, failed ? `${plural(failed, "website", "websites")} couldn't be read; try again.` : "", found.length || failed || stopped ? "" : "Their websites don't say."].filter(Boolean).join(" "));
+  }
+
+  async function save() {
+    const keep = found.filter((f) => !dropped.has(f));
+    const accounts = [...Map.groupBy(keep, (f) => f.id)].map(([id, rows]) => ({ id, facts: rows.map((r) => r.fact) }));
+    let saved = 0, kept = 0, stopped = "";
+    for (let i = 0; i < accounts.length && !stopped && viewer.isActive(); i += AT_ONCE) {
+      setProgress(`Saving ${Math.min(i + AT_ONCE, accounts.length)} of ${accounts.length}…`);
+      const batch = accounts.slice(i, i + AT_ONCE);
+      await viewer.run((client) => client.action(api.companyBasics.save, { accounts: batch }), (done) => {
+        saved += done.saved;
+        kept += done.kept;
+        setFound((before) => before.filter((f) => !batch.some((b) => b.id === f.id)));
+      }, (cause) => { stopped = getErrorMessage(cause); });
+    }
+    setProgress("");
+    if (!stopped) setFound([]);
+    setResult([`Saved ${plural(saved, "value", "values")}.`, kept ? `${kept} had been filled meanwhile and stayed as they were.` : "", stopped].filter(Boolean).join(" "));
+    onFilled();
+  }
+
+  return (
+    <Box title={gaps.ranked ? `${gaps.ranked.toLocaleString()} of ${plural(gaps.total, "account", "accounts")} ranked` : outside ? "None of these accounts match your ideal customer profile" : "None of these accounts can be ranked yet"} folded={gaps.ranked > 0 && !progress && !result && !found.length}>
+      <p>An account is ranked once everything your <Link href="/dashboard/icps" className={link}>ideal customer profile</Link> checks is known and matches.</p>
+      {outside && <p>Nothing is missing on {gaps.ranked ? "the others" : "these"}: their industry, size or country isn&apos;t one it is for. If one of them is a good customer, <Link href="/dashboard/icps" className={link}>widen the profile</Link>; otherwise add accounts that fit it.</p>}
+      {missing.length > 0 && (
+        <div className="space-y-2">
+          <p><span className="font-medium text-foreground">Missing:</span> {missing.map((key) => `${NAMES[key]} on ${plural(gaps.missing[key]!, "account", "accounts")}`).join(", ")}.</p>
+          <p>
+            Add a CSV with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
+            {toRead.length > 0 && (chatgpt?.status === "connected" ? " Or have ChatGPT read their websites on your plan." : <> Or <Link href="/dashboard/integrations/chatgpt" className={link}>connect your ChatGPT plan</Link> to read it from their websites.</>)}
+            {tried.size > 0 && !toRead.length && " Their websites have been read, so add what is left by CSV or on the account's page."}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {toRead.length > 0 && !found.length && !progress && chatgpt?.status === "connected" && (
+              <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}</button>
+            )}
+            {progress && <span role="status" className="inline-flex items-center gap-1.5 text-xs"><Loader2 className="size-3 motion-safe:animate-spin" /> {progress}</span>}
+            <button type="button" className={btn} onClick={onAdd}>Add a CSV</button>
+          </div>
+        </div>
+      )}
+      {found.length > 0 && !progress && (
+        <div className="space-y-2" data-testid="website-facts">
+          <p className="font-medium text-foreground">Check what their websites say. Nothing is saved yet.</p>
+          <ul className="max-h-80 divide-y divide-border overflow-y-auto border border-border">
+            {found.map((f) => (
+              <li key={`${f.id}:${f.fact.attribute}`}>
+                <label className="flex items-start gap-2 px-3 py-2">
+                  <input type="checkbox" className="mt-1" checked={!dropped.has(f)} onChange={() => setDropped((d) => { const next = new Set(d); if (!next.delete(f)) next.add(f); return next; })} />
+                  <span className="min-w-0 break-words">
+                    <span className="font-medium text-foreground">{f.name}: {NAMES[f.fact.attribute]} <span className="capitalize">{typeof f.fact.value === "number" ? f.fact.value.toLocaleString() : f.fact.value}</span></span>
+                    <br />“{f.fact.quote}” <a href={f.fact.sourceUrl} target="_blank" rel="noreferrer" className={link}>{new URL(f.fact.sourceUrl).hostname.replace(/^www\./, "")}</a>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={btn} disabled={found.every((f) => dropped.has(f))} onClick={() => void save()}>Save {plural(found.filter((f) => !dropped.has(f)).length, "value", "values")}</button>
+            <button type="button" className={btn} onClick={() => setFound([])}>Discard</button>
+          </div>
+        </div>
+      )}
+      {result && <p role="status" className="text-foreground">{result}</p>}
+      {gaps.buyers.map((b) => (
+        <p key={b.name}>
+          <span className="font-medium text-foreground">{plural(b.accounts, "account matches", "accounts match")} {b.name}&apos;s market, but {b.accounts === 1 ? "has" : "have"} nobody who matches its buyer</span> ({buyersPhrase(b.persona)}){b.custom ? ", or no answer yet for its AI fields" : ""}.{" "}
+          Under <Link href="/dashboard/contacts" className={link}>People</Link>, add a CSV with name, title, email and company website, or add one person on the account&apos;s page.
+        </p>
+      ))}
+    </Box>
+  );
+}
+
+function Box({ title, folded = false, children }: { title: string; folded?: boolean; children: React.ReactNode }) {
+  const body = <div className="mt-2 space-y-2 text-muted-foreground">{children}</div>;
+  return (
+    <section className="mb-4 border border-border bg-card px-4 py-3 text-sm" data-testid="ranking-gaps">
+      {folded ? <details><summary className="cursor-pointer font-medium">{title}</summary>{body}</details> : <><h2 className="font-medium">{title}</h2>{body}</>}
+    </section>
+  );
+}

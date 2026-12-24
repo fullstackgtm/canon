@@ -9,7 +9,8 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, memberInOrg, requireUser } from "./lib";
+import { needsChatgpt } from "./chatgptAuth";
 import { can } from "./lib/capabilities";
 import { readIcps } from "./lib/icpsInterface";
 import { interfaceOwner } from "./lib/modules/interfaceOwnership";
@@ -34,18 +35,28 @@ async function domainFor(ctx: QueryCtx, user: Doc<"users">) {
   return resolveWorkspaceDomain({ stored: org, researchDomain: session?.domain, email: user.email });
 }
 
-/** What the suggestion card shows: the latest suggestion, the domain it would start from, and whether the caller may act. */
+/** The workspace's name and website, for an email drafted in a member's name (emailDraftActions.ts). */
+export const sellerOf = internalQuery({
+  args: { userId: v.id("users"), orgId: v.id("organizations") },
+  handler: async (ctx, { userId, orgId }): Promise<{ name: string; domain: string | null } | null> => {
+    const user = await memberInOrg(ctx, userId, orgId);
+    const org = user && await ctx.db.get(user.orgId);
+    return org ? { name: org.name, domain: (await domainFor(ctx, user))?.domain ?? null } : null;
+  },
+});
+
+/** What the suggestion card shows: the latest suggestion, the domain it would start from, whether the caller may act, and whether they must connect ChatGPT first. */
 export const current = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const [row, domain, icps, moduleOwned] = await Promise.all([latest(ctx, user.orgId), domainFor(ctx, user), readIcps(ctx, user.orgId), interfaceOwner(ctx, user.orgId)]);
+    const [row, domain, icps, moduleOwned, noModel] = await Promise.all([latest(ctx, user.orgId), domainFor(ctx, user), readIcps(ctx, user.orgId), interfaceOwner(ctx, user.orgId), needsChatgpt(ctx, user._id)]);
     const suggestion = row && {
       _id: row._id, domain: row.domain, status: row.status, name: row.name, summary: row.summary, spec: row.spec, error: row.error, icpId: row.icpId, updatedAt: row.updatedAt,
       stale: row.status === "running" && Date.now() - row.updatedAt > STALE_RUNNING_MS,
     };
-    return { suggestion, domain, hasIcps: icps.length > 0, canEdit: !moduleOwned && mayEdit(user) };
+    return { suggestion, domain, hasIcps: icps.length > 0, canEdit: !moduleOwned && mayEdit(user), needsChatgpt: noModel };
   },
 });
 
@@ -63,7 +74,8 @@ export const request = mutation({
     const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
     if (session?.icp && session.icpSource !== "heuristic") return null;
     const resolved = await domainFor(ctx, user);
-    if (!resolved) return null;
+    // Without a model it could only fail: the card has them connect ChatGPT first.
+    if (!resolved || await needsChatgpt(ctx, user._id)) return null;
     const domain = resolved.domain;
     // Store the domain this suggestion starts from, so every admin's page open asks about the same one.
     if (!resolved.stored) await ctx.db.patch(user.orgId, { domain, domainSource: resolved.source });

@@ -120,7 +120,7 @@ function isHomepage(url: string): boolean {
  * abandoned research doesn't keep spending. The account counts as an error
  * and a later run retries it.
  */
-function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {

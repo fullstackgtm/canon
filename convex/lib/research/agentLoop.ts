@@ -243,7 +243,7 @@ export function pageAllowances(lengths: readonly number[]): number[] {
   return out;
 }
 
-function trimPages(pages: readonly FetchedPage[]): string {
+export function trimPages(pages: readonly FetchedPage[]): string {
   const allow = pageAllowances(pages.map((p) => p.text.length));
   return pages.map((p, i) => {
     const text = p.text.slice(0, allow[i]);
@@ -570,7 +570,7 @@ function judgeInference(value: FactValue, step: Step, pages: readonly FetchedPag
   if (!items.length || items.some((e) => !e.page)) return { status: "no_evidence", reason: "An inferred answer's quotes aren't all word for word in pages read." };
   // About a person, one quote must place them at this company: it names them and the company (or comes from the
   // company's own site), or it comes from their own profile. A namesake's page names them but not the company.
-  if (person && !items.some((e) => person.ownPages.includes(e.page!.url) || (namesPerson(e.quote, person.name) && atCompany(e.quote, e.page!.url, company)))) {
+  if (person && !items.some((e) => person.ownPages.includes(e.page!.url) || (namesPerson(e.quote, person.name) && aboutCompany(e.quote, e.page!.url, company)))) {
     return { status: "no_evidence", reason: "No quote places this person at this company." };
   }
   const confidence = typeof step.confidence === "number" && Number.isFinite(step.confidence) ? Math.min(1, Math.max(0, step.confidence)) : 0.5;
@@ -644,7 +644,7 @@ function lastMatch(want: readonly string[], words: readonly string[], from: numb
 }
 
 /** Whether a quote is about this company: it names it (its brand's first word will do: "Example" for Example Buyer Software), or the page is the company's own. */
-function atCompany(quote: string, url: string, company: Subject): boolean {
+export function aboutCompany(quote: string, url: string, company: Subject): boolean {
   let host = "";
   try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* not a URL: no host */ }
   if (host && (host === company.domain || host.endsWith(`.${company.domain}`))) return true;

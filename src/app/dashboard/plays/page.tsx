@@ -71,7 +71,10 @@ export default function PlaysPage() {
   return (
     <ViewFrame title="Plays" description="Review qualification, stage reads and open concerns across the pipeline. Open a deal to work its plan.">
       {rows === null ? <LoadingRows /> : rows.length === 0 ? (
-        <EmptyState icon={Crosshair} title="No plays yet" description="A deal gets a play the first time you set its window, research its account or plan a touch on its page." />
+        dealPage?.hasPlays === false ? (
+          <EmptyState icon={Crosshair} title="Plays are off" description="Your deals open on a plain page with no plays. To plan touches and track a decision window, switch to a deal page that has them, such as Enterprise multi-touch deal, in Customization."
+            action={{ label: "Open Customization", href: "/dashboard/customization" }} />
+        ) : <EmptyState icon={Crosshair} title="No plays yet" description="A deal gets a play the first time you set its window, research its account or plan a touch on its page." />
       ) : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-muted-foreground">

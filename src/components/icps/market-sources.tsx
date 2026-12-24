@@ -74,5 +74,5 @@ function MarketSourcesEnabled() {
 }
 
 export function MarketSources() {
-  return <IntegrationGate feature="treg" note><MarketSourcesEnabled /></IntegrationGate>;
+  return <IntegrationGate feature="treg"><MarketSourcesEnabled /></IntegrationGate>;
 }

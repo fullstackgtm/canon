@@ -4,6 +4,7 @@ import { internalMutation, internalQuery, mutation, query } from "./_generated/s
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
+import { integrationEnabled } from "./lib/integrationsAvailable";
 
 /**
  * Per-user "Sign in with ChatGPT" state. The device-code dance and token
@@ -21,6 +22,16 @@ async function rowFor(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
 
 // Older polls stored this message as a permanent error when the code expired.
 const expiredCodeError = "The sign-in code expired before it was approved. Start again.";
+
+/** The member's own ChatGPT plan is connected. */
+export async function chatgptConnected(ctx: QueryCtx, userId: Id<"users">) {
+  return integrationEnabled("chatgpt") && (await rowFor(ctx, userId))?.status === "connected";
+}
+
+/** Nothing here can run a model for this member until they connect ChatGPT: the deployment has no key of its own. */
+export async function needsChatgpt(ctx: QueryCtx, userId: Id<"users">) {
+  return integrationEnabled("chatgpt") && !integrationEnabled("openrouter") && !(await chatgptConnected(ctx, userId));
+}
 
 export const status = query({
   args: {},
