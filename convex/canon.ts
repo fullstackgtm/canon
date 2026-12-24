@@ -241,12 +241,14 @@ export async function readDealDef(ctx: QueryCtx, orgId: Id<"organizations">) {
 /**
  * The org's deal definition. A stage a CRM or a person writes is registered
  * as one of the org's stage options first: the CRM is the system of record
- * for its pipeline's stage names, so its values are never rejected.
+ * for its pipeline's stage names, so its values are never rejected. A `past`
+ * value the deal no longer holds is accepted without turning a removed or archived stage back on.
  */
-export async function dealDef(ctx: MutationCtx, orgId: Id<"organizations">, stage?: unknown): Promise<ResolvedObjectDef> {
+export async function dealDef(ctx: MutationCtx, orgId: Id<"organizations">, stage?: unknown, past = false): Promise<ResolvedObjectDef> {
   const { row, ext } = await readDealDef(ctx, orgId);
   const next = typeof stage === "string" && stage.trim() ? withPicklistOption(STANDARD_OBJECTS.deal, ext, "stage", stage) : null;
-  if (next) {
+  const staysOff = past && ext?.picklistOptions?.stage?.some((o) => o.value === stage);
+  if (next && !staysOff) {
     const picklistOptions = storedShape(next.picklistOptions ?? {});
     if (row) await ctx.db.patch(row._id, { picklistOptions, updatedAt: Date.now() });
     else await ctx.db.insert("objectDefs", { orgId, apiName: "deal", registryVersion: next.registryVersion, customFields: [], picklistOptions, updatedAt: Date.now() });
@@ -298,7 +300,7 @@ export async function saveDealValues(
   // A CRM's own write (not a person taking its value) always wins the fields an admin set to follow it.
   const follows = (source.kind === "salesforce" || source.kind === "hubspot") && !source.takenBy ? await transactionFollows(ctx, deal.orgId, source.kind) : null;
   const out = await writeDeal(dealStores(ctx), {
-    orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage), dealId: deal._id, streamId: entityId,
+    orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage, isHistoricalSource(source)), dealId: deal._id, streamId: entityId,
     source, values, now: opts.now ?? Date.now(), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.creates ? { creates: opts.creates } : {}),
     ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}),
     ...(follows?.size ? { crmFollows: (group: string) => follows.has(group) } : {}),
@@ -374,9 +376,11 @@ async function mirrorDealDecisions(ctx: MutationCtx, decided: readonly StoredFac
   for (const [entityId, facts] of byEntity) {
     const target = await dealOfEntity(ctx, entityId);
     if (!target) continue;
-    await mirrorDecisions(dealStores(ctx), {
+    const patch = await mirrorDecisions(dealStores(ctx), {
       orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), dealId: target.deal._id, streamId: entityId, decided: facts, decider, at,
     });
+    // A proposal can name a stage removed since: the deal is in it now, so it returns to its pipeline rather than hide the deal.
+    if (typeof patch.stage === "string") await dealDef(ctx, target.deal.orgId, patch.stage);
   }
 }
 

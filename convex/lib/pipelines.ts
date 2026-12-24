@@ -248,6 +248,7 @@ function slug(label: string, taken: ReadonlySet<string>): string {
 /**
  * Check a pipeline save against the org's stages and pipelines, and return
  * the stage options and pipeline rows to write. Omissions must match explicit removals.
+ * A new stage named as one removed from this pipeline is that stage again.
  * The first save stores the virtual default, so it stays the default.
  */
 export function planPipelineSave(options: readonly PicklistOption[], stored: readonly StoredPipeline[], input: PipelineInput): PipelinePlan {
@@ -258,6 +259,7 @@ export function planPipelineSave(options: readonly PicklistOption[], stored: rea
   const target = input.target.kind === "new" ? null : pipelines.find((p) => p.id === (input.target as { id: string | null }).id);
   if (input.target.kind === "existing" && !target) return { ok: false, error: "That pipeline no longer exists" };
 
+  const previous = stored.find((p) => p.id === target?.id);
   const nextOptions = [...options];
   const taken = new Set(options.map((o) => o.value));
   const seen = new Set<string>();
@@ -268,9 +270,18 @@ export function planPipelineSave(options: readonly PicklistOption[], stored: rea
     if (!Number.isInteger(s.probability) || s.probability < 0 || s.probability > 100) return { ok: false, error: `${label}: probability is a whole number from 0 to 100` };
     let value = s.value;
     if (value === null) {
-      value = slug(label, taken);
+      const back = nextOptions.findIndex((o) => {
+        if (!o.removedFromPipeline || o.label.toLowerCase() !== label.toLowerCase()) return false;
+        const holder = stored.find((p) => p.stages.some((held) => held.value === o.value));
+        return holder ? holder.id === target?.id : target?.isDefault === true;
+      });
+      value = back < 0 ? slug(label, taken) : nextOptions[back].value;
       taken.add(value);
-      nextOptions.push({ value, label, active: true });
+      if (back < 0) nextOptions.push({ value, label, active: true });
+      else {
+        nextOptions[back] = { ...nextOptions[back], label, active: true };
+        delete nextOptions[back].removedFromPipeline;
+      }
     } else {
       const owner = stageOf(pipelines, value)?.pipeline;
       if (!owner) return { ok: false, error: `${label} is not a stage` };
@@ -289,15 +300,15 @@ export function planPipelineSave(options: readonly PicklistOption[], stored: rea
   }
   if (removed.size) {
     if (!nextOptions.some((o) => seen.has(o.value) && o.active)) return { ok: false, error: "Keep at least one active stage." };
-    if (stored.some((p) => p.id !== target?.id && p.stages.some((s) => removed.has(s.value)))) {
-      return { ok: false, error: "Another pipeline also uses this stage." };
+    for (const s of dropped) {
+      const other = stored.find((p) => p.id !== target?.id && p.stages.some((held) => held.value === s.value));
+      if (other) return { ok: false, error: `${other.name} also uses ${s.label}.` };
     }
     for (const [i, option] of nextOptions.entries()) {
       if (removed.has(option.value)) nextOptions[i] = { ...option, active: false, removedFromPipeline: true };
     }
   }
 
-  const previous = stored.find((p) => p.id === target?.id);
   if (previous) {
     const retired = new Set(nextOptions.filter((o) => o.removedFromPipeline).map((o) => o.value));
     stages.push(...previous.stages.filter((s) => retired.has(s.value)));

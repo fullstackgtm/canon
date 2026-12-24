@@ -630,14 +630,17 @@ export function indexObjectDef(def: ObjectDef): ResolvedObjectDef {
 /**
  * The option a free-text value names, ignoring case, spaces and punctuation: a CRM's
  * `Closed Won` or `closedwon` is the `closed_won` option, not a second stage beside it.
- * The value itself when it is already an option's value, else null.
+ * The value itself when it is already an option's value, else null. A stage removed from its
+ * pipeline is matched as it was before, so removing it never sends a CRM's value to another
+ * pipeline's stage of the same name.
  */
 export function matchPicklistOption(options: readonly PicklistOption[], raw: string): string | null {
-  if (options.some((o) => o.value === raw && o.active)) return raw;
+  const known = options.filter((o) => o.active || o.removedFromPipeline);
+  if (known.some((o) => o.value === raw)) return raw;
   const key = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
   const wanted = key(raw);
   if (!wanted) return null;
-  return options.find((o) => o.active && key(o.value) === wanted)?.value ?? options.find((o) => o.active && key(o.label) === wanted)?.value ?? null;
+  return known.find((o) => key(o.value) === wanted)?.value ?? known.find((o) => key(o.label) === wanted)?.value ?? null;
 }
 
 /**

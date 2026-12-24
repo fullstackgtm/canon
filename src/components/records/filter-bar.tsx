@@ -43,7 +43,9 @@ function ValueInput({ filter, column, field, team, day, onChange }: {
   if (NO_VALUE.includes(filter.op)) return null;
   const label = `${column.field} value`;
   // An owner's choices are the team.
-  const options = field && "options" in field ? field.options : field?.type === "user" ? (team ?? []).map((u) => ({ value: u._id, label: u.name })) : null;
+  const picked = [filter.value].flat();
+  // A stage removed from its pipeline holds no deals, so it is offered only where a saved filter already names it.
+  const options = field && "options" in field ? field.options.filter((o) => !o.removedFromPipeline || picked.includes(o.value)) : field?.type === "user" ? (team ?? []).map((u) => ({ value: u._id, label: u.name })) : null;
   if (LIST_OPS.includes(filter.op)) {
     const chosen = new Set(Array.isArray(filter.value) ? filter.value.map(String) : []);
     if (options) {

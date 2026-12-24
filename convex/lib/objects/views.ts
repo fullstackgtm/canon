@@ -57,7 +57,7 @@ export function normalizeViewSpec<S extends Pick<ViewSpecShape, "layout" | "grou
  */
 export const BOARD_FIELD_TYPES: readonly string[] = ["picklist", "user", "checkbox"];
 
-type BoardField = { type: string; label: string; options?: ReadonlyArray<{ value: string; label: string; active: boolean }> };
+type BoardField = { type: string; label: string; options?: ReadonlyArray<{ value: string; label: string; active: boolean; removedFromPipeline?: boolean }> };
 type Member = { _id: string; name: string; isActive?: boolean };
 
 /** One board column: the group key it holds (null for records with no value), its label, and whether a card can be dropped into it. */
@@ -65,13 +65,13 @@ export type BoardColumnOf = { key: Scalar | null; label: string; accepts: boolea
 
 /**
  * A board's columns, in the field's own order: every picklist option (an inactive one holds its records but takes
- * no drops), every active member for a user field (in the given order), yes then no, then "No <field>" (a yes/no field's "Not set"). A key the
+ * no drops; a removed deal stage shows only when a record holds it), every active member for a user field (in the given order), yes then no, then "No <field>" (a yes/no field's "Not set"). A key the
  * records hold that is none of these (a removed option, a former member) gets a column after them that takes no
  * drops, so no record drops off the board.
  */
 export function boardColumns(field: BoardField, members: readonly Member[], seen: ReadonlyArray<Scalar | null> = []): BoardColumnOf[] {
   const defined: BoardColumnOf[] =
-    field.type === "picklist" ? (field.options ?? []).map((o) => ({ key: o.value, label: o.active ? o.label : `${o.label} (inactive)`, accepts: o.active }))
+    field.type === "picklist" ? (field.options ?? []).filter((o) => !o.removedFromPipeline || seen.includes(o.value)).map((o) => ({ key: o.value, label: o.active ? o.label : `${o.label} (inactive)`, accepts: o.active }))
     : field.type === "user" ? members.filter((m) => m.isActive !== false).map((m) => ({ key: m._id, label: m.name, accepts: true }))
     : field.type === "checkbox" ? [{ key: true, label: "Yes", accepts: true }, { key: false, label: "No", accepts: true }]
     : [];

@@ -5,7 +5,7 @@ import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, logDataModelChange } from "./lib";
 import { accessFor, visibleDeals } from "./permissions";
 import { canReadDealMoney, fieldLevel, permissionOf, seesEveryRecord } from "./lib/access";
-import { planPipelineSave, resolvePipelines, totalDealMoney, type Pipeline, type PipelineInput } from "./lib/pipelines";
+import { planPipelineSave, resolvePipelines, stageOf, totalDealMoney, type Pipeline, type PipelineInput } from "./lib/pipelines";
 import type { Provenance } from "../recipes/templates.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored, toStored } from "./lib/objects/validators";
@@ -79,8 +79,10 @@ export const save = mutation({
       }
     }
     const target = args.pipelineId === null ? { kind: "new" as const } : { kind: "existing" as const, id: args.pipelineId === "default" ? null : args.pipelineId };
+    const before = args.removedStages?.length ? await orgPipelines(ctx, user.orgId) : [];
     await savePipeline(ctx, user.orgId, { target, name: args.name, stages: args.stages, removedStages: args.removedStages });
-    await logDataModelChange(ctx, user, { object: "deal", kind: "pipeline_saved", summary: `Saved pipeline ${args.name.trim()}` });
+    const removed = (args.removedStages ?? []).map((value) => stageOf(before, value)?.stage.label ?? value);
+    await logDataModelChange(ctx, user, { object: "deal", kind: "pipeline_saved", summary: `Saved pipeline ${args.name.trim()}${removed.length ? `. Removed ${removed.join(", ")}` : ""}` });
     return null;
   },
 });
@@ -90,13 +92,12 @@ export async function savePipeline(ctx: MutationCtx, orgId: Id<"organizations">,
   const { defRow, ext, options, stored } = await readState(ctx, orgId);
   const plan = planPipelineSave(options, stored, input);
   if (!plan.ok) throw new ConvexError(plan.error);
+  const occupied: string[] = [];
   for (const value of input.removedStages ?? []) {
     const deal = await ctx.db.query("deals").withIndex("by_orgId_stage_archivedAt", (q) => q.eq("orgId", orgId).eq("stage", value)).first();
-    if (deal) {
-      const label = options.find((o) => o.value === value)?.label;
-      throw new ConvexError(`Undo removal of ${label}. A deal still uses this stage. Archived deals count too.`);
-    }
+    if (deal) occupied.push(options.find((o) => o.value === value)?.label ?? value);
   }
+  if (occupied.length) throw new ConvexError(`Undo removal of ${occupied.join(", ")}. Deals still use ${occupied.length > 1 ? "these stages" : "this stage"}. Archived deals count too.`);
   const picklistOptions = toStored({ ...ext?.picklistOptions, stage: plan.options });
   if (defRow) await ctx.db.patch(defRow._id, { picklistOptions, updatedAt: Date.now() });
   else await ctx.db.insert("objectDefs", { orgId, apiName: "deal", registryVersion: 0, customFields: [], picklistOptions, updatedAt: Date.now() });
