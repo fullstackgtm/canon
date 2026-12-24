@@ -304,7 +304,7 @@ export const candidates = internalQuery({
 
 export const advance = internalMutation({
   args: { ...runArgs, wrap: v.boolean(), cursor: v.optional(v.string()), retry: v.boolean(), after: v.optional(v.object({ id: v.string(), fit: v.number() })),
-    outcome: v.optional(v.union(v.literal("failed"), v.literal("miss"))), more: v.optional(v.boolean()) },
+    outcome: v.optional(v.union(v.literal("failed"), v.literal("miss"), v.literal("undecided"))), more: v.optional(v.boolean()) },
   handler: async (ctx, { orgId, startedAt, outcome, more, wrap, ...scan }) => {
     const org = await ctx.db.get(orgId);
     let run = org && current(org, startedAt);
@@ -312,7 +312,8 @@ export const advance = internalMutation({
     if (outcome && scan.after) {
       const prior = await attempt(ctx, orgId, scan.after.id);
       if (!prior || prior.at < startedAt || prior.outcome !== "failed") return false;
-      await ctx.db.patch(prior._id, { outcome, at: Date.now() });
+      // The checker answered but hasn't decided yet: worth another try in a week, and no sign of an outage.
+      await ctx.db.patch(prior._id, { outcome: outcome === "undecided" ? "failed" : outcome, at: Date.now() });
       run = { ...run, failures: outcome === "failed" ? (run.failures ?? 0) + 1 : 0 };
       if (!await owner(ctx, org, run)) return false;
     }
@@ -362,7 +363,7 @@ export const scan = internalAction({
       const deadline = Date.now() + 4 * 60_000;
       for (const row of rows) {
         if (!ready.has(row.id) || !row.accountId) continue;
-        let outcome: "miss" | "failed" | undefined, called = false, checked = false, done = false;
+        let outcome: "miss" | "failed" | "undecided" | undefined, called = false, checked = false, done = false;
         try {
           const result = await findEmailAs(ctx, caller, { accountId: row.accountId, contactId: row.id }, {
             maxCredits: EMAIL_LOOKUP_CREDIT_CAP, mark: { ruleId: "nightly-email", depth: 1 },
@@ -375,7 +376,7 @@ export const scan = internalAction({
               return allowed.reservationId ?? null;
             } },
           });
-          if (result.status === "not_found") outcome = "miss";
+          if (result.status === "not_found") outcome = result.emailStatus === "not_checked" ? "undecided" : "miss";
           if (result.status === "limit_reached") {
             await ctx.runMutation(internal.nightlyEmails.finish, { ...run, reason: result.message });
             return;

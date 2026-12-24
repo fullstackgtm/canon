@@ -144,8 +144,8 @@ export type RecordClient = {
   moduleAggregate(ws: string, body: ModuleAggregateRequest): Promise<AggregateResponse>;
   /** IDs and reasons from the workspace register, for system module calls only. */
   matchInbound(ws: string, input: InboundMatchInput): Promise<InboundMatch>;
-  /** One snapshot of the register, its references and the projection positions (service 1.68.0). */
-  automaticDuplicates?(ws: string, request: { mode: "scan"; ids?: string[] }): Promise<AutomaticScan | null>;
+  /** One snapshot of the register, its references and the projection positions (service 1.71.0). */
+  automaticDuplicates?(ws: string, request: { mode: "scan"; ids?: string[]; offset?: number; listed?: string[] }): Promise<AutomaticScan | null>;
   /** Candidate duplicate groups over the live register, strongest first (service 1.24.0). `total` counts every group, `groups` the first `limit`. */
   /** `scope` (1.29.0): candidates among the records a caller sees only. */
   listDuplicates(ws: string, object: RegisterObject, limit: number, scope?: { field: "ownerId"; owners: string[]; unowned: boolean }): Promise<{ groups: DuplicateGroup[]; total: number }>;
@@ -1169,7 +1169,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return (await call<InboundMatch>(`${w(ws)}/match/inbound`, ws, input))!;
     },
     automaticDuplicates: async (ws, automatic) => {
-      if (!atLeastVersion(await contractVersion(), "1.68.0")) throw new Error("Automatic merges need record service 1.68.0 or newer.");
+      // A scan asks which version runs now. Its rechecks by id work the same on every version since 1.68.0.
+      const version = await contractVersion(!automatic.ids);
+      if (!version) throw new Error("Record service unavailable");
+      if (!atLeastVersion(version, "1.71.0")) throw new ConvexError("Automatic merges need record service 1.71.0 or newer. Nothing merged.");
       return call<AutomaticScan>(`${w(ws)}/register/contact/duplicates`, ws, { automatic }, true, undefined, "never");
     },
     async existingProfiles(ws, profiles) {

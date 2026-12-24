@@ -74,7 +74,7 @@ const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentC
     await update?.();
     if (name.startsWith("Fail")) throw new Error("provider unavailable");
     return Response.json({ data: name.startsWith("Miss") ? {} : {
-      email: name === "Root" ? "buyer@mail.other.org" : name.toLowerCase() + "7@example.com", verification: { status: name === "Unsure" ? "accept_all" : "valid" },
+      email: name === "Root" ? "buyer@mail.other.org" : name.toLowerCase() + "7@example.com", verification: { status: name.startsWith("Unsure") ? "accept_all" : "valid" },
     } });
   },
 });
@@ -577,6 +577,17 @@ test("only an actual verification uses check money and pending verification is a
   await drain();
   assert.equal(db.rows("moduleRateLimits").find(r => String(r.key).startsWith("lookup:shared:"))?.count, 29);
   assert.deepEqual(db.rows("nightlyEmailAttempts").map(r => r.outcome), ["miss", "failed"]);
+});
+
+test("addresses the checker is still deciding on don't stop the night as failures do", async () => {
+  for (const [name, reached] of [["Unsure", true], ["Fail", false]] as const) {
+    const { db, start, drain } = setup([name + "A", name + "B", name + "C", "Zoe"]);
+    await start();
+    const { lastRun } = await drain();
+    assert.equal(calls.includes("Zoe"), reached);
+    assert.equal(lastRun.reason, reached ? "No more eligible people tonight." : "Three searches failed in a row.");
+    assert.deepEqual(db.rows("nightlyEmailAttempts").map(r => r.outcome), ["failed", "failed", "failed", ...reached ? ["saved"] : []]);
+  }
 });
 
 test("a new buyer above a partial page comes before due retries", async () => {

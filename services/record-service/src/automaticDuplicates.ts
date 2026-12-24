@@ -4,6 +4,7 @@ import { findDuplicates } from "./core/objects/duplicates.ts";
 import { duplicatesIn } from "./duplicates.ts";
 import { ident, rowTable } from "./projection.ts";
 import { buildsOf, throughOf } from "./projector.ts";
+import type { DuplicatesBody } from "./contract.ts";
 import type { Workspace } from "./workspace.ts";
 
 // The projector commits all objects and the shard cursor together. A mirrored object
@@ -38,12 +39,13 @@ async function references(c: DuckDBConnection, people: { id: string; stream: str
   return linked;
 }
 
-export async function automaticDuplicates(w: Workspace, { ids }: { mode: "scan"; ids?: string[] }) {
+export async function automaticDuplicates(w: Workspace, request: NonNullable<DuplicatesBody["automatic"]>) {
+  const { ids } = request;
   return w.snapshot(async c => {
     const people = Number((await one(c, "SELECT count(*) AS n FROM contacts WHERE deletedAt IS NULL"))!.n);
-    const scan = ids ? null : await duplicatesIn(c, "contact", 200);
+    const scan = ids ? null : await duplicatesIn(c, "contact", 200, undefined, request);
     const wanted = ids ?? scan!.groups.flatMap(g => g.members.map(m => m.id));
-    if (!wanted.length) return { people, total: 0, groups: [] };
+    if (!wanted.length) return { people, total: scan?.total ?? 0, groups: [] };
     const rows = await all(c, `WITH history AS (
         SELECT id, min(ts) AS born, list(DISTINCT origin) AS origins
         FROM changes WHERE object = 'contact' AND id IN (${wanted.map(lit)}) GROUP BY id)

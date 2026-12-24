@@ -94,7 +94,9 @@ export const start = internalMutation({
         (state.run && Math.floor(state.run.startedAt / day) >= Math.floor(startedAt / day))) return;
     state.run = { startedAt, phase: "scan", merged: 0, failed: 0, skipped: 0, partial: false };
     await saveMergeState(ctx, orgId, state);
-    await ctx.scheduler.runAfter(0, internal.nightlyMerges.scan, { orgId, startedAt });
+    await ctx.scheduler.runAfter(0, internal.nightlyMerges.scan, {
+      orgId, startedAt, offset: state.offset, listed: state.notice?.plans.map(p => p.survivorId),
+    });
     await ctx.scheduler.runAfter(timeout, internal.nightlyMerges.finish, { orgId, startedAt, reason: "The run timed out." });
   },
 });
@@ -140,7 +142,7 @@ export const candidate = internalQuery({
 
 const counts = { failed: v.number(), skipped: v.number(), lastSkip: v.optional(v.string()) };
 export const admit = internalMutation({
-  args: { ...runArgs, ...counts, plans: v.array(plan), people: v.number(), partial: v.boolean() },
+  args: { ...runArgs, ...counts, plans: v.array(plan), people: v.number(), partial: v.boolean(), nextOffset: v.optional(v.number()) },
   handler: async (ctx, a): Promise<Plan[] | null> => {
     const active = await current(ctx, a.orgId, a.startedAt);
     if (!active || active.run.phase !== "scan") return null;
@@ -173,6 +175,7 @@ export const admit = internalMutation({
         reason = "Waiting for the three-day review.";
       } else reason = "No admin could receive the notice.";
     }
+    if (!listed && (state.notice?.plans.length ?? 0) === waiting.length) state.offset = a.nextOffset;
     state.run = reason || !state.notice ? done(run, reason) : { ...run, phase: "merge", remaining: waiting.map(key) };
     await saveMergeState(ctx, a.orgId, state);
     return reason ? [] : plans;
@@ -217,7 +220,7 @@ export const referencesPage = internalQuery({
   args: { orgId: v.id("organizations"), ids: v.array(v.string()), cursor: v.union(v.string(), v.null()),
     source: v.union(v.literal("docs"), v.literal("held"), v.literal("jobs")) },
   handler: async (ctx, { orgId, ids, cursor, source }) => {
-    const options = { cursor, numItems: 1000, maximumBytesRead: 4 * 1024 * 1024 };
+    const options = { cursor, numItems: 2000, maximumBytesRead: 4 * 1024 * 1024 };
     if (source === "docs") return checkPersonReferences(ctx, orgId, options, ids);
     if (source === "jobs") return checkJobReferences(ctx, orgId, options, ids);
     const { check, linked } = personReferences(ids);
@@ -228,12 +231,13 @@ export const referencesPage = internalQuery({
   },
 });
 
-async function linkedPeople(ctx: ActionCtx, orgId: Org["_id"], ids: string[]) {
+async function linkedPeople(ctx: ActionCtx, orgId: Org["_id"], ids: string[], startedAt: number) {
   const found = new Set<string>();
+  if (!ids.length) return found;
   for (const source of ["docs", "held", "jobs"] as const) {
     let cursor: string | null = null;
-    for (let page = 0; ; page++) {
-      if (page >= 100) throw new ConvexError("This workspace has more module records than one night can check");
+    for (;;) {
+      if (Date.now() - startedAt >= timeout - 2 * 60_000) throw new ConvexError("Canon ran out of time checking module records. Nothing merged.");
       const result: { linked: string[]; isDone: boolean; continueCursor: string } =
         await ctx.runQuery(internal.nightlyMerges.referencesPage, { orgId, ids, cursor, source });
       for (const id of result.linked) found.add(id);
@@ -245,8 +249,8 @@ async function linkedPeople(ctx: ActionCtx, orgId: Org["_id"], ids: string[]) {
 }
 
 export const scan = internalAction({
-  args: runArgs,
-  handler: async (ctx, a): Promise<void> => {
+  args: { ...runArgs, offset: v.optional(v.number()), listed: v.optional(v.array(v.string())) },
+  handler: async (ctx, { offset = 0, listed, ...a }): Promise<void> => {
     const api = internal.nightlyMerges;
     const client = clientFor(ctx);
     const read = client.automaticDuplicates;
@@ -258,24 +262,36 @@ export const scan = internalAction({
     };
     try {
       if (!read) throw new Error("Register unavailable");
-      const batch = await read(a.orgId, { mode: "scan" });
+      const batch = await read(a.orgId, { mode: "scan", offset, listed });
       if (!batch || batch.unchecked) {
         await ctx.runMutation(api.finish, { ...a, reason: batch?.unchecked });
         return;
       }
       if (!Number.isSafeInteger(batch.people) || batch.people < 0 || !Number.isSafeInteger(batch.total) || batch.total < batch.groups.length) throw new Error("Register unavailable");
       type Group = typeof batch.groups[number];
+      const keys = (group: Group) => group.rows.flatMap(row => row.stream ? [row.id, row.stream] : [row.id]);
       const eligible: { group: Group; plan: Plan }[] = [];
+      const ids: string[] = [];
+      let next = offset;
       for (const group of batch.groups) {
         try {
+          // Each module page searches for all these IDs. Leave the next whole group for tomorrow.
+          // An open list has at most 50 groups. All are checked, or an unchanged one could drop off it.
+          const groupIds = keys(group);
+          if (!listed && ids.length + groupIds.length > 400) break;
           const result = await ctx.runQuery(api.candidate, { orgId: a.orgId, json: JSON.stringify(group) });
           if ("reason" in result) skip(result.reason);
-          else eligible.push({ group, plan: result });
+          else {
+            ids.push(...groupIds);
+            eligible.push({ group, plan: result });
+          }
         } catch (e) { failure(e); }
+        next++;
       }
-      const keys = (group: Group) => group.rows.flatMap(row => row.stream ? [row.id, row.stream] : [row.id]);
-      const ids = eligible.flatMap(({ group }) => keys(group));
-      const linked = ids.length ? await linkedPeople(ctx, a.orgId, ids) : new Set<string>();
+      const linked = await linkedPeople(ctx, a.orgId, ids, a.startedAt).catch(e => {
+        if (e instanceof ConvexError) throw e;
+        throw new ConvexError("Could not check every module record. Nothing merged.");
+      });
       const evidence = (group: Group) => JSON.stringify({
         ...group, linked: [...group.linked, ...keys(group).filter(id => linked.has(id))],
       });
@@ -295,7 +311,10 @@ export const scan = internalAction({
           else add(result);
         } catch (e) { failure(e); }
       }
-      const approved: Plan[] | null = await ctx.runMutation(api.admit, { ...a, ...summary, plans, people: batch.people, partial: batch.total > batch.groups.length });
+      const partial = !listed && next < batch.total;
+      const approved: Plan[] | null = await ctx.runMutation(api.admit, {
+        ...a, ...summary, plans, people: batch.people, partial, nextOffset: partial ? next : undefined,
+      });
       if (!approved) return;
       for (let i = approved.length; i < plans.length; i++) skip(later);
       for (const p of approved) {

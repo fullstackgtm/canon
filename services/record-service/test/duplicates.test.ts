@@ -98,3 +98,25 @@ it("keeps Unicode, domain families, secondary emails and same-company names with
   assert.equal(contacts.status, 200, JSON.stringify(contacts.json));
   assert.deepEqual(contacts.json.groups[0].members.map((m: { id: string }) => m.id), ["p", "q", "r"]);
 });
+
+it("returns later groups and can find a listed group outside the current page", async t => {
+  const { app, client } = await startApp();
+  t.after(() => app.shutdown());
+  const ws = client.ws("nightly");
+  await ws.post("provision");
+  await app.registry.with("nightly", w => w.write(c => c.run(`INSERT INTO contacts(id, accountId, fullName, email, source, updatedAt)
+    SELECT 'con_' || (1000+i), 'a', 'Person ' || (i//2), (i//2) || '@example.org', 'test', 1 FROM range(402) AS r(i)`)));
+  const scan = async (page: object) => {
+    const response = await ws.post("register/contact/duplicates", { automatic: { mode: "scan", ...page } });
+    assert.equal(response.status, 200);
+    return response.json;
+  };
+  const first = await scan({});
+  assert.equal(first.groups.length, 200);
+  const last = await scan({ offset: 200 });
+  assert.equal(last.total, 201);
+  assert.equal(last.groups.length, 1);
+  assert.equal(last.groups[0].rows[0].id, "con_1400");
+  const listed = await scan({ listed: ["con_1401"] });
+  assert.deepEqual(listed.groups, last.groups);
+});

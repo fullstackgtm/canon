@@ -142,7 +142,7 @@ test("nothing merges before a list named it, and the lists follow the seven-day 
   })["nightlyMerges.ts"];
   const db = memoryDb({ organizations: [{ _id: orgId }], users: [{ _id: "users:1", isActive: true, name: "Admin", role: "admin", orgId }] });
   const groups = Array.from({ length: 30 }, (_, i) => ({ name: "Anna", survivorId: "a" + i, loserIds: ["b" + i] }));
-  type State = { enabled: boolean; noticedAt?: number; notice?: { after: number; plans: typeof groups }; run: { reason?: string; merged: number } };
+  type State = { enabled: boolean; offset?: number; noticedAt?: number; notice?: { after: number; plans: typeof groups }; run: { reason?: string; merged: number } };
   const id = await db.insert("automaticMergeSettings", { orgId, state: { enabled: true } });
   const state = () => db.rows("automaticMergeSettings")[0].state as State;
   let startedAt = Date.now() - 1000;
@@ -151,7 +151,7 @@ test("nothing merges before a list named it, and the lists follow the seven-day 
     const before = state();
     await db.patch(id, { state: { ...before, notice: before.notice && { ...before.notice, after: Date.now() - 1 - daysOver * 86_400_000 },
       run: { phase: "scan", startedAt: ++startedAt, merged: 0, skipped: 0, failed: 0, partial: false } } });
-    const merged: typeof groups = await nightly.admit.handler({ db }, { orgId, startedAt, plans, people: 1000, skipped: 0, failed, partial: false });
+    const merged: typeof groups = await nightly.admit.handler({ db }, { orgId, startedAt, plans, people: 1000, skipped: 0, failed, partial: true, nextOffset: 200 });
     for (const p of merged) {
       assert.ok(before.notice?.plans.some(l => l.survivorId === p.survivorId));
       await db.insert("recordMerges", { orgId, automaticAt: Date.now(), losers: p.loserIds });
@@ -161,10 +161,12 @@ test("nothing merges before a list named it, and the lists follow the seven-day 
     return [merged.length, state().notice?.plans.length];
   };
   assert.deepEqual(await night(groups), [0, 20]);
+  assert.equal(state().offset, undefined);
   // The admin merged the listed groups by hand. The ten the list had no room for get their own.
   const rest = groups.slice(20);
   assert.deepEqual(await night(rest), [0, undefined]);
   assert.deepEqual(await night(rest), [0, 10]);
+  assert.equal(state().offset, 200);
   assert.deepEqual(await night(rest), [10, undefined]);
   // A single new group in a workspace that merged before is listed as well.
   assert.deepEqual(await night(groups.slice(0, 1)), [0, 1]);
@@ -207,18 +209,19 @@ test("module references include batch members, queued calls and upgrades, confin
 
 test("an incomplete module scan cannot admit a group", async () => {
   const group = { rows: [{ id: "con_a" }, { id: "con_b" }], size: 2, linked: [], through: {} };
+  let now = 0;
   const nightly = loadConvex(["nightlyMerges.ts"], {
     "records.ts": real => ({ ...real, clientFor: () => ({ automaticDuplicates: async () => ({ people: 2, total: 1, groups: [group] }) }) }),
-  })["nightlyMerges.ts"];
-  let pages = 0;
+  }, { Date: class extends Date { static now() { return now; } } })["nightlyMerges.ts"];
   const results: {reason?: string}[] = [];
   await nightly.scan.handler({
-    runQuery: async (_: unknown, a: { source?: string }) => a.source
-      ? { linked: [], isDone: false, continueCursor: String(++pages) }
-      : { survivorId: "con_a", loserIds: ["con_b"] },
+    runQuery: async (_: unknown, a: { source?: string }) => {
+      if (!a.source) return { survivorId: "con_a", loserIds: ["con_b"] };
+      now += 9 * 60_000;
+      return { linked: [], isDone: false, continueCursor: "more" };
+    },
     runMutation: async (_: unknown, a: object) => { results.push(a); return null; },
-  }, { orgId: "org", startedAt: 1 });
-  assert.equal(pages, 100);
+  }, { orgId: "org", startedAt: now });
   assert.equal(results.length, 1);
   assert.ok(results[0].reason);
 });
@@ -284,4 +287,101 @@ test("a workspace unknown to the register finishes without an error", async () =
   await nightly.scan.handler({ runMutation: async (_: unknown, a: object) => results.push(a) }, { orgId: "org", startedAt: 1 });
   assert.equal(results.length, 1);
   assert.equal(results[0].reason, undefined);
+});
+
+test("an open list is checked to its end even when its first groups grew", async () => {
+  const groups = Array.from({ length: 24 }, (_, i) => ({ size: i < 23 ? 9 : 2, linked: [], through: {},
+    rows: Array.from({ length: i < 23 ? 9 : 2 }, (_, j) => ({ id: `p${i}-${j}`, stream: `s${i}-${j}` })) }));
+  const nightly = loadConvex(["nightlyMerges.ts"], {
+    "records.ts": real => ({ ...real, clientFor: () => ({ automaticDuplicates: async () => ({ people: 2500, total: 24, groups }) }) }),
+  })["nightlyMerges.ts"];
+  const scan = async (listed?: string[]) => {
+    let plans: { survivorId: string }[] = [];
+    await nightly.scan.handler({
+      runQuery: async (_: unknown, a: { source?: string; json: string }) => {
+        if (a.source) return { linked: [], isDone: true, continueCursor: "" };
+        const [survivorId, ...loserIds] = JSON.parse(a.json).rows.map((r: { id: string }) => r.id);
+        return { survivorId, loserIds, labels: [], name: "Anna" };
+      },
+      runMutation: async (_: unknown, a: { plans: typeof plans }) => { plans = a.plans; return null; },
+    }, { orgId: "org", startedAt: Date.now(), listed });
+    return plans.length;
+  };
+  assert.equal(await scan(), 22);
+  assert.equal(await scan(groups.map(g => g.rows[0].id)), 24);
+});
+
+test("nightly scans reach later groups, protect late module references and revisit the list after groups move", async () => {
+  const orgId = "org";
+  const db = memoryDb({ organizations: [{ _id: orgId }] });
+  const groups = Array.from({ length: 403 }, (_, i) => ({
+    rows: [{ id: "a" + i, stream: "x" + i + "_" }, { id: "b" + i, stream: "y" + i + "_" }], linked: [] as string[], size: 2, through: {},
+  }));
+  const merged: string[] = [];
+  let now = Date.now();
+  let version = "1.70.0";
+  const modules = loadConvex(["nightlyMerges.ts", "lib/recordClient.ts"], {
+    "records.ts": real => ({ ...real, clientFor: () => client.createHttpRecordClient({
+      baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
+        if (String(url).endsWith("/healthz")) return Response.json({ ok: true, version });
+        const { offset = 0, listed, ids } = JSON.parse(String(init?.body)).automatic;
+        const wanted = listed ?? ids;
+        const page = wanted ? groups.filter(g => wanted.includes(g.rows[0].id)) : groups.slice(offset, offset + 200);
+        return Response.json({ people: 806, total: groups.length, groups: page });
+      },
+    }) }),
+    "lib/automaticMergeFacts.ts": real => ({ ...real, inspectGroup: async (_: unknown, __: unknown, json: string) => {
+      const { rows, linked } = JSON.parse(json);
+      const survivorId = rows[0].id;
+      if (Number(survivorId.slice(1)) > 201 || linked.length) return { reason: "Protected" };
+      return { survivorId, survivor: survivorId, loserIds: [rows[1].id], name: "Anna Diaz", labels: [] };
+    } }),
+    "recordMerges.ts": real => ({ ...real, writeMerge: async (_: unknown, p: { survivor: string }) => merged.push(p.survivor) }),
+    "associations.ts": real => ({ ...real, settleAfterCommit: async () => {} }),
+  }, { Date: class extends Date { static now() { return now; } } });
+  const nightly = modules["nightlyMerges.ts"];
+  const client = modules["lib/recordClient.ts"] as unknown as typeof import("../convex/lib/recordClient.ts");
+  const checked: string[] = [];
+  let maxIds = 0;
+  const run = (ref: unknown, args: { source?: string; cursor?: string | null; ids: string[] }) => {
+    if (args.source) maxIds = Math.max(maxIds, args.ids.length);
+    if (args.source === "docs" && args.cursor === null) checked.push(...args.ids);
+    if (args.source === "docs" && Number(args.cursor) < 100) {
+      return { linked: [], continueCursor: String(Number(args.cursor) + 1), isDone: false };
+    }
+    if (args.source === "docs" && args.cursor === "100") args = { ...args, cursor: null };
+    return nightly[String(ref).split(".").at(-1)!].handler({ db }, args);
+  };
+  const night = async () => {
+    now += 86_400_000;
+    const scheduler = { runAfter: async (delay: number, _ref: unknown, args: object) => {
+      if (!delay) await nightly.scan.handler({ runQuery: run, runMutation: run }, args);
+    } };
+    await nightly.start.handler({ db, scheduler }, { orgId });
+    return db.rows("automaticMergeSettings")[0].state as {
+      offset?: number; run: { reason?: string; partial: boolean }; notice?: { plans: { survivorId: string }[] };
+    };
+  };
+  const dense = groups.slice(0, 200);
+  await db.insert("moduleDocs", { orgId, data: { streams: dense.map(g => g.rows[1].stream), person: "b201" } });
+  const old = await night();
+  assert.match(old.run.reason!, /1\.71\.0/);
+  assert.equal(old.offset, undefined);
+  version = "1.71.0";
+  assert.equal((await night()).offset, 100);
+  assert.equal((await night()).offset, 200);
+  assert.deepEqual(checked, dense.flatMap(g => g.rows.flatMap(r => [r.id, r.stream])));
+  assert.equal((await night()).offset, 200, "the second page has no admin to notify");
+  await db.insert("users", { orgId, role: "admin", isActive: true });
+  const listed = await night();
+  assert.deepEqual(Array.from(listed.notice!.plans, p => p.survivorId), ["a200"]);
+  groups.push(...groups.splice(0, 201));
+  await night();
+  await night();
+  assert.deepEqual(merged, []);
+  const finished = await night();
+  assert.equal(finished.notice, undefined);
+  assert.equal(finished.run.partial, false);
+  assert.deepEqual(merged, ["a200"]);
+  assert.ok(maxIds <= 400);
 });
