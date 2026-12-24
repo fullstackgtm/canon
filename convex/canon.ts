@@ -38,9 +38,9 @@ import { CUSTOM_ATTRIBUTE, type EntityType } from "./lib/canon/attributes";
 import type { Decider } from "./lib/canon/decider";
 import { ID, accountExternalIds, contactExternalIds } from "./lib/canon/identity";
 import {
-  backfillPage, checkPartyEdit, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusVerdict, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
-  streamState, syncPartyBatch, type EmailStatusOutcome, type EmailStatusVerdict, type RegisterEmailStatus,
-  recordEditValues, recordHolds as recordHoldsIn, writeParty, writeRecordEdit, writeRecordLifecycle,
+  backfillPage, checkPartyEdit, clearStaleEmailStatus, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusVerdict, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
+  streamState, syncPartyBatch, type EmailStatusOutcome, type EmailStatusVerdict, type RegisterEmailStatus, type RowOutcome,
+  recordEditValues, recordHolds as recordHoldsIn, staleEmailStatus, writeParty, writeRecordEdit, writeRecordLifecycle,
   type BackfillOutcome, type PartyLookup, type PartyMismatch, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordPatch,
 } from "./lib/canon/partyLedger";
 import { mirrorAppended, type MirrorJob } from "./lib/canon/streamLedger";
@@ -1722,6 +1722,43 @@ export const copyRegisterEmailStatuses = internalMutation({
       visit: async (row) => {
         const stream = await emailStatusStream(ctx, a.orgId, row);
         outcomes.push({ recordId: row.recordId, outcome: "skip" in stream ? stream.skip : await copyRegisterEmailStatus(s, { orgId: a.orgId, row, now: Date.now() }) });
+      },
+    });
+    return { outcomes, unprocessed };
+  },
+});
+
+/** Whether each worked contact's emailStatus is about the address it shows (lib/canon/partyLedger.ts staleEmailStatus). It reads only. */
+export const staleEmailStatuses = internalQuery({
+  args: { orgId: v.id("organizations"), rows: v.array(registerEmailStatus) },
+  handler: async (ctx, a) => {
+    const def = resolveObjectDef(STANDARD_OBJECTS.contact, (await readPartyDef(ctx, a.orgId, "contact")).ext);
+    const reads = { entries: 0 };
+    const reader = readStore(ctx, new Map(), reads);
+    const outcomes: RowOutcome[] = [];
+    const { unprocessed } = await syncPartyBatch(a.rows, {
+      hasBudget: () => outcomes.length < EMAIL_STATUS_ROWS && reads.entries < EMAIL_STATUS_ENTRY_READS,
+      visit: async (row) => {
+        const stream = await emailStatusStream(ctx, a.orgId, row);
+        outcomes.push({ recordId: row.recordId, outcome: "skip" in stream ? stream.skip : await staleEmailStatus(reader, def, stream.streamId) });
+      },
+    });
+    return { outcomes, unprocessed };
+  },
+});
+
+/** Clear the ones staleEmailStatuses finds, each judged again in this transaction (lib/canon/partyLedger.ts clearStaleEmailStatus). */
+export const clearStaleEmailStatuses = internalMutation({
+  args: { orgId: v.id("organizations"), rows: v.array(registerEmailStatus) },
+  handler: async (ctx, a) => {
+    const reads = { entries: 0 };
+    const s = partyStores(ctx, reads);
+    const outcomes: RowOutcome[] = [];
+    const { unprocessed } = await syncPartyBatch(a.rows, {
+      hasBudget: () => outcomes.length < EMAIL_STATUS_ROWS && reads.entries < EMAIL_STATUS_ENTRY_READS,
+      visit: async (row) => {
+        const stream = await emailStatusStream(ctx, a.orgId, row);
+        outcomes.push({ recordId: row.recordId, outcome: "skip" in stream ? stream.skip : await clearStaleEmailStatus(s, { orgId: a.orgId, streamId: stream.streamId, now: Date.now() }) });
       },
     });
     return { outcomes, unprocessed };

@@ -30,10 +30,10 @@ import {
   appendWrite, compareFieldStates, decideInStream, ensureStream, mirrorProposalToStream, refuseTakenAcceptances,
   type FieldStateLike, type FieldStateMismatch, type StreamInit, type StreamStores, type StreamWriteResult,
 } from "./streamLedger.ts";
-import { project, type EntrySource, type FoldState, type ProjectedRow } from "../objects/fold.ts";
+import { factIdOf, fold, foldAll, project, type EntrySource, type FoldState, type ProjectedRow } from "../objects/fold.ts";
 import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import type { CrmProvider } from "./personHold.ts";
-import { checkUnique, checkUpdate, foldStream, handedOverAt, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
+import { checkUnique, checkUpdate, clearVerdict, foldStream, handedOverAt, save, StreamTooLongError, WRITE_FOLD_CAP, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
 import { reusedEditKeyMessage } from "../recordEditFields.ts";
 
@@ -941,6 +941,59 @@ export function emailStatusVerdict(def: ResolvedObjectDef, state: FoldState, reg
     : register !== null && !isEmailStatus(register) ? "unknown"
       : register === null ? "extra" : ledger === null ? "missing" : "differs";
   return { verdict, ledger, source: on.source };
+}
+
+/**
+ * What a contact's shown emailStatus is about, read from its own history: `fits` the address shown now, `stale` (given
+ * for another address, before an address change cleared it), `none` (no status or no address shown, or an archived
+ * contact), or `unknown` (the history does not say, so the status stays).
+ */
+export type StaleEmailStatus = "none" | "fits" | "stale" | "unknown" | "tooLong" | "noStream";
+
+/**
+ * Judge a contact's shown emailStatus (convex/records.ts checkStaleEmailStatus) by the entry that gave it: it is about
+ * the email that entry named, else the one shown once it landed. Two kinds of entry carry a status given elsewhere:
+ * - A copy of the register's row (`record:contact:`, `register:contact:`), whose status could outlive an address there
+ *   too. One that names the row's email proves the status is not about an address given later. One of the status alone
+ *   proves nothing: the row may have held an address the history did not.
+ * - A merge's pick, another person's status about their address.
+ */
+async function judgeEmailStatus(objects: ObjectReader, def: ResolvedObjectDef, streamId: string): Promise<{ outcome: Exclude<StaleEmailStatus, "stale"> } | { outcome: "stale"; state: FoldState }> {
+  const entries = await objects.readEntries(streamId, 0, WRITE_FOLD_CAP + 1);
+  if (entries.length > WRITE_FOLD_CAP) return { outcome: "tooLong" };
+  // Read before a clear writes it: the store replaces only a hot row it has read (convex/objects.ts putHotRow).
+  const state = (await objects.getHotRow(streamId)) ?? foldAll(entries);
+  if (!state) return { outcome: "noStream" };
+  const shown = project(def, state);
+  const address = addressOf(shown.values.email);
+  const factId = shown.meta.emailStatus?.factId;
+  if (state.lifecycle.status !== "active" || !factId || (shown.values.emailStatus ?? null) === null || address === null) return { outcome: "none" };
+  let at: FoldState | null = null;
+  for (const entry of entries) {
+    at = fold(at, entry);
+    const { body, source } = entry;
+    if (body.kind !== "assert" || !body.assertions.some((_, i) => factIdOf(streamId, entry.version, i) === factId)) continue;
+    const email = body.assertions.find((a) => a.fieldId === "email");
+    const named = email && addressOf(email.value);
+    if (source.kind === "import" && /^(record|register):contact:/.test(source.ref ?? "") && (named === undefined || named === address)) return { outcome: "unknown" };
+    if (named === undefined && source.kind === "user" && source.ref?.includes(`:${streamId}:merge:`)) return { outcome: "stale", state };
+    // With no email on the ledger yet, the register row may have held one the history never named.
+    const given = named !== undefined ? named : at?.fields.email?.candidates.length ? addressOf(project(def, at).values.email) : undefined;
+    return given === undefined ? { outcome: "unknown" } : given === address ? { outcome: "fits" } : { outcome: "stale", state };
+  }
+  return { outcome: "unknown" };
+}
+
+export const staleEmailStatus = async (objects: ObjectReader, def: ResolvedObjectDef, streamId: string): Promise<StaleEmailStatus> =>
+  (await judgeEmailStatus(objects, def, streamId)).outcome;
+
+/** Clear a contact's emailStatus where its history proves it stale, as an address change does now (lib/objects/write.ts). */
+export async function clearStaleEmailStatus(s: PartyStores, a: { orgId: string; streamId: string; now: number }): Promise<StaleEmailStatus | "cleared"> {
+  const def = await s.defWith(a.orgId, "contact", {});
+  const found = await judgeEmailStatus(s.objects, def, a.streamId);
+  if (found.outcome !== "stale") return found.outcome;
+  await clearVerdict(s.objects, { orgId: a.orgId, def, now: a.now }, found.state, "canon:stale-email-status");
+  return "cleared";
 }
 
 /**
