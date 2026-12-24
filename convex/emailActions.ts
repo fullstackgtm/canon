@@ -36,9 +36,9 @@ const isLocalStack = () => isLoopback(convexSiteUrl());
 const HOSTED_PROVIDER = { google: "GOOGLE", microsoft: "OUTLOOK" } as const;
 const PROVIDER_NAME = { google: "Google", microsoft: "Microsoft" } as const;
 
-/** Start linking a Gmail or Outlook account: returns Unipile's hosted Google or Microsoft login URL. */
+/** Start linking a Gmail or Outlook account: returns Unipile's hosted Google or Microsoft login URL. With `contactId`, the login returns to that person's page. */
 export const startConnect = action({
-  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))) },
+  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))), contactId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ url: string | null }> => {
     const provider = args.provider ?? "google";
     if (!integrationEnabled("unipile")) return { url: null };
@@ -48,7 +48,7 @@ export const startConnect = action({
     const { client, apiKey } = clientOrThrow();
     const now = Date.now();
     const state = await signEmailState(apiKey, { userId: caller.userId, orgId: caller.orgId, expiresAt: now + EMAIL_STATE_TTL_MS });
-    const back = `${siteUrl()}/dashboard/integrations`;
+    const back = `${siteUrl()}/dashboard/${args.contactId ? `records/contact/${encodeURIComponent(args.contactId)}` : "integrations"}`;
     try {
       const url = await client.hostedLink({
         name: state,

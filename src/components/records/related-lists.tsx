@@ -18,6 +18,7 @@ import { withChanges, type RelatedChange } from "./pending-edits";
 import { useRelatedChanges, type ChangeOf, type RelatedLists } from "./use-related-changes";
 import { CRM_NAME, CrmNote, CrmParentNote, CrmRoleNotes } from "./crm-note";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
+import { FIND_PEOPLE_ID } from "@/components/crm/company-people";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactResearchMenu } from "@/components/research/research-menu";
 import { AiFieldDialog } from "@/components/research/ai-field-dialog";
@@ -257,8 +258,27 @@ function CompanyLink({ company }: { company: RelatedCompany }) {
   );
 }
 
+/** An empty People list leads to Find people, further down the page, once that block has loaded and said whether this member may run it. */
+function NoPeople({ mayFind }: { mayFind: boolean | null }) {
+  function show() {
+    const block = document.getElementById(FIND_PEOPLE_ID);
+    block?.scrollIntoView({ block: "center" });
+    block?.focus({ preventScroll: true });
+  }
+  return (
+    <div className="space-y-2 text-sm text-muted-foreground">
+      <p>No people at this company yet.{mayFind ? " Canon can look for the people to contact here." : mayFind === false && " An admin or manager can run Find people here."}</p>
+      {mayFind && <button type="button" onClick={show} className="border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted" data-testid="show-find-people">Find people</button>}
+    </div>
+  );
+}
+
 /** A company's people (each marked by whether this is their primary company) and its parent and child companies, with the page's actions. */
-export function CompanyRelations({ accountId, placed }: { accountId: string; placed: Placed }) {
+export function CompanyRelations({ accountId, placed, mayFindPeople }: {
+  accountId: string; placed: Placed;
+  /** What the page's Find people block says of this member; null while it loads or where the page has none. */
+  mayFindPeople: boolean | null;
+}) {
   const { related, busy, run } = useRelated("account", accountId);
   const account = related?.object === "account" ? related : null;
   const people = account?.people ?? [];
@@ -274,7 +294,7 @@ export function CompanyRelations({ accountId, placed }: { accountId: string; pla
           { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
         {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : people.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No people at this company yet.</p>
+          <NoPeople mayFind={placed.ctx.deleted ? null : mayFindPeople} />
         ) : (
           <table className="w-full text-sm">
             <thead className="text-left text-xs font-medium text-muted-foreground">

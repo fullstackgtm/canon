@@ -24,6 +24,8 @@ function render() {
     "next/link": { default: ({ children }: { children: ReactNode }) => createElement("a", null, children) },
     "convex/react": { useQuery: () => undefined },
     "@/components/shell/viewer-session": recordViewer(),
+    // An empty company's way to Find people (not drawn here).
+    "@/components/crm/company-people": {},
     "../../../convex/_generated/api": { api: { dealCommittee: {}, customObjects: {} } },
     "../../../convex/lib/committee": { DEAL_ROLES: ["champion"], ROLE_LABEL: { champion: "Champion" } },
     "@/components/crm/deal-committee": { DealCommittee: empty },

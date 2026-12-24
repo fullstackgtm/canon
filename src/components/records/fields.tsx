@@ -482,7 +482,7 @@ export function InlineField({
   const chips = optionChips(field, value);
   const links = contactLinks(field, value);
   if (readOnly || !isEditable(field)) {
-    return <div className="flex items-start gap-1"><span className={cn("block min-w-0 whitespace-pre-wrap break-words px-2 py-1 record-value", !shown && "text-muted-foreground")}>{links || (shown && chips) || shown || "—"}</span>{linkedinAction}</div>;
+    return <div className="flex flex-col items-start gap-1 sm:flex-row"><span className={cn("block min-w-0 whitespace-pre-wrap break-words px-2 py-1 record-value", !shown && "text-muted-foreground")}>{links || (shown && chips) || shown || "—"}</span>{linkedinAction}</div>;
   }
   if (editing) {
     return (
@@ -515,7 +515,7 @@ export function InlineField({
     );
   }
   return (
-    <div className="flex items-start gap-1">
+    <div className="flex flex-col items-start gap-1 sm:flex-row">
       <button
         type="button"
         onClick={startEdit}

@@ -1,9 +1,8 @@
 "use client";
 
-import { IntegrationGate } from "@/components/integration-gate";
+import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 
-import { useState } from "react";
-import Link from "next/link";
+import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
 import { FileText, Loader2, Mail, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -12,29 +11,68 @@ import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
 import { viewerToast } from "@/lib/viewer-toast";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
+import { FindContactInfo } from "./find-contact-info";
+import { LinkMailboxButtons } from "./link-mailbox";
 import { offered, type Context, type PageAction } from "../../../recipes";
 
 const btn = "inline-flex items-center gap-1 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";
 
+/** The hosted mailbox sign-in returns to this page with `?gmail=connected` or `failed` (emailActions.startConnect). */
+const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
+
 /**
  * Write one email to the contact and send it from one of the user's linked Gmail accounts (emailActions.sendToContact), or
  * save it to that Gmail's drafts to finish there (emailActions.draftToContact), as the page offers each. A sent email
- * shows on the timeline.
+ * shows on the timeline. While the person has no address, or the user no mailbox, it says what to do about that here.
  */
-function ComposeEmailEnabled({ contactId, email, actions, ctx, title = "Email" }: { contactId: string; email: string | null; actions: readonly PageAction[]; ctx: Context; title?: string }) {
+function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email" }: {
+  contactId: string; name: string; accountId: string | null; email: string | null;
+  /** Whether the viewer may write the person's address, by a lookup or by hand. */
+  mayFillEmail: boolean;
+  onFound: () => unknown;
+  actions: readonly PageAction[]; ctx: Context; title?: string;
+}) {
   const mine = useQuery(api.emailAccounts.mine);
+  const canLookUp = useIntegrationAvailable("treg");
   const { busy: sending, run, session } = useViewerTask();
-  const [open, setOpen] = useState(false);
+  // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
+  const [returned] = useState(returnedFromLink);
+  const [open, setOpen] = useState(returned !== null);
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
 
-  if (!mine?.configured || !email) return null;
+  useEffect(() => {
+    if (!returnedFromLink()) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("gmail");
+    window.history.replaceState(null, "", url);
+    if (returned === "failed") void viewerToast(session).error("The mailbox wasn't linked. Try again.");
+  }, [returned, session]);
+
+  if (!mine?.configured || !actions.some((a) => a.runs === "kernel.sendEmail" || a.runs === "kernel.saveGmailDraft")) return null;
+  if (!email) {
+    if (ctx.deleted) return null;
+    return (
+      <section className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
+        <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
+        <p className="text-muted-foreground">
+          {name} has no email address yet, so you can&apos;t write to them. {!mayFillEmail ? "Ask someone who can edit this person to add one."
+            : !canLookUp ? "Type it in Details if you know it."
+              : accountId ? "Look it up, or type it in Details if you know it."
+                : "Type it in Details, or add their company under Companies so Canon can look it up."}
+        </p>
+        {mayFillEmail && canLookUp && accountId && <div className="mt-3"><FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} /></div>}
+      </section>
+    );
+  }
   const accounts = mine.accounts.filter((a) => a.status === "ok");
   const sender = accounts.find((a) => a._id === from) ?? accounts[0];
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
   if (!offers.length) return null;
+  // A mailbox that needs a new sign-in, or that stopped, can't send until it is linked again.
+  const stopped = accounts.length ? undefined : mine.accounts[0];
   const sendOffer = offers.find((o) => o.action.runs === "kernel.sendEmail");
 
   if (!open) {
@@ -53,7 +91,7 @@ function ComposeEmailEnabled({ contactId, email, actions, ctx, title = "Email" }
     void run((client) => asDraft
       ? client.action(api.emailActions.draftToContact, args)
       : client.action(api.emailActions.sendToContact, args), () => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}`);
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}. Their reply will show on this person's timeline.`);
       setSubject("");
       setBody("");
       setOpen(false);
@@ -64,27 +102,32 @@ function ComposeEmailEnabled({ contactId, email, actions, ctx, title = "Email" }
     <section className="border border-border bg-card p-4" data-testid="compose-email">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       {!sender ? (
-        <p className="text-sm text-muted-foreground">
-          Link a Gmail or Outlook account to email this contact. <Link href="/dashboard/integrations/gmail" className="underline">Link a mailbox</Link>
-        </p>
+        <div className="space-y-3 text-sm text-muted-foreground">
+          <p aria-live="polite">
+            {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again.</>
+              : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason} Link it again to write to {email}.</>
+                : <>To write to {email}, link the mailbox you send from. You come back here after signing in, and nothing is sent until you press Send.</>}
+          </p>
+          <LinkMailboxButtons contactId={contactId} />
+        </div>
       ) : (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (sendOffer && !sendOffer.disabled) void submit(); }}>
-          <div className="grid grid-cols-[4rem_1fr] items-center gap-2 text-sm">
+          <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">
             <span className="text-muted-foreground">From</span>
             {accounts.length > 1 ? (
               <SelectField aria-label="Send from" className="w-full" value={sender._id} onValueChange={(v) => setFrom(v as Id<"emailAccounts">)}
                 options={accounts.map((a) => ({ value: a._id, label: a.address }))} />
             ) : (
-              <span>{sender.address}</span>
+              <span className="break-words">{sender.address}</span>
             )}
             <span className="text-muted-foreground">To</span>
-            <span>{email}</span>
+            <span className="break-words">{email}</span>
           </div>
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">{sender.sentLastDay} of {mine.dailyCap} sent from {sender.address} in the last 24 hours</span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button type="button" className={btn} onClick={() => setOpen(false)} disabled={sending}>Cancel</button>
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
                 <button key={o.action.id} type="button" className={btn} disabled={sending || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">

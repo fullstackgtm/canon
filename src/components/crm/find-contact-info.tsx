@@ -8,6 +8,7 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { api } from "../../../convex/_generated/api";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
+import { useLookupLimitToast } from "./lookup-limit";
 
 const btn = "border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 
@@ -29,6 +30,7 @@ function FindContactInfoEnabled({ kind, accountId, contactId, name, onFound, cla
   className?: string;
 }) {
   const { busy, run, session } = useViewerTask();
+  const sayLimit = useLookupLimitToast();
   const [missed, setMissed] = useState(false);
 
   function find() {
@@ -39,7 +41,7 @@ function FindContactInfoEnabled({ kind, accountId, contactId, name, onFound, cla
       if (r.status !== "limit_reached" && r.status !== "not_found") await client.step(async () => onFound());
       return r;
     }, (r) => {
-      if (r.status === "limit_reached") void viewerToast(session).error(r.message);
+      if (r.status === "limit_reached") sayLimit(r);
       else if (r.status === "not_found") {
         setMissed(true);
         void viewerToast(session).error(`No ${kind === "email" ? "work email" : "phone number"} found for ${name}.`);
@@ -47,7 +49,7 @@ function FindContactInfoEnabled({ kind, accountId, contactId, name, onFound, cla
     });
   }
 
-  if (missed) return <span className={cn("text-xs text-muted-foreground", className)}>{kind} not found</span>;
+  if (missed) return <span className={cn("text-xs text-muted-foreground", className)}>No {kind === "email" ? "work email" : "phone number"} found. You can still type it in yourself.</span>;
   return (
     <RecordActionControl menu={menu} onClick={() => void find()} disabled={busy || disabled} className={cn(btn, className)} data-testid={`find-${kind}`}>
       {busy ? "Finding…" : label ?? (kind === "email" ? "Find email" : "Find phone")}

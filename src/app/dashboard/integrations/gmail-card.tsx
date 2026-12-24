@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useAction, useMutation, useQuery } from "convex/react";
-import { Loader2, Mail, RefreshCw, Unplug } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
+import { RefreshCw, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import { LinkMailboxButtons, useLinkMailbox } from "@/components/crm/link-mailbox";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -12,9 +13,10 @@ const STATUS_LABEL = { ok: "Linked", credentials: "Needs sign-in", paused: "Paus
 /** Gmail and Outlook: the user's own Google and Microsoft accounts, linked through Unipile's hosted login, to send email to contacts from. */
 export function GmailControls() {
   const mine = useQuery(api.emailAccounts.mine);
-  const startConnect = useAction(api.emailActions.startConnect);
   const disconnect = useMutation(api.emailAccounts.disconnect);
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const { busy: linking, link } = useLinkMailbox();
+  const busy = working || linking;
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -26,13 +28,6 @@ export function GmailControls() {
       setBusy(false);
     }
   }
-
-  const connect = (provider: "google" | "microsoft") =>
-    run(async () => {
-      const { url } = await startConnect({ provider });
-      if (url) window.location.assign(url);
-    });
-  const linkButton = "inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";
 
   if (!mine) return null;
 
@@ -54,7 +49,7 @@ export function GmailControls() {
               </div>
               <div className="flex gap-2">
                 {account.status !== "ok" && (
-                  <button type="button" disabled={busy} onClick={() => void connect(account.provider)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
+                  <button type="button" disabled={busy} onClick={() => link(account.provider)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
                     <RefreshCw className="h-4 w-4" /> Sign in again
                   </button>
                 )}
@@ -69,13 +64,7 @@ export function GmailControls() {
               </div>
             </div>
           ))}
-          <div className="flex flex-wrap gap-2">
-            {(["google", "microsoft"] as const).map((provider) => (
-              <button key={provider} type="button" disabled={busy} onClick={() => void connect(provider)} className={linkButton} data-testid={`link-${provider}`}>
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />} {provider === "google" ? "Link Gmail" : "Link Outlook"}
-              </button>
-            ))}
-          </div>
+          <LinkMailboxButtons disabled={busy} />
         </div>
       )}
     </div>

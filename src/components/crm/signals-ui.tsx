@@ -97,7 +97,7 @@ const MessageTexts = createContext<Readonly<Record<string, MessageText>>>({});
 const LINE_TEXT_PREVIEW = 600;
 
 /** A line's text: the one it carries, else what intake read when the reader may see it, else whose it is. */
-function LineText({ itemKey, text, userName }: { itemKey: string; text: string | undefined; userName: (id: string) => string }) {
+function LineText({ itemKey, text, userName, missing }: { itemKey: string; text: string | undefined; userName: (id: string) => string; missing?: ReactNode }) {
   const read = useContext(MessageTexts)[itemKey];
   const [open, setOpen] = useState(false);
   const shown = text || (read && "text" in read ? read.text : undefined);
@@ -107,7 +107,20 @@ function LineText({ itemKey, text, userName }: { itemKey: string; text: string |
       {shown && <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-muted-foreground">{long && !open ? `${shown.slice(0, LINE_TEXT_PREVIEW)}…` : shown}</blockquote>}
       {long && <button type="button" className="mt-1 text-xs underline" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button>}
       {!shown && read && "hidden" in read && <div className="text-xs text-muted-foreground">Only {userName(read.ownerUserId)} and roles that read their activity see this message</div>}
+      {!shown && !read && missing}
     </>
+  );
+}
+
+/** Why a logged reply shows no text. The inbox's owner gets the way to the setting that keeps it (docs/conversation-intake.md). */
+function ReplyTextNote({ to }: { to: string }) {
+  const inbox = useQuery(api.emailAccounts.mine)?.accounts.find((a) => a.address === to);
+  if (inbox?.intake.on) return null;
+  return (
+    <div className="text-xs text-muted-foreground">
+      Canon doesn&apos;t keep the text of this email; it is in the mailbox.
+      {inbox && <> To see replies here, turn on <Link href="/dashboard/integrations/gmail" className="underline">Read my messages</Link>.</>}
+    </div>
   );
 }
 
@@ -177,7 +190,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <span className="ml-2 text-xs text-muted-foreground">
             {[via ? `${member || "A teammate"}, through ${via.name}` : member, `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && "logged in HubSpot"].filter(Boolean).join(" · ")}
           </span>
-          <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} />
+          <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} missing={got && got.reply !== "bounce" ? <ReplyTextNote to={got.to} /> : null} />
         </>
       );
     }
@@ -385,9 +398,9 @@ function TimelineSection({ here, items, loaded, userName, cadences, children, mo
       ) : (
         <ul className="space-y-2 record-value">
           {items.slice(0, limit).map((item, index) => (
-            <li key={`${item.kind}-${item.at}-${index}`} className="grid grid-cols-[6rem_1fr] gap-3 border-b border-border pb-2 last:border-b-0">
+            <li key={`${item.kind}-${item.at}-${index}`} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 border-b border-border pb-2 last:border-b-0">
               <time className="record-meta" title={item.kind === "module" && item.date ? item.date : new Date(item.at).toLocaleString()}>{item.kind === "module" && item.date ? new Date(item.at).toLocaleDateString(undefined, { timeZone: "UTC" }) : day(item.at)}</time>
-              <div><TimelineEntry item={item} userName={userName} cadences={cadences} /></div>
+              <div className="break-words"><TimelineEntry item={item} userName={userName} cadences={cadences} /></div>
             </li>
           ))}
         </ul>

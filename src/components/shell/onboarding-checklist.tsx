@@ -20,6 +20,8 @@ export type OnboardingStep = {
   prompt?: string;
   /** Optional steps get a Skip button. */
   skippable?: boolean;
+  /** Not suggested as the next step. */
+  optional?: boolean;
   completable?: boolean;
   done: boolean;
 };
@@ -82,7 +84,7 @@ export function OnboardingChecklist({
   const completed = steps.filter((s) => s.done).length;
   if (completed === total) return <CreditsMeter collapsed={collapsed} />;
 
-  const next = steps.find((step) => !step.done && !step.skippable);
+  const next = steps.find((step) => !step.done && !step.optional);
   const pct = (completed / total) * 100;
 
   if (collapsed) {

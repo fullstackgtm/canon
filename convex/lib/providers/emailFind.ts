@@ -25,19 +25,24 @@ export type FoundEmail = { email: string | null; emailStatus?: VerifiedEmail["em
 
 /** What a person reads when a lookup is refused. */
 export const lookupLimitMessage = (kind: "email" | "phone", limit: PaidLookupLimit) =>
-  limit === "shared" ? "Free contact lookups are used up for today. Try again tomorrow, or buy credits in Settings → Billing to look people up now."
-    : limit === "monthly_free" ? `You've used this month's free ${kind} lookups. Buy credits in Settings → Billing for a higher limit.`
-      : `${limit === "daily" ? "Daily" : "Monthly"} ${kind} lookup limit reached.`;
+  limit === "shared" ? "Free contact lookups are used up for today. Try again tomorrow, or an admin can buy credits in Settings → Billing & usage to look people up now."
+    : limit === "monthly_free" ? `You've used this month's free ${kind} lookups. An admin can buy credits in Settings → Billing & usage for a higher limit.`
+      : `${limit === "daily" ? "Daily" : "Monthly"} ${kind} lookup limit reached. Try again ${limit === "daily" ? "tomorrow" : "next month"}.`;
 
 /** `limit` as callers report it: the shared budget is a daily limit, the free allowance a monthly one. */
 export const limitPeriod = (limit: PaidLookupLimit) => (limit === "monthly" || limit === "monthly_free" ? "monthly" : "daily");
 
+/** Whether buying credits lifts `limit`. */
+export const creditsLift = (limit: PaidLookupLimit) => limit === "shared" || limit === "monthly_free";
+
 /** The daily or monthly allowance of the hosted lookup is used up, or the day's shared budget is; no paid lookup ran. */
 export class EmailLookupLimit extends Error {
   readonly limit: "daily" | "monthly";
+  readonly buyCredits: boolean;
   constructor(limit: PaidLookupLimit) {
     super(lookupLimitMessage("email", limit));
     this.limit = limitPeriod(limit);
+    this.buyCredits = creditsLift(limit);
   }
 }
 

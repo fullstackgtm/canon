@@ -14,6 +14,7 @@ import type { ContactRow } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useLookupLimitToast } from "@/components/crm/lookup-limit";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -65,6 +66,7 @@ function ContactsView() {
   const listBlocks = useListPageBlocks("contacts", "Search name, title or email");
   const plural = useObjectLabels()("contact")!.pluralLabel;
   const viewer = useViewerSession();
+  const sayLimit = useLookupLimitToast();
   const { me } = useViewerSnapshot();
   const [state, setState] = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
   const q = useDebouncedFilter(state.q);
@@ -107,7 +109,7 @@ function ContactsView() {
         if (name === undefined) return;
         setFinding((f) => ({ ...f, [c.id]: false }));
         if (r.status === "not_found") void viewerToast(viewer).error(`No work email found for ${name}.`);
-        if (r.status === "limit_reached") void viewerToast(viewer).error(r.message ?? "Email lookup limit reached.");
+        if (r.status === "limit_reached") sayLimit(r);
       },
       cause => {
         failure = cause;

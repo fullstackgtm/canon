@@ -29,7 +29,7 @@ import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./lib/phoneFinde
 import { paidLookupReservationId, reservePhoneLookupSpend, reservePaidEmailLookupSpend, reserveEmailChecks, settlePaidLookupSpend, type PaidLookupLimit, type PaidLookupReservation } from "./lib/spendLimits";
 import type { Target } from "./nightlyEmails";
 import { TregRefusal } from "./lib/treg";
-import { EmailLookupLimit, findWorkEmail, limitPeriod, lookupLimitMessage, type BackgroundEmail, type FoundEmail } from "./lib/providers/emailFind";
+import { creditsLift, EmailLookupLimit, findWorkEmail, limitPeriod, lookupLimitMessage, type BackgroundEmail, type FoundEmail } from "./lib/providers/emailFind";
 import { findPhone as findPhoneOn } from "./lib/providers/phoneFind";
 import { meter, resolveFor } from "./lib/providers/meter";
 import { EMAIL_LOOKUPS_PER_DAY, ProviderUnavailable } from "./lib/providers/registry";
@@ -1004,10 +1004,10 @@ export const recordProviderCall = internalMutation({
   },
 });
 
-/** What one lookup did. `paid` is true when a Hunter hit spent a slot of the monthly allowance; `limit_reached` means nothing was looked up. */
+/** What one lookup did. `paid` is true when a Hunter hit spent a slot of the monthly allowance; `limit_reached` means nothing was looked up, and `buyCredits` that credits would lift the limit. */
 export type FindEmailOutcome =
   | { status: "found" | "not_found" | "already_has_email"; email: string | null; paid?: boolean; version?: number; emailStatus?: string }
-  | { status: "limit_reached"; email: null; limit: "daily" | "monthly"; message: string };
+  | { status: "limit_reached"; email: null; limit: "daily" | "monthly"; message: string; buyCredits: boolean };
 
 /**
  * What a paid lookup reads before it spends (objects.lookupTarget): refused here when the workspace denies a lookup any
@@ -1157,7 +1157,7 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   let found: FoundEmail;
   try { found = await findWorkEmail(ctx, { orgId: caller.orgId, fullName: contact.fullName, domain: account.domain, background, ...(principal ? { sources: ["deployment"] } : {}) }); }
   catch (error) {
-    if (error instanceof EmailLookupLimit) return { status: "limit_reached", email: null, limit: error.limit, message: error.message };
+    if (error instanceof EmailLookupLimit) return { status: "limit_reached", email: null, limit: error.limit, message: error.message, buyCredits: error.buyCredits };
     if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
     throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
   }
@@ -1206,7 +1206,7 @@ export const settlePaidLookup = internalMutation({
 
 export type FindPhoneOutcome =
   | { status: "found" | "not_found" | "already_has_phone"; phone: string | null; version?: number }
-  | { status: "limit_reached"; phone: null; limit: "daily" | "monthly"; message: string };
+  | { status: "limit_reached"; phone: null; limit: "daily" | "monthly"; message: string; buyCredits: boolean };
 
 /**
  * Find a contact's phone when a rep asks for it, through the provider registry (lib/providers/phoneFind.ts): treg's
@@ -1236,7 +1236,7 @@ export async function findPhoneAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   const resolution = await resolveFor(ctx, caller.orgId, "phone.find");
   if (!resolution.chain.length) throw new ConvexError("Phone lookup is not configured on this deployment.");
   const reservation = await ctx.runMutation(internal.records.reservePhoneLookup, { orgId: caller.orgId });
-  if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: limitPeriod(reservation.limit), message: lookupLimitMessage("phone", reservation.limit) };
+  if ("limit" in reservation) return { status: "limit_reached", phone: null, limit: limitPeriod(reservation.limit), message: lookupLimitMessage("phone", reservation.limit), buyCredits: creditsLift(reservation.limit) };
   const day = new Date().toISOString().slice(0, 10);
   let result;
   try {

@@ -17,6 +17,7 @@ const LABELS: Record<Steps[number]["id"], string> = {
   add_records: "Add your first account",
   review_icp: "Review your ideal customers",
   triage_tam: "Choose your first accounts",
+  send_email: "Send your first email",
   watch_signals: "Watch your accounts for signals",
   research_accounts: "Research accounts with AI fields",
   connect_agent: "Connect your agent",
@@ -24,6 +25,10 @@ const LABELS: Record<Steps[number]["id"], string> = {
   invite_team: "Invite your team",
 };
 
+const HINTS: Partial<Record<Steps[number]["id"], string>> = {
+  triage_tam: "Give the ones you'll go after an owner or a status.",
+  send_email: "Open an account, find a person there, then email them from their page.",
+};
 const entryHint = ({ manual }: { manual: boolean }) => (manual ? "Choose Add, then type its name or website." : "Choose Add, then choose a CSV.");
 
 function connectionPrompt(origin: string) {
@@ -74,6 +79,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     add_records: accounts && "/dashboard/accounts",
     review_icp: items.find((item) => item.id === "icps")?.href,
     triage_tam: accounts && "/dashboard/accounts",
+    send_email: accounts && "/dashboard/accounts",
     watch_signals: visible("/dashboard/automations") && "/dashboard/automations#signals",
     research_accounts: visible("/dashboard/fields") && "/dashboard/fields",
     connect_agent: undefined,
@@ -88,7 +94,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     if (typeof skippable !== "boolean") continue;
     // A saved plan needs the entry link only while its workspace is empty.
     if (entry?.planned && (done || hasAccounts)) continue;
-    if (id === "triage_tam" && !done && needsAccount) continue;
+    if ((id === "triage_tam" || id === "send_email") && !done && needsAccount) continue;
     let href = links[id];
     if (id !== "connect_agent" && !href) continue;
     let label = task?.label ?? LABELS[id];
@@ -108,7 +114,9 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     result.push({
       id, label,
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
-      hint: entry ? entryHint(entry) : undefined,
+      // Anyone may skip the first email, but it is what the steps before it lead to.
+      optional: skippable && id !== "send_email",
+      hint: entry ? entryHint(entry) : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }
