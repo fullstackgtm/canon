@@ -562,8 +562,10 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         OR lower(email) IN (${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))})
         OR list_has_any(list_transform(coalesce(additionalEmails, []::VARCHAR[]), x -> lower(x)), [${inList(recs.flatMap((r) => (r.email ? [r.email] : [])))}]::VARCHAR[])
         OR lower(linkedinUrl) IN (${inList(recs.flatMap((r) => (r.linkedinUrl ? [r.linkedinUrl.toLowerCase()] : [])))})
+        OR stream IN (${inList(recs.flatMap((r) => (r.stream ? [r.stream] : [])))})
         OR id IN (${inList(candIds)})
         OR (accountId IN (${inList(byNameAccounts)}) AND lower(fullName) IN (${inList(byNameNames)}))`);
+    const idOfStream = new Map(existing.flatMap((r) => (r.stream ? [[String(r.stream), String(r.id)] as const] : [])));
     const redirects = body.followMerged ? await loadSurvivors(c, "contacts", existing, CONTACT_ALL) : new Map<string, string | null>();
     const idx = new Matches(["sfId", "email", "linkedinUrl"], existing, body.followMerged && redirects);
     // account + lower(name) -> the contacts with that name there; a match needs exactly one.
@@ -598,7 +600,11 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     let created = 0;
     let merged = 0;
 
-    recs.forEach((rec, index) => {
+    recs.forEach((sent, index) => {
+      // A person the ledger already knows here is found by their stream: their email may differ from the one sent (a person
+      // edited it, the record is archived, or the projector has not caught up), and matching by it would add them again.
+      const known = sent.stream ? idOfStream.get(sent.stream) : undefined;
+      const rec = known ? { ...sent, sfId: undefined, email: undefined, emailStatus: undefined, linkedinUrl: undefined, status: undefined } : sent;
       const reject = (reason: string) => rejected.push({ index, ...(rec.sfId ? { sfId: rec.sfId } : {}), reason });
       const accountId = accIdsFor[index];
       if (!accountId && originals[index]) return reject(unresolved);
@@ -615,8 +621,9 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
           return reject(`${key === "email" ? "Email" : "LinkedIn profile"} ${rec[key]} belongs to a merged person with a different name.`);
         }
       }
-      let original = idx.originalId(order, rec);
+      let original = known ?? idx.originalId(order, rec);
       let target = original ? idx.resolve(original) : undefined;
+      if (known && !target) return reject(unresolved);
       // Legacy identity: the computed id (email / linkedin / account+name hash).
       const computedId = contactIdFor(accountId, rec);
       if (!target && (redirects.get(computedId) === null || (loose(rec) && [...namesAt(accountId, rec.fullName)].some(id => redirects.get(id) === null)))) return reject(unresolved);
@@ -624,7 +631,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
       // A name-only record's computed id is just account + name: when several people
       // there share the name, it identifies none of them (whichever kept the id), so it
       // goes to the unidentified same-name contact instead (created once, then reused).
-      if (target && nameOnly(rec) && namesAt(accountId, rec.fullName).size > 1) {
+      if (target && !known && nameOnly(rec) && namesAt(accountId, rec.fullName).size > 1) {
         target = unidentified(accountId, rec.fullName);
         original = undefined;
       }
@@ -649,6 +656,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         // An email a rep found doesn't make it another person; only a different LinkedIn identity does.
         if (byName && !byName.sfId && !byName.linkedinUrl) target = byName;
       }
+      if (rec.stream && !known && target?.stream && target.stream !== rec.stream) return reject(`email ${rec.email} belongs to another person (${target.id})`);
       if (!original && target) {
         const matches = sameName.get(`${accountId}\u0000${rec.fullName.toLowerCase()}`);
         if (matches && !matches.has(target.id)) original = [...matches].find(id => redirects.get(id) === target!.id);

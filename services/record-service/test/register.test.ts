@@ -1128,6 +1128,32 @@ describe("one register of accounts and contacts", () => {
     assert.deepEqual(await accountOf(), ["", true]);
   });
 
+  it("upserts a person named by their stream onto their own row whatever email comes with them, and never onto someone else's (1.70.0)", async () => {
+    const w = "named-stream";
+    await upsert(w, [{ domain: "one.example", name: "One" }, { domain: "two.example", name: "Two" }], "a");
+    ledger.set(w, "contact", "s-ann", { fullName: "Ann", email: "ann@one.example" }, 1000);
+    ledger.set(w, "contact", "s-bob", { fullName: "Bob", email: "bob@one.example" }, 1000);
+    await nudge(w);
+    const people = () => sql(w, `SELECT c.stream, c.email, a.domain FROM contacts c JOIN accounts a ON a.id = c.accountId ORDER BY c.stream NULLS LAST`);
+    const link = async (key: string, ...records: unknown[]) => (await ws(w).post("contacts/upsert", { source: "salesforce", idempotencyKey: key, records, followMerged: true })).json;
+
+    // The CRM's emails were swapped, and the ledger kept its own: each person moves by who they are, not by the email sent.
+    await link("swap", { stream: "s-ann", accountDomain: "one.example", fullName: "Ann", email: "bob@one.example" }, { stream: "s-bob", accountDomain: "two.example", fullName: "Bob", email: "ann@one.example" });
+    const linked = [{ stream: "s-ann", email: "ann@one.example", domain: "one.example" }, { stream: "s-bob", email: "bob@one.example", domain: "two.example" }];
+    assert.deepEqual(await people(), linked);
+    await link("new-email", { stream: "s-ann", accountDomain: "one.example", fullName: "Ann", email: "ann@new.example", status: "working" });
+    assert.deepEqual(await people(), linked, "an email the register does not have adds nobody");
+    assert.deepEqual(await sql(w, `SELECT DISTINCT status FROM contacts`), [{ status: "new" }], "only their company changes");
+    ledger.append(w, "contact", "s-bob", { kind: "lifecycle", op: "delete" }, 2000);
+    await nudge(w);
+    assert.equal((await link("archived", { stream: "s-bob", accountDomain: "one.example", fullName: "Bob", email: "bob@new.example" })).created ?? 0, 0);
+    assert.equal((await people()).length, 2);
+
+    // Not projected yet: a new person is added by email, and an email someone else's row holds is refused.
+    const out = await link("unknown", { stream: "s-cy", accountDomain: "one.example", fullName: "Cy", email: "cy@one.example" }, { stream: "s-di", accountDomain: "two.example", fullName: "Di", email: "ann@one.example" });
+    assert.deepEqual([out.upserted, out.rejected.map((x: { index: number }) => x.index)], [1, [1]]);
+  });
+
   it("finds a contact by email whatever the case it was written in", async () => {
     const w = "r20";
     await ws(w).post("provision");

@@ -23,7 +23,7 @@ import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
-import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
+import { crmContactLinks, crmStreams, linkCrmContacts } from "./lib/crmLinks";
 import { clientFor, requireCaller } from "./records";
 import { createHash, randomBytes } from "crypto";
 import {
@@ -864,7 +864,7 @@ async function runSyncLane(
         if (lane.object === "contacts") {
           for (const c of page.rows as CanonicalContact[]) {
             if (c.accountId) links.accounts.add(c.accountId);
-            links.contacts.push({ email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
+            links.contacts.push({ crmId: c.crmId ?? c.id, email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
           }
           if (links.contacts.length >= LINK_FLUSH) await linkPeople(ctx, state, links);
         }
@@ -890,7 +890,7 @@ async function runSyncLane(
 
 type SyncRun = { ended: boolean; writing: Map<SyncObject, number> };
 
-type LinkContact = { email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
+type LinkContact = { crmId: string; email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
 
 function mirrorAccount(account: CanonicalAccount, ownerMap: Record<string, Id<"users">>) {
   return {
@@ -1091,7 +1091,8 @@ async function linkPeople(ctx: any, state: SyncState, links: { accounts: Set<str
   links.accounts.clear();
   try {
     const accounts = await ctx.runQuery(internal.salesforce.accountsByCrmIds, { orgId: state.orgId, crmIds });
-    await linkCrmContacts(clientFor(ctx), state.orgId as string, "salesforce", state.syncRunId, crmContactLinks(accounts, contacts));
+    const streams = await crmStreams(contacts, (ids) => ctx.runQuery(internal.canon.crmContactStreams, { orgId: state.orgId, provider: "salesforce", crmIds: ids }));
+    await linkCrmContacts(clientFor(ctx), state.orgId as string, "salesforce", state.syncRunId, crmContactLinks(accounts, contacts, streams));
   } catch (cause) {
     console.warn(`salesforce sync: linking contacts to accounts in the register failed: ${cause instanceof Error ? cause.message : String(cause)}`);
   }

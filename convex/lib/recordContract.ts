@@ -219,7 +219,8 @@ export type UpsertAccountsRequest = z.infer<typeof UpsertAccountsRequest>;
 
 export const UpsertContactsRequest = z.object({
   contactScope: AccountsFilter.shape.scope,
-  records: z.array(ContactInput),
+  /** `stream`: the person's ledger stream. A row that has it is the person, whatever the email says (service 1.70.0+; older services ignore it). */
+  records: z.array(ContactInput.extend({ stream: z.string().optional() })),
   source: z.string(),
   idempotencyKey: z.string(),
   /** Return a match unchanged, even if it has empty fields (service 1.66.0+). */
