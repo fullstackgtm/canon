@@ -7,7 +7,7 @@
  *
  * Pure: no database access or Node-only imports.
  */
-import { APPROVAL_SOURCE } from "../approvalNotice.ts";
+import { APPROVAL_SOURCE, IMPORT_SOURCE } from "../approvalNotice.ts";
 import { ARRIVALS, type Arrival } from "./actors.ts";
 import { fnv1a } from "../../../engine/src/portable/hash.ts";
 
@@ -426,7 +426,7 @@ export const SKIPPED = "\u0000skipped";
 
 /** The module that owns an archived row, when its table's `module` names one: null for a row no module owns. */
 export function moduleOf(table: string, raw: Record<string, unknown>): string | null {
-  if (table === "notificationEmail" && raw.moduleId === APPROVAL_SOURCE) return null;
+  if (table === "notificationEmail" && (raw.moduleId === APPROVAL_SOURCE || raw.moduleId === IMPORT_SOURCE)) return null;
   const m = IMPORT_TABLES[table]?.module;
   if (!m || Object.entries(m.when ?? {}).some(([k, v]) => raw[k] !== v)) return null;
   const value = m.field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), raw);

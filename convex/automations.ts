@@ -47,7 +47,8 @@ import { accessFor, entitySight, principalAccess, requireWriteAccess, roleIn, wo
 import { notifyMembers } from "./lib/notifications";
 import { lockedFields, refuseNarrowed, type Access } from "./lib/access";
 import { callerClient, principalClient, requireCaller } from "./records";
-import { localTime, validTimezone } from "./lib/linkedin/limits";
+import { localTime } from "./lib/linkedin/limits";
+import { zoneOf } from "./lib/timeZone";
 import { isRegisterObject, listViewDef, type ListFilter, type ListRow } from "./lib/objects/listSpec";
 import { may, withoutHidden } from "./lib/access";
 import { shardHeads } from "./ledgerFeed";
@@ -110,8 +111,7 @@ const PREVIEW_ROWS = 25;
 
 /** The workspace's time zone, which schedules and `{today}` read; UTC when it has none that parses. */
 export async function timezoneOf(ctx: QueryCtx, orgId: Id<"organizations">): Promise<string> {
-  const tz = (await ctx.db.get(orgId))?.timezone;
-  return tz && validTimezone(tz) ? tz : "UTC";
+  return zoneOf(await ctx.db.get(orgId));
 }
 
 /** When a rule's next slot is due: none for a rule a change triggers. */
@@ -1643,6 +1643,19 @@ export const runIcpImportJob = internalMutation({
   },
 });
 
+/** Tell the member a scheduled ICP import acts as that it never started, once per streak of failed days. A search that did start reports itself. */
+async function noticeUnstartedImport(ctx: MutationCtx, run: Doc<"automationRuns">, error: string) {
+  if (run.object !== "icp" || run.slot === undefined || run.steps.some((s) => s.importJobId)) return;
+  const rule = await ctx.db.get(run.ruleId);
+  if (!rule || rule.status !== "active" || !importsPeople(rule)) return;
+  const earlier = await ctx.db.query("automationRuns").withIndex("by_ruleId_and_createdAt", (q) => q.eq("ruleId", rule._id).lt("createdAt", run.createdAt)).order("desc").take(25);
+  if (earlier.find((r) => r.icpKey === run.icpKey)?.status === "failed") return;
+  await notifyMembers(ctx, run.orgId, [run.actsAs ?? actsAsOf(rule)], {
+    source: { kind: "automation", ruleId: rule._id }, subject: "Your daily import couldn't start",
+    message: error, link: "/dashboard/automations?rule=" + rule._id,
+  });
+}
+
 /** Record that the next pending step failed, if it still belongs to this executor. */
 export const failStep = internalMutation({
   args: { runId: v.id("automationRuns"), error: v.string(), claim: v.optional(jobClaim) },
@@ -1650,7 +1663,9 @@ export const failStep = internalMutation({
     const run = await ctx.db.get(args.runId);
     if (!run || (run.status !== "pending" && run.status !== "running")) return null;
     const index = run.steps.findIndex((s) => s.status === "pending");
-    if (ownsStep(run, index, args.claim)) await recordFailure(ctx, run, index, args.error, Date.now());
+    if (!ownsStep(run, index, args.claim)) return null;
+    await recordFailure(ctx, run, index, args.error, Date.now());
+    await noticeUnstartedImport(ctx, run, args.error);
     return null;
   },
 });
@@ -1725,6 +1740,9 @@ async function enqueueIcpRuns(ctx: MutationCtx, rule: Doc<"automationRules">, ic
   return count;
 }
 
+/** The daily email waits this long for the slot's searches, then looks again while they run (convex/overnightEmail.ts). */
+const OVERNIGHT_EMAIL_DELAY_MS = 60 * 60_000;
+
 export const icpSlot = internalMutation({
   args: { ruleId: v.id("automationRules"), slot: v.number() },
   handler: async (ctx, { ruleId, slot }) => {
@@ -1733,6 +1751,7 @@ export const icpSlot = internalMutation({
     if (!rule || rule.object !== "icp" || rule.trigger.kind !== "schedule" || rule.status !== "active" || !state || state.done || state.slot !== slot) return;
     const now = Date.now();
     if (importsPeople(rule)) {
+      await ctx.scheduler.runAfter(OVERNIGHT_EMAIL_DELAY_MS, internal.overnightEmail.check, { orgId: rule.orgId, slot });
       if (!await checkImporter(ctx, rule)) return;
     } else if (!(await memberInOrg(ctx, actsAsOf(rule), rule.orgId))) {
       await ctx.db.patch(rule._id, { status: "paused", pausedReason: CREATOR_GONE, slotRun: { ...state, done: true, leaseUntil: now, note: CREATOR_GONE }, updatedAt: now });

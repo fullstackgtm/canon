@@ -12,6 +12,9 @@ export function validTimezone(tz: string): boolean {
   }
 }
 
+/** A workspace's time zone; UTC when it has none that parses. */
+export const zoneOf = (org: { timezone?: string } | null): string => (org?.timezone && validTimezone(org.timezone) ? org.timezone : "UTC");
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** The local date, weekday and minute of the day at `nowMs` in `tz`. */

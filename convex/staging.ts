@@ -21,6 +21,7 @@ import { accessAs, accessFor } from "./permissions";
 import { lockedFields, mayUpsertPeople, narrowsReads, scopeFor, seesEveryRecord, type Access } from "./lib/access";
 import { importWriteError, requireImportAccess } from "./lib/csvImportAccess";
 import { clientFor } from "./records";
+import { REVIEW_WAITS } from "./lib/overnight";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
 import { linkedinKey } from "./lib/objects/duplicates";
@@ -141,7 +142,7 @@ export async function heldImportBlock(ctx: MutationCtx, orgId: Id<"organizations
   const ready = await open("ready").take(5);
   for (const run of ready) {
     const job = await ctx.db.get(run.jobId);
-    if (!job?.fillPlan?.retryAt) return { jobId: run.jobId, reason: "An import for this ICP is waiting for review." };
+    if (!job?.fillPlan?.retryAt) return { jobId: run.jobId, reason: REVIEW_WAITS };
     if (canProgress(job, now)) return { jobId: run.jobId, reason: "An import for this ICP is waiting to retry." };
     if (job.orgId === orgId) await ctx.runMutation(internal.populateActions.finishJob, { jobId: run.jobId });
   }
@@ -473,10 +474,13 @@ export async function finishIcpReview(ctx: MutationCtx, staged: NonNullable<Awai
   let summary;
   if (run.newRows) {
     summary = complete ? detail : "Search incomplete. " + detail;
-    if (!empty && actsAs && !run.summary) {
-      await reviewNotice(ctx, run, actsAs, "Your daily import has new matches to review", complete ? "Review the matches before adding them to your CRM." : "The search was incomplete. Review the matches it found.");
-      await ctx.scheduler.runAfter(STAGED_TTL_MS / 2, internal.staging.remind, { id: run._id, actsAs });
-    }
+  }
+  if (!empty && actsAs && !run.summary) {
+    const [subject, message] = run.newRows
+      ? ["Your daily import has new matches to review", complete ? "Review the matches before adding them to your CRM." : "The search was incomplete. Review the matches it found."]
+      : ["Your market map is ready to review", "Review the companies before adding them to your CRM. New imports for this ICP wait until you finish."];
+    await reviewNotice(ctx, run, actsAs, subject, message);
+    await ctx.scheduler.runAfter(STAGED_TTL_MS / 2, internal.staging.remind, { id: run._id, actsAs });
   }
   await ctx.db.patch(run._id, { summary, ...(empty ? { state: "discarding" as const } : {}) });
   if (empty) await ctx.scheduler.runAfter(0, internal.staging.purge, { jobId: run.jobId });

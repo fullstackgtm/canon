@@ -119,7 +119,8 @@ export const enableAtSignup = internalMutation({
   },
 });
 
-export const signupSwitch = query({
+/** The daily search signup turned on, while nobody has changed it: and when it runs next. */
+export const signupImport = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
@@ -129,6 +130,7 @@ export const signupSwitch = query({
     if (!id || id === "pending" || id === "skipped") return null;
     const rule = await ctx.db.get(id);
     if (rule?.orgId !== user.orgId || rule.status !== "active" || rule.version !== 1 || rule.object !== "icp") return null;
-    return matchingIcps(await readIcps(ctx, user.orgId), rule.conditions)[0]?.key ?? null;
+    const icpKey = matchingIcps(await readIcps(ctx, user.orgId), rule.conditions)[0]?.key;
+    return icpKey && rule.nextSlotAt ? { icpKey, nextSlotAt: rule.nextSlotAt } : null;
   },
 });

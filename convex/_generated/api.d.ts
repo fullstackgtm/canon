@@ -485,6 +485,7 @@ import type * as lib_outbound_sq1Preparation from "../lib/outbound/sq1Preparatio
 import type * as lib_outbound_sq1Templates from "../lib/outbound/sq1Templates.js";
 import type * as lib_outbound_unsubscribe from "../lib/outbound/unsubscribe.js";
 import type * as lib_outbound_unsubscribeRoute from "../lib/outbound/unsubscribeRoute.js";
+import type * as lib_overnight from "../lib/overnight.js";
 import type * as lib_pacing from "../lib/pacing.js";
 import type * as lib_pageEditsDashboard from "../lib/pageEditsDashboard.js";
 import type * as lib_pageLayers from "../lib/pageLayers.js";
@@ -701,6 +702,7 @@ import type * as outbound from "../outbound.js";
 import type * as outboundDispatch from "../outboundDispatch.js";
 import type * as outboundEmailPolicy from "../outboundEmailPolicy.js";
 import type * as outboundUnsubscribe from "../outboundUnsubscribe.js";
+import type * as overnightEmail from "../overnightEmail.js";
 import type * as ownership from "../ownership.js";
 import type * as ownershipActions from "../ownershipActions.js";
 import type * as pageCustomize from "../pageCustomize.js";
@@ -1266,6 +1268,7 @@ declare const fullApi: ApiFromModules<{
   "lib/outbound/sq1Templates": typeof lib_outbound_sq1Templates;
   "lib/outbound/unsubscribe": typeof lib_outbound_unsubscribe;
   "lib/outbound/unsubscribeRoute": typeof lib_outbound_unsubscribeRoute;
+  "lib/overnight": typeof lib_overnight;
   "lib/pacing": typeof lib_pacing;
   "lib/pageEditsDashboard": typeof lib_pageEditsDashboard;
   "lib/pageLayers": typeof lib_pageLayers;
@@ -1482,6 +1485,7 @@ declare const fullApi: ApiFromModules<{
   outboundDispatch: typeof outboundDispatch;
   outboundEmailPolicy: typeof outboundEmailPolicy;
   outboundUnsubscribe: typeof outboundUnsubscribe;
+  overnightEmail: typeof overnightEmail;
   ownership: typeof ownership;
   ownershipActions: typeof ownershipActions;
   pageCustomize: typeof pageCustomize;
