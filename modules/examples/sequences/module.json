@@ -3,7 +3,7 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "title": "Sequences",
   "description": "Schedule tasks for reps. Reps send messages themselves, and replies don't stop follow-ups.",
   "author": {
@@ -3234,7 +3234,12 @@
             },
             {
               "label": "Person",
-              "value": "{$row.contactName}"
+              "value": "{$row.contactName}",
+              "empty": "Person record",
+              "link": {
+                "canon": "person",
+                "ref": "contact"
+              }
             },
             {
               "label": "Title",
@@ -3287,7 +3292,12 @@
           "columns": [
             {
               "label": "Person",
-              "value": "{$row.contactName}"
+              "value": "{$row.contactName}",
+              "empty": "Person record",
+              "link": {
+                "canon": "person",
+                "ref": "contact"
+              }
             },
             {
               "label": "Sequence",
