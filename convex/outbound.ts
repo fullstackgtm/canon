@@ -16,7 +16,7 @@ import { moduleScope } from "./lib/modules/scope";
 import { deliveryMode, providerReady } from "./lib/outbound/adapters";
 import { APPROVAL_SOURCE, IMPORT_SOURCE } from "./lib/approvalNotice";
 import { planEmail } from "./approvalNotices";
-import { mayReview } from "./lib/overnight";
+import { importsDaily, mayReview } from "./lib/overnight";
 import { noticeMode, queueWorkspaceEmail, wake } from "./lib/outbound/queue";
 import { approveOwnerEmail } from "./lib/outbound/mailboxQueue";
 import { boundMailboxRow, isMailboxRow } from "./lib/outbound/mailboxBinding";
@@ -249,12 +249,12 @@ export const approvalEmailChoice = query({
   },
 });
 
-/** Whether the caller gets the daily email about imports waiting for them (convex/overnightEmail.ts); null for a member it is never sent to. */
+/** Whether the caller gets the daily email about imports waiting for them (convex/overnightEmail.ts); null where it is never sent: no daily import, or a member who may not review one. */
 export const importEmailChoice = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !(await mayReview(ctx, user.orgId, user._id))) return null;
+    if (!user || !(await mayReview(ctx, user.orgId, user._id)) || !(await importsDaily(ctx, user.orgId))) return null;
     return { moduleId: IMPORT_SOURCE, on: await noticeMode(ctx, user.orgId, user._id, IMPORT_SOURCE) !== "off" };
   },
 });

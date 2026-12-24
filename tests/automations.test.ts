@@ -468,7 +468,7 @@ test("Import people checks the market, waits for capacity and skips an open revi
     await automations.runIcpImportJob.handler(ctx, { runId: next._id, claim: icpJob });
     assert.deepEqual([next.status, next.steps[0].importJobId], ["skipped", staged.jobId]);
   }
-  // The morning after says what held the search up and links to it. The email goes only to a member who asked for it,
+  // The morning after says what held the search up and links to it. The email goes to a member who may review it, unless they turned it off,
   // once a day, and not once the review is done (docs/icp-auto-import.md, "The morning after").
   await w.db.insert("organizations", { _id: ORG, name: "Acme" });
   const overnight = M["lib/overnight.ts"] as unknown as { overnightItems: (ctx: unknown, orgId: string, now: number) => Promise<Array<{ kind: string; href: string }>>; needsPerson: (item: unknown) => boolean };
@@ -476,10 +476,18 @@ test("Import people checks the market, waits for capacity and skips an open revi
   const email = (daysAgo = 0) => M["overnightEmail.ts"].check.handler(ctx, { orgId: ORG, slot: Date.now() - daysAgo * 86_400_000 });
   const mail = () => w.db.rows("outboundMessages").map((r) => [(r.to as { member: string }).member, r.state]);
   assert.deepEqual(await held(), [["blocked", `/dashboard/imports/${staged.jobId}`]]);
+  const choice = await w.db.insert("notificationEmail", { orgId: ORG, userId: RILEY, moduleId: "core:daily-import", mode: "off", at: 0 });
   await email();
   assert.deepEqual(mail(), []);
-  for (const userId of [RILEY, AVERY]) await w.db.insert("notificationEmail", { orgId: ORG, userId, moduleId: "core:daily-import", mode: "instant", at: 0 });
-  await w.db.patch(AVERY, { isActive: false });
+  await w.db.delete(choice);
+  // Home shows the switch only with a scheduled import, so without one there is no email to turn off.
+  const { trigger } = (await w.db.get(ruleId))!;
+  await w.db.patch(ruleId, { trigger: { kind: "manual" } });
+  await email();
+  assert.deepEqual(mail(), []);
+  await w.db.patch(ruleId, { trigger });
+  // A manager nobody signs in as, such as a synced CRM owner, could neither review nor turn it off.
+  await w.db.insert("users", { orgId: ORG, clerkUserId: "hubspot:1", name: "Owner", email: "owner@acme.test", role: "manager", isActive: true });
   await email(1);
   await email();
   assert.deepEqual(mail(), [[RILEY, "queued"]]);
