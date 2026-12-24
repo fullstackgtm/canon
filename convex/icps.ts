@@ -35,7 +35,7 @@ import { assertLegacyIcpsWritable, interfaceOwner } from "./lib/modules/interfac
 import { systemScope } from "./lib/modules/scope";
 import { specToQuery } from "../modules/kernel/icpQuery";
 import { requireOffering, resolveIcpOfferings } from "./offerings";
-import { may } from "./lib/access";
+import { mayWriteField } from "./lib/access";
 import { accessFor } from "./permissions";
 import { readIcps } from "./lib/icpsInterface";
 import { researchTree, type ResearchTreeNode } from "../modules/kernel/icpResearchTree";
@@ -453,7 +453,7 @@ export const rankingGaps = action({
       total, ranked, hasIcp: true,
       missing: Object.fromEntries(blank.filter(([, page]) => page.total).map(([key, page]) => [key, page.total])),
       buyers: buyers.filter((b) => b.accounts > 0),
-      fillable: !may(caller.access, "account", "edit") ? [] : [...new Set(blank.flatMap(([, page]) => page.rows.filter((r) => r.domain).map((r) => r.id)))].slice(0, FILLABLE),
+      fillable: [...new Set(blank.filter(([key]) => mayWriteField(caller.access, "account", key)).flatMap(([, page]) => page.rows.filter((r) => r.domain).map((r) => r.id)))].slice(0, FILLABLE),
     };
   },
 });

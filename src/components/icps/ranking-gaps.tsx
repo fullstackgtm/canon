@@ -78,19 +78,27 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
     const keep = found.filter((f) => !dropped.has(f));
     const accounts = [...Map.groupBy(keep, (f) => f.id)].map(([id, rows]) => ({ id, facts: rows.map((r) => r.fact) }));
     let saved = 0, kept = 0, stopped = "";
+    const rejected: string[] = [];
     for (let i = 0; i < accounts.length && !stopped && viewer.isActive(); i += AT_ONCE) {
       setProgress(`Saving ${Math.min(i + AT_ONCE, accounts.length)} of ${accounts.length}…`);
       const batch = accounts.slice(i, i + AT_ONCE);
       await viewer.run((client) => client.action(api.companyBasics.save, { accounts: batch }), (done) => {
         saved += done.saved;
         kept += done.kept;
+        rejected.push(...done.rejected.map((r) => `${[r.name || "A company", r.attribute && NAMES[r.attribute]].filter(Boolean).join(", ")}: ${r.reason.replace(/\.$/, "")}.`));
+        offerAgain(done.rejected.map((r) => r.id));
         setFound((before) => before.filter((f) => !batch.some((b) => b.id === f.id)));
       }, (cause) => { stopped = getErrorMessage(cause); });
     }
     setProgress("");
     if (!stopped) setFound([]);
-    setResult([`Saved ${plural(saved, "value", "values")}.`, kept ? `${kept} had been filled meanwhile and stayed as they were.` : "", stopped].filter(Boolean).join(" "));
+    setResult([`Saved ${plural(saved, "value", "values")}.`, kept ? `${kept} had been filled meanwhile and stayed as they were.` : "", rejected.length ? `Not saved: ${rejected.join(" ")}` : "", stopped].filter(Boolean).join(" "));
     onFilled();
+  }
+
+  /** What was read of these wasn't saved, so their websites are on offer again. */
+  function offerAgain(ids: string[]) {
+    setTried((seen) => new Set([...seen].filter((id) => !ids.includes(id))));
   }
 
   return (
@@ -132,7 +140,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
           </ul>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={btn} disabled={found.every((f) => dropped.has(f))} onClick={() => void save()}>Save {plural(found.filter((f) => !dropped.has(f)).length, "value", "values")}</button>
-            <button type="button" className={btn} onClick={() => setFound([])}>Discard</button>
+            <button type="button" className={btn} onClick={() => { offerAgain(found.map((f) => f.id)); setFound([]); }}>Discard</button>
           </div>
         </div>
       )}
