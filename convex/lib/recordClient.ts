@@ -657,15 +657,29 @@ export function createFakeRecordClient(opts: {
         const accountIds = new Set(body.records.map((r) => r.accountId ?? (r.accountDomain ? accountIdFor(r.accountDomain) : "")).filter(Boolean));
         for (const accountId of accountIds) for (const c of await store.contactsFor(ws, accountId)) existing.set(c.id, c);
       }
-      for (const input of body.records) {
+      const named = body.records.some((r) => r.stream) ? await store.allContacts(ws) : [];
+      const byStream = new Map(named.flatMap((c) => (c.stream ? [[c.stream, c] as const] : [])));
+      const streamOf = new Map(named.map((c) => [c.id, c.stream]));
+      const rejected: NonNullable<UpsertResponse["rejected"]> = [];
+      for (const [index, { stream, ...input }] of body.records.entries()) {
         const accountId = input.accountId ?? (input.accountDomain ? accountIdFor(input.accountDomain) : undefined);
         if (!accountId) throw new Error("contacts/upsert: each contact needs accountId or accountDomain");
-        const row = contactRowFrom(input, accountId, t);
+        const known = stream ? byStream.get(stream) : undefined;
+        if (known) {
+          rows.push({ ...known, ...(body.fill === "missing" && known.accountId ? {} : { accountId }), updatedAt: t });
+          continue;
+        }
+        const row: ContactRow = { ...contactRowFrom(input, accountId, t), ...(stream ? { stream } : {}) };
+        const holder = streamOf.get(row.id);
+        if (stream && holder && holder !== stream) {
+          rejected.push({ index, reason: `email ${input.email} belongs to another person (${row.id})` });
+          continue;
+        }
         const prior = existing.get(row.id);
         rows.push(prior ? fillMissing(prior, row, t) : row);
       }
       await store.putContacts(ws, rows);
-      const response = { upserted: rows.length, ids: rows.map((r) => r.id) };
+      const response: UpsertResponse = { upserted: rows.length, ids: rows.map((r) => r.id), ...(rejected.length ? { rejected } : {}) };
       await store.rememberKey(ws, body.idempotencyKey, response);
       return response;
     },

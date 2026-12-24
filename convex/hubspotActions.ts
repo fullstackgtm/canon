@@ -19,7 +19,7 @@ import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
-import { crmContactLinks, linkCrmContacts } from "./lib/crmLinks";
+import { crmContactLinks, crmStreams, linkCrmContacts } from "./lib/crmLinks";
 import { clientFor, requireCaller, waitForProjector } from "./records";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
@@ -976,7 +976,8 @@ async function linkPeople(ctx: ActionCtx, state: SyncState, links: { accounts: S
   const client = clientFor(ctx);
   try {
     const accounts = await ctx.runQuery(internal.hubspot.accountsByCrmIds, { orgId, crmIds });
-    await linkCrmContacts(client, orgId, "hubspot", state.syncRunId, crmContactLinks(accounts, contacts));
+    const streams = await crmStreams(contacts, (ids) => ctx.runQuery(internal.canon.crmContactStreams, { orgId, provider: "hubspot", crmIds: ids }));
+    await linkCrmContacts(client, orgId, "hubspot", state.syncRunId, crmContactLinks(accounts, contacts, streams));
   } catch (cause) {
     console.warn(`hubspot sync: linking contacts to companies in the register failed: ${cause instanceof Error ? cause.message : String(cause)}`);
   }

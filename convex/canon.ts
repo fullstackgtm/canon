@@ -1081,6 +1081,25 @@ export async function saveCrmContact(ctx: MutationCtx, row: Doc<"crmContacts">, 
 }
 
 /**
+ * The ledger streams of a CRM's contacts, by CRM id: a merged one's survivor's, or null when the survivor has a contact of
+ * its own in that CRM, which says where the person works. A contact with no stream is left out. Ask through
+ * lib/crmLinks.ts crmStreams, which keeps each call inside Convex's read limit.
+ */
+export const crmContactStreams = internalQuery({
+  args: { orgId: v.id("organizations"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), crmIds: v.array(v.string()) },
+  returns: v.array(v.object({ crmId: v.string(), stream: v.union(v.id("canonEntities"), v.null()) })),
+  handler: async (ctx, { orgId, provider, crmIds }) => (await Promise.all(crmIds.map(async (crmId) => {
+    const named = await ctx.db.query("canonExternalIds")
+      .withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", ID.crmContact(provider)).eq("externalId", crmId)).first();
+    if (!named) return [];
+    const stream = await survivorOf(ctx, named.entityId);
+    if (stream === named.entityId) return [{ crmId, stream }];
+    const own = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", stream)).take(50);
+    return [{ crmId, stream: own.some((id) => id.provider === named.provider) ? null : stream }];
+  }))).flat(),
+});
+
+/**
  * Whether a register row holds `values` now: an approved fix whose write conflicted may have landed already. A
  * mutation because the party stores are; with no values to register, it writes nothing.
  */

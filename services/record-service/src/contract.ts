@@ -11,7 +11,7 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.69.0"; // Contact duplicate checks against incoming profiles.
+export const CONTRACT_VERSION = "1.70.0"; // contacts/upsert: a record can name the person by their ledger stream.
 // 1.68.0: Contact duplicate scans include projected references and their shard positions.
 // 1.67.0: register/{account,contact}/ids names the row of each ledger stream, archived and merged ones included.
 // 1.66.0: Account and contact upserts opt into merge redirects and return original and landed ids in accepted order.
@@ -113,6 +113,8 @@ export const ContactInput = z
     emailStatus: optStr(32),
     linkedinUrl: optStr(),
     status: ContactStatus.optional(),
+    /** The person's ledger stream (1.70.0). When a row has it, that row is the person whatever the email says, and only their account changes. */
+    stream: optStr(64),
   })
   .refine((c) => c.accountId || c.accountDomain || c.accountSfId, { message: "accountId, accountDomain or accountSfId is required" });
 export type ContactInput = z.infer<typeof ContactInput>;

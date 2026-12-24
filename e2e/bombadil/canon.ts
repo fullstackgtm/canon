@@ -41,19 +41,27 @@ const pageError = extract((s) => {
   return { overlayOpen, issues, boundary };
 });
 
-// Names in the visible record list (accounts and people share the `record-name` cell).
+// The records in the visible list. Two people can share a name, so a record is known by its page's address, and by its
+// name with its email: an archived person who comes back as a new record has a new address.
 const listed = extract((s) => {
   const path = s.window.location.pathname;
   if (path !== "/dashboard/accounts" && path !== "/dashboard/contacts") return null;
-  const names = [...s.document.querySelectorAll("tbody input[type=checkbox][aria-label^='Select ']")]
-    .map((el) => (el.getAttribute("aria-label") ?? "").slice("Select ".length));
-  return { path, names };
+  const page = path === "/dashboard/accounts" ? "/dashboard/accounts/" : "/dashboard/records/contact/";
+  const records = [...s.document.querySelectorAll("tbody input[type=checkbox][aria-label^='Select ']")]
+    .map((el) => {
+      const row = el.closest("tr");
+      return {
+        address: row?.querySelector(`a[href^="${page}"]`)?.getAttribute("href") ?? "",
+        who: `${el.getAttribute("aria-label")} ${/[^\s@]+@[^\s@]+/.exec((row as HTMLElement | null)?.innerText ?? "")?.[0] ?? ""}`,
+      };
+    });
+  return { path, records };
 });
 
 // What the archive action below recorded. localStorage survives reloads within the run.
 const archived = extract((s) => {
   try {
-    return JSON.parse(s.window.localStorage.getItem("bombadil:archived") ?? "[]") as { path: string; name: string }[];
+    return JSON.parse(s.window.localStorage.getItem("bombadil:archived") ?? "[]") as { path: string; address: string; who: string }[];
   } catch {
     return [];
   }
@@ -106,11 +114,12 @@ export const noErrorScreens = always(() => {
 export const archivedStayArchived = always(() => {
   const list = listed.current;
   if (!list) return true;
-  const returned = archived.current.filter((a) => a.path === list.path && list.names.includes(a.name));
+  const shows = (l: typeof list, a: (typeof archived.current)[number]) => a.path === l.path && l.records.some((r) => (r.address !== "" && r.address === a.address) || r.who === a.who);
+  const returned = archived.current.filter((a) => shows(list, a));
   if (!returned.length) return true;
   return eventually(() => {
     const later = listed.current;
-    return !later || !returned.some((a) => a.path === later.path && later.names.includes(a.name));
+    return !later || !returned.some((a) => shows(later, a));
   }).within(5, "seconds");
 });
 
@@ -151,7 +160,10 @@ const archiveOne = registerCustomAction("archiveOne", async (document, window, p
   if (!boxes.length) return;
   for (const box of boxes) if (box.checked) box.click();
   const box = boxes[pick % boxes.length];
-  const name = (box.getAttribute("aria-label") ?? "").slice("Select ".length);
+  const page = path === "/dashboard/accounts" ? "/dashboard/accounts/" : "/dashboard/records/contact/";
+  const row = box.closest("tr");
+  const address = row?.querySelector(`a[href^="${page}"]`)?.getAttribute("href") ?? "";
+  const who = `${box.getAttribute("aria-label")} ${/[^\s@]+@[^\s@]+/.exec(row?.innerText ?? "")?.[0] ?? ""}`;
   box.click();
   await wait(300);
   const find = (re: RegExp) => [...document.querySelectorAll("button")].find((b) => re.test(b.textContent ?? ""));
@@ -160,13 +172,13 @@ const archiveOne = registerCustomAction("archiveOne", async (document, window, p
   const confirm = find(/^\s*Confirm archive 1\s*$/);
   if (!confirm) return;
   const list = JSON.parse(window.localStorage.getItem("bombadil:archived") ?? "[]");
-  list.push({ path, name });
+  list.push({ path, address, who });
   window.localStorage.setItem("bombadil:archived", JSON.stringify(list));
   confirm.click();
   await wait(1500);
 });
 
-const onList = () => listed.current !== null && listed.current.names.length > 0;
+const onList = () => listed.current !== null && listed.current.records.length > 0;
 
 /** Visit the record lists often enough for the domain properties to matter. */
 const goToList = registerCustomAction("goToList", async (_document, window, which: number) => {
