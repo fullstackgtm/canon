@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { planImportedPipelines, planPipelineSave, resolvePipelines, stageOf, type PipelineWrite, type StoredPipeline } from "../convex/lib/pipelines.ts";
-import { resolveObjectDef, STANDARD_OBJECTS, withPicklistOption, type PicklistOption } from "../convex/lib/objects/registry.ts";
+import { matchPicklistOption, resolveObjectDef, STANDARD_OBJECTS, withPicklistOption, type PicklistOption } from "../convex/lib/objects/registry.ts";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const stageOptions = (picklistOptions?: Record<string, readonly PicklistOption[]>) => {
   const field = resolveObjectDef(STANDARD_OBJECTS.deal, picklistOptions ? { registryVersion: 0, customFields: [], picklistOptions } : undefined).byApiName.get("stage")!;
@@ -108,4 +109,64 @@ test("a CRM write restores a removed stage to its own pipeline even after anothe
   const restored = withPicklistOption(STANDARD_OBJECTS.deal, { registryVersion: 0, customFields: [], picklistOptions: { stage: again.options } }, "stage", "prospecting")!;
   const pipelines = resolvePipelines(stageOptions(restored.picklistOptions), [stored[0], { ...stored[1], stages: again.writes[0].stages }]);
   assert.equal(stageOf(pipelines, "prospecting")?.pipeline.id, "other");
+  // Removing it does not send a CRM's value or label to another pipeline's stage of the same name, which would move the deal there.
+  const twin = { value: "prospecting_2", label: "Prospecting", active: true };
+  for (const raw of ["prospecting", "Prospecting", "PROSPECTING "]) {
+    assert.equal(matchPicklistOption([...options, twin], raw), "prospecting");
+    assert.equal(matchPicklistOption([...removed.options, twin], raw), "prospecting");
+  }
+  // Added back by name, it is the same stage, so the CRM's stage and this one never become two.
+  const readded = planPipelineSave(removed.options, stored, { ...input, stages: [{ ...base.stages[0], value: null }, base.stages[1]] });
+  assert.ok(readded.ok);
+  assert.deepEqual(readded.writes[0].stages.map((s) => s.value), ["prospecting", base.stages[1].value]);
+});
+
+test("a removed stage stays removed for a deal's past values and returns when a deal enters it", async () => {
+  const user = { _id: "users:ana", orgId: "org", name: "Ana", role: "admin", isActive: true };
+  const files = loadConvex(["deals.ts", "pipelines.ts", "hubspotImport.ts", "canon.ts", "canonGate.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, requireCap: async () => user }),
+  });
+  const world = async () => {
+    const db = memoryDb({ organizations: [{ _id: "org" }], users: [user] });
+    const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } };
+    await files["deals.ts"]!.create!.handler(ctx, { name: "Lanterns", stage: "proposal", closeDate: "2099-05-20" });
+    const deal = db.rows("deals")[0]!;
+    await db.patch(deal._id, { crmId: "D1", crmProvider: "hubspot" });
+    const stages = async () => (await files["pipelines.ts"]!.list!.handler(ctx, {}))[0].stages.map((s: { value: string }) => s.value);
+    const remove = async () => {
+      const [pipeline] = await files["pipelines.ts"]!.list!.handler(ctx, {});
+      const kept = pipeline.stages.filter((s: { value: string }) => s.value !== "qualification");
+      await files["pipelines.ts"]!.save!.handler(ctx, {
+        pipelineId: "default", name: pipeline.name, removedStages: ["qualification"],
+        stages: kept.map(({ value, label, probability, forecastCategory }: Record<string, unknown>) => ({ value, label, probability, forecastCategory })),
+      });
+      assert.ok(!(await stages()).includes("qualification"));
+    };
+    return { db, ctx, deal, stages, remove };
+  };
+
+  const crm = await world();
+  await crm.remove();
+  // HubSpot's history names the stage by its value or its label; neither brings it back, or adds a second one.
+  const history = ["qualification", "Qualification"].map((value, i) => ({ object: "deal", crmId: "D1", field: "stage", value, at: 1000 + i, ref: `hubspot-history:${i}` }));
+  assert.equal((await files["hubspotImport.ts"]!.writeHistory!.handler(crm.ctx, { orgId: "org", rows: history })).written, 2);
+  assert.deepEqual([...await crm.stages()], ["prospecting", "proposal", "negotiation", "closed_won", "closed_lost"]);
+  assert.equal(crm.deal.stage, "proposal");
+  // The deal itself moving there does, by label too.
+  await (files["canon.ts"] as any).saveDealValues(crm.ctx, crm.deal, { kind: "user", userId: user._id }, { stage: "Qualification" });
+  assert.equal(crm.deal.stage, "qualification");
+  assert.ok((await crm.stages()).includes("qualification"));
+
+  const gate = await world();
+  await gate.db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "agent_run", attribute: "stage", allowed: true });
+  const batch = await (files["canonGate.ts"] as any).submitProposalBatch(gate.ctx, {
+    attribution: { kind: "user", orgId: "org", userId: user._id, label: "agent" }, sourceKind: "agent_run", title: "Move it", admitted: [],
+    facts: [{ dealId: gate.deal._id, attribute: "stage", value: "qualification", evidence: "They qualified." }],
+  });
+  assert.equal(batch.proposed, 1, JSON.stringify(batch.rejected));
+  await gate.remove();
+  const fact = gate.db.rows("facts").find((f) => f.status === "proposed")!;
+  await files["canonGate.ts"]!.decide!.handler(gate.ctx, { decisions: [{ factId: fact._id, status: "accepted" }] });
+  assert.equal(gate.deal.stage, "qualification");
+  assert.ok((await gate.stages()).includes("qualification"), "an accepted move never leaves the deal outside every pipeline");
 });
