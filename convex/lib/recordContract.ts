@@ -86,6 +86,8 @@ export const ContactRow = z.object({
   linkedinUrl: z.string().optional(),
   status: z.string(),
   updatedAt: z.number(),
+  /** The row's own version, which an edit's `expectedVersion` holds it to. */
+  version: z.number().optional(),
   /** When each field last changed on the row, on the service's clock (contacts/get). */
   fieldUpdatedAt: z.record(z.string(), z.number()).optional(),
   /** Service 1.8.0+: see AccountRow. */
@@ -243,6 +245,8 @@ export const EditRequest = z.object({
   idempotencyKey: z.string(),
   /** When the value changed at its source (epoch ms), stamped into fieldUpdatedAt. Not the edit's `at`. */
   sourceTimestamp: z.number().int().nonnegative().optional(),
+  /** The row `version` the edit was decided on; the service refuses it (409) when the row has changed since. */
+  expectedVersion: z.number().int().min(1).optional(),
   /** Service 1.8.0+: a digest of the whole operation when the patch is only part of it; the key is claimed for it. The patch may then be empty. */
   payload: z.string().optional(),
 });

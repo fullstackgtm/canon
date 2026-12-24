@@ -13,6 +13,7 @@ import { all, lit } from "./db.ts";
 import { domainMatchSql } from "./contactLinks.ts";
 import { HttpError } from "./errors.ts";
 import { industryKeySql } from "./core/kernel/industries.ts";
+import { showsNewAddress } from "./core/canon/policy.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import { ownerAdmitted } from "./core/objects/listSpec.ts";
 import { loadSurvivors, redirectsForIds } from "./survivors.ts";
@@ -718,12 +719,17 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         if (rec.sfId) changed.add("sfId");
         created++;
       }
+      const emailBefore = target.email;
       for (const f of CONTACT_FIELDS) {
         if (absorbed && (f === "email" || f === "emailStatus" || f === "linkedinUrl")) continue;
         // A merged alias stays with its original row for undo.
         if (f === "linkedinUrl" && idx.alias(f, rec.linkedinUrl)) continue;
         if ((f === "email" || f === "emailStatus") && idx.alias("email", rec.email)) continue;
-        if (!keep(body.fill, preexisting.has(target.id), target[f])) set(target, f, rec[f]);
+        // A status counts only for the address it was given for: one sent with an address the row did not take is
+        // ignored, and an address the row takes brings its own status or none.
+        if (f === "emailStatus" && rec.email && showsNewAddress(target.email, rec.email)) continue;
+        if (f === "emailStatus" && showsNewAddress(emailBefore, target.email)) set(target, f, rec.emailStatus ?? null);
+        else if (!keep(body.fill, preexisting.has(target.id), target[f])) set(target, f, rec[f]);
       }
       // Keep the same-name index current within the batch (a renamed or moved row
       // leaves its old key), so matching never depends on record order.

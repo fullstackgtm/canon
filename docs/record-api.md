@@ -137,6 +137,9 @@ scores do not move it, so `expectedVersion` does not guard them. A person's
 `emailStatus` is a field like the others: it moves a worked one's version, may be
 sent with `expectedVersion`, and is listed and filtered on the people list. A
 work-email lookup changes it, and its email when one was found, in one write.
+A status counts only for the address it was given for. Changing `email` to
+another address clears it, unless the same write gives a different status for
+the new one. A merge keeps the survivor's.
 
 A user field, such as `ownerId` or a deal's `primaryRepId`, takes the id of an
 active member of the workspace. A lookup takes the id of a record of its object

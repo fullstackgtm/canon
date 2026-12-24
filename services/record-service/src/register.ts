@@ -10,6 +10,7 @@
 // A contact's emailStatus became the ledger's at 1.58.0.
 import { createHash } from "node:crypto";
 import type { DuckDBConnection } from "@duckdb/node-api";
+import { showsNewAddress } from "./core/canon/policy.ts";
 import { project, type FoldState } from "./core/objects/fold.ts";
 import type { ResolvedObjectDef } from "./core/objects/registry.ts";
 import { enqueueContacts, queueProjectedContacts } from "./associations.ts";
@@ -246,6 +247,11 @@ export async function writeBackRegister(
     // A domain waiting for its holder is dropped once the ledger wants another (or none).
     if (object === "account") {
       await c.run(`DELETE FROM register_pending WHERE stream = $s AND domain IS DISTINCT FROM $d`, { s: st.streamId, d: (byColumn.get("domain") as string | undefined) ?? null });
+    }
+    // The row's status is about the row's address: the ledger's other one, which it holds no status for, has none.
+    if (object === "contact" && !byColumn.has("emailStatus") && row.emailStatus != null && showsNewAddress(row.email, byColumn.get("email"))) {
+      byColumn.set("emailStatus", null);
+      winners.set("emailStatus", winners.get("email")!);
     }
     const changed: string[] = [];
     for (const [column, v] of byColumn) if (!same(cell(column, row[column]), v)) changed.push(column);

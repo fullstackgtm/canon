@@ -213,15 +213,6 @@ test("each field keeps its most recent value by default, but never an agent's ov
     { id: "a", cells: { name: cell("Acme", "hubspot", 10), industry: cell("Software", "import", 10), title: cell(null, "import", 10) } },
     { id: "b", cells: { name: cell("Acme Inc.", "user", 20), industry: cell("SaaS", "agent_run", 30), title: cell("CTO", "agent_run", 5) } },
   ]), { name: "b", industry: "a", title: "b" });
-  // A check's verdict picks as it resolves: the newest lookup's over a newer copy, unless a person set it last.
-  assert.deepEqual(defaultPicks(["emailStatus"], [
-    { id: "a", cells: { emailStatus: cell("invalid", "enrichment", 10) } },
-    { id: "b", cells: { emailStatus: cell("valid", "import", 20) } },
-  ], "contact"), { emailStatus: "a" });
-  assert.deepEqual(defaultPicks(["emailStatus"], [
-    { id: "a", cells: { emailStatus: cell("invalid", "enrichment", 10) } },
-    { id: "b", cells: { emailStatus: cell("catch_all", "user", 20) } },
-  ], "contact"), { emailStatus: "b" });
 });
 
 test("undo restores converted histories that already shared an email at the merge", async () => {
@@ -244,18 +235,18 @@ test("undo restores converted histories that already shared an email at the merg
   }
 });
 
-test("a merge that picks a person's emailStatus lands it over the survivor's, even one the record service's clock dated after the merge", async () => {
+test("a merged person keeps the survivor's emailStatus until their address changes, and undoing an old merge that picked one leaves it unchecked", async () => {
   const m = memory();
   const person = (recordId: string) => ensureEntity(m.s.facts, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
   const [a, b] = [await person("con_a"), await person("con_b")];
   // The survivor's status was copied from its register row, dated on the record service's clock, ahead of Convex's.
-  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 40, values: { fullName: "Ada", emailStatus: "valid" }, source: { kind: "import", ref: "register:contact:con_a", actorId: "record-service", validFrom: 5_000 } });
-  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: b, now: 50, values: { fullName: "Ada L.", emailStatus: "invalid", email: "ada@example.test" }, source: { kind: "user", userId: "u1", key: "k0" } });
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 40, values: { fullName: "Ada", emailStatus: "invalid" }, source: { kind: "import", ref: "register:contact:con_a", actorId: "record-service", validFrom: 5_000 } });
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: b, now: 50, values: { fullName: "Ada L.", emailStatus: "valid", email: "ada@example.test" }, source: { kind: "user", userId: "u1", key: "k0" } });
   const undo = await mergeParties(m.s, {
     orgId: ORG, object: "contact", userId: "u1", now: 1_000, mergeId: "m2",
     survivor: { recordId: "con_a", snapshot: { id: "con_a", fullName: "Ada", updatedAt: 100 } },
     losers: [{ recordId: "con_b", snapshot: { id: "con_b", fullName: "Ada L.", updatedAt: 100 } }],
-    picks: { emailStatus: "con_b" }, seeds: [], activityIds: [],
+    picks: {}, seeds: [], activityIds: [],
   });
   const def = resolveObjectDef(STANDARD_OBJECTS.contact);
   const state = (await m.s.objects.getHotRow(a))!;
@@ -272,13 +263,17 @@ test("a merge that picks a person's emailStatus lands it over the survivor's, ev
     source: { kind: "enrichment", personal: true, lookup: { provider: "test", callId: "lookup" }, userId: "u1" },
   });
   assert.deepEqual(found.rejected, []);
-  assert.equal(project(def, (await m.s.objects.getHotRow(a))!).values.email, "ada@example.test");
+  const moved = (await m.s.objects.getHotRow(a))!;
+  assert.deepEqual([project(def, moved).values.email, project(def, moved).values.emailStatus], ["ada@example.test", null]);
   const restore = () => unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 8_000, mergeId: "m2", undo });
   await assert.rejects(restore());
   delete undo.priorClaims; // A merge from before the snapshot included unique keys.
   await assert.rejects(restore());
   await writeParty(m.s, { orgId: ORG, object: "contact", streamId: a, now: 7_000, values: { email: null }, source: { kind: "user", userId: "u1" } });
-  await restore();
+  // Merges made before a status stayed with its address stored the survivor's old one to put back.
+  undo.fields.push({ fieldId: "emailStatus", before: state.fields.emailStatus!, after: (await m.s.objects.getHotRow(a))!.fields.emailStatus! });
+  assert.deepEqual((await restore()).kept, []);
+  assert.equal(project(def, (await m.s.objects.getHotRow(a))!).values.emailStatus, null);
 });
 
 

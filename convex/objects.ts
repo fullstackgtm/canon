@@ -50,7 +50,7 @@ import { ID, normalizeEmail } from "./lib/canon/identity";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { markOnboardingStep } from "./onboarding";
 import { createDealAsUser, saveDealEdit } from "./deals";
-import type { FactValue } from "./lib/canon/policy";
+import { overContactRow, showsNewAddress, type FactValue } from "./lib/canon/policy";
 import { coerce } from "./lib/objects/registry";
 import { readIcps } from "./lib/icpsInterface";
 import { LEDGER_OBJECTS, materialize, save, saveBatch, shardOf, type ObjectReader, type ObjectStore, type SaveCommand, type SaveContext, type SaveResult } from "./lib/objects/write";
@@ -2215,8 +2215,9 @@ function writtenBack<R extends Record<string, unknown> & { updatedAt: number }>(
     if (column === "domain" && typeof value === "string") value = normalizeDomain(value) || null;
     set(column, value);
   }
-  // A person's other emails and phones never repeat their primary.
   if (object === "contact") {
+    if (!record.meta.emailStatus?.factId && showsNewAddress(row.email, out.email)) set("emailStatus", null);
+    // A person's other emails and phones never repeat their primary.
     for (const [primary, others] of [["email", "additionalEmails"], ["phone", "additionalPhones"]] as const) {
       const list = out[others];
       const p = String(out[primary] ?? "").trim().toLowerCase();
@@ -2257,7 +2258,8 @@ async function registerRowAsOf<R extends { id: string; version: number; stream: 
   const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream, version: row.version });
   if (!now) return row;
   if ("hidden" in now) return null;
-  return { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...now.values } };
+  const values = object === "contact" ? overContactRow(row.values, now.values) : now.values;
+  return { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...values } };
 }
 
 /**
@@ -2615,7 +2617,8 @@ export const read = action({
       const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream ?? null, version: base });
       if (!now) return { ...row, version: base };
       if ("hidden" in now) return null;
-      return { ...row, ...Object.fromEntries(Object.entries(now.values).filter(([field]) => isStandardEditField(object, field))), version: now.version };
+      const values = object === "contact" ? overContactRow(row, now.values) : now.values;
+      return { ...row, ...Object.fromEntries(Object.entries(values).filter(([field]) => isStandardEditField(object, field))), version: now.version };
     };
     const account = await client.get(caller.orgId, id);
     if (account) {

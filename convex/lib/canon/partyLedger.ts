@@ -25,7 +25,7 @@ import { mayWrite, type OwnershipOverride } from "./gate.ts";
 import { accountExternalIds, contactExternalIds, ID } from "./identity.ts";
 import type { Decider } from "./decider.ts";
 import { ensureEntity, findEntity, ingestObservations, providerModifiedAt, type ExternalId, type FactActor, type LedgerStore, type StoredFact } from "./ledger.ts";
-import { sameValue, type FactValue } from "./policy.ts";
+import { addressOf, sameValue, type FactValue } from "./policy.ts";
 import {
   appendWrite, compareFieldStates, decideInStream, ensureStream, mirrorProposalToStream, refuseTakenAcceptances,
   type FieldStateLike, type FieldStateMismatch, type StreamInit, type StreamStores, type StreamWriteResult,
@@ -33,7 +33,7 @@ import {
 import { project, type EntrySource, type FoldState, type ProjectedRow } from "../objects/fold.ts";
 import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import type { CrmProvider } from "./personHold.ts";
-import { checkUnique, checkUpdate, foldStream, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
+import { checkUnique, checkUpdate, foldStream, handedOverAt, save, StreamTooLongError, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
 import { reusedEditKeyMessage } from "../recordEditFields.ts";
 
@@ -305,6 +305,11 @@ export async function ensurePartyStream(s: PartyStores, t: PartyTarget & { propo
       // The seed may be staler than the history (an entity's label, a TAM row), so it fills only fields nothing accepted yet.
       const state = await s.objects.getHotRow(t.streamId);
       const missing = Object.fromEntries(Object.entries(values.values).filter(([field]) => !state?.fields[field]?.candidates.length));
+      // The row's emailStatus is about the row's address, not another one the history already holds.
+      if (state && "emailStatus" in missing && !("email" in missing)) {
+        const shown = addressOf(project(await s.defWith(t.orgId, t.object, {}), state).values.email);
+        if (shown !== addressOf(values.values.email)) delete missing.emailStatus;
+      }
       // A seed with fields left out is not the whole snapshot, so a later sync at the same stamp still lands them.
       const partial = Object.keys(missing).length < Object.keys(values.values).length;
       if (Object.keys(missing).length) await write(s, t, values.source, missing, undefined, await s.ownership(t.orgId), partial);
@@ -606,22 +611,8 @@ export function lookupDenied(object: PartyObject, values: Readonly<Record<string
 }
 
 /**
- * When a write of a handed-over field that no record-service commit dates (objects.write, a merge's pick) takes
- * effect: now, or just after the newest value any source gave one of `fields`, whichever is later. The stream dates
- * the field's other values on the record service's clock, which can run ahead of Convex's, so a write dated `now`
- * alone could lose to the value it replaces. Writes in one stream commit in order, so each lands after the last.
- */
-export function handedOverAt(state: FoldState | null, fields: Iterable<string>, now: number): number {
-  let at = now;
-  for (const field of fields) {
-    for (const fact of state?.fields[field]?.candidates ?? []) at = Math.max(at, (fact.validFrom ?? fact.observedAt) + 1);
-  }
-  return at;
-}
-
-/**
  * How a write of handed-over fields (lib/objects/registerKept.ts, a contact's emailStatus) dates them: the one rule every
- * writer of them follows (writeRecordEdit, so every person's edit and lookup; a merge's pick). The write reaches the
+ * writer of them follows (writeRecordEdit, so every person's edit and lookup). The write reaches the
  * ledger alone, so it dates the field after every value the stream holds for it (handedOverAt), read in the writing
  * transaction, and after the row a stream this write starts takes (`seedAt`), so it lands whatever clock dated the rest.
  * Undefined when `fields` names none.

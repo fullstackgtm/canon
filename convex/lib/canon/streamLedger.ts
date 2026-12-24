@@ -256,6 +256,8 @@ export async function appendWrite(s: StreamStores, w: StreamWrite): Promise<Stre
   const leaveOut = (errors: readonly CoerceError[]) => {
     rejected.push(...errors);
     const bad = new Set(errors.map((e) => e.field));
+    // A contact's emailStatus is about the email it came with.
+    if (w.def.apiName === "contact" && bad.has("email")) bad.add("emailStatus");
     values = Object.fromEntries(Object.entries(values).filter(([k]) => !bad.has(k)));
   };
   const parsed = coerce(w.def, values, { mode: "update", rules: ruleModeFor(w.source.kind), now: w.now });

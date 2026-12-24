@@ -28,7 +28,7 @@ const READS_PER_QUERY = 2;
 const MAX_PAGES = 8;
 const WHO_IS_TIMEOUT_MS = 90_000;
 /** What one Google search through treg may cost (research agents' cap). */
-const GOOGLE_MAX_USD = 0.002;
+export const GOOGLE_MAX_USD = 0.002;
 
 export type WhoIs = (person: WhoIsPerson, meeting: WhoIsMeeting) => Promise<Identity | null>;
 

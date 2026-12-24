@@ -10,7 +10,7 @@ import {
   copyRegisterEmailStatus, emailStatusOn, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
 } from "../convex/lib/canon/partyLedger.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
-import { foldStream } from "../convex/lib/objects/write.ts";
+import { foldStream, save } from "../convex/lib/objects/write.ts";
 import { EMAIL_STATUSES, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { DEFAULT_POLICY, policyFor } from "../convex/lib/canon/policy.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
@@ -305,6 +305,67 @@ test("I6 (W5, W6): first edits of a row nobody worked, retried from stale reads 
     for (const field of ["name", "industry", "status", "country", "ownerId"]) {
       if (field in model) assert.equal(row.values[field], model[field], field);
       else assert.equal(row.meta[field]?.factId ?? null, null, `${field} stays the register's`);
+    }
+  }, settings);
+});
+
+const HELD_EMAIL = "taken@atlas.example";
+const contactOp = gs.record({
+  kind: gs.sampledFrom(["person", "lookup", "import", "hubspot", "propose", "accept", "reject"] as const),
+  /** undefined: the write says nothing of the field. A person and an import may also empty the email. */
+  email: gs.sampledFrom<string | null | undefined>(["ada@atlas.example", "ADA@atlas.example", "ada@beacon.example", "lovelace@atlas.example", HELD_EMAIL, null, undefined]),
+  /** `same`: the status shown now, as a client that sends the whole record back does. */
+  status: gs.sampledFrom<string | null | undefined>(["valid", "invalid", "same", null, undefined, undefined]),
+  at: gs.integers({ minValue: 0, maxValue: 200 }),
+});
+
+test("a contact's emailStatus is only ever about the address it was given for, whoever writes either, in any order", async () => {
+  await hegel.testAsync(async (tc) => {
+    const m = memory();
+    const def = await m.stores.defWith(ORG, "contact", {});
+    const contact = (recordId: string) => ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: recordId, externalIds: contactExternalIds({ recordId }) });
+    const seed = async (streamId: string, values: Record<string, string>) =>
+      writeParty(m.stores, { orgId: ORG, object: "contact", streamId, now: 1, values, source: { kind: "import", ref: "csv:seed", actorId: "u1", validFrom: 0 } });
+    await seed(await contact("con_bob"), { fullName: "Bob", email: HELD_EMAIL });
+    const recordId = "con_ada";
+    const streamId = await contact(recordId);
+    await seed(streamId, { fullName: "Ada" });
+    const shown = async () => project(def, (await streamState(m.stores.objects, streamId)) as FoldState);
+    const address = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : null);
+    /** The address each entry's status was given for, by the entry's version. */
+    const givenFor = new Map<number, string | null>();
+    let now = 100;
+    for (const [i, op] of tc.draw(gs.arrays(contactOp, { minSize: 1, maxSize: 10 })).entries()) {
+      const before = (await shown()).values;
+      const status = op.kind === "hubspot" ? undefined : op.status === "same" ? (before.emailStatus as string | null) ?? undefined : op.status;
+      const values = { ...(op.email !== undefined ? { email: op.email } : {}), ...(status !== undefined ? { emailStatus: status } : {}) };
+      now += 10;
+      if (op.kind === "propose" || op.kind === "accept" || op.kind === "reject") {
+        const pending = ((await streamState(m.stores.objects, streamId)) as FoldState).fields.email?.pending[0];
+        if (op.kind === "propose" ? !op.email : !pending) continue;
+        await save(m.stores.objects, op.kind === "propose"
+          ? { orgId: ORG, def, now, source: { kind: "agent_run", ref: `agent_run:${i}` }, actor: { kind: "agent", id: "a1" }, confidence: 0.9 }
+          : { orgId: ORG, def, now, source: { kind: "user", ref: `decide:${i}` }, actor: { kind: "user", id: "u1" } },
+        op.kind === "propose" ? { op: "update", streamId, values: { email: op.email } } : { op: "decide", streamId, decisions: [{ status: op.kind === "accept" ? "accepted" : "rejected", fact: pending! }] });
+      } else if (!Object.keys(values).length || (op.kind === "lookup" && (!op.email || !status))) continue;
+      const out = op.kind === "propose" || op.kind === "accept" || op.kind === "reject" ? null : op.kind === "person" || op.kind === "lookup"
+        ? await writeRecordEdit(m.stores, { orgId: ORG, object: "contact", recordId, streamId, patch: values, userId: "u1", key: `k${i}`, now, ...(op.kind === "lookup" ? { found: { provider: "treg", callId: `call${i}` } } : {}) })
+        : await writeParty(m.stores, {
+          orgId: ORG, object: "contact", streamId, now, values, partial: true,
+          source: op.kind === "import" ? { kind: "import", ref: `csv:${i}`, actorId: "u1", validFrom: op.at } : { kind: "hubspot", crmId: "1" },
+        });
+      const landed = out?.result.status === "applied";
+      if (landed && status !== undefined) givenFor.set((out!.result as { version: number }).version, "email" in values ? address(values.email) : address(before.email));
+      const { values: after, meta } = await shown();
+      const moved = address(after.email) !== null && address(after.email) !== address(before.email);
+      if (landed) assert.equal((await streamState(m.stores.objects, streamId) as FoldState).version, (out!.result as { version: number }).version, "the caller's entry is the last one");
+      if ((after.emailStatus ?? null) !== null && address(after.email) !== null) {
+        const version = Number(/@(\d+)#/.exec(String(meta.emailStatus!.factId))![1]);
+        assert.equal(givenFor.get(version), address(after.email), JSON.stringify({ op, before, after }));
+        if (moved && op.kind !== "lookup") assert.notEqual(after.emailStatus, before.emailStatus, "a repeat of the old address's status is no new check");
+      }
+      // A lookup that landed keeps its verdict whenever its address is the one shown, even the same verdict as before.
+      if (landed && op.kind === "lookup" && address(after.email) === address(op.email)) assert.equal(after.emailStatus, status);
     }
   }, settings);
 });

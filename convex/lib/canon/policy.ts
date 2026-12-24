@@ -125,6 +125,22 @@ export const policyFor = (object: string, field: string): AttributePolicy =>
 /** Whether a field's value is the verdict of a check (CHECK_VERDICT_POLICY): a lookup sets it, a spreadsheet does not. */
 export const isCheckVerdict = (object: string, field: string): boolean => policyFor(object, field) === CHECK_VERDICT_POLICY;
 
+/** An email address as addresses are compared: trimmed and lowercased, null for none. */
+export const addressOf = (v: unknown): string | null => (typeof v === "string" ? v.trim().toLowerCase() || null : null);
+
+/**
+ * Whether a contact now shows an address its emailStatus was not given for: a verdict counts only for the address that
+ * was checked, so every store clears it here. Emptying the email keeps it, since nothing can be sent to no address.
+ */
+export const showsNewAddress = (before: unknown, after: unknown): boolean => addressOf(after) !== null && addressOf(after) !== addressOf(before);
+
+/**
+ * The values a contact's stream resolved, to lay over its register row: when they hold another address than the row and
+ * no emailStatus, the row's status is not theirs, so it reads as cleared.
+ */
+export const overContactRow = <T extends Readonly<Record<string, unknown>>>(row: Readonly<Record<string, unknown>>, now: T): T =>
+  ("email" in now && !("emailStatus" in now) && row.emailStatus != null && showsNewAddress(row.email, now.email) ? { ...now, emailStatus: null } : now);
+
 const tierOf = (p: AttributePolicy, k: SourceKind) => p.tier?.[k] ?? SOURCE_TIER[k];
 /** When the fact became true (valid time), else when Canon learned it. */
 export const effectiveTime = (f: Pick<FactLike, "validFrom" | "observedAt">) => f.validFrom ?? f.observedAt;

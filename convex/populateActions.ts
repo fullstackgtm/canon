@@ -63,7 +63,7 @@ export type PopulateTask =
   | { kind: "people"; source: "paid"; provider: string; requestGeneration?: number; confirmedCreditsPerRecord?: number; market: Market; persona: Persona; cursor?: string | null; page: number; left?: number };
 
 const MAX_ATTEMPTS = 3;
-const paidPageCeiling = (provider: PaidProvider) => provider.usdPerRecord * provider.pageSize * 1.33;
+export const paidPageCeiling = (provider: PaidProvider) => provider.usdPerRecord * provider.pageSize * 1.33;
 /** A paid run with no credits left checks again this often (until the job's deadline). */
 const CREDITS_RECHECK_MS = 10 * 60 * 1000;
 const OUT_OF_CREDITS = "out_of_credits";

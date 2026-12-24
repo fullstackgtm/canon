@@ -454,6 +454,40 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await ws(w).post("records/edit", { object: "contact", id: other, patch: { title: "CFO", emailStatus: "not_found" }, actorId: "u1", idempotencyKey: "e3" })).status, 200);
   });
 
+  it("a contact's emailStatus stays with the address it was given for: upserts, edits and the projector's write-back", async () => {
+    const w = "r3v";
+    const [acc] = (await upsert(w, [{ domain: "vera.example", name: "Vera Co" }], "u1")).json.ids;
+    let n = 0;
+    const [id] = (await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Vera Lind", linkedinUrl: "https://linkedin.com/in/vera", email: "vera@vera.example", emailStatus: "valid" }], source: "pipe0", idempotencyKey: "v0" })).json.ids;
+    const shown = async () => { const c = (await ws(w).post("contacts/get", { id })).json.contact; return [c.email ?? null, c.emailStatus ?? null]; };
+    const edit = (patch: Record<string, unknown>) => ws(w).post("records/edit", { object: "contact", id, patch, actorId: "u1", idempotencyKey: `e${++n}` });
+
+    const upsertBy = async (record: Record<string, unknown>, fill?: "missing") => {
+      const out = await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Vera Lind", linkedinUrl: "https://linkedin.com/in/vera", ...record }], source: "pipe0", idempotencyKey: `v${++n}`, merge: { matchBy: ["linkedinUrl"] }, ...(fill ? { fill } : {}) });
+      assert.deepEqual(out.json.ids, [id], JSON.stringify(out.json));
+    };
+    await upsertBy({ email: "lind@vera.example" });
+    assert.deepEqual(await shown(), ["lind@vera.example", null], "an upsert's new address has no status");
+    await upsertBy({ email: "other@vera.example", emailStatus: "invalid" }, "missing");
+    assert.deepEqual(await shown(), ["lind@vera.example", null], "nor takes the status of one it did not take");
+    await edit({ emailStatus: "valid" });
+    await edit({ email: "LIND@vera.example" });
+    assert.deepEqual(await shown(), ["LIND@vera.example", "valid"], "one address, spelled another way");
+    await edit({ email: "v@vera.example" });
+    assert.deepEqual(await shown(), ["v@vera.example", null]);
+    await edit({ emailStatus: "valid" });
+    await edit({ email: "vl@vera.example", emailStatus: "valid" });
+    assert.deepEqual(await shown(), ["vl@vera.example", null], "a whole row sent back repeats the old address's status");
+    await edit({ email: null, emailStatus: "not_found" });
+    await upsertBy({ email: "found@vera.example", emailStatus: "valid" }, "missing");
+    assert.deepEqual(await shown(), ["found@vera.example", "valid"], "a filled address brings its own");
+
+    // The ledger holds another address and no status: the row's is not its.
+    ledger.set(w, "contact", "s-vera", { fullName: "Vera Lind", email: "ledger@vera.example" }, 1000, { kind: "import", ref: `record:contact:${id}` });
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await shown(), ["ledger@vera.example", null]);
+  });
+
   it("claims an edit's key for its whole operation with an empty patch: a missing record is a 404, a different operation a 409", async () => {
     const w = "r8";
     const [id] = (await upsert(w, [{ domain: "claim.example", name: "Claim" }], "u1")).json.ids;

@@ -15,12 +15,12 @@ import { AGENT_SOURCES } from "../canon/gate.ts";
 import { claimFieldOf, uniqueIdentityProvider, uniqueValueIdentity } from "../canon/identity.ts";
 import { crmOf, groupFields, groupOf, heldField, isPersonFact, personHeldFields, settleFieldClaims, winningFact, type FieldClaimStore } from "../canon/personHold.ts";
 import {
-  fold, foldAll, project, SNAPSHOT_SOURCES, watermarkOf, writeRule,
+  factIdOf, fold, foldAll, project, SNAPSHOT_SOURCES, watermarkOf, writeRule,
   type Assertion, type Decision, type EntryActor, type EntryBody, type EntrySource, type FoldState, type LedgerEntry, type MergedRecord, type ProjectedRow, type RevertedField, type WritePlan,
 } from "./fold.ts";
 import { linkedinKey } from "./duplicates.ts";
-import { sameValue } from "../canon/policy.ts";
-import { claimsUnique, coerce, PRIMARY_LISTS, ruleModeFor, type CoerceError, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
+import { addressOf, sameValue, showsNewAddress } from "../canon/policy.ts";
+import { claimsUnique, coerce, PRIMARY_LISTS, ruleModeFor, type CoerceError, type FieldDef, type FieldId, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
 /**
  * Objects the public object API (convex/objects.ts) serves. Deals, accounts
@@ -262,6 +262,7 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   };
   const ruled = withFollowed(await reclaim(state, ctx, assertions, { ...writeRule(state, ctx.source, assertions), ...(ctx.acceptedBy ? { status: "accepted" as const } : {}) }), follow);
   const plan = cmd.op === "update" && cmd.reassert ? { ...ruled, append: assertions, confirm: [] } : ruled;
+  if (ctx.def.apiName === "contact" && plan.status === "accepted") plan.append = ownVerdict(ctx, state, carried, plan.append);
   const taken = await uniqueConflicts(store, ctx, plan.append, cmd.streamId);
   if (taken) return taken;
   if (!plan.append.length) {
@@ -270,6 +271,20 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
     return holding(await append(store, ctx, state, { kind: "confirm", fieldIds: plan.confirm, validFrom: snapshotAt }, true, cmd.streamId));
   }
   return holding(await append(store, ctx, state, { kind: "assert", status: plan.status, assertions: plan.append, ...(cmd.op === "update" && cmd.partial ? { partial: true as const } : {}) }, true, cmd.streamId));
+}
+
+/**
+ * A contact's write without an emailStatus that is not about the address the contact shows once it lands: the write's
+ * own email did not win (a person holds the field, a CRM outranks it, it was an alias), or the write only repeats the
+ * status shown for the old address, as a form or an agent sending the whole record back does. A lookup's repeat is a new check.
+ */
+function ownVerdict(ctx: SaveContext, state: FoldState, carried: ReadonlyMap<string, FieldValue>, append: Assertion[]): Assertion[] {
+  const status = append.find((a) => a.fieldId === "emailStatus");
+  if (!status || !carried.has("email")) return append;
+  const { values: before } = project(ctx.def, state);
+  const { values: after } = project(ctx.def, fold(state, draftOf(ctx, state, { kind: "assert", status: "accepted", assertions: append }, state.streamId)));
+  const repeats = ctx.source.kind !== "enrichment" && showsNewAddress(before.email, after.email) && sameValue(before.emailStatus ?? null, status.value);
+  return repeats || addressOf(after.email) !== addressOf(carried.get("email")) ? append.filter((a) => a !== status) : append;
 }
 
 /**
@@ -716,6 +731,45 @@ export async function confirmDealCreation(store: ObjectStore, ctx: Pick<SaveCont
   return true;
 }
 
+const draftOf = (ctx: SaveContext, before: FoldState | null, body: EntryBody, streamId: string): StoredEntry => ({
+  streamId, version: (before?.version ?? 0) + 1, observedAt: ctx.now, source: ctx.source, actor: ctx.actor, body,
+  object: ctx.def.apiName, shard: shardOf(streamId), seq: 0,
+});
+
+/**
+ * When a write of handed-over fields that no record-service commit dates (objects.write) takes
+ * effect: now, or just after the newest value any source gave one of `fields`, whichever is later. The stream dates
+ * the field's other values on the record service's clock, which can run ahead of Convex's, so a write dated `now`
+ * alone could lose to the value it replaces. Writes in one stream commit in order, so each lands after the last.
+ */
+export function handedOverAt(state: FoldState | null, fields: Iterable<string>, now: number): number {
+  let at = now;
+  for (const field of fields) {
+    for (const fact of state?.fields[field]?.candidates ?? []) at = Math.max(at, (fact.validFrom ?? fact.observedAt) + 1);
+  }
+  return at;
+}
+
+/** The source of the entry that clears a contact's emailStatus when its address changes. It ranks as a check, so it replaces a check's verdict. */
+export const ADDRESS_CHANGED: Pick<SaveContext, "source" | "actor"> = {
+  source: { kind: "enrichment", ref: "canon:email-changed" }, actor: { kind: "integration", id: "canon" },
+};
+
+/** Whether `entry` leaves a contact showing a new address beside a status it did not bring itself. */
+function outlivesAddress(ctx: SaveContext, before: FoldState | null, entry: LedgerEntry, row: ProjectedRow): boolean {
+  if (ctx.def.apiName !== "contact" || !before || (row.values.emailStatus ?? null) === null) return false;
+  if (!showsNewAddress(project(ctx.def, before).values.email, row.values.email)) return false;
+  const factId = row.meta.emailStatus?.factId;
+  const { body } = entry;
+  const brought = body.kind === "assert" ? body.assertions.map((_, i) => factIdOf(entry.streamId, entry.version, i))
+    : body.kind === "decide" ? body.decisions.map((d) => d.fact.factId) : [];
+  return !brought.some((id) => id === factId);
+}
+
+/**
+ * Append one entry. An email that changes to another address first clears the old address's emailStatus, in an entry
+ * of its own: one entry has one source, and callers read the version returned as their own entry's.
+ */
 async function append(
   store: ObjectStore,
   ctx: SaveContext,
@@ -723,18 +777,22 @@ async function append(
   body: EntryBody,
   keepHotRow: boolean,
   streamId: string,
+  cleared = false,
 ): Promise<SaveResult> {
-  const shard = shardOf(streamId);
-  const draft: StoredEntry = {
-    streamId, version: (before?.version ?? 0) + 1, observedAt: ctx.now, source: ctx.source, actor: ctx.actor, body,
-    object: ctx.def.apiName, shard, seq: 0,
-  };
+  const draft = draftOf(ctx, before, body, streamId);
+  const { shard } = draft;
   const after = fold(before, draft);
   const row = project(ctx.def, after);
   // The value a record resolves to can differ from what was written (a decision can restore a higher-ranked value),
   // so uniqueness is checked on the projection before anything is stored.
   const taken = await projectedConflicts(store, ctx, streamId, before && project(ctx.def, before), row);
   if (taken) return taken;
+  if (before && !cleared && outlivesAddress(ctx, before, draft, row)) {
+    const clearCtx: SaveContext = { ...ctx, ...ADDRESS_CHANGED };
+    const clear: EntryBody = { kind: "assert", status: "accepted", assertions: [{ fieldId: "emailStatus" as FieldId, value: null, validFrom: handedOverAt(before, ["emailStatus"], ctx.now) }] };
+    await append(store, clearCtx, before, clear, keepHotRow, streamId);
+    return append(store, ctx, fold(before, draftOf(clearCtx, before, clear, streamId)), body, keepHotRow, streamId, true);
+  }
   const entry: StoredEntry = { ...draft, seq: await store.nextSeq(ctx.orgId, shard) };
   await store.appendEntry(ctx.orgId, entry);
   if (keepHotRow) await store.putHotRow(ctx.orgId, ctx.def, after, row, ctx.now);

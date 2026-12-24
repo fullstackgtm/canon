@@ -4,6 +4,9 @@ import { paidCallsAllowed, TregRefusal } from "../treg";
 import { meter } from "./meter";
 import { tregFor } from "./treg";
 
+export const BLITZ_MAX_USD = 0.001;
+export const FETCHIN_MAX_USD = 0.0015;
+
 type Source = "blitz" | "fetchin";
 
 function readHeadcount(body: unknown, source: Source): number | null | undefined {
@@ -40,7 +43,7 @@ export async function fetchNetworkCompany(
         endpoint,
         ...(source === "blitz" ? { body: { company_linkedin_url: url } } : { query: { companyUrlOrUrn: url } }),
         meta: { customer: orgId, feature: "warm_paths" },
-        maxCostUsd: source === "blitz" ? 0.001 : 0.0015,
+        maxCostUsd: source === "blitz" ? BLITZ_MAX_USD : FETCHIN_MAX_USD,
         baseUrl: process.env.TREG_BASE_URL, idempotencyKey: `${key}:${source}`,
         onResponse: async r => {
           costMicro += r.costMicro ?? 0;

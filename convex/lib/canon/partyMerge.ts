@@ -24,8 +24,7 @@ import { MergeError, checkRepointSize, repointEdges, restoreEdges, type EdgeCont
 import { materialize, save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import { claimsUnique, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
-import { handoverPendingMessage, isHandedOver } from "../objects/registerKept.ts";
-import { handedOverDates, isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
+import { isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
 export const MERGE_RECORDS_MAX = 9;
@@ -59,11 +58,6 @@ export type MergeCommand = {
   picks: Readonly<Record<string, string>>;
   /** Contacts whose company nobody has worked, with the company the register lists for them. */
   seeds: readonly { contactId: string; accountId: string }[];
-  /**
-   * Whether the record service's projector owns the handed-over fields (a contact's emailStatus, recordMerges.mergeAs
-   * asks it): false refuses a merge that would write one, as every other writer of it is refused (handoverPendingMessage).
-   */
-  handedOver?: boolean;
   /** Activities naming a loser in their `accountId` or `contactId` lookup. */
   activityIds: readonly string[];
   dismissalReads?: number;
@@ -111,8 +105,9 @@ export function mergePreviewFields(def: ResolvedObjectDef) {
   return mergeFields(def).filter((f) => f.archivedAt === undefined);
 }
 
+/** The fields a merge picks. A unique one stays the survivor's, and so does a check's verdict: it is about the survivor's own email. */
 export function mergeableFields(def: ResolvedObjectDef) {
-  return mergePreviewFields(def).filter((f) => !claimsUnique(f));
+  return mergePreviewFields(def).filter((f) => !claimsUnique(f) && !isCheckVerdict(def.apiName, f.apiName));
 }
 
 /** One record's value of one field in the merge dialog, with the source it came from and when it became true. */
@@ -124,10 +119,9 @@ const AGENT_KINDS: ReadonlySet<string> = new Set(["agent_run", "enrichment", "ca
 /**
  * The record whose value each field keeps by default: the most recent non-empty value, except that an
  * agent's value never wins over a person's, a CRM's or an import's. Ties go to the earlier record (the
- * survivor first). A check's verdict (CHECK_VERDICT_POLICY, a contact's emailStatus) picks as it resolves: the newest value
- * when a person set it, else the newest lookup's, else the newest. Returns field -> record id.
+ * survivor first). Returns field -> record id.
  */
-export function defaultPicks(fields: readonly string[], records: ReadonlyArray<{ id: string; cells: Readonly<Record<string, MergeCell>> }>, object?: string): Record<string, string> {
+export function defaultPicks(fields: readonly string[], records: ReadonlyArray<{ id: string; cells: Readonly<Record<string, MergeCell>> }>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const field of fields) {
     const filled = records.flatMap((r) => {
@@ -135,15 +129,8 @@ export function defaultPicks(fields: readonly string[], records: ReadonlyArray<{
       return cell && cell.value !== null && cell.value !== "" ? [{ id: r.id, cell }] : [];
     });
     const newest = (pool: typeof filled) => pool.reduce<(typeof filled)[number] | undefined>((b, c) => (!b || (c.cell.at ?? 0) > (b.cell.at ?? 0) ? c : b), undefined);
-    let best: (typeof filled)[number] | undefined;
-    if (object !== undefined && isCheckVerdict(object, field)) {
-      const top = newest(filled);
-      const checks = filled.filter((c) => c.cell.sourceKind === "enrichment");
-      best = top?.cell.sourceKind === "user" || !checks.length ? top : newest(checks);
-    } else {
-      const trusted = filled.filter((c) => !AGENT_KINDS.has(c.cell.sourceKind ?? ""));
-      best = newest(trusted.length ? trusted : filled);
-    }
+    const trusted = filled.filter((c) => !AGENT_KINDS.has(c.cell.sourceKind ?? ""));
+    const best = newest(trusted.length ? trusted : filled);
     if (best) out[field] = best.id;
   }
   return out;
@@ -205,17 +192,9 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
     fieldIds.push(field.fieldId);
   }
   const pickKey = `merge:${c.mergeId}`;
-  // A picked emailStatus while the record service does not own it would reach the ledger alone, never the row: the whole
-  // merge is refused, not the pick dropped, so nobody is told a merge kept what it did not.
-  const handed = Object.keys(values).filter((field) => isHandedOver(c.object, field));
-  if (handed.length && c.handedOver === false) throw new MergeError(handoverPendingMessage(handed));
   if (c.userId !== null && Object.keys(values).length) {
-    // A picked handed-over field (a person's emailStatus) is dated after the survivor's own value, which the record
-    // service's clock may have dated ahead of Convex's: a merge has no record-service commit to date it by.
-    const validFromOf = await handedOverDates(s, { object: c.object, streamId: survivorStream, fields: Object.keys(values), now: c.now });
     const out = await writeParty(s, {
       orgId: c.orgId, object: c.object, streamId: survivorStream, now: c.now, values, source: { kind: "user", userId: c.userId, key: pickKey }, reassert: true,
-      ...(validFromOf ? { validFromOf } : {}),
     });
     if (out.rejected.length) throw new MergeError(`Not merged: ${out.rejected.map((e) => e.message).join("; ")}`);
   }
@@ -298,7 +277,8 @@ export async function unmergeParties(
   const fields: RevertedField[] = [];
   for (const f of u.fields) {
     if (!now || stableJson(now.fields[f.fieldId] ?? null) !== stableJson(f.after)) kept.push(def.byFieldId.get(f.fieldId as never)?.apiName ?? f.fieldId);
-    else fields.push({ fieldId: f.fieldId as RevertedField["fieldId"], fold: f.before ?? cleared(f.fieldId) });
+    // Older merges picked an emailStatus. The address may have changed since, so the undo leaves it unchecked.
+    else fields.push({ fieldId: f.fieldId as RevertedField["fieldId"], fold: isCheckVerdict(u.object, f.fieldId) ? cleared(f.fieldId) : f.before ?? cleared(f.fieldId) });
   }
   if (fields.length) {
     fail(await save(s.objects, ctx, { op: "revert", streamId: u.survivor.streamId, mergeId: a.mergeId, fields }), "Not undone");

@@ -46,3 +46,8 @@ credentials to the local anonymous Convex deployment, then restores the previous
 
 A daily scheduled workflow runs the headless suite plus Bombadil UI exploration against `main` and
 opens or updates an `e2e-daily` issue on failure.
+
+`npm run e2e:headless -- treg-prices` reads treg's real public catalog because the twin cannot
+detect price changes. The scenario runs outside Convex and sends only endpoint IDs in unauthenticated
+GET requests. It never buys data. It reports unavailable prices as `not checked` and fails for a
+price above a call's limit or a new endpoint missing from the list.
