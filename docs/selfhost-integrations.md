@@ -27,6 +27,9 @@ over localhost or HTTPS. Keep personal tokens out of Compose files and chat.
   `auth.openai.com`. Wait for **Connected**. The main **Ask Canon** panel
   uses ChatGPT and can edit records with your permissions. It holds
   high-risk actions for approval. Background jobs can also use your plan.
+  With no other key it suggests your ideal customer profile, reads company
+  websites for the industry, country and size that ranking needs, and drafts
+  an email on a person's page to copy or open in your own mail program.
 - **Claude** (`/dashboard/integrations/claude`). Install Claude Code on your
   computer. Run `claude setup-token` in your terminal and follow the sign-in
   steps. Paste the result into **Claude setup token** and select **Connect Claude**.

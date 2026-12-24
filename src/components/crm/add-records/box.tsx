@@ -126,7 +126,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
       {entry.kind === "empty" && (
         <div className={pad}>
           {ctx.canRun && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
-            : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you. Needs TREG_TOKEN.</p>}
+            : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
         </div>
       )}
       {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}

@@ -1,3 +1,5 @@
+import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyBasics.ts";
+import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
@@ -1116,4 +1118,31 @@ test("Salesforce deletion evidence matches the requested opportunity and a liter
     });
     assert.deepEqual(await connector.deletedOpportunityIds([requested, id + "BBB", "invalid"]), matches && deleted === true ? [requested] : []);
   }, settings);
+});
+
+test("a company size is taken only from a quote that counts the people working there", () => {
+  hegel.test(tc => {
+    const n = tc.draw(gs.integers({ minValue: 1, maxValue: 50_000 }));
+    const said = tc.draw(gs.booleans()) ? n.toLocaleString("en-US") : String(n);
+    const more = n + tc.draw(gs.integers({ minValue: 1, maxValue: 5000 }));
+    const states = tc.draw(gs.sampledFrom([`We employ ${said} people.`, `A team of about ${said}.`, `Our ${said}+ full-time employees`, `We are ${said} people`, `Serving ${more} customers with ${said} staff`]));
+    assert.ok(statesHeadcount(states, n), states);
+    assert.ok(!statesHeadcount(states, more), states);
+    const other = tc.draw(gs.sampledFrom([`Trusted by ${said} customers and their employees`, `${said}-${more} employees`, `between ${said} and ${more} employees`, `${said} customers`, `Founded in ${said}, we employ people`]));
+    assert.ok(!statesHeadcount(other, n), other);
+  }, settings);
+});
+
+test("a company's country is taken only from a quote that names it and no other", () => {
+  const countries = [...new Set(Object.values(COUNTRY_NAME_BY_ISO))];
+  hegel.test(tc => {
+    const [a, b] = [tc.draw(gs.sampledFrom(countries)), tc.draw(gs.sampledFrom(countries))];
+    const shown = tc.draw(gs.booleans()) ? a.toUpperCase() : a;
+    assert.deepEqual(countriesNamed(`Headquartered in ${shown}.`), [a]);
+    assert.deepEqual(new Set(countriesNamed(`Offices in ${a} and ${b}`)), new Set([a, b]));
+  }, settings);
+  for (const [quote, named] of [
+    ["Based in Albuquerque, New Mexico", ["united states"]], ["1 Main St, Austin, TX 78701", ["united states"]], ["Join us in Sydney, New South Wales", ["australia"]],
+    ["Belfast, Northern Ireland", ["united kingdom"]], ["Our U.S. headquarters", ["united states"]], ["Talk to us", []],
+  ] as const) assert.deepEqual(countriesNamed(quote), [...named], quote);
 });

@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
 import { Loader2, Play } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { useIntegrationAvailable } from "@/components/integration-gate";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -21,8 +22,10 @@ export function AutoImport({ icpKey, icpName, icpActive }: { icpKey: string; icp
   const states = useQuery(api.icpAutoImport.states);
   const set = useMutation(api.icpAutoImport.set);
   const runNow = useMutation(api.automations.runIcpNow);
+  // It finds people through data search, so there is nothing to switch on where that is off.
+  const available = useIntegrationAvailable("treg");
   const [busy, setBusy] = useState<"switch" | "run" | null>(null);
-  if (!states) return null;
+  if (!states || !available) return null;
   const rule = states.rules.find((r) => r.key === icpKey);
   const broader = states.broader.find((r) => r.key === icpKey);
   const on = rule?.status === "active";

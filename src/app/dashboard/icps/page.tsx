@@ -1,5 +1,6 @@
 "use client";
 
+import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { OfferingsPanel } from "@/components/offerings/offerings-panel";
 import { recordHref } from "@/components/records/record-target";
@@ -467,6 +468,7 @@ function NewIcp({ onCreated }: { onCreated: (id: string) => void }) {
   const importResearch = useMutation(api.icps.importFromResearch);
   const research = useQuery(api.icps.list)?.research ?? null;
   const [website, setWebsite] = useState(false);
+  const needsChatgpt = useQuery(api.icpSuggestions.current, website ? {} : "skip")?.needsChatgpt;
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<Id<"icps">>, done: string) => {
@@ -495,10 +497,10 @@ function NewIcp({ onCreated }: { onCreated: (id: string) => void }) {
       <Dialog open={website} onOpenChange={setWebsite}>
         <DialogContent>
           <DialogHeader><DialogTitle>Derive an ICP from a website</DialogTitle></DialogHeader>
-          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (domain.trim()) void run(async () => (await derive({ domain })).icpId, `Derived an ICP from ${domain.trim()}. It is off until you switch it on.`); }}>
+          {needsChatgpt ? <><p className="text-sm">Canon reads the website with your ChatGPT plan. Connect it here first.</p><ChatgptConnect /></> : <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (domain.trim()) void run(async () => (await derive({ domain })).icpId, `Derived an ICP from ${domain.trim()}. It is off until you switch it on.`); }}>
             <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="acme.com" aria-label="Website" className={input} autoFocus />
             <button type="submit" disabled={busy || !domain.trim()} className={btn}>{busy && <Loader2 className="size-3 animate-spin" />}Derive</button>
-          </form>
+          </form>}
         </DialogContent>
       </Dialog>
     </>

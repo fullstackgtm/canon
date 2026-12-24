@@ -5,8 +5,15 @@ import { internal } from "./_generated/api";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
+import { insertIcp } from "./icps";
+import { emptySpec } from "./lib/icps";
+import { readIcps } from "./lib/icpsInterface";
+import { integrationEnabled } from "./lib/integrationsAvailable";
 import { startPopulation } from "./populateActions";
+import { countryOf } from "./lib/research/companyBasics";
 import { proposalQuickEnrich } from "./lib/tam/challengeIcp";
+import { SIZE_BANDS } from "../modules/kernel/dimensions";
+import { icpGeosToIso } from "../modules/kernel/icpGeography";
 import type { ChallengeContext } from "../modules/kernel/icpChallenge";
 import type { Icp } from "../engine/src/icp.ts";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -81,7 +88,7 @@ export const start = mutation({
   },
 });
 
-/** Accept a market: it is populated from free treg routes as one tray job. */
+/** Accept a market: it is populated from free treg routes as one tray job, or without treg saved as an ICP. */
 export const accept = mutation({
   args: { runId: v.id("icpChallengeRuns"), index: v.number() },
   handler: async (ctx, args) => {
@@ -92,9 +99,32 @@ export const accept = mutation({
     if (!run || !p) throw new ConvexError("Unknown market");
     if (p.state !== "open") throw new ConvexError(p.state === "accepted" ? "Already accepted." : "This market was dismissed.");
     const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
-    if (!session) throw new ConvexError("Set up your market first: there is no researched workspace to populate from.");
+    const search = integrationEnabled("treg");
+    if (search && !session) throw new ConvexError("Set up your market first: there is no researched workspace to populate from.");
     await ctx.db.patch(run._id, { proposals: setState(run, args.index, { state: "accepted" }), updatedAt: Date.now() });
-    await ctx.scheduler.runAfter(0, internal.icpChallenge.populate, { starter: user._id, runId: run._id, index: args.index, sessionId: session._id });
+    if (search && session) {
+      await ctx.scheduler.runAfter(0, internal.icpChallenge.populate, { starter: user._id, runId: run._id, index: args.index, sessionId: session._id });
+      return null;
+    }
+    // Nothing here can search for the market's companies, so it becomes an ICP the workspace's own accounts are ranked by.
+    const base = (await readIcps(ctx, user.orgId)).find((i) => i.isDefault)?.spec ?? emptySpec();
+    const countries = icpGeosToIso(p.countries.flatMap((c) => countryOf(c) ?? c)).map((c) => c.toLowerCase());
+    const [min, max] = [p.employeeMin ?? 0, p.employeeMax ?? Infinity];
+    const sized = p.employeeMin !== undefined || p.employeeMax !== undefined;
+    // An ICP's sizes are bands: the ones wholly in the market's range, or when none is, the ones it falls in.
+    const inside = SIZE_BANDS.filter((b) => Math.max(1, b.min) >= min && b.max <= max);
+    const bands = (inside.length ? inside : SIZE_BANDS.filter((b) => b.max >= min && b.min <= max)).map((b) => b.key);
+    await insertIcp(ctx, {
+      orgId: user.orgId, name: p.name, description: p.rationale, source: "manual", createdBy: user._id,
+      spec: {
+        market: {
+          industries: p.industries,
+          countries: countries.length ? countries : base.market.countries,
+          employeeBands: bands.length && sized ? bands : base.market.employeeBands,
+        },
+        persona: base.persona, exclude: { ...base.exclude, industries: [] },
+      },
+    });
     return null;
   },
 });

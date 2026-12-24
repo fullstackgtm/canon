@@ -17,13 +17,13 @@ export function useIntegrationAvailable(feature: IntegrationFeature): boolean {
 
 export type IntegrationRequirement = IntegrationFeature | readonly IntegrationFeature[];
 
-export function IntegrationGate({ feature, children, note = false }: { feature: IntegrationRequirement; children: ReactNode; note?: boolean }) {
+export function IntegrationGate({ feature, children, note = false, otherwise = null }: { feature: IntegrationRequirement; children: ReactNode; note?: boolean; /** Shown in its place where the feature is off. */ otherwise?: ReactNode }) {
   const available = useQuery(api.integrationsAvailable.status);
   // A cached Convex result may arrive before hydration; SSR rendered this gate empty.
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
   if (!hydrated || !available) return null;
   const features = typeof feature === "string" ? [feature] : feature;
-  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off. {features.map(integrationNeeds).join(" or ")}.</p> : null;
+  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off. {features.map(integrationNeeds).join(" or ")}.</p> : otherwise;
   return children;
 }
 

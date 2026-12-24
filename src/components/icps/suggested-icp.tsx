@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
+import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 import { Loader2, Sparkles } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -45,6 +46,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const [requestError, setRequestError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const asked = useRef("");
+  // ChatGPT had to be connected first, so a failure from before then is asked again.
+  const [waited, setWaited] = useState(false);
   // A lost derivation never updates its row, so re-check its age on a timer rather than wait for the query.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -55,14 +58,19 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const suggestion = state?.suggestion ?? null;
   const domain = state?.domain?.domain ?? null;
   const stale = suggestion?.status === "running" && now - suggestion.updatedAt > STALE_RUNNING_MS;
-  const shouldAsk = Boolean(state && state.canEdit && !state.hasIcps && !research && domain && (!suggestion || suggestion.domain !== domain || suggestion.status === "accepted"));
+  const unasked = !suggestion || suggestion.domain !== domain || suggestion.status === "accepted";
+  // A suggestion asked for without a model fails and spends one of the day's, so ChatGPT is connected first.
+  const connectFirst = Boolean(state?.needsChatgpt && domain && !research && (unasked || suggestion?.status === "failed"));
+  const shouldAsk = Boolean(state && state.canEdit && !state.hasIcps && !research && domain && !connectFirst && (unasked || (waited && suggestion?.status === "failed")));
 
+  if (connectFirst && !waited) setWaited(true);
   useEffect(() => {
     if (!shouldAsk || !domain || asked.current === domain) return;
     asked.current = domain;
     setRequestError("");
-    request({}).catch((cause) => setRequestError(getErrorMessage(cause)));
-  }, [shouldAsk, domain, request]);
+    // Past a failure only when it failed for want of the model just connected.
+    request(waited ? { retry: true } : {}).catch((cause) => setRequestError(getErrorMessage(cause)));
+  }, [shouldAsk, domain, request, waited]);
 
   if (!state || state.hasIcps || !state.canEdit) return null;
 
@@ -91,6 +99,13 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     return frame(<p className="mt-2 text-sm text-muted-foreground">
       Tell Canon your company&apos;s domain and it will suggest an ICP. <Link className="underline underline-offset-2" href="/dashboard/settings">Add it in Settings</Link>.
     </p>);
+  }
+
+  if (connectFirst) {
+    return frame(<>
+      <p className="mt-2 text-sm">Canon reads {domain} with your ChatGPT plan to suggest who you sell to. Connect it here and the suggestion starts by itself.</p>
+      <div className="mt-3"><ChatgptConnect /></div>
+    </>);
   }
 
   const retry = () => {

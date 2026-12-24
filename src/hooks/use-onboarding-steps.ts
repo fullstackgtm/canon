@@ -15,6 +15,7 @@ import { api } from "../../convex/_generated/api";
 type Steps = FunctionReturnType<typeof api.onboarding.getSteps>;
 const LABELS: Record<Steps[number]["id"], string> = {
   add_records: "Add your first account",
+  connect_chatgpt: "Connect your ChatGPT plan",
   review_icp: "Review your ideal customers",
   triage_tam: "Choose your first accounts",
   send_email: "Send your first email",
@@ -26,9 +27,11 @@ const LABELS: Record<Steps[number]["id"], string> = {
 };
 
 const HINTS: Partial<Record<Steps[number]["id"], string>> = {
+  connect_chatgpt: "Canon's AI runs on it: it suggests who to sell to, reads company websites and drafts emails.",
   triage_tam: "Give the ones you'll go after an owner or a status.",
   send_email: "Open an account, find a person there, then email them from their page.",
 };
+const HANDOFF = { label: "Write your first email", hint: "Open an account, open or add a person there, then draft the email on their page and send it from your own mail program." };
 const entryHint = ({ manual }: { manual: boolean }) => (manual ? "Choose Add, then type its name or website." : "Choose Add, then choose a CSV.");
 
 function connectionPrompt(origin: string) {
@@ -77,6 +80,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
   const accounts = visible("/dashboard/accounts");
   const links = {
     add_records: accounts && "/dashboard/accounts",
+    connect_chatgpt: visible("/dashboard/integrations") && "/dashboard/integrations/chatgpt",
     review_icp: items.find((item) => item.id === "icps")?.href,
     triage_tam: accounts && "/dashboard/accounts",
     send_email: accounts && "/dashboard/accounts",
@@ -89,7 +93,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
 
   const result: OnboardingStep[] = [];
   const needsAccount = hasAccounts === false && steps.some((step) => step.entry && !step.done);
-  for (const { id, done, skippable, entry, task, crmProvider } of steps) {
+  for (const { id, done, skippable, entry, task, crmProvider, handoff } of steps) {
     // A previous backend returns unfiltered steps without the permission-aware action flags.
     if (typeof skippable !== "boolean") continue;
     // A saved plan needs the entry link only while its workspace is empty.
@@ -99,6 +103,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     if (id !== "connect_agent" && !href) continue;
     let label = task?.label ?? LABELS[id];
     if (entry && hasAccounts === null) label = "Add an account";
+    if (handoff) label = HANDOFF.label;
     if (id === "research_accounts") label = LABELS[id]; // AI fields opens without the saved segment.
     if (id === "connect_crm") {
       label = LABELS[id];
@@ -114,9 +119,9 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     result.push({
       id, label,
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
-      // Anyone may skip the first email, but it is what the steps before it lead to.
-      optional: skippable && id !== "send_email",
-      hint: entry ? entryHint(entry) : HINTS[id],
+      // Anyone may skip these, but the steps before or after them rest on them.
+      optional: skippable && id !== "send_email" && id !== "connect_chatgpt",
+      hint: entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }

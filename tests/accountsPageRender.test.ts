@@ -46,6 +46,7 @@ function renderAccounts(query = "") {
       HeatBadge: empty,
     },
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
+    "@/components/icps/ranking-gaps": { RankingGaps: empty },
     "@/components/records/list-page-blocks": listPageBlocks,
     "@/components/records/csv-import": { CsvImport: empty },
     "@/components/crm/call-suggestions": { CallSuggestions: empty },

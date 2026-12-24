@@ -4,10 +4,13 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { useIntegrationAvailable } from "@/components/integration-gate";
 import { getErrorMessage } from "@/lib/utils";
 
 export function MapMyMarket({ icpId }: { icpId?: string }) {
   const data = useQuery(api.tamInvestigations.read, {}), run = data?.run;
+  // Reading a source's companies runs on the deployment's model key (tamInvestigationWorker.ts).
+  const available = useIntegrationAvailable("openrouter");
   const plan = useMutation(api.tamInvestigations.plan);
   const start = useMutation(api.tamInvestigations.start);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
@@ -27,7 +30,7 @@ export function MapMyMarket({ icpId }: { icpId?: string }) {
     } catch (e) { setError(getErrorMessage(e)); setBusy(false); }
   };
   const active = run && ["planning", "awaiting_start", "running", "paused_at_cap"].includes(run.status);
-  if (!data?.canMap) return null;
+  if (!data?.canMap || !available) return null;
   return <section aria-labelledby="map-market-title" className="mt-8 border-t border-border pt-5">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 id="map-market-title" className="font-display text-lg font-semibold">Map my market</h2>

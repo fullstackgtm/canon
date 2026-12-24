@@ -105,7 +105,12 @@ public page text.
   [model client](../engine/src/llm.ts) sends the access token, account ID,
   and inputs to `chatgpt.com/backend-api/codex/responses` with `store: false`.
   Scheduled deal work, agents, and analysis of connected conversations or
-  calls can use a member's plan without another click.
+  calls can use a member's plan without another click. **Read websites** on
+  Accounts and **Draft with ChatGPT** on a person's page run only on a click.
+  They fetch the companies' public pages and send that text with the record's
+  name, title and company. The first can also run a ChatGPT web
+  search, and saves only the values you keep. An email draft isn't saved or
+  sent.
 - **Claude** runs when the [signed-in token owner](../convex/claudeAuth.ts)
   clicks a supported dashboard action. Convex rejects agent credentials for
   this flow. It posts the user ID, decrypted setup token, prompt, and model

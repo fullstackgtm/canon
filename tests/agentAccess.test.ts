@@ -53,7 +53,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
       "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal",
       "dealPlays.get", "dealPlays.list", "duplicates.list", "employmentChecks.forPerson", "employmentChecks.suggestions", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
-      "icpWinners.read", "icps.stats", "linkedinCadences.previewEnroll", "linkedinCadences.segments",
+      "icpWinners.read", "icps.rankingGaps", "icps.stats", "linkedinCadences.previewEnroll", "linkedinCadences.segments",
       "marketSources.read", "modules.pacing", "modules.previewInstall", "modules.readiness", "modules.records",
       "modules.stageHistory", "objects.groups", "objects.historyScoped", "objects.job", "objects.list",
       "objects.read", "objects.search", "prospectResearch.fitPreview", "recordMerges.preview", "records.get",

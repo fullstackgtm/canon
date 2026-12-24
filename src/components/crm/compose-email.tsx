@@ -3,12 +3,16 @@
 import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useQuery } from "convex/react";
-import { FileText, Loader2, Mail, Send } from "lucide-react";
+import { Copy, FileText, Loader2, Mail, Send, Sparkles } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
+import { copyText } from "@/lib/clipboard";
+import { contactHref } from "@/lib/contact-href";
 import { viewerToast } from "@/lib/viewer-toast";
+import { getErrorMessage } from "@/lib/utils";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
 import { FindContactInfo } from "./find-contact-info";
@@ -146,6 +150,82 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
   );
 }
 
+/**
+ * Where the deployment can't link a mailbox: write the email here, by hand or drafted on the member's ChatGPT plan, then
+ * copy it or open it in their own mail program. Canon doesn't send it or see it go.
+ */
+function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email" }: React.ComponentProps<typeof ComposeEmailEnabled>) {
+  const chatgpt = useQuery(api.chatgptAuth.status);
+  const { busy, run, session } = useViewerTask();
+  const [drafting, setDrafting] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [body, setBody] = useState("");
+  const [basis, setBasis] = useState<{ read: string | null; quote: string | null } | null>(null);
+
+  if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
+  const mailto = email ? contactHref("emails", email) : null;
+  const written = Boolean(body.trim());
+  const done = () => { void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+
+  function draft() {
+    setDrafting(true);
+    void run((client) => client.action(api.emailDraftActions.firstEmail, { contactId }), (made) => {
+      setDrafting(false);
+      setSubject(made.subject);
+      setBody(made.body);
+      setBasis(made);
+    }, (cause) => {
+      setDrafting(false);
+      void viewerToast(session).error(getErrorMessage(cause));
+    });
+  }
+  function copy() {
+    const text = subject.trim() ? `Subject: ${subject.trim()}\n\n${body.trim()}` : body.trim();
+    void run((client) => client.step(() => copyText(text, { success: null, failure: null })), (ok) => {
+      if (!ok) { void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand."); return; }
+      void viewerToast(session).success("Copied");
+      done();
+    });
+  }
+
+  return (
+    <section className="border border-border bg-card p-4" data-testid="compose-email-handoff">
+      <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
+      <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">
+          {mailto ? <>Write to {email} here, then send it from your own mail program.</>
+            : <>{name} has no email address yet. {mayFillEmail ? "Type it in Details if you know it." : "Ask someone who can edit this person to add one."} You can still write the message and copy it.</>}
+        </p>
+        {chatgpt && chatgpt.status !== "connected" && (
+          <p className="text-sm text-muted-foreground"><Link href="/dashboard/integrations/chatgpt" className="underline underline-offset-2 hover:text-foreground">Connect your ChatGPT plan</Link> to have it draft the message.</p>
+        )}
+        <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
+        <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+        {basis && written && <p className="text-xs text-muted-foreground">
+          {!basis.read ? "Drafted from this record alone: their website couldn't be read."
+            : basis.quote ? <>Drafted from this record and {basis.read}, which says “{basis.quote}”</>
+              : `Drafted from this record and ${basis.read}, with no sentence from it to check against.`} Check it before you send it.
+        </p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          {chatgpt?.status === "connected" && (
+            <button type="button" className={btn} disabled={busy} onClick={draft}>
+              {drafting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} {drafting ? "Drafting…" : written ? "Draft again" : "Draft with ChatGPT"}
+            </button>
+          )}
+          <button type="button" className={btn} disabled={!written || busy} onClick={copy}>
+            <Copy className="h-3.5 w-3.5" /> Copy
+          </button>
+          {mailto && written && !drafting && (
+            <a className={btn} href={`${mailto}?subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
+              <Mail className="h-3.5 w-3.5" /> Open in your mail program
+            </a>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function ComposeEmail(props: React.ComponentProps<typeof ComposeEmailEnabled>) {
-  return <IntegrationGate feature="unipile"><ComposeEmailEnabled {...props} /></IntegrationGate>;
+  return <IntegrationGate feature="unipile" otherwise={<HandOffEmail {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
 }
