@@ -38,6 +38,13 @@ source, and your own HTTPS setup. Canon sends no telemetry.
 
 ## Track your first deal
 
+**Installed with `install.sh`?** Open `README.md` in your install directory
+(`canon` by default) and find **Track your first deal**. That copy matches
+your release. GitHub’s main branch may show newer buttons.
+
+<details>
+<summary>Steps for the version in this README</summary>
+
 These steps work in a new workspace without any extra modules.
 
 1. In **Accounts**, select **Add accounts**. Enter the company's website, then
@@ -51,6 +58,8 @@ These steps work in a new workspace without any extra modules.
 4. Open the deal by name. Under **Timeline**, select **Task**. Enter a subject
    such as `Send the proposal`. Choose the buyer and a due date, then select
    **Save**. The task and its due date appear on the deal's timeline.
+
+</details>
 
 ## Install it with your agent
 
