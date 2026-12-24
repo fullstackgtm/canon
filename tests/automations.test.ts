@@ -33,7 +33,7 @@ const companies = new Map<string, Record<string, unknown>>();
 const contacts = new Map<string, { id: string; accountId: string }>();
 const lookups: Array<{ userId: string; accountId: string; contactId: string; maxCredits: number }> = [];
 const companyReads: Array<{ id: unknown; userIds: string[] }> = [];
-const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts", "icpAutoImport.ts", "icps.ts", "icpFills.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts"], {
+const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts", "recordWebhooks.ts", "outboundDispatch.ts", "canon.ts", "lib/modules/intake.ts", "icpAutoImport.ts", "icps.ts", "icpFills.ts", "backgroundJobs.ts", "staging.ts", "populateActions.ts", "lib/overnight.ts", "overnightEmail.ts"], {
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; }, agentClientOf: async () => agentClient,
   }),
@@ -468,10 +468,48 @@ test("Import people checks the market, waits for capacity and skips an open revi
     await automations.runIcpImportJob.handler(ctx, { runId: next._id, claim: icpJob });
     assert.deepEqual([next.status, next.steps[0].importJobId], ["skipped", staged.jobId]);
   }
+  // The morning after says what held the search up and links to it. The email goes only to a member who asked for it,
+  // once a day, and not once the review is done (docs/icp-auto-import.md, "The morning after").
+  await w.db.insert("organizations", { _id: ORG, name: "Acme" });
+  const overnight = M["lib/overnight.ts"] as unknown as { overnightItems: (ctx: unknown, orgId: string, now: number) => Promise<Array<{ kind: string; href: string }>>; needsPerson: (item: unknown) => boolean };
+  const held = async () => plain((await overnight.overnightItems(ctx, ORG, Date.now())).filter(overnight.needsPerson).map((i) => [i.kind, i.href]));
+  const email = (daysAgo = 0) => M["overnightEmail.ts"].check.handler(ctx, { orgId: ORG, slot: Date.now() - daysAgo * 86_400_000 });
+  const mail = () => w.db.rows("outboundMessages").map((r) => [(r.to as { member: string }).member, r.state]);
+  assert.deepEqual(await held(), [["blocked", `/dashboard/imports/${staged.jobId}`]]);
+  await email();
+  assert.deepEqual(mail(), []);
+  for (const userId of [RILEY, AVERY]) await w.db.insert("notificationEmail", { orgId: ORG, userId, moduleId: "core:daily-import", mode: "instant", at: 0 });
+  await w.db.patch(AVERY, { isActive: false });
+  await email(1);
+  await email();
+  assert.deepEqual(mail(), [[RILEY, "queued"]]);
+  // An approval still running or an import waiting to retry holds a search up too, and nobody has anything to finish.
+  const approval = await w.db.insert("backgroundJobs", { orgId: ORG, kind: "contact_sweep", status: "processing", startedAt: Date.now() });
+  for (const [review, job] of [
+    [{ state: "approving", approval: { jobId: approval } }, {}],
+    [{ state: "ready", approval: undefined }, { status: "failed", fillPlan: { roots: [], staged: true, attempt: 1, retryAt: Date.now() + 3_600_000 } }],
+  ]) {
+    await w.db.patch(staged._id, review);
+    await w.db.patch(String(staged.jobId), job);
+    await automations.runIcpNow.handler(ctx, { ruleId });
+    const next = runs(w).at(-1)!;
+    const { icpJob } = await automations.step.handler(ctx, { runId: next._id });
+    await automations.runIcpImportJob.handler(ctx, { runId: next._id, claim: icpJob });
+    assert.equal(next.status, "skipped");
+    assert.deepEqual(await held(), []);
+    assert.deepEqual(plain((await overnight.overnightItems(ctx, ORG, Date.now())).map((i) => i.href)), [`/dashboard/imports/${staged.jobId}`]);
+  }
+  await w.db.patch(approval, { status: "completed" });
+  await w.db.patch(String(staged.jobId), { status: "completed", fillPlan: undefined });
   const gapCheck = { key: gapKey(spec), at: Date.now(), market: 200, tam: 0, outcome: "filling" };
   const gap = () => M["icpFills.ts"].startGapFill.handler(ctx, { orgId: ORG, icpId: icpKey, gapCheck });
   assert.equal(await gap(), null);
+  // Claimed while the review was open, then it closes behind another send: the check at its own turn refuses it.
+  const [job] = await dispatch.claim.handler(ctx, {});
   await w.db.patch(staged._id, { state: "discarded" });
+  assert.deepEqual(await held(), []);
+  assert.equal(await dispatch.prepareApproval.handler(ctx, { id: job.id }), null);
+  assert.deepEqual(mail(), [[RILEY, "refused"]]);
   assert.ok(await gap());
   assert.equal(await gap(), null);
   const tasks = w.scheduled.filter((s) => s.ref === "internal.populateActions.runTask" && s.args.jobId === staged.jobId).map(({ args }) => args.task as { source: string });

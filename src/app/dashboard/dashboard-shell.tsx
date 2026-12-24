@@ -19,7 +19,7 @@ import {
 } from "@/components/shell/nav";
 import { useNavSections } from "@/components/shell/use-nav-sections";
 import { AgentOnboardingOverlay, useAgentGate } from "@/components/shell/agent-onboarding";
-import { SignupMarketBanner } from "@/components/icps/signup-market-banner";
+import { OvernightBanner } from "@/components/shell/overnight";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
 import { AskCanon } from "@/components/shell/ask-canon";
 import { CommandPalette, CommandScope, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
@@ -349,7 +349,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         <main className="dashboard-ui relative outline-none mt-14 flex-1 overflow-y-auto bg-background md:mb-20 md:mt-0 print:m-0 print:overflow-visible" id="main" tabIndex={-1}>
           <WorkspaceTheme />
           <AccessPreviewBanner />
-          <SignupMarketBanner />
+          {pathname !== "/dashboard/home" && <OvernightBanner />}
           {children}
         </main>
 

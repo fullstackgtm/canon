@@ -14,8 +14,9 @@ import { webhookUrlProblem } from "./lib/agents/slack";
 import { enabledModules } from "./lib/modules/packages";
 import { moduleScope } from "./lib/modules/scope";
 import { deliveryMode, providerReady } from "./lib/outbound/adapters";
-import { APPROVAL_SOURCE } from "./lib/approvalNotice";
+import { APPROVAL_SOURCE, IMPORT_SOURCE } from "./lib/approvalNotice";
 import { planEmail } from "./approvalNotices";
+import { mayReview } from "./lib/overnight";
 import { noticeMode, queueWorkspaceEmail, wake } from "./lib/outbound/queue";
 import { approveOwnerEmail } from "./lib/outbound/mailboxQueue";
 import { boundMailboxRow, isMailboxRow } from "./lib/outbound/mailboxBinding";
@@ -245,6 +246,16 @@ export const approvalEmailChoice = query({
   handler: async (ctx) => {
     const user = await requireUser(ctx);
     return { moduleId: APPROVAL_SOURCE, mode: await noticeMode(ctx, user.orgId, user._id, APPROVAL_SOURCE) };
+  },
+});
+
+/** Whether the caller gets the daily email about imports waiting for them (convex/overnightEmail.ts); null for a member it is never sent to. */
+export const importEmailChoice = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !(await mayReview(ctx, user.orgId, user._id))) return null;
+    return { moduleId: IMPORT_SOURCE, on: await noticeMode(ctx, user.orgId, user._id, IMPORT_SOURCE) !== "off" };
   },
 });
 

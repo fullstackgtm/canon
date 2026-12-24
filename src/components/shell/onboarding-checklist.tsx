@@ -9,6 +9,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { cn } from "@/lib/utils";
 import { CreditsMeter } from "@/components/shell/credits-meter";
 import { api } from "../../../convex/_generated/api";
+import { searchTime } from "@/components/shell/overnight";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { copyText } from "@/lib/clipboard";
 
@@ -27,12 +28,13 @@ export type OnboardingStep = {
 };
 
 function SignupImport() {
-  const key = useOptionalQuery(api.icpAutoImport.signupSwitch, {});
-  if (!key) return null;
+  const search = useOptionalQuery(api.icpAutoImport.signupImport, {});
+  if (!search) return null;
   return (
     <p className="px-2 py-1 text-[11px] text-sidebar-foreground/75">
-      Each morning, new companies and people that match your ICP wait for review.{" "}
-      <Link className="underline" href={`/dashboard/icps?sel=${encodeURIComponent(key)}`}>Auto-import</Link>
+      Canon searches for new companies and people that match your ICP every day and holds them for your review.{" "}
+      Next search: {searchTime(search.nextSlotAt)}, unless a review is still open.{" "}
+      <Link className="underline" href={`/dashboard/icps?sel=${encodeURIComponent(search.icpKey)}`}>Auto-import</Link>
     </p>
   );
 }

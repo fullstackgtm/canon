@@ -15,6 +15,7 @@ import { moduleRuntimeAvailable } from "./lib/integrationsAvailable";
 import { autoUpgradeOf, linksOf, navOf, upgradeOf } from "./lib/modules/navRows";
 import { enabledModules } from "./lib/modules/packages";
 import { examplesForOrg, neverHad } from "./lib/modules/shipped";
+import { overnightItems } from "./lib/overnight";
 import { emptyOrganizationReadiness, organizationReadinessFromRow } from "./lib/organizationReadiness";
 import { DEFAULT_STRONG, isSignalClass } from "./lib/signalBacktest";
 import { accessFor } from "./permissions";
@@ -74,20 +75,16 @@ export const modules = query({
   },
 });
 
-/** The market map signup started, while it runs, for whoever may run one (tamInvestigations.signupBanner). */
-export const signupBanner = query({
+/** What the daily imports and the signup market map left to see, for whoever may import and sees every record. */
+export const overnight = query({
   args: {},
   handler: async (ctx) => {
     let user;
     try {
       user = await requireCap(ctx, "imports.run");
-      refuseNarrowed(await accessFor(ctx, user), "Map my market");
+      refuseNarrowed(await accessFor(ctx, user), "Daily import");
     } catch { return null; }
-    const org = await ctx.db.get(user.orgId);
-    if (org?.signupInvestigation?.state !== "started") return null;
-    const run = await ctx.db.get(org.signupInvestigation.investigationId);
-    if (!run || run.orgId !== user.orgId) return null;
-    return { _id: run._id, status: run.status, sourceCount: run.plan.sources.length, kept: run.counts.kept, freeOnly: run.freeOnly, spentCredits: run.spentCredits };
+    return overnightItems(ctx, user.orgId, Date.now());
   },
 });
 

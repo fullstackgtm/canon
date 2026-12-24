@@ -17,9 +17,6 @@ import { catalogAllowsFetch } from "./lib/tam/sourceCatalog";
 import { paidCallsAllowed } from "./lib/treg";
 import { insertIcp } from "./icps";
 
-/** Read where every page loads it, under api.shell; here for the callers of this path. */
-export { signupBanner } from "./shell";
-
 const args = { investigationId: v.id("tamInvestigations") };
 async function manager(ctx: QueryCtx | MutationCtx) {
   const user = await requireCap(ctx, "imports.run");
@@ -42,7 +39,8 @@ export const read = query({
       if (candidates.length === 100) break;
       candidates.push(...await ctx.db.query("tamCandidates").withIndex("by_investigationId_and_state", (q) => q.eq("investigationId", run._id).eq("state", state)).take(100 - candidates.length));
     }
-    return { canMap: true, run: run ? { ...run, candidates } : null };
+    const review = run && await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", run.jobId)).unique();
+    return { canMap: true, run: run ? { ...run, candidates, reviewOpen: review?.state === "ready" && review.expiresAt > Date.now() } : null };
   },
 });
 export const plan = mutation({
@@ -142,7 +140,8 @@ async function finish(ctx: MutationCtx, run: Doc<"tamInvestigations">, to: Inves
   if (to !== "paused_at_cap") {
     const staged = await readyRun(ctx, run.jobId);
     if (staged?.needsReview) await ctx.db.patch(staged.run._id, { expiresAt: Date.now() + STAGED_TTL_MS });
-    if (staged) await finishIcpReview(ctx, staged, to === "done", message);
+    // Whoever stops a map is looking at it. Anyone else hears that its review is open.
+    if (staged) await finishIcpReview(ctx, staged, to === "done", message, message === MAP_STOPPED ? undefined : run.createdBy);
   }
   await ctx.db.patch(run.jobId, { status: to === "failed" ? "failed" : to === "paused_at_cap" ? "pending" : "completed", detail: message, updatedAt: Date.now(), ...(to === "done" || to === "failed" ? { completedAt: Date.now() } : {}) });
 }

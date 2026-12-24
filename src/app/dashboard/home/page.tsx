@@ -5,6 +5,7 @@ import { ArrowRight, ChartColumn, CheckSquare, Combine, Plug, Search, TrendingUp
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { ActivityRow } from "@/components/background-activity-tray";
+import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
@@ -45,6 +46,7 @@ export default function HomePage() {
     <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
+          <DailyImports />
           <DailyBriefs />
           {home && deals && <Pipeline href={deals.href} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
