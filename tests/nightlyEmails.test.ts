@@ -16,6 +16,7 @@ let records: ReturnType<typeof createFakeRecordClient>;
 let inFlight: (() => Promise<unknown>) | undefined;
 const calls: string[] = [];
 const verifications: string[] = [];
+let jobRows: ((names: string[], domains: string[], past: boolean) => Record<string, unknown>[]) | undefined;
 let agent = false;
 let now: number | undefined;
 const errors: unknown[][] = [];
@@ -37,16 +38,29 @@ const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentC
     assert.equal(u.hostname, "mock.invalid");
     if (u.pathname.includes("icypeas")) {
       const { query, pagination } = JSON.parse(String(init.body));
-      assert.equal(pagination.size, 10);
-      assert.equal(new Headers(init.headers).get("X-Treg-Route-Max-Cost"), "0.0038");
-      const name = query.firstname.include[0];
-      calls.push(name);
+      const names: string[] = query.firstname.include;
+      const past = !!query.pastCompanyWebsite;
+      const domains = (query.pastCompanyWebsite ?? query.currentCompanyWebsite).include;
+      const leads = jobRows?.(names, domains, past) ?? names.filter(name => name !== "Miss" && (name !== "Moved" || past)).map(name => ({
+        firstname: name, lastname: "Taylor", profileUrl: "https://www.linkedin.com/in/" + name,
+        lastCompanyWebsite: name === "Moved" ? "https://www.next.org/" : "example.com",
+        lastCompanyName: name === "Moved" ? "Next" : "Example", lastJobStartDate: "01-2026",
+      }));
+      const ceiling = Number(new Headers(init.headers).get("X-Treg-Route-Max-Cost"));
+      if (u.pathname.endsWith(".count")) {
+        assert.equal(ceiling, 0);
+        if (!leads.length) await inFlight?.();
+        const large = names.includes("Common");
+        return Response.json({ success: true, total: large ? 51 : leads.length });
+      }
+      calls.push(names.join(","));
+      if (ceiling < 0.019 || names.includes("Refused")) {
+        return Response.json({ error: "over_budget" }, { status: 402, headers: { "X-Treg-Error": "1" } });
+      }
+      assert.equal(ceiling, 0.019);
+      assert.equal(pagination.size, 50);
       await inFlight?.();
-      if (name === "Fail") throw new Error("No response");
-      const moved = name === "Moved";
-      const row = { firstname: name, lastname: "Taylor", profileUrl: "https://www.linkedin.com/in/" + name,
-        lastCompanyWebsite: moved ? "https://www.next.org/" : "example.com", lastCompanyName: moved ? "Next" : "Example", lastJobStartDate: "01-2026" };
-      const leads = name === "Miss" || (moved && !query.pastCompanyWebsite) ? [] : [row];
+      if (names.includes("Fail")) throw new Error("No response");
       return Response.json({ leads, total: leads.length });
     }
     if (u.pathname.includes("getleadsio")) { await atFreeFinder?.(); return Response.json({ results: freeEmail ? [{ success: true, email: freeEmail }] : [] }); }
@@ -69,6 +83,7 @@ function setup(names: string[], org = {}) {
   const store = createMemoryRecordStore();
   records = { ...createFakeRecordClient({ store }), mode: "http", contractVersion: async () => "1.65.0" };
   inFlight = undefined;
+  jobRows = undefined;
   calls.length = verifications.length = 0;
   atFreeFinder = undefined;
   freeEmail = undefined;
@@ -397,7 +412,7 @@ test("a dead worker cannot reopen a possibly billed call", async () => {
     assert.equal(count("lookup:month:"), 1);
     await expire();
     assert.equal(count("lookup:month:"), 1);
-    assert.equal(count("lookup:shared:"), completed ? 25 : 27);
+    assert.equal(count("lookup:shared:"), completed ? 26 : 27);
     assert.equal(db.rows("emailLookups")[0].count, 1);
   }
 });
@@ -560,7 +575,7 @@ test("only an actual verification uses check money and pending verification is a
   const { db, start, drain } = setup(["Miss", "Unsure"]);
   await start();
   await drain();
-  assert.equal(db.rows("moduleRateLimits").find(r => String(r.key).startsWith("lookup:shared:"))?.count, 27);
+  assert.equal(db.rows("moduleRateLimits").find(r => String(r.key).startsWith("lookup:shared:"))?.count, 29);
   assert.deepEqual(db.rows("nightlyEmailAttempts").map(r => r.outcome), ["miss", "failed"]);
 });
 
@@ -585,19 +600,160 @@ test("job checks prioritize bounces, keep interrupted attempts and debit only sa
     await Promise.all([1, 2].map(() => mutation("internal.nightlyPeople.start", { orgId })));
     return drain();
   };
-  assert.equal((await run()).peopleCredits, 2);
-  assert.deepEqual(calls, ["Listed", "Fail", "Miss", "Miss", "Moved", "Moved"]);
+  const status = await run();
+  assert.equal(status.peopleCredits, 2);
+  assert.equal(status.peopleLastRun.completed, 3);
+  assert.ok(status.peopleLastRun.reason);
+  assert.deepEqual(calls, ["Listed", "Fail,Miss,Moved", "Fail", "Moved"]);
   const checks = db.rows("employmentChecks");
   assert.equal(checks.length, 4);
   assert.equal(checks.find(c => c.contactId === "Fail")?.result, undefined);
   assert.equal((await run()).peopleCredits, 2);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 4);
   const move = checks.find(c => c.contactId === "Moved")!;
   await db.patch(move._id, { result: { ...move.result as object, month: "12-2025" } });
   await handlers["employmentChecks.ts"].respond.handler(ctx, { contactId: "Moved", at: move.at, destinationId: null, destinationName: "Next", decision: "dismiss" });
   await db.patch(move._id, { at: Date.now() - 31 * 86400000 });
   assert.equal((await run()).peopleCredits, 3);
   assert.equal((await db.get(move._id))?.decision, "dismissed");
+});
+
+async function checkPeople(names: string[]) {
+  const w = setup([], { nightlyPeopleOwner: userId });
+  await w.store.putAccounts(orgId, [account]);
+  await w.store.putContacts(orgId, names.map(id => ({ ...person(id), linkedinUrl: "https://linkedin.com/in/" + id })));
+  const run = async () => {
+    await w.mutation("internal.nightlyPeople.start", { orgId });
+    return w.drain();
+  };
+  return { ...w, run };
+}
+
+test("ten job checks share one page and the eleventh waits", async () => {
+  const { run, db } = await checkPeople(Array.from("ABCDEFGHIJK"));
+  const status = await run();
+  assert.equal(status.peopleCredits, 10);
+  assert.equal(status.peopleLastRun.completed, 10);
+  assert.equal(db.rows("employmentChecks").length, 10);
+  assert.deepEqual(calls, ["A,B,C,D,E,F,G,H,I,J"]);
+});
+
+test("an oversized shared count falls back to individual checks and an oversized name costs nothing", async () => {
+  const { run, db } = await checkPeople(["Common", "Listed"]);
+  assert.equal((await run()).peopleCredits, 1);
+  assert.deepEqual(calls, ["Listed"]);
+  assert.deepEqual(db.rows("employmentChecks").map(r => (r.result as { kind: string }).kind), ["unclear", "listed"]);
+});
+
+test("neither a namesake nor a move to another buyer's company borrows their employer evidence", async () => {
+  const { store, db, run } = await checkPeople([]);
+  await store.putAccounts(orgId, [nextCompany]);
+  await store.putContacts(orgId, [
+    { ...person("One"), fullName: "Alex Taylor", linkedinUrl: "linkedin.com/in/one" },
+    { ...person("Two"), fullName: "Alex Taylor", linkedinUrl: "linkedin.com/in/two", accountId: nextCompany.id },
+    movedPerson,
+  ]);
+  jobRows = (names, domains, past) => {
+    if (past && names.includes("Alex") && domains.includes("next.org")) {
+      return [{ ...pastRow, firstname: "Alex", profileUrl: "linkedin.com/in/one", lastCompanyWebsite: "third.org", lastCompanyName: "Third" }];
+    }
+    return names.includes("Moved") && domains.includes(past ? "example.com" : "next.org") ? [pastRow] : [];
+  };
+  const status = await run();
+  const outcomes = Object.fromEntries(db.rows("employmentChecks").map(r => [r.contactId, (r.result as { kind: string }).kind]));
+  assert.deepEqual(outcomes, { One: "unclear", Two: "unclear", Moved: "moved" });
+  assert.equal(status.peopleCredits, 2);
+});
+
+test("a contact who carries a colleague's profile URL is not confirmed by the colleague's row", async () => {
+  const { store, db, run } = await checkPeople(["Bob"]);
+  const profileUrl = "https://linkedin.com/in/Bob";
+  await store.putContacts(orgId, [{ ...person("Alice"), linkedinUrl: profileUrl }]);
+  jobRows = names => names.includes("Bob") ? [{ firstname: "Bob", lastname: "Taylor", profileUrl, lastCompanyWebsite: "example.com" }] : [];
+  const status = await run();
+  const outcomes = Object.fromEntries(db.rows("employmentChecks").map(r => [r.contactId, (r.result as { kind: string }).kind]));
+  assert.deepEqual(outcomes, { Alice: "unclear", Bob: "listed" });
+  assert.equal(status.peopleCredits, 1);
+});
+
+test("one shared page plus two individual pages per buyer bounds nightly spend", async () => {
+  const { run, db } = await checkPeople(Array.from("ABCDEFGHIJ"));
+  for (const contactId of ["A", "B"]) await db.insert("sequenceEnrollments", { orgId, contactId, state: "active" });
+  jobRows = ([name], _domains, past) => past
+    ? [{ ...pastRow, firstname: name, profileUrl: "linkedin.com/in/" + name }]
+    : [{ firstname: "Other", lastname: "Taylor" }];
+  assert.equal((await run()).peopleCredits, 10);
+  assert.equal(calls.length, 21);
+});
+
+test("an empty check leaves the last monthly credit for the next person on the page", async () => {
+  const { db, run } = await checkPeople(["Miss", "Zoe"]);
+  for (let i = 0; i < 99; i++) await db.insert("creditLedger", { orgId, background: "people", amountMicro: -MICRO, at: Date.now(), unit: "credits" });
+  const status = await run();
+  assert.equal(status.peopleCredits, 100);
+  assert.equal(status.peopleLastRun.completed, 2);
+  assert.deepEqual(calls, ["Zoe"]);
+});
+
+test("credit, access and switch stops have distinct reasons and cancel the paid page", async () => {
+  const reasons = new Set<string>();
+  for (const change of ["cap", "access", "switch"]) {
+    const { db, ctx, run, mutation } = await checkPeople(["Ari", "Zoe"]);
+    ctx.runMutation = async (ref, args) => {
+      const result = await mutation(ref, args);
+      if ((args as { next?: { step: string } }).next?.step === "verify") {
+        if (change === "switch") await mutation("api.credits.setNightlyPeople", { enabled: false });
+        if (change === "access") await db.patch(userId, { role: "manager" });
+        if (change === "cap") await db.patch(orgId, { monthlyCreditCapMicro: 0 });
+      }
+      return result;
+    };
+    const status = await run();
+    assert.equal(status.peopleCredits, 0);
+    assert.ok(status.peopleLastRun.stopped && status.peopleLastRun.reason);
+    reasons.add(status.peopleLastRun.reason);
+    assert.deepEqual(calls, []);
+  }
+  assert.equal(reasons.size, 3);
+});
+
+test("switching off does not assign a cause to a historical job run", async () => {
+  const prior = { startedAt: Date.now() - 7 * 86400000, attempts: 10 };
+  const { mutation, drain } = setup([], { nightlyPeopleOwner: userId, nightlyPeopleRun: prior });
+  await mutation("api.credits.setNightlyPeople", { enabled: false });
+  assert.deepEqual((await drain()).peopleLastRun, prior);
+});
+
+test("an unreadable bounced contact leaves the other bounces and later buyers eligible", async () => {
+  const { run, db } = await checkPeople(["Bad", "Good", "Buyer"]);
+  for (const contactId of ["Bad", "Good"]) await db.insert("observations", { orgId, subject: { object: "contact", contactId }, observedAt: Date.now(),
+    body: { type: "email", event: { kind: "received", reply: "bounce", hardBounce: true } } });
+  const client = records;
+  records = { ...client, listRegister: async (...args) => {
+    if (args[2]?.filter?.[0]?.value === "Bad") throw new Error("Unreadable");
+    return client.listRegister(...args);
+  } };
+  assert.equal((await run()).peopleCredits, 2);
+  assert.deepEqual(calls, ["Good", "Buyer"]);
+});
+
+test("a refused page ends the run without charges and can retry after seven days", async t => {
+  t.after(() => { now = undefined; });
+  const { run, db, store } = await checkPeople(["Refused", "Listed"]);
+  await store.putContacts(orgId, [{ ...person("Refused"), title: "Other", linkedinUrl: "https://linkedin.com/in/Refused" }]);
+  await db.insert("observations", { orgId, subject: { object: "contact", contactId: "Refused" }, observedAt: Date.now(),
+    body: { type: "email", event: { kind: "received", reply: "bounce", hardBounce: true } } });
+  const status = await run();
+  assert.equal(status.peopleCredits, 0);
+  assert.ok(status.peopleLastRun.reason && status.peopleLastRun.stopped);
+  assert.deepEqual(calls, ["Refused"]);
+  const at = Number(db.rows("employmentChecks")[0].at);
+  now = at + 6 * 86400000;
+  await run();
+  assert.deepEqual(calls, ["Refused", "Listed"]);
+  now += 86400000;
+  await run();
+  assert.deepEqual(calls, ["Refused", "Listed", "Refused"]);
 });
 
 test("an opt-out during a job check prevents a second call, a saved result and a debit", async () => {
@@ -607,7 +763,7 @@ test("an opt-out during a job check prevents a second call, a saved result and a
   inFlight = () => db.insert("suppressions", { orgId, contactId: "Moved", state: "active" });
   await mutation("internal.nightlyPeople.start", { orgId });
   assert.equal((await drain()).peopleCredits, 0);
-  assert.deepEqual(calls, ["Moved"]);
+  assert.deepEqual(calls, []);
   assert.equal(db.rows("employmentChecks")[0].result, undefined);
 });
 
@@ -618,7 +774,7 @@ test("a profile edit in the ledger wins while the register still shows the perso
   await store.putContacts(orgId, [row]);
   let edited = false;
   inFlight = async () => {
-    if (calls.length !== 2) return;
+    if (calls.length !== 1) return;
     const edit = await mutation("internal.objects.writeFor", { orgId, userId, object: "contact", id: row.id,
       values: { linkedinUrl: "https://www.linkedin.com/in/other" }, admitted: [], handedOver: true,
       row: { snapshot: row }, idempotencyKey: "correct-profile" }) as { status: string };

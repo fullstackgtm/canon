@@ -36,7 +36,8 @@ export function catalogForMarket(market: { industry?: string[]; country?: string
 }
 
 export function catalogAllowsFetch(url: string): boolean {
-  const host = new URL(url).hostname.replace(/^www\./, "");
+  // "thomasnet.com." is the same host.
+  const host = new URL(url).hostname.replace(/^www\.|\.+$/g, "");
   return !SOURCE_CATALOG.some((s) => {
     const sourceHost = new URL(s.url).hostname.replace(/^www\./, "");
     return !s.scrapeAllowed && (host === sourceHost || host.endsWith(`.${sourceHost}`));

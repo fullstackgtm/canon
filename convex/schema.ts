@@ -118,7 +118,9 @@ export default defineSchema({
     creditUnit: v.optional(v.literal("credits")),
     nightlyPeopleOwner: v.optional(v.id("users")),
     nightlyPeopleSignup: v.optional(v.boolean()),
-    nightlyPeopleRun: v.optional(v.object({ startedAt: v.number(), attempts: v.number(), stopped: v.optional(v.boolean()) })),
+    nightlyPeopleRun: v.optional(v.object({
+      startedAt: v.number(), attempts: v.number(), stopped: v.optional(v.boolean()), reason: v.optional(v.string()), completed: v.optional(v.number()),
+    })),
     nightlyEmailOwner: v.optional(v.id("users")),
     nightlyEmailSignup: v.optional(v.boolean()),
     memberVisitAt: v.optional(v.number()),
@@ -6667,6 +6669,8 @@ export default defineSchema({
     fullName: v.optional(v.string()),
     title: v.optional(v.string()),
     email: v.optional(v.string()),
+    /** A paid page's contact until settlePage charges for it or removes it. Only while the page's credit hold is pending. */
+    unbilled: v.optional(v.boolean()),
     // both
     linkedinUrl: v.optional(v.string()),
     /** Its stagedCells key, so a selection's sample reads only the cells it keeps (absent on runs staged before it existed). */
@@ -6674,6 +6678,7 @@ export default defineSchema({
   })
     .index("by_jobId_and_kind_and_key", ["jobId", "kind", "key"])
     .index("by_jobId_and_cell", ["jobId", "cell"])
+    .index("by_jobId_and_unbilled", ["jobId", "unbilled"])
     .index("by_jobId_and_accountDomain", ["jobId", "accountDomain"]),
 
   // A staged run's count of records per combination of dimensions (lib/staging.ts cellKey).

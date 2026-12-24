@@ -208,9 +208,54 @@ export async function unstagedContacts(ctx: MutationCtx, jobId: Id<"backgroundJo
     const key = contactKey(c);
     const prior = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key",
       q => q.eq("jobId", jobId).eq("kind", "contact").eq("key", key)).first();
-    if (!prior && !c.existing) fresh.push(c);
+    // A replay after a lost reply finds its own rows, still unbilled.
+    if ((!prior || prior.unbilled) && !c.existing) fresh.push(c);
   }
   return fresh;
+}
+
+export function unbilledRows(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
+  return ctx.db.query("stagedRecords").withIndex("by_jobId_and_unbilled", q => q.eq("jobId", jobId).eq("unbilled", true)).take(PROMOTE_PAGE);
+}
+
+async function removeStaged(ctx: MutationCtx, row: Row) {
+  await ctx.db.delete(row._id);
+  await bumpCell(ctx, row.jobId, cellKey(row.kind, dimsOf(row)), -1);
+}
+
+/** Take a paid page's unbilled contacts out of review, with any company left without people. */
+export async function dropUnbilled(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
+  const rows = await unbilledRows(ctx, jobId);
+  for (const row of rows) await removeStaged(ctx, row);
+  for (const domain of new Set(rows.map(r => r.accountDomain!))) {
+    if (await ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", q => q.eq("jobId", jobId).eq("accountDomain", domain)).first()) continue;
+    const company = await stagedCompany(ctx, jobId, domain);
+    if (company) await removeStaged(ctx, company);
+  }
+}
+
+function stagedCompany(ctx: MutationCtx, jobId: Id<"backgroundJobs">, domain: string) {
+  return ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => q.eq("jobId", jobId).eq("kind", "account").eq("key", domain)).unique();
+}
+
+/**
+ * Reconcile a paid page with a CRM lookup made after it was staged. Contacts still new stay and are counted for billing.
+ * Anyone the CRM gained meanwhile leaves the review.
+ */
+export async function keepBilled(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
+  const fresh = new Set(a.contacts.map(contactKey));
+  const kept = (await unbilledRows(ctx, a.jobId)).filter(r => fresh.has(r.key));
+  for (const row of kept) await ctx.db.patch(row._id, { unbilled: undefined });
+  await dropUnbilled(ctx, a.jobId);
+  for (const { domain } of a.accounts.filter(acc => acc.existing)) {
+    const company = await stagedCompany(ctx, a.jobId, domain);
+    if (!company || company.existing) continue;
+    const before = cellKey("account", dimsOf(company));
+    const cell = cellKey("account", { ...dimsOf(company), existing: true });
+    await ctx.db.patch(company._id, { existing: true, cell });
+    await bumpCell(ctx, a.jobId, before, -1);
+    await bumpCell(ctx, a.jobId, cell, 1);
+  }
 }
 
 /**
@@ -313,7 +358,7 @@ export const addBatch = internalMutation({
   handler: async (ctx, a) => (await addStagedBatch(ctx, a))?.domains ?? null,
 });
 
-export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; source: string; fillAttempt?: number; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
+export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; source: string; fillAttempt?: number; unbilled?: boolean; accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
   // A run that was discarded (or approved) takes no more pages from tasks still in flight.
   const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
   if (run?.state !== "collecting") return null;
@@ -368,7 +413,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     if (!c.existing) contacts++;
     await ctx.db.insert("stagedRecords", {
       jobId: a.jobId, kind: "contact", key, source: a.source, ...dims,
-      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl }),
+      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl, unbilled: a.unbilled }),
       cell: cellKey("contact", dims),
     });
     await bumpCell(ctx, a.jobId, cellKey("contact", dims), 1);
@@ -377,7 +422,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
   if (run.newRows && (accounts || contacts)) {
     await ctx.db.patch(run._id, { newRows: { accounts: run.newRows.accounts + accounts, contacts: run.newRows.contacts + contacts } });
   }
-  return { domains: batch.accounts.map(a => a.domain), contacts };
+  return { domains: batch.accounts.map(a => a.domain) };
 }
 
 /** The object without its undefined fields (Convex rejects explicit undefined in a document). */

@@ -17,7 +17,7 @@ export function NightlyEmails() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   if (!settings) return null;
-  const { lastRun, canManage, enabled, emails, credits } = settings;
+  const { lastRun, peopleLastRun, canManage, enabled, emails, credits } = settings;
   return <section className="space-y-2 rounded-xl border border-border bg-card p-5 text-sm">
     <div className="flex items-center justify-between gap-4">
       <h2 id="nightly-emails" className="font-semibold">Find emails for best-fit people</h2>
@@ -48,6 +48,9 @@ export function NightlyEmails() {
     </div>
     <p className="text-muted-foreground">Canon checks up to 10 people a night and suggests job changes for review. Each person found uses one free credit.</p>
     <p className="tabular-nums">This month · {settings.peopleCredits} of 100 free credits used</p>
+    <p className="text-muted-foreground">{peopleLastRun
+      ? <>Last run · {new Date(peopleLastRun.startedAt).toLocaleDateString()} · {peopleLastRun.completed !== undefined && <>{peopleLastRun.completed} checked in </>}{peopleLastRun.attempts} {peopleLastRun.attempts === 1 ? "attempt" : "attempts"}. {peopleLastRun.reason ?? (peopleLastRun.completed === undefined ? "No details available." : "Running now.")}</>
+      : "No runs yet."}</p>
     {!canManage && <p>Only admins can change this setting.</p>}
     {error && <p role="alert">Could not save this setting. Try again.</p>}
   </section>;

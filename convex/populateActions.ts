@@ -51,7 +51,7 @@ import type { Market, Persona } from "./lib/addRecords";
 import { checkImporter } from "./automations";
 import { holdCredits, settleHold } from "./credits";
 import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
-import { addStagedBatch, preparePaidPage, unstagedContacts, stagedAccount, stagedContact, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
+import { addStagedBatch, dropUnbilled, keepBilled, preparePaidPage, unbilledRows, unstagedContacts, stagedAccount, stagedContact, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
 import { MAX_JOB_MS, MAX_RUNNING, canProgress, runningFills, cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill, staleForNotice } from "./lib/fillRecovery";
 
 export type PopulateTask =
@@ -288,7 +288,10 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
           const guessed = new Set(records.derivedNames);
           const accounts = records.accounts.map(a => ({ ...a, segmentIds: [segmentFor(a).id], nameGuessed: guessed.has(a.domain) }));
           const rows = await preparePaidPage(ctx, ws, accounts, records.contacts);
-          await withRetry(() => ctx.runMutation(internal.populateActions.commitPage, { ...page, ...rows, children }));
+          const shown = await withRetry(() => ctx.runMutation(internal.populateActions.commitPage, { ...page, ...rows }));
+          // The CRM is another store: look again now the page is in review, so anyone added meanwhile is not billed.
+          const checked = await preparePaidPage(ctx, ws, accounts, shown);
+          await withRetry(() => ctx.runMutation(internal.populateActions.settlePage, { ...page, ...checked, children }));
         } catch (error) {
           const reason = searching || error instanceof TregRefusal ? searchFailure(error) : "processing";
           const temporary = error instanceof TregRefusal && error.temporary && !error.noFreeAllowance;
@@ -422,6 +425,12 @@ function pendingPage(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   return ctx.db.query("creditLedger").withIndex("by_jobId_and_pending", q => q.eq("jobId", jobId).eq("pending", true)).first();
 }
 
+/** Refund a page that did not settle, and take its unbilled contacts out of review. */
+async function releasePage(ctx: MutationCtx, jobId: Id<"backgroundJobs">, ref: string) {
+  await dropUnbilled(ctx, jobId);
+  await settleHold(ctx, { ref, chargeMicro: 0 });
+}
+
 type PaidTask = Extract<PopulateTask, { source: "paid" }>;
 
 export const reservePage = internalMutation({
@@ -470,7 +479,7 @@ export const recoverPage = internalMutation({
   handler: async (ctx, a): Promise<null> => {
     const { ref, reason, fatal, until, ...args } = a;
     if ((await pendingPage(ctx, a.jobId))?.ref !== ref) return null;
-    await settleHold(ctx, { ref, chargeMicro: 0 });
+    await releasePage(ctx, a.jobId, ref);
     if (await paidDone(ctx, a)) return null;
     const state = await callState(ctx, a);
     if (state !== "ok") {
@@ -496,11 +505,31 @@ export const recoverPage = internalMutation({
 async function completePaidTask(ctx: MutationCtx, a: TaskArgs, result: Pick<RecordArgs, "error" | "fatal" | "people" | "children" | "startNames" | "namesQueued" | "searched">) {
   const { jobId, taskId, task, fillAttempt, sessionId } = a;
   const { finished } = await ctx.runMutation(internal.populateActions.recordTask, { jobId, taskId, task, fillAttempt, sessionId, ...result });
-  if (finished) await ctx.scheduler.runAfter(0, internal.populateActions.finishJob, { jobId, sessionId });
+  // A stopped run waited in finishJob for its last page.
+  if (finished || (await ctx.db.get(jobId))?.counters?.stoppedByUser) await ctx.scheduler.runAfter(0, internal.populateActions.finishJob, { jobId, sessionId });
 }
 
+const paidRows = { accounts: v.array(stagedAccount), contacts: v.array(stagedContact) };
+
+/** Put a paid page in review, unbilled, and return the contacts it showed. Its credit hold stays pending until settlePage. */
 export const commitPage = internalMutation({
-  args: { ...paidAttempt, accounts: v.array(stagedAccount), contacts: v.array(stagedContact), children: v.array(v.any()) },
+  args: { ...paidAttempt, ...paidRows },
+  handler: async (ctx, a): Promise<typeof stagedContact.type[]> => {
+    const { jobId, fillAttempt, ref } = a;
+    if ((await pendingPage(ctx, jobId))?.ref !== ref || await paidDone(ctx, a)) return [];
+    const contacts = await unstagedContacts(ctx, jobId, a.contacts);
+    const domains = new Set(contacts.map(c => c.accountDomain));
+    const accounts = a.accounts.filter(acc => domains.has(acc.domain));
+    return await addStagedBatch(ctx, { jobId, fillAttempt, source: (a.task as PaidTask).provider, accounts, contacts, unbilled: true }) ? contacts : [];
+  },
+});
+
+/**
+ * Charge for the contacts commitPage showed that a later lookup still found missing from the CRM, and finish the task.
+ * Stopping or discarding the run in between does not undo the charge: the member has already seen them.
+ */
+export const settlePage = internalMutation({
+  args: { ...paidAttempt, ...paidRows, children: v.array(v.any()) },
   handler: async (ctx, a): Promise<null> => {
     const { jobId, fillAttempt, ref } = a;
     const hold = await pendingPage(ctx, jobId);
@@ -509,24 +538,22 @@ export const commitPage = internalMutation({
     const provider = paidProvider(task.provider);
     const price = task.confirmedCreditsPerRecord;
     if (!provider || price !== creditsPerRecord(provider.usdPerRecord) || -hold.amountMicro !== price * MICRO * provider.pageSize) throw new Error("Invalid page reservation");
-    if (await paidDone(ctx, a)) return settleHold(ctx, { ref, chargeMicro: 0 });
-    const source = task.provider;
-    const contacts = await unstagedContacts(ctx, jobId, a.contacts);
-    const domains = new Set(contacts.map(c => c.accountDomain));
-    const accounts = a.accounts.filter(acc => domains.has(acc.domain));
-    const batch = await addStagedBatch(ctx, { jobId, fillAttempt, source, accounts, contacts });
-    await settleHold(ctx, { ref, chargeMicro: (batch?.contacts ?? 0) * price * MICRO });
-    if (!batch) {
-      await completePaidTask(ctx, a, { people: 0, children: [] });
+    if (await paidDone(ctx, a)) {
+      await releasePage(ctx, jobId, ref);
       return null;
     }
+    const source = task.provider;
+    const domains = new Set(a.contacts.map(c => c.accountDomain));
+    const accounts = a.accounts.filter(acc => domains.has(acc.domain));
+    await keepBilled(ctx, a);
+    await settleHold(ctx, { ref, chargeMicro: a.contacts.length * price * MICRO });
     const names = await ctx.runMutation(internal.populateActions.routeNames, {
       jobId, source, derived: accounts.filter(acc => acc.nameGuessed).map(acc => acc.domain),
       named: accounts.filter(acc => !acc.nameGuessed).map(({ domain, name }) => ({ domain, name })),
     });
     if (names.overwrite.length) await ctx.runMutation(internal.staging.renameAccounts, { jobId, fillAttempt, names: names.overwrite });
     await ctx.runMutation(internal.populateActions.clearPacing, { provider: source });
-    await completePaidTask(ctx, a, { searched: true, people: batch.contacts, children: a.children, startNames: names.queued > 0, namesQueued: names.added });
+    await completePaidTask(ctx, a, { searched: true, people: a.contacts.length, children: a.children, startNames: names.queued > 0, namesQueued: names.added });
     await ctx.scheduler.runAfter(0, internal.credits.meterRun, { spender: { jobId }, provider: source });
     return null;
   },
@@ -1422,6 +1449,9 @@ export const finishJob = internalMutation({
     if (c.pending > 0 && !c.stoppedByUser && canProgress(job, now)) return null;
     if (c.cap_micro !== undefined) {
       const hold = await pendingPage(ctx, a.jobId);
+      // The page is in review and its last CRM lookup is running. settlePage or recoverPage finishes the job.
+      if (hold && c.stoppedByUser && canProgress(job, now) && (await unbilledRows(ctx, a.jobId)).length) return null;
+      await dropUnbilled(ctx, a.jobId);
       if (hold) {
         await settleHold(ctx, { ref: hold.ref, chargeMicro: 0 });
         c = { ...(await ctx.db.get(a.jobId))?.counters };

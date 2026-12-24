@@ -81,10 +81,9 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
     try {
       if (provider === "hubspot") {
         const result = await syncHubspot(full ? { full: true } : {});
-        const changed = result.mode === "incremental" ? " changed" : "";
         // A large sync goes on in steps after this call returns; the panel shows its progress.
         if (result.continuing) toast.info("HubSpot sync is still running in the background. Its progress shows here until it finishes.");
-        else toast.success(`HubSpot synced${changed}: ${result.accounts} companies, ${result.contacts} contacts, ${result.deals} deals.`);
+        else toast.info("HubSpot sync finished. See Recent sync runs for the result.");
       } else {
         const result = await syncSalesforce({});
         if (result.continuing) toast.info("Salesforce sync is still running in the background. Its progress shows here until it finishes.");
@@ -154,8 +153,8 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
             <dd className="font-medium">{formatRelativeTime(connection.lastSyncAt)}</dd>
           </div>
           <div>
-            <dt className="text-xs text-muted-foreground">{OBJECT_LABEL[provider].deals} updated</dt>
-            <dd className="font-medium tabular-nums">{connection.lastSyncDealCount ?? 0}</dd>
+            <dt className="text-xs text-muted-foreground">Total {OBJECT_LABEL[provider].deals.toLowerCase()}</dt>
+            <dd className="font-medium tabular-nums">{connection.lastSyncDealCount ?? "—"}</dd>
           </div>
           <div>
             <dt className="text-xs text-muted-foreground">Schedule</dt>
@@ -197,7 +196,10 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
         </div>
       </div>
       {connection.lastSyncError && (
-        <div className="mt-4 border border-warning/40 bg-warning/15 p-3 text-sm text-warning">{connection.lastSyncError}</div>
+        <div className="mt-4 border border-warning/40 bg-warning/15 p-3 text-sm text-warning">
+          {connection.lastSyncError}
+          {connection.lastSyncStatus === "error" && <p className="mt-1">After resolving the issue, choose Sync now to retry.</p>}
+        </div>
       )}
       {inFlight && (
         <div className="mt-4 border border-border/70 bg-background/40 px-3 py-2">
@@ -375,6 +377,11 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
   const { runs } = useCrm(provider);
   return (
     <Panel title="Recent sync runs" testId={`${provider}-runs`}>
+      {provider === "hubspot" && runs?.length ? (
+        <p className="mb-3 text-sm text-muted-foreground">
+          Running or interrupted syncs show records read. Final counts exclude skipped deals. Companies that share a domain can appear as one account in Canon.
+        </p>
+      ) : null}
       {runs === undefined ? (
         <LoadingRows count={3} />
       ) : runs.length === 0 ? (
@@ -411,20 +418,13 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
               sortValue: (run) => run.finishedAt ?? 0,
               render: (run) => (run.finishedAt ? formatRelativeTime(run.finishedAt) : <span className="text-muted-foreground">In progress</span>),
             },
-            {
-              key: "deals",
-              header: OBJECT_LABEL[provider].deals,
-              sortValue: (run) => runCount(run, "deals") ?? 0,
-              render: (run) => runCount(run, "deals") ?? <span className="text-muted-foreground">—</span>,
+            ...(["accounts", "contacts", "deals"] as const).map((object) => ({
+              key: object,
+              header: OBJECT_LABEL[provider][object],
+              sortValue: (run: (typeof runs)[number]) => runCount(run, object) ?? 0,
+              render: (run: (typeof runs)[number]) => runCount(run, object) ?? <span className="text-muted-foreground">—</span>,
               className: "text-right tabular-nums",
-            },
-            {
-              key: "accounts",
-              header: OBJECT_LABEL[provider].accounts,
-              sortValue: (run) => runCount(run, "accounts") ?? 0,
-              render: (run) => runCount(run, "accounts") ?? <span className="text-muted-foreground">—</span>,
-              className: "text-right tabular-nums",
-            },
+            })),
             {
               key: "error",
               header: "Error",
@@ -446,7 +446,7 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
  * A run's count of one object: its final count once it finished, else the records its per-object progress has done
  * so far (a running or stopped sync, as its bars show them); undefined when the run says neither.
  */
-function runCount(run: { counts?: unknown; objects?: Array<{ object: string; done: number }> }, object: "accounts" | "deals"): number | undefined {
+function runCount(run: { counts?: unknown; objects?: Array<{ object: string; done: number }> }, object: "accounts" | "contacts" | "deals"): number | undefined {
   const counts = run.counts as Record<string, unknown> | undefined;
   if (counts && counts[object] !== undefined) return Number(counts[object]);
   return run.objects?.find((o) => o.object === object)?.done;

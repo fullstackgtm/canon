@@ -44,7 +44,12 @@ test("cap pauses preserve pending candidates and require a user continuation", a
   const { ctx, db } = fixture(1);
   await handlers.start.handler(ctx, { investigationId: "run" });
   await handlers.resolved.handler(ctx, { investigationId: "run", candidateId: "acme", step: 0, domain: "acme.com" });
-  await handlers.resolved.handler(ctx, { investigationId: "run", candidateId: "reject", step: 1, domain: "second.com" });
+  // The worker asks before it looks a company up, so a pause never follows a paid lookup.
+  const before = { fetched: 0, asked: 0 };
+  const worker = loadConvex(["tamInvestigationWorker.ts"], {}, { fetch: async () => { before.fetched++; return Response.json({}, { status: 503 }); }, process: { env: { TREG_TOKEN: "mock", TREG_PAID_CALLS: "on", OPENROUTER_API_KEY: "mock" } } })["tamInvestigationWorker.ts"];
+  const reads = [{ run: await db.get("run"), icp: null, sources: [], stopped: false }, await db.get("reject")];
+  await worker.step.handler({ runQuery: async () => reads.shift(), runMutation: async (_ref: unknown, args: unknown) => { before.asked++; return handlers.fund.handler(ctx, args); } }, { investigationId: "run", step: 1 });
+  assert.deepEqual(before, { fetched: 0, asked: 1 });
   assert.equal((await db.get("run"))!.status, "paused_at_cap");
   assert.equal((await db.get("reject"))!.state, "found");
   assert.equal((await db.get("stage"))!.state, "collecting");
@@ -55,6 +60,7 @@ test("cap pauses preserve pending candidates and require a user continuation", a
   db.rollback(paused);
   await assert.rejects(handlers.start.handler(ctx, { investigationId: "run", capCredits: 1 }));
   await handlers.start.handler(ctx, { investigationId: "run", capCredits: 2 });
+  assert.equal(await handlers.fund.handler(ctx, { investigationId: "run", step: 1 }), true);
   await handlers.resolved.handler(ctx, { investigationId: "run", candidateId: "reject", step: 1, domain: "second.com" });
   await handlers.complete.handler(ctx, { investigationId: "run" });
   assert.equal((await db.get("run"))!.spentCredits, 2);
@@ -81,4 +87,22 @@ test("company provenance includes only approved runs from this workspace", async
   await db.insert("tamCandidates", { investigationId: "pending", orgId: "org", keys: { domain: "acme.com" }, state: "kept", sources: [{ ...source, quote: "Not approved" }] });
   await db.insert("tamCandidates", { investigationId: "run", orgId: "another", keys: { domain: "acme.com" }, state: "kept", sources: [{ ...source, quote: "Another workspace" }] });
   assert.deepEqual(plain(await handlers.sourcesForDomain.handler(ctx, { orgId: "org", domain: "acme.com" })), [source]);
+});
+test("a directory page that needs rendering is bought at the catalog's price, read and filed", async () => {
+  // As treg: a price above the caller's limit is refused before the call. The price and the answer's shape are the catalog's (2026-12-24).
+  const price = 0.00038, html = '<ul><li>Acme Paving</li></ul><a href="https://acme.com">Acme</a><a rel="next" href="?page=2">Next</a>';
+  const fetch = async (url: string, init: { headers: Record<string, string> }) => {
+    if (!url.includes("crawl4ai.web.scrape")) return Response.json({ id: "gen", usage: { cost: 0.001 }, choices: [{ message: { tool_calls: [{ function: { name: "market_companies", arguments: JSON.stringify({ companies: [{ name: "Acme Paving", website: "https://acme.com" }] }) } }] } }] });
+    if (Number(init.headers["X-Treg-Route-Max-Cost"]) < price) return Response.json({ detail: { error: "over_max_cost" } }, { status: 402, headers: { "X-Treg-Error": "1" } });
+    return Response.json({ data: { ok: true, html, final_url: "https://builders.org/members" }, tool: "scrape" }, { headers: { "X-Treg-Call-Id": "call", "X-Treg-Cost-Micro": String(price * 1_000_000) } });
+  };
+  // A private address: Canon's own free read refuses it, so nothing leaves the machine.
+  const ref = "http://127.0.0.1/members";
+  const run = { _id: "run", orgId: "org", status: "running", plan: { sources: [{ kind: "directory", ref, label: "Builders", estimatedCompanies: 2 }] }, progress: { phase: "source", step: 0, sourceIndex: 0, page: 1 } };
+  const writes: Record<string, unknown>[] = [];
+  const worker = loadConvex(["tamInvestigationWorker.ts"], {}, { fetch, process: { env: { TREG_TOKEN: "mock", TREG_PAID_CALLS: "on", OPENROUTER_API_KEY: "mock" } } })["tamInvestigationWorker.ts"];
+  await worker.step.handler({ runQuery: async () => ({ run, icp: null, sources: [], stopped: false }), runMutation: async (_ref: unknown, args: Record<string, unknown>) => { writes.push(args); } }, { investigationId: "run", step: 0 });
+  assert.deepEqual(plain(writes.filter((w) => w.provider === "treg")), [{ orgId: "org", provider: "treg", endpoint: "crawl4ai.web.scrape", costMicro: 380, hit: true, callId: "call" }]);
+  assert.deepEqual(plain((writes.at(-1)!.rows as { name: string; domain: string }[]).map((r) => [r.name, r.domain])), [["Acme Paving", "acme.com"]]);
+  assert.equal(writes.at(-1)!.next, "https://builders.org/members?page=2");
 });

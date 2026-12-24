@@ -114,8 +114,12 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   });
   const pages = [
     [lead("Amy"), lead("Amy"), lead("Us", "www.ours.test"), lead("Bad", ""), lead("Known"), lead("Legacy"), lead("josé")],
-    [{ ...lead("Amy", "orphan.test"), profileUrl: "http://uk.linkedin.com/in/AMY/?ref=test" }], [lead("Amy"), lead("Bo")],
+    [{ ...lead("Amy", "orphan.test"), profileUrl: "http://uk.linkedin.com/in/AMY/?ref=test" }], [lead("Amy"), lead("Bo", "late.test"), lead("Raced"), lead("Alone", "alone.test")],
   ];
+  // Another import adds these between the last page's CRM lookup and its staging. The first time, the next lookup fails.
+  const waves = [["raced"], ["alone", "late"]];
+  const raced: string[] = [];
+  let failCheck = false;
   const crm: string[] = [];
   const keys: string[] = [];
   let fail = true;
@@ -128,11 +132,11 @@ test("a capped paid fill bills only new review contacts and survives interruptio
     "records.ts": m => ({ ...m, clientFor: () => ({
       contractVersion: async () => "1.5.0",
       listRegister: async () => {
-        if (fail) { fail = false; throw new Error("record service interrupted"); }
-        return { rows: [{ id: "buyer", values: { domain: "buyer.test" } }] };
+        if (fail || failCheck) { fail = failCheck = false; throw new Error("record service interrupted"); }
+        return { rows: ["buyer", ...raced].map(id => ({ id, values: { domain: id + ".test" } })) };
       },
       existingProfiles: async (_ws: string, profiles: { key: string; fullName: string; accountId?: string }[]) =>
-        profiles.filter(p => ["linkedin.com/in/known", "linkedin.com/in/josé"].includes(p.key)
+        profiles.filter(p => ["linkedin.com/in/known", "linkedin.com/in/josé", ...raced.map(name => "linkedin.com/in/" + name)].includes(p.key)
           || (p.accountId === "buyer" && p.fullName === "Legacy Jones")).map(p => p.key),
       upsertAccounts: async () => ({ upserted: 1 }),
       upsertContacts: async (_ws: string, a: { records: { fullName: string }[] }) => {
@@ -148,9 +152,15 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   });
   const queue: { name: string; args: Record<string, unknown> }[] = [];
   let loseReply = true, loseRefund = true;
+  let afterCommit: ((jobId: string) => Promise<void>) | undefined;
   async function invoke(ref: unknown, args: unknown): Promise<unknown> {
     const [, file, name] = String(ref).split(".");
+    if (name === "commitPage" && (args as { contacts: { fullName: string }[] }).contacts.some(c => c.fullName === "Alone Jones")) {
+      failCheck = waves.length === 2;
+      raced.push(...waves.shift() ?? []);
+    }
     const result = await files[file + ".ts"][name].handler(ctx, args);
+    if (name === "commitPage" && afterCommit) await afterCommit((args as { jobId: string }).jobId);
     if (name === "recoverPage" && loseRefund && (args as { reason?: string }).reason) {
       loseRefund = false;
       throw new Error("lost refund and retry reply");
@@ -188,16 +198,21 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   assert.equal(keys.length, 2);
   assert.ok(keys[0] && keys[0] === keys[1]);
   while (queue.some(t => t.name.endsWith(".runTask"))) await next("runTask");
-  assert.equal(keys.length, 4);
+  assert.equal(keys.length, 5);
+  assert.equal(waves.length, 0);
   assert.equal(await balance(), before - 2 * price * MICRO);
   assert.equal(db.rows("creditLedger").some(r => r.pending), false);
-  assert.equal(db.rows("stagedRecords").filter(r => r.kind === "contact").length, 2);
+  assert.deepEqual(db.rows("stagedRecords").map(r => [r.key, r.existing, r.unbilled]).sort(), [
+    ["buyer.test", true, undefined], ["l:https://www.linkedin.com/in/amy", false, undefined],
+    ["l:https://www.linkedin.com/in/bo", false, undefined], ["late.test", true, undefined],
+  ]);
   const staging = files["staging.ts"];
   const review = await staging.run.handler(ctx, { jobId });
   assert.equal(review.state, "ready");
+  assert.deepEqual(review.cells.filter((c: { count: number }) => c.count).map((c: { kind: string; count: number }) => [c.kind, c.count]).sort(), [["account", 2], ["contact", 2]]);
   assert.equal(review.fill.phases[0].count, 2);
   assert.match(review.fill.phases[0].note, new RegExp((min + price) + "-credit cap"));
-  assert.match(review.fill.detail, /1 company and 2 people/);
+  assert.match(review.fill.detail, /2 companies and 2 people/);
   assert.match(review.fill.detail, new RegExp("Spent " + 2 * price + " credits"));
   assert.deepEqual(crm, []);
   await staging.approve.handler(ctx, { jobId, selection: {} });
@@ -219,4 +234,26 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   assert.match((await staging.run.handler(ctx, second)).fill.detail, /Spent 0 credits/);
   assert.equal(await balance(), before - 2 * price * MICRO);
   assert.equal(db.rows("creditLedger").some(r => r.pending || (r.amountMicro === 0 && !r.meteredAt)), false);
+
+  // Stopping or discarding once a page is in review still pays for the people it showed.
+  for (const [i, end] of ["stop", "discard"].entries()) {
+    const { jobId } = await runs.start.handler(ctx, { provider: "icypeas", market, persona, capCredits: min, confirmedCreditsPerRecord: price });
+    afterCommit = async id => {
+      afterCommit = undefined;
+      if (end === "stop") {
+        await files["populateActions.ts"].stop.handler(ctx, { jobId: id });
+        await invoke("internal.populateActions.finishJob", { jobId: id });
+      } else {
+        await staging.discard.handler(ctx, { jobId: id });
+        await invoke("internal.staging.purge", { jobId: id });
+      }
+    };
+    const task = queue.find(item => item.name.endsWith(".runTask") && item.args.jobId === jobId)!;
+    await invoke(task.name, task.args);
+    await invoke("internal.populateActions.finishJob", { jobId });
+    assert.equal(await balance(), before - (3 + i) * price * MICRO, end);
+    assert.equal(db.rows("creditLedger").some(r => r.pending), false);
+    assert.equal(db.rows("stagedRecords").filter(r => r.jobId === jobId && r.kind === "contact").length, end === "stop" ? 1 : 0);
+    assert.equal((await db.get(jobId))!.status === "processing", false);
+  }
 });
