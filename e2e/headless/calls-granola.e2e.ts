@@ -48,12 +48,15 @@ test("Granola syncs meetings & transcripts incrementally and Fathom syncs calls 
   });
 
   // 1. Connect & sync Granola.
+  // Connecting starts a sync by itself. A second one asked for now would race it for the same meeting.
+  const connectedAt = Date.now();
   await canon.calls.connectProvider({ provider: "granola", apiKey: `granola_twin_${id}` });
-  const sync1 = await canon.calls.syncProvider("granola");
-  assert.ok(sync1.calls >= 1, `expected >= 1 Granola call imported, got ${JSON.stringify(sync1)}`);
+  const runs = await canon.syncsSettled("granola", connectedAt, 100_000);
+  assert.ok(runs.every((r) => r.status === "success"), `the first Granola sync finishes cleanly: ${JSON.stringify(runs)}`);
+  assert.ok(runs.reduce((n, r) => n + (r.counts?.calls ?? 0), 0) >= 1, `the first Granola sync reports the call it imported: ${JSON.stringify(runs)}`);
 
   const callsAfter1 = (await canon.calls.listCalls(50)) as Array<{ title: string; provider: string }>;
-  assert.ok(callsAfter1.some((c) => c.title === firstTitle && c.provider === "granola"), "first Granola call imported into Canon");
+  assert.equal(callsAfter1.filter((c) => c.title === firstTitle && c.provider === "granola").length, 1, "connecting imports the first Granola call once");
 
   // 2. Add a NEW meeting in Granola twin; incremental sync picks up only the new note without duplicating.
   const secondTitle = `Security Followup ${id}`;

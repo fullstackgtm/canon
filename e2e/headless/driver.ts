@@ -7,6 +7,8 @@ import { api, app, convexSiteUrl, eventually, nextUrl, twins } from "./harness.t
 export type AccountRow = { id: string; name: string; domain?: string; [k: string]: unknown };
 export type ContactRow = { id: string; fullName?: string; email?: string; phone?: string; accountId?: string; [k: string]: unknown };
 
+export type SyncRun = { provider: string; trigger: string; status: string; startedAt: number; counts?: Record<string, number>; error?: string };
+
 export function createDriver() {
   const client = app();
 
@@ -14,6 +16,14 @@ export function createDriver() {
     client,
     twins,
     eventually,
+
+    /** Wait for the sync that connecting starts by itself. A scheduled poll may land in the same window, so it returns every run since `since`, none still going. */
+    syncsSettled: (provider: string, since: number, timeoutMs = 120_000) =>
+      eventually(`${provider} sync to finish`, async () => {
+        const { syncRuns } = (await client.query(api.integrations.context, {})) as { syncRuns: SyncRun[] };
+        const runs = syncRuns.filter((r) => r.provider === provider && r.startedAt >= since);
+        return runs.some((r) => r.trigger !== "scheduled") && runs.every((r) => r.status !== "in_progress") && runs;
+      }, timeoutMs),
 
     crm: {
       async upsertAccount(record: { name: string; domain: string; industry?: string; employees?: number; status?: string }, idempotencyKey: string) {

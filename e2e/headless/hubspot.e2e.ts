@@ -23,15 +23,21 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
     },
   });
 
+  const connectedAt = Date.now();
   const connected = await canon.hubspot.connectWithToken(`twin:${id}`);
   assert.ok(connected.ok);
 
-  const alpha = await canon.eventually(
-    "imported HubSpot Alpha company",
-    async () => (await canon.crm.findAccounts(name("Alpha"))).find((r) => r.name === name("Alpha")),
-    120_000,
-  );
-  assert.equal((await canon.crm.findAccounts(name("Beta"))).filter((r) => r.name === name("Beta")).length, 1, "each HubSpot company imports once");
+  const runs = await canon.syncsSettled("hubspot", connectedAt);
+  assert.ok(runs.every((r) => r.status === "success"), `the first import finishes cleanly: ${JSON.stringify(runs)}`);
+  // The record service lists what an import wrote a moment after the run ends, one company at a time. Count once both are there.
+  const imported = async (n: string) => (await canon.crm.findAccounts(name(n))).filter((r) => r.name === name(n));
+  const [alphas, betas] = await canon.eventually("both imported HubSpot companies", async () => {
+    const found = await Promise.all([imported("Alpha"), imported("Beta")]);
+    return found.every((rows) => rows.length > 0) && found;
+  }, 120_000);
+  assert.equal(alphas.length, 1, "Alpha imports once");
+  assert.equal(betas.length, 1, "Beta imports once");
+  const [alpha] = alphas;
 
   // External user renames Alpha inside HubSpot; incremental resync updates the same Canon company.
   const hsState = await canon.twins.state("hubspot");
@@ -46,6 +52,7 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
     60_000,
   );
   assert.equal(renamed.id, alpha.id, "rename updates the same Canon company without duplicating");
+  assert.equal((await imported("Beta")).length, 1, "the resync does not import Beta again");
 
   // Read-only guarantee: import and resync never mutate the customer's HubSpot portal.
   const writes = (await canon.twins.calls("hubspot")).filter(
