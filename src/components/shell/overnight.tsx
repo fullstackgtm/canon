@@ -80,7 +80,8 @@ export function DailyImports() {
   const items = useOptionalQuery(api.shell.overnight, {});
   const available = useOutboundAvailable();
   const choice = useOptionalQuery(api.outbound.importEmailChoice, available ? {} : "skip");
-  if (!items?.length && !choice?.on) return null;
+  // null: the reader may not see imports, such as an admin previewing a rep.
+  if (items === null || (!items?.length && !choice?.on)) return null;
   return (
     <section aria-label="Daily imports" id="daily-imports" className="scroll-mt-4">
       <h2 className="mb-2 text-sm font-medium">Daily imports</h2>

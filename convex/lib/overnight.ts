@@ -10,6 +10,7 @@ import { memberInOrg } from "../lib";
 import { accessAs } from "../permissions";
 import { narrowsReads } from "./access";
 import { can } from "./capabilities";
+import { awaitsLogin } from "./clerkRoles";
 
 const HOUR = 3_600_000;
 /** How long a morning with nothing to do stays in view, and a map that found nothing. */
@@ -163,10 +164,19 @@ async function mapItem(ctx: QueryCtx, orgId: Id<"organizations">, now: number): 
   return { id, kind: "map", message: `${message} ${cost}`, ...page };
 }
 
+/** The workspace's rules that bring people in, paused ones too. */
+async function importRulesOf(ctx: QueryCtx, orgId: Id<"organizations">) {
+  return (await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId)).take(RULES_MAX))
+    .filter((r) => r.object === "icp" && r.actions.some((a) => a.kind === "call_method" && a.method === "importPeople"));
+}
+
+/** Whether imports run here on a schedule. The daily email and the switch that turns it off both need it, so nobody gets one without the other. */
+export const importsDaily = async (ctx: QueryCtx, orgId: Id<"organizations">) =>
+  (await importRulesOf(ctx, orgId)).some((r) => r.trigger.kind === "schedule");
+
 /** For a reader who may import and sees every record (mayReview): its counts say what the CRM doesn't have yet. */
 export async function overnightItems(ctx: QueryCtx, orgId: Id<"organizations">, now: number): Promise<OvernightItem[]> {
-  const rules = (await ctx.db.query("automationRules").withIndex("by_orgId_and_status", (q) => q.eq("orgId", orgId)).take(RULES_MAX))
-    .filter((r) => r.object === "icp" && r.actions.some((a) => a.kind === "call_method" && a.method === "importPeople"));
+  const rules = await importRulesOf(ctx, orgId);
   const items = (await Promise.all(rules.map((rule) => ruleItems(ctx, rule, now)))).flat();
   const map = await mapItem(ctx, orgId, now);
   // A search held up by the map's own review already says so.
@@ -174,8 +184,8 @@ export async function overnightItems(ctx: QueryCtx, orgId: Id<"organizations">, 
   return items.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
 
-/** Whether a member may import and sees every record, so may be told what an import found. */
+/** Whether a member may import and sees every record, so may be told what an import found. Someone added without a login can't open a review or turn the email off. */
 export async function mayReview(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {
   const member = await memberInOrg(ctx, userId, orgId);
-  return !!member && can(member, "imports.run") && !narrowsReads(await accessAs(ctx, orgId, userId, member.role));
+  return !!member && !awaitsLogin(member.clerkUserId) && can(member, "imports.run") && !narrowsReads(await accessAs(ctx, orgId, userId, member.role));
 }

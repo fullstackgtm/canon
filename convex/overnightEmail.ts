@@ -1,6 +1,6 @@
 /**
- * The daily email about imports that wait for a person (docs/icp-auto-import.md, "The morning after"). Off until a
- * member turns it on (lib/outbound/queue.ts noticeMode). It goes through the outbox and its gate, at most once per
+ * The daily email about imports that wait for a person (docs/icp-auto-import.md, "The morning after"). On until a
+ * member turns it off (noticeMode in lib/outbound/queue.ts). It goes through the outbox and its gate, at most once per
  * workspace day, and only when something needs them: a review, a search held up by one, or a paused import.
  */
 import { v } from "convex/values";
@@ -11,7 +11,7 @@ import { IMPORT_SOURCE } from "./lib/approvalNotice";
 import type { Verdict } from "./lib/outbound/gate";
 import { noticeMode, queueWorkspaceEmail } from "./lib/outbound/queue";
 import { NOTIFY_MAX } from "./lib/notifications";
-import { mayReview, needsPerson, overnightItems, type OvernightItem } from "./lib/overnight";
+import { importsDaily, mayReview, needsPerson, overnightItems, type OvernightItem } from "./lib/overnight";
 import { appUrl } from "./lib/runtimeConfig";
 import { localTime, zoneOf } from "./lib/timeZone";
 import { workspaceMembers } from "./permissions";
@@ -46,7 +46,7 @@ export const check = internalMutation({
   args: { orgId: v.id("organizations"), slot: v.number() },
   handler: async (ctx, { orgId, slot }): Promise<null> => {
     const org = await ctx.db.get(orgId);
-    if (!org) return null;
+    if (!org || !await importsDaily(ctx, orgId)) return null;
     const to: Id<"users">[] = [];
     for (const { id } of await workspaceMembers(ctx, orgId)) if (to.length < NOTIFY_MAX && await wants(ctx, orgId, id)) to.push(id);
     if (!to.length) return null;
@@ -71,6 +71,7 @@ export function isOvernightEmail(row: Doc<"outboundMessages">) {
 /** Asked again at each send: a choice, a role, a review or the day can change while it waits. The next day sends its own. */
 export async function overnightEmailVerdict(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<Verdict | null> {
   if (!("member" in row.to) || !await wants(ctx, row.orgId, row.to.member)) return { state: "refused", reason: "The member doesn't get this email." };
+  if (!await importsDaily(ctx, row.orgId)) return { state: "refused", reason: "The workspace has no daily import any more." };
   const now = Date.now();
   const org = await ctx.db.get(row.orgId);
   if (!org || row.cause !== CAUSE + today(org, now)) return { state: "refused", reason: "The day it was for is over." };

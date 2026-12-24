@@ -8,7 +8,6 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import type { EmailSender, OutboundChannel, OutboundDecl, OutboxState, Rendered, SendKind } from "../../../modules/kernel/outbound";
-import { IMPORT_SOURCE } from "../approvalNotice";
 import { suppressionFor } from "../suppressions/store";
 import { roleIn } from "../../permissions";
 import { providerReady } from "./adapters";
@@ -117,10 +116,10 @@ export async function enqueue(ctx: MutationCtx, q: Enqueue): Promise<{ id: Id<"o
   return { id, state: verdict.state, created: true };
 }
 
-/** How a member wants a module's emailed notices; no choice made means each one as it happens. The daily import email is off until a member turns it on. */
+/** How a member wants a module's emailed notices; no choice made means each one as it happens. */
 export async function noticeMode(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, moduleId: string): Promise<"instant" | "digest" | "off"> {
   const row = await ctx.db.query("notificationEmail").withIndex("by_orgId_and_userId_and_moduleId", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("moduleId", moduleId)).first();
-  return row?.mode ?? (moduleId === IMPORT_SOURCE ? "off" : "instant");
+  return row?.mode ?? "instant";
 }
 
 /**
