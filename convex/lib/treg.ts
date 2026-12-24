@@ -13,7 +13,7 @@
  */
 
 import { ConvexError } from "convex/values";
-import { twinFetch } from "./twins.ts";
+import { twinFetch, twinsBaseUrl } from "./twins.ts";
 
 export const TREG_BASE_URL = "https://treg.to";
 
@@ -130,10 +130,11 @@ const REFUSAL_CODES = new Set([
 /**
  * Whether this deployment may spend real treg money. Only the dev and prod
  * configs set TREG_PAID_CALLS=on: the local stack, CI and scripts stay at $0,
- * so the only paid calls are ones a real user starts inside the app.
+ * so the only paid calls are ones a real user starts inside the app. A local
+ * stack that has it on all the same pays only treg's stand-in.
  */
 export function paidCallsAllowed(): boolean {
-  return process.env.TREG_PAID_CALLS === "on";
+  return process.env.TREG_PAID_CALLS === "on" && (process.env.CANONCRM_LOCAL_STACK !== "true" || twinsBaseUrl() !== null);
 }
 
 export async function tregCall(opts: {

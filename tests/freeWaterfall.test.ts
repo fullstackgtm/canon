@@ -272,6 +272,9 @@ test("a call that could bill is refused before it is sent unless the deployment 
   await call({ maxCostUsd: 0 });
   process.env.TREG_PAID_CALLS = "on";
   await call({ maxCostUsd: 0.25 });
+  process.env.CANONCRM_LOCAL_STACK = "true";
+  await assert.rejects(call({ maxCostUsd: 0.25 }), (err: unknown) => err instanceof TregRefusal && err.code === "paid_calls_off", "a local stack never pays, even with the switch on");
+  delete process.env.CANONCRM_LOCAL_STACK;
   delete process.env.TREG_PAID_CALLS;
   assert.equal(sent, 3);
 });
