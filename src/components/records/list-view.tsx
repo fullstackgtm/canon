@@ -215,7 +215,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const views = useQuery(api.savedViews.list, { object });
   const session = useViewerSession();
   const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "", new: "" });
-  const org = useQuery(api.organizations.current);
+  const org = useQuery(api.shell.organization);
   const zone = calendarZone(org?.timezone);
   const search = useSearchParams();
   const returnPresent = search.has(MODULE_RETURN_PARAM);

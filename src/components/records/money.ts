@@ -12,7 +12,7 @@ export const DEFAULT_MONEY: Money = { currency: "USD", decimals: 2 };
 
 /** The signed-in workspace's money settings; the default until they load. */
 export function useWorkspaceMoney(): Money {
-  const org = useQuery(api.organizations.current);
+  const org = useQuery(api.shell.organization);
   return org ? { currency: currencyCode(org.defaultCurrency), decimals: moneyDecimals(org.currencyDecimals) } : DEFAULT_MONEY;
 }
 

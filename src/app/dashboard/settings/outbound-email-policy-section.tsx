@@ -12,7 +12,7 @@ type Policy = NonNullable<FunctionReturnType<typeof api.outboundEmailPolicy.get>
 const input = "w-full border border-border bg-background px-2 py-1.5 text-sm";
 
 export function OutboundEmailPolicySection() {
-  const context = useQuery(api.organizations.context);
+  const context = useQuery(api.shell.organizationContext);
   const available = context?.features?.outboundEmailPolicy === true && context?.organization?.currentUserRole === "admin";
   const policy = useQuery(api.outboundEmailPolicy.get, available ? {} : "skip");
   if (!available || policy === null) return null;

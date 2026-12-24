@@ -28,7 +28,7 @@ const listPage = ts.transpileModule(
 );
 const listStubs: Record<string, unknown> = {
   "convex/react": { useQuery: () => null },
-  "../../../convex/_generated/api": { api: { recipes: {} } },
+  "../../../convex/_generated/api": { api: { recipeViews: {} } },
   "../../../recipes/blocks": { LIST_FILTERS },
   "../../../recipes": { pageOf, RECIPES },
   "./list-toolbar": listToolbar,

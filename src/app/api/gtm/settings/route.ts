@@ -19,7 +19,7 @@ function hierarchySource(value: unknown) {
 }
 
 export const GET = gtmApi(async ({ client }) => {
-  const organization = await client.query(api.organizations.current, {});
+  const organization = await client.query(api.shell.organization, {});
   return Response.json({ organization });
 });
 

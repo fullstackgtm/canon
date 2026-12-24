@@ -101,7 +101,7 @@ function connectionStatus(connection: { isActive: boolean; lastSyncStatus?: stri
 
 /** Settings, Workspace: the organization's operating defaults (fiscal calendar, currency, timezone, CRM cadence). */
 export function WorkspaceForm() {
-  const organizationWorkspace = useQuery(api.organizations.context);
+  const organizationWorkspace = useQuery(api.shell.organizationContext);
   const integrationWorkspace = useQuery(api.integrations.context);
   const org = organizationWorkspace?.organization;
   const hubspot = integrationWorkspace?.hubspot;

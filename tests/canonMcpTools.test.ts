@@ -16,7 +16,7 @@ function fakeConvex(recordRefs?: boolean) {
   const rec = (kind: string) => async (ref: unknown, args: unknown) => {
     calls.push({ kind, name: getFunctionName(ref as never), args });
     if (kind === "query" && getFunctionName(ref as never) === "modules:describe") return recordRefs === undefined ? {} : { recordRefs };
-    if (kind === "query" && ["modules:list", "users:list"].includes(getFunctionName(ref as never))) return [];
+    if (kind === "query" && ["shell:modules", "users:list"].includes(getFunctionName(ref as never))) return [];
     if (getFunctionName(ref as never) === "records:bulkRegister") return { results: [{ streamId: "acc_1", result: { status: "applied" } }], unprocessed: [] };
     return kind === "query" && getFunctionName(ref as never) === "deals:list"
       ? [{ _id: "d1", name: "Acme renewal", amount: 5, secret: "x" }, { _id: "d2", name: "Globex", amount: 7 }]

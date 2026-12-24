@@ -42,7 +42,7 @@ export function LocalUserButton({ collapsed }: { collapsed?: boolean }) {
 }
 
 export function LocalOrgSwitcher({ collapsed }: { collapsed?: boolean }) {
-  const org = useQuery(api.organizations.current);
+  const org = useQuery(api.shell.organization);
   return <div className={cn("flex items-center gap-2 border-b border-sidebar-border px-4 py-3 text-sm text-sidebar-foreground/70", collapsed && "justify-center px-0")} title={org?.name}>
     <Building2 className="size-4 shrink-0" />{!collapsed && <span className="truncate">{org?.name ?? "Workspace"}</span>}
   </div>;

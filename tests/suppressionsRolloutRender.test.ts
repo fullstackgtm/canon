@@ -24,7 +24,7 @@ function render(available: boolean, admin = true) {
           const name = getFunctionName(ref);
           queries.push(name);
           if (name === "permissions:mine") return { role: admin ? "admin" : "rep", preview: null };
-          if (name === "organizations:context") return { organization: { currentUserRole: admin ? "admin" : "rep" }, ...(available ? { features: { suppressions: true } } : {}) };
+          if (name === "shell:organizationContext") return { organization: { currentUserRole: admin ? "admin" : "rep" }, ...(available ? { features: { suppressions: true } } : {}) };
           assert.ok(available && admin, `Unsupported backend query ${name}`);
           assert.equal(name, "suppressions:list");
           return { page: [{ _id: "rule", value: "sam@example.test", kind: "email", source: "manual", state: "active", reason: "Asked us to stop" }], isDone: true, continueCursor: "end" };
@@ -46,7 +46,7 @@ function render(available: boolean, admin = true) {
 test("the actual Settings section tolerates an old backend and waits for optional suppression support", () => {
   const old = render(false);
   assert.equal(old.html, "");
-  assert.deepEqual(old.queries, ["organizations:context", "permissions:mine"]);
+  assert.deepEqual(old.queries, ["shell:organizationContext", "permissions:mine"]);
   assert.deepEqual(old.writes, []);
   assert.equal(render(true, false).html, "");
   const current = render(true);

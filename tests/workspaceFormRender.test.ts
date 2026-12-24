@@ -24,7 +24,7 @@ function workspace(role = "admin", timezone = "US/Pacific") {
       return [states[index], (next: any) => { states[index] = typeof next === "function" ? next(states[index]) : next; }];
     } },
     "convex/react": { useQuery: (ref: string) => ref === "org" ? { organization: org } : {}, useMutation: () => async (draft: unknown) => { writes.push(draft); } },
-    "../../../../convex/_generated/api": { api: { organizations: { context: "org" }, integrations: {} } },
+    "../../../../convex/_generated/api": { api: { organizations: {}, shell: { organizationContext: "org" }, integrations: {} } },
     "@/lib/toast": { toast: { success() {}, error() {} } },
     "@/components/dashboard": { LoadingRows: () => null, StatusBadge: () => null },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },

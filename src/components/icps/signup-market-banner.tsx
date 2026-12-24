@@ -5,7 +5,7 @@ import { useOptionalQuery } from "@/lib/use-optional-query";
 import { api } from "../../../convex/_generated/api";
 
 export function SignupMarketBanner() {
-  const run = useOptionalQuery(api.tamInvestigations.signupBanner, {});
+  const run = useOptionalQuery(api.shell.signupBanner, {});
   if (!run) return null;
   const message = {
     planning: "Canon is finding sources to map your market.",

@@ -18,7 +18,7 @@ test("workspace route draws loading, not found and an enabled page through the s
     "../../../../../recipes/md/parse": { parseRecipe: () => ({ recipe: { meta: { title: "Draft" }, workspacePages: [{ slug: "open-deals", title: "Draft page", sections: [{ component: "metric", title: "Draft metric" }] }] } }) },
     react: { ...React, use: () => ({ slug: "open-deals" }) },
     "convex/react": { useQuery: (ref: unknown) => ref === "page" ? spec : undefined },
-    "../../../../../convex/_generated/api": { api: { recipes: { workspacePage: "page" }, workspaceRecipes: { markdown: "markdown" } } },
+    "../../../../../convex/_generated/api": { api: { recipeViews: { workspacePage: "page" }, workspaceRecipes: { markdown: "markdown" } } },
     "@/components/records/shape/shape-mode": { useShapeMode: ({ base }: any) => ({ page: base, provider: (children: React.ReactNode) => children }) },
     "@/components/records/data-section": { dataRenderers: () => ({ metric: () => React.createElement("p", null, "12") }) },
     "@/components/records/page-sections": { PageSections: ({ page, renderers }: any) => page.map((s: any) => React.createElement("section", { key: s.title }, s.title, renderers[s.component](s))) },

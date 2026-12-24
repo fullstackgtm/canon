@@ -105,7 +105,7 @@ function AccountsView() {
   const q = useDebouncedFilter(state.q);
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
-  const session = useOptionalQuery(api.researchSessions.forMyOrg);
+  const session = useOptionalQuery(api.researchView.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
   const scoredWith = useOptionalQuery(api.icpVersions.list)?.at(-1) ?? null;
   const icpResult = useQueries(ICP_QUERIES).icps as FunctionReturnType<typeof api.icpsInterface.list> | undefined | Error;
@@ -113,7 +113,7 @@ function AccountsView() {
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
   const team = useQuery(api.users.list);
   // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
-  const strong = useOptionalQuery(api.signalBacktest.strong);
+  const strong = useOptionalQuery(api.shell.strongSignals);
   const tierOf = (row: AccountRow): PriorityTier | null =>
     scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 

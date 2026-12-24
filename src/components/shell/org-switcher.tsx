@@ -134,7 +134,7 @@ export function OrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   };
 
   // Canon's name wins for the active workspace: a rename in Settings shows at once, before Clerk catches up.
-  const canonOrg = useQuery(api.organizations.current);
+  const canonOrg = useQuery(api.shell.organization);
   const canonName = canonOrg && canonOrg.clerkOrgId === organization?.id ? canonOrg.name : undefined;
   const nameFor = (id: string, clerkName: string) => (id === organization?.id && canonName) || clerkName;
   const label = organization ? nameFor(organization.id, organization.name) : "Select workspace";

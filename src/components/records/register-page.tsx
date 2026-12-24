@@ -105,7 +105,7 @@ type Page = {
 /** `preview` lays the page out from a recipe draft instead of the recipe in force (the recipe editor's preview). */
 export function RegisterRecordPage({ object, id, inDialog, layout: preview, layoutTree }: { object: Party; id: string; inDialog?: InDialog; layout?: PageSpec; layoutTree?: import("../../../recipes/layout").LayoutTree }) {
   const desc = useQuery(api.objects.describe, { object });
-  const inForce = useQuery(api.recipes.recordPage, preview ? "skip" : { object });
+  const inForce = useQuery(api.recipeViews.recordPage, preview ? "skip" : { object });
   const layout = preview ? { sections: preview } : inForce;
   const shapeRecipeId = !preview && !inDialog && inForce?.canEdit ? inForce.recipeId : null;
   // The editable recipe.md only once the pencil is engaged: at rest the page draws `inForce`, already layered.

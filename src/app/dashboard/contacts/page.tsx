@@ -120,7 +120,7 @@ function ContactsView() {
     return result;
   }
 
-  const session = useQuery(api.researchSessions.forMyOrg);
+  const session = useQuery(api.researchView.forMyOrg);
   const [rows, setRows] = useState<ContactRow[] | null>(null);
   // A worked person as they stand: an edit or a lookup shows before the projector writes it back, and other people's edits arrive live.
   // Edits and lookups shown before the live rows or a re-read have them (pending-edits.ts).

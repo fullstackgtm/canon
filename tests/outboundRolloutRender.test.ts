@@ -22,7 +22,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
       useQuery: (ref: Parameters<typeof getFunctionName>[0], args?: unknown) => {
         if (args === "skip") return undefined;
         const name = getFunctionName(ref);
-        if (name === "organizations:context") return { organization: { currentUserRole: role, fiscalYearStartMonth: 1, timezone: "UTC", defaultCurrency: "USD" }, ...(available ? { features: { outbound: true, ...(mailboxGrants ? { mailboxGrants: true } : {}), ...(emailPolicy ? { outboundEmailPolicy: true } : {}) } } : {}) };
+        if (name === "shell:organizationContext") return { organization: { currentUserRole: role, fiscalYearStartMonth: 1, timezone: "UTC", defaultCurrency: "USD" }, ...(available ? { features: { outbound: true, ...(mailboxGrants ? { mailboxGrants: true } : {}), ...(emailPolicy ? { outboundEmailPolicy: true } : {}) } } : {}) };
         if (name === "users:me") return { _id: role, orgId: "org" };
         if (name === "notifications:list") return { unread: 1, items: [], preview: null };
         if (name === "modules:sendPreview") {
