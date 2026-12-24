@@ -13,10 +13,12 @@ import { activeRoleIn } from "./lib/membership";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
 
-export const STEP_IDS = ["add_records", "review_icp", "triage_tam", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
+export const STEP_IDS = ["add_records", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
 type StepId = typeof STEP_IDS[number];
 type Member = Awaited<ReturnType<typeof requireUser>>;
-export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["research_accounts", "connect_agent", "connect_crm", "invite_team"];
+/** When send_email joined the checklist. A workspace from before it that had finished setup doesn't get setup back. */
+const SEND_EMAIL_SINCE = Date.UTC(2026, 11, 24);
+export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["send_email", "research_accounts", "connect_agent", "connect_crm", "invite_team"];
 
 function checklistIds(org: Doc<"organizations">, allowed: Record<StepId, boolean>) {
   const ids = new Set<StepId>();
@@ -26,6 +28,8 @@ function checklistIds(org: Doc<"organizations">, allowed: Record<StepId, boolean
   for (const task of org.startingPlan?.tasks ?? []) {
     const id = STEP_IDS.find((id) => id === task.id);
     if (id && id !== "add_records") ids.add(id);
+    // Plans saved before this step existed get it too, right after the accounts are chosen.
+    if (id === "triage_tam") ids.add("send_email");
   }
   if (ids.size === entryCount) ids.add("review_icp");
   for (const id of SKIPPABLE_STEP_IDS) ids.add(id);
@@ -83,6 +87,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     add_records: manual || csv,
     review_icp: strategy,
     triage_tam: account.read && account.edit && (!account.fields.status || !account.fields.ownerId),
+    send_email: integrationEnabled("unipile") && account.read && permissionOf(access, "contact").read && permissionOf(access, "contact").fields.email !== "hidden",
     watch_signals: strategy && can(user, "automations.manage") && (chatgpt || integrationEnabled("treg")),
     research_accounts: strategy && account.read && (chatgpt || (integrationEnabled("openrouter") && await spendableMicro(ctx, org) >= RECORD_MICRO)),
     connect_agent: Boolean(process.env.CANON_SERVICE_JWT_ISSUER && process.env.CANON_SERVICE_JWKS) &&
@@ -163,6 +168,12 @@ export const getSteps = query({
     }
     if (ids.has("invite_team") && !flags.has("invite_team") && await hasTeammate(ctx, user)) flags.add("invite_team");
 
+    // Emails sent before this step existed. A fixed prefix, as below.
+    if (ids.has("send_email") && !flags.has("send_email")) {
+      const sends = await ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", orgId)).take(20);
+      if (sends.some((send) => send.state === "sent")) flags.add("send_email");
+    }
+
     // Legacy runs predate the write-time mark. Read a fixed prefix so later failures cannot push a success out.
     if (ids.has("research_accounts") && !flags.has("research_accounts")) {
       const runs = await ctx.db.query("researchRuns").withIndex("by_orgId_and_createdAt", (q) => q.eq("orgId", orgId)).take(10);
@@ -173,6 +184,8 @@ export const getSteps = query({
         }
       }
     }
+    // Whether the first account was added is partly the page's to know (useOnboardingSteps), so it doesn't count here.
+    if (org.createdAt < SEND_EMAIL_SINCE && [...ids].every((id) => id === "send_email" || id === "add_records" || flags.has(id))) ids.delete("send_email");
     return [...ids].map((id) => ({
       id, done: flags.has(id), skippable: SKIPPABLE_STEP_IDS.includes(id),
       task: org.startingPlan?.tasks.find((task) => task.id === id) ?? null,

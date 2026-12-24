@@ -98,6 +98,8 @@ type Page = {
   /** Drop what `hold` laid over: the merge was undone. */
   release: () => void;
   saveField: (field: FieldDescription, value: CellValue, startedAt?: number) => Promise<boolean>;
+  /** Whether this member may run the page's Find people; null until that block has loaded. */
+  mayFindPeople: boolean | null;
   /** What a CRM says about the record's fields where a person's value held (lib/canon/personHold.ts), and the fields that always follow a CRM. */
   crm: { claims: FunctionReturnType<typeof api.fieldClaims.forRecord> | undefined; follows: FunctionReturnType<typeof api.crmDisagreements.follows> | undefined };
 };
@@ -136,6 +138,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }, [listed, stream, hot, deleted]);
   // Saves shown before the live row or a re-read has them, each for at most PENDING_EDIT_MS.
   const [pending, setPending] = useState<PendingEdit[]>([]);
+  const [mayFindPeople, setMayFindPeople] = useState<boolean | null>(null);
   const row = useMemo(() => (live ? withPending(live, id, pending, object === "account" ? "name" : "fullName") : live), [live, id, pending, object]);
   const claims = useQuery(api.fieldClaims.forRecord, row?.stream ? { streamId: row.stream as Id<"canonEntities"> } : "skip");
   const follows = useQuery(api.crmDisagreements.follows, {});
@@ -274,7 +277,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   function release() {
     setPending((p) => releaseTagged(p, MERGE_HOLD));
   }
-  const page: Page = { object, id, desc, row, listedVersion: listed?.version ?? null, settling, hasPending: pending.length > 0, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, crm: { claims, follows } };
+  const page: Page = { object, id, desc, row, listedVersion: listed?.version ?? null, settling, hasPending: pending.length > 0, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, mayFindPeople, crm: { claims, follows } };
   return (
     shape.provider(<Frame object={object} id={id} plural={desc.pluralLabel} inDialog={inDialog}>
       {readError && <ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} retained />}
@@ -288,7 +291,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
           return <div key={generation}>{object === "account" ? <AccountSections {...visible} /> : <ContactSections {...visible} />}</div>;
         }} />
       {object === "account" && !deleted && <CompanySystems key={`systems:${id}:${String(valueOf(fields, row.values, "domain") ?? "")}`} accountId={id} />}
-      {object === "account" && !deleted && <CompanyWebFacts key={`${id}:${String(valueOf(fields, row.values, "domain") ?? "")}`} accountId={id} onPeopleAdded={refresh} />}
+      {object === "account" && !deleted && <CompanyWebFacts key={`${id}:${String(valueOf(fields, row.values, "domain") ?? "")}`} accountId={id} onPeopleAdded={refresh} onPeopleAccess={setMayFindPeople} />}
     </Frame>)
   );
 }
@@ -518,7 +521,7 @@ function AccountSections(p: Page) {
     ) : null,
     companyDeals: (section) => data ? <CompanyDeals companyId={id} name={data.account.name} domain={data.account.domain} stream={data.account.stream} title={section.title} actions={sectionActions(section)} ctx={p.ctx} /> : null,
     peopleAcrossDeals: (section) => data ? <PeopleAcrossDeals companyId={id} domain={data.account.domain} stream={data.account.stream} currentIds={new Set(data.contacts.map((c) => c.id))} title={section.title} /> : null,
-    related: (section) => <CompanyRelations accountId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
+    related: (section) => <CompanyRelations accountId={id} mayFindPeople={p.mayFindPeople} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
   };
   return <PageSections object="account" page={p.page} stage={null} renderers={renderers} />;
 }
@@ -535,7 +538,9 @@ function ContactSections(p: Page) {
     aiFields: (section) => aiFields.length > 0 ? <AiFieldsPanel fields={aiFields} answers={aiAnswers?.[id]} contactId={id} actions={sectionActions(section)} ctx={p.ctx} title={section.title} /> : null,
     related: (section) => <ContactRelations key={JSON.stringify([id, row.accountId, row.values.linkedinUrl])} contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
-    composeEmail: (section) => <ComposeEmail contactId={id} email={emailOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
+    // A role that can't see addresses isn't told there is none.
+    composeEmail: (section) => !fields.some((f) => f.apiName === "email") ? null : <ComposeEmail key={id} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
+      mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
   return <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />;

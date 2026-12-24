@@ -26,7 +26,7 @@ export default function HomePage() {
   const steps = useOnboardingSteps();
   const activity = useQuery(api.activity.background, {});
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
-  const next = steps.find((step) => !step.done && !step.skippable && step.href &&
+  const next = steps.find((step) => !step.done && !step.optional && step.href &&
     items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
   const runs = items.find((item) => item.id === "runs");
   const deals = items.find((item) => item.id === "deals");
@@ -70,6 +70,7 @@ export default function HomePage() {
               <Link href={next.href} className="mt-2 flex items-center justify-between gap-3 font-medium hover:underline">
                 {next.label}<ArrowRight className="size-4 shrink-0" />
               </Link>
+              {next.hint && <p className="mt-1 text-sm text-muted-foreground">{next.hint}</p>}
             </div>
           )}
           {destinations.length > 0 && <h2 className="text-sm font-medium">What would you like to do?</h2>}

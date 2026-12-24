@@ -39,6 +39,9 @@ export const ALLOWLIST: Record<string, string[]> = {
     "dialer.nextOfList", "dialer.overview", "dialer.profile",
     "emailAccounts.mine", "linkedin.mine",
   ],
+  "Mailbox sign-in link for the caller: `contactId` is only put in the address the browser returns to; no person is looked up, and that page judges its reader": [
+    "emailActions.startConnect",
+  ],
   "The caller's own cadence (editableCadence: its sender or an admin); returns nothing about its people": [
     "linkedinCadences.setStatus", "linkedinCadences.update",
   ],

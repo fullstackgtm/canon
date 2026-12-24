@@ -13,7 +13,7 @@ function Source({ url, children }: { url: string; children: ReactNode }) {
 const cached = (client: ViewerClient, args: { accountId: string }) => client.action(api.companyWebFacts.cachedForAccount, args);
 const research = (client: ViewerClient, args: { accountId: string; expectedDomain: string }) => client.action(api.companyWebFacts.researchForAccount, args);
 
-export function CompanyWebFacts({ accountId, onPeopleAdded }: { accountId: string; onPeopleAdded?: () => void }) {
+export function CompanyWebFacts({ accountId, onPeopleAdded, onPeopleAccess }: { accountId: string; onPeopleAdded?: () => void; onPeopleAccess?: (mayFind: boolean) => void }) {
   const lookup = useCompanyResearch(accountId, cached, research);
   const state = lookup.data;
   const facts = state?.facts;
@@ -27,7 +27,7 @@ export function CompanyWebFacts({ accountId, onPeopleAdded }: { accountId: strin
         This uses one daily website read. Canon sends this domain to the company’s site, the RDAP registration service and, when needed, the Wayback Machine. It may read linked job boards.
         If configured, a model through OpenRouter may receive public team or homepage text to find staff. Model charges may apply.
       </ResearchControls>
-      <CompanyPeople accountId={accountId} websiteReading={lookup.status === "loading" || lookup.busy} onAdded={onPeopleAdded} />
+      <CompanyPeople accountId={accountId} websiteReading={lookup.status === "loading" || lookup.busy} onAdded={onPeopleAdded} onAccess={onPeopleAccess} />
       {state?.discoverySources?.length ? <div className="mb-4 text-sm"><h3 className="font-medium">Where we found this company</h3>{state.discoverySources.map((source, i) => <blockquote key={i} className="mt-2 border-l-2 border-border pl-3 text-muted-foreground"><Source url={source.url}>Source page</Source><p className="mt-1">{source.quote}</p></blockquote>)}</div> : null}
       {!facts ? null
         : facts.status === "unreadable" ? <p className="text-sm text-muted-foreground">The last request could not read this website.</p>

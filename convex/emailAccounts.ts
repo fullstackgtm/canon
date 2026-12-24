@@ -17,6 +17,7 @@ import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
 import { appendObservations } from "./observations";
+import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 
@@ -208,6 +209,7 @@ export const finishSend = internalMutation({
       return;
     }
     await ctx.db.patch(send._id, { state: "sent", ...(args.providerId ? { providerId: args.providerId } : {}) });
+    await markOnboardingStep(ctx, send.orgId, "send_email");
     const account = await ctx.db.get(send.accountId);
     await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
       observedAt: Date.now(),

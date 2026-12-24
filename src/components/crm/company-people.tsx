@@ -3,27 +3,46 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { can } from "../../../convex/lib/capabilities";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { getErrorMessage } from "@/lib/utils";
+import { BILLING_HREF } from "./lookup-limit";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import type { PeopleRead } from "../../../convex/companyPeople";
 import { FINDER_STEPS } from "../../../convex/lib/tam/companyPeople";
 import { CREDIT_RATES } from "../../../convex/lib/creditPacks";
 
+/** Where Find people is on a company's page, for the empty People list to lead to. */
+export const FIND_PEOPLE_ID = "find-people";
+const byHand = <>add someone you know from <Link href="/dashboard/contacts" className="underline">People</Link></>;
 const roleLabel = { decision_maker: "Decision maker", champion: "Champion", other: "Other" };
-function CompanyPeopleEnabled({ accountId, websiteReading, onAdded }: { accountId: string; websiteReading: boolean; onAdded?: () => void }) {
+function CompanyPeopleEnabled({ accountId, websiteReading, onAdded, onAccess }: {
+  accountId: string; websiteReading: boolean; onAdded?: () => void;
+  /** Told whether this member may run Find people, once it is known. */
+  onAccess?: (mayFind: boolean) => void;
+}) {
   const session = useViewerSession();
+  const { me, mine } = useViewerSnapshot();
+  const mayAdd = mine.objects.contact?.create === true;
   const [state, setState] = useState<PeopleRead | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const [needsCredits, setNeedsCredits] = useState(false);
   const completed = useRef<string | null>(null);
+  // The page passes a new function on every draw, which must not read the block again.
+  const added = useRef(onAdded);
+  useEffect(() => { added.current = onAdded; }, [onAdded]);
   const active = state?.run?.status === "running" || state?.run?.status === "queued";
   const publish = useCallback((next: PeopleRead): undefined => {
     setState(next);
+    onAccess?.(next.canFind);
     if (next.run?.completedAt && completed.current !== next.run._id) {
       completed.current = next.run._id;
-      if (next.run.people.length) onAdded?.();
+      if (next.run.people.length) added.current?.();
     }
-  }, [onAdded]);
+  }, [onAccess]);
   const load = useCallback((message: string) => session.run(
     (client) => client.action(api.companyPeople.read, { accountId }),
     publish, () => { setError(message); },
@@ -35,23 +54,28 @@ function CompanyPeopleEnabled({ accountId, websiteReading, onAdded }: { accountI
     return () => clearInterval(timer);
   }, [active, load]);
   if (!state) return error ? <p role="alert" className="mt-4 text-sm">{error}</p> : null;
-  if (!state.canFind) return null;
-  return <div className="mt-4 border-t border-border pt-4" aria-label="Find people">
+  if (!state.canFind) return <div id={FIND_PEOPLE_ID} className="mt-4 border-t border-border pt-4">
+    <h3 className="text-sm font-medium">Find people to contact</h3>
+    <p className="mt-1 text-sm text-muted-foreground">Your role can&apos;t run Find people. Ask an admin or manager to run it here{mayAdd && <>, or {byHand}</>}.</p>
+  </div>;
+  return <div id={FIND_PEOPLE_ID} tabIndex={-1} className="mt-4 scroll-mt-4 border-t border-border pt-4" aria-label="Find people">
     <h3 className="text-sm font-medium">Find people to contact</h3>
     <p className="mt-1 text-sm text-muted-foreground">Up to {state.limit} people. {CREDIT_RATES.contact} credit per contact added{state.paid ? `, plus ${CREDIT_RATES.verifiedEmail} per valid email found` : ""}. Maximum {state.estimateCredits} credits. Duplicates and misses are free.</p>
     {!state.paid && <p className="mt-1 text-xs text-muted-foreground">Paid review replies, owner answers and email verification are skipped here. Free searches run normally.</p>}
     <button type="button" disabled={starting || active || websiteReading} className="mt-3 border border-border px-3 py-1.5 text-sm font-medium hover:bg-accent disabled:opacity-50" onClick={() => {
       if (!session.isActive()) return;
-      setStarting(true); setError("");
+      setStarting(true); setError(""); setNeedsCredits(false);
       void session.run(async (client) => {
         await client.action(api.companyPeople.start, { accountId });
         return client.action(api.companyPeople.read, { accountId });
       }, (next) => { setStarting(false); publish(next); }, (e) => {
         setStarting(false);
-        setError(e instanceof Error ? e.message : "Could not start Find people.");
+        setError(getErrorMessage(e));
+        setNeedsCredits((e as { data?: { code?: unknown } } | null)?.data?.code === "needs_credits");
       });
     }}>{starting || active ? "Finding people…" : `Find people · up to ${state.estimateCredits} credits`}</button>
-    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}{needsCredits && can(me, "billing.manage") && <> <Link href={BILLING_HREF} className="underline">Buy credits</Link></>}</p>}
+    {state.run?.status === "done" && !state.run.people.length && <p className="mt-3 text-sm">Nobody new was found here. You can {byHand}.</p>}
     {state.run && <div className="mt-3 text-sm" aria-live="polite">
       <p>{active ? "Searching the company's buyers and public staff names." : `${state.run.people.length} contacts added · ${state.run.spentCredits} credits charged${state.run.status === "failed" ? " · Run did not finish" : ""}`}</p>
       {!active && <p className="mt-1 text-xs text-muted-foreground">{FINDER_STEPS.map((step) => `${step.label}: ${state.run!.sourceCounts[step.source] ?? 0}`).join(" · ")}</p>}
