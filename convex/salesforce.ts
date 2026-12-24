@@ -964,33 +964,36 @@ export function sameSalesforceConnection(current: Partial<Infer<typeof salesforc
 
 export const archiveArgs = {
   orgId: v.id("organizations"), crmIds: v.array(v.string()),
-  sync: v.object({ ...salesforceConnection.fields, integrationId: v.id("integrations"), startedAt: v.number(), fullSyncAt: v.number() }),
+  sync: v.object({ ...salesforceConnection.fields, integrationId: v.id("integrations"), fullSyncAt: v.number(), modifiedSince: v.number() }),
 };
 
-function unseenOpportunity(deal: Doc<"deals">, connectedAt: number, startedAt: number): deal is Doc<"deals"> & { crmId: string; lastSyncAt: number } {
+/** A live deal the last full sync, which began reading at `fullSyncAt`, did not find. */
+function unseenOpportunity(deal: Doc<"deals">, connectedAt: number, fullSyncAt: number): deal is Doc<"deals"> & { crmId: string; lastSyncAt: number } {
   return deal.crmProvider === PROVIDER && Boolean(deal.crmId) && deal.archivedAt === undefined && deal.crmGoneAt === undefined
-    && deal.lastSyncAt !== undefined && deal.lastSyncAt !== NOT_WRITTEN && deal.lastSyncAt >= connectedAt && deal.lastSyncAt < startedAt;
+    && deal.lastSyncAt !== undefined && deal.lastSyncAt !== NOT_WRITTEN && deal.lastSyncAt >= connectedAt && deal.lastSyncAt < fullSyncAt;
 }
 
 // A newer incremental read can leave both fullSyncAt and an unchanged deal's lastSyncAt intact.
-// Its open mark invalidates the whole job before reads begin, then modifiedSince takes over.
+// Its open mark invalidates the whole job before reads begin, then modifiedSince takes over. When that sync succeeds
+// it starts its own cleanup of whatever this one left (setSyncCursors).
 export function ownsCleanup(current: Doc<"integrations"> | null, orgId: Id<"organizations">, sync: Infer<typeof archiveArgs.sync>) {
   const cursors = current?.syncCursors;
   return current?.isActive && current._id === sync.integrationId && current.orgId === orgId && current.provider === PROVIDER
-    && cursors?.fullSyncAt === sync.fullSyncAt && cursors.modifiedSince === sync.fullSyncAt && cursors.openSince === undefined
+    && cursors?.fullSyncAt === sync.fullSyncAt && cursors.modifiedSince === sync.modifiedSince && cursors.openSince === undefined
     && sameSalesforceConnection(current, sync);
 }
 
+/** Archive deals Salesforce just confirmed deleted. Null when a newer sync or connection took over: the job stops. */
 export const archiveGoneDeals = internalMutation({
   args: archiveArgs,
   handler: async (ctx, { orgId, crmIds, sync }) => {
     const current = await ctx.db.get(sync.integrationId);
-    if (!ownsCleanup(current, orgId, sync)) return 0;
+    if (!ownsCleanup(current, orgId, sync)) return null;
     holdWakes(ctx);
     let archived = 0;
     for (const crmId of crmIds) {
       const deal = await ctx.db.query("deals").withIndex("by_orgId_crmId", q => q.eq("orgId", orgId).eq("crmId", crmId)).first();
-      if (!deal || !unseenOpportunity(deal, sync.connectedAt, sync.startedAt)) continue;
+      if (!deal || !unseenOpportunity(deal, sync.connectedAt, sync.fullSyncAt)) continue;
       const result = await saveDealLifecycle(ctx, deal, "delete", { provider: PROVIDER, crmId });
       if (result.status !== "applied" && result.status !== "unchanged") continue;
       await ctx.db.patch(deal._id, { crmGoneAt: (await ctx.db.get(deal._id))?.archivedAt });
@@ -1003,6 +1006,8 @@ export const archiveGoneDeals = internalMutation({
 /**
  * Record a completed sync: the next one reads records modified since `modifiedSince` (the sync's start). Only a run
  * that finished as a success records anything, and it clears only its own open mark (as hubspot.ts setSyncCursors).
+ * Every successful sync, full or incremental, then checks the deals the last full sync did not find for deletion, so
+ * one that interrupts a cleanup also picks up what was left of it.
  */
 export const setSyncCursors = internalMutation({
   args: { orgId: v.id("organizations"), syncRunId: v.id("integrationSyncRuns"), modifiedSince: v.number(), fullSyncAt: v.optional(v.number()), mappingsKey: v.string(),
@@ -1016,6 +1021,8 @@ export const setSyncCursors = internalMutation({
       .first();
     if (!integration || (integration.connectedAt !== undefined && run.startedAt < integration.connectedAt)) return;
     const { openSince, ...rest } = integration.syncCursors ?? {};
+    // A run that ended before a newer sync finished must not move the marks back over it.
+    if (rest.modifiedSince !== undefined && rest.modifiedSince > args.modifiedSince) return;
     const cursors = openSince === undefined || openSince === args.modifiedSince ? rest : { ...rest, openSince };
     await ctx.db.patch(integration._id, {
       syncCursors: {
@@ -1025,12 +1032,13 @@ export const setSyncCursors = internalMutation({
         ...(args.fullSyncAt !== undefined ? { fullSyncAt: args.fullSyncAt } : {}),
       },
     });
-    const { cleanup, fullSyncAt, orgId } = args;
+    const { cleanup, modifiedSince, orgId } = args;
+    const fullSyncAt = args.fullSyncAt ?? rest.fullSyncAt;
     if (cleanup && fullSyncAt !== undefined && integration.isActive && run.integrationId === integration._id &&
         run.orgId === orgId && run.provider === PROVIDER && sameSalesforceConnection(integration, cleanup)) {
       const { crmIds, cursor, limit, ...identity } = cleanup;
       await ctx.scheduler.runAfter(0, internal.salesforceActions.archiveGone, {
-        orgId, crmIds, cursor, limit, sync: { ...identity, integrationId: integration._id, startedAt: run.startedAt, fullSyncAt },
+        orgId, crmIds, cursor, limit, sync: { ...identity, integrationId: integration._id, fullSyncAt, modifiedSince },
       });
     }
   },
@@ -1049,7 +1057,8 @@ export const accountsByCrmIds = internalQuery({
 /**
  * One page of the org's Salesforce deals, totalled for organizations.crmCounts (rows carry rawData, so pages stay
  * small). A full sync stamps every deal it reads, so a deal not synced since `seenSince` (the last full sync's start)
- * drops out of the Salesforce totals. Only a positive deletion check can archive it in Canon.
+ * drops out of the Salesforce totals. Only a positive deletion check can archive it in Canon. `gone` counts those
+ * already archived since that sync, which use up its limit.
  */
 export const dealTotalsPage = internalQuery({
   args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), seenSince: v.optional(v.number()), connectedAt: v.optional(v.number()) },
@@ -1057,11 +1066,13 @@ export const dealTotalsPage = internalQuery({
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
     const unseen: string[] = [];
+    let gone = 0;
     for (const deal of page.page) {
       if (deal.crmProvider !== PROVIDER) continue;
       if (args.connectedAt !== undefined && args.seenSince !== undefined && unseenOpportunity(deal, args.connectedAt, args.seenSince)) {
         unseen.push(deal.crmId);
       }
+      if (args.seenSince !== undefined && deal.crmGoneAt !== undefined && deal.crmGoneAt >= args.seenSince) gone++;
       if (args.seenSince !== undefined && (deal.lastSyncAt ?? 0) < args.seenSince) continue;
       totals.deals++;
       if (!deal.isClosed) {
@@ -1071,7 +1082,7 @@ export const dealTotalsPage = internalQuery({
       if (deal.isWon) totals.wonRevenue += deal.amount ?? 0;
       if (!deal.primaryRepId) totals.unownedDeals++;
     }
-    return { totals, unseen, cursor: page.isDone ? null : page.continueCursor };
+    return { totals, unseen, gone, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

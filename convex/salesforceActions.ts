@@ -680,7 +680,7 @@ async function syncAllForOrg(
       syncRunId,
       orgId,
       mode: plan.mode,
-      ...(plan.mode === "full" && integration?.connectedAt !== undefined && integration.instanceUrl === instanceUrl
+      ...(integration?.connectedAt !== undefined && integration.instanceUrl === instanceUrl
         ? { connection: { connectedAt: integration.connectedAt, instanceUrl, externalOrgId } } : {}),
       ...(window ? { since: window.since } : {}),
       until,
@@ -1114,9 +1114,15 @@ function syncCounts(state: SyncState): SyncCounts {
 /** Leave room for one more 500-row page within ten 200-ID requests per action. */
 const PROBE_BATCH = 1500;
 
+/**
+ * Archive the deals the last full sync did not find once Salesforce confirms it deleted them. The whole set is checked
+ * against the limit before anything is written. Each batch is checked again right before its write, since a deal can be
+ * restored in Salesforce while earlier batches write.
+ */
 export const archiveGone = internalAction({
   args: { ...archiveArgs, limit: v.number(), cursor: v.union(v.string(), v.null()), confirmed: v.optional(v.array(v.string())) },
   handler: async (ctx, { orgId, crmIds, sync, limit, cursor, confirmed = [] }): Promise<null> => {
+    const deadline = Date.now() + STEP_MS;
     const current = await ctx.runQuery(internal.salesforce.getIntegration, { orgId });
     if (!ownsCleanup(current, orgId, sync)) return null;
     const creds = await credentialsForOrg(ctx, orgId);
@@ -1125,7 +1131,7 @@ export const archiveGone = internalAction({
     // Carry only confirmed IDs between actions. No writes until every page fits the cap.
     for (let pages = 0; cursor && crmIds.length < PROBE_BATCH && pages < 20; pages++) {
       const page = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
-        orgId, cursor, seenSince: sync.startedAt, connectedAt: sync.connectedAt,
+        orgId, cursor, seenSince: sync.fullSyncAt, connectedAt: sync.connectedAt,
       });
       crmIds.push(...page.unseen);
       cursor = page.cursor;
@@ -1142,8 +1148,16 @@ export const archiveGone = internalAction({
     const wakes = bulkWaker(ctx, orgId);
     let archived = 0;
     try {
-      for (const batch of chunk(gone, DEAL_SYNC_BATCH)) {
-        archived += await wakes.write(() => ctx.runMutation(internal.salesforce.archiveGoneDeals, { orgId, crmIds: batch, sync }));
+      for (let at = 0; at < gone.length; at += DEAL_SYNC_BATCH) {
+        if (Date.now() >= deadline) {
+          await ctx.scheduler.runAfter(0, internal.salesforceActions.archiveGone, { orgId, sync, cursor: null, limit, confirmed: gone.slice(at), crmIds: [] });
+          break;
+        }
+        const batch = await connector.deletedOpportunityIds(gone.slice(at, at + DEAL_SYNC_BATCH));
+        if (!batch.length) continue;
+        const written: number | null = await wakes.write(() => ctx.runMutation(internal.salesforce.archiveGoneDeals, { orgId, crmIds: batch, sync }));
+        if (written === null) break;
+        archived += written;
       }
     } finally {
       await wakes.finish();
@@ -1161,19 +1175,21 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   // scanning 10k+ rows. A full sync saw every account and person; an incremental one adds those it created. Deal
   // totals change with any deal, so they are summed from the mirror. Amounts are cents.
   const deals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
-  const connection = state.mode === "full" && !totals.skippedDeals ? state.connection : undefined;
+  const connection = totals.skippedDeals ? undefined : state.connection;
   const unseen: string[] = [];
+  let gone = 0;
   let remaining: string | null = null;
   let cursor: string | null = null;
   do {
     const seenSince = state.mode === "full" ? state.until : state.fullSyncAt;
-    const page: { totals: typeof deals; unseen: typeof unseen; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
+    const page: { totals: typeof deals; unseen: typeof unseen; gone: number; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
       orgId, cursor, seenSince, connectedAt: connection?.connectedAt,
     });
     if (connection && !remaining) {
       unseen.push(...page.unseen);
       if (unseen.length >= PROBE_BATCH) remaining = page.cursor;
     }
+    gone += page.gone;
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
     cursor = page.cursor;
   } while (cursor);
@@ -1205,7 +1221,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
       orgId,
       syncRunId,
       modifiedSince: state.until,
-      ...(connection && unseen.length ? { cleanup: { ...connection, crmIds: unseen, cursor: remaining, limit: Math.min(8000, goneDealsMax(deals.deals)) } } : {}),
+      ...(connection && unseen.length ? { cleanup: { ...connection, crmIds: unseen, cursor: remaining, limit: Math.max(0, Math.min(8000, goneDealsMax(deals.deals)) - gone) } } : {}),
       mappingsKey: state.mappingsKey,
       ...(state.mode === "full" ? { fullSyncAt: state.until } : {}),
     });
