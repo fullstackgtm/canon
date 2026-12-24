@@ -10,6 +10,8 @@ import { Command, defaultFilter } from "cmdk";
 import { CornerDownLeft, FileText, MessageSquare, Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import type { SearchHit } from "../../../convex/lib/objects/listSpec";
+import { useDealStages } from "./use-deal-stages";
 import { useNav } from "./use-nav-sections";
 import { groupActivitySearchHits, groupSearchHits, type PaletteRecordGroup } from "./record-search";
 import type { ModuleActivitySearchResult } from "../../../modules/kernel/activities";
@@ -24,28 +26,32 @@ export const OPEN_PALETTE_EVENT = "fsgtm:open-command-palette";
 
 type SearchState = { kind: "loading" } | { kind: "ready"; groups: PaletteRecordGroup[] } | { kind: "failed"; message: string };
 
-function useRecordSearch(query: string, orgId: string | undefined, onAnswer: (groups: PaletteRecordGroup[]) => void, labels: Readonly<Record<string, string>>) {
+function useRecordSearch(open: boolean, query: string, orgId: string | undefined, onAnswer: (groups: PaletteRecordGroup[]) => void, labels: Readonly<Record<string, string>>) {
   const session = useViewerSession();
-  const [answer, setAnswer] = useState<{ q: string; orgId?: string; attempt: number; state: SearchState }>({ q: "", attempt: 0, state: { kind: "ready", groups: [] } });
+  const [answer, setAnswer] = useState<{ q: string; orgId: string; attempt: number; hits: SearchHit[] } | { q: string; orgId: string; attempt: number; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
-  const q = query.trim();
+  const q = open ? query.trim() : "";
+  const stages = useDealStages(open && Boolean(orgId));
   useEffect(() => {
     const seq = ++latest.current;
     if (!q || !orgId) return;
     const timer = setTimeout(() => {
       void session.run((client) => client.action(api.objects.search, { q, limit: 30, perObject: 5 }), (result) => {
         if (seq !== latest.current) return;
-        const groups = groupSearchHits(result.hits, labels);
-        setAnswer({ q, orgId, attempt, state: { kind: "ready", groups } });
-        onAnswer(groups);
+        setAnswer({ q, orgId, attempt, hits: result.hits });
       }, (cause) => {
-        if (seq === latest.current) setAnswer({ q, orgId, attempt, state: { kind: "failed", message: getErrorMessage(cause) } });
+        if (seq === latest.current) setAnswer({ q, orgId, attempt, message: getErrorMessage(cause) });
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => { clearTimeout(timer); if (latest.current === seq) latest.current = seq + 1; };
-  }, [q, orgId, session, onAnswer, labels, attempt]);
-  const state: SearchState = !q ? { kind: "ready", groups: [] } : answer.q === q && answer.orgId === orgId && answer.attempt === attempt ? answer.state : { kind: "loading" };
+  }, [q, orgId, session, attempt]);
+  const current = q && answer?.q === q && answer.orgId === orgId && answer.attempt === attempt ? answer : undefined;
+  const groups = useMemo(() => current && "hits" in current ? groupSearchHits(current.hits, labels, stages) : [], [current, labels, stages]);
+  useEffect(() => { onAnswer(groups); }, [groups, onAnswer]);
+  const state: SearchState = q && !current ? { kind: "loading" }
+    : current && "message" in current ? { kind: "failed", message: current.message }
+    : { kind: "ready", groups };
   return { state, retry: () => setAttempt((value) => value + 1) };
 }
 
@@ -185,7 +191,7 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
   // An org's own objects are named in its registry, not in code: their plural labels head their search groups.
   const customObjects = useOptionalQuery(api.customObjects.list);
   const labels = useMemo(() => Object.fromEntries((customObjects ?? []).map((o) => [o.apiName, o.pluralLabel])), [customObjects]);
-  const { state: searchState, retry } = useRecordSearch(open ? query : "", orgId, selectFirst, labels);
+  const { state: searchState, retry } = useRecordSearch(open, query, orgId, selectFirst, labels);
   const { state: activityState, retry: retryActivities } = useActivitySearch(open ? query : "", orgId);
   const records = searchState.kind === "ready" ? searchState.groups : [];
   const activities = useMemo(() => activityState.kind === "ready" ? groupActivitySearchHits(activityState.hits) : [], [activityState]);
@@ -248,7 +254,7 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
           commandOwnsFocus.current = false;
         }}>
         <DialogTitle className="sr-only">Command palette</DialogTitle>
-        <Command label="Command palette" className="flex flex-col" filter={paletteFilter} value={currentSelection} onValueChange={setSelected}
+        <Command label="Command palette" className="flex min-w-0 flex-col" filter={paletteFilter} value={currentSelection} onValueChange={setSelected}
           onKeyDownCapture={(event) => {
             if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) manualSelection.current = true;
           }}
@@ -263,7 +269,7 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
               value={query}
               onValueChange={changeQuery}
               placeholder="Search records, jump to a page or run a command…"
-              className="h-11 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
             <kbd className="font-mono text-[10px] text-muted-foreground">ESC</kbd>
           </div>
@@ -283,8 +289,10 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
                 {group.records.map((r) => (
                   <Command.Item key={r.key} value={`${RECORD}${r.key}`} onSelect={() => execute({ id: r.key, label: r.title, href: r.href })} className={itemClass}>
                     <FileText className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{r.title}</span>
-                    {r.detail && <span className="ml-auto shrink-0 truncate pl-3 text-xs text-muted-foreground">{r.detail}</span>}
+                    <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
+                      <span className="truncate">{r.title}</span>
+                      {r.detail && <span className="truncate text-xs text-muted-foreground sm:ml-auto sm:max-w-[60%] sm:shrink-0">{r.detail}</span>}
+                    </span>
                   </Command.Item>
                 ))}
               </Command.Group>

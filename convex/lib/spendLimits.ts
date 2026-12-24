@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
-import { EMAIL_VERIFY_MAX_COST_USD, HUNTER_COST_USD, TREG_EMAIL_ENDPOINT, type EmailStep } from "./emailFinder";
+import { EMAIL_VERIFY_MAX_COST_USD, GETLEADS_COST_USD, HUNTER_COST_USD, TREG_EMAIL_ENDPOINT, type EmailStep } from "./emailFinder";
 import { PHONE_LOOKUP_MAX_COST_USD, TREG_PHONE_ENDPOINT } from "./phoneFinder";
 import { EMAIL_LOOKUPS_PER_DAY, PHONE_LOOKUPS_PER_DAY } from "./providers/registry";
 import { freeLookupBudgetCents, lookupAllowance } from "./lookupAllowance";
@@ -57,6 +57,9 @@ const HIT_CENTS: Record<PaidEndpoint, number> = {
   [TREG_EMAIL_ENDPOINT]: Math.ceil(HUNTER_COST_USD * 100),
   [TREG_PHONE_ENDPOINT]: Math.ceil(PHONE_LOOKUP_MAX_COST_USD * 100),
 };
+/** What a lookup may pay besides a Hunter hit: checking addresses, and getleadsio finding the person. */
+const CHECKS_CENTS = Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100);
+const FINDER_CENTS = Math.ceil(GETLEADS_COST_USD * 100);
 const sharedKey = (day: string) => `lookup:shared:${day}`;
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 const orgOf = (ctx: MutationCtx, orgId: string) => ctx.db.get(orgId as Id<"organizations">);
@@ -68,9 +71,9 @@ async function reserveShared(ctx: MutationCtx, cents: number, now: number): Prom
   return false;
 }
 
-/** Hold what an email lookup may spend checking addresses, which it pays whether or not it finds one. */
+/** Hold what an email lookup may spend before Hunter, which it pays whether or not it finds an address. */
 export async function reserveEmailChecks(ctx: MutationCtx, orgId: string): Promise<boolean> {
-  return !lookupAllowance(await orgOf(ctx, orgId)).sharesBudget || reserveShared(ctx, Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100), Date.now());
+  return !lookupAllowance(await orgOf(ctx, orgId)).sharesBudget || reserveShared(ctx, FINDER_CENTS + CHECKS_CENTS, Date.now());
 }
 
 export async function reservePhoneLookupSpend(ctx: MutationCtx, orgId: string): Promise<PaidLookupReservation> {
@@ -105,8 +108,7 @@ async function reservePaidLookup(ctx: MutationCtx, orgId: string, endpoint: Paid
     const dayKey = sharedKey(utcDay(now)), half = Math.floor(freeLookupBudgetCents() / 2);
     if (backgroundEmail === "check") {
       const used = await ctx.db.query("moduleRateLimits").withIndex("by_key", q => q.eq("key", dayKey)).unique();
-      const checks = Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100);
-      if ((used?.count ?? 0) + checks + HIT_CENTS[endpoint] > half) return { limit: "shared" };
+      if ((used?.count ?? 0) + FINDER_CENTS + CHECKS_CENTS + HIT_CENTS[endpoint] > half) return { limit: "shared" };
     } else if (!(backgroundEmail ? await reserveDaily(ctx, dayKey, half, HIT_CENTS[endpoint], now)
       : await reserveShared(ctx, HIT_CENTS[endpoint], now))) return { limit: "shared" };
   }
@@ -127,17 +129,18 @@ async function reserveBackgroundEmail(ctx: MutationCtx, orgId: string): Promise<
   return null;
 }
 
-/** Reserve once, just before the first verifier. A finder alone costs no verification allowance. */
-async function reserveBackgroundChecks(ctx: MutationCtx, orgId: string) {
+async function reserveBackgroundCents(ctx: MutationCtx, orgId: string, cents: number) {
   return !lookupAllowance(await orgOf(ctx, orgId)).sharesBudget ||
-    reserveDaily(ctx, sharedKey(utcDay(Date.now())), Math.floor(freeLookupBudgetCents() / 2), Math.ceil(EMAIL_VERIFY_MAX_COST_USD * 100));
+    reserveDaily(ctx, sharedKey(utcDay(Date.now())), Math.floor(freeLookupBudgetCents() / 2), cents);
 }
 
 export async function reserveBackgroundStep(ctx: MutationCtx, orgId: string, step: EmailStep, first: boolean, checked: boolean):
     Promise<{ limit: PaidLookupLimit } | { reservationId?: PaidLookupReservationId }> {
   const limit = first && await reserveBackgroundEmail(ctx, orgId);
   if (limit) return { limit };
-  if (step === "verify" && !checked && !await reserveBackgroundChecks(ctx, orgId)) return { limit: "shared" };
+  // Checks are held once, just before the first one. A finder alone costs no verification allowance.
+  const cents = step === "free" ? FINDER_CENTS : step === "verify" && !checked ? CHECKS_CENTS : 0;
+  if (cents && !await reserveBackgroundCents(ctx, orgId, cents)) return { limit: "shared" };
   return step === "paid" ? reservePaidLookup(ctx, orgId, TREG_EMAIL_ENDPOINT, true) : {};
 }
 

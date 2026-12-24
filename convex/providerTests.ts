@@ -20,7 +20,7 @@ import { narrowsReads } from "./lib/access";
 import { admitCaller, callerOf, clientFor } from "./records";
 import { paidCallsAllowed, TregRefusal } from "./lib/treg";
 import { tregFor, tregKey } from "./lib/providers/treg";
-import { acceptable, onTarget, PAID_PROVIDERS, paidProvider, TEST_SIZE, type PaidPerson } from "./lib/paidProviders";
+import { acceptable, onTarget, PAID_PROVIDERS, paidProvider, TEST_SIZE, type PaidPerson, type PaidProvider } from "./lib/paidProviders";
 import { creditsPerRecord, minCapCredits } from "./lib/creditPacks";
 
 /** What CanonCRM spends on one workspace's tests in a calendar month (UTC). */
@@ -41,13 +41,14 @@ const monthStart = (now: number) => {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
 };
 /** Worst case for one test: a third over the catalog estimate, the most treg may bill the call. */
-const testCapUsd = (usdPerRecord: number) => Math.round(usdPerRecord * TEST_SIZE * 1.33 * 10_000) / 10_000;
+const testCapUsd = (p?: Pick<PaidProvider, "usdPerRecord" | "billedRows">) =>
+  Math.round((p?.usdPerRecord ?? 0) * Math.max(TEST_SIZE, p?.billedRows ?? 0) * 1.33 * 10_000) / 10_000;
 
 /** This month's spend: metered cost of finished tests plus the cap of any still running. */
 function spentUsd(tests: Doc<"providerTests">[], now: number): number {
   let micro = 0;
   for (const t of tests) {
-    if (t.status === "running" && now - t.startedAt < STALE_MS) micro += testCapUsd(paidProvider(t.provider)?.usdPerRecord ?? 0) * 1e6;
+    if (t.status === "running" && now - t.startedAt < STALE_MS) micro += testCapUsd(paidProvider(t.provider)) * 1e6;
     else micro += t.costMicro ?? 0;
   }
   return micro / 1e6;
@@ -73,7 +74,7 @@ export const catalog = query({
       paidEnabled: paidCallsAllowed(),
       allowance: { limitUsd: MONTHLY_ALLOWANCE_USD, usedUsd: spentUsd(month, now) },
       providers: PAID_PROVIDERS.map((p) => ({
-        id: p.id, label: p.label, note: p.note, usdPerRecord: p.usdPerRecord, testCapUsd: testCapUsd(p.usdPerRecord),
+        id: p.id, label: p.label, note: p.note, usdPerRecord: p.usdPerRecord, testCapUsd: testCapUsd(p),
         // A run's smallest cap: whole dollars covering one page's hold.
         minRunCapCredits: minCapCredits(p), creditsPerRecord: creditsPerRecord(p.usdPerRecord),
       })),
@@ -105,7 +106,7 @@ export const reserve = internalMutation({
     if (month.length >= MONTHLY_TESTS) throw new ConvexError(`This workspace has run ${MONTHLY_TESTS} tests this month, the most there are. They reset on the 1st.`);
     if (month.some((t) => t.status === "running" && now - t.startedAt < STALE_MS)) throw new ConvexError("A test is already running. Wait for it to finish.");
     const left = MONTHLY_ALLOWANCE_USD - spentUsd(month, now);
-    if (testCapUsd(provider.usdPerRecord) > left) {
+    if (testCapUsd(provider) > left) {
       throw new ConvexError(`This month's free test allowance is used up ($${left.toFixed(2)} of $${MONTHLY_ALLOWANCE_USD.toFixed(2)} left). It resets on the 1st.`);
     }
     const testId = await ctx.db.insert("providerTests", {
@@ -150,9 +151,9 @@ export const run = action({
     try {
       const res = await tregFor("people.search", {
         endpoint: provider.endpoint, body: provider.body(args.market, args.persona, TEST_SIZE),
-        meta: { customer: orgId, feature: "provider_test" }, maxCostUsd: testCapUsd(provider.usdPerRecord), baseUrl: process.env.TREG_BASE_URL,
+        meta: { customer: orgId, feature: "provider_test" }, maxCostUsd: testCapUsd(provider), baseUrl: process.env.TREG_BASE_URL,
+        onResponse: async (r) => { costMicro = r.costMicro ?? undefined; },
       });
-      costMicro = res.costMicro ?? undefined;
       if (res.status >= 400) throw new ConvexError(`${provider.label} answered HTTP ${res.status}`);
       const rows = provider.rows(res.body).slice(0, TEST_SIZE);
       const good = rows.filter(acceptable);

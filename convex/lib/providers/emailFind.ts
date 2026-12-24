@@ -15,7 +15,7 @@ import type { PaidLookupLimit, PaidLookupReservation, PaidLookupReservationId } 
 import { runChain, type KeySource } from "./registry";
 import { meter, resolveFor } from "./meter";
 
-/** getleadsio lookups per UTC day across all workspaces. Free to us, but each hit spends one of treg's own getleadsio credits. */
+/** getleadsio lookups per UTC day across all workspaces: at $0.009 a person found, $1.80 a day at most. */
 export const GETLEADS_LOOKUPS_PER_DAY = 200;
 
 export type BackgroundEmail = (step: EmailStep, email?: string) => Promise<PaidLookupReservationId | null>;

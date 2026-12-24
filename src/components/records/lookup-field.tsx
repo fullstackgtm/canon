@@ -4,6 +4,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { waitForList } from "./list-operations";
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useDealStages } from "../shell/use-deal-stages";
 import { searchHitDetail } from "../shell/record-search";
 import { RecordLink } from "./record-context";
 export { recordHref } from "./record-target";
@@ -33,6 +34,7 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const stages = useDealStages(open && object === "deal");
   const term = open ? q.trim() : "";
   const request = useMemo(() => ({ object, term, attempt, session }), [object, term, attempt, session]);
   const [answer, setAnswer] = useState<{ request: typeof request; hits: SearchHit[] | null; active: number }>();
@@ -133,7 +135,7 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
       {current && hits.length > 0 && (
         <ul ref={list} id={listId} role="listbox" aria-label={label} className={popup}>
           {hits.map((hit, index) => {
-            const hint = hit.detail && searchHitDetail(hit);
+            const hint = hit.detail && searchHitDetail(hit, stages);
             return (
               <li key={hit.id} id={`${listId}-${index}`} role="option" aria-selected={active === index}
                 onMouseDown={(e) => e.preventDefault()}

@@ -215,9 +215,16 @@ export const sourcesForDomain = internalQuery({
     return unionSources(candidates.filter((c) => approved.has(c.investigationId)).flatMap((c) => c.sources));
   },
 });
-export const pause = internalMutation({ args, handler: async (ctx, a) => {
+/** Sets a company's credit aside before its website is looked up, or pauses: a pause after a paid lookup would buy it again on Continue. */
+export const fund = internalMutation({ args: { ...args, step: v.number() }, handler: async (ctx, a): Promise<boolean> => {
   const run = await ctx.db.get(a.investigationId);
-  if (run?.status === "running") await finish(ctx, run, "paused_at_cap", "The credit cap was reached. Increase the cap and continue to keep more companies.");
+  if (!run || run.status !== "running" || run.progress.step !== a.step) return false;
+  if (run.spentCredits + CREDIT_RATES.tamCompany > run.capCredits) { await finish(ctx, run, "paused_at_cap", "The credit cap was reached. Increase the cap and continue to keep more companies."); return false; }
+  if ((run.reservation?.remaining ?? 0) >= CREDIT_RATES.tamCompany) return true;
+  if (run.reservation) await settleHold(ctx, { ref: run.reservation.ref, chargeMicro: 0 });
+  if (await reserve(ctx, run, Math.min(100, run.capCredits - run.spentCredits))) return true;
+  await finish(ctx, run, "paused_at_cap", "The workspace needs more credits to continue. Results so far are saved.");
+  return false;
 } });
 export const deduped = internalMutation({
   args: { ...args, step: v.number(), workspace: v.array(v.object({ domain: v.optional(v.string()), linkedinUrl: v.optional(v.string()) })) },
@@ -241,10 +248,10 @@ export const deduped = internalMutation({
 export const resolved = internalMutation({
   args: { ...args, step: v.number(), candidateId: v.id("tamCandidates"), domain: v.optional(v.string()), reason: v.optional(v.string()), workspaceDuplicate: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
-    let run = await ctx.db.get(a.investigationId);
+    const run = await ctx.db.get(a.investigationId);
     const candidate = await ctx.db.get(a.candidateId);
     if (!run || run.status !== "running" || run.progress.step !== a.step || candidate?.investigationId !== run._id || candidate.state !== "found") return;
-    const prior = a.domain ? await ctx.db.query("tamCandidates").withIndex("by_investigationId_and_keys_domain", (q) => q.eq("investigationId", run!._id).eq("keys.domain", a.domain)).take(3000) : [];
+    const prior = a.domain ? await ctx.db.query("tamCandidates").withIndex("by_investigationId_and_keys_domain", (q) => q.eq("investigationId", run._id).eq("keys.domain", a.domain)).take(3000) : [];
     const duplicate = a.workspaceDuplicate || prior.some((c) => c._id !== candidate._id && c.state === "kept");
     const state = duplicate ? "duplicate" : a.domain ? "kept" : "rejected";
     const kept = prior.find((c) => c._id !== candidate._id && c.state === "kept");
@@ -254,17 +261,13 @@ export const resolved = internalMutation({
       await addStagedBatch(ctx, { jobId: run.jobId, source: `tam_investigation:${run._id}`, accounts: [{ name: kept.name, domain: kept.domain!, discoverySources: sources, existing: false }], contacts: [] });
     }
     if (state === "kept") {
-      const staged = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", run!.jobId)).unique();
+      const staged = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", run.jobId)).unique();
       if (staged?.state !== "collecting") { await finish(ctx, run, "failed", "The staged review was discarded. Unused credits were returned."); return; }
-      if (run.spentCredits + CREDIT_RATES.tamCompany > run.capCredits) { await finish(ctx, run, "paused_at_cap", "The credit cap was reached. Increase the cap and continue to keep more companies."); return; }
-      if (!run.reservation?.remaining) {
-        if (run.reservation) await settleHold(ctx, { ref: run.reservation.ref, chargeMicro: 0 });
-        if (!(await reserve(ctx, run, Math.min(100, run.capCredits - run.spentCredits)))) { await finish(ctx, run, "paused_at_cap", "The workspace needs more credits to continue. Results so far are saved."); return; }
-        run = (await ctx.db.get(run._id))!;
-      }
-      await chargeHeldCredits(ctx, { holdRef: run.reservation!.ref, ref: `tam:${candidate._id}`, amountMicro: CREDIT_RATES.tamCompany * MICRO, note: `Map my market kept ${candidate.name}` });
+      const { reservation } = run;
+      if (!reservation || reservation.remaining < CREDIT_RATES.tamCompany) throw new Error("No credit was set aside for this company.");
+      await chargeHeldCredits(ctx, { holdRef: reservation.ref, ref: `tam:${candidate._id}`, amountMicro: CREDIT_RATES.tamCompany * MICRO, note: `Map my market kept ${candidate.name}` });
       await addStagedBatch(ctx, { jobId: run.jobId, source: `tam_investigation:${run._id}`, accounts: [{ name: candidate.name, domain: a.domain!, ...(candidate.linkedinUrl ? { linkedinUrl: candidate.linkedinUrl } : {}), discoverySources: candidate.sources, existing: false }], contacts: [] });
-      await ctx.db.patch(run._id, { spentCredits: run.spentCredits + CREDIT_RATES.tamCompany, reservation: { ref: run.reservation!.ref, remaining: run.reservation!.remaining - CREDIT_RATES.tamCompany } });
+      await ctx.db.patch(run._id, { spentCredits: run.spentCredits + CREDIT_RATES.tamCompany, reservation: { ref: reservation.ref, remaining: reservation.remaining - CREDIT_RATES.tamCompany } });
       await ctx.runMutation(internal.companyWebFacts.readAndEnsure, { domain: a.domain!, orgId: run.orgId, refresh: true });
     }
     await ctx.db.patch(candidate._id, { state, ...(a.domain ? { domain: a.domain, keys: candidateKeys({ ...candidate, domain: a.domain }) } : {}), ...(state === "kept" ? {} : { reason: duplicate ? "Already found in this run or workspace" : a.reason ?? "No confirmed website" }) });

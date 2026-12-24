@@ -17,6 +17,7 @@ export function FirstSyncModal() {
 
   const candidate = syncRuns?.find((run) => {
     if ((run.provider !== "hubspot" && run.provider !== "salesforce") || run.trigger !== "oauth") return false;
+    if (!workspace?.[run.provider]?.isActive || syncRuns.find((other) => other.provider === run.provider) !== run) return false;
     return run.status === "in_progress" || Boolean(run.finishedAt);
   });
   const candidateProvider =
@@ -28,7 +29,7 @@ export function FirstSyncModal() {
   const run = hasPriorFinishedRun === false ? candidate : undefined;
   const summary = useQuery(
     api.healthSnapshots.forSync,
-    run?.finishedAt ? { syncRunId: run._id } : "skip",
+    run?.finishedAt && run.status !== "error" ? { syncRunId: run._id } : "skip",
   );
   const storageKey = run ? `fsgtm:first-sync:${run.provider}:${run._id}` : null;
   const show = Boolean(
@@ -42,6 +43,9 @@ export function FirstSyncModal() {
   const displayName =
     run.provider === "hubspot" ? (workspace?.hubspot?.displayName ?? "HubSpot") : (workspace?.salesforce?.displayName ?? "Salesforce");
   const failed = run.status === "error";
+  const partial = run.status === "partial";
+  const syncing = run.status === "in_progress";
+  const status = { in_progress: "Syncing", success: "Sync complete", error: "Sync failed", partial: "Partial sync" };
 
   function dismiss() {
     if (!storageKey) return;
@@ -50,15 +54,22 @@ export function FirstSyncModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/95 p-6 backdrop-blur">
-      <div className="w-full max-w-2xl rounded-2xl border border-border bg-card p-8 shadow-2xl">
-        <div className={cn("eyebrow", failed ? "text-destructive" : "text-primary")}>
-          {failed ? "CRM sync failed" : "CRM connected"}
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-background/95 p-3 sm:p-6 backdrop-blur">
+      <div className="m-auto w-full max-w-2xl rounded-2xl border border-border bg-card p-4 sm:p-8 shadow-2xl">
+        <div className={cn("eyebrow", failed ? "text-destructive" : partial ? "text-warning" : "text-primary")}>
+          {status[run.status]}
         </div>
-        <h1 className="mt-3 text-3xl font-bold">
-          {failed ? `${displayName} needs another sync attempt` : `Analyzing ${displayName} for opportunities`}
+        <h1 className="mt-3 break-words text-2xl font-bold sm:text-3xl">
+          {displayName}
         </h1>
-        {failed && <p className="mt-3 text-muted-foreground">The connection is saved. Fix the error below, then sync again.</p>}
+        {(run.status === "success" || partial) && run.provider === "hubspot" && run.counts && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            HubSpot records synced · Companies {run.counts.accounts} · Contacts {run.counts.contacts} · Deals {run.counts.deals}
+            <br />Companies that share a domain can appear as one account in Canon.
+          </p>
+        )}
+        {partial && <p className="mt-3 text-sm text-warning">{run.error ?? "Some records could not be synced."}</p>}
+        {failed && <p className="mt-3 text-muted-foreground">The connection is saved. Check the details below, then open sync settings and choose Sync now.</p>}
         <div className="mt-6 rounded-xl border border-border bg-background/60 p-4">
           {run.status === "in_progress" ? (
             <>
@@ -82,7 +93,7 @@ export function FirstSyncModal() {
           ) : summary && !summary.complete ? (
             <p className="text-sm text-muted-foreground">{summary.message}</p>
           ) : !summary ? (
-            <p className="text-sm text-muted-foreground">Sync complete. Health results are not available yet.</p>
+            <p className="text-sm text-muted-foreground">Health results are not available yet.</p>
           ) : summary.findings > 0 ? (
             <div>
               <div className="text-4xl font-bold">{summary.findings}</div>
@@ -91,20 +102,20 @@ export function FirstSyncModal() {
               </p>
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">Sync complete. Your {displayName} accounts are ready to explore.</p>
+            <p className="text-sm text-muted-foreground">Your accounts are ready to explore.</p>
           )}
-          {summary?.complete && summary.notes?.map(note => <p key={note} className="mt-2 text-sm text-muted-foreground">{note}</p>)}
+          {!partial && summary?.complete && summary.notes?.map(note => <p key={note} className="mt-2 text-sm text-muted-foreground">{note}</p>)}
         </div>
-        <div className="mt-6 flex justify-end gap-3">
+        <div className="mt-6 flex flex-wrap justify-end gap-3">
           <button onClick={dismiss} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-muted">Dismiss</button>
           <button
             onClick={() => {
-              dismiss();
-              window.location.href = "/dashboard/accounts";
+              if (!syncing) dismiss();
+              window.location.href = failed || syncing ? `/dashboard/integrations/${run.provider}` : "/dashboard/accounts";
             }}
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
           >
-            Explore accounts
+            {failed ? "Open sync settings" : syncing ? "View sync progress" : "Explore accounts"}
           </button>
         </div>
       </div>

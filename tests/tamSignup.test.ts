@@ -105,7 +105,8 @@ test("signup starts without a click, reserves remaining free balance and never e
   const resolving = { ...ctx, runMutation: async () => null };
   await m["tamInvestigations.ts"].resolved.handler(resolving, { investigationId: id, candidateId, step: 0, domain: "shop.example" });
   const other = await db.insert("tamCandidates", { investigationId: id, orgId: "org", name: "Other shop", state: "found", keys: {}, sources: [] });
-  await m["tamInvestigations.ts"].resolved.handler(resolving, { investigationId: id, candidateId: other, step: 1, domain: "other.example" });
+  await assert.rejects(m["tamInvestigations.ts"].resolved.handler(resolving, { investigationId: id, candidateId: other, step: 1, domain: "other.example" }), /No credit was set aside/);
+  assert.equal(await m["tamInvestigations.ts"].fund.handler(ctx, { investigationId: id, step: 1 }), false);
   assert.deepEqual([(await db.get(id))!.status, (await db.get(id))!.spentCredits, (await db.get("org"))!.creditBalanceMicro], ["paused_at_cap", 1, 1000 * MICRO]);
   const [review] = db.rows("stagedRuns");
   const before = Date.now();

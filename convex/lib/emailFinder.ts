@@ -1,4 +1,5 @@
-import { paidCallsAllowed, tregCall, TregRefusal, type TregMeta, type TregReceipt } from "./treg.ts";
+import { ConvexError } from "convex/values";
+import { paidCallsAllowed, tregCall, type TregMeta, type TregReceipt } from "./treg.ts";
 
 /** Work email for one contact, on demand (when a rep acts on the contact). */
 export type EmailResult = {
@@ -24,13 +25,16 @@ const VERIFY_COST_USD = 0.00178;
 const CATCH_ALL_COST_USD = 0.004;
 /** The most one Hunter hit may cost. */
 export const HUNTER_COST_USD = 0.25;
+/** What one person found by getleadsio costs; a miss is free. treg refuses the call when the ceiling is lower, so a price rise shows as refusals. */
+export const GETLEADS_COST_USD = 0.009;
 
 /**
- * Every address one lookup may verify: the learned pattern's guess, the free finder's answer, and Hunter's answer
+ * Every address one lookup may verify: the learned pattern's guess, getleadsio's answer, and Hunter's answer
  * unless Hunter called it valid. Each is checked at most once: MillionVerifier, then BounceBan on a catch-all.
  */
 export const EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES = 3;
 export const EMAIL_VERIFY_MAX_COST_USD = EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES * (VERIFY_COST_USD + CATCH_ALL_COST_USD);
+/** Leaves out GETLEADS_COST_USD: it would raise the smallest credit cap an automation may set, and stop saved rules that use today's. */
 export const EMAIL_LOOKUP_MAX_COST_USD = EMAIL_VERIFY_MAX_COST_USD + HUNTER_COST_USD;
 
 export type EmailStep = "free" | "paid" | "verify";
@@ -77,7 +81,7 @@ export async function verifyAddress(opts: {
 /**
  * Both on-demand email and company people use this waterfall:
  * 1. a domain with a learned pattern verifies that one guess (cheaper than any finder);
- * 2. the free finder (getleadsio), whose answer carries no verdict and is verified once;
+ * 2. getleadsio, which takes none of the workspace's paid hits ("free" below); its answer carries no verdict and is verified once;
  * 3. Hunter, billed only on a hit, whose own verdict stands: `valid` needs no check, `accept_all` goes straight to
  *    BounceBan, and an answer without one is verified once.
  * Only a valid address is returned; an unresolved catch-all is never saved (docs/credits.md). There is no sweep over
@@ -128,22 +132,30 @@ export async function findVerifiedWorkEmail(opts: {
     if (result.emailStatus === "valid") { await opts.learn(known.pattern); return { ...result, email: known.email }; }
   }
 
+  let unverified: unknown;
   if (await opts.allowFreeFinder()) {
     await opts.beforeCall?.("free");
     const timeoutMs = timeout();
     let found: EmailResult | null = null;
-    try { found = await findWorkEmailViaGetleads({ ...opts, timeoutMs }); }
+    // What treg charged, known before the answer is read: an answer that breaks off is still on the record at its cost.
+    const billed: { receipt: TregReceipt } = { receipt: { status: 0, callId: null, costMicro: 0 } };
+    try { found = await findWorkEmailViaGetleads({ ...opts, timeoutMs, onResponse: async (r) => { billed.receipt = { ...r, costMicro: r.costMicro ?? 0 }; } }); }
     catch (error) {
-      // The outage is on the record as a $0 miss, not lost; the paid finder can still answer.
+      // The failed call is on the record as a miss, not lost; the paid finder can still answer.
       console.warn(error instanceof Error ? error.message.slice(0, 200) : "getleadsio email lookup failed");
-      await opts.receipt(GETLEADS_EMAIL_ENDPOINT, { status: error instanceof TregRefusal ? error.status : 0, callId: error instanceof TregRefusal ? error.callId : null, costMicro: 0 }, false);
+      await opts.receipt(GETLEADS_EMAIL_ENDPOINT, billed.receipt, false);
     }
     if (found) {
       await opts.receipt(GETLEADS_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
       if (found.email) {
-        const result = await check(found.email);
+        const result = await check(found.email).catch((error: unknown) => {
+          // A refusal to go on (ConvexError) ends the lookup. A verifier outage doesn't: Hunter brings its own verdict.
+          if (error instanceof ConvexError) throw error;
+          unverified = error;
+          return null;
+        });
         // Anything short of valid goes on to Hunter, which bills only on a hit.
-        if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email }; }
+        if (result?.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email }; }
       }
     }
   }
@@ -154,12 +166,17 @@ export async function findVerifiedWorkEmail(opts: {
     await opts.receipt(TREG_EMAIL_ENDPOINT, { status: 200, callId: found.callId ?? null, costMicro: found.costMicro }, Boolean(found.email));
     if (found.email) {
       // A live verdict from this lookup outranks Hunter's stored one: an address just rejected is never returned as valid.
-      const result: VerifiedEmail = verdicts.get(found.email) ?? (found.verdict === "valid"
+      // MillionVerifier not knowing the address rejects nothing.
+      const live = verdicts.get(found.email);
+      const unknown = live?.emailStatus === "not_checked" && live.provider === "treg:millionverifier";
+      const result: VerifiedEmail = (unknown ? undefined : live) ?? (found.verdict === "valid"
         ? { email: found.email, emailStatus: "valid", provider: "treg:hunter", ...(found.callId ? { callId: found.callId } : {}) }
         : await check(found.email, found.verdict === "catch_all"));
       if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email, provider: "treg:hunter", paid: true }; }
     }
   }
+  // An address nobody could check is no miss: the caller tries again sooner.
+  if (unverified) throw unverified;
   return { email: null, emailStatus: pending && opts.beforeCall ? "not_checked" : catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };
 }
 
@@ -210,8 +227,8 @@ export const GETLEADS_EMAIL_ENDPOINT = "getleadsio.people.enrich.from_person";
 
 /**
  * The same lookup through getleadsio's person enrich: name + domain -> work
- * email. treg bills it at $0 (sent with a $0 ceiling), though each hit spends
- * one of treg's own getleadsio credits, so callers cap it per day.
+ * email. Billed when it finds the person, even without an address, at about a
+ * third of Hunter's price; callers cap the lookups per day.
  */
 export async function findWorkEmailViaGetleads(opts: {
   token: string;
@@ -221,22 +238,26 @@ export async function findWorkEmailViaGetleads(opts: {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  onResponse?: (receipt: TregReceipt) => Promise<void>;
 }): Promise<EmailResult> {
   const name = splitFullName(opts.fullName);
-  const meter = { provider: "treg:getleadsio" as const, costMicro: 0 };
-  if (!name) return { email: null, status: "not_found", ...meter };
+  const provider = "treg:getleadsio" as const;
+  if (!name) return { email: null, status: "not_found", provider, costMicro: 0 };
   const res = await tregCall({
     token: opts.token,
     endpoint: GETLEADS_EMAIL_ENDPOINT,
     body: { items: [{ first_name: name.first, last_name: name.last, email_domain: opts.domain }] },
     meta: opts.meta,
-    free: true,
+    maxCostUsd: GETLEADS_COST_USD,
     baseUrl: opts.baseUrl,
     fetchImpl: opts.fetchImpl,
     timeoutMs: opts.timeoutMs,
+    onResponse: opts.onResponse,
   });
   if (res.status !== 200) throw new Error(`getleadsio email lookup failed: HTTP ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
-  const hit = (res.body as { results?: Array<{ success?: boolean; email?: unknown }> } | null)?.results?.[0];
-  const email = hit?.success && typeof hit.email === "string" && hit.email.includes("@") ? hit.email.toLowerCase() : null;
-  return { email, status: email ? "found" : "not_found", ...meter, ...(res.callId ? { callId: res.callId } : {}) };
+  const hit = (res.body as { results?: Array<{ success?: boolean; email?: unknown; data?: { work_email?: unknown } | null }> } | null)?.results?.[0];
+  // The catalog's answer has `data.work_email`; answers in October 2026 had `email` on the result itself.
+  const raw = hit?.success ? hit.data?.work_email ?? hit.email : null;
+  const email = typeof raw === "string" && raw.includes("@") ? raw.toLowerCase() : null;
+  return { email, status: email ? "found" : "not_found", provider, costMicro: res.costMicro ?? 0, ...(res.callId ? { callId: res.callId } : {}) };
 }

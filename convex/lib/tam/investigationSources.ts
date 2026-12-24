@@ -34,6 +34,11 @@ export function employerRows(people: readonly { title?: string; company: { name?
     return [{ ...company, keys: candidateKeys(company) }];
   });
 }
+/** The page in crawl4ai.web.scrape's answer, `{ data: { html, final_url } }`, unless it led to a site that allows no automated reads. */
+export function crawledPage(body: unknown, url: string): { text: string; finalUrl: string } | null {
+  const data = object(object(body).data), text = string(data.html), finalUrl = string(data.final_url) ?? url;
+  return text && catalogAllowsFetch(finalUrl) ? { text, finalUrl } : null;
+}
 export function mapsWebsites(body: unknown): string[] {
   const places = object(object(body).output).places;
   return Array.isArray(places) ? places.slice(0, 5).flatMap((row) => { const domain = rootDomain(string(object(row).website)); return domain ? [domain] : []; }) : [];

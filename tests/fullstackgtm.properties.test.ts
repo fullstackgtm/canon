@@ -816,7 +816,7 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
       const guesses = emailGuesses("Jane Brown", "paving.example").map((g) => g.email);
       const addresses = [...guesses, "jb@paving.example"];
       const known = tc.draw(gs.sampledFrom([...EMAIL_PATTERNS, "none"]));
-      const mv = new Map(addresses.map((a) => [a, tc.draw(gs.sampledFrom(["ok", "invalid", "catch_all"]))]));
+      const mv = new Map(addresses.map((a) => [a, tc.draw(gs.sampledFrom(["ok", "invalid", "catch_all", "unknown"]))]));
       const bb = new Map(addresses.map((a) => [a, tc.draw(gs.sampledFrom(["deliverable", "undeliverable"]))]));
       const getleads = tc.draw(gs.sampledFrom(["down", "miss", ...addresses]));
       const hunter = tc.draw(gs.sampledFrom(["miss", ...addresses]));
@@ -830,7 +830,8 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
         calls.push({ endpoint, email });
         if (endpoint.startsWith("millionverifier")) { spentUsd += 0.00178; return Response.json({ result: mv.get(email) }); }
         if (endpoint.startsWith("bounceban")) { spentUsd += 0.004; return Response.json({ status: "success", result: bb.get(email) }); }
-        if (endpoint.startsWith("getleadsio")) return getleads === "down" ? new Response("down", { status: 503 }) : Response.json({ results: [getleads === "miss" ? { success: false } : { success: true, email: getleads }] });
+        if (endpoint.startsWith("getleadsio") && addresses.includes(getleads)) spentUsd += 0.009;
+        if (endpoint.startsWith("getleadsio")) return getleads === "down" ? new Response("down", { status: 503 }) : Response.json({ results: [getleads === "miss" ? { success: false } : { success: true, data: { work_email: getleads } }] });
         if (hunter === "miss") return Response.json({}, { status: 404 });
         spentUsd += 0.0245;
         return Response.json({ data: { email: hunter, verification: hunterStatus === "none" ? null : { status: hunterStatus } } });
@@ -860,7 +861,7 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
       const hit = admitted.includes("paid") && hunter !== "miss" && hunterStatus !== "invalid";
       const used = (prefix: string) => db.rows("moduleRateLimits").find(r => String(r.key).startsWith(prefix))?.count ?? 0;
       assert.equal(used("lookup:month:"), Number(hit));
-      assert.equal(used("lookup:shared:"), Number(hit) * 25 + (calls.some(c => c.email) ? 2 : 0));
+      assert.equal(used("lookup:shared:"), Number(hit) * 25 + (calls.some(c => c.email) ? 2 : 0) + Number(admitted.includes("free")));
       assert.equal(db.rows("emailLookups")[0]?.count ?? 0, Number(calls.length > 0));
       const verified = calls.filter((c) => c.endpoint.startsWith("millionverifier")).map((c) => c.email);
       assert.ok(verified.length <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
@@ -869,7 +870,7 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
       assert.equal(new Set(resolved).size, resolved.length, "an address goes to BounceBan once per lookup");
       assert.ok(new Set([...verified, ...resolved]).size <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
       if (result.email) {
-        const live = verified.includes(result.email) ? (mv.get(result.email) === "ok" || (mv.get(result.email) === "catch_all" && bb.get(result.email) === "deliverable")) : resolved.includes(result.email) ? bb.get(result.email) === "deliverable" : true;
+        const live = verified.includes(result.email) ? (mv.get(result.email) === "ok" || (mv.get(result.email) === "unknown" && hunter === result.email && hunterStatus === "valid") || (mv.get(result.email) === "catch_all" && bb.get(result.email) === "deliverable")) : resolved.includes(result.email) ? bb.get(result.email) === "deliverable" : true;
         assert.ok(live, "an address a verifier rejected in this lookup is never returned");
       } else assert.deepEqual(learned, [], "nothing is learned from a lookup that found nothing");
       const hunterCatchAll = calls.some((c) => c.endpoint.startsWith("hunter")) && hunterStatus === "accept_all" ? hunter : null;
