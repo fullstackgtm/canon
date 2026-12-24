@@ -10,6 +10,7 @@ import { apply } from "../../recipes/md/edit.ts";
 import { isCustomObjectName } from "../../modules/kernel/reportLanguage.ts";
 import { add, nearest } from "../../modules/kernel/layers.ts";
 import { conflictsIn, merge3, resolveConflict } from "../../recipes/merge.ts";
+import { roleLayer, roleLayers, teamKey, type SharedLayer } from "./sharedPageLayers";
 
 export type PageTarget = { point: string; key: string };
 export const objectForTarget = (target: PageTarget) => target.point === "workspace.pages" ? target.key : target.point.split(".")[0];
@@ -26,27 +27,7 @@ export const ownLayers = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">) => ctx.
 export const ownLayer = (ctx: Pick<QueryCtx, "db">, user: Doc<"users">, target: PageTarget) => ctx.db.query("pageLayers")
   .withIndex("by_orgId_and_userId_and_target_point_and_target_key", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("target.point", target.point).eq("target.key", target.key)).unique();
 
-/**
- * A version some members share is a `rolePageLayers` row: a role's under the role's key, a team's under `team:<id>`,
- * which no role key can be. Canon's order is workspace, role, team, person (modules/kernel/layers.ts).
- */
-export type SharedLayer = Doc<"rolePageLayers">;
-const TEAM = "team:";
-export const teamKey = (id: Id<"teamGroups">) => `${TEAM}${id}`;
-export const teamOfKey = (key: string) => (key.startsWith(TEAM) ? (key.slice(TEAM.length) as Id<"teamGroups">) : null);
-
-export const MAX_ROLE_PAGES = 20;
-/** Team versions one workspace keeps, over all its teams, so a page read stays small however many teams a person is in. */
-export const MAX_TEAM_PAGES = 40;
 const TEAMS_READ = 100;
-export const roleLayers = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, roleKey: string) => ctx.db.query("rolePageLayers")
-  .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).eq("roleKey", roleKey)).take(MAX_ROLE_PAGES);
-export const roleLayer = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">, roleKey: string, target: PageTarget) => ctx.db.query("rolePageLayers")
-  .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).eq("roleKey", roleKey).eq("target.point", target.point).eq("target.key", target.key)).unique();
-
-export const teamLayers = (ctx: Pick<QueryCtx, "db">, orgId: Id<"organizations">) => ctx.db.query("rolePageLayers")
-  .withIndex("by_orgId_and_roleKey_and_target_point_and_target_key", (q) => q.eq("orgId", orgId).gte("roleKey", TEAM).lt("roleKey", "team;")).take(MAX_TEAM_PAGES);
-
 type Viewer = Pick<Doc<"users">, "_id" | "orgId" | "role">;
 /** The teams a person is in or leads, by name: the order in which one team's version of a page wins over another's. */
 async function viewerTeams(ctx: Pick<QueryCtx, "db">, user: Viewer) {

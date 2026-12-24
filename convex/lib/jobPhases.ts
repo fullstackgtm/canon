@@ -1,3 +1,4 @@
+import type { Doc } from "../_generated/dataModel";
 import { MICRO } from "./creditPacks.ts";
 
 /** A population job's progress, as the tray and the Runs tab draw it. */
@@ -69,3 +70,6 @@ export function phasesOf(c: Record<string, number>, now: number, final?: "comple
   }
   return phases;
 }
+
+/** Population jobs: the ones the fill capacity checks count (other kinds are reads, not fills). */
+export const isFillJob = (job: Pick<Doc<"backgroundJobs">, "kind">) => job.kind === "contact_sweep";

@@ -73,6 +73,6 @@ test("W6: what Convex still sends the record service's POST records/edit, by nam
 
 test("the fake client's records/edit takes exactly the fields the record service's does (S7)", async () => {
   const { EDITABLE_FIELDS } = await import("../services/record-service/src/contract.ts");
-  const { RECORDS_EDIT_FIELDS } = await import("../convex/lib/recordContract.ts");
+  const { RECORDS_EDIT_FIELDS } = await import("../convex/lib/recordEditFields.ts");
   for (const object of ["account", "contact"] as const) assert.deepEqual([...RECORDS_EDIT_FIELDS[object]].sort(), [...EDITABLE_FIELDS[object]].sort(), object);
 });

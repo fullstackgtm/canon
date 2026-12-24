@@ -75,7 +75,7 @@ const modelSchema = z.object({
   qualification: z.array(z.object({ key: z.string().max(80), status: z.enum(["established", "partial", "missing", "unknown"]), text: z.string().max(2000), sources: z.array(sourceSchema).max(6) })).max(50),
   concerns: z.array(z.object({ key: z.string().min(1).max(100), kind: z.enum(["objection", "risk"]), title: z.string().max(200), text: z.string().max(1000), raisedBy: z.string().max(200), sources: z.array(sourceSchema).max(6) })).max(30),
 });
-export const stateOutputSchema = z.toJSONSchema(modelSchema);
+export const stateOutputSchema = () => z.toJSONSchema(modelSchema);
 const stageKey = (s: string) => normalizeQuote(s).toLowerCase().replace(/[\s_-]+/g, " ");
 export const stageMismatch = (label: string, crmStage: string | null) => stageKey(label) !== stageKey(crmStage ?? "");
 export const normalizeQuote = (s: string) => s.replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();

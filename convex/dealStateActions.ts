@@ -81,7 +81,7 @@ export const run = internalAction({
       if (!plane?.canEdit || !caller || !may(caller.access, "deal", "edit")) throw new ConvexError("Deal access changed");
       const llm = await resolveLlm(ctx, userId);
       if (!llm) throw new ConvexError("Connect ChatGPT under Integrations to regenerate deal state.");
-      const raw = await forcedToolCall(statePrompt(args.framework, args.sources, args.coverage, plane.state?.concerns ?? [], args.terms ?? []), "record_deal_state", stateOutputSchema, llm.model ?? DEFAULT_MODELS[llm.provider], llm);
+      const raw = await forcedToolCall(statePrompt(args.framework, args.sources, args.coverage, plane.state?.concerns ?? [], args.terms ?? []), "record_deal_state", stateOutputSchema(), llm.model ?? DEFAULT_MODELS[llm.provider], llm);
       const state = verifiedState(raw, args.framework, args.sources, args.coverage, args.crmStage, Date.now(), args.terms ?? []);
       await ctx.runMutation(internal.dealState.finish, { orgId, streamId, startedAt, inputHash, state, readKeys: args.sources.filter((s) => s.text).map(sourceKey) });
     } catch (cause) {

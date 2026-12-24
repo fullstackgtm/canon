@@ -10,7 +10,8 @@ import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { GithubAppError, appConfig, authorizeUrl, installUrl, installationAccount, installationRepos, requireAppConfig, userInstallations } from "./lib/githubApp";
 import { isDevAuthBypassEnabled } from "./lib";
-import { callerOf, mayDecide, requireDecider } from "./recipes";
+import { callerOf, mayDecide } from "./lib/recipeCaller";
+import { requireDecider } from "./recipes";
 
 const STATE_TTL_MS = 10 * 60_000;
 const CONNECTIONS_SHOWN = 20;

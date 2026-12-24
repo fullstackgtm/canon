@@ -9,7 +9,7 @@ import { hiddenFields, lockedFields, may, type Access, type RecordOp } from "../
 import { builderOwns } from "./fieldBuilder.ts";
 import { ICP_FIELDS, isRegisterObject, registerListDef } from "./listSpec.ts";
 import { plainObjectDef, type ObjectDef, type PicklistOption, type ResolvedObjectDef } from "./registry.ts";
-import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS } from "../recordContract.ts";
+import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS } from "../recordEditFields.ts";
 import { isStandardEditField } from "../canon/partyLedger.ts";
 import { LEDGER_OBJECTS } from "./write.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";

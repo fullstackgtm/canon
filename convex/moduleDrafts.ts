@@ -8,7 +8,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { callerOf, mayDecide } from "./recipes";
+import { callerOf, mayDecide } from "./lib/recipeCaller";
 import { consentArgs, draftsRun, localModule, planBase, previewOf, storeFetched, type Installed } from "./modules";
 import { reserveDaily } from "./lib/spendLimits";
 import { runModuleCall } from "./lib/recipeRuntime";

@@ -66,7 +66,7 @@ import type {
   GetResponse,
   UpsertResponse,
 } from "./lib/recordContract";
-import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS, editRequestKey, reusedEditKeyMessage } from "./lib/recordContract";
+import { EDITABLE_ACCOUNT_FIELDS, EDITABLE_CONTACT_FIELDS, editRequestKey, reusedEditKeyMessage } from "./lib/recordEditFields";
 import { BULK_MAX } from "./lib/objects/views";
 import { upsertAccount, upsertContact } from "./lib/objects/createArgs";
 import { admitRegisterIds } from "./lib/recordReferences";

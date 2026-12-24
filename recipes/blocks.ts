@@ -170,19 +170,23 @@ function headingSchema(id: string, parts?: readonly string[]) {
   });
 }
 
-/** Pure call sites let play-runtime bundles omit the editor schemas and catalog metadata. */
+/**
+ * Pure call sites let play-runtime bundles omit the editor schemas and catalog metadata. `props` is built when first
+ * read, not as the file loads (docs/dev-loop.md, "What a Convex query loads"); a spread of a block reads it.
+ */
 function block<const I extends string, const G extends string, const O extends Partial<Record<PageKind, number>>>(
   id: I, group: G, objects: O, title: string, purpose: string, parts?: readonly string[], asQuery?: Partial<Record<PageKind, DataQuery>>,
 ) {
   const actions = Object.entries(ACTION_CATALOG).flatMap(([action, spec]) => Object.entries(spec.hosts).flatMap(([object, hosts]) =>
     Object.keys(hosts).filter((host) => host === id || PANELS[host as keyof typeof PANELS] === id).map((host) => ({ id: action as keyof typeof ACTION_CATALOG, object: object as PageKind, host })),
   ));
-  return { id, group, objects, title, purpose, parts, asQuery, actions, props: headingSchema(id, parts) };
+  let props: ReturnType<typeof headingSchema> | undefined;
+  return { id, group, objects, title, purpose, parts, asQuery, actions, get props() { return (props ??= headingSchema(id, parts)); } };
 }
 
 function dataObjects(rank: number) { return { deal: rank, account: rank, contact: rank, workspace: rank }; }
 function dataBlock<K extends keyof typeof DATA_QUERIES, const O extends Partial<Record<PageKind, number>>>(id: K, title: string, objects: O) {
-  return { ...block(id, "data", objects, title, "Read records through a declarative query."), query: DATA_QUERIES[id] };
+  return Object.assign(block(id, "data", objects, title, "Read records through a declarative query."), { query: DATA_QUERIES[id] });
 }
 
 /** The kernel actions a highlights or actionBar block can list by id, beside `method.<name>` methods. */
@@ -237,7 +241,7 @@ export type RecordProps<K extends RecordBlock = RecordBlock> = z.infer<typeof RE
 export const isRecordBlock = (id: string): id is RecordBlock => Object.hasOwn(RECORD_PROPS, id);
 
 function recordBlock<K extends RecordBlock, const O extends Partial<Record<PageKind, number>> = { deal: number; account: number; contact: number; custom: number }>(id: K, rank: number, title: string, purpose: string, objects?: O) {
-  return { ...block(id, "record", (objects ?? { deal: rank, account: rank, contact: rank, custom: rank }) as O, title, purpose), settings: RECORD_PROPS[id] };
+  return Object.assign(block(id, "record", (objects ?? { deal: rank, account: rank, contact: rank, custom: rank }) as O, title, purpose), { settings: RECORD_PROPS[id] });
 }
 
 /** Object ranks preserve the existing add-menu and grammar order, independently of catalog order. */

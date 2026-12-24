@@ -331,7 +331,7 @@ test("workflow context resolves personal markdown and refuses agents", async () 
   const context = await w.fn.workflowBases.handler(w.ctx, {});
   assert.equal(context.pages.find((p: { target: string }) => p.target === "contact").markdown, edit.markdown);
   assert.equal(context.pages.find((p: { target: string }) => p.target === "contact").layerRevision, 1);
-  const agent = loadConvex(["workspaceRecipes.ts"], { "recipes.ts": (real) => ({ ...real, callerOf: async () => ({ user, agent: { id: "agent" } }) }) });
+  const agent = loadConvex(["workspaceRecipes.ts"], { "lib/recipeCaller.ts": (real) => ({ ...real, callerOf: async () => ({ user, agent: { id: "agent" } }) }) });
   await assert.rejects(agent["workspaceRecipes.ts"].workflowBases.handler(w.ctx, {}), /Sign in/);
 });
 

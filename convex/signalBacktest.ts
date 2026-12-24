@@ -6,16 +6,19 @@ import { action, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireCap } from "./lib";
+import { requireCap } from "./lib";
 import { accessFor, unrestrictedUser } from "./permissions";
 import { principalClient } from "./records";
 import { rowsById } from "./associations";
 import type { Access } from "./lib/access";
 import { normalizeDomain } from "./lib/canon/identity";
 import {
-  backtest, dealOpenedAt, DEFAULT_STRONG, DEFAULT_WINDOW_DAYS, isSignalClass, signalClass, suggestedStrong,
+  backtest, dealOpenedAt, DEFAULT_WINDOW_DAYS, isSignalClass, signalClass, suggestedStrong,
   type BacktestDeal, type BacktestResult, type BacktestSighting, type SignalClass, type SignalSource,
 } from "./lib/signalBacktest";
+
+/** Read where every page loads it, under api.shell; here for the callers of this path. */
+export { strongSignals as strong } from "./shell";
 
 const DEAL_CAP = 4000;
 const DOMAIN_CAP = 600;
@@ -125,17 +128,6 @@ export const run = action({
       suggestedStrong: suggestedStrong(result),
       truncated: { deals: prepared.dealsTruncated, domains: domains.length > DOMAIN_CAP, observations: incomplete.length },
     };
-  },
-});
-
-/** The workspace's strong signal classes, or the default hypothesis when nobody has decided. A workspace setting: any member reads it. */
-export const strong = query({
-  args: {},
-  handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return { classes: DEFAULT_STRONG, decided: false };
-    const row = await ctx.db.query("signalPriorities").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).unique();
-    return row ? { classes: row.strongClasses.filter(isSignalClass), decided: true, decidedAt: row.decidedAt } : { classes: DEFAULT_STRONG, decided: false };
   },
 });
 

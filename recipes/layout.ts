@@ -104,11 +104,11 @@ export function completeTree(tree: LayoutTree | undefined, keys: readonly string
   if (tree) visit(tree);
   return { ...(tree ?? { kind: "stack", id: "root" }), children: [...(tree?.children ?? []), ...keys.filter((k) => !used.has(k)).map((section) => ({ section }))] };
 }
-export const LAYOUT_GRAMMAR = {
+export const layoutGrammar = () => ({
   containers: Object.fromEntries(Object.entries(CONTAINERS).map(([kind, schema]) => [kind, z.toJSONSchema(schema.strict())])),
   root: z.toJSONSchema(ROOT_PROPS),
   section: `${PAGE_COMPONENTS.join("|")}#nth`, indentation: 2,
-};
+});
 
 export const PAGE_STYLE_GUIDE = [
   'setPageStyle {object,style} replaces the page overrides (omit a key to inherit, or use {} to reset). Use density compact|comfortable, surface bordered|raised|flat, headerBand none|tinted|brand, and optional lowercase #rrggbb accent with at least 3:1 contrast on supported workspace surfaces (e.g. #0176d3).',

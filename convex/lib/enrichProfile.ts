@@ -140,7 +140,7 @@ export function readCompany(body: unknown): CompanyProfile | null {
 /** What a company's profile writes onto its account: standard fields it doesn't have yet, and its own columns. */
 export function companyPatch(c: CompanyProfile, has: { employees?: number | null; industry?: string | null; country?: string | null; linkedinUrl?: string | null }): EnrichPatch {
   const out: EnrichPatch = {};
-  // The account fields a person may edit (recordContract EDITABLE_ACCOUNT_FIELDS); the rest are the profile's columns.
+  // The account fields a person may edit (recordEditFields EDITABLE_ACCOUNT_FIELDS); the rest are the profile's columns.
   if (has.employees == null && c.employees != null) out.employees = c.employees;
   if (!has.industry && c.industry) out.industry = c.industry;
   if (!has.country && c.country) out.country = c.country;

@@ -45,7 +45,7 @@ import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/k
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
 import { fakeModel } from "./lib/modules/ai";
 import { fillStatus, MAX_RUNNING, runningFills } from "./lib/fillRecovery";
-import { isFillJob } from "./lib/runs";
+import { isFillJob } from "./lib/jobPhases";
 import { knowsExisting } from "./staging";
 import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
 import { allValuesOf } from "./lib/objects/registry";
@@ -369,22 +369,5 @@ export const directFill = query({
   },
 });
 
-/**
- * The workspace's latest fill, coarsely: the Accounts and Contacts pages reload
- * when it changes. The count moves in steps so a busy fill doesn't reload them
- * on every page of results.
- */
-export const fillTick = query({
-  args: {},
-  handler: async (ctx): Promise<string | null> => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return null;
-    // Reading an inbox is a job too, but fills nothing.
-    const job = (await ctx.db.query("backgroundJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(20)).find(isFillJob);
-    if (!job) return null;
-    // A fill held for review writes nothing to the lists until it is approved (its approval is a job of its own).
-    const staged = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", job._id)).unique();
-    if (staged) return `${job._id}:staged`;
-    return `${job._id}:${job.status}:${Math.floor((job.phases[0]?.count ?? 0) / 250)}`;
-  },
-});
+/** Read where every page loads it, under api.shell; here for the callers of this path. */
+export { fillTick } from "./shell";

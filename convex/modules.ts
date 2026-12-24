@@ -17,7 +17,6 @@ import { captureInstalledPackage, capturePackageState, moduleSource, continuatio
  */
 import { moduleRuntimeAvailable } from "./lib/integrationsAvailable.ts";
 
-import { reportsTakeover } from "../modules/kernel/reports.ts";
 import { stageHistoryReport } from "./lib/objects/stageHistory";
 import { readStageHistory } from "./stageHistory";
 import { logResearchFailure } from "./researchSessions";
@@ -32,11 +31,13 @@ import { executeCanonOperation } from "./lib/modules/canonOperations";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { CanonCallAuthorization } from "./lib/modules/scope";
 import { agentClientOf, isDevAuthBypassEnabled, requireUser, memberInOrg, storedAgentName } from "./lib";
-import { callerOf, mayDecide, requireDecider } from "./recipes";
+import { callerOf, mayDecide } from "./lib/recipeCaller";
+import { requireDecider } from "./recipes";
 import { accessFor, roleBasesOf, workspaceMembers } from "./permissions";
 import { baseRole } from "./lib/roles";
 import { openSource, parseSource, resolveSource, sameRepo, sourceText, type Connection, type PinnedSource, type SourceBases } from "./lib/recipeSources";
 import { orgConnections } from "./lib/recipes";
+import { autoUpgradeOf, linksOf, navOf, upgradeOf } from "./lib/modules/navRows";
 import { enabledModules, enablementRow, installedModule, isEnabled, manifestOf, packageRow, storePendingManifest, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
 import { assertOwnedPackageChange } from "./lib/modules/interfaceOwnership";
 import { moduleHeft } from "./lib/modules/heft";
@@ -58,7 +59,7 @@ import { FACTS_PROPOSE, grantableLabel, PROPOSAL_OPERATIONS, proposalArgsProblem
 import type { FactsProposeArgs } from "../modules/kernel/facts.ts";
 import { gateFacts, type FactProposalReceipt } from "./lib/modules/factProposals";
 import { admitProposalTargets } from "./canonGate";
-import { CANON_LABELS, CANON_READS, NAV_SLOTS, MAX_EXPORT_ROWS, MAX_PAGE_ROWS, MIN_AGGREGATE_OWNERS, MODULE_FILE, MODULE_MAX_BYTES, MODULE_STORED_MAX_BYTES, landingFor, matchPage, peopleFilterForms, moduleSlug, pagesOf, panelPath, pdfPagePath, parseModuleManifest, peopleExportProblems, type PeopleListAction, type PeopleFilterForm, type ActionRef, type Binding, type FormExpr, type ModuleManifest, type Node, type ObjectValidator, type PageDecl, type PageExpr, type Role, type NavIcon } from "../modules/kernel/manifest.ts";
+import { CANON_LABELS, CANON_READS, MAX_EXPORT_ROWS, MAX_PAGE_ROWS, MIN_AGGREGATE_OWNERS, MODULE_FILE, MODULE_MAX_BYTES, MODULE_STORED_MAX_BYTES, landingFor, matchPage, peopleFilterForms, moduleSlug, pagesOf, panelPath, pdfPagePath, parseModuleManifest, peopleExportProblems, type PeopleListAction, type PeopleFilterForm, type ActionRef, type Binding, type FormExpr, type ModuleManifest, type Node, type ObjectValidator, type PageDecl, type PageExpr, type Role } from "../modules/kernel/manifest.ts";
 import { currencyCode, dealBadges, fillPath, moneyDecimals, renderText, rowWhenHolds, toCsv, valueAt, type Doc as TextDoc } from "../modules/kernel/text.ts";
 import { base64, xlsx, type CellKind } from "../modules/kernel/xlsx.ts";
 import { joinDocs, pdf, type PdfDoc } from "../modules/kernel/pdf.ts";
@@ -74,7 +75,6 @@ import { choiceDescriptions, choiceLabels, coreOf, filesIn, humanName, isRecordR
 import { MODULE_EXAMPLES } from "../modules/examples/_examples.generated.ts";
 import { installShippedReports } from "./lib/modules/shippedReports";
 import { MODULE_IMPORTS, importsOf } from "./lib/modules/imports";
-import { examplesForOrg, neverHad } from "./moduleDefaults";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { accountNamesFor, type RecordClient } from "./lib/recordClient";
@@ -218,48 +218,8 @@ const personV = v.object({ orgId: v.id("organizations"), userId: v.id("users"), 
 /** Upgrade backfill batches: docs per mutation, and docs per migration call (each doc goes to the runtime and back). */
 const UPGRADE_BATCH = 200;
 const MIGRATE_BATCH = 100;
-
-/**
- * The module's nav entry, if it has pages. With a landing page per role, it opens the module's root, which lands each
- * on theirs. One that takes a place in the nav (NAV_SLOTS) carries its id, and the old URL that now opens the module.
- */
-const navOf = (m: ModuleManifest) => (m.nav ? {
-  label: m.nav.label, icon: m.nav.icon, section: m.nav.section, href: `/dashboard/m/${moduleSlug(m.id)}${typeof m.nav.landing === "string" ? `/${m.nav.landing}` : ""}`,
-  ...(m.nav.slot ? { id: m.nav.slot as string, legacy: NAV_SLOTS[m.nav.slot].href as string } : {}),
-} : null);
-/** The places in the nav where the module shows Canon's own page, each with the id workspace.nav hides it by. */
-const linksOf = (m: ModuleManifest) => (m.links ?? []).map((slot) => ({ id: slot as string, ...(NAV_SLOTS[slot] as { section: string; label: string; icon: NavIcon; href: string; badge?: "dueTasks" }) }));
-/** A pending upgrade as the Recipes row and canon_module show it: how far it is, or the doc that stopped it. */
-const upgradeOf = (pkg: Doc<"modulePackages">) => {
-  const p = pkg.pending;
-  if (!p) return null;
-  const cutover = p.phase === "cutover";
-  return {
-    version: p.version, done: p.done, step: p.step, steps: cutover ? (p.staged ?? []).length : p.work.length, error: p.error ?? null,
-    phase: cutover ? ("cutover" as const) : migrates(p.work) ? ("migrate" as const) : ("rebuild" as const),
-    collection: (cutover ? p.staged?.[p.step] : p.work[p.step]?.collection) ?? null,
-  };
-};
-
-const autoUpgradeOf = (pkg: Doc<"modulePackages">) => pkg.autoUpgrade?.version === pkg.version ? pkg.autoUpgrade : null;
-
-/** The modules on in the caller's workspace, for the nav and canon_module list. */
-export const list = query({
-  args: {},
-  handler: async (ctx) => {
-    const caller = await callerOf(ctx);
-    if (!caller) return [];
-    const on = (await enabledModules(ctx, caller.user.orgId)).filter(({ manifest }) => moduleRuntimeAvailable(manifest)).map(({ pkg, manifest: m }) => ({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: upgradeOf(pkg), reportsTakeover: reportsTakeover(pkg), autoUpgrade: autoUpgradeOf(pkg) }));
-    const waiting = [];
-    for (const { manifest: m } of await examplesForOrg(ctx, caller.user.orgId)) {
-      if (!moduleRuntimeAvailable(m)) continue;
-      if (!on.some((x) => x.moduleId === m.id) && (await neverHad(ctx, caller.user.orgId, m.id))) {
-        waiting.push({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: null, reportsTakeover: false, autoUpgrade: null });
-      }
-    }
-    return [...on, ...waiting];
-  },
-});
+/** Read where every page loads it, under api.shell.modules; here for the callers of this path. */
+export { modules as list } from "./shell";
 
 /**
  * The modules Canon ships (modules/examples/), as the Recipes page offers them: each with the version installed here,

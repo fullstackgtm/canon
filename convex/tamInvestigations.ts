@@ -17,6 +17,9 @@ import { catalogAllowsFetch } from "./lib/tam/sourceCatalog";
 import { paidCallsAllowed } from "./lib/treg";
 import { insertIcp } from "./icps";
 
+/** Read where every page loads it, under api.shell; here for the callers of this path. */
+export { signupBanner } from "./shell";
+
 const args = { investigationId: v.id("tamInvestigations") };
 async function manager(ctx: QueryCtx | MutationCtx) {
   const user = await requireCap(ctx, "imports.run");
@@ -40,18 +43,6 @@ export const read = query({
       candidates.push(...await ctx.db.query("tamCandidates").withIndex("by_investigationId_and_state", (q) => q.eq("investigationId", run._id).eq("state", state)).take(100 - candidates.length));
     }
     return { canMap: true, run: run ? { ...run, candidates } : null };
-  },
-});
-export const signupBanner = query({
-  args: {},
-  handler: async (ctx) => {
-    let user;
-    try { user = await manager(ctx); } catch { return null; }
-    const org = await ctx.db.get(user.orgId);
-    if (org?.signupInvestigation?.state !== "started") return null;
-    const run = await ctx.db.get(org.signupInvestigation.investigationId);
-    if (!run || run.orgId !== user.orgId) return null;
-    return { _id: run._id, status: run.status, sourceCount: run.plan.sources.length, kept: run.counts.kept, freeOnly: run.freeOnly, spentCredits: run.spentCredits };
   },
 });
 export const plan = mutation({

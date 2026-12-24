@@ -151,7 +151,8 @@ test("session edits survive findings, cached visitors do not inherit answers, an
   const user = { _id: "u", orgId: "org" };
   const loaded = loadConvex(["researchSessions.ts", "onboarding.ts"], {
     "moduleDefaults.ts": (r) => ({ ...r, applyStartingPlan: async () => {} }),
-    "recipes.ts": (r) => ({ ...r, mayDecide: () => true, requireDecider: async () => user }),
+    "recipes.ts": (r) => ({ ...r, requireDecider: async () => user }),
+    "lib/recipeCaller.ts": (r) => ({ ...r, mayDecide: () => true }),
     "lib.ts": (r) => ({
       ...r,
       requireUser: async () => user,

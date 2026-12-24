@@ -60,7 +60,7 @@ export type Fn = { file: string; name: string; kind: "query" | "mutation" | "act
 export type Entry = Fn & { ref: string; flaggedBy: string[]; judgedBy: string[] };
 
 type Body = { node: ts.Node; text: string };
-type Module = { file: string; source: ts.SourceFile; fns: Map<string, Fn & Body>; helpers: Map<string, Body>; imports: Map<string, { module: string; name: string }> };
+type Module = { file: string; source: ts.SourceFile; fns: Map<string, Fn & Body>; helpers: Map<string, Body>; imports: Map<string, { module: string; name: string }>; moved: Map<string, { module: string; name: string }> };
 
 function convexFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((f) => {
@@ -78,12 +78,16 @@ const KINDS: Record<string, [Fn["kind"], boolean]> = {
 function parse(path: string): Module {
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.ES2022, true);
   const file = relative(CONVEX, path).replace(/\.ts$/, "");
-  const mod: Module = { file, source, fns: new Map(), helpers: new Map(), imports: new Map() };
+  const mod: Module = { file, source, fns: new Map(), helpers: new Map(), imports: new Map(), moved: new Map() };
   for (const st of source.statements) {
     if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text.startsWith(".")) {
       const target = resolve(dirname(path), st.moduleSpecifier.text).replace(/\.ts$/, "");
       const named = st.importClause?.namedBindings;
       if (named && ts.isNamedImports(named)) for (const el of named.elements) mod.imports.set(el.name.text, { module: relative(CONVEX, target), name: (el.propertyName ?? el.name).text });
+    } else if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
+      // A path kept for older callers: the function lives in another file (`export { modules as list } from "./shell"`).
+      const target = resolve(dirname(path), st.moduleSpecifier.text).replace(/\.ts$/, "");
+      for (const el of st.exportClause.elements) mod.moved.set(el.name.text, { module: relative(CONVEX, target), name: (el.propertyName ?? el.name).text });
     } else if (ts.isFunctionDeclaration(st) && st.name && st.body) {
       mod.helpers.set(st.name.text, { node: st, text: st.getText(source) });
     } else if (ts.isVariableStatement(st)) {
@@ -146,6 +150,16 @@ function refsOf(body: Body, source: ts.SourceFile) {
   return out;
 }
 
+/** The function a reference like `recipes.list` names, in the file it lives in when that path re-exports it. */
+function functionAt(ref: string) {
+  const dot = ref.lastIndexOf(".");
+  const named = allModules().get(ref.slice(0, dot));
+  const moved = named?.moved.get(ref.slice(dot + 1));
+  const mod = moved ? allModules().get(moved.module) : named;
+  const name = moved?.name ?? ref.slice(dot + 1);
+  return { mod, name, fn: mod?.fns.get(name) };
+}
+
 /**
  * What a function does at its entry: its handler and the same-file helpers it
  * reaches, plus one hop into other modules (a helper it imports from another
@@ -177,10 +191,8 @@ function entry(start: Module, fn: Body) {
     }
     if (hop > 0) continue;
     for (const ref of r.fnRefs) {
-      const dot = ref.lastIndexOf(".");
-      const target = mods.get(ref.slice(0, dot));
-      const f = target?.fns.get(ref.slice(dot + 1));
-      if (target && f) stack.push({ m: target, key: `${target.file}#${ref.slice(dot + 1)}`, body: f, hop: 1 });
+      const { mod: target, fn: f, name } = functionAt(ref);
+      if (target && f) stack.push({ m: target, key: `${target.file}#${name}`, body: f, hop: 1 });
     }
   }
   return { text: texts.join("\n"), calls };
@@ -221,9 +233,7 @@ export function uncheckedHostedCalls() {
     for (const ref of refsOf({ node: source, text: source.text }, source).fnRefs) refs.add(ref);
   }
   return [...refs].sort().flatMap(ref => {
-    const dot = ref.lastIndexOf(".");
-    const mod = allModules().get(ref.slice(0, dot));
-    const fn = mod?.fns.get(ref.slice(dot + 1));
+    const { mod, fn } = functionAt(ref);
     if (!mod || !fn) return [ref];
     if (fn.kind === "query" || !fn.isPublic) return [];
     const { calls, text } = entry(mod, fn);

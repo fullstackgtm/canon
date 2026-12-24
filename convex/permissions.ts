@@ -18,7 +18,7 @@ import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
-import { roleLayers, teamKey } from "./lib/pageLayers";
+import { roleLayers, teamKey } from "./lib/sharedPageLayers";
 
 /** Teams one workspace reads for visibility; Settings refuses a team past it. */
 export const MAX_TEAMS = 100;

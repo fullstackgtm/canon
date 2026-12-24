@@ -2,19 +2,18 @@ import { can } from "./lib/capabilities";
 import { requireAuthBroker } from "./cliAuth";
 import { applyStartingPlan } from "./moduleDefaults";
 import { companyDomain } from "./lib/workspaceDomain";
-import { mayDecide, requireDecider } from "./recipes";
+import { mayDecide } from "./lib/recipeCaller";
+import { requireDecider } from "./recipes";
 import { rateLimitHit } from "./lib/rateLimit.ts";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { Icp } from "../engine/src/icp.ts";
 import { marketSegmentsValidator } from "./lib/segments/validator";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import {
   claimRedirect,
   decideClaim,
-  icpToWeights,
   newToken,
   normalizeDomain,
   RATE_LIMITS,
@@ -22,7 +21,6 @@ import {
   SESSION_CACHE_MS,
 } from "./lib/researchPipeline";
 import { integrationEnabled, isSelfHost } from "./lib/integrationsAvailable";
-import { defaultModel } from "../recipes/index.ts";
 import { buildStartingPlan, companyFindingValidator, teamShapeValidator, crmValue, sellersValue, evidenceValidator, type OnboardingAnswers } from "./lib/startingPlan";
 
 import { briefValidator } from "./lib/onboardingBrief";
@@ -30,6 +28,10 @@ import { createFromResearch } from "./offerings";
 import { accessFor } from "./permissions";
 import { may } from "./lib/access";
 import { researchAvailable, waitlistInput } from "./lib/researchAccess";
+import { resolvedPublicView } from "./researchView";
+
+/** Read where the lists load it, under api.researchView; here for the callers of this path. */
+export { forMyOrg } from "./researchView";
 
 const EXAMPLE_DOMAINS = ["linear.app", "notion.so", "hubspot.com"];
 const feedbackStep = v.union(v.literal("offer"), v.literal("buyers"), v.literal("market"), v.literal("team"), v.literal("plan"));
@@ -154,59 +156,6 @@ export const start = internalMutation({
   },
 });
 
-function fitWeightsOf(icp: unknown) {
-  if (!icp) return null;
-  try {
-    return icpToWeights(icp as Icp, defaultModel("scoring.fit"));
-  } catch {
-    return null;
-  }
-}
-
-function publicView(session: Doc<"researchSessions">) {
-  return {
-    token: session.token,
-    status: session.status,
-    domain: session.domain,
-    companyFinding: session.companyFinding ?? null,
-    brief: session.brief ?? null,
-    briefStatus: session.briefStatus ?? null,
-    waitlisted: Boolean(session.waitlistedAt),
-    invited: Boolean(session.invitedEmail),
-    companySummaryEdit: session.companySummaryEdit ?? null,
-    teamShape: session.teamShape ?? null,
-    onboardingAnswers: session.onboardingAnswers ?? {},
-    startingPlan: session.startingPlan ?? null,
-    planConfirmedAt: session.planConfirmedAt ?? null,
-    events: session.events ?? [],
-    icp: session.icp ?? null,
-    // The weights the record service scores with (icpToWeights), for explaining a fit; not stored.
-    fitWeights: fitWeightsOf(session.icp),
-    icpSource: session.icpSource ?? null,
-    icpNote: session.icpNote ?? null,
-    tamTotal: session.tamTotal ?? null,
-    // The TAM provider stopped at its per-search cap, so tamTotal is a floor.
-    tamSaturated: Boolean((session.filter as { saturated?: boolean } | undefined)?.saturated),
-    tamSource: (session.filter as { source?: string } | undefined)?.source ?? "pdl",
-    segments: session.segments ?? null,
-    preview: session.preview ?? null,
-    marketSegments: session.marketSegments ?? null,
-    error: session.error ?? null,
-    claimed: Boolean(session.claimedByOrgId),
-    completedCards: session.completedCards ?? [],
-    feedback: session.feedback ?? [],
-    importStatus: session.importStatus ?? null,
-    cached: Boolean(session.cachedFromToken),
-    createdAt: session.createdAt,
-  };
-}
-
-async function resolvedPublicView(ctx: QueryCtx, session: Doc<"researchSessions">) {
-  if (!session.briefSourceId) return publicView(session);
-  const source = await ctx.db.get(session.briefSourceId);
-  return publicView({ ...session, brief: source?.brief, briefStatus: source?.briefStatus ?? "unavailable" });
-}
-
 export const examples = query({
   args: {},
   handler: async (ctx) => {
@@ -244,28 +193,6 @@ export const get = query({
       .withIndex("by_token", (q) => q.eq("token", args.token))
       .first();
     return session && researchAvailable(session) ? resolvedPublicView(ctx, session) : null;
-  },
-});
-
-/** The caller org's most recent claimed session (drives the import banner). */
-export const forMyOrg = query({
-  args: {},
-  handler: async (ctx) => {
-    const user = await getCurrentUser(ctx);
-    if (!user) return null;
-    const session = await ctx.db
-      .query("researchSessions")
-      .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId))
-      .order("desc")
-      .first();
-    if (!session) return null;
-    return {
-      ...await resolvedPublicView(ctx, session),
-      importedAccounts: session.importedAccounts ?? null,
-      importError: session.importError ?? null,
-      contactsSampled: session.contactsSampled ?? null,
-      contactsNote: session.contactsNote ?? null,
-    };
   },
 });
 
