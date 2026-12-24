@@ -115,11 +115,10 @@ function LineText({ itemKey, text, userName, missing }: { itemKey: string; text:
 /** Why a logged reply shows no text. The inbox's owner gets the way to the setting that keeps it (docs/conversation-intake.md). */
 function ReplyTextNote({ to }: { to: string }) {
   const inbox = useQuery(api.emailAccounts.mine)?.accounts.find((a) => a.address === to);
-  if (inbox?.intake.on) return null;
   return (
     <div className="text-xs text-muted-foreground">
-      Canon doesn&apos;t keep the text of this email; it is in the mailbox.
-      {inbox && <> To see replies here, turn on <Link href="/dashboard/integrations/gmail" className="underline">Read my messages</Link>.</>}
+      Canon doesn&apos;t have the text of this email; it is in the mailbox.
+      {inbox && !inbox.intake.on && <> To see replies here, turn on <Link href="/dashboard/integrations/gmail" className="underline">Read my messages</Link>.</>}
     </div>
   );
 }

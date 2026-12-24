@@ -4561,7 +4561,8 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
               if ((to !== undefined) !== (col.link.ref !== undefined)) e.push(`${cat}.link: a deal, company or person link names its ref (ref), and only such a link does`);
               // A call's row may hold any field: its company or person id is the module's to give.
               else if (to === "deals" && col.link.ref !== undefined && (!binds[n.from]?.join?.includes(col.link.ref) || refOf(c?.schema.value[col.link.ref])?.to !== "deals")) e.push(`${cat}.link.ref names ${col.link.ref}, which is not a joined deal ref of ${n.from}`);
-              else if (to !== undefined && to !== "deals" && !calls && refOf(c?.schema.value[col.link.ref!])?.to !== to) e.push(`${cat}.link.ref names ${col.link.ref}, which is not a ${to} ref of ${n.from}`);
+              // A text field may hold the id too (a published interface can fix its type); what it holds is the module's to get right.
+              else if (to !== undefined && to !== "deals" && !calls && refOf(c?.schema.value[col.link.ref!])?.to !== to && c?.schema.value[col.link.ref!]?.fieldType.type !== "string") e.push(`${cat}.link.ref names ${col.link.ref}, which is not a ${to} ref or a text field of ${n.from}`);
             } else if (col.link) {
               const c = m.collections[view?.collection ?? ""];
               if (!binds[n.from]?.join?.includes(col.link.record) || refOf(c?.schema.value[col.link.record])?.to !== "deals") e.push(`${cat}.link.record names ${col.link.record}, which is not a joined deal ref of ${n.from}`);
