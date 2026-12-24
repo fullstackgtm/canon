@@ -1172,7 +1172,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       // A scan asks which version runs now. Its rechecks by id work the same on every version since 1.68.0.
       const version = await contractVersion(!automatic.ids);
       if (!version) throw new Error("Record service unavailable");
-      if (!atLeastVersion(version, "1.71.0")) throw new ConvexError("Automatic merges need record service 1.71.0 or newer. Nothing merged.");
+      const needed = automatic.ids ? "1.68.0" : "1.71.0";
+      if (!atLeastVersion(version, needed)) throw new ConvexError(`Automatic merges need record service ${needed} or newer.`);
       return call<AutomaticScan>(`${w(ws)}/register/contact/duplicates`, ws, { automatic }, true, undefined, "never");
     },
     async existingProfiles(ws, profiles) {

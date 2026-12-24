@@ -185,7 +185,9 @@ test("nothing merges before a list named it, and the lists follow the seven-day 
   assert.deepEqual(await night([], 1, 8), [0, undefined]);
   // Switched off and on again, a list whose date has passed starts over.
   assert.deepEqual(await night(rest), [0, 10]);
+  assert.equal(state().offset, 200);
   for (const enabled of [false, true]) await nightly.setEnabled.handler({ db }, { enabled });
+  assert.equal(state().offset, undefined);
   assert.deepEqual(await night(rest), [0, 10]);
   assert.equal(state().enabled, true);
 });
@@ -321,15 +323,7 @@ test("nightly scans reach later groups, protect late module references and revis
   let now = Date.now();
   let version = "1.70.0";
   const modules = loadConvex(["nightlyMerges.ts", "lib/recordClient.ts"], {
-    "records.ts": real => ({ ...real, clientFor: () => client.createHttpRecordClient({
-      baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
-        if (String(url).endsWith("/healthz")) return Response.json({ ok: true, version });
-        const { offset = 0, listed, ids } = JSON.parse(String(init?.body)).automatic;
-        const wanted = listed ?? ids;
-        const page = wanted ? groups.filter(g => wanted.includes(g.rows[0].id)) : groups.slice(offset, offset + 200);
-        return Response.json({ people: 806, total: groups.length, groups: page });
-      },
-    }) }),
+    "records.ts": real => ({ ...real, clientFor: () => service() }),
     "lib/automaticMergeFacts.ts": real => ({ ...real, inspectGroup: async (_: unknown, __: unknown, json: string) => {
       const { rows, linked } = JSON.parse(json);
       const survivorId = rows[0].id;
@@ -341,6 +335,15 @@ test("nightly scans reach later groups, protect late module references and revis
   }, { Date: class extends Date { static now() { return now; } } });
   const nightly = modules["nightlyMerges.ts"];
   const client = modules["lib/recordClient.ts"] as unknown as typeof import("../convex/lib/recordClient.ts");
+  const service = () => client.createHttpRecordClient({
+    baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/healthz")) return Response.json({ ok: true, version });
+      const { offset = 0, listed, ids } = JSON.parse(String(init?.body)).automatic;
+      const wanted = listed ?? ids;
+      const page = wanted ? groups.filter(g => wanted.includes(g.rows[0].id)) : groups.slice(offset, offset + 200);
+      return Response.json({ people: 806, total: groups.length, groups: page });
+    },
+  });
   const checked: string[] = [];
   let maxIds = 0;
   const run = (ref: unknown, args: { source?: string; cursor?: string | null; ids: string[] }) => {
@@ -367,6 +370,8 @@ test("nightly scans reach later groups, protect late module references and revis
   const old = await night();
   assert.match(old.run.reason!, /1\.71\.0/);
   assert.equal(old.offset, undefined);
+  // A service rolled back during a run can still finish that run's rechecks.
+  assert.equal((await service().automaticDuplicates!(orgId, { mode: "scan", ids: ["a0", "b0"] }))!.groups.length, 1);
   version = "1.71.0";
   assert.equal((await night()).offset, 100);
   assert.equal((await night()).offset, 200);
