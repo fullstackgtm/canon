@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-test("a Salesforce continuation maps owners without another user listing", async () => {
+test("a Salesforce continuation maps owners without another user listing, and an incremental sync checks for deletions", async () => {
   const actions = loadConvex(["salesforceActions.ts"], {
     "lib/tokenHelpers.ts": real => ({ ...real, decryptFromStorage: async () => "fixture" }),
     "../engine/src/index.ts": real => ({ ...real, createSalesforceConnector: () => ({
       readPage: async () => ({ rows: [{ id: "west", name: "West", ownerId: "rep" }], next: null }),
     }) }),
   }, { setInterval, clearInterval })["salesforceActions.ts"];
-  let owner;
+  let owner, finished: any;
   const state = {
-    orgId: "org", syncRunId: "run", step: 1, mode: "full", until: 1, mappingsKey: "",
+    orgId: "org", syncRunId: "run", step: 1, mode: "incremental", since: 1, until: 2, fullSyncAt: 1, mappingsKey: "",
+    connection: { connectedAt: 1, instanceUrl: "https://sf.test" }, base: { accounts: 1, contacts: 0 },
     owners: [{ crmOwnerId: "rep", userId: "users:ada" }],
     lanes: [{ object: "accounts", after: "east", done: false, read: 1 }],
     totals: { owners: 1, accounts: 1, accountsCreated: 0, contacts: 0, contactsCreated: 0, createdDeals: 0, updatedDeals: 0, skippedDeals: 0 },
@@ -24,13 +25,18 @@ test("a Salesforce continuation maps owners without another user listing", async
         case "internal.salesforce.unchangedAccounts":
           owner = args.accounts[0].ownerId;
           return { unchanged: ["west"], stamp: [] };
-        case "internal.salesforce.dealTotalsPage": return { totals: {}, cursor: null };
+        case "internal.salesforce.dealTotalsPage": return { totals: { deals: 1 }, unseen: ["gone"], gone: 5, cursor: null };
         default: throw new Error(String(ref));
       }
     },
-    runMutation: async () => true,
+    runMutation: async (ref: unknown, args: unknown) => {
+      if (String(ref) === "internal.salesforce.setSyncCursors") finished = args;
+      return true;
+    },
     scheduler: { runAfter: async () => {} },
   }, { state });
+  assert.deepEqual([...finished.cleanup.crmIds], ["gone"]);
+  assert.equal(finished.cleanup.limit, 20, "deals archived since the full sync use up its limit");
   assert.equal(owner, "users:ada");
 });
 
@@ -178,7 +184,7 @@ test("a deal whose creation date can't be repaired holds up no other, and the re
   assert.deepEqual([db.rows("dealCreationStalls").length, state().complete, state().missingDate], [0, true, 0]);
 });
 
-test("only a successful full Salesforce sync archives confirmed deletions on the original connection", async () => {
+test("deals a full Salesforce sync missed are archived only while Salesforce still says deleted, by the latest sync", async () => {
   const orgId = "org";
   const syncRunId = "run";
   const connection = { connectedAt: 1, instanceUrl: "https://example.my.salesforce.com" };
@@ -190,11 +196,14 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
   const ctx = { db, scheduler: { runAfter: async (_ms: number, ref: unknown, args: unknown) => {
     if (String(ref) === "internal.salesforceActions.archiveGone") queued.push(args);
   } } };
-  const crmIds = ["006000000000001AAA", "006000000000002AAA", "006000000000003AAA", "006000000000004AAA"];
+  const crmIds = ["006000000000001AAA", "006000000000002AAA", "006000000000003AAA", "006000000000004AAA", "006000000000005AAA"];
+  const undeleted = crmIds[4];
+  let probes = 0;
   const modules = loadConvex(["salesforce.ts", "salesforceActions.ts"], {
     "lib/tokenHelpers.ts": real => ({ ...real, decryptFromStorage: async () => "fixture" }),
     "lib/twins.ts": real => ({ ...real, twinFetch: async () => Response.json({
-      records: crmIds.slice(0, 3).map(Id => ({ Id, IsDeleted: true })),
+      // The last deal is restored in Salesforce between the first check and its write.
+      records: crmIds.filter(Id => Id !== crmIds[3] && (Id !== undeleted || probes++ === 0)).map(Id => ({ Id, IsDeleted: true })),
     }) }),
   });
   const sf = modules["salesforce.ts"];
@@ -202,7 +211,7 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
     crmId, name: "West", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false,
   })) };
   await sf.upsertDeals.handler(ctx, input);
-  const [gone, found, restored, hidden] = db.rows("deals");
+  const [gone, found, restored, hidden, live] = db.rows("deals");
   for (const row of db.rows("deals")) await db.patch(row._id, { lastSyncAt: 5 });
   const page = await sf.dealTotalsPage.handler(ctx, { orgId, cursor: null, seenSince: 11, connectedAt: 1 });
   assert.deepEqual(page.unseen.sort().join(), crmIds.join());
@@ -214,6 +223,7 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
   assert.equal(queued.length, 1);
   const archive = async (limit = 25, extra = {}) => {
     let archived = 0;
+    probes = 0;
     await modules["salesforceActions.ts"].archiveGone.handler({
       ...ctx,
       runQuery: (ref: unknown) => String(ref) === "internal.salesforce.dealTotalsPage" ? { unseen: crmIds.slice(1), cursor: null } : db.get("sf"),
@@ -222,10 +232,10 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
         archived = await sf.archiveGoneDeals.handler(ctx, args);
         return archived;
       },
-    }, { ...queued[0], limit, ...extra });
+    }, { ...queued.at(-1), limit, ...extra });
     return archived;
   };
-  await db.patch(found._id, { lastSyncAt: 10 });
+  await db.patch(found._id, { lastSyncAt: 11 });
   await db.patch(restored._id, { crmGoneAt: 8 });
   await db.patch("sf", { connectedAt: 12 });
   assert.equal(await archive(), 0);
@@ -234,15 +244,21 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
   // A probe already in flight must also lose permission at the write, even with an unchanged row stamp.
   const lateWrite = () => sf.archiveGoneDeals.handler(ctx, { orgId, crmIds, sync: queued[0].sync });
   await sf.markSyncOpen.handler(ctx, { orgId, at: 12 });
-  assert.equal(await lateWrite(), 0);
-  await sf.setSyncCursors.handler(ctx, { orgId, syncRunId, modifiedSince: 12, mappingsKey: "" });
-  assert.equal(await lateWrite(), 0);
-  await db.patch("sf", { syncCursors: { fullSyncAt: 11, modifiedSince: 11 } });
+  assert.equal(await lateWrite(), null);
+  // The incremental sync that took over cleans up what is left, still against the last full sync.
+  await sf.setSyncCursors.handler(ctx, { orgId, syncRunId, modifiedSince: 12, mappingsKey: "", cleanup: { ...connection, crmIds, cursor: null, limit: 25 } });
+  assert.equal(await lateWrite(), null);
+  assert.equal(queued.length, 2);
+  assert.equal(queued[1].sync.fullSyncAt, 11);
+  await finish();
+  assert.equal(queued.length, 2, "an older run that ends late starts nothing");
   assert.equal(await archive(), 1);
+  assert.equal(live.archivedAt, undefined);
   assert.ok(gone.archivedAt && gone.crmGoneAt);
   assert.equal(found.archivedAt, undefined);
   assert.equal(restored.archivedAt, undefined);
   assert.equal(hidden.archivedAt, undefined);
+  assert.equal((await sf.dealTotalsPage.handler(ctx, { orgId, cursor: null, seenSince: 11 })).gone, 1);
   assert.equal(await archive(), 0);
   await db.patch(hidden._id, { archivedAt: 15 });
   const unchanged = await sf.unchangedDeals.handler(ctx, input);
@@ -252,5 +268,5 @@ test("only a successful full Salesforce sync archives confirmed deletions on the
   assert.equal(gone.crmGoneAt, undefined);
   assert.equal(restored.crmGoneAt, undefined);
   assert.equal(hidden.archivedAt, 15);
-  assert.equal((await sf.dealTotalsPage.handler(ctx, { orgId, cursor: null, seenSince: 11 })).totals.deals, 4);
+  assert.equal((await sf.dealTotalsPage.handler(ctx, { orgId, cursor: null, seenSince: 11 })).totals.deals, 5);
 });
