@@ -13,15 +13,17 @@ import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall } from "../engine/src/
 import { requireWritableAgent } from "./agentIdentityData";
 import { callerClient, editRecord, requireCaller, waitForProjector } from "./records";
 import { fetchPage, withDeadline } from "./researchAgentActions";
-import { may } from "./lib/access";
+import { may, mayWriteField } from "./lib/access";
 import { EditConflictError } from "./lib/canon/partyLedger";
 import { resolveLlm } from "./lib/llmResolver";
+import { moduleErrorMessage } from "./lib/modules/revision";
 import { normalizeDomain } from "./lib/recordClient";
 import { ACCOUNT_MS, evidenceText, RESEARCH_CONCURRENCY, saveBatches } from "./lib/research/agentLoop";
-import { checkedBasics, readCompanyBasics, type BasicFact } from "./lib/research/companyBasics";
+import { checkedBasics, factOf, readCompanyBasics, type Basic, type BasicFact } from "./lib/research/companyBasics";
 import { makeWebSearch } from "./lib/research/webSearch";
 import { twinFetch } from "./lib/twins";
 
+export type RejectedFact = { id: string; name: string; attribute?: Basic; reason: string };
 export type BasicsRead = { id: string; name: string; facts: BasicFact[]; failed?: true };
 
 /** Read a few companies at once (at most RESEARCH_CONCURRENCY); the page calls it again for the next ones. */
@@ -37,7 +39,7 @@ export const read = action({
     if (!llm) throw new ConvexError("Connect your ChatGPT plan in Integrations → ChatGPT to read company websites.");
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const client = callerClient(ctx, caller);
-    const checked = checkedBasics(await ctx.runQuery(internal.icps.specsForOrg, { orgId }));
+    const checked = checkedBasics(await ctx.runQuery(internal.icps.specsForOrg, { orgId })).filter((key) => mayWriteField(caller.access, "account", key));
 
     const one = async (id: string): Promise<BasicsRead> => {
       const row = (await client.get(caller.orgId, id))?.account;
@@ -61,7 +63,12 @@ export const read = action({
   },
 });
 
-/** Write the values the person (or their agent) checked and kept from `read`, each with its sentence. A field someone filled meanwhile keeps theirs. */
+/**
+ * Write the values the person (or their agent) checked and kept from `read`, each with its sentence. The sentence is
+ * looked up again in the page `read` saved, so no other text can be passed off as what a website says; whether it means the
+ * value stays theirs to judge. A field someone filled meanwhile keeps theirs, and one that can't be written comes back in
+ * `rejected` without stopping the others.
+ */
 export const save = action({
   args: { accounts: v.array(v.object({
     id: v.string(),
@@ -70,24 +77,37 @@ export const save = action({
       quote: v.string(), sourceUrl: v.string(), snippet: v.optional(v.boolean()),
     })),
   })) },
-  handler: async (ctx, args): Promise<{ saved: number; kept: number }> => {
+  handler: async (ctx, args): Promise<{ saved: number; kept: number; rejected: RejectedFact[] }> => {
     await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx);
+    if (!may(caller.access, "account", "edit")) throw new ConvexError("Your role cannot edit companies");
     if (args.accounts.length > RESEARCH_CONCURRENCY) throw new ConvexError(`Save at most ${RESEARCH_CONCURRENCY} companies at a time`);
+    const orgId = caller.orgId as Id<"organizations">;
+    const client = callerClient(ctx, caller);
     let saved = 0, kept = 0;
+    const rejected: RejectedFact[] = [];
     for (const { id, facts } of args.accounts) {
-      for (const fact of facts) {
+      const row = await client.get(caller.orgId, id).then((r) => r?.account, moduleErrorMessage);
+      if (typeof row === "string" || !row?.domain) {
+        rejected.push({ id, name: typeof row === "string" ? "" : row?.name ?? "", reason: typeof row === "string" ? row : row ? "It has no website." : "Company not found." });
+        continue;
+      }
+      const company = { name: row.name, domain: normalizeDomain(row.domain) };
+      for (const given of facts) {
         try {
+          const page = await ctx.runQuery(internal.researchAgents.savedPage, { orgId, url: given.sourceUrl });
+          const fact = page && factOf(given.attribute, { answer: given.value, quote: given.quote, sourceUrl: page.url }, [{ url: page.url, text: page.text, links: [], ...(given.snippet ? { snippet: true } : {}) }], company);
+          if (!fact) throw new ConvexError("The page Canon read doesn't have this sentence with this value. Read the website again.");
           await editRecord(ctx, caller, { object: "account", id, patch: { [fact.attribute]: fact.value }, evidence: evidenceText(fact), expect: { [fact.attribute]: null }, idempotencyKey: `basics:${crypto.randomUUID()}` }, "edit");
           saved += 1;
         } catch (error) {
-          if (!(error instanceof EditConflictError)) throw error;
-          kept += 1;
+          if (error instanceof EditConflictError) kept += 1;
+          else rejected.push({ id, name: row.name, attribute: given.attribute, reason: moduleErrorMessage(error) });
         }
       }
     }
     // Once for all of them, so the page's next read sees the accounts refitted. The writes stand if the wait fails.
-    if (saved) await waitForProjector(ctx, callerClient(ctx, caller), caller.orgId).catch((error) => console.warn(`basics: projector wait failed: ${error instanceof Error ? error.message.slice(0, 200) : error}`));
-    return { saved, kept };
+    if (saved) await waitForProjector(ctx, client, caller.orgId).catch((error) => console.warn(`basics: projector wait failed: ${error instanceof Error ? error.message.slice(0, 200) : error}`));
+    return { saved, kept, rejected };
   },
 });

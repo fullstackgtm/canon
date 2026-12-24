@@ -14,7 +14,7 @@ import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
-import { bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
+import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
 type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; refused?: Refusal<never>; risk: ToolRisk };
@@ -208,7 +208,8 @@ export const canonJobTools: CanonTool[] = [
       stats: readAction(api.icps.stats, "{} -> { gates: [{ id (icpId), members, unverified }] } (active ICPs; unverified = would pass but a value is unknown)"),
       ranking_gaps: readAction(api.icps.rankingGaps, "{} -> { total, ranked, hasIcp, missing: { industry?, country?, employees? } (accounts without it), buyers: [{ name (ICP), accounts (in its market with no matching person) }], fillable (accountIds for read_websites) } | null (a data provider fills the blanks here)"),
       read_websites: a(api.companyBasics.read, "{ accountIds (at most 4) } -> [{ id, name, facts: [{ attribute: industry|country|employees, value, quote, sourceUrl }], failed? }]. Reads each company's public site on your ChatGPT plan for what your ICPs check and the account lacks. Saves nothing: check that each quote says what the value claims, then save the ones that hold with save_website_facts.", ran),
-      save_website_facts: a(api.companyBasics.save, "{ accounts: [{ id, facts: [as read_websites returned them, only those you checked] }] (at most 4) } -> { saved, kept }. Writes each into its field with the quote as evidence; kept = someone filled the field meanwhile.", ran),
+      save_website_facts: a(api.companyBasics.save, "{ accounts: [{ id, facts: [as read_websites returned them, only those you checked] }] (at most 4) } -> { saved, kept, rejected: [{ id, name, attribute?, reason }] }. Checks that each quote is on the page read_websites saved, then writes the value with it as evidence; whether the quote means the value is yours to check. kept = someone filled the field meanwhile.",
+        ({ saved, kept, rejected }) => allRejected({ unchanged: saved + kept, rejected })),
       create: m(api.icps.create, `{ name, offeringId? (visible unarchived offering record id, defaults to the oldest unarchived offering), description?, pointOfView? (what you believe about this buyer's problem, 1-2 sentences; deal outreach drafts open from it), offer? (the one free thing a first touch may offer this buyer, e.g. "a one-page check of which plans to cut"), query: ${ICP_QUERY} (or spec: ${ICP_SPEC}), active?: boolean }`),
       update: m(api.icps.update, `{ icpId, offeringId? (visible unarchived offering record id, null restores the default), name?, description?, pointOfView? ("" clears it), offer? ("" clears it), query? (or spec?), active?: boolean }`),
       duplicate: m(api.icps.duplicate, "{ icpId } (copies the ICP and its offering choice, without segments or personas, and starts it inactive)"),

@@ -104,7 +104,8 @@ export function countryOf(value: string): string | null {
   return named.length === 1 ? named[0] : null;
 }
 
-function factOf(key: Basic, raw: unknown, pages: readonly FetchedPage[], company: Subject): BasicFact | null {
+/** The fact an answer proves on these pages, or null: its quote is on one of them, is about this company and holds the value. */
+export function factOf(key: Basic, raw: unknown, pages: readonly FetchedPage[], company: Subject): BasicFact | null {
   const found = judge(SPECS[key], (raw ?? {}) as Parameters<typeof judge>[1], pages, undefined, company);
   if (found.status !== "answered" || !aboutCompany(found.quote, found.sourceUrl, company)) return null;
   const cited = { attribute: key, quote: found.quote, sourceUrl: found.sourceUrl, ...(found.snippet ? { snippet: true } : {}) };
@@ -138,7 +139,7 @@ export async function readCompanyBasics(
   if (pages.length) await ask(pages);
   if (left().length) {
     deps.signal.throwIfAborted();
-    const found = (await deps.search(`"${brandName(company.name)}" ${company.domain} headquarters number of employees`)).pages.filter((p) => p.text);
+    const found = (await deps.search(`"${brandName(company.name)}" ${company.domain} headquarters number of employees`)).pages.filter((p) => p.text && !pages.some((read) => read.url === p.url));
     if (found.length) {
       pages.push(...found);
       await ask(found);
