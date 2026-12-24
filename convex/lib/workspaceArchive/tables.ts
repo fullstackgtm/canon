@@ -365,6 +365,7 @@ export const ARCHIVE_TABLES = {
   suppressions: data("by_orgId_and_kind_and_value_and_source"),
   suppressionEvents: data("by_orgId_and_at"),
   dealCreationMigration: global("one cursor for the deployment"),
+  dealCreationStalls: global("deals this deployment's creation date repair could not finish"),
   suppressionMigrations: local(),
   outboundMessages: local("the send queue; its rows carry unsubscribe tokens"),
   outboundTargets: secret("endpoints carry their signing secret"),

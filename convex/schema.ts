@@ -1967,7 +1967,13 @@ export default defineSchema({
 
   dealCreationMigration: defineTable({
     cursor: v.union(v.string(), v.null()), complete: v.boolean(), missingDate: v.number(), updatedAt: v.number(),
+    /** The walk has passed every deal. `complete` also needs no row left in dealCreationStalls. */
+    scanned: v.optional(v.boolean()),
   }),
+  /** Deals whose creation date repair failed, each tried again at `retryAt`. */
+  dealCreationStalls: defineTable({
+    dealId: v.id("deals"), reason: v.string(), attempts: v.number(), firstFailedAt: v.number(), retryAt: v.number(),
+  }).index("by_retryAt", ["retryAt"]),
 
   deals: defineTable({
     orgId: v.id("organizations"),
