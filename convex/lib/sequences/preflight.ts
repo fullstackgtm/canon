@@ -12,7 +12,10 @@ export type SequenceVariablePlan = {
   senders: Array<{ name: string; address: string }>;
   usesEmail: boolean;
 };
-export type SequencePreflight = { unchecked: Array<{ contactId: string; email: string }>; recipients: number; samples: Array<{ key: string; name: string; messages: Array<VariableSample & { step: number; variant: string }> }>; failures: Array<{ key: string; version: number; name: string; problems: string[] }>; ready: boolean; token: string | null };
+export type SequencePreflight = { unchecked: Array<{ contactId: string; email: string }>;
+  /** Unchecked recipients the email checker has no verdict for yet, and when the last of them can be checked again. */
+  waiting: { recipients: number; retryAt: number } | null;
+  recipients: number; samples: Array<{ key: string; name: string; messages: Array<VariableSample & { step: number; variant: string }> }>; failures: Array<{ key: string; version: number; name: string; problems: string[] }>; ready: boolean; token: string | null };
 const text = (v: unknown) => typeof v === "string" ? v : "";
 export async function readSequenceVariablePlan(scope: Pick<ModuleScope, "orgId" | "moduleId" | "userId" | "peek" | "view">, key: string, senders: SequenceVariablePlan["senders"]): Promise<SequenceVariablePlan> {
   if (!scope.userId) throw new ConvexError("Open an installed sequence as a workspace member.");

@@ -6064,6 +6064,8 @@ export default defineSchema({
     orgId: v.id("organizations"), sequenceKey: v.string(), contactId: v.string(), checkedAt: v.number(),
     fullName: v.string(), address: v.string(), emailStatus: v.string(),
     companyId: v.string(), companyName: v.string(), companyDomain: v.string(), companyOwnerId: v.optional(v.string()),
+    // The email checker had no verdict yet for `address`: Canon asks it again no sooner than this.
+    retryAt: v.optional(v.number()),
   }).index("by_orgId_contactId", ["orgId", "contactId"])
     .index("by_orgId_and_sequenceKey_and_contactId", ["orgId", "sequenceKey", "contactId"]),
 

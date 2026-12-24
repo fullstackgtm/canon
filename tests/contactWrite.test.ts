@@ -713,16 +713,31 @@ test("a job transfer checks both live profiles and gives the URL to just the new
   assert.equal((await w.hot(from)).values.linkedinUrl, replacement);
 });
 
+/** What a launch review keeps of con_ada at this address; answers who is waiting on the checker. */
+const reviewed = (w: Awaited<ReturnType<typeof world>>, email: string, sequenceKey = "intro") => M["sequenceVariables.ts"]!.saveChecks!.handler(w.ctx, { orgId: ORG, sequenceKey, checks: [
+  { contactId: "con_ada", fullName: "Ada", address: email.trim().toLowerCase(), emailStatus: "not_checked", companyId: "acc_1", companyName: "Atlas", companyDomain: "atlas.example" }] });
+
 test("sequence checks promote imports, release incomplete attempts and charge once even before projection", async () => {
   const w = await world();
   const email = "Ada@atlas.example";
   await w.person("con_ada", { email }, false);
   const verify = () => M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email });
   const spent = () => w.db.rows("creditLedger").reduce((n, row) => n - Number(row.amountMicro), 0);
+  const saveChecks = (sequenceKey: string) => reviewed(w, email, sequenceKey);
+  assert.equal(await verify(), "changed", "an address no review read is not sent to the checker");
+  await saveChecks("intro");
   assert.equal(await verify(), "pending");
   assert.equal(spent(), 0);
+  // The checker is not asked again at once: not here, not after another review, and not from another sequence.
   lookup.email = email;
-  lookup.during = async () => { await assert.rejects(verify(), /already checking/); };
+  assert.deepEqual(Object.keys(await saveChecks("intro")), ["con_ada"]);
+  await saveChecks("other");
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "other", contactId: "con_ada", email }), "pending");
+  assert.deepEqual(Object.keys(await saveChecks("other")), ["con_ada"]);
+  assert.equal(lookup.calls.length, 1);
+  clock += 10 * 60_000;
+  assert.deepEqual(Object.keys(await saveChecks("intro")), []);
+  lookup.during = async () => { assert.equal(await verify(), "busy"); };
   assert.equal(await verify(), "valid");
   const row = await w.hot("con_ada");
   assert.deepEqual([row.values.email, row.values.emailStatus], [email, "valid"]);
@@ -734,9 +749,10 @@ test("changing the imported address during verification discards the verdict and
   const w = await world();
   const email = "ada@atlas.example";
   const person = await w.person("con_ada", { email }, false);
+  await reviewed(w, email);
   lookup.email = email;
   lookup.during = async () => { person.email = "replacement@atlas.example"; };
-  await assert.rejects(M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), /Contact changed/);
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "changed");
   assert.equal(w.entries(), 0);
   assert.ok(w.db.rows("creditLedger").every(row => !row.pending && row.amountMicro === 0));
 });
@@ -747,11 +763,55 @@ test("checking a padded import preserves hidden fields and bills a saved invalid
   await w.person("con_ada", { email, title: "VP Sales", ownerId: "users:ana" }, false);
   await w.as("users:ana");
   lookup.email = "invalid";
+  await reviewed(w, email);
   assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "invalid");
   await w.as(ADMIN);
   const row = await w.hot("con_ada");
   assert.deepEqual([row.values.title, row.values.email.trim(), row.values.emailStatus], ["VP Sales", email.trim(), "invalid"]);
   assert.equal(w.db.rows("creditLedger").reduce((n, r) => n - Number(r.amountMicro), 0), 1_000_000);
+});
+
+test("a worked person whose address only the import holds gets it on the ledger with its verdict, never one the ledger cleared", async () => {
+  const w = await world();
+  const email = "Ada@atlas.example";
+  const verify = () => M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email });
+  const spent = () => w.db.rows("creditLedger").reduce((n, row) => n - Number(row.amountMicro), 0);
+  const person = await w.person("con_ada");
+  person.email = email;
+  await reviewed(w, email);
+  lookup.email = email;
+  // An edit that lands during the check: nothing is saved or charged, and the next recipient can go on.
+  lookup.during = () => w.write({ id: "con_ada", values: { email: "new@atlas.example" }, idempotencyKey: "during" });
+  assert.equal(await verify(), "changed");
+  await w.write({ id: "con_ada", values: { email: null }, idempotencyKey: "cleared" });
+  assert.equal(await verify(), "changed");
+  assert.deepEqual([(await w.hot("con_ada")).values.email, spent(), lookup.calls.length], [null, 0, 1]);
+
+  const again = await world();
+  const imported = await again.person("con_ada");
+  imported.email = email;
+  await reviewed(again, email);
+  lookup.email = email;
+  // An import replaces the address after the caller's last read of it, before the save's own.
+  lookup.during = async () => { const at = service.reads.length + 1; Object.defineProperty(imported, "email", { configurable: true, enumerable: true, get: () => service.reads.length > at ? "later@atlas.example" : email }); };
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(again.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "changed");
+  Object.defineProperty(imported, "email", { configurable: true, enumerable: true, writable: true, value: email });
+  lookup.during = null;
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(again.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "valid");
+  const { values } = await again.hot("con_ada");
+  assert.deepEqual([values.email, values.emailStatus], [email, "valid"]);
+});
+
+test("a person reassigned out of a rep's sight during their check is skipped uncharged, so the rep's other checks go on", async () => {
+  const w = await world({ members: [{ id: "users:ana", role: "own", rules: [{ object: "contact", visibility: "own", unowned: false }] }] });
+  const email = "ada@atlas.example";
+  await w.person("con_ada", { email, ownerId: "users:ana" });
+  await reviewed(w, email);
+  lookup.email = email;
+  lookup.during = async () => { await w.as(ADMIN); await w.write({ id: "con_ada", values: { ownerId: ADMIN }, idempotencyKey: "reassign" }); await w.as("users:ana"); };
+  await w.as("users:ana");
+  assert.equal(await M["sequenceVariables.ts"]!.verifyEmail!.handler(w.ctx, { module: "sequences", key: "intro", contactId: "con_ada", email }), "changed");
+  assert.deepEqual([lookup.calls.length, w.db.rows("creditLedger").every(row => !row.pending && row.amountMicro === 0)], [1, true]);
 });
 
 test("verification skips an import that would attach to another person's email identity before spending", async () => {

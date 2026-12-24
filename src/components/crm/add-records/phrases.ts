@@ -5,6 +5,7 @@ import { splitTitles } from "../../../../convex/lib/quickenrich";
 
 export const count = (n: number) => n.toLocaleString("en-US");
 export const plural = (n: number, one: string, many: string) => `${count(n)} ${n === 1 ? one : many}`;
+export const credits = (n: number) => plural(Math.floor(n), "credit", "credits");
 
 export function oneOf(values: readonly string[], none: string): string {
   if (!values.length) return none;
