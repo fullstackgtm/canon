@@ -123,6 +123,11 @@ test("without a pattern nothing is guessed: the free finder's answer is verified
   for (const verdict of ["down", "unknown"]) {
     const script = { getleads: "jb@paving.example", verify: { "jb@paving.example": verdict } };
     assert.equal((await emailLookup({ ...script, hunter: { email: "jb@paving.example", status: "valid" } }).run()).email, "jb@paving.example");
+    if (verdict === "unknown") {
+      const catchAll = emailLookup({ ...script, hunter: { email: "jb@paving.example", status: "accept_all" }, bounceban: { "jb@paving.example": "deliverable" } });
+      assert.equal((await catchAll.run()).email, "jb@paving.example");
+      assert.deepEqual(catchAll.calls, ["getleadsio", "millionverifier:jb@paving.example", "hunter", "bounceban:jb@paving.example"]);
+    }
     if (verdict === "down") await assert.rejects(emailLookup({ ...script, hunter: null }).run(), /unavailable/, "an outage is no miss");
   }
 }));

@@ -1153,8 +1153,7 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
     if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
     throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
   }
-  if (nightly && found.emailStatus === "not_checked") throw new ConvexError("Email verification unavailable.");
-  if (nightly && (!found.email || found.emailStatus !== "valid")) return { status: "not_found", email: null };
+  if (nightly && (!found.email || found.emailStatus !== "valid")) return { status: "not_found", email: null, emailStatus: found.emailStatus };
   // A provider that filed no receipt of its own answer (treg's waterfall files one per step) is cited by one here.
   const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
   // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to

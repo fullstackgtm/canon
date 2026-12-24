@@ -92,7 +92,7 @@ function AutomaticMerges({ reload }: { reload: () => Promise<void> }) {
           <>
             <p>{run.phase === "done" ? "Last run" : "Running"} · {new Date(run.startedAt).toLocaleString()} · {run.merged} {run.merged === 1 ? "group" : "groups"} merged · {run.skipped} {run.skipped === 1 ? "group" : "groups"} skipped · {run.failed} {run.failed === 1 ? "error" : "errors"}</p>
             {run.reason && <p className="font-medium text-foreground">{run.reason}</p>}
-            {run.partial && <p>Only the first 200 groups were checked.</p>}
+            {run.partial && <p>Canon checks up to 200 groups per night.</p>}
             {run.lastSkip && <p>Last group skipped · {run.lastSkip}</p>}
           </>
         ) : "No runs yet."}

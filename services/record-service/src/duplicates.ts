@@ -61,7 +61,8 @@ export async function registerDuplicates(w: Workspace, object: DuplicateObject, 
   return w.snapshot(c => duplicatesIn(c, object, limit, scope));
 }
 
-export async function duplicatesIn(c: DuckDBConnection, object: DuplicateObject, limit: number, scope?: { owners: readonly string[]; unowned: boolean }): Promise<DuplicatesResponse> {
+export async function duplicatesIn(c: DuckDBConnection, object: DuplicateObject, limit: number,
+  scope?: { owners: readonly string[]; unowned: boolean }, page?: { offset?: number; listed?: string[] }): Promise<DuplicatesResponse> {
   // A scope (CP14, 1.29.0): candidates among the records the caller sees, so a group never names a hidden one.
   const params: Record<string, string> = {};
   const visible = scope ? ` AND ${legacyScopeSql(scope, params)}` : "";
@@ -87,5 +88,8 @@ export async function duplicatesIn(c: DuckDBConnection, object: DuplicateObject,
     id: String(r.id), name: String(r.name ?? ""), domain: str(r.domain), email: str(r.email),
     ...(Array.isArray(r.additionalEmails) && r.additionalEmails.length ? { otherEmails: r.additionalEmails.map(String) } : {}), linkedinUrl: str(r.linkedinUrl), accountId: str(r.accountId), detail: str(r.detail),
   })));
-  return { groups: groups.slice(0, limit), total: groups.length };
+  const listed = page?.listed && new Set(page.listed);
+  const offset = page?.offset ?? 0;
+  const selected = listed ? groups.filter(g => g.members.some(m => listed.has(m.id))) : groups.slice(offset, offset + limit);
+  return { groups: selected, total: groups.length };
 }

@@ -870,12 +870,13 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
       assert.equal(new Set(resolved).size, resolved.length, "an address goes to BounceBan once per lookup");
       assert.ok(new Set([...verified, ...resolved]).size <= EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES);
       if (result.email) {
-        const live = verified.includes(result.email) ? (mv.get(result.email) === "ok" || (mv.get(result.email) === "unknown" && hunter === result.email && hunterStatus === "valid") || (mv.get(result.email) === "catch_all" && bb.get(result.email) === "deliverable")) : resolved.includes(result.email) ? bb.get(result.email) === "deliverable" : true;
+        const cleared = resolved.includes(result.email) && bb.get(result.email) === "deliverable";
+        const live = verified.includes(result.email) ? (mv.get(result.email) === "ok" || (mv.get(result.email) === "unknown" && hunter === result.email && (hunterStatus === "valid" || (hunterStatus === "accept_all" && cleared))) || (mv.get(result.email) === "catch_all" && cleared)) : cleared || !resolved.includes(result.email);
         assert.ok(live, "an address a verifier rejected in this lookup is never returned");
       } else assert.deepEqual(learned, [], "nothing is learned from a lookup that found nothing");
       const hunterCatchAll = calls.some((c) => c.endpoint.startsWith("hunter")) && hunterStatus === "accept_all" ? hunter : null;
       for (const c of calls.filter((c) => c.endpoint.startsWith("bounceban"))) {
-        assert.ok(verified.includes(c.email) ? mv.get(c.email) === "catch_all" : c.email === hunterCatchAll, "BounceBan runs only on a catch-all verdict");
+        assert.ok(verified.includes(c.email) && mv.get(c.email) !== "unknown" ? mv.get(c.email) === "catch_all" : c.email === hunterCatchAll, "BounceBan runs only on a catch-all verdict");
       }
       const firstFinder = calls.findIndex((c) => !c.endpoint.includes("email.verify"));
       const before = (firstFinder < 0 ? calls : calls.slice(0, firstFinder)).filter((c) => c.endpoint.startsWith("millionverifier")).map((c) => c.email);

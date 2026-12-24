@@ -5291,6 +5291,7 @@ export default defineSchema({
     orgId: v.id("organizations"),
     state: v.object({
       enabled: v.boolean(), resetAt: v.optional(v.number()), noticedAt: v.optional(v.number()),
+      offset: v.optional(v.number()),
       ready: v.optional(v.boolean()), // Written until #2034. Nothing reads it.
       notice: v.optional(v.object({
         after: v.number(), plans: v.array(v.object({ survivorId: v.string(), loserIds: v.array(v.string()), name: v.string(), labels: v.optional(v.array(v.string())) })),
