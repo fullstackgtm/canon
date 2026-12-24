@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  hiddenPages,
+  moreToolsSection,
   MORE_TOOLS,
   NAV_SECTIONS,
   PALETTE_SECTIONS,
@@ -23,6 +25,17 @@ const WORK: NavModule = { slug: "work", nav: null, links: [{ id: "my-work", ...N
 const DIALER: NavModule = { slug: "dialer", nav: { id: "dialer", label: "Dialer", icon: "phone", section: "Activity", href: "/dashboard/m/dialer/dialer", legacy: "/dashboard/dialer" } };
 const REPORTS: NavModule = { moduleId: "@canon/reports", reportsTakeover: true, slug: "reports", nav: { id: "reports", label: "Reports", icon: "chart", section: "Activity", href: "/dashboard/m/reports/pacing", legacy: "/dashboard/dashboards" } };
 const SIDEBAR = visibleSections([], [WORK, REPORTS, DIALER]);
+
+test("My work is searchable once in core and with Work, unless hidden", () => {
+  for (const modules of [[], [WORK]]) {
+    const sections = visibleSections([], modules);
+    const tools = moreToolsSection(sections)!;
+    const tasks = (nav: typeof sections) => nav.flatMap(s => s.items).filter(i => i.href === "/dashboard/tasks");
+    assert.equal(tasks(withoutHidden([...sections, tools], hiddenPages([], true))).length, 1);
+    assert.equal(tasks(withoutHidden([...sections, tools], hiddenPages([], false))).length, 0);
+    assert.equal(tasks(withoutHidden([...sections, tools], ["my-work"])).length, 0);
+  }
+});
 
 // The fixed nav is Accounts, People, Opportunities, Settings and Customization (2026-12-05); modules that are on add the rest.
 const SIDEBAR_HREFS = [

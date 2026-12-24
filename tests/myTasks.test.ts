@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FULL_PERMISSION } from "../convex/lib/access.ts";
 import { dueCount, groupTasks, localDay } from "../src/lib/my-tasks.ts";
-import { taskListFor } from "../src/components/tasks/task-list.ts";
+import { ownedTasks, taskListFor } from "../src/components/tasks/task-list.ts";
 
 const t = (id: string, dueDate: string | null, status: string | null = "not_started", subject = id) => ({ id, subject, dueDate, status });
 
@@ -18,6 +18,14 @@ test("open tasks group by the viewer's day; done ones drop out; each group sorts
   assert.equal(dueCount(groups), 4);
 });
 
+test("a live reassignment removes a task before the filtered list reloads", () => {
+  const task = { id: "call", values: { ownerId: "seller" }, version: 1 };
+  const reassigned = { ...task, values: { ownerId: "other" }, version: 2 };
+  assert.deepEqual(ownedTasks([task], "seller"), [task]);
+  assert.deepEqual(ownedTasks([reassigned], "seller"), []);
+  assert.deepEqual(ownedTasks([{ ...task, values: {} }], "seller"), []);
+});
+
 test("localDay is the local calendar day, zero padded", () => {
   assert.equal(localDay(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
 });
@@ -26,11 +34,15 @@ test("My work and the due count follow preview and never fall back to the caller
   const me = { _id: "manager", orgId: "org" };
   const mine = { orgId: "org", scope: "scoped", preview: { asUserId: "seller" }, objects: { task: FULL_PERMISSION } };
   const desc = { readable: true, fields: ["ownerId", "status", "dueDate", "updatedAt"].map((apiName) => ({ apiName })) };
-  for (const view of ["open", "done", { dueBy: "2026-12-15" }] as const) {
+  for (const view of ["open", "done", { dueBy: "2026-12-15" }, { dueBy: "2026-12-15", list: true }] as const) {
     const list = taskListFor({ me, mine }, desc, view);
     assert.equal(list.state, "ready");
     assert.equal(list.query.filter.find((f) => f.field === "ownerId")?.value, "seller");
     assert.equal(list.preview, true);
+    if (typeof view === "object") {
+      assert.deepEqual(list.query.filter.find(f => f.field === "dueDate"), { field: "dueDate", op: "lte", value: view.dueBy });
+      assert.equal(list.query.limit, "list" in view ? 200 : 1);
+    }
     const caller = taskListFor({ me, mine: { ...mine, preview: null } }, desc, view);
     assert.equal(caller.query?.filter.find((f) => f.field === "ownerId")?.value, "manager");
     assert.equal(taskListFor({ me, mine }, undefined, view).state, "loading");

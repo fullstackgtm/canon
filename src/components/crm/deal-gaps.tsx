@@ -153,7 +153,7 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
     <div className="grid gap-3" data-testid="deal-gaps">
       {stageCard}
       {!data.hasCompany && section("Missing company", companies, "Nothing in your CRM or conversations names this deal's company yet.", "account", "Search companies")}
-      {(!data.hasPeople || people.length > 0) && section(data.hasPeople ? "Suggested people" : "Missing people", people, "No one from this deal's conversations or company yet.", "contact", "Search people")}
+      {(!data.hasPeople || people.length > 0) && section(data.hasPeople ? "Suggested people" : "Missing people", people, "No suggestions yet. For open deals created manually in Canon, the first check starts about two minutes after creation.", "contact", "Search people")}
     </div>
   );
 }

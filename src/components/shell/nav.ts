@@ -4,7 +4,7 @@ import {
 import { objectIcon } from "../records/object-icons.ts";
 import { recordListOf } from "../records/record-target.ts";
 import { NAV_PAGES, type NavPage } from "../../../recipes/models.ts";
-import { NAV_SECTIONS as SECTION_ORDER, type NavIcon } from "../../../modules/kernel/manifest.ts";
+import { NAV_SECTIONS as SECTION_ORDER, NAV_SLOTS, type NavIcon } from "../../../modules/kernel/manifest.ts";
 
 export type NavItem = {
   /** How workspace.nav names it to add it, hide it or open on it; Settings and Customization have none, so they always show. */
@@ -79,10 +79,16 @@ export const MORE_TOOLS: readonly NavTool[] = [
   { id: "cli-pairing", label: "CLI Pairing", href: "/dashboard/cli-auth", icon: KeyRound, section: "Admin", about: "Pair the canon CLI and agents with this workspace, and revoke them. Settings opens it too." },
 ];
 
+/** The Work module and the core task list share the same visibility rules. */
+export function hiddenPages(hidden: readonly string[], includeTasks: boolean): readonly string[] {
+  return includeTasks ? hidden : [...hidden, "my-work"];
+}
+
 /** The palette's extra group: the off-nav tools whose page a module's own entry doesn't already list. */
 export function moreToolsSection(sections: readonly NavSection[]): NavSection | null {
   const shown = new Set(sections.flatMap((s) => s.items.flatMap((i) => [i.href, ...(i.id ? [`id:${i.id}`] : [])])));
-  const items = MORE_TOOLS.filter((i) => !shown.has(i.href) && !(i.id && shown.has(`id:${i.id}`)));
+  const candidates: readonly NavItem[] = [...MORE_TOOLS, { ...NAV_SLOTS["my-work"], id: "my-work", icon: CheckSquare }];
+  const items = candidates.filter((i) => !shown.has(i.href) && !(i.id && shown.has(`id:${i.id}`)));
   return items.length ? { label: "More tools", items } : null;
 }
 

@@ -139,9 +139,10 @@ test("Home distinguishes same-name deals without querying or exposing a restrict
   const account = { read: true, visibility: "all", fields: {} };
   const viewer = { scope: "viewer", objects: { account, deal: { read: true, fields: {} } } };
   const description = { readable: true, pluralLabel: "Deals", fields: ["companyId", "isClosed", "closeDate", "amount", "currency"].map(apiName => ({ apiName })) };
-  const api = { objects: { describe: "describe" }, permissions: { mine: "mine" } };
+  const plan = { status: "connected" };
+  const api = { chatgptAuth: { status: "plan" }, objects: { describe: "describe" }, permissions: { mine: "mine" } };
   const stubs: Record<string, unknown> = {
-    "convex/react": { useQuery: (query: string) => query === "mine" ? viewer : description },
+    "convex/react": { useQuery: (query: string) => query === "mine" ? viewer : query === "plan" ? plan : description },
     "next/link": { default: "a" },
     "@/components/tasks/use-local-day": { useLocalDay: () => "2026-01-01" },
     "@/components/dashboard": {},
@@ -169,6 +170,9 @@ test("Home distinguishes same-name deals without querying or exposing a restrict
   description.fields = description.fields.filter(f => f.apiName !== "currency");
   assert.doesNotMatch(render(), /JPY|90,000,000/);
   for (const buyer of Object.values(companies)) assert.ok(full.includes(`aria-label="Brief me on ${buyer} · Expansion"`));
+  plan.status = "disconnected";
+  assert.doesNotMatch(render(), /Brief me/);
+  plan.status = "connected";
   account.read = false;
   const restricted = render();
   assert.doesNotMatch(restricted, /Birch Dune|Talewood/);
