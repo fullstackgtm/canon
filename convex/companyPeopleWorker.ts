@@ -18,6 +18,9 @@ import { paidCallsAllowed } from "./lib/treg";
 import { forcedToolCall } from "../engine/src/llm";
 import { DEFAULT_ICP_DERIVATION_MODEL, OPENROUTER_API_BASE } from "../engine/src/icpDerive";
 
+export const MAPS_REVIEWS_MAX_USD = 0.00015;
+export const EXA_ANSWER_MAX_USD = 0.005;
+
 const roleSchema = { type: "object", properties: { role: { type: "string", enum: ["decision_maker", "champion", "other"] }, reasoning: { type: "string" } }, required: ["role", "reasoning"], additionalProperties: false };
 const classification = z.object({ role: z.enum(["decision_maker", "champion", "other"]), reasoning: z.string().min(1) });
 const exaAnswer = z.object({ answer: z.object({ fullName: z.string().nullable(), quote: z.string() }), citations: z.array(z.object({ url: z.string().url(), text: z.string().optional() })) });
@@ -70,7 +73,7 @@ export const run = internalAction({
         if (source === "website_staff") return facts?.staff ?? [];
         if (source === "review_replies") {
           if (!placeId) return [];
-          const body = reviewBody.parse(await paid("treg.google.maps.reviews", { place_id: placeId, limit: 5 }, 0.00015));
+          const body = reviewBody.parse(await paid("treg.google.maps.reviews", { place_id: placeId, limit: 5 }, MAPS_REVIEWS_MAX_USD));
           return signedReviewReplies(body.output.reviews.flatMap((review) => {
             const response = review.owner_reply ?? review.response;
             const text = typeof response === "string" ? response : response?.text ?? response?.snippet ?? review.ownerResponse ?? review.responseFromOwnerText;
@@ -80,7 +83,7 @@ export const run = internalAction({
         const result = exaAnswer.parse(await paid("exa.web.answer", {
           query: `Who is the owner of ${detail.account.name} at ${address}? Return a full name only when a cited page explicitly identifies the owner. Copy the evidence sentence verbatim.`, text: true,
           outputSchema: { type: "object", properties: { fullName: { type: ["string", "null"] }, quote: { type: "string" } }, required: ["fullName", "quote"], additionalProperties: false },
-        }, 0.005));
+        }, EXA_ANSWER_MAX_USD));
         const { fullName, quote } = result.answer;
         const citation = result.citations.find((c) => quote && c.text?.includes(quote) && fullName && quote.includes(fullName));
         return fullName && fullName.trim().split(/\s+/).length >= 2 && citation ? [{ fullName, title: "Owner", quote, url: citation.url }] : [];

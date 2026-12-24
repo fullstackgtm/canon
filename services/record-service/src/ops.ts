@@ -5,6 +5,7 @@ import type {
   GetAccountResult, GetContactResult, IcpGate, IcpStatsResult, IcpWeights, ListAccountsBody, ListAccountsResult, ListContactsBody, ListContactsResult, RescoreResult,
 } from "./contract.ts";
 import { all, compact, lit, one, type Params } from "./db.ts";
+import { showsNewAddress } from "./core/canon/policy.ts";
 import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "./core/kernel/dimensions.ts";
 import { industryFilterKeys, industryFilterSql, industryKey, industryKeySql } from "./core/kernel/industries.ts";
 import { SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
@@ -305,27 +306,30 @@ export async function edit(ws: Workspace, body: EditBody): Promise<EditResult> {
       throw new HttpError(409, `version mismatch: expected ${body.expectedVersion}, found ${cur.version}`);
     const now = ws.nextAt();
     const stamp = body.sourceTimestamp ?? now;
-    const changed = fields.filter((f) => (cur[f] ?? null) !== body.patch[f]);
+    // A status counts only for the address it was given for: a new address without one, or sent back with the old one's, clears it.
+    const clears = body.object === "contact" && "email" in body.patch && (body.patch.emailStatus === undefined || body.patch.emailStatus === cur.emailStatus) && showsNewAddress(cur.email, body.patch.email);
+    const patch: EditBody["patch"] = clears ? { ...body.patch, emailStatus: null } : body.patch;
+    const changed = Object.keys(patch).filter((f) => (cur[f] ?? null) !== patch[f]);
     let version = Number(cur.version);
     if (changed.length) {
       const fua = parseFua(cur.fieldUpdatedAt);
       for (const f of changed) fua[f] = stamp;
       const params: Params = { id: body.id, now, src: source, fua: JSON.stringify(fua) };
-      changed.forEach((f, i) => (params[`v${i}`] = body.patch[f]));
+      changed.forEach((f, i) => (params[`v${i}`] = patch[f]));
       const set = changed.map((f, i) => `${f} = $v${i}`).join(", ");
       const row = await one(c, `UPDATE ${table} SET ${set}, source = $src, updatedAt = $now, version = version + 1, fieldUpdatedAt = $fua::JSON
         WHERE id = $id RETURNING version`, params);
       version = Number(row!.version);
       await writeHistory(c, changed.map((f) => ({
-        object: body.object, id: body.id, field: f, oldValue: cur[f] == null ? null : String(cur[f]), newValue: body.patch[f] == null ? null : String(body.patch[f]),
+        object: body.object, id: body.id, field: f, oldValue: cur[f] == null ? null : String(cur[f]), newValue: patch[f] == null ? null : String(patch[f]),
       })), body.actorId, source, now);
-      await writeChanges(c, [{ object: body.object, id: body.id, values: Object.fromEntries(changed.map((f) => [f, body.patch[f]])) }], "edit", source, now);
+      await writeChanges(c, [{ object: body.object, id: body.id, values: Object.fromEntries(changed.map((f) => [f, patch[f]])) }], "edit", source, now);
       if (table === "accounts" && changed.some((f) => ["industry", "country", "employees"].includes(f))) {
         await c.run(refitSql(`WHERE a.id = $id`), { id: body.id });
       }
       // A contact's title or company decides whether its account (and the one it left) has a buyer (1.30.0).
       if (table === "contacts" && changed.some((f) => f === "title" || f === "accountId")) {
-        const accounts = [...new Set([cur.accountId, body.patch.accountId ?? cur.accountId].filter((x): x is string => typeof x === "string" && x !== ""))];
+        const accounts = [...new Set([cur.accountId, patch.accountId ?? cur.accountId].filter((x): x is string => typeof x === "string" && x !== ""))];
         if (accounts.length) await c.run(refitSql(`WHERE a.id IN (${accounts.map(lit).join(", ")})`));
       }
     }

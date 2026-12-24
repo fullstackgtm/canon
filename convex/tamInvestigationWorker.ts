@@ -50,7 +50,7 @@ async function directPage(url: string) {
  * The limit treg checks its quote against: $0.00038 for a crawl4ai page, $0.00028 for its Maps lookup. A quote above the
  * limit is refused. A page whose site fights back is quoted the same and settles at up to $0.0037.
  */
-const PAID_STEP_MAX_USD = 0.0005;
+export const PAID_STEP_MAX_USD = 0.0005;
 async function paid(ctx: ActionCtx, run: Doc<"tamInvestigations">, endpoint: string, body: unknown): Promise<unknown> {
   if (!paidCallsAllowed()) throw new Error("Paid treg steps are switched off.");
   const response = await tregFor("company.enrich", { endpoint, body, meta: { customer: run.orgId, feature: "tam_investigation" }, maxCostUsd: PAID_STEP_MAX_USD, timeoutMs: 30_000, baseUrl: process.env.TREG_BASE_URL,

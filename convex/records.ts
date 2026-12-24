@@ -1043,18 +1043,25 @@ async function writeLookup(
   automation?: AutomationLookup, nightly?: Target,
 ): Promise<number> {
   const failed = (message: string) => new ConvexError(`${found}, but it was not saved: ${message}`);
+  const changed = "this person changed during the lookup. Reload to see their current values.";
   try {
     const client = clientFor(ctx);
     const fields = Object.keys(edit.patch);
+    // An email lookup answers for a person with no email: one given while the provider ran keeps its own status.
+    const expect = "emailStatus" in edit.patch ? { email: null } : undefined;
     const handedOver = await handedOverFor(client, "contact", fields);
     // Checked before the provider was called (findEmail); a release that rolled the record service back since is refused here too.
     const handover = handoverRefusal("contact", fields, handedOver);
     if (handover) throw failed(handover);
+    // A person nobody worked has no ledger entry for `expect` to check: an address given meanwhile is in their row alone,
+    // read by id (they may have changed company) and held to its version by the edit below.
+    const now = expect && !contact.stream && !nightly ? await client.getContact(caller.orgId, contact.id) : null;
+    if (now?.email && !now.stream) throw failed(changed);
     let out;
     try {
       const request = {
         object: "contact" as const, id: contact.id, values: edit.patch, idempotencyKey: edit.idempotencyKey, found: edit.found, admitted: [],
-        row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}),
+        row: registerReadOf("contact", contact), ...(handedOver !== undefined ? { handedOver } : {}), ...(expect ? { expect } : {}),
       };
       out = automation
         ? await ctx.runMutation(internal.objects.writeFor, { ...request, ...lookupPrincipal(caller), automation: automation.mark,
@@ -1064,12 +1071,13 @@ async function writeLookup(
     } catch (cause) {
       const code = cause instanceof ConvexError && typeof cause.data === "object" && cause.data !== null ? (cause.data as { code?: unknown }).code : undefined;
       if (automation?.nightly || code !== KEPT_BY_REGISTER) throw cause;
-      await client.edit(caller.orgId, { object: "contact", id: contact.id, patch: edit.patch, idempotencyKey: edit.idempotencyKey, actorId: caller.userId });
+      await client.edit(caller.orgId, { object: "contact", id: contact.id, patch: edit.patch, idempotencyKey: edit.idempotencyKey, actorId: caller.userId, ...(now?.version ? { expectedVersion: now.version } : {}) });
       return 0;
     }
     if (out.status === "deferred") return (await writeDeferred(ctx, caller, "contact", out, edit.patch)).version;
     if (out.status === "invalid") throw failed(out.errors.map((e) => e.message).join("; ") || "refused");
-    if (out.status === "conflict" || out.status === "proposed") throw failed(`the write answered ${out.status}`);
+    if (out.status === "conflict") throw failed(changed);
+    if (out.status === "proposed") throw failed(`the write answered ${out.status}`);
     return out.version;
   } catch (cause) {
     if (cause instanceof ConvexError && typeof cause.data === "string" && cause.data.startsWith(found)) throw cause;

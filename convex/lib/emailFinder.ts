@@ -21,8 +21,8 @@ export function splitFullName(fullName: string): { first: string; last: string }
 }
 
 export const EMAIL_PATTERNS = ["first.last", "flast", "first", "firstlast", "firstl", "first_last", "last"] as const;
-const VERIFY_COST_USD = 0.00178;
-const CATCH_ALL_COST_USD = 0.004;
+export const VERIFY_COST_USD = 0.00178;
+export const CATCH_ALL_COST_USD = 0.004;
 /** The most one Hunter hit may cost. */
 export const HUNTER_COST_USD = 0.25;
 /** What one person found by getleadsio costs; a miss is free. treg refuses the call when the ceiling is lower, so a price rise shows as refusals. */

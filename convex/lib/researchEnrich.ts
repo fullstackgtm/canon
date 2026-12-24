@@ -25,13 +25,13 @@ import { companyDomain } from "./providers/treg";
 import { companyPatch, personPatch, profilePage, readCompany, readRoutedPerson, sameEmployer, type EnrichPatch } from "./enrichProfile";
 
 /** treg's ceiling on one company enrichment: its routed price was $0.0019 (2026-10-13). */
-const COMPANY_MAX_USD = 0.003;
+export const COMPANY_MAX_USD = 0.003;
 /**
  * treg's ceiling on one person enrichment: Ocean.io served it for $0.0081. Some providers bill a miss too (one
  * lookup that found nobody cost $0.0226 at a $0.03 ceiling, 2026-10-13), and a miss costs the workspace nothing,
  * so the ceiling keeps to the cheap ones.
  */
-const PERSON_MAX_USD = 0.01;
+export const PERSON_MAX_USD = 0.01;
 /** People looked up at once: treg tries its providers in turn (one lookup took 12 s). */
 const PERSON_CONCURRENCY = 4;
 /** A profile's credits from what treg charged for it, at the rate card's markup (creditsForCost); 1 at least. */
@@ -136,7 +136,7 @@ export async function enrichCompany(ctx: ActionCtx, caller: Caller, c: CompanyTo
 /** What a job change check costs the workspace, whatever it finds (Ryan, 2026-10-14: about cost, to run it often). */
 export const JOB_CHECK_CREDITS = 8;
 /** treg's ceiling on one check: LeadMagic's detector charged $0.075 (2026-10-14). */
-const JOB_CHECK_MAX_USD = 0.08;
+export const JOB_CHECK_MAX_USD = 0.08;
 /** A person is checked again only after this long. */
 const JOB_CHECK_EVERY_MS = 30 * 24 * 60 * 60_000;
 

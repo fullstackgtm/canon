@@ -19,7 +19,7 @@ import { visibleIds } from "./lib/scopedRecordClient";
 import { FACTS_PER_ATTRIBUTE, dealDef, dealEntity, dealStores, identitySeed, partyStores } from "./canon";
 import { edgeStore, settleAfterCommit } from "./associations";
 import { mergedAway } from "./lib/mergedAway";
-import { callerClient, clientFor, contactSnapshotOf, handedOverFor, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
+import { callerClient, clientFor, contactSnapshotOf, recordSnapshotOf, requireCaller, type ActionCaller } from "./records";
 import { hiddenFields, lockedFields, may } from "./lib/access";
 import { foldAll, project } from "./lib/objects/fold";
 import { DEAL_ATTRIBUTES } from "./lib/canon/attributes";
@@ -38,7 +38,6 @@ import {
   type MergeCell, type MergeStores, type MergeUndo,
 } from "./lib/canon/partyMerge";
 import { standing } from "./lib/canon/partyLedger";
-import { isHandedOver } from "./lib/objects/registerKept";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountRow, ContactRow } from "./lib/recordContract";
 import type { RegisterListRow } from "./lib/objects/listSpec";
@@ -220,8 +219,6 @@ export const mergeWriteArgs = v.object({
   orgId: v.id("organizations"), userId: v.id("users"), object, mergeId: v.string(),
   survivor: party, losers: v.array(party), picks: v.record(v.string(), v.string()),
   seeds: v.array(v.object({ contactId: v.string(), accountId: v.string() })), activityIds: v.array(v.string()),
-  /** Whether the record service owns the handed-over fields (records.handedOverFor): false refuses a merge that picks one. */
-  handedOver: v.optional(v.boolean()),
 });
 export type MergeWrite = Infer<typeof mergeWriteArgs>;
 
@@ -281,7 +278,6 @@ export async function writeMerge(ctx: MutationCtx, a: MergeWrite | (Omit<MergeWr
     const undo = await mergeParties(mergeStores(ctx, a.orgId), {
       orgId: a.orgId, object: a.object, userId: "automatic" in a ? null : a.userId, now, mergeId: a.mergeId,
       dismissalReads, survivor: withSeed(a.survivor), losers: a.losers.map(withSeed), picks: a.picks, seeds: a.seeds, activityIds: a.activityIds,
-      ...(a.handedOver !== undefined ? { handedOver: a.handedOver } : {}),
     });
     if (!("automatic" in a) && a.object === "contact") await moveContactWork(ctx, a, undo);
     await ctx.db.insert("recordMerges", {
@@ -399,7 +395,7 @@ export const streamCells = internalQuery({
 
 export type MergePreview = {
   object: PartyObject;
-  /** The fields a merge picks values for, and the unique ones (a domain or email) that stay the survivor's. */
+  /** The fields a merge picks values for, and the ones (a unique domain or email, an email status) that stay the survivor's. */
   fields: Array<{ apiName: string; label: string; fixed: boolean }>;
   records: Array<{ id: string; title: string; version: number; cells: Record<string, MergeCell> }>;
   /** Field -> the record whose value it keeps unless the person picks another. */
@@ -428,16 +424,11 @@ export const preview = action({
         value: (r.values[f.apiName] ?? null) as MergeCell["value"], sourceKind: r.values[f.apiName] == null ? null : "import", at: r.updatedAt,
       }])),
     }));
-    // While the record service does not own a handed-over field (a contact's emailStatus below HANDOVER_CONTRACT) a merge
-    // that picks it is refused (lib/canon/partyMerge.ts), so it is not offered: the survivor keeps its own, and a default
-    // merge goes through. A caller who names it anyway is still refused.
-    const handedOver = await handedOverFor(clientFor(ctx), a.object, all);
-    const pickable = all.filter((field) => handedOver !== false || !isHandedOver(a.object, field));
     return {
       object: a.object,
-      fields: listed.map((f) => ({ apiName: f.apiName, label: f.label, fixed: !pickable.includes(f.apiName) })),
+      fields: listed.map((f) => ({ apiName: f.apiName, label: f.label, fixed: !all.includes(f.apiName) })),
       records,
-      picks: defaultPicks(pickable, records, a.object),
+      picks: defaultPicks(all, records),
     };
   },
 });
@@ -493,12 +484,9 @@ export async function mergeAs(
   const lookups = await linkedActivities(client, caller.orgId, { field: a.object === "account" ? "accountId" : "contactId", id: a.loserIds });
   if (lookups.truncated) throw new ConvexError("Too many activities to merge safely; reduce the losing records’ activities first");
   const mergeId = crypto.randomUUID();
-  // A picked emailStatus is refused, with the merge, while the record service does not own it (lib/canon/partyMerge.ts).
-  const handedOver = await handedOverFor(clientFor(ctx), a.object, Object.keys(a.picks));
   await write({
     orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object: a.object, mergeId,
     survivor: parties[0], losers: parties.slice(1), picks: a.picks, seeds: seeds.filter((s) => s.accountId), activityIds: lookups.activities.map((x) => x.id),
-    ...(handedOver !== undefined ? { handedOver } : {}),
   });
   if (opts.settle) await settleAfterCommit(ctx, client, caller.orgId);
   return { mergeId, survivorId: a.survivorId };

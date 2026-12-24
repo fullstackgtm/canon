@@ -45,7 +45,7 @@ let signedIn: unknown = null;
 const stubClient = {
   mode: "http" as const,
   contractVersion: async () => (service.contractReads++, service.version),
-  get: async (_ws: string, id: string) => (service.gets++, id === "acc_1" ? { account: { id: "acc_1", domain: "atlas.example", name: "Atlas", status: "new", updatedAt: 1 }, contacts: [...service.contacts.values()] } : null),
+  get: async (_ws: string, id: string) => (service.gets++, id === "acc_1" ? { account: { id: "acc_1", domain: "atlas.example", name: "Atlas", status: "new", updatedAt: 1 }, contacts: [...service.contacts.values()].filter((c) => c.accountId === id) } : null),
   getContact: async (_ws: string, id: string) => { service.reads.push(id); return service.contacts.get(id) ?? null; },
   edit: async (_ws: string, req: { id: string; patch: Record<string, unknown> }) => {
     service.edits.push({ id: req.id, patch: req.patch });
@@ -243,41 +243,43 @@ test("a miss on a person nobody worked when the lookup began, whom someone worke
   assert.deepEqual([row.values.title, row.values.emailStatus, out.version], ["CTO", "not_found", row.version]);
 });
 
-test("below 1.58.0 a merge of people that picks emailStatus is refused whole with the retryable message, and one that does not pick it merges (S2)", async () => {
-  const w = await world();
-  await w.person("con_ada", { emailStatus: "valid" });
-  await w.person("con_bob", { emailStatus: "invalid" });
-  await w.person("con_cy");
-  service.version = "1.57.0";
-  const entries = w.entries();
-  const merge = (args: Record<string, unknown>) => M["recordMerges.ts"]!.merge!.handler(w.ctx, { object: "contact", ...args });
-  await assert.rejects(merge({ survivorId: "con_ada", loserIds: ["con_bob"], picks: { emailStatus: "con_bob" } }), /emailStatus cannot be saved until the record service is updated to contract 1\.58\.0; nothing was written\. Try again/);
-  assert.equal(w.entries(), entries, "nothing merged");
-  assert.equal(w.db.rows("recordMerges").length, 0);
-  // Picking the survivor's own value writes no emailStatus: the merge goes ahead.
-  const out = await merge({ survivorId: "con_ada", loserIds: ["con_cy"], picks: { emailStatus: "con_ada" } });
-  assert.equal(typeof out.mergeId, "string");
-  // At 1.58.0 the same pick merges.
-  service.version = "1.58.0";
-  assert.equal(typeof (await merge({ survivorId: "con_ada", loserIds: ["con_bob"], picks: { emailStatus: "con_bob" } })).mergeId, "string");
-  assert.equal((await w.hot("con_ada")).values.emailStatus, "invalid");
-});
-
-test("below 1.58.0 the merge preview does not offer emailStatus, so its default picks merge; at 1.58.0 it picks the loser's newer verdict (S10)", async () => {
+test("a merge of people keeps the survivor's emailStatus: the preview shows it fixed, and a pick of another person's is refused", async () => {
   const w = await world();
   await w.person("con_ada", { emailStatus: "not_found" });
   await w.person("con_bob");
-  // Bob's verdict is a person's, newer than Ada's: by default it outranks hers.
   await w.writeScoped({ id: "con_bob", values: { emailStatus: "valid" }, idempotencyKey: "b1" });
-  const preview = () => M["recordMerges.ts"]!.preview!.handler(w.ctx, { object: "contact", ids: ["con_ada", "con_bob"] });
-  assert.equal((await preview()).picks.emailStatus, "con_bob");
-  service.version = "1.57.0";
-  const below = await preview();
-  assert.equal(below.picks.emailStatus, undefined);
-  assert.equal(below.fields.find((f: { apiName: string }) => f.apiName === "emailStatus").fixed, true);
-  const out = await M["recordMerges.ts"]!.merge!.handler(w.ctx, { object: "contact", survivorId: "con_ada", loserIds: ["con_bob"], picks: below.picks });
-  assert.equal(typeof out.mergeId, "string");
-  assert.equal((await w.hot("con_ada")).values.emailStatus, "not_found", "the survivor kept its own");
+  const preview = await M["recordMerges.ts"]!.preview!.handler(w.ctx, { object: "contact", ids: ["con_ada", "con_bob"] });
+  assert.equal(preview.picks.emailStatus, undefined);
+  assert.equal(preview.fields.find((f: { apiName: string }) => f.apiName === "emailStatus").fixed, true);
+  const merge = (picks: Record<string, string>) => M["recordMerges.ts"]!.merge!.handler(w.ctx, { object: "contact", survivorId: "con_ada", loserIds: ["con_bob"], picks });
+  await assert.rejects(merge({ emailStatus: "con_bob" }), /emailStatus is not picked in a merge/);
+  await merge(preview.picks);
+  assert.equal((await w.hot("con_ada")).values.emailStatus, "not_found");
+});
+
+test("editing only a person's email clears the old address's status, in an entry of its own under the edit's version", async () => {
+  const w = await world();
+  await w.person("con_ada", { email: "ada@atlas.example", emailStatus: "valid", updatedAt: clock + SERVICE_AHEAD });
+  await w.remember("con_ada");
+  const out = await w.writeScoped({ id: "con_ada", values: { email: "ada.l@atlas.example" }, idempotencyKey: "e1" });
+  const row = await w.hot("con_ada");
+  assert.deepEqual([row.values.email, row.values.emailStatus, row.version], ["ada.l@atlas.example", null, out.version]);
+  const [clear, edit] = (await w.entriesOf("con_ada")).slice(-2);
+  assert.deepEqual([clear.source.ref, assertionsOf(clear).map((a) => a.fieldId).join()], ["canon:email-changed", "emailStatus"]);
+  assert.deepEqual([edit.version, assertionsOf(edit).map((a) => a.fieldId).join()], [out.version, "email"]);
+});
+
+test("a lookup's answer never lands on an address the person was given while the provider ran", async () => {
+  const w = await world();
+  await w.person("con_ada");
+  lookup.during = () => w.writeScoped({ id: "con_ada", values: { email: "ada@atlas.example", emailStatus: "valid" }, idempotencyKey: "meanwhile" });
+  await assert.rejects(w.findEmail("con_ada"), /changed during the lookup/);
+  assert.deepEqual([(await w.hot("con_ada")).values.email, (await w.hot("con_ada")).values.emailStatus], ["ada@atlas.example", "valid"]);
+  // Nobody worked Bob, so his new address is in his register row alone, at a company he moved to meanwhile.
+  await w.person("con_bob", {}, false);
+  lookup.during = () => w.person("con_bob", { email: "bob@atlas.example", accountId: "acc_2" }, false);
+  await assert.rejects(w.findEmail("con_bob"), /changed during the lookup/);
+  assert.deepEqual(service.edits, []);
 });
 
 test("a bulk edit of emailStatus asks the record service's contract once for the selection, and below 1.58.0 refuses it before any row is read (S6)", async () => {
@@ -327,17 +329,6 @@ test("N2: with no clock skew, the emailStatus backfill never takes back a person
   assert.equal((await w.hot("con_2")).values.emailStatus, "catch_all", "the register's copy lands where the stream had none");
   const check = await run("checkContactEmailStatus");
   assert.deepEqual(JSON.parse(JSON.stringify(check.samples.map((s: { recordId: string; outcome: string }) => [s.recordId, s.outcome]))), [["con_1", "extra"]]);
-});
-
-test("a merge preview of people picks a lookup's verdict over a newer copy of the register's", async () => {
-  const w = await world();
-  // Ada's verdict came from a lookup; Bob's newer status only the register holds.
-  await w.person("con_ada");
-  lookup.email = null;
-  await w.findEmail("con_ada");
-  await w.person("con_bob", { emailStatus: "valid", updatedAt: clock + SERVICE_AHEAD * 2 }, false);
-  const preview = await M["recordMerges.ts"]!.preview!.handler(w.ctx, { object: "contact", ids: ["con_ada", "con_bob"] });
-  assert.equal(preview.picks.emailStatus, "con_ada");
 });
 
 test("the emailStatus check's read of a page counts the worked people whose triage status is not new", async () => {

@@ -15,6 +15,7 @@
 import { ConvexError } from "convex/values";
 import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 import { LEGACY_CSV_WRITE_BATCH, CsvCompanyLookup, CsvCompanyReply, csvCompanyBatchIds } from "../../services/record-service/src/csvCompanyContacts.ts";
+import { showsNewAddress } from "./canon/policy.ts";
 import { matchInbound, type InboundMatch } from "./objects/inboundMatch.ts";
 import type { InboundMatchInput } from "../../modules/kernel/inboundMatchInput.ts";
 import type {
@@ -336,6 +337,8 @@ export function applyPatch<T extends Record<string, unknown> & { version?: numbe
   const next: Record<string, unknown> = { ...row };
   const history: FieldHistoryRow[] = [];
   const version = (row.version ?? 0) + 1;
+  // A status counts only for the address it was given for.
+  if (object === "contact" && "email" in patch && (patch.emailStatus === undefined || patch.emailStatus === row.emailStatus) && showsNewAddress(row.email, patch.email)) patch = { ...patch, emailStatus: null };
   for (const [field, raw] of Object.entries(patch)) {
     if (!allowed.includes(field)) throw new Error(`records/edit: field "${field}" is not editable on ${object}`);
     let value: string | number | null = raw;
@@ -508,6 +511,7 @@ export function createMemoryRecordStore(): FakeRecordStore {
       } else {
         const row = state.contacts.get(req.id);
         if (!row) throw new Error(`records/edit: contact ${req.id} not found`);
+        if (req.expectedVersion !== undefined && (row.version ?? 0) !== req.expectedVersion) throw new Error(`version mismatch: expected ${req.expectedVersion}, found ${row.version ?? 0}`);
         const result = applyPatch("contact", req.id, row as ContactRow & Record<string, unknown>, req.patch, req.actorId, now);
         state.contacts.set(req.id, result.row);
         state.history.push(...result.history);
@@ -865,6 +869,9 @@ function fillMissing(prior: ContactRow, incoming: ContactRow, now: number): Cont
   for (const f of ["title", "email", "emailStatus", "linkedinUrl"] as const) {
     if (prior[f] === undefined || prior[f] === null || prior[f] === "") (merged as Record<string, unknown>)[f] = incoming[f];
   }
+  // A status counts only for the address it was given for.
+  if (showsNewAddress(prior.email, merged.email)) merged.emailStatus = incoming.emailStatus;
+  else if (incoming.email && showsNewAddress(merged.email, incoming.email)) merged.emailStatus = prior.emailStatus;
   return merged;
 }
 

@@ -4,6 +4,9 @@ import { TregRefusal } from "../treg";
 import { tregFor } from "./treg";
 import { meter } from "./meter";
 
+export const BLITZ_MAX_USD = 0.001;
+export const FETCHIN_MAX_USD = 0.0015;
+
 export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identifier: string, key: string, onCost?: (costMicro: number) => void, onConfirmedEmpty?: () => void) {
   let costMicro = 0, empty = 0;
   for (const source of ["blitz", "fetchin"] as const) {
@@ -11,7 +14,7 @@ export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identif
     try {
       const response = await tregFor("person.enrich", { endpoint,
         ...(source === "blitz" ? { body: { person_linkedin_url: `https://www.linkedin.com/in/${encodeURIComponent(identifier)}` } } : { query: { profileUrlOrUrn: `https://www.linkedin.com/in/${encodeURIComponent(identifier)}` } }),
-        meta: { customer: orgId, feature: "warm_paths" }, maxCostUsd: source === "blitz" ? 0.001 : 0.0015,
+        meta: { customer: orgId, feature: "warm_paths" }, maxCostUsd: source === "blitz" ? BLITZ_MAX_USD : FETCHIN_MAX_USD,
         baseUrl: process.env.TREG_BASE_URL, idempotencyKey: `${key}:${source}`,
         onResponse: async r => {
           costMicro += r.costMicro ?? 0;

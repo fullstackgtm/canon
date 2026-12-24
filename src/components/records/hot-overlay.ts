@@ -2,6 +2,7 @@
  * A listed row with its live hot row (objects.hotRows) laid over it, so an edit shows at once and other people's
  * edits arrive live. Pure of React, so a test drives it directly.
  */
+import { overContactRow } from "../../../convex/lib/canon/policy.ts";
 import { statusListed, type ListRow } from "../../../convex/lib/objects/listSpec.ts";
 
 export type HotRow = { streamId: string; version: number; title: string; values: Record<string, unknown>; updatedAt: number; lifecycle: { status: ListRow["status"] } };
@@ -24,7 +25,8 @@ export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefin
   if (!hot || hot.version < row.version) return row;
   if (!statusListed(hot.lifecycle.status, deleted)) return null;
   const title = titled === undefined ? hot.title : Object.hasOwn(hot.values, titled) ? String(hot.values[titled] ?? "") : row.title;
-  return { ...row, version: hot.version, title, values: { ...row.values, ...(hot.values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status };
+  const values = row.object === "contact" ? overContactRow(row.values, hot.values) : hot.values;
+  return { ...row, version: hot.version, title, values: { ...row.values, ...(values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status };
 }
 
 /**
@@ -36,6 +38,6 @@ export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefin
 export function overlaidParty<R extends { stream?: string; ledgerVersion?: number }>(row: R, hot: HotRow | null | undefined): R {
   if (!hot || hot.version <= (row.ledgerVersion ?? 0)) return row;
   const next: Record<string, unknown> = { ...row, ledgerVersion: hot.version };
-  for (const [field, value] of Object.entries(hot.values)) if (!field.startsWith("custom.")) next[field] = field === "status" ? value ?? "new" : value ?? undefined;
+  for (const [field, value] of Object.entries(overContactRow(row, hot.values))) if (!field.startsWith("custom.")) next[field] = field === "status" ? value ?? "new" : value ?? undefined;
   return next as R;
 }

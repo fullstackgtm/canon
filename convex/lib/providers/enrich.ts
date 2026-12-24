@@ -12,6 +12,8 @@ import { ROW_LIMIT, type EmploymentPage } from "../employment";
 import { meter } from "./meter";
 import { tregFor, tregKey } from "./treg";
 
+export const EMPLOYMENT_PAGE_MAX_USD = 0.019;
+
 /** What one lookup found (null: nothing that counts), what treg charged for it, and its receipt. */
 export type Enriched<T> = { found: T | null; costMicro: number | null; call: Id<"providerCalls"> };
 
@@ -70,7 +72,7 @@ export async function employmentPage(ctx: ActionCtx, orgId: string, people: Doc<
   const first = people[0];
   const endpoint = "icypeas.people.search";
   const res = await tregFor("people.search", {
-    ...employmentOptions(orgId), endpoint, body: { query: employmentQuery(people, past), pagination: { size: ROW_LIMIT } }, maxCostUsd: 0.019,
+    ...employmentOptions(orgId), endpoint, body: { query: employmentQuery(people, past), pagination: { size: ROW_LIMIT } }, maxCostUsd: EMPLOYMENT_PAGE_MAX_USD,
     idempotencyKey: `employment:${first._id}:${first.at}:${people.length > 1 ? "shared" : past ? "past" : "current"}`,
   });
   const page = res.body as (EmploymentPage & { success?: boolean }) | null;

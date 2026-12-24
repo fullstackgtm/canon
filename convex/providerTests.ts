@@ -41,7 +41,7 @@ const monthStart = (now: number) => {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
 };
 /** Worst case for one test: a third over the catalog estimate, the most treg may bill the call. */
-const testCapUsd = (p?: Pick<PaidProvider, "usdPerRecord" | "billedRows">) =>
+export const testCapUsd = (p?: Pick<PaidProvider, "usdPerRecord" | "billedRows">) =>
   Math.round((p?.usdPerRecord ?? 0) * Math.max(TEST_SIZE, p?.billedRows ?? 0) * 1.33 * 10_000) / 10_000;
 
 /** This month's spend: metered cost of finished tests plus the cap of any still running. */

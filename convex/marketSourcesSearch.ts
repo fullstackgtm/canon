@@ -12,6 +12,8 @@ import { searchMarketSources, SEARCH_REFUSAL, eligibleSource } from "./lib/tam/m
 import { SOURCE_KINDS } from "./lib/tam/sourceCatalog";
 import { INDUSTRIES } from "../modules/kernel/industries.ts";
 
+export const GOOGLE_MAX_USD = 0.001;
+
 const SCHEMA = { type: "object", properties: {
   listsCompanies: { type: "boolean" }, title: { type: "string" }, kind: { type: "string", enum: SOURCE_KINDS },
   listedCount: { type: "number" }, filterable: { type: "boolean" }, exportable: { type: "boolean" },
@@ -44,7 +46,7 @@ export const run = internalAction({
           let filed = false;
           try {
             const r = await tregCall({ token, endpoint: "treg.google.serp.organic", body: { q: query },
-              meta: { customer: run.orgId, feature: "tam_sources" }, maxCostUsd: 0.001, timeoutMs: 20_000,
+              meta: { customer: run.orgId, feature: "tam_sources" }, maxCostUsd: GOOGLE_MAX_USD, timeoutMs: 20_000,
               baseUrl: process.env.TREG_BASE_URL,
               onResponse: async (r) => {
                 await ctx.runMutation(internal.marketSources.recordCall, { runId, provider: "treg", endpoint: "treg.google.serp.organic", ...(r.callId ? { callId: r.callId } : {}), costMicro: r.costMicro ?? 0, hit: r.status >= 200 && r.status < 300 });

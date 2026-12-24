@@ -61,7 +61,7 @@ const POOL_PAGE = 50;
 /** Pages a probe reads at most looking for them (a scope mostly answered already ends early). */
 const POOL_PAGES = 20;
 /** Most a Google search through treg may cost; above it treg refuses rather than reach a pricier provider. */
-const GOOGLE_MAX_USD = 0.002;
+export const GOOGLE_MAX_USD = 0.002;
 /** Jev requests a probe page makes at once. */
 const JEV_CONCURRENCY = 8;
 const CONCURRENCY = RESEARCH_CONCURRENCY;
