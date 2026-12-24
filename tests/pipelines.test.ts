@@ -3,6 +3,16 @@ import test from "node:test";
 import { planImportedPipelines, planPipelineSave, resolvePipelines, stageOf, type PipelineWrite, type StoredPipeline } from "../convex/lib/pipelines.ts";
 import { matchPicklistOption, resolveObjectDef, STANDARD_OBJECTS, withPicklistOption, type PicklistOption } from "../convex/lib/objects/registry.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { addStage, stageId } from "../src/app/dashboard/customization/pipeline-draft.ts";
+
+test("moving the latest draft stage past another draft and a saved stage keeps its edit target", () => {
+  const first = addStage(resolvePipelines(stageOptions(), [])[0].stages);
+  const { stages, initial } = addStage(first.stages);
+  const added = stages.at(-1)!;
+  stages.unshift(stages.pop()!);
+  assert.deepEqual(stages.filter((stage) => stageId(stage) === initial), [added]);
+  assert.equal(stages.find((stage) => stageId(stage) === first.initial), first.stages.at(-1));
+});
 
 const stageOptions = (picklistOptions?: Record<string, readonly PicklistOption[]>) => {
   const field = resolveObjectDef(STANDARD_OBJECTS.deal, picklistOptions ? { registryVersion: 0, customFields: [], picklistOptions } : undefined).byApiName.get("stage")!;

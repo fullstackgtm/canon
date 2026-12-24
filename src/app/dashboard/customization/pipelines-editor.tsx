@@ -11,13 +11,12 @@ import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { FlowCanvas, FlowRows, FlowSwitch, type FlowNode } from "@/components/flow/flow-canvas";
+import { addStage, stageId, type DraftStage } from "./pipeline-draft";
 
 const CATEGORY_LABELS: Record<ForecastCategory, string> = {
   omit: "Omitted", pipeline: "Pipeline", best_case: "Best case", commit: "Commit", closed_won: "Closed won", closed_lost: "Closed lost",
 };
-/** A stage to remove on save keeps its place in the draft, so undoing puts it back in order. */
-type DraftStage = { removed?: boolean; active: boolean; value: string | null; label: string; probability: number; forecastCategory: ForecastCategory };
-type Draft = { pipelineId: Id<"dealPipelines"> | "default" | null; name: string; stages: DraftStage[] };
+type Draft = { pipelineId: Id<"dealPipelines"> | "default" | null; name: string; initial?: string; stages: DraftStage[] };
 
 const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-40";
 const input = "border border-border bg-background px-2 py-1 text-sm";
@@ -29,12 +28,11 @@ const CLOSED = new Set<ForecastCategory>(["closed_won", "closed_lost"]);
  * A pipeline as a flow: open stages in order, and each closed stage (won or lost) a branch off the last open one, so
  * the canvas shows where deals exit.
  */
-function pipelineNodes(stages: ReadonlyArray<DraftStage>, edit?: { remove: (i: number) => void; canRemove: (i: number) => boolean; set: (i: number, patch: Partial<DraftStage>) => void; neighbor: (i: number, by: number) => number; move: (i: number, by: number) => void }): FlowNode[] {
+function pipelineNodes(stages: ReadonlyArray<DraftStage>, edit?: { remove: (i: number) => void; canRemove: (i: number) => boolean; set: (i: number, patch: Partial<Omit<DraftStage, "value">>) => void; neighbor: (i: number, by: number) => number; move: (i: number, by: number) => void }): FlowNode[] {
   const open = stages.filter((s) => !s.removed && !CLOSED.has(s.forecastCategory));
   const closed = stages.filter((s) => !s.removed && CLOSED.has(s.forecastCategory));
-  const id = (s: (typeof stages)[number]) => s.value ?? `new-${stages.indexOf(s)}`;
   const node = (s: (typeof stages)[number], parent: string | undefined, row: number, action: string | undefined): FlowNode => ({
-    id: id(s), parent, row, action, title: s.label || "Untitled stage", metric: `${s.probability}%`,
+    id: stageId(s), parent, row, action, title: s.label || "Untitled stage", metric: `${s.probability}%`,
     tone: s.forecastCategory === "closed_won" ? "done" : s.forecastCategory === "closed_lost" ? "failed" : s.forecastCategory === "omit" ? "neutral" : "planned",
     card: <FlowRows rows={[["Forecast", CATEGORY_LABELS[s.forecastCategory]]]} />,
     detail: edit ? <StageFields stage={s} i={stages.indexOf(s)} edit={edit} />
@@ -42,8 +40,8 @@ function pipelineNodes(stages: ReadonlyArray<DraftStage>, edit?: { remove: (i: n
   });
   const last = open.at(-1);
   return [
-    ...open.map((s, i) => node(s, i > 0 ? id(open[i - 1]) : undefined, 0, i > 0 ? "advance" : undefined)),
-    ...closed.map((s, i) => node(s, last ? id(last) : undefined, i, last ? (s.forecastCategory === "closed_won" ? "won" : "lost") : undefined)),
+    ...open.map((s, i) => node(s, i > 0 ? stageId(open[i - 1]) : undefined, 0, i > 0 ? "advance" : undefined)),
+    ...closed.map((s, i) => node(s, last ? stageId(last) : undefined, i, last ? (s.forecastCategory === "closed_won" ? "won" : "lost") : undefined)),
   ];
 }
 
@@ -74,7 +72,7 @@ export function PipelinesTab() {
   if (pipelines === undefined) return <LoadingRows count={2} height="h-24" />;
   if (pipelines === null) return null;
 
-  const setStage = (i: number, patch: Partial<DraftStage>) =>
+  const setStage = (i: number, patch: Partial<Omit<DraftStage, "value">>) =>
     setDraft((d) => d && { ...d, stages: d.stages.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
   /** The nearest stage still shown before (-1) or after (1) this one, or -1. */
   const neighbor = (i: number, by: number) => {
@@ -118,14 +116,17 @@ export function PipelinesTab() {
   const editor = draft && (
     <section className="space-y-3 border border-primary bg-card p-4">
       <input aria-label="Pipeline name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Pipeline name" className={`${input} w-64 font-medium`} />
-      <FlowSwitch id="pipeline-editor" canvas={<FlowCanvas scenario={{ id: "pipeline-draft", title: draft.name || "Pipeline", nodes: pipelineNodes(draft.stages, { set: setStage, neighbor, move, remove, canRemove }) }} height={340} empty="Add a stage." />} list={
+      <FlowSwitch id="pipeline-editor" canvas={<FlowCanvas key={draft.initial} scenario={{
+        id: "pipeline-draft",
+        initial: draft.initial,
+        title: draft.name || "Pipeline", nodes: pipelineNodes(draft.stages, { set: setStage, neighbor, move, remove, canRemove }) }} height={340} empty="Add a stage." />} list={
       <table className="w-full text-sm">
         <thead className="text-left text-xs font-medium text-muted-foreground">
           <tr><th className="py-1">Stage</th><th className="py-1">Probability %</th><th className="py-1">Forecast category</th><th /></tr>
         </thead>
         <tbody>
           {draft.stages.map((s, i) => !s.removed && (
-            <tr key={s.value ?? `new-${i}`}>
+            <tr key={stageId(s)}>
               <td className="py-1 pr-2"><input aria-label="Stage name" value={s.label} onChange={(e) => setStage(i, { label: e.target.value })} className={`${input} w-full`} /></td>
               <td className="py-1 pr-2"><input aria-label="Probability" type="number" min={0} max={100} value={s.probability} onChange={(e) => setStage(i, { probability: Number(e.target.value) })} className={`${input} w-20`} /></td>
               <td className="py-1 pr-2">
@@ -149,7 +150,7 @@ export function PipelinesTab() {
         </div>
       ))}
       <div className="flex gap-2">
-        <button type="button" onClick={() => setDraft({ ...draft, stages: [...draft.stages, { active: true, value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>Add stage</button>
+        <button type="button" onClick={() => setDraft({ ...draft, ...addStage(draft.stages) })} className={btn}>Add stage</button>
         <span className="flex-1" />
         <button type="button" onClick={() => setDraft(null)} className={btn}>Cancel</button>
         <button type="button" disabled={busy} onClick={() => void submit()} className="bg-primary px-3 py-1 text-xs text-primary-foreground disabled:opacity-40">Save</button>
@@ -174,7 +175,7 @@ export function PipelinesTab() {
         ),
       )}
       {draft?.pipelineId === null ? editor : (
-        <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ pipelineId: null, name: "", stages: [{ active: true, value: null, label: "", probability: 10, forecastCategory: "pipeline" }] })} className={btn}>New pipeline</button>
+        <button type="button" disabled={Boolean(draft)} onClick={() => setDraft({ pipelineId: null, name: "", ...addStage([]) })} className={btn}>New pipeline</button>
       )}
     </div>
   );
