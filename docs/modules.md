@@ -1568,12 +1568,16 @@ caller-scoped record client and the module's company grants, never unrestricted
 CRM mirror data. `companies.bestFit` returns at most 15 caller-visible accounts
 sorted by fit. A caller who cannot read fit cannot use that ordering.
 
-`social.search { source, query, limit }` is an explicit member action read requiring
+`social.search { source, query, limit, maxUsd }` is an explicit member action read requiring
 `reads.social: ["search"]`. Sources are `reddit`, `x`, `linkedin_posts`, `hn`,
 `jobs` (a company domain or name), and `linkedin_jobs` (paid keyword search).
 It returns at most 25 `{ id, source, url, author, authorUrl, postedAt, text }`
 rows, with stable source-prefixed ids and at most 8,000 text characters per row.
 A call declares at most 12 social reads.
+`maxUsd` is the most the module shows for one search. An installed module keeps
+its text and budget checks when a price rises, so Canon refuses a search that
+costs more now and asks the person to update the module. Without `maxUsd` the
+most is $0.0286.
 Queries, page bindings, exports, printing, and System calls cannot fetch these
 sources. The snapshot, pre-transport recheck, and apply fence cover the member,
 install grant, and resolved query. Queued member completions may use this read.

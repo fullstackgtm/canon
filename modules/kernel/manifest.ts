@@ -394,7 +394,7 @@ const WATCHABLE = [...new Set(Object.values(WATCHED_FIELDS).flat())];
 export const CANON_READS = {
   "match.inbound": { object: "match", args: { email: "string", companyName: "string" }, optional: ["companyName"] },
   "ads.library": { object: "ads", args: { name: "string", domain: "string", pageIds: "string[]", country: "string" }, optional: ["name", "domain", "pageIds", "country"] },
-  "social.search": { object: "social", args: { source: "string", query: "string", limit: "number" }, optional: ["limit"] },
+  "social.search": { object: "social", args: { source: "string", query: "string", limit: "number", maxUsd: "number" }, optional: ["limit", "maxUsd"] },
   "me.context": { object: "me", args: { section: "string" }, optional: ["section"] },
   "me.status": { object: "me", args: {} },
   "web.search": { object: "web", args: { queries: "string[]" } },

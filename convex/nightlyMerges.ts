@@ -68,7 +68,8 @@ export const setEnabled = mutation({
     if (state.enabled === enabled) return;
     if (state.run && state.run.phase !== "done") state.run = done(state.run, "Switched off by an admin.");
     // The list ends here. Switched on again later, its groups would merge that night without three more days on the page.
-    await saveMergeState(ctx, org._id, { ...state, enabled, notice: undefined, resetAt: enabled ? Date.now() : state.resetAt });
+    // The scan starts over, or it would reach them only after every other group.
+    await saveMergeState(ctx, org._id, { ...state, enabled, notice: undefined, offset: undefined, resetAt: enabled ? Date.now() : state.resetAt });
   },
 });
 
@@ -208,7 +209,7 @@ export const finish = internalMutation({
     const reason = a.reason ?? (Date.now() - a.startedAt >= timeout ? "The run timed out." :
       transfer?.status === "running" ? "Workspace import in progress." : undefined);
     // A list ends when one of its groups merged, or when none can merge any more: an admin merged, archived or dismissed them.
-    // Errors may hide a group, but keep a list open for a week at most. Whatever is left goes on the next list.
+    // Errors may hide a group, but keep a list open for a week at most. Whatever is left comes up again in the next round.
     if (state.notice && state.run.phase === "merge" && !reason && (state.run.merged > 0 ||
         (!state.run.remaining?.length && !a.summary?.failed) || Date.now() > state.notice.after + 7 * day)) state.notice = undefined;
     state.run = done({ ...state.run, ...a.summary }, reason);

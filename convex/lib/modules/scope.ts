@@ -26,7 +26,7 @@ import { readableCrmAccount } from "../dealCompany";
 import { withModulePublication, moduleSource, ordinaryBackfillSource, scopeModuleSource, associateModuleSource, continuationSource, capturePackageState, rememberModuleRow, moduleRowBefore, writeModuleState, markModuleSemanticWriteAttempt, type ModuleSourceState } from "./activityCapture";
 import { canonCallProblems } from "../../../modules/kernel/canonOperations.ts";
 import { marketSampleRequest } from "../../../modules/kernel/freePopulation.ts";
-import { socialSearchRequest, SOCIAL_MAX_QUERIES, type SocialSearch } from "../../../modules/kernel/social.ts";
+import { socialSearchRequest, SOCIAL_MAX_QUERIES, SOCIAL_MAX_USD, SOCIAL_UNSTATED_USD, type SocialSearch } from "../../../modules/kernel/social.ts";
 import { webSearchRequest, type WebSearchRequest } from "../../../modules/kernel/webSearch.ts";
 import { webPagesRequest, type WebPagesRequest } from "../../../modules/kernel/webPages.ts";
 import { assertModuleDefinitionWrite, assertOwnedPackageChange, interfaceOwner, assertIcpProvider, ICPS_CUTOVER } from "./interfaceOwnership";
@@ -2546,7 +2546,11 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       if ("canon" in r && r.canon === "social.search") {
         if (!manifest.reads?.social?.includes("search")) return refuse("social.search requires its install grant.");
         if (Object.keys(socialSearches).length >= SOCIAL_MAX_QUERIES) return refuse("A call reads at most 12 social queries.");
-        socialSearches[key] = { ...socialSearchRequest(given), orgId, userId: access.userId };
+        const { maxUsd = SOCIAL_UNSTATED_USD, ...asked } = given;
+        const search = socialSearchRequest(asked);
+        // An installed module keeps showing the price it was written with. Refused before any credits are held.
+        if (!(SOCIAL_MAX_USD[search.source] <= Number(maxUsd))) return refuse(`A search costs more now than ${manifest.title} shows. Update ${manifest.title}, then start again.`);
+        socialSearches[key] = { ...search, orgId, userId: access.userId };
         reads[key] = [];
         continue;
       }
