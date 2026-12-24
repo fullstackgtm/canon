@@ -87,9 +87,9 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
         else toast.success(`HubSpot synced${changed}: ${result.accounts} companies, ${result.contacts} contacts, ${result.deals} deals.`);
       } else {
         const result = await syncSalesforce({});
-        const changed = result.mode === "incremental" ? " changed" : "";
         if (result.continuing) toast.info("Salesforce sync is still running in the background. Its progress shows here until it finishes.");
-        else toast.success(`Salesforce synced${changed}: ${result.accounts} accounts, ${result.contacts} contacts, ${result.deals} opportunities.`);
+        // The counts leave out skipped opportunities; only the saved run says whether the sync was complete.
+        else toast.info("Salesforce sync finished. See Recent sync runs for the result.");
       }
     } catch (error) {
       toast.error(getErrorMessage(error));
