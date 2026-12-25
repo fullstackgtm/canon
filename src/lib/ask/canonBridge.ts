@@ -201,7 +201,8 @@ export async function runHeld(
   }
   try {
     const { value: result, refused, notRun } = await runCall(tool, args, deps.run);
-    await deps.finish(JSON.stringify(result, null, 2)).catch(() => {});
+    // A refusal goes first, so an answer cut to fit the stored row still says it was one (/mcp's savedOutcome).
+    await deps.finish(JSON.stringify(refused ? { refused, ...(result as object) } : result)).catch(() => {});
     // Unless the call never started, the person is told to check, not that it didn't apply.
     return refused ? { ...named, status: notRun ? "failed" : "unknown", result, error: refused } : { ...named, status: "ran", result };
   } catch (error) {

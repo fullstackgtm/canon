@@ -350,9 +350,16 @@ export function heldCall(answer: ToolAnswer): Held | null {
   return !answer.isError && value?.status === "pending" && typeof value.pendingActionId === "string" ? value as Held : null;
 }
 
+/** JSON for a person at a terminal is indented; for a script or an agent reading stdout it is not. */
+const asJson = (data: unknown) => JSON.stringify(data, null, process.stdout.isTTY ? 2 : undefined);
+/** A tool's answer: JSON, unless the tool answers in words. */
+function printed(body: string): string {
+  try { return asJson(JSON.parse(body)); } catch { return body; }
+}
+
 /** What a command that calls no tool did: words for a person, or with --json the same facts as data. */
 function say(flags: Map<string, string>, data: object, ...lines: string[]): void {
-  console.log(flags.has("--json") ? JSON.stringify(data, null, 2) : lines.join("\n"));
+  console.log(flags.has("--json") ? asJson(data) : lines.join("\n"));
 }
 
 /** What a person must know beside a result: with --json it goes to stderr, so stdout stays data and nothing is lost. */
@@ -364,12 +371,12 @@ function advise(flags: Map<string, string>, ...lines: string[]): void {
 function report(answer: ToolAnswer): void {
   const body = answerText(answer);
   if (answer.isError) {
-    if (answer.structuredContent) console.log(body);
+    if (answer.structuredContent) console.log(printed(body));
     else console.error(body);
     process.exitCode = EXIT.failed;
     return;
   }
-  console.log(body);
+  console.log(printed(body));
   const held = heldCall(answer);
   if (!held) return;
   console.error(`Not run yet: ${held.mode === "agent" ? "confirm it to run it" : "this call waits for approval. Once it is approved, run"}: canon approvals confirm ${held.pendingActionId}`);
@@ -385,21 +392,23 @@ async function callTool(connection: Connection, name: string, args: Record<strin
   }
 }
 
-const POLL_MS = 5_000;
+/** How long to wait before asking again: a person who is there approves in the first minute, so ask each second until then. */
+const pollMs = (waitedMs: number) => (waitedMs < 60_000 ? 1_000 : 5_000);
 /** Run a held call once a person has approved it, waiting up to `waitSeconds` for them. */
 async function confirmHeld(connection: Connection, id: string, waitSeconds: number) {
   const client = await connect(connection, { interactive: false });
   const approvals = (action: string) => client.callTool({ name: "canon_approvals", arguments: { action, args: { id } } }) as Promise<ToolAnswer>;
   try {
-    for (const deadline = Date.now() + waitSeconds * 1000; ;) {
+    for (const start = Date.now(), deadline = start + waitSeconds * 1000; ;) {
       const row = await approvals("get");
       if (row.isError) return report(row);
       const { status, mode } = (row.structuredContent ?? {}) as { status?: string; mode?: string };
-      if (status === "approved" || (status === "pending" && mode === "agent")) return report(await approvals("confirm"));
-      if (status !== "pending") throw new CliError(status === "executed" ? "This approval was already used, so nothing more will run. Check the record before you ask again." : `This call was ${status}; nothing more will run.`, EXIT.failed);
+      // An executed call answers its confirm with the saved result and runs nothing.
+      if (status === "approved" || status === "executed" || (status === "pending" && mode === "agent")) return report(await approvals("confirm"));
+      if (status !== "pending") throw new CliError(`This call was ${status}; nothing more will run.`, EXIT.failed);
       const left = deadline - Date.now();
       if (left <= 0) throw new CliError(`Still waiting for approval. Approve it at ${connection.base}/dashboard/settings/approvals, then run this again (--wait <seconds> waits).`, EXIT.held);
-      await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs(Date.now() - start), left)));
     }
   } finally {
     await client.close();
@@ -428,7 +437,7 @@ export function describeTool(tool: Pick<ListedTool, "name" | "description" | "in
   const actions = (tool.inputSchema.properties?.action as { enum?: unknown[] } | undefined)?.enum;
   const named = listed.length === 0 && actions?.includes(action) ? lines : listed;
   if (named.length === 0) throw usage(`${tool.name} has no action ${action}. \`canon describe ${tool.name}\` lists its actions.`);
-  return `${tool.name}\n\n${named.join("\n")}${action ? "" : `\n\nArguments (JSON schema):\n${JSON.stringify(tool.inputSchema, null, 2)}`}`;
+  return `${tool.name}\n\n${named.join("\n")}${action ? "" : `\n\nArguments (JSON schema):\n${asJson(tool.inputSchema)}`}`;
 }
 
 /** The export key from Settings > Workspace: CANON_EXPORT_KEY, or typed at a hidden prompt. Never an argument. */
@@ -629,7 +638,8 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
                                        set CANON_EXPORT_KEY to compare live counts too
   canon workspace import [--dry-run] <archive>   import an archive into a new, empty workspace (an admin's import key)
   canon approvals [list]               calls waiting for a person's approval
-  canon approvals confirm <id> [--wait <seconds>]   run an approved call once, waiting for the approval
+  canon approvals confirm <id> [--wait <seconds>]   run an approved call once, waiting for the approval;
+                                       confirming it again prints the saved answer
   canon tools [--json]                 list every hosted tool; --json includes descriptions and schemas
   canon describe <tool> [<action>] [--json]   a tool's actions and arguments
   canon call <tool> [--args <json>]    call any hosted tool; --args @file.json reads a file, --args - reads stdin
@@ -849,7 +859,7 @@ export async function main(argv = process.argv.slice(2)) {
       return workspaceCommand(base, rest[0], rest.slice(1), flags);
     case "tools": {
       const tools = await listTools(connection);
-      if (flags.has("--json")) console.log(JSON.stringify(tools, null, 2));
+      if (flags.has("--json")) console.log(asJson(tools));
       else for (const t of tools) console.log(`${t.name.padEnd(26)} ${(t.description ?? "").split(/\.\s|\n/)[0]}`);
       return;
     }
@@ -857,7 +867,7 @@ export async function main(argv = process.argv.slice(2)) {
       if (!rest[0]) throw usage("Usage: canon describe <tool> [<action>] [--json]");
       const tool = (await listTools(connection, rest[0]))[0]!;
       const text = describeTool(tool, rest[1]);
-      console.log(flags.has("--json") ? JSON.stringify(rest[1] ? { ...tool, description: text } : tool, null, 2) : text);
+      console.log(flags.has("--json") ? asJson(rest[1] ? { ...tool, description: text } : tool) : text);
       return;
     }
     case "approvals": {

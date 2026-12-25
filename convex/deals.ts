@@ -22,7 +22,7 @@ import { DEAL_GRAINS, DEAL_SPLITS, readDealOverview, type DealOverview } from ".
 import { orgPlayRows } from "./lib/orgPlays";
 import { modelSettings } from "./lib/recipes";
 import { readDealDef, saveDeal, saveDealValues, type DealSource } from "./canon";
-import { coerce, resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
+import { allowedValues, coerce, resolveObjectDef, STANDARD_OBJECTS } from "./lib/objects/registry";
 import { dealCreateArgs } from "./lib/objects/createArgs";
 import { orgPipelines } from "./pipelines";
 import { currentPeriod } from "./targets";
@@ -560,6 +560,9 @@ export type DealCreateArgs = {
   custom?: Record<string, unknown>;
 };
 
+/** Why a deal cannot be created, with the stages to pick from when the stage was the problem. */
+export const dealPlanError = (plan: Extract<ReturnType<typeof planDealCreate>, { ok: false }>) => (plan.stages ? `${plan.error}; ${allowedValues(plan.stages)}` : plan.error);
+
 /** deals.create's work for a caller already known: lead conversion creates its deal inside its own transaction. */
 export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { primaryRepId, companyId, custom, ...input }: DealCreateArgs, opts: {
   /** Companies an action admitted through the caller's scoped client; lead conversion, which matched its company that way already, leaves it out. */
@@ -582,7 +585,7 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
   const rep = primaryRepId ? await ctx.db.get(primaryRepId) : user;
   if (!rep || !await userBelongsToOrg(ctx, rep, user.orgId)) throw new ConvexError("That owner is not in this workspace");
   const plan = planDealCreate(await orgPipelines(ctx, user.orgId), input);
-  if (!plan.ok) throw new ConvexError(plan.error);
+  if (!plan.ok) throw new ConvexError(dealPlanError(plan));
   // The owner goes into the ledger with the rest, so the deal's history names who owned it from the start.
   const values = { ...plan.deal, ownerId: rep._id, ...(companyId?.trim() ? { companyId: companyId.trim() } : {}) };
   const source: DealSource = { kind: "user", userId: user._id, ...(opts.automation ? { automation: opts.automation } : {}) };

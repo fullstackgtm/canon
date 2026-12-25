@@ -111,8 +111,10 @@ curl -H "@$HOME/.canon/record-api.headers" "$BASE/api/v1/tools/canon_approvals" 
 
 You can also confirm over `/mcp`, or confirm an MCP browser or agent hold over
 HTTP. Confirmation consumes the stored call before it runs. If the response
-is lost, use the `get` action with the same ID and check the record before
-submitting another change. A refusal can follow partial work or a paid lookup.
+is lost, confirm the same ID again: nothing runs twice, and `value` has
+`alreadyRan: true` with the saved answer in `result`. If no answer was saved,
+the second confirm is refused, so check the record before submitting another
+change. A refusal can follow partial work or a paid lookup.
 
 ## Writes and proposals
 

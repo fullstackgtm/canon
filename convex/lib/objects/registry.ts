@@ -787,15 +787,15 @@ function parseValue(field: FieldDef, raw: unknown): Parsed {
       return parseDatetime(raw) ?? fail("a date and time with a timezone, or epoch milliseconds");
     case "picklist": {
       if (typeof raw !== "string") return fail("one of its options");
-      const problem = picklistProblem(field.options, raw);
+      const problem = picklistProblem(field.options, [raw]);
       return problem ? { ok: false, message: `${field.label}: ${problem}` } : { ok: true, value: raw };
     }
     case "multipicklist": {
       // A string is the Salesforce and CSV form: options separated by semicolons.
       const items = typeof raw === "string" ? raw.split(";").map((s) => s.trim()).filter(Boolean) : raw;
       if (!Array.isArray(items) || !items.every((x): x is string => typeof x === "string")) return fail("a list of its options");
-      const problems = items.map((x) => picklistProblem(field.options, x)).filter((p): p is string => p !== null);
-      if (problems.length) return { ok: false, message: `${field.label}: ${problems.join("; ")}` };
+      const problem = picklistProblem(field.options, items);
+      if (problem) return { ok: false, message: `${field.label}: ${problem}` };
       const value = [...new Set(items)].sort();
       return { ok: true, value: value.length ? value : null };
     }
@@ -837,10 +837,23 @@ function parseMultiValue(label: string, type: MultiValueType, raw: unknown): Par
   return { ok: true, value: out.length ? out : null };
 }
 
-function picklistProblem(opts: readonly PicklistOption[], value: string): string | null {
-  const option = opts.find((o) => o.value === value);
-  if (!option) return `${JSON.stringify(value)} is not an option`;
-  return option.active ? null : `${JSON.stringify(value)} is no longer an active option`;
+/** Options a refusal names before it only counts the rest. */
+const OPTIONS_NAMED = 15;
+
+/** The values a picklist takes, for a refusal, so the caller can correct the value without another read. A label is added where the value does not say what it is, as a CRM's numeric stage id. */
+export function allowedValues(opts: readonly Pick<PicklistOption, "value" | "label" | "active">[]): string {
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const active = opts.filter((o) => o.active).map((o) => (plain(o.value) === plain(o.label) ? o.value : `${o.value} (${o.label})`));
+  if (!active.length) return "it has no active options";
+  return `options: ${active.slice(0, OPTIONS_NAMED).join(", ")}${active.length > OPTIONS_NAMED ? ` and ${active.length - OPTIONS_NAMED} more` : ""}`;
+}
+
+function picklistProblem(opts: readonly PicklistOption[], values: readonly string[]): string | null {
+  const problems = values.flatMap((value) => {
+    const option = opts.find((o) => o.value === value);
+    return !option ? [`${JSON.stringify(value)} is not an option`] : option.active ? [] : [`${JSON.stringify(value)} is no longer an active option`];
+  });
+  return problems.length ? `${problems.join("; ")}; ${allowedValues(opts)}` : null;
 }
 
 const pad = (n: number, width: number) => String(n).padStart(width, "0");

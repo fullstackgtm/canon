@@ -15,7 +15,7 @@ import { isSelfHost } from "../../../convex/lib/integrationsAvailable.ts";
  */
 
 export function getLeaderboardText(): string {
-  return JSON.stringify(crmOpsLeaderboard, null, 2);
+  return JSON.stringify(crmOpsLeaderboard);
 }
 
 /** llms.txt-style product summary. Keep every claim factual and modest. */

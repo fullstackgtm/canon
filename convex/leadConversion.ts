@@ -27,7 +27,7 @@ import { loadDef, registerIdOf, saveAsCaller, view } from "./objects";
 import { callerClient, clientFor, editRecord, requireCaller } from "./records";
 import { canSeeRecord, lockedFields, may, type Access } from "./lib/access";
 import { edgeStore } from "./associations";
-import { createDealAsUser } from "./deals";
+import { createDealAsUser, dealPlanError } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
@@ -83,7 +83,7 @@ export const read = internalQuery({
       else {
         const { pipelineId, ...input } = args.deal;
         const plan = planDealCreate(await orgPipelines(ctx, args.orgId), { ...input, ...(pipelineId !== null ? { pipelineId } : {}) });
-        if (!plan.ok) dealError = plan.error;
+        if (!plan.ok) dealError = dealPlanError(plan);
       }
     }
     return {

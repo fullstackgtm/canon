@@ -157,7 +157,7 @@ test("invalid input and missing required fields store nothing", async () => {
     status: "invalid", errors: [{ field: "lastName", message: "Last name is required" }],
   });
   assert.deepEqual(await save(m.store, userCtx(), { op: "create", values: { lastName: "X", status: "hot" } }), {
-    status: "invalid", errors: [{ field: "status", message: 'Lead status: "hot" is not an option' }],
+    status: "invalid", errors: [{ field: "status", message: 'Lead status: "hot" is not an option; options: new, working, nurturing, qualified, unqualified' }],
   });
   assert.equal(m.streams.size, 0, "no record is allocated for invalid input");
   const c = await created(m);

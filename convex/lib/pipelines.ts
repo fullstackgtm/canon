@@ -146,7 +146,7 @@ export function dealCloseDateError(value: string): string | null {
 }
 
 /** Parse a new deal against the org's pipelines. The stage must be an active stage of the chosen pipeline. */
-export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreateInput): { ok: true; deal: DealCreate; revenueType: RevenueType } | { ok: false; error: string } {
+export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreateInput): { ok: true; deal: DealCreate; revenueType: RevenueType } | { ok: false; error: string; /** The stages to pick from, when the stage was the problem. */ stages?: PipelineStage[] } {
   const name = input.name.trim();
   if (!name || name.length > 200) return { ok: false, error: "A deal needs a name of up to 200 characters" };
   const currency = (input.currency ?? "USD").trim().toUpperCase();
@@ -159,11 +159,14 @@ export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreate
   const revenueType = input.revenueType ?? (dealType === "one_time" ? "one_time" : "recurring");
   if (!isOneOf(REVENUE_TYPES, revenueType)) return { ok: false, error: `Revenue type is one of ${REVENUE_TYPES.join(", ")}` };
   const found = stageOf(pipelines, input.stage);
-  if (!found || !found.stage.active) return { ok: false, error: "Pick a stage" };
+  if (!found || !found.stage.active) {
+    const chosen = pipelines.find((p) => p.id === input.pipelineId);
+    return { ok: false, error: "Pick a stage", stages: (chosen ? [chosen] : pipelines).flatMap((p) => p.stages) };
+  }
   if (input.pipelineId !== undefined) {
     const chosen = pipelines.find((p) => p.id === input.pipelineId);
     if (!chosen) return { ok: false, error: "That pipeline no longer exists" };
-    if (chosen !== found.pipeline) return { ok: false, error: `${found.stage.label} is a stage of ${found.pipeline.name}, not ${chosen.name}` };
+    if (chosen !== found.pipeline) return { ok: false, error: `${found.stage.label} is a stage of ${found.pipeline.name}, not ${chosen.name}`, stages: chosen.stages };
   }
   return {
     ok: true,

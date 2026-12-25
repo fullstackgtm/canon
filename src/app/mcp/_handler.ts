@@ -92,12 +92,12 @@ export function createCanonMcpHandler({ clientFor, budgetFor, requestedMode = "a
                   inputRequests: { confirm: inputRequired.elicit({ mode: "form", message: `Allow ${tool.name} ${action ?? ""} with ${json.slice(0, 300)}${json.length > 300 ? `… (truncated; ${json.length} characters total)` : ""}?`, requestedSchema: confirmationSchema }) },
                 });
                 return publicResult(JSON.stringify({ pendingActionId: id, status: "pending", mode,
-                  next: mode === "browser" ? `Ask the user to approve at ${url}, then call canon_approvals with {action:"confirm",args:{id:"${id}"}}.` : `Call canon_approvals with {action:"confirm",args:{id:"${id}"}} to execute the stored call once.` }, null, 2));
+                  next: mode === "browser" ? `Ask the user to approve at ${url}, then call canon_approvals with {action:"confirm",args:{id:"${id}"}}.` : `Call canon_approvals with {action:"confirm",args:{id:"${id}"}} to execute the stored call once.` }));
               }
               const { value, refused } = result;
               if (isInputRequiredResult(value)) return value;
               // A refused write is an error to the caller, with the function's own answer and the reason.
-              return { ...(refused !== null ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }], structuredContent: structuredResult(value) };
+              return { ...(refused !== null ? { isError: true } : {}), content: [{ type: "text" as const, text: JSON.stringify(value) }], structuredContent: structuredResult(value) };
             } catch (error) {
               const { message, url } = toolFailure(tool, args, error, ctx.http?.req?.url);
               if (url) {
