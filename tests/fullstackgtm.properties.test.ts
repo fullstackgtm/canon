@@ -2,6 +2,7 @@ import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyB
 import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
+import { rankCalls, type CallFacts } from "../convex/lib/callList.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
@@ -1145,4 +1146,25 @@ test("a company's country is taken only from a quote that names it and no other"
     ["Based in Albuquerque, New Mexico", ["united states"]], ["1 Main St, Austin, TX 78701", ["united states"]], ["Join us in Sydney, New South Wales", ["australia"]],
     ["Belfast, Northern Ireland", ["united kingdom"]], ["Our U.S. headquarters", ["united states"]], ["Talk to us", []],
   ] as const) assert.deepEqual(countriesNamed(quote), [...named], quote);
+});
+
+test("reading a row of the call list in full never moves it up", () => {
+  const now = Date.UTC(2026, 11, 24, 18);
+  const ago = gs.sampledFrom([null, 0, 1, 3, 30].map((days) => (days === null ? null : now - days * 86_400_000)));
+  hegel.test(tc => {
+    // As known before a row is read: its own fields and its task.
+    const unread = Array.from({ length: tc.draw(gs.integers({ minValue: 2, maxValue: 8 })) }, (_, i): CallFacts => ({
+      id: `d${i}`, amount: tc.draw(gs.sampledFrom([null, 0, 100, 900])), currency: tc.draw(gs.sampledFrom([null, "USD", "EUR"])), probability: tc.draw(gs.sampledFrom([null, 0, 0.5])),
+      notes: tc.draw(gs.sampledFrom([[], [{ text: "Sent pricing", at: null }], [{ text: "Wants call before Friday", at: null }]])),
+      task: tc.draw(gs.sampledFrom([null, { subject: "Call", dueDate: null }, { subject: "Call", dueDate: "2026-12-20" }, { subject: "Call", dueDate: "2026-12-24" }, { subject: "Call", dueDate: "2026-12-30" }])),
+      lastContactAt: null, triedAt: null, noNumber: false, doNotCall: false,
+    }));
+    const read = (c: CallFacts): CallFacts => ({
+      ...c, lastContactAt: tc.draw(ago), triedAt: tc.draw(ago), noNumber: tc.draw(gs.booleans()), doNotCall: tc.draw(gs.booleans()),
+      notes: c.notes.map((n) => ({ ...n, at: tc.draw(ago) })),
+    });
+    const place = (rows: CallFacts[], id: string) => rankCalls(rows, "2026-12-24", now).findIndex((r) => r.id === id);
+    const others = unread.slice(1).map((c) => (tc.draw(gs.booleans()) ? read(c) : c));
+    assert.ok(place([read(unread[0]), ...others], "d0") >= place([unread[0], ...others], "d0"));
+  }, settings);
 });

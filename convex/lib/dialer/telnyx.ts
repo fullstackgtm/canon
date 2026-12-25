@@ -59,6 +59,14 @@ export function splitExtension(raw: string): { main: string; ext: string | undef
   return { main, ext };
 }
 
+/** The link that dials a stored number, or null for one that can't be dialled ("N/A"). */
+export function phoneHref(raw: string): string | null {
+  const { main, ext } = splitExtension(raw);
+  const digits = (main.startsWith("+") ? "+" : "") + main.replace(/\D/g, "");
+  if (digits.replace("+", "").length < 4) return null;
+  return `tel:${digits}${ext && /^\d{1,6}$/.test(ext) ? `;ext=${ext}` : ""}`;
+}
+
 /** A phone number in E.164, or null. Ten digits are taken as North American. */
 export function toE164(raw: string | null | undefined): string | null {
   const text = (raw ?? "").trim();
