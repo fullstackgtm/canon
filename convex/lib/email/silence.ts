@@ -1,15 +1,16 @@
 /**
- * Whether an email a member sent by hand is still unanswered, from what the person's log says since
+ * Whether an email or LinkedIn message a member sent by hand is still unanswered, from what the person's log says since
  * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
  */
 import { touchesFromLog } from "../plays/model.ts";
 import type { ReplyClass } from "./replies.ts";
+import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
 
 /** Days without a reply before Home brings a person up, and how long putting them off lasts. */
 export const SILENT_DAYS = 3;
 /** The same email, logged again by a CRM or an inbox Canon reads, is dated about when it was sent. */
-export const SAME_EMAIL_MS = 3_600_000;
+export const SAME_EMAIL_MS = SAME_SEND_MS;
 
 /** Mail is dated by its sender's clock, often to the whole second, so an answer can be dated just before the email. */
 const CLOCK_SLACK_MS = 60_000;
@@ -39,6 +40,9 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
   // A colleague's inbox holds only their own email.
   const same = (event: Extract<Observation, { type: "email" }>["event"] | null, at: number) => event !== null && event.kind !== "sent" &&
     !(event.kind === "message" && event.userId !== email.userId) && event.subject === email.subject && at - email.at < SAME_EMAIL_MS;
+  // A LinkedIn message the member said they sent, read from their linked account too, is not another one.
+  const echoes = linkedinEchoes(log.map(({ at, body }) => ({ observedAt: at, body })));
+  const echoed = new Set([...echoes].map((line) => line.body));
   for (const { at, loggedAt, body } of log) {
     const event = body.type === "email" ? body.event : null;
     if (event?.kind === "received") {
@@ -51,7 +55,7 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       else if (since && kind === "auto_reply" && event.returnOn && event.returnOn > (out.backOn ?? "")) out.backOn = event.returnOn;
       continue;
     }
-    if (at < email.at || body.key === email.key) continue;
+    if (at < email.at || body.key === email.key || echoed.has(body)) continue;
     for (const touch of touchesFromLog(null, [{ observedAt: at, body }])) {
       if (touch.direction === "in") out.answered = true;
       else if (!same(event, at)) out.touched = true;

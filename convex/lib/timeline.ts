@@ -4,7 +4,8 @@
  * activities (lib/activities.ts), and an account's deals as they were created, merged newest first. Pure: a page calls it with the bounded reads it has.
  */
 import type { Activity } from "./activities";
-import type { EmailEvent, LinkedinEvent, LoggedObservation, Observation } from "./signals/observations";
+import { linkedinEchoes } from "./signals/linkedinEcho.ts";
+import type { EmailEvent, LinkedinEvent, LoggedObservation } from "./signals/observations";
 
 type Value = string | number | null;
 
@@ -27,23 +28,14 @@ export type TimelineItem =
 
 type Open = { trigger: string; quote: string; startedAt: number };
 
-/**
- * Whether an observation is intake's copy of a LinkedIn message a cadence sent (its webhook echo): the cadence's
- * `message_sent` already shows it, so it is not shown twice. Decided when the log is read, so either may land first.
- */
-function echoesOfCadence(log: ReadonlyArray<{ body: Observation }>): (body: Observation) => boolean {
-  const sent = new Set(log.flatMap((o) => (o.body.type === "linkedin" && o.body.event.kind === "message_sent" && o.body.event.messageId ? [o.body.event.messageId] : [])));
-  return (body) => body.type === "linkedin" && body.event.kind === "message" && body.event.direction === "out" && sent.has(body.key.slice("linkedin:msg:".length));
-}
-
 /** A log's events, oldest first. A `signal_gone` whose opening fell outside the read is dropped, and so is an erased observation. */
 function observationEvents(log: readonly LoggedObservation[]): TimelineItem[] {
   const open = new Map<string, Open>();
   const out: TimelineItem[] = [];
-  const echo = echoesOfCadence(log);
+  const echoes = linkedinEchoes(log);
   for (const entry of [...log].sort((a, b) => a.seq - b.seq)) {
     const body = entry.body;
-    if (echo(body)) continue;
+    if (echoes.has(entry)) continue;
     switch (body.type) {
       case "signal_seen": {
         const { trigger, quote, url } = body.signal;

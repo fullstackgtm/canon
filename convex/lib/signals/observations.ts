@@ -38,7 +38,12 @@ export const linkedinEventValidator = v.union(
   // `messageId` is LinkedIn's id of the message sent (since issue #920): intake's echo of it (`linkedin:msg:<id>`) is not shown again.
   v.object({ kind: v.literal("message_sent"), cadenceId: v.id("linkedinCadences"), step: v.number(), body: v.string(), messageId: v.optional(v.string()) }),
   v.object({ kind: v.literal("reply_received"), cadenceId: v.id("linkedinCadences") }),
-  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")) }),
+  // `userId`: whose LinkedIn intake read it from. Lines written before 2026-12-25 lack it.
+  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")), userId: v.optional(v.id("users")) }),
+  // What the member says they did on LinkedIn themselves (convex/unanswered.ts): Canon didn't see it. `sent` is a message or
+  // an invitation's note. `answered`: the person wrote back or accepted.
+  v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), body: v.string() }),
+  v.object({ kind: v.literal("answered"), userId: v.id("users"), via: v.optional(agentVia) }),
 );
 
 /** A reply's class (lib/email/replies.ts ReplyClass). */

@@ -9,13 +9,14 @@ import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { asListError, readStore } from "./objects";
-import { companiesSeen, contactHistory, dialable, latestOf, peopleOnDeals } from "./contactHistory";
+import { companiesSeen, contactHistory, dialable, inBatches, latestOf, peopleOnDeals } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
-import { contactRules, type ContactRule } from "./lib/contactRules";
+import { contactRules, waysToWrite, type ContactRule, type WriteBy } from "./lib/contactRules";
+import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
@@ -25,6 +26,9 @@ import type { Touch } from "./lib/plays/model";
 const READ_AT_ONCE = 30;
 /** How often that repeats while rows already handled drop back and leave room for ones not read yet. A person takes fewer reads than a deal, so all of them fit. */
 const READS = { deals: 7, people: 14 };
+/** People looked at, a batch at a time, for one to write to, and how many batches. */
+const WRITE_READ = 20;
+const WRITE_READS = 5;
 /** Rows Home can show. */
 const LISTED = 10;
 /** Ledger entries read to find when a note was written, for a deal with no hot row. */
@@ -45,6 +49,8 @@ export type CallRow = {
   phone: { number: string; of: "person" | "company" } | null;
   /** The caller is an agent and there is a number only its person may call: it is on Home, not here. */
   personMayCall?: true;
+  /** With no number to call, how that person can be written to instead. */
+  write?: WriteBy;
   amount: number | null; currency: string | null; stage: string | null; closeDate: string | null;
   task: CallFacts["task"];
   lastContact: Whom & { channel: Touch["channel"] } | null;
@@ -57,6 +63,8 @@ export type CallList = {
   rows: CallRow[];
   /** Only with nobody to list, what the caller can go on from: people without a number, or companies with no people yet. */
   startFrom?: "people" | "companies";
+  /** Under `people`: the first of them to write to, whom nobody was in touch with yet. */
+  writeTo?: { id: string; name: string; by: WriteBy };
   /** What is listed: open deals, or people with a number when no open deal the caller sees has one. */
   of: "deals" | "people";
   /** Whose they are: the caller's and unowned ones, or everyone's the caller sees when none are theirs. */
@@ -153,11 +161,14 @@ export const forHome = action({
       const through: ProjectedThrough[] = [...dealsThrough, ...taskPages.map((p) => p.projectedThrough)];
       const companyOf = (id: string) => { const row = byId.get(id)!; return people ? text((row as RegisterListRow).accountId) : text(row.values.companyId); };
 
+      const peopleRead = new Map<string, ListRow["values"]>();
+
       /** These rows with their people, numbers and last contact. */
       async function readInFull(first: typeof unread) {
         const { companies, contacts, of: peopleOf } = people
           ? { companies: await companiesSeen(caller, client, first.flatMap((d) => companyOf(d.id) ?? [])), contacts: new Map(first.map((d) => [d.id, byId.get(d.id)!] as const)), of: first.map((d) => [d.id]) }
           : await peopleOnDeals(ctx, caller, client, first.map((d) => ({ id: d.id, companyId: companyOf(d.id) })));
+        for (const [id, person] of contacts) peopleRead.set(id, person.values);
         const companyFor = (id: string) => { const c = companyOf(id); return c ? companies.get(c) : undefined; };
         const asking = people ? [] : first.map((d) => d.id).filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
         const [history, noteTimes] = await Promise.all([
@@ -227,11 +238,35 @@ export const forHome = action({
         if (top.every((r) => r.row)) break;
       }
       const settled = top.every((r) => r.row);
+      const rows = (settled ? top : rankCalls(read, today, now).slice(0, LISTED)).map(({ row, reason, quote }): CallRow => ({ ...row!, reason, quote }));
+      const uncallable = rows.flatMap((row) => (row.person && !row.phone && !row.personMayCall ? [{ id: row.person.id, values: peopleRead.get(row.person.id)! }] : []));
+      const ways = new Map((uncallable.length ? await waysToWrite(ctx, orgId, uncallable, false) : []).map((by, i) => [uncallable[i]!.id, by]));
       return {
         ...base, deals: 0, ranked: settled ? found.rows.length : read.length, partial: !settled || found.total > found.rows.length,
-        rows: (settled ? top : rankCalls(read, today, now).slice(0, LISTED)).map(({ row, reason, quote }) => ({ ...row!, reason, quote })),
+        rows: rows.map((row) => { const write = row.person && ways.get(row.person.id); return write ? { ...row, write } : row; }),
         projectedThrough: lowestThrough(through),
       };
+    }
+
+    /** The first of the caller's people someone could write to now: nobody was in touch with them yet, and nothing says not to. */
+    async function firstToWrite(): Promise<CallList["writeTo"]> {
+      const { rows } = await asListError(() => theirsFirst((filter) => client.listRegister(orgId, "contact", { filter, limit: LIST_LIMIT_MAX }), memberId, hiddenOnPeople.has("ownerId")));
+      const reachable = (rows as RegisterListRow[]).filter((r) => text(r.values.email) || publicIdentifierOf(text(r.values.linkedinUrl)));
+      for (const batch of inBatches(reachable, WRITE_READ).slice(0, WRITE_READS)) {
+        const ways = await waysToWrite(ctx, orgId, batch, true);
+        const open = batch.flatMap((r, i) => (ways[i] ? [{ id: r.id, name: r.title || r.id, by: ways[i], accountId: text(r.accountId) }] : []));
+        if (!open.length) continue;
+        const [history, companies] = await Promise.all([
+          contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [] }, now), companiesSeen(caller, client, open.flatMap((p) => p.accountId ?? [])),
+        ]);
+        const fresh = open.filter((p) => !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
+        const lostAt = fresh.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
+          orgId, access: caller.access, people: fresh.map((p) => { const company = p.accountId ? companies.get(p.accountId) : undefined; return { contactId: p.id, ...(company ? { company: companyRef(company) } : {}) }; }),
+        }) : [];
+        const first = fresh.find((_, i) => !lostAt[i]);
+        if (first) return { id: first.id, name: first.name, by: first.by };
+      }
+      return undefined;
     }
 
     const ofDeals = deals && await listOf(deals, false);
@@ -249,7 +284,8 @@ export const forHome = action({
     if (!ofDeals?.rows.length) {
       if (ofPeople.rows.length || !may(caller.access, "account", "read")) return ofPeople;
       const [people, companies] = await Promise.all([client.listContacts(orgId, { filter: {}, limit: 1 }), client.list(orgId, { limit: 1 })]);
-      return { ...ofPeople, ...(people.total ? { startFrom: "people" as const } : companies.total ? { startFrom: "companies" as const } : {}) };
+      const writeTo = people.total ? await firstToWrite() : undefined;
+      return { ...ofPeople, ...(writeTo ? { writeTo } : {}), ...(people.total ? { startFrom: "people" as const } : companies.total ? { startFrom: "companies" as const } : {}) };
     }
     // The answer rests on both reads.
     const projectedThrough = lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]);

@@ -54,7 +54,7 @@ test("contact on record never moves a row up, so a list goes on to people nobody
 });
 
 type Values = Record<string, unknown>;
-type Home = { startFrom?: string; of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; personMayCall?: boolean; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
+type Home = { startFrom?: string; writeTo?: unknown; of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; personMayCall?: boolean; write?: string; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
 
 /** `forHome` as one member, over their open deals, a company of theirs with 30 people and another rep's company. */
 async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
@@ -65,15 +65,15 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
+async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
     ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1 }) as AccountRow));
   // Many colleagues with no number don't hide the one who has one.
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
-    ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people));
+    ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people).map((row) => ({ ...row, ...profiles[row.id] })));
   const rows: Record<string, Array<{ id: string; values: Values }>> = {
     deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", createdAt: 1, values: { isClosed: false, isWon: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
     call: calls.map((values, i) => ({ id: `call${i}`, title: "", status: "active", values })),
@@ -98,7 +98,7 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
   }, [access], async () => null);
   const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => (agent ? "claude" : null) }),
-    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client, clientFor: () => fake }),
   });
   const db = memoryDb({ suppressions: unsubscribed.map((value, i) => ({ _id: `suppressions:${i}`, orgId: "org", kind: "phone", value, source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })),
     organizations: [{ _id: "org", ...org }], targetPlans: plans.map((row, i) => ({ _id: `targetPlans:${i}`, orgId: "org", ...row })) });
@@ -109,7 +109,8 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
-    return name.endsWith("forPeople") ? [] : name.endsWith("noteTimes") ? {} : null;
+    if (name.endsWith("forPeople")) return contacted.map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
+    return name.endsWith("noteTimes") ? {} : null;
   };
   return { M, runQuery };
 }
@@ -163,6 +164,8 @@ test("accounts to start are the member's own alone, with no number or address th
   const found = await start({});
   assert.deepEqual([found.total, found.rows.map((r: any) => [r.id, r.person.id, r.person.phone, r.person.canEmail])], [1, [["birch", "p29", "+1 415 555 0129", false]]]);
   assert.equal((await start({ doNotCall: ["+14155550129"] })).rows[0].person.phone, null);
+  const { person } = (await start({ phone: "", profiles: { p20: { linkedinUrl: "https://www.linkedin.com/in/grace-example" } } })).rows[0];
+  assert.deepEqual([person.id, person.canEmail, person.canLinkedin], ["p20", false, true]);
   assert.deepEqual((await start({ rules: [...ownCompanies, { object: "contact", read: false }] })).rows.map((r: any) => [r.id, r.person]), [["birch", null]]);
   assert.equal(await start({ rules: [{ object: "account", fields: [{ apiName: "ownerId", level: "hidden" }] }] }), null);
 });
@@ -226,6 +229,27 @@ test("with nobody to call, a companies-only workspace is led to its companies' p
   const from = async (options: Parameters<typeof load>[0]) => (await home({ deals: [], ...options })).startFrom;
   assert.deepEqual([await from({ people: 0 }), await from({ people: 5, phone: "" }), await from({})], ["companies", "people", undefined]);
   assert.equal(await from({ people: 0, rules: [{ object: "account", read: false }] }), undefined);
+});
+
+test("someone with only a LinkedIn profile is who to write to, unless they were written to, their deal was lost or a list says not to", async () => {
+  const linkedinUrl = "https://www.linkedin.com/in/grace-example", alan = { p27: { linkedinUrl: "https://www.linkedin.com/in/alan-example" } };
+  const first = async (options: Parameters<typeof load>[0]) => (await home({ deals: [], people: 5, phone: "", ...options })).writeTo;
+  const grace = { id: "p26", name: "Person 26", by: "linkedin" }, next = { id: "p27", name: "Person 27", by: "linkedin" };
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl } } }), grace);
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, email: "grace@buyer.example" } } }), { ...grace, by: "email" });
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, contacted: ["p26"] }), next);
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, onLost: ["p26"] }), next);
+  // On the do-not-call list under a number: LinkedIn is no way round it.
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, phone: "+1 415 555 0177" }, ...alan }, doNotCall: ["+14155550177"] }), undefined);
+  assert.equal(await first({ profiles: { p26: { linkedinUrl: "https://www.linkedin.com/company/acme" } } }), undefined);
+  // A deal whose person has no number says how else to reach them.
+  const deal = { deals: [{ id: "small", companyId: "birch", amount: 100 }], people: 1, phone: "", office: "" };
+  assert.equal((await home({ ...deal, profiles: { p29: { linkedinUrl } } })).rows[0].write, "linkedin");
+  // Someone who asked not to be called is not offered LinkedIn instead, which their page would refuse. An email they may get.
+  const called = { linkedinUrl, phone: "+1 415 555 0177" }, doNotCall = ["+14155550177"];
+  assert.equal((await home({ ...deal, profiles: { p29: called }, doNotCall })).rows[0].write ?? null, null);
+  assert.equal((await home({ ...deal, profiles: { p29: { ...called, email: "grace@buyer.example" } }, doNotCall })).rows[0].write, "email");
+  assert.equal((await home(deal)).rows[0].write, undefined);
 });
 
 test("a call to a colleague is not said to be with the person shown", async () => {

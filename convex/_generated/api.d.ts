@@ -662,6 +662,7 @@ import type * as lib_signals_contactLog from "../lib/signals/contactLog.js";
 import type * as lib_signals_growth from "../lib/signals/growth.js";
 import type * as lib_signals_heat from "../lib/signals/heat.js";
 import type * as lib_signals_hiring from "../lib/signals/hiring.js";
+import type * as lib_signals_linkedinEcho from "../lib/signals/linkedinEcho.js";
 import type * as lib_signals_observationTouches from "../lib/signals/observationTouches.js";
 import type * as lib_signals_observations from "../lib/signals/observations.js";
 import type * as lib_signals_website from "../lib/signals/website.js";
@@ -1521,6 +1522,7 @@ declare const fullApi: ApiFromModules<{
   "lib/signals/growth": typeof lib_signals_growth;
   "lib/signals/heat": typeof lib_signals_heat;
   "lib/signals/hiring": typeof lib_signals_hiring;
+  "lib/signals/linkedinEcho": typeof lib_signals_linkedinEcho;
   "lib/signals/observationTouches": typeof lib_signals_observationTouches;
   "lib/signals/observations": typeof lib_signals_observations;
   "lib/signals/website": typeof lib_signals_website;

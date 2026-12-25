@@ -12,7 +12,7 @@ import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers"
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { IntegrationGate } from "@/components/integration-gate";
 import { useClickPlan } from "@/lib/use-click-plan";
-import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
+import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies, WRITE_HASH } from "@/components/crm/buyer-replies";
 import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
 import { useKeptCall } from "@/components/crm/call-form";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
@@ -22,6 +22,7 @@ import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { PhoneLink } from "@/components/records/fields";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { isCurrentSave, RecordLink } from "@/components/records/record-context";
+import { recordHref } from "@/components/records/record-target";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -31,6 +32,7 @@ import { ago, dayOf } from "@/lib/day-words";
 import { formatDealAmount } from "@/lib/deal-money";
 import { tomorrow } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
+import { cn } from "@/lib/utils";
 import { YourAccounts, type YourAccountsState } from "./your-accounts";
 
 /** Shown before "Show more". */
@@ -42,7 +44,7 @@ type Enquired = ReadonlyArray<{ contactId: string | null }>;
 
 const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
 
-/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the viewer's own accounts to start, the buyers who replied (convex/buyerReplies.ts) and the people who never answered an email (convex/unanswered.ts). It needs no AI plan. */
+/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the viewer's own accounts to start, the buyers who replied (convex/buyerReplies.ts) and the people who never answered (convex/unanswered.ts). It needs no AI plan. */
 export function CallList(props: { deals?: string; people?: string; accounts?: YourAccountsState; enquired: Enquired }) {
   return <WhoFirst key={useViewerSnapshot().mine.scope} {...props} />;
 }
@@ -147,7 +149,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enq
           {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
       )}
-      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !before && (list.startFrom ? <NobodyToCall from={list.startFrom} /> : (
+      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !before && (list.startFrom ? <NobodyToCall from={list.startFrom} writeTo={list.writeTo} /> : (
         <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
       ))}
     </section>
@@ -155,12 +157,13 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enq
 }
 
 /** Nobody to call, but records to go on from: people to write to, or companies whose people come next. */
-function NobodyToCall({ from }: { from: NonNullable<Calls["startFrom"]> }) {
+function NobodyToCall({ from, writeTo }: { from: NonNullable<Calls["startFrom"]>; writeTo: Calls["writeTo"] }) {
   const search = useBuyerSearch();
   if (from === "people") return (
     <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
-      <p className="min-w-0 flex-1 basis-64">None of your people has a phone number yet. Write to them instead, or add their numbers.</p>
-      <Link className="view-action view-action-primary" href="/dashboard/contacts">Open people</Link>
+      <p className="min-w-0 flex-1 basis-64">None of your people has a phone number yet. {writeTo ? `Start with ${writeTo.name}${writeTo.by === "linkedin" ? ", whose LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ", who has an email address"}.` : "Write to them instead, or add their numbers."}</p>
+      {writeTo && <Link className="view-action view-action-primary" href={recordHref("contact", writeTo.id) + WRITE_HASH[writeTo.by]}>{writeTo.by === "linkedin" ? `Write to ${writeTo.name} on LinkedIn` : `Write to ${writeTo.name}`}</Link>}
+      <Link className={cn("view-action", !writeTo && "view-action-primary")} href="/dashboard/contacts">Open people</Link>
     </div>
   );
   return (
@@ -217,6 +220,7 @@ function Row({ row, place, today, noHistory, stage, onBusy }: { row: CallRow; pl
             {row.phone.of === "company" && <span className="text-xs text-muted-foreground">company number</span>}
           </span>
         ) : <span className="text-xs text-muted-foreground">{row.reason === "blocked" ? "On your do-not-call list" : "No phone number"}</span>}
+        {row.write && row.person && <Link className="view-action" href={recordHref("contact", row.person.id) + WRITE_HASH[row.write]} aria-label={`Write to ${row.person.name}${row.write === "linkedin" ? " on LinkedIn" : ""}`}>{row.write === "linkedin" ? "Write on LinkedIn" : "Email"}</Link>}
         {plan && <IntegrationGate feature="chatgpt">
           <button type="button" aria-label={`Brief me on ${row.title}, number ${place}`} className="view-action shrink-0"
             onClick={() => openRecordBrief(session, { object: row.object, id: row.id, title: row.title })}>Brief me</button>

@@ -17,8 +17,10 @@ type Basis = { read: string | null; quote: string | null } | "conversation";
  * (convex/emailDraftActions.ts). `button` starts it, `connect` says what to connect without a plan, and `note` says what
  * the draft came from or why there is none.
  */
-export function useEmailDraft({ contactId, answers, written, className, disabled, onDraft }: {
+export function useEmailDraft({ contactId, channel, answers, written, className, disabled, onDraft }: {
   contactId: string;
+  /** A note for them on LinkedIn, not an email. */
+  channel?: "linkedin";
   /** When the reply of theirs that waits came in, and this answers it; null for a first email. */
   answers: number | null;
   /** The box holds a message. */
@@ -42,7 +44,7 @@ export function useEmailDraft({ contactId, answers, written, className, disabled
         const made = await client.action(api.emailDraftActions.answer, { contactId, ...click, ...(theirs?.trim() ? { theirs } : {}) });
         return "needsTheirs" in made ? null : { ...made, basis: "conversation" };
       }
-      const made = await client.action(api.emailDraftActions.firstEmail, { contactId, ...click });
+      const made = await client.action(api.emailDraftActions.firstEmail, { contactId, ...click, ...(channel && { channel }) });
       return { ...made, basis: made };
     }, (made) => {
       if (!made) { if (answers !== null) setPasted((had) => had?.at === answers ? had : { at: answers, text: "" }); return; }

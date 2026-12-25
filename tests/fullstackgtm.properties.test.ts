@@ -4,6 +4,7 @@ import { createSalesforceConnector } from "../engine/src/connectors/salesforce.t
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { rankCalls, type CallFacts } from "../convex/lib/callList.ts";
 import { reviewReasons } from "../convex/lib/dealReview.ts";
+import { linkedinEchoes, SAME_SEND_MS } from "../convex/lib/signals/linkedinEcho.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
@@ -1317,5 +1318,30 @@ test("A research run saves each record once, and its place moves only past pages
       assert.equal(passed, pages.length);
     } else if (outcome === "a record broke" && !over) assert.equal(saved.length, worked.length - 1);
     else assert.ok(over);
+  }, settings);
+});
+
+test("a LinkedIn message hidden as read twice belongs to one the same member said they sent, whatever the order", () => {
+  hegel.test((tc) => {
+    const lines = tc.draw(gs.arrays(gs.tuples(gs.sampledFrom(["sent", "message", "reply", "answered"]), gs.sampledFrom(["ann", "ben"]), gs.integers({ minValue: 0, maxValue: 12 })), { maxSize: 10 }))
+      .map(([kind, userId, slot]) => ({ observedAt: slot * SAME_SEND_MS / 3, body: { type: "linkedin", event: kind === "reply" ? { kind: "message", userId, direction: "in" } : { kind, userId, direction: "out" } } }));
+    const echoes = linkedinEchoes(lines);
+    for (const userId of ["ann", "ben"]) {
+      const of = (kind: string, direction = "out") => lines.filter(({ body: { event } }) => event.kind === kind && event.userId === userId && event.direction === direction);
+      const said = of("sent"), read = of("message"), hidden = read.filter((line) => echoes.has(line));
+      assert.ok(hidden.length <= said.length);
+      for (const line of hidden) assert.ok(said.some((own) => Math.abs(own.observedAt - line.observedAt) < SAME_SEND_MS));
+      // One of each, near enough, is always one message.
+      if (said.length === 1 && read.some((line) => Math.abs(line.observedAt - said[0].observedAt) < SAME_SEND_MS)) assert.equal(hidden.length, 1);
+      const replies = of("message", "in");
+      for (const answer of of("answered")) {
+        const before = replies.filter((r) => r.observedAt <= answer.observedAt);
+        const unread = !before.length || said.some((own) => own.observedAt <= answer.observedAt && before.every((r) => r.observedAt < own.observedAt));
+        assert.equal(echoes.has(answer), !unread);
+      }
+    }
+    // A reply that was read is never hidden; "they answered" is only when the same member's account read one since they last wrote.
+    for (const { body: { event } } of echoes) assert.notEqual(event.direction, "in");
+    assert.equal(linkedinEchoes([...lines].reverse()).size, echoes.size);
   }, settings);
 });

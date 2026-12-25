@@ -1,12 +1,14 @@
 /**
- * The buyers who never answered an email the caller sent by hand, for Home's "Who to call first" (lib/unanswered.ts),
- * and the record of an email sent from the caller's own mail program. It needs no AI plan and sends nothing.
+ * The buyers who never answered an email or LinkedIn message the caller sent by hand, for Home's "Who to call first"
+ * (lib/unanswered.ts), and the record of one sent outside Canon: from the caller's own mail program, or by themselves on
+ * LinkedIn. It needs no AI plan and no linked account, and sends nothing.
  */
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
 import { rowsById } from "./associations";
+import { currentContact } from "./dealCommittee";
 import { homePeople, type HomePerson } from "./buyerReplies";
 import { agentAttribution, getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, type Access } from "./lib/access";
@@ -14,16 +16,17 @@ import { readableTexts } from "./lib/conversations/store";
 import { ACTIVITY_OBJECTS, linkedActivityPages, type LedgerActivity } from "./lib/activities";
 import { answerReplies } from "./lib/buyerReplies";
 import { overdueFrom } from "./lib/callList";
-import { splitExtension } from "./lib/dialer/telnyx";
+import { identifiersOf, leftAlone } from "./lib/contactRules";
 import { BODY_MAX, SUBJECT_MAX, validAddress } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { dealPart, takeFiles, writableDeal } from "./lib/email/dealMail";
 import { SILENT_DAYS } from "./lib/email/silence";
+import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { didNotHappen } from "./lib/plays/model";
 import { unreadMail, type Unread } from "./lib/connectionStops";
-import { awaitAnswer, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
+import { awaitAnswer, ownLinkedinKey, rowOf, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { markOnboardingStep } from "./onboarding";
 import { appendObservations } from "./observations";
@@ -31,17 +34,18 @@ import { accessFor } from "./permissions";
 import { callerClient, clientFor, requireCaller } from "./records";
 
 const DAY = 86_400_000;
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 /** Waiting emails a page watches. */
 const WAITING_READ = 1000;
 /** People whose activities one read covers, so a busy one can't crowd out the rest. */
 const PEOPLE_PER_READ = 10;
+/** The same LinkedIn message, said to be sent once more this soon, was sent once. */
+const SAID_TWICE_MS = 5 * 60_000;
 /** Activities read from the people's own links. */
 const EDGE_ACTIVITIES = 200;
 
 type Email = {
-  id: Id<"unansweredEmails">; contactId: string; subject: string; sentAt: number;
-  /** Sent from the caller's own mail program, as they recorded: Canon sees no reply to it. */
+  id: Id<"unansweredEmails">; /** A LinkedIn message has no subject. */ channel: "email" | "linkedin"; contactId: string; subject: string; sentAt: number;
+  /** Sent from the caller's own mail program or on LinkedIn, as they recorded: Canon sees no reply to it. */
   own: boolean;
   /** The address it went to failed. */
   failed: boolean;
@@ -55,7 +59,7 @@ export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "ph
   newAddress: boolean;
 };
 export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedThrough };
-/** The caller's latest email to one person, while they have not answered. */
+/** The caller's latest email or LinkedIn message to one person, while they have not answered. */
 export type LastEmail = Email & { /** "" for one sent from the mailbox itself, whose text Canon has only when it reads that mailbox. */ body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
 
 /**
@@ -90,7 +94,7 @@ export const everSent = query({
 });
 
 const emailV = v.object({
-  id: v.id("unansweredEmails"), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
+  id: v.id("unansweredEmails"), channel: v.union(v.literal("email"), v.literal("linkedin")), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
   unread: v.union(v.null(), v.object({ address: v.string(), from: v.number(), until: v.union(v.number(), v.null()) })),
 });
 
@@ -103,7 +107,7 @@ export const unanswered = internalQuery({
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
     return (await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map((e) => ({
-      id: e.row._id, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to, unread: e.unread,
+      id: e.row._id, channel: e.channel, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to, unread: e.unread,
     }));
   },
 });
@@ -130,10 +134,7 @@ export const forHome = action({
         // Writing again unasked is outreach: unsubscribes count, whoever asks.
         orgId, purpose: "automated_outreach",
         // Under the address they have now, and the one the email went to.
-        identifiers: seen.flatMap((e) => {
-          const { email, phone, linkedinUrl } = onFile.get(e.contactId)?.values ?? {};
-          return [{ ...(text(email) ? { email: text(email) } : {}), ...(text(phone) ? { phone: splitExtension(text(phone)).main } : {}), ...(text(linkedinUrl) ? { linkedinUrl: text(linkedinUrl) } : {}) }, e.to ? { email: e.to } : {}];
-        }),
+        identifiers: seen.flatMap((e) => [identifiersOf(onFile.get(e.contactId)?.values), e.to ? { email: e.to } : {}]),
       }),
     ]);
     return {
@@ -141,7 +142,7 @@ export const forHome = action({
       rows: seen.flatMap(({ to, ...e }, i) => {
         const { person, company, phone, personMayCall, deals, email } = people.get(e.contactId)!;
         // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
-        const barred = [held[2 * i], held[2 * i + 1]].flatMap((h) => Object.values(h)).some((channel) => channel.reasons.some((r) => r.code !== "suppression.bounce"));
+        const barred = leftAlone(held[2 * i]) || leftAlone(held[2 * i + 1]);
         return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()) }];
       }),
     };
@@ -195,7 +196,7 @@ export const lastOf = internalQuery({
     // The text of one sent from the mailbox itself is there only when conversation intake read it.
     const read = email.body ? undefined : (await readableTexts(ctx, access, user.orgId, [row.key]))[row.key];
     return {
-      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
+      id: row._id, channel: email.channel, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
       sent: send ? { id: send._id, accountId: send.accountId } : null,
     };
   },
@@ -237,17 +238,71 @@ export const done = mutation({
   },
 });
 
-/** The caller says they sent this email from their own mail program: it goes on the person's timeline and waits for an answer like one sent from Canon. */
+/**
+ * The caller says this person wrote back on LinkedIn, or accepted their invitation, where Canon can't see it: it goes on
+ * the timeline as their answer, and Home stops asking. An email's answer is seen, or the caller presses Done.
+ */
+export const answered = action({
+  /** `sentAt`: which message, since the next one to them waits under the same id. */
+  args: { id: v.id("unansweredEmails"), sentAt: v.number() },
+  handler: async (ctx, args): Promise<null> => {
+    const caller = await requireCaller(ctx);
+    const contactId = await ctx.runQuery(internal.unanswered.writtenTo, { id: args.id });
+    // They may have been handed to someone else since the caller wrote.
+    if (!await sees(ctx, caller, contactId)) throw new ConvexError("Contact not found");
+    return ctx.runMutation(internal.unanswered.saveAnswered, args);
+  },
+});
+
+/** Who the caller's own waiting message is about now. */
+export const writtenTo = internalQuery({
+  args: { id: v.id("unansweredEmails") },
+  handler: async (ctx, { id }): Promise<string> => {
+    const row = await ownRow(ctx, id);
+    return (await currentContact(ctx, row.orgId, row.contactId)) ?? row.contactId;
+  },
+});
+
+export const saveAnswered = internalMutation({
+  args: { id: v.id("unansweredEmails"), sentAt: v.number() },
+  handler: async (ctx, { id, sentAt }): Promise<null> => {
+    const row = await ownRow(ctx, id);
+    if (row.at !== sentAt) throw new ConvexError("You wrote to them again since. Reload to see where it stands.");
+    const message = await sentEmail(ctx, row);
+    if (message?.channel !== "linkedin") throw new ConvexError("That wasn't a LinkedIn message. Use Done when they answered an email somewhere else.");
+    await ctx.db.patch(row._id, { state: "done" });
+    // Told twice, or already read from a linked account: one answer.
+    if (message.silence.answered) return null;
+    const agent = await agentAttribution(ctx);
+    const now = Date.now();
+    await appendObservations(ctx, row.orgId, { object: "contact", contactId: message.contactId }, { kind: "user", ref: row.userId }, [{
+      observedAt: now, body: { type: "linkedin", key: `linkedin:own:answered:${row.at}`, event: { kind: "answered", userId: row.userId, ...(agent && { via: agent.via }) } },
+    }]);
+    return null;
+  },
+});
+
+/**
+ * The caller says they sent this themselves, an email from their own mail program or a message on LinkedIn: it goes on
+ * the person's timeline and waits for an answer like an email sent from Canon.
+ */
 export const recordSent = action({
   /** `deal`: the deal it was written on, who was in copy, and the files the caller says they attached there. */
-  args: { contactId: v.string(), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.string(), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })) },
+  args: { contactId: v.string(), /** `linkedin`: a message, or an invitation's note, to the profile on their record. It has no address, subject or deal. */ channel: v.optional(v.union(v.literal("email"), v.literal("linkedin"))), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.optional(v.string()), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })) },
   handler: async (ctx, args): Promise<{ ok: true }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");
-    const subject = args.subject.replace(/\s+/g, " ").trim();
+    const subject = (args.subject ?? "").replace(/\s+/g, " ").trim();
     const body = args.body.replace(/\r\n?/g, "\n").trim();
     if (!body) throw new ConvexError("Write a message.");
+    if (args.channel === "linkedin") {
+      if (subject || args.to || args.deal) throw new ConvexError("A LinkedIn message has no address, subject or deal.");
+      if (!publicIdentifierOf(contact.linkedinUrl)) throw new ConvexError("They have no LinkedIn profile on their record. Add it first.");
+      if (body.length > BODY_MAX) throw new ConvexError("That message is too long to record.");
+      await ctx.runMutation(internal.unanswered.saveSentOnLinkedin, { contactId: args.contactId, body });
+      return { ok: true };
+    }
     if (subject.length > SUBJECT_MAX || body.length > BODY_MAX) throw new ConvexError("That email is too long to record.");
     const to = (args.to ?? contact.email ?? "").trim().toLowerCase();
     if (args.to !== undefined && !validAddress(to)) throw new ConvexError("That isn't an email address.");
@@ -257,6 +312,28 @@ export const recordSent = action({
       contactId: args.contactId, to, subject, body, ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: args.deal.files ?? [] }, access: caller.access } : {}),
     });
     return { ok: true };
+  },
+});
+
+export const saveSentOnLinkedin = internalMutation({
+  args: { contactId: v.string(), body: v.string() },
+  handler: async (ctx, { contactId, body }): Promise<void> => {
+    const user = await requireUser(ctx);
+    const at = Date.now();
+    // Pressed twice, or tried again after a lost answer: the same message.
+    const held = await rowOf(ctx, user.orgId, user._id, contactId);
+    if (held && at - held.at < SAID_TWICE_MS) {
+      const before = await sentEmail(ctx, held);
+      if (before?.channel === "linkedin" && before.body === body) return;
+    }
+    const agent = await agentAttribution(ctx);
+    const sent = { orgId: user.orgId, userId: user._id, contactId, key: ownLinkedinKey(at), at };
+    await appendObservations(ctx, user.orgId, { object: "contact", contactId }, { kind: "user", ref: user._id }, [{
+      observedAt: at, body: { type: "linkedin", key: sent.key, event: { kind: "sent", userId: user._id, ...(agent && { via: agent.via }), body } },
+    }]);
+    // One message per person waits: this one now, in place of an earlier email.
+    await awaitAnswer(ctx, sent);
+    await markOnboardingStep(ctx, user.orgId, "send_email");
   },
 });
 

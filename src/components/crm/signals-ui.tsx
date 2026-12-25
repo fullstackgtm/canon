@@ -107,6 +107,7 @@ const shown = (value: string | number | null) => ((value ?? "") === "" ? "∅" :
 
 const LINKEDIN_LABEL: Record<Exclude<LinkedinEvent["kind"], "message">, string> = {
   invite_sent: "LinkedIn invite sent", invite_accepted: "LinkedIn invite accepted", message_sent: "LinkedIn message sent", reply_received: "LinkedIn reply received",
+  sent: "LinkedIn message sent", answered: "They answered on LinkedIn",
 };
 
 /** The text of LinkedIn messages and emails conversation intake read, by timeline key, as the reader may see it (observations.forContact). */
@@ -151,12 +152,13 @@ function NoTextNote({ address }: { address: string }) {
 }
 
 function LinkedinLine({ itemKey, event, cadences, userName }: { itemKey: string; event: LinkedinEvent; cadences: Readonly<Record<string, string>>; userName: (id: string) => string }) {
-  const text = event.kind === "invite_sent" ? event.note : event.kind === "message_sent" ? event.body : undefined;
+  const text = event.kind === "invite_sent" ? event.note : event.kind === "message_sent" || event.kind === "sent" ? event.body : undefined;
   const step = event.kind === "invite_sent" || event.kind === "message_sent" ? ` · step ${event.step + 1}` : "";
   return (
     <>
       <span className="font-medium">{event.kind === "message" ? (event.direction === "out" ? "LinkedIn message sent" : "LinkedIn message received") : LINKEDIN_LABEL[event.kind]}</span>
-      {event.kind !== "message" && <span className="ml-2 text-xs text-muted-foreground">{cadences[event.cadenceId] ?? "Cadence"}{step}</span>}
+      {(event.kind === "sent" || event.kind === "answered") && <span className="ml-2 text-xs text-muted-foreground">{event.kind === "sent" ? "sent by" : "as told by"} {userName(event.userId)}{event.via && ` through ${event.via.name}`}{event.kind === "sent" && ", on LinkedIn themselves"}</span>}
+      {"cadenceId" in event && <span className="ml-2 text-xs text-muted-foreground">{cadences[event.cadenceId] ?? "Cadence"}{step}</span>}
       <LineText itemKey={itemKey} text={text} userName={userName} />
     </>
   );

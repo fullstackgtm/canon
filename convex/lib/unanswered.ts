@@ -1,7 +1,7 @@
 /**
  * The buyers who never answered (docs/gmail-sending.md, "No reply"): a member's latest email to each person, sent by
- * hand from Canon or their linked mailbox, recorded as sent from their own mail program, or logged by their CRM. One `unansweredEmails` row per member and person
- * says which email, when Home may bring it up, and whether the member is done with them.
+ * hand from Canon or their linked mailbox, recorded as sent from their own mail program or on LinkedIn, or logged by their CRM. One `unansweredEmails` row per member and person
+ * says which message, when Home may bring it up, and whether the member is done with them.
  *
  * Whether it is still unanswered is never stored: it is read from the person's log each time (readSilence), so a reply,
  * a bounce or a teammate's email counts however it got there.
@@ -25,7 +25,8 @@ const LOG_READ = 100;
 /** Their replies read, of any date, for what each said. */
 const SAID_READ = 30;
 
-const rowOf = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string) => ctx.db.query("unansweredEmails")
+/** What waits for this member with this person. */
+export const rowOf = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string) => ctx.db.query("unansweredEmails")
   .withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("contactId", contactId)).first();
 
 /**
@@ -42,23 +43,32 @@ export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizat
   else await ctx.db.insert("unansweredEmails", { orgId: sent.orgId, userId: sent.userId, contactId: sent.contactId, ...fresh });
 }
 
+/** The key of a LinkedIn message the member says they sent themselves (unanswered.ts saveSent). */
+export const ownLinkedinKey = (at: number) => `linkedin:own:${at}`;
+const onLinkedin = (row: Pick<Doc<"unansweredEmails">, "key">) => row.key.startsWith("linkedin:");
+
 /** The address failed: that is not silence, so Home says it now rather than in a few days. */
 export async function addressFailed(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string): Promise<void> {
   const row = await rowOf(ctx, orgId, userId, contactId);
   const now = Date.now();
-  if (row?.state === "waiting" && row.showAt > now) await ctx.db.patch(row._id, { showAt: now });
+  if (row?.state === "waiting" && row.showAt > now && !onLinkedin(row)) await ctx.db.patch(row._id, { showAt: now });
 }
 
 /** The member's waiting emails, latest first: up to `until`, or also those not due yet. */
 export const waitingRows = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, now: number, until = Infinity) => ctx.db.query("unansweredEmails")
   .withIndex("by_orgId_and_userId_and_state_and_showAt", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("state", "waiting").gt("showAt", now - LISTED_DAYS * DAY).lte("showAt", until)).order("desc");
 
-export type SentEmail = { row: Doc<"unansweredEmails">; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
+export type SentEmail = { row: Doc<"unansweredEmails">; channel: "email" | "linkedin"; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
 
-/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself. */
+/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself, and a LinkedIn message has no `subject` or `to`. */
 export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<SentEmail | null> {
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
+  if (line?.body.type === "linkedin" && line.body.event.kind === "sent") {
+    const { contactId, silence } = await silenceOf(ctx, { ...row, subject: "" }, unread);
+    // An email of theirs that bounced, or a mailbox Canon couldn't read, says nothing about their LinkedIn.
+    return { row, channel: "linkedin", to: "", subject: "", body: line.body.event.body, own: true, contactId, unread: null, silence: { ...silence, failed: false } };
+  }
   const event = line?.body.type === "email" ? line.body.event : null;
   const out = event?.kind === "sent" || ((event?.kind === "logged" || event?.kind === "message") && (event.direction === "outbound" || event.direction === "out"));
   if (!event || !out) return null;
@@ -68,7 +78,7 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unr
   const body = event.kind === "message" ? "" : event.body;
   // One a CRM logged went out of the member's own mail program too.
   const own = event.kind === "logged" || (event.kind === "sent" && event.own === true);
-  return { row, to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }, unread) };
+  return { row, channel: "email", to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }, unread) };
 }
 
 /** What came of one email, under the person it is about now. */
@@ -90,16 +100,16 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
   return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
-/** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. */
-async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string): Promise<boolean> {
+/** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. The step the message itself did is not next (plays/model.ts touchDoing). */
+async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, sent: { channel: "email" | "linkedin"; at: number }): Promise<boolean> {
   const enrolled = (state: "pending" | "active") => ctx.db.query("sequenceEnrollments")
     .withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", state)).first();
-  const [pending, active, step, cadences] = await Promise.all([
+  const [pending, active, steps, cadences] = await Promise.all([
     enrolled("pending"), enrolled("active"),
-    ctx.db.query("dealPlaySteps").withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", "planned")).first(),
+    ctx.db.query("dealPlaySteps").withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", "planned")).take(20),
     ctx.db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", orgId).eq("contactId", contactId)).order("desc").take(20),
   ]);
-  return Boolean(pending || active || step || cadences.some((c) => c.state === "queued" || c.state === "invited" || c.state === "connected"));
+  return Boolean(pending || active || steps.some((s) => s.channel !== sent.channel || s.createdAt > sent.at) || cadences.some((c) => c.state === "queued" || c.state === "invited" || c.state === "connected"));
 }
 
 /** The member's emails that nobody answered and nothing followed, one per person, latest first. */
@@ -113,7 +123,7 @@ export async function unansweredBy(ctx: QueryCtx, orgId: Id<"organizations">, us
     const email = await sentEmail(ctx, row, unread);
     if (!email || out.has(email.contactId)) continue;
     const { answered, touched, refused, backOn } = email.silence;
-    if (answered || touched || refused || (backOn !== null && backOn > today) || await writtenByPlan(ctx, orgId, email.contactId)) continue;
+    if (answered || touched || refused || (backOn !== null && backOn > today) || await writtenByPlan(ctx, orgId, email.contactId, { channel: email.channel, at: row.at })) continue;
     out.set(email.contactId, email);
   }
   return [...out.values()];

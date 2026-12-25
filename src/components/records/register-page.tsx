@@ -39,7 +39,7 @@ import { PeopleAcrossDeals } from "@/components/crm/people-across-deals";
 import { CallContact } from "@/components/crm/call-contact";
 import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
 import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
-import { ComposeEmail } from "@/components/crm/compose-email";
+import { ComposeEmail, LinkedinLead } from "@/components/crm/compose-email";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
 import { AiFieldsPanel, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { KIND_LABEL } from "@/components/crm/log-activity";
@@ -524,6 +524,7 @@ function ContactSections(p: Page) {
   const aiFields = useContactAiFields();
   const aiAnswers = useContactAnswers([id], aiFields);
   const fields = desc.fields;
+  const linkedinUrl = fields.some((f) => f.apiName === "linkedinUrl") && typeof row.values.linkedinUrl === "string" ? row.values.linkedinUrl : null;
   const renderers: Renderers<ComponentOf<"contact">> = {
     ...partyRenderers(p, {}),
     ...usePartyRecordBlocks(p),
@@ -532,11 +533,13 @@ function ContactSections(p: Page) {
     related: (section) => <ContactRelations key={JSON.stringify([id, row.accountId, row.values.linkedinUrl])} contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     // A role that can't see addresses isn't told there is none.
-    composeEmail: (section) => !fields.some((f) => f.apiName === "email") ? null : <ComposeEmail key={id} reply={replies.rows[0]} enquiry={enquiries.rows[0]?.said.find((s) => s.state === "waiting")} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
+    composeEmail: (section) => <ComposeEmail key={id} noEmail={!fields.some((f) => f.apiName === "email")} reply={replies.rows[0]} enquiry={enquiries.rows[0]?.said.find((s) => s.state === "waiting")} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
+      linkedinUrl={linkedinUrl} version={row.version}
       mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
   return <>
+    {fields.some((f) => f.apiName === "email") && !emailOf(fields, row.values) && <LinkedinLead contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
     {!p.deleted && <BuyerReplies replies={replies} heading="They replied" className="mb-6" />}
     {!p.deleted && <EnquiryList enquiries={enquiries} heading="From your website form" className="mb-6" />}
     <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />

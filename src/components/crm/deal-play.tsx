@@ -5,6 +5,7 @@ import { useClickPlan } from "@/lib/use-click-plan";
 import { IntegrationActionGate, IntegrationGate } from "@/components/integration-gate";
 
 import { DealChat, DealChatButton } from "./deal-chat";
+import { useMayWrite } from "./use-may-write";
 
 /**
  * A deal's control plane (docs/deal-plays.md): the keeper's read of what is
@@ -1304,7 +1305,7 @@ function AsideMessages({ streamId, step, busy, run }: { streamId: string; step: 
 /**
  * A step's message: the keeper's draft (or a person's), editable in place. An email step sends from the user's
  * linked Gmail, and the sent email completes the step as a touch. A LinkedIn step copies the note and opens the
- * profile; the touch completes it once it lands.
+ * profile; the touch completes it once it lands, or once they say they sent it themselves.
  */
 function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane; step: PlayStep; busy: boolean; run: Run; page: PageSpec }) {
   const copyMessage = useCopyMessage();
@@ -1315,8 +1316,11 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const person = data.people.find((p) => p.contactId === step.targetId) ?? null;
-  if (!data.canEdit || !person || !DRAFTABLE.includes(step.channel)) return null;
   const d = step.draft;
+  // The person sends a LinkedIn note themselves, so nothing after this checks the do-not-contact list.
+  const byHand = data.canEdit && step.channel === "linkedin" && step.state === "planned" && Boolean(d && person?.linkedinUrl);
+  const [mayWrite, checkAgain] = useMayWrite(person?.contactId ?? "", byHand ? person!.linkedinUrl : null);
+  if (!data.canEdit || !person || !DRAFTABLE.includes(step.channel)) return null;
   const sender = mail?.accounts.find((a) => a.status === "ok") ?? null;
   const liSender = linkedin?.account && linkedin.account.status !== "credentials" ? linkedin.account : null;
   // An email reads, copies and sends as paragraphs, so a draft saved before the keeper wrote them does too.
@@ -1429,9 +1433,11 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
         {byLine}
         {footer}
-        <button type="button" className={linkBtn} onClick={copy}>Copy</button>
+        {mayWrite === "barred" ? <span className="text-destructive">{person.name} is on your workspace’s do-not-contact list, so don’t write to them on LinkedIn.</span>
+          : <button type="button" disabled={byHand && mayWrite !== "open"} className={linkBtn} onClick={copy}>Copy</button>}
+        {mayWrite === "failed" && <span className="text-muted-foreground">Couldn’t check whether {person.name} may be written to. <button type="button" className={linkBtn} onClick={checkAgain}>Try again</button></span>}
         {slot(actions, "draftPanel", ctx, {
-          "nav.linkedinProfile": (o) => <NavLink o={o} href={person.linkedinUrl ?? ""} external className={linkBtn}>{o.label}</NavLink>,
+          "nav.linkedinProfile": (o) => byHand && mayWrite !== "open" ? null : <NavLink o={o} href={person.linkedinUrl ?? ""} external className={linkBtn}>{o.label}</NavLink>,
           "kernel.queueLinkedin": (o) => (
             <button type="button" disabled={busy || o.disabled} className={btn} title={`Sends from ${liSender!.profileName ?? "your LinkedIn"} within its daily limits and window: an invite, then this message (straight away if you're already connected)`}
               onClick={() => void run((client) => client.action(api.dealPlays.queueLinkedin, { streamId: data.streamId, stepId: step.id, senderAccountId: liSender!._id }), "Queued on LinkedIn")}>
@@ -1442,7 +1448,11 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
         {step.channel === "linkedin" && (
           step.queuedAt ? <span className="text-muted-foreground">Queued on LinkedIn {formatRelativeTime(step.queuedAt)}: invite, then this message</span>
           : !person.linkedinUrl ? <span className="text-muted-foreground">No LinkedIn profile on file</span>
-          : !liSender ? <Link href="/dashboard/linkedin" className={linkBtn}>Connect LinkedIn to send</Link> : null
+          : byHand && mayWrite === "open" && <button type="button" disabled={busy} className={linkBtn} title="You sent this on LinkedIn yourself. Canon puts it on their timeline and asks on Home whether they answered"
+              onClick={() => void run((client) => client.action(api.unanswered.recordSent, { contactId: person.contactId, channel: "linkedin", body: draftBody }), `On ${person.name}’s timeline`)}>I sent it myself</button>
+        )}
+        {step.channel === "linkedin" && !step.queuedAt && person.linkedinUrl && (
+          !liSender ? <Link href="/dashboard/linkedin" className={linkBtn}>Connect LinkedIn to send</Link> : null
         )}
       </div>
     </div>

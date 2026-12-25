@@ -59,7 +59,7 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
   const atCompany = new Map(await Promise.all(alone.map(async (companyId) => {
     const { rows } = await client.listContacts(orgId, { filter: { accountIds: [companyId] }, limit: LIST_LIMIT_MAX });
     const picked = [...rows.filter((c) => dialable(text(c.phone))), ...rows.filter((c) => !dialable(text(c.phone)))].slice(0, PEOPLE_PER_COMPANY);
-    for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null } });
+    for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null, email: c.email ?? null, linkedinUrl: c.linkedinUrl ?? null } });
     return [companyId, picked.map((c) => c.id)] as const;
   })));
   return { companies, contacts, of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
