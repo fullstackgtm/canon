@@ -46,8 +46,11 @@ const SHEET_READER = /^src\/lib\/spreadsheet-file\.ts$/;
 const REPLIES = /^src\/components\/crm\/buyer-replies\.tsx$/;
 const MARKET_CHART = /^src\/components\/tam\/(tam-explorer|treemap)\.tsx$/;
 const FIRST_ICP = /^src\/components\/icps\/suggested-icp\.tsx$/;
+/** Every list prefetches the layout of the records it links to, so what a record's layout holds downloads with the list. */
+const RECORD_PAGE = /^src\/components\/records\/(record|register)-page\.tsx$/;
+const PRESSED_ON_A_RECORD = [ADD_RECORDS, CSV_WIZARD, CALENDAR, RECIPES];
 /** What waits for a press on every page. */
-const PRESSED = [ADD_RECORDS, CSV_WIZARD, CALENDAR, RECIPES];
+const PRESSED = [...PRESSED_ON_A_RECORD, RECORD_PAGE];
 
 const PAGE_LIMITS: Record<string, readonly RegExp[]> = {
   "layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
@@ -57,13 +60,14 @@ const PAGE_LIMITS: Record<string, readonly RegExp[]> = {
   "deals/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE],
   "tasks/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE],
   "settings/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
-  "accounts/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
-  "records/[object]/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
+  "accounts/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, MODULE_PAGES, DEAL_PLAY],
+  "records/[object]/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, MODULE_PAGES, DEAL_PLAY],
+  "src/components/records/record-page.tsx": [...PRESSED_ON_A_RECORD, SHEET_READER, SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
   "m/[module]/[[...path]]/page": [...PRESSED, SEARCHABLE_SELECT],
 };
 
 test("dashboard pages don't download features they never draw", async () => {
-  const file = (page: string) => `src/app/dashboard/${page}.tsx`;
+  const file = (page: string) => (page.startsWith("src/") ? page : `src/app/dashboard/${page}.tsx`);
   const { metafile } = await build({ entryPoints: Object.keys(PAGE_LIMITS).map(file), bundle: true, write: false, metafile: true, format: "esm", packages: "external", outdir: "unused", logLevel: "silent" });
   for (const [page, limits] of Object.entries(PAGE_LIMITS)) {
     const from = new Map([[file(page), ""]]);

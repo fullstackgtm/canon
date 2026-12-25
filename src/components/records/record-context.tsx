@@ -10,6 +10,7 @@ import type { ComponentProps } from "react";
 import { Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { rememberOpened } from "./opened-record";
+import { recordPart } from "./record-part";
 import { recordHref, type RecordTarget } from "./record-target";
 import type { Save } from "./use-object-list";
 import { savedEventReaches, type Moved, type Restored, type SavedEdit } from "./pending-edits";
@@ -33,7 +34,7 @@ export function RecordQuickView({ object, id, label, name: named, className }: R
   if (!inspection) return null;
   const name = named ?? `Quick view ${label}`;
   return (
-    <button type="button" aria-label={name} title={name} aria-haspopup="dialog"
+    <button type="button" aria-label={name} title={name} aria-haspopup="dialog" onPointerEnter={recordPart.warm} onFocus={recordPart.warm}
       onClick={(event) => { event.stopPropagation(); rememberOpened(session, object, id, label); inspection.open({ object, id }); }}
       className={cn("inline-flex size-6 shrink-0 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", className)}>
       <Eye className="size-3.5" aria-hidden="true" />

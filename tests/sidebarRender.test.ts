@@ -51,6 +51,7 @@ const stubs: Record<string, unknown> = {
   "@/components/shell/nav": nav,
   "@/components/shell/use-nav-sections": { useNavSections: () => nav.visibleSections([], [{ slug: "work", nav: null, links: [{ id: "my-work", ...NAV_SLOTS["my-work"] }, { id: "review", ...NAV_SLOTS.review }] }, { slug: "dialer", nav: { id: "dialer", label: "Dialer", icon: "phone", section: "Activity", href: "/dashboard/m/dialer/dialer", legacy: "/dashboard/dialer" } }]) },
   "@/components/records/record-inspection": { RecordInspection: childrenOnly },
+  "@/components/records/record-part": { warmRecordLink: empty },
   "@/components/customize/customize-mode": { CustomizeProvider: childrenOnly },
   "@/components/shell/command-palette": { CommandPalette: empty, CommandScope: childrenOnly },
   "@/components/shell/answer-commands": { AnswerCommands: empty },

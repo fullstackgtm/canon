@@ -38,6 +38,7 @@ test("a record link navigates to the record's page, and only Quick view opens th
   const { RecordLink, RecordQuickView } = load("record-context", {
     "@/components/shell/viewer-session": viewer,
     "./opened-record": openedRecord,
+    "./record-part": { recordPart: { warm: noop } },
     react: { ...React, useContext: () => inspection },
     "next/link": { default: Link },
     "lucide-react": { Eye: "svg" },

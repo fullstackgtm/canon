@@ -13,10 +13,9 @@ import { Archive, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { ModulePanels } from "../modules/module-panels";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { FIELD_EDITOR, InlineField, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
+import { InlineField, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { DealFollowUp, DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
 import { DealPlay, NO_PLAY, playPart, type RecordRenderers } from "@/components/crm/deal-play-frame";
 import type { PageSection, PageSpec } from "../../../recipes";
@@ -36,7 +35,6 @@ import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from ".
 import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { RecordSummary } from "./record-summary";
-import { RecordBoundary } from "./record-boundary";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
 import { groupOf } from "../../../convex/lib/canon/personHold";
 import { announceDealStage, RecordLink, STAGE_FIELDS } from "./record-context";
@@ -70,25 +68,6 @@ export function RecordPage({ object, id, inDialog, layout }: { object: string; i
   // Accounts and contacts are register rows, named by their record-service id rather than a stream id.
   if (object === "account" || object === "contact") return <RegisterRecordPage object={object} id={id} inDialog={inDialog} layout={layout?.page} layoutTree={layout?.layoutTree} />;
   return <LedgerRecordPage object={object} id={id} inDialog={inDialog} layout={layout} />;
-}
-
-/** A record over the page it was opened from. Escape, a click outside or the back button closes it. */
-export function RecordDialog({ object, id, onClose, onSaved }: { object: string; id: string; onClose: () => void } & InDialog) {
-  return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent
-        aria-describedby={undefined}
-        className="record-dialog rounded-none max-h-[90dvh] gap-0 overflow-hidden p-0 sm:max-w-5xl"
-        // Escape in a field being edited cancels that edit only; the field handles it.
-        onEscapeKeyDown={(e) => { if (document.activeElement?.closest(FIELD_EDITOR)) e.preventDefault(); }}
-      >
-        <DialogTitle className="sr-only">Record</DialogTitle>
-        <RecordBoundary key={JSON.stringify([object, id])} onClose={onClose}>
-          <div className="record-dialog-body"><RecordPage object={object} id={id} inDialog={{ onSaved }} /></div>
-        </RecordBoundary>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 /**

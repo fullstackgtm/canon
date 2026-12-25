@@ -6,6 +6,7 @@ import { useConvex } from "convex/react";
 import { Command, defaultFilter } from "cmdk";
 import { CornerDownLeft, FileText, MessageSquareText, Search, UserPlus } from "lucide-react";
 import { Marked } from "@/components/records/found-entry";
+import { warmRecord } from "@/components/records/record-part";
 import { openAddPerson } from "@/lib/open-add-person";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { ViewerClient } from "@/lib/viewer-session";
@@ -181,6 +182,10 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
   const headingClass =
     "[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground";
 
+  const openRecord = (r: { key: string; title: string; href: string }) => {
+    warmRecord(r.href);
+    execute({ id: r.key, label: r.title, href: r.href });
+  };
   const pageItem = (item: (typeof sections)[number]["items"][number], value: string) => (
     <Command.Item key={item.href} value={value} keywords={PAGE_ANSWERS[item.href]?.keywords}
       onSelect={() => execute({ id: item.href, label: item.label, href: item.href })} className={itemClass}>
@@ -223,7 +228,7 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
         {records.map((group) => (
           <Command.Group key={group.object} heading={group.label} className={headingClass}>
             {group.records.map((r) => (
-              <Command.Item key={r.key} value={`${RECORD}${r.key}`} onSelect={() => execute({ id: r.key, label: r.title, href: r.href })} className={itemClass}>
+              <Command.Item key={r.key} value={`${RECORD}${r.key}`} onSelect={() => openRecord(r)} className={itemClass}>
                 <FileText className="size-4 shrink-0 text-muted-foreground" />
                 <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
                   <span className="truncate">{r.title}</span>
@@ -239,7 +244,7 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
         {activities.map((group) => (
           <Command.Group key={group.object} heading={group.label} className={headingClass}>
             {group.records.map((r) => (
-              <Command.Item key={r.key} value={`${ACTIVITY}${r.key}`} onSelect={() => execute({ id: r.key, label: r.title, href: r.href })} className={itemClass}>
+              <Command.Item key={r.key} value={`${ACTIVITY}${r.key}`} onSelect={() => openRecord(r)} className={itemClass}>
                 <FileText className="size-4 shrink-0 text-muted-foreground" />
                 <span className="truncate">{r.title}</span>
                 <span className="ml-auto shrink-0 truncate pl-3 text-xs text-muted-foreground">{r.detail}</span>
@@ -250,7 +255,7 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
         {rows.length > 0 && (
           <Command.Group heading="Notes and activities" className={headingClass}>
             {rows.map((r) => (
-              <Command.Item key={r.key} value={`${TEXT}${r.key}`} onSelect={() => execute({ id: r.key, label: r.title, href: r.href })} className={itemClass}>
+              <Command.Item key={r.key} value={`${TEXT}${r.key}`} onSelect={() => openRecord(r)} className={itemClass}>
                 <MessageSquareText className="size-4 shrink-0 self-start text-muted-foreground" />
                 <span className="grid min-w-0 flex-1 gap-0.5">
                   <span className="flex min-w-0 items-baseline gap-3">
