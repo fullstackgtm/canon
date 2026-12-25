@@ -20,6 +20,8 @@ export type Known = {
   person: (p: { email?: string; linkedinUrl?: string }) => KnownPerson | undefined;
   /** Whether the answer for a value is in. A failed lookup answers nothing, so it stays false. */
   answered: (value: string) => boolean;
+  /** Whether the CRM was checked for a name but the outside company search gave no answer. */
+  crmOnly: (name: string) => boolean;
   /** The caller sees every record, so one Canon doesn't return is new. */
   seesAll: boolean;
   checking: boolean;
@@ -78,6 +80,7 @@ export function useLookup(ask: Ask): Known {
     matches: (name) => index.names.get(name)?.matches ?? [],
     person: (p) => (p.email ? index.emails.get(p.email) : undefined) ?? index.profiles.get((p.linkedinUrl && slug(p.linkedinUrl)) || ""),
     answered: (value) => asked.get(value) === true && !index.names.get(value)?.failed,
+    crmOnly: (name) => asked.get(name) === true && index.names.get(name)?.failed === true,
     seesAll: found.seesAll,
     checking: key !== null,
   };

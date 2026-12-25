@@ -1,9 +1,12 @@
 "use client";
 
 import { useViewerSession } from "@/components/shell/viewer-session";
-import { waitForList } from "./list-operations";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { viewerHasUnrestrictedRecords } from "@/lib/action-cache";
+import { LOOKUP_BATCH, waitForList } from "./list-operations";
+import { useVisibleRefresh } from "./use-visible-refresh";
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useDealStages } from "../shell/use-deal-stages";
 import { searchHitDetail } from "../shell/record-search";
 import { RecordLink } from "./record-context";
@@ -172,10 +175,16 @@ export function LookupLink({ object, id, title: known, className = "px-2 py-1 re
   return <RecordLink object={object} id={id} className={className}>{known || title || id}</RecordLink>;
 }
 
-/** Titles of the records that `fields` (lookups) point at in `rows`, one list call per target object. */
+/**
+ * Titles of the records that `fields` (lookups) point at in `rows`, read through the viewer's own list access. For a
+ * viewer who sees only some records they are read again while the tab is visible, and a record the read no longer
+ * answers loses its title: it may have moved to someone else. A failed read keeps what is shown.
+ */
 export function useLookupTitles(fields: readonly FieldDescription[], rows: ReadonlyArray<{ values: Record<string, unknown>; related?: Partial<Record<"company" | "deal", { values: Record<string, unknown> }[]>> }> | undefined | null): Record<string, string> {
   const session = useViewerSession();
+  const { mine: viewer } = useViewerSnapshot();
   const [titles, setTitles] = useState<Record<string, string>>({});
+  const latest = useRef(0);
   const wanted = new Map<string, Set<string>>();
   for (const f of fields) {
     if (!("lookupTo" in f)) continue;
@@ -187,17 +196,33 @@ export function useLookupTitles(fields: readonly FieldDescription[], rows: Reado
     }
   }
   const key = JSON.stringify([...wanted].map(([object, ids]) => [object, [...ids].sort()]).sort());
-  useEffect(() => {
-    let live = true;
-    for (const [object, ids] of JSON.parse(key) as Array<[ListedObject, string[]]>) {
-      void session.run((client) => client.action(api.objects.list, {
-        object, filter: [{ field: "id", op: "in", value: ids.slice(0, 200) }], limit: Math.min(ids.length, 200),
-      }), (page) => {
-        if (live) setTitles((cur) => ({ ...cur, ...Object.fromEntries(page.rows.map((r) => [r.id, r.title])) }));
-      }, () => undefined);
+  const read = useCallback(() => {
+    const mine = ++latest.current;
+    const targets = JSON.parse(key) as Array<[ListedObject, string[]]>;
+    const shown = new Set(targets.flatMap(([, ids]) => ids));
+    for (const [object, ids] of targets) {
+      for (let i = 0; i < ids.length; i += LOOKUP_BATCH) {
+        const batch = ids.slice(i, i + LOOKUP_BATCH);
+        void session.run((client) => client.action(api.objects.list, {
+          object, filter: [{ field: "id", op: "in", value: batch }], limit: batch.length,
+        }), (page) => {
+          if (mine !== latest.current) return;
+          const asked = new Set(batch);
+          setTitles((cur) => Object.fromEntries([
+            ...Object.entries(cur).filter(([id]) => shown.has(id) && !asked.has(id)),
+            ...page.rows.map((r) => [r.id, r.title] as const),
+          ]));
+        }, () => undefined);
+      }
     }
-    return () => { live = false; };
   }, [session, key]);
+  useEffect(() => {
+    read();
+    // A counter, not a DOM node: bumping its latest value drops the reads still out.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { latest.current++; };
+  }, [read]);
+  useVisibleRefresh(wanted.size && !viewerHasUnrestrictedRecords(viewer) ? key : null, read);
   return titles;
 }
 

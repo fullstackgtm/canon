@@ -278,4 +278,8 @@ test("the first render exposes cached results and preserves partial findings on 
   assert.match(failed, /Scheduling software/);
   assert.match(failed, /Save research/);
   assert.doesNotMatch(failed, /Guided tour|research-placeholder/);
+  // Buyer segments arrive before the profile and outlive a failed one.
+  const buyers = [{ archetype: "software", label: "Software teams", why: "Sell subscriptions.", estCount: null }];
+  const early = render("buyers", false, { ...pending, status: "failed", marketSegments: { buyers } });
+  assert.match(early, /Software teams/);
 });

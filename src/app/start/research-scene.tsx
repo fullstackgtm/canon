@@ -272,7 +272,9 @@ export function ResearchScene({
 
   const dots = scene.sample.length > 0;
   const legend =
-    step === "overview" || (compact && step === "outreach")
+    step === "overview" ||
+    (compact && step === "outreach") ||
+    (zoomed && !scene.rings.length)
       ? null
       : zoomed
         ? compact

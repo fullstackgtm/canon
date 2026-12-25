@@ -69,7 +69,10 @@ function SessionProgress({ token }: { token: string }) {
     ...(session?.tamTotal !== null && session?.tamTotal !== undefined
       ? ["market" as const]
       : []),
-    ...(session?.icp ? ["buyers" as const] : []),
+    // Segments can arrive before the profile, or without one.
+    ...(session?.icp || session?.marketSegments?.buyers.length
+      ? ["buyers" as const]
+      : []),
     ...(session?.status === "ready" ||
     session?.teamShape ||
     session?.events.some((event) => event.kind === "team")
@@ -119,12 +122,19 @@ function SessionProgress({ token }: { token: string }) {
       ? company.brand.color
       : "var(--primary)";
   const shown = screen === "waitlist" || flow.revealed.includes(screen);
-  const checkingPlan = !failed && !flow.revealed.includes("plan");
+  const planStatus =
+    failed || flow.revealed.includes("plan")
+      ? null
+      : session?.briefStatus === "pending"
+        ? "Checking sources"
+        : "After research";
   const activity = failed
     ? "Research stopped. Earlier findings stay here."
     : !shown
       ? screen === "plan"
-        ? "Checking positioning and email sources."
+        ? session?.briefStatus === "pending"
+          ? "Checking positioning and email sources."
+          : "Positioning starts after the rest of your research."
         : narration(screen, flow.elapsed)
       : (flow.events.at(-1)?.text ?? "Starting research.");
 
@@ -205,14 +215,14 @@ function SessionProgress({ token }: { token: string }) {
                   <button
                     type="button"
                     disabled={!flow.available.includes(id)}
-                    aria-label={`${index + 1}. ${LABELS[id]}${id === "plan" && checkingPlan ? " (checking sources)" : ""}`}
+                    aria-label={`${index + 1}. ${LABELS[id]}${id === "plan" && planStatus ? ` (${planStatus.toLowerCase()})` : ""}`}
                     aria-current={screen === id ? "step" : undefined}
                     onClick={() => flow.navigate(id)}
                   >
                     <span className="research-step-mark" aria-hidden>
                       {id !== "waitlist" && flow.revealed.includes(id) ? <Check size={13} /> : index + 1}
                     </span>
-                    <span className="research-step-label">{LABELS[id]}{id === "plan" && checkingPlan && " · Checking sources"}</span>
+                    <span className="research-step-label">{LABELS[id]}{id === "plan" && planStatus && ` · ${planStatus}`}</span>
                   </button>
                 </li>
               ))}

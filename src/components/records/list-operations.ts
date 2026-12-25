@@ -10,7 +10,8 @@ import { BULK_MAX, runBulk, type BulkOutcome } from "../../../convex/lib/objects
 import { moveRecord, type MoveOutcome, type SaveResult } from "./board-move.ts";
 import type { ListQuery } from "./use-object-list";
 
-const LOOKUP_BATCH = Math.min(IN_VALUES_MAX, LIST_LIMIT_MAX);
+/** Ids per `objects.list` call that reads records by id. */
+export const LOOKUP_BATCH = Math.min(IN_VALUES_MAX, LIST_LIMIT_MAX);
 type ExportOptions = Omit<Parameters<typeof listCsv>[0], "rows" | "titles">;
 
 export function exportList(

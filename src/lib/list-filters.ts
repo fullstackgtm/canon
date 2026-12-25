@@ -113,6 +113,7 @@ export function useListFilters<T extends Fields>(list: List, memberId: string | 
   }];
 }
 
+/** A value once it has stopped changing for 300 ms. */
 export function useDebouncedFilter(value: string): string {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
@@ -120,4 +121,21 @@ export function useDebouncedFilter(value: string): string {
     return () => clearTimeout(timer);
   }, [value]);
   return settled;
+}
+
+/**
+ * A search as it is typed: a change after a pause passes at once, and steady typing passes at most one change per
+ * 100 ms, always ending on the last. For reads cheap enough to repeat; the caller must drop answers it has moved past.
+ */
+export function useTypedFilter(value: string): string {
+  const [passed, setPassed] = useState(value);
+  const last = useRef(-Infinity);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      last.current = performance.now();
+      setPassed(value);
+    }, Math.max(0, last.current + 100 - performance.now()));
+    return () => clearTimeout(timer);
+  }, [value]);
+  return passed;
 }

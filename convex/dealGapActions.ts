@@ -173,7 +173,7 @@ export const search = action({
         values: { name: known?.title ?? name, domain }, via: "search", evidence: `Company search: “${name}” is ${domain}`,
       });
     } else {
-      if (!tregKey("people.search")) throw new ConvexError("People search is unavailable right now.");
+      if (!tregKey("people.search")) return { added: 0, message: "People search isn’t set up. Create the person first, then link them to this deal." };
       const domain = await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: args.streamId })
         ?? (deal.companyId ? str((await rowsById(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", [deal.companyId])).get(deal.companyId)?.values.domain) : null);
       if (!domain) throw new ConvexError("Find the deal's company first: people are searched at its website");

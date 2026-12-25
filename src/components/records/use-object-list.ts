@@ -15,6 +15,7 @@ import { useRecordsSaved } from "./record-context";
 import { waitForList } from "./list-operations";
 import { overlaid, streamOf, type HotRow } from "./hot-overlay";
 import { useHeldRemovals } from "./use-related-changes";
+import { useVisibleRefresh } from "./use-visible-refresh";
 import { getErrorMessage } from "@/lib/utils";
 import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords, type ActionCache } from "@/lib/action-cache";
 
@@ -34,13 +35,6 @@ const LATE_POLL_UNTIL_MS = 120_000;
 const STALE_RELOAD_MS = 800;
 /** Refetches per observed edit, backing off from STALE_RELOAD_MS: about two minutes in all. */
 const STALE_RETRIES = 10;
-/**
- * Records the page has never shown (created elsewhere, or edited into the
- * filters) can only arrive by refetching: refresh the first page this often
- * while the tab is visible. A list paged past its first page is left alone,
- * so a refresh never collapses what the user scrolled to.
- */
-const BACKGROUND_REFRESH_MS = 30_000;
 
 export type ListQuery = { related?: ("company" | "deal")[]; object: ListedObject; filter: ViewFilter[]; sort?: ListSort; deleted?: boolean; limit?: number };
 
@@ -360,28 +354,9 @@ export function useObjectList(
 
   const firstPageOnly = pages?.length === 1;
   const pagingDeals = isDealList && fetchingMore;
-  const refreshMs = opts.backgroundRefreshMs ?? BACKGROUND_REFRESH_MS;
-  useEffect(() => {
-    if (!key || !firstPageOnly || pagingDeals) return;
-    let hiddenAt = document.visibilityState === "visible" ? 0 : Date.now();
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") {
-        hiddenAt = Date.now();
-      } else {
-        const wasHidden = hiddenAt;
-        hiddenAt = 0;
-        if (wasHidden && Date.now() - wasHidden >= BACKGROUND_REFRESH_MS) void reload();
-      }
-    };
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
-    }, refreshMs);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [key, firstPageOnly, pagingDeals, refreshMs, reload]);
+  // Records the page has never shown (created elsewhere, or edited into the filters) can only arrive by refetching.
+  // A list paged past its first page is left alone, so a refresh never collapses what the user scrolled to.
+  useVisibleRefresh(firstPageOnly && !pagingDeals ? key : null, reload, opts.backgroundRefreshMs);
 
   // Rows whose live version changed something the query filters or sorts on: membership may have moved.
   const watchKey = (opts.watch ?? []).join("|");

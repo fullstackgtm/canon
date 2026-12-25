@@ -14,7 +14,7 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import type { AddProps } from "./box";
-import { exactMatch, Row, Unread } from "./companies";
+import { exactMatch, Row, searchNote, Unread } from "./companies";
 import { plural } from "./phrases";
 import { choice, field, Foot, NOTICE_MS, pad, quiet } from "./shell";
 import { entryAsk, useLookup } from "./use-lookup";
@@ -104,9 +104,9 @@ function PersonForm({ draft, ctx, nouns, details, onDetails, onAdded, onDone }: 
             <div role="status" className={quiet}>
               {!typed ? null : known.checking && !domain ? <span className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />Looking it up…</span>
                 : domain ? <>{companyName}{website ? "" : `, ${domain}`}{company?.id ? `. Already in your ${nouns.account}.` : known.answered(website ?? typed) && known.seesAll ? ". It will be added too." : "."}</>
+                : typed.length > 1 && !known.answered(typed) ? searchNote(ctx, known, typed, nouns.account, choices.length > 0)
                 : choices.length ? <>Which {typed}?</>
                 : typed.length === 1 ? "Keep typing or enter a website."
-                : !known.answered(typed) ? "Company search didn’t work. Enter the website to continue."
                 : "Not found. Enter its website instead."}
             </div>
             {typed && !domain && !known.checking && choices.length > 0 && (

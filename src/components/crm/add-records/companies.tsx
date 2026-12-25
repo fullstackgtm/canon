@@ -35,6 +35,16 @@ export const exactMatch = (name: string, matches: readonly NameMatch[]) => {
   return exact.length === 1 ? exact[0] : undefined;
 };
 
+/** What happened to an outside company search that gave no answer: it was never set up here, or the request failed. */
+const searchProblem = (ctx: AddContext, known: Known, names: readonly string[], noun: string) => (!ctx.configured && names.every(known.crmOnly)
+  ? { title: "Company search isn’t set up", detail: `Canon only checked your ${noun}.` } : { title: "Company search didn’t work", detail: "" });
+
+/** The same for one name, with what the person can do next. */
+export function searchNote(ctx: AddContext, known: Known, name: string, noun: string, choices: boolean) {
+  const { title, detail } = searchProblem(ctx, known, [name], noun);
+  return [`${title}.`, detail, choices ? "Pick one or enter a website." : "Enter the website to continue."].filter(Boolean).join(" ");
+}
+
 const icpSpec = (ctx: AddContext, key: string | undefined) => ctx.icps.find((i) => i.key === key)?.spec;
 
 function BuyersChoice({ object, ctx, buyers, setBuyers, icp, many }: Pick<Props, "object" | "ctx" | "buyers" | "setBuyers"> & { icp?: string; many: boolean }) {
@@ -141,10 +151,10 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
             {!pickWebsite && <button type="button" onClick={() => setElsewhere(true)} className={textLink}>None of these</button>}
           </>
         )}
-        {failed && !given && <p role="status" className={quiet}>Company search didn’t work. Enter the website to continue.</p>}
+        {typed && failed && !given && <p role="status" className={`mt-4 ${quiet}`}>{searchNote(ctx, known, typed, noun, matches.length > 0)}</p>}
         {typed && (pickWebsite || (given && website)) && (
           <label className="mt-4 grid gap-1 text-sm">
-            {matches.length || !known.answered(typed) ? `${typed}'s website` : `No company found for "${typed}". What's its website?`}
+            {matches.length && !given ? `Or enter ${typed}'s website` : matches.length || !known.answered(typed) ? `${typed}'s website` : `No company found for "${typed}". What's its website?`}
             <input value={website} onChange={(e) => onDetails({ website: e.target.value })} placeholder="acme.com" inputMode="url" autoCapitalize="none" className={field} />
           </label>
         )}
@@ -197,7 +207,9 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
   const checked = all.every((a) => known.answered(a.domain) || names.some((n) => n.domain === a.domain));
   const ask = names.filter((n) => n.matches.length && n.domain === undefined);
   const missing = known.checking ? [] : names.filter((n) => !n.matches.length).map((n) => n.name);
-  const failed = missing.filter((name) => name.length > 1 && !known.answered(name));
+  const failed = (list: readonly string[]) => (known.checking ? [] : list.filter((name) => name.length > 1 && !known.answered(name)));
+  const [toPick, toType] = [failed(ask.map((n) => n.name)), failed(missing)];
+  const problem = searchProblem(ctx, known, [...toPick, ...toType], noun);
   const spec = buyers.spec ?? ctx.start.spec;
   const find = object === "contact" || buyers.on;
   const tooMany = all.length > MAX_TARGET_ACCOUNTS;
@@ -231,7 +243,9 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
               <Row label={known.seesAll ? "New" : "New as far as you can see"} value={all.length - here} />
               {here > 0 && <Row label={`Already in your ${noun}`} note="Only their empty fields are filled" value={here} />}
             </>}
-          {failed.length > 0 && <Row label="Company search didn’t work" note={`Add websites for ${failed.join(", ")}.`} value={failed.length} />}
+          {toPick.length + toType.length > 0 && <Row label={problem.title} value={toPick.length + toType.length} note={[
+            problem.detail, toPick.length > 0 && `Pick a match below or add a website for ${toPick.join(", ")}.`, toType.length > 0 && `Add a website for ${toType.join(", ")}.`,
+          ].filter(Boolean).join(" ")} />}
           <Unread lines={missing.filter((name) => name.length === 1 || known.answered(name))} what="a known company, so add a website" />
           {entry.names.length > NAMES_MAX && <Row label="Not looked up" note={`Only the first ${NAMES_MAX} names are. Add a website to the rest.`} value={entry.names.length - NAMES_MAX} />}
           <Unread lines={entry.unread} what="a company" />
