@@ -90,7 +90,7 @@ const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId
 
 const STAGED = "jobId, then fill_status. Use approve_fill or review /dashboard/imports/<jobId> within 14 days.";
 const MARKET = "market: { industries, employeeBands, countries }, persona: { levels, departments, titles, countries? } (all string arrays)";
-const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, valueMap?: [{ field, from: <cell>, to: option value or label, or \"\" to leave it out }], defaults?: { closeDate?, stage? } for new deals, restoreArchived?: true to restore the archived records the preview counts and import their rows";
+const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, valueMap?: [{ field, from: <cell>, to: option value or label, or \"\" to leave it out }], defaults?: { closeDate?, stage? } for new deals, restoreArchived?: true to restore the archived records the preview counts and import their rows, source?: the CRM the file was exported from (pipedrive, zoho, attio, close, or its name in lower-case letters and digits): its ID columns then say which rows are the same record and which belong together, and an owner is mapped with field owner, cents?: amounts are in cents";
 
 export const canonJobTools: CanonTool[] = [
   groupTool("canon_prospect", "Read audience highlight settings, preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
@@ -327,8 +327,8 @@ export const canonJobTools: CanonTool[] = [
     {
       generate_url: m(api.csvImports.generateUploadUrl, "{} -> upload URL"),
       claim: m(api.csvImports.claimUpload, "{ storageId, sha256 } -> preview"),
-      preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start. unknownValues need a valueMap entry; also lists the other objects this file has columns for: import account, then contact, then deal`),
-      start: a(api.csvImports.start, "{ preview args with mapping required, fileName?: shown under Past imports, addOwners?: newOwners emails for deals } -> jobId, then status. Retry with the same storageId while running.", ran),
+      preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start. unknownValues need a valueMap entry; also lists the other objects this file has columns for: import account, then contact, then deal. Moving from another CRM: pass source on every file, in the order account, contact, deal, activity (kind note, task, call or meeting)`),
+      start: a(api.csvImports.start, "{ preview args with mapping required, addOwners?: newOwners emails for deals, fileName?: shown under Past imports, with source also sourceLabel? } -> jobId, then status. Retry with the same storageId while running.", ran),
       status: q(api.csvImports.job, "{ jobId, storageId? (detect interruptions), page?: 0 or nextPage } -> progress and failures [{ row, name, message }]. Follow nextPage until null after completion. failuresWithheld means access denied. If failuresIncomplete, the list is still saving or was cut short. Read status again shortly."),
       past: q(api.importUndo.list, "{} -> imports by file, newest first, each part with its jobId, object, records created and changed, undo state and mayUndo"),
       records: q(api.importUndo.records, "{ jobId, kept?: true for only what an undo left, paginationOpts: { numItems, cursor } } -> each record the import created or changed, and why an undo kept it"),

@@ -19,7 +19,7 @@
 import { ConvexError } from "convex/values";
 import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { decodeWindows1252 } from "../emailLog/mime.ts";
-import { ensureEntity } from "../canon/ledger.ts";
+import { ensureEntity, type ExternalId } from "../canon/ledger.ts";
 import { accountExternalIds, contactExternalIds, normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import {
   recordSeed, writeParty, type PartyObject, type PartyStores, type PartyValues, type PartyWriteResult,
@@ -46,7 +46,7 @@ export type ImportMatch = { recordId: string; priorAccountId?: string; stream: s
   shown?: Readonly<Record<string, FieldValue>>;
 };
 /** A Canon deal with a row's name: its company link, and whether a CRM sync links it to a CRM account instead (deals.ts companyLinkOf). */
-export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean; archived?: true };
+export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean; archived?: true; /** Found by the old CRM's id, not by name (csvMove.ts). */ byId?: true };
 
 /** A row's Company cell against the register: a company found by domain or exact name, one this import creates, or a row error. */
 export type CompanyLink = { kind: "linked"; companyId: string } | { kind: "created"; cell: string };
@@ -56,7 +56,7 @@ export type CompanyMatch = CompanyLink | CompanyMiss | { kind: "displaced" } | {
 /** A person on a deal's Contacts cell: an email and a role (`email:role`, `involved` when none is given). */
 export type DealPerson = { email: string; role: DealRole };
 /** The one person a prospect list's row names (its Contact name and Contact email): found by email, else by name at the deal's company. */
-export type RowPerson = { email?: string; name?: string };
+export type RowPerson = { email?: string; name?: string; /** Already found, by the old CRM's id (csvMove.ts). */ id?: string };
 /** A deal's person as the preview resolved them. `keep`: only put them on the deal; a role they have, or their removal, stands. */
 export type DealMember = { contactId: string; role: DealRole; keep?: true };
 
@@ -81,7 +81,7 @@ function companyInstructions(company: string | undefined, companies: string[], o
 }
 
 /** A person's pending links or a deal's people. `again` marks an existing stream the register did not match. */
-export type RowLinks = { links?: readonly CompanyInstruction<CompanyLink>[]; members?: DealMember[]; warnings?: string[]; again?: true; ownerId?: string; ownerMiss?: string; columns?: DealColumns };
+export type RowLinks = { links?: readonly CompanyInstruction<CompanyLink>[]; members?: DealMember[]; warnings?: string[]; again?: true; createdAt?: number; ownerId?: string; ownerMiss?: string; columns?: DealColumns; oldId?: string };
 
 /**
  * A deal's values the deals row holds and its ledger doesn't, as a CRM sync sets them: its revenue type, contract
@@ -92,14 +92,17 @@ export type DealColumns = { revenueType?: "one_time" | "recurring"; contractLeng
 /** What one data row does. `row` is its spreadsheet row number (the header is row 1). `company` is null when the row names none. */
 export type RowOutcome<M = ImportMatch> =
   | ({ kind: "create"; row: number; key: string | null; values: PartyValues; company: CompanyLink | null } & RowLinks)
-  | ({ kind: "update"; row: number; key: string; values: PartyValues; match: M; company: CompanyLink | null } & RowLinks)
+  | ({ kind: "update"; row: number; key: string | null; values: PartyValues; match: M; company: CompanyLink | null } & RowLinks)
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[]; company?: CompanyMiss };
 export type DealOutcome = RowOutcome<DealMatch>;
 
-/** A typed row before deduplication. Deals have a Company and Contacts, people carry ordered instructions. */
+/**
+ * A typed row before deduplication. Deals have a Company and Contacts, people carry ordered instructions. `oldId`: the
+ * record's id in the CRM the file comes from (csvMove.ts), which then says which record the row is, not its name.
+ */
 export type ReadRow =
-  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; person?: RowPerson; pipeline?: string; owner?: string; columns?: DealColumns; joins?: true }
+  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; person?: RowPerson; pipeline?: string; owner?: string; columns?: DealColumns; joins?: true; oldId?: string; warnings?: string[]; others?: RowPerson[]; createdAt?: number }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[] };
 
@@ -488,7 +491,7 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
         unmapped.push(...chosen.errors);
         if (chosen.errors.length || !chosen.cell) return;
         const clean = cleanCell(object, field, chosen.cell, { dayFirst: dayFirst.has(col) });
-        input[field.apiName] = input[field.apiName] ? `${input[field.apiName]} ${clean}` : clean;
+        input[field.apiName] = input[field.apiName] ? `${input[field.apiName]}${isMultiValueType(field.type) ? ";" : " "}${clean}` : clean;
       }
     });
     // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes.
@@ -706,6 +709,8 @@ export function missingRequired(def: ResolvedObjectDef, values: PartyValues): Co
 export function classify(
   object: PartyObject, def: ResolvedObjectDef, rows: readonly ReadRow[], matches: ReadonlyMap<string, ImportMatch>,
   companies: ReadonlyMap<string, CompanyMatch> = new Map(), again: ReadonlySet<number> = new Set(),
+  /** The one record a row with an old CRM's id was matched to by name. */
+  named: ReadonlyMap<number, ImportMatch> = new Map(),
 ): RowOutcome[] {
   const seen = new Map<string, number>();
   const keyName = object === "account" ? "domain" : "email";
@@ -719,23 +724,30 @@ export function classify(
   };
   const holder = new Map<string, Read>();
   for (const r of rows) {
-    const name = r.kind === "read" && !r.identityError ? nameOf(r) : null;
+    const name = r.kind === "read" && !r.identityError && !r.oldId ? nameOf(r) : null;
     if (r.kind !== "read" || !name) continue;
     const held = holder.get(name);
     if (!held || (r.key && !held.key)) holder.set(name, r);
   }
   return rows.map((r): RowOutcome => {
     if (r.kind !== "read") return r;
+    // An id says more than an address, so a repeated one is judged first and holds no address.
+    const repeat = r.oldId ? seen.get(`id:${r.oldId}`) : undefined;
+    if (repeat !== undefined) return { kind: "skip", row: r.row, reason: `Same record as row ${repeat}` };
+    if (r.oldId) seen.set(`id:${r.oldId}`, r.row);
     if (r.key && seen.has(r.key)) return { kind: "skip", row: r.row, reason: `Same ${keyName} as row ${seen.get(r.key)}` };
     if (r.key) seen.set(r.key, r.row);
     if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
-    const held = r.key ? undefined : holder.get(nameOf(r) ?? "");
+    const held = r.key || r.oldId ? undefined : holder.get(nameOf(r) ?? "");
     if (held && held !== r) return { kind: "skip", row: r.row, reason: `Same ${object === "account" ? "company" : "person"} as row ${held.row}` };
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
-    const links = extra.links.length ? { links: extra.links } : {};
-    const match = r.key ? matches.get(r.key) : undefined;
-    if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: null, ...links };
+    const links = {
+      ...(extra.links.length ? { links: extra.links } : {}), ...(r.oldId ? { oldId: r.oldId } : {}), ...(r.warnings?.length ? { warnings: r.warnings } : {}),
+      ...(typeof r.values.ownerId === "string" ? { ownerId: r.values.ownerId } : {}), ...(r.owner && r.values.ownerId === undefined ? { ownerMiss: r.owner } : {}),
+    };
+    const match = named.get(r.row) ?? (r.key ? matches.get(r.key) : undefined);
+    if (match) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: null, ...links };
     const missing = again.has(r.row) ? [] : missingRequired(def, r.values);
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
     if (object === "contact" && r.values.fullName == null && !r.key) return { kind: "error", row: r.row, errors: [{ field: "fullName", message: "A person needs a name or an email" }] };
@@ -755,7 +767,10 @@ export function dealCreateInput(values: PartyValues, columns?: DealColumns): Dea
 }
 
 /** What a deals file's cells found: people by email, and by name at a company (nameAt); members by their Owner cell. */
-export type DealLookups = { people?: ReadonlyMap<string, string>; named?: ReadonlyMap<string, string>; owners?: ReadonlyMap<string, string> };
+export type DealLookups = { people?: ReadonlyMap<string, string>; named?: ReadonlyMap<string, string>; owners?: ReadonlyMap<string, string>;
+  /** Deals by the old CRM's id, and every deal that has one: none of those is another row's by name (csvMove.ts). */
+  claimed?: { of: ReadonlyMap<string, DealMatch & { archived?: boolean }>; held: ReadonlySet<string> };
+};
 /** `currency`: the workspace's, for a new deal whose row names none. `skipUnknownOwners`: skip a row whose Owner cell names no member, rather than import it owned by the importer. */
 export type DealOptions = { currency?: string; skipUnknownOwners?: boolean; defaults?: DealDefaults };
 
@@ -768,7 +783,7 @@ export type DealOptions = { currency?: string; skipUnknownOwners?: boolean; defa
  */
 export function classifyDeals(
   rows: readonly ReadRow[], deals: ReadonlyMap<string, readonly DealMatch[]>, companies: ReadonlyMap<string, CompanyMatch>,
-  pipelines: readonly Pipeline[], byCompany: boolean, def?: ResolvedObjectDef, { people = new Map(), named: byName = new Map(), owners = new Map() }: DealLookups = {},
+  pipelines: readonly Pipeline[], byCompany: boolean, def?: ResolvedObjectDef, { people = new Map(), named: byName = new Map(), owners = new Map(), claimed = { of: new Map(), held: new Set() } }: DealLookups = {},
   { currency = "USD", skipUnknownOwners = false, defaults = {} }: DealOptions = {},
 ): DealOutcome[] {
   type Planned = Extract<DealOutcome, { kind: "create" | "update" }>;
@@ -777,15 +792,17 @@ export function classifyDeals(
   /** The people a row names who are in the register join the deal; the others are listed and the deal still imports. */
   const peopleOf = (r: Read, link: CompanyLink | null) => {
     const members: DealMember[] = (r.people ?? []).flatMap((p) => (people.has(p.email) ? [{ contactId: people.get(p.email)!, role: p.role }] : []));
-    const warnings = (r.people ?? []).filter((p) => !people.has(p.email)).map((p) => `No person has the email ${p.email}; not added to the deal`);
-    if (r.person) {
-      const { email, name } = r.person;
-      const contactId = (email && people.get(email)) ?? (name && link?.kind === "linked" ? byName.get(nameAt(name, link.companyId)) : undefined);
+    const warnings = [...(r.warnings ?? []), ...(r.people ?? []).filter((p) => !people.has(p.email)).map((p) => `No person has the email ${p.email}; not added to the deal`)];
+    for (const { email, name, id } of [...(r.person ? [r.person] : []), ...(r.others ?? [])]) {
+      const contactId = id ?? (email && people.get(email)) ?? (name && link?.kind === "linked" ? byName.get(nameAt(name, link.companyId)) : undefined);
       if (!contactId) warnings.push(`${name ?? email} is not in Canon yet; not added to the deal`);
       else if (!members.some((m) => m.contactId === contactId)) members.push({ contactId, role: "involved", keep: true });
     }
     return { members, warnings };
   };
+  const sharedKey = (r: Read) => `${r.key}\u0000${r.company ?? ""}`;
+  const sharing = new Map<string, number>();
+  for (const r of rows) if (r.kind === "read" && r.oldId) sharing.set(sharedKey(r), (sharing.get(sharedKey(r)) ?? 0) + 1);
   // A row that names its pipeline picks its own stage there: the default is a stage of the default pipeline.
   const pipelined = new Set(rows.flatMap((r) => (r.kind === "read" && r.pipeline ? [r.row] : [])));
   const withDefaults = (row: number, values: PartyValues): PartyValues => ({
@@ -798,9 +815,10 @@ export function classifyDeals(
     if (!r.key) return { kind: "error", row: r.row, errors: [{ field: "name", message: "Deal name is required" }] };
     const link = company.link;
     const companyKey = !link ? "" : link.kind === "linked" ? link.companyId : `new:${cellDomain(link.cell) ?? link.cell}`;
-    const dedupe = `${r.key}\u0000${byCompany ? companyKey : ""}`;
+    const dedupe = r.oldId ? `id:${r.oldId}` : `${r.key}\u0000${byCompany ? companyKey : ""}`;
     const { members, warnings } = peopleOf(r, link);
     const same = first.get(dedupe);
+    if (same && r.oldId) return { kind: "skip", row: r.row, reason: `Same record as row ${same.row}` };
     if (same) {
       const lost = Object.keys(r.values).filter((k) => JSON.stringify(same.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
       const merged = { ...r.values, ...same.values };
@@ -817,9 +835,17 @@ export function classifyDeals(
       return o;
     };
     const sameName = (deals.get(r.key) ?? []).filter((d) => !d.archived);
+    const known = r.oldId ? claimed.of.get(r.oldId) : undefined;
+    if (known?.archived) return { kind: "skip", row: r.row, reason: "Archived in Canon" };
     const matches = (d: DealMatch) => !byCompany || (d.companyId ?? "") === companyKey;
-    const named = sameName.filter(matches);
-    if (!named.length && deals.get(r.key)?.some((d) => d.archived && matches(d))) warnings.push(archivedDealWarning(r.key));
+    let named = sameName.filter(matches);
+    if (!known && !named.length && deals.get(r.key)?.some((d) => d.archived && matches(d))) warnings.push(archivedDealWarning(r.key));
+    if (known) named = [{ ...known, byId: true }];
+    else if (r.oldId) {
+      // Its id is new, so a deal with its name is this one only when it is the one such deal, on both sides.
+      named = named.filter((d) => !claimed.held.has(d.dealId));
+      if (named.length > 1 || (sharing.get(sharedKey(r)) ?? 0) > 1) named = [];
+    }
     // A CRM deal's company is its CRM account's, which the import cannot compare: neither duplicate it nor guess.
     if (!named.length && companyKey && sameName.some((d) => d.companyId === null && d.crmAccount)) {
       return { kind: "error", row: r.row, errors: [{ field: "name", message: `A CRM deal is named ${r.key}; link it to a company first` }] };
@@ -832,6 +858,7 @@ export function classifyDeals(
     const extra = {
       ...(members.length ? { members } : {}), ...(warnings.length ? { warnings } : {}),
       ...(ownerId ? { ownerId } : {}), ...(r.owner && !ownerId ? { ownerMiss: r.owner } : {}), ...(r.columns ? { columns: r.columns } : {}),
+      ...(r.oldId ? { oldId: r.oldId } : {}), ...(r.createdAt !== undefined ? { createdAt: r.createdAt } : {}),
     };
     if (named.length === 1) return planned({ kind: "update", row: r.row, key: r.key, values: r.values, match: named[0], company: link, ...extra });
     const values = withDefaults(r.row, r.values);
@@ -919,15 +946,15 @@ export function importIdOf(object: string, text: string): string {
 
 /** A company or person row to write. */
 export type ImportWrite =
-  | { kind: "create"; row: number; key: string | null; values: PartyValues }
-  | { kind: "update"; row: number; key: string; values: PartyValues; match: ImportMatch };
+  | { kind: "create"; row: number; key: string | null; values: PartyValues; source?: ExternalId }
+  | { kind: "update"; row: number; key: string | null; values: PartyValues; match: ImportMatch; source?: ExternalId };
 
 export function importRowIdentity(object: PartyObject, importId: string, outcome: ImportWrite) {
   const recordId = outcome.kind === "update" ? outcome.match.recordId : undefined;
   const ids = object === "account" ? accountExternalIds({ domain: outcome.key, recordId }) : contactExternalIds({ email: outcome.key, recordId });
   return {
     projectionId: recordId ?? `csv:${importId}:${outcome.row}`,
-    externalIds: [...ids, { provider: `csv:${importId}`, externalId: String(outcome.row) }],
+    externalIds: [...(outcome.source ? [outcome.source] : []), ...ids, { provider: `csv:${importId}`, externalId: String(outcome.row) }],
   };
 }
 
@@ -948,6 +975,10 @@ export async function writeImportRow(
     orgId: a.orgId, entityType: a.object, projectionTable: a.object === "account" ? "recordAccounts" : "recordContacts",
     ...importRowIdentity(a.object, a.importId, o), ...(typeof label === "string" ? { label } : {}),
   });
+  // A row matched to a record's stream claims its old CRM's id there; ensureEntity claims it for the others.
+  if (a.streamId && o.source && !await s.facts.findEntityByExternalId(a.orgId, o.source.provider, o.source.externalId)) {
+    await s.facts.addExternalId({ orgId: a.orgId, entityId, ...o.source });
+  }
   const out = await writeParty(s, {
     orgId: a.orgId, object: a.object, streamId: entityId, now: a.now, values: o.values,
     source: { kind: "import", ref, actorId: a.actorId },

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { importIdOf } from "../../convex/lib/objects/csvImport.ts";
 import { loadConvex, memoryDb } from "../convexHandlers.ts";
 
-const handlers = loadConvex(["csvImports.ts", "importUndo.ts", "backgroundJobs.ts", "ledgerFeed.ts", "permissions.ts", "associations.ts", "objects.ts", "deals.ts", "agentIdentityData.ts", "canon.ts", "lib/objects/write.ts"], {
+const handlers = loadConvex(["csvImports.ts", "crmMoves.ts", "importUndo.ts", "backgroundJobs.ts", "ledgerFeed.ts", "permissions.ts", "associations.ts", "objects.ts", "deals.ts", "agentIdentityData.ts", "canon.ts", "lib/objects/write.ts"], {
   "records.ts": (real) => ({ ...real, clientFor: ({ client }: { client: unknown }) => client }),
 }, { process: { env: {} }, console: { ...console, log: () => {}, info: () => {} } });
 const csv = handlers["csvImports.ts"];

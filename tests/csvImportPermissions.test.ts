@@ -1319,7 +1319,7 @@ test("a concurrent list completion on the same column still allows an explicit C
   const primary = () => db.rows("associations").filter(e => e.primary).map(e => e.toId);
   assert.deepEqual(primary(), [prior.id]);
   await db.patch(db.rows("backgroundJobs")[0]._id, { status: "processing" });
-  assert.deepEqual(structuredClone(await resume()), { failed: [] });
+  assert.deepEqual(structuredClone(await resume()), { failed: [], linked: 1 });
   assert.deepEqual(primary(), [company.id]);
   assert.match(String((await run("contact", ["email", "company"], false))?.detail), /0 failed/);
   assert.deepEqual(primary(), [company.id]);
@@ -1349,7 +1349,7 @@ test("a late list receipt for another email column cannot veto this contact's Co
   const primary = (id: string) => db.rows("associations").filter(e => e.fromId === id && e.primary).map(e => e.toId);
   assert.deepEqual(primary(other.id), [prior.id]);
   await db.patch(db.rows("backgroundJobs")[0]._id, { status: "processing" });
-  assert.deepEqual(structuredClone(await resume()), { failed: [] });
+  assert.deepEqual(structuredClone(await resume()), { failed: [], linked: 1 });
   assert.match(String((await run("contact", mapping, false))?.detail), /0 failed/);
   assert.deepEqual(primary(other.id), [prior.id]);
   assert.deepEqual(primary(person.id), [company.id]);

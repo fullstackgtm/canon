@@ -654,17 +654,19 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
  */
 export async function insertDeal(
   ctx: MutationCtx,
-  a: { orgId: Id<"organizations">; repId: Id<"users">; plan: Extract<ReturnType<typeof planDealCreate>, { ok: true }>; values: DealValues; source: DealSource; now?: number },
+  a: { orgId: Id<"organizations">; repId: Id<"users">; plan: Extract<ReturnType<typeof planDealCreate>, { ok: true }>; values: DealValues; source: DealSource; now?: number;
+    /** When an imported deal closed and was created. Now when not given. */
+    closedAt?: number; createdAt?: number },
 ) {
   const now = a.now ?? Date.now();
   const { plan } = a;
   const dealId = await ctx.db.insert("deals", {
-    orgId: a.orgId, ...plan.deal, revenueType: plan.revenueType, primaryRepId: a.repId, ...(plan.deal.isClosed ? { closedAt: now } : {}),
-    origin: a.source.kind === "csv" ? "csv" : "manual", createdAt: now, updatedAt: now,
+    orgId: a.orgId, ...plan.deal, revenueType: plan.revenueType, primaryRepId: a.repId, ...(plan.deal.isClosed ? { closedAt: a.closedAt ?? now } : {}),
+    origin: a.source.kind === "csv" ? "csv" : "manual", createdAt: a.createdAt ?? now, updatedAt: now,
   });
   const deal = await ctx.db.get(dealId);
   if (!deal) throw new ConvexError("Deal not found");
-  const { result, rejected, entityId } = await saveDealValues(ctx, deal, a.source, { ...a.values, ownerId: a.repId }, { now, creates: true });
+  const { result, rejected, entityId } = await saveDealValues(ctx, deal, a.source, { ...a.values, ownerId: a.repId }, { now, creates: true, ...(a.createdAt !== undefined ? { columns: { createdAt: a.createdAt } } : {}) });
   return { dealId, entityId, result, rejected };
 }
 
@@ -676,11 +678,11 @@ export async function insertDeal(
  * do (hygiene falls back to updatedAt for freshness). Record edits and CSV
  * imports edit deals this one way.
  */
-export async function saveDealEdit(ctx: MutationCtx, deal: Doc<"deals">, source: DealSource, edited: Record<string, FactValue>, opts: { evidence?: string } = {}) {
+export async function saveDealEdit(ctx: MutationCtx, deal: Doc<"deals">, source: DealSource, edited: Record<string, FactValue>, opts: { evidence?: string; closedOn?: number } = {}) {
   const outcome: Record<string, FactValue> = withStageOutcome(await orgPipelines(ctx, deal.orgId), edited);
   const { values, closing } = source.kind === "user" ? await closingOf(ctx, deal, edited, outcome) : { values: outcome, closing: undefined };
-  const out = await saveDealValues(ctx, deal, source, values, opts);
-  await stampDealEdit(ctx, deal, out, closing);
+  const out = await saveDealValues(ctx, deal, source, values, opts.evidence ? { evidence: opts.evidence } : {});
+  await stampDealEdit(ctx, deal, out, closing, opts.closedOn);
   if (out.result.status === "applied" || out.result.status === "deferred") {
     // The deal lost its company: Canon looks for one again (convex/dealGaps.ts).
     if ("companyId" in edited && !edited.companyId && deal.companyId) {
@@ -694,12 +696,12 @@ export async function saveDealEdit(ctx: MutationCtx, deal: Doc<"deals">, source:
 const closingOf = async (ctx: MutationCtx, deal: Doc<"deals">, edited: Record<string, FactValue>, outcome: Record<string, FactValue>) =>
   closeDeal(deal, edited, outcome, localTime(Date.now(), zoneOf(await ctx.db.get(deal.orgId))).date);
 
-/** The row's own marks of an edit that landed: when, when it closed, and what the edit that closed it changed. */
-async function stampDealEdit(ctx: MutationCtx, deal: Doc<"deals">, out: Awaited<ReturnType<typeof saveDealValues>>, closing: Closing | null | undefined) {
+/** The row's own marks of an edit that landed: when, when it closed (`closedOn`: the day an import says; a deal closed before keeps its own), and what the edit that closed it changed. */
+async function stampDealEdit(ctx: MutationCtx, deal: Doc<"deals">, out: Awaited<ReturnType<typeof saveDealValues>>, closing: Closing | null | undefined, closedOn?: number) {
   if (out.result.status !== "applied" && out.result.status !== "deferred") return;
   // closedAt follows the closed state the ledger resolved, which a lower-ranked source (an import) may not have changed.
   const after = await ctx.db.get(deal._id);
-  const now = Date.now(), closedAt = after?.isClosed ? after.closedAt ?? now : undefined;
+  const now = Date.now(), closedAt = after?.isClosed ? (deal.isClosed ? undefined : closedOn) ?? after.closedAt ?? now : undefined;
   const asked = closing && { ...closing, at: now, ...(out.result.status === "applied" ? { version: out.result.version } : {}) };
   await ctx.db.patch(deal._id, { updatedAt: now, closedAt, ...(closing !== undefined ? { closing: asked ?? undefined } : {}) });
 }

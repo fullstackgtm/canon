@@ -6627,8 +6627,20 @@ export default defineSchema({
     jobId: v.id("backgroundJobs"),
     page: v.number(),
     // `name`: who or what the row is, as the file names it.
-    failures: v.array(v.object({ row: v.number(), message: v.string(), name: v.optional(v.string()) })),
+    // `kind`: a row left out on purpose, or one that came in without something. None: a row that failed.
+    failures: v.array(v.object({ row: v.number(), message: v.string(), name: v.optional(v.string()), kind: v.optional(v.union(v.literal("skip"), v.literal("warn"))) })),
   }).index("by_jobId_page", ["jobId", "page"]),
+
+  // A move from another CRM with its exported files (crmMoves.ts): the answers given so far and the files brought in.
+  crmMoves: defineTable({
+    orgId: v.id("organizations"),
+    source: v.string(),
+    label: v.string(),
+    // `deal`: first answered for a file of deals, so only someone who can import deals sees it.
+    choices: v.array(v.object({ field: v.string(), from: v.string(), to: v.string(), deal: v.optional(v.boolean()) })),
+    files: v.array(v.object({ object: v.string(), kind: v.optional(v.string()), name: v.string(), jobId: v.id("backgroundJobs"), at: v.number() })),
+    updatedAt: v.number(),
+  }).index("by_orgId_source", ["orgId", "source"]),
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.
   csvUploads: defineTable({

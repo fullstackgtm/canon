@@ -15,7 +15,7 @@ const SAMPLE_ROWS = 5;
 export function chooseCsvFile(
   session: ViewerSession,
   picked: File,
-  options: Omit<PreviewArgs, "storageId" | "mapping" | "valueMap" | "stageMap">,
+  options: Omit<PreviewArgs, "storageId" | "mapping" | "stageMap">,
   publish: (selection: SelectedFile) => undefined,
   onError: (cause: unknown) => undefined,
 ) {

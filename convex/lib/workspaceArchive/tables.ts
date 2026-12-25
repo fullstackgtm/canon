@@ -393,6 +393,7 @@ export const ARCHIVE_TABLES = {
   csvCompanyLists: data("by_orgId_importId_emailColumn"),
   csvFailurePages: local(),
   csvUploads: local(),
+  crmMoves: local("the answers and import jobs of a move from another CRM; the ids it claimed move with their records"),
   csvImportRuns: local("what an import did, kept for its undo in this deployment"),
   csvImportReceipts: local("what an import did, kept for its undo in this deployment"),
   csvImportUndos: local(),

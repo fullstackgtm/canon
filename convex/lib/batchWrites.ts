@@ -1,8 +1,9 @@
 /**
  * Write rows from an action through a mutation in batches, a few at a time. A batch that fails on a write conflict
- * (another transaction kept changing what it read) or on one of Convex's per-transaction limits is split in half and
- * each half retried, down to single rows; any other error, or a single row that still fails, is thrown. A mutation is
- * atomic, so a failed batch wrote nothing and retrying it cannot write a row twice.
+ * (another transaction kept changing what it read), on one of Convex's per-transaction limits, or because the backend
+ * was too busy to start it, is split in half and each half retried, down to single rows; any other error, or a single
+ * row that still fails, is thrown. A mutation is atomic, so a failed batch wrote nothing and retrying it cannot write a
+ * row twice.
  *
  * Ledger saves on one shard serialize (convex/objects.ts nextSeq), so concurrency speeds up batches that are mostly
  * unchanged rows (a repeat sync), not batches of new records; it stays low so conflicts stay rare.
@@ -10,7 +11,7 @@
 import { mapLimit } from "../../engine/src/connectors/hubspotPacing.ts";
 import { chunk } from "./collections.ts";
 
-const RETRYABLE = /changed while this mutation was being run|too many (reads|writes|documents|bytes)|too large|timed out|writes per second/i;
+const RETRYABLE = /changed while this mutation was being run|too many (reads|writes|documents|bytes)|too large|timed out|writes per second|couldn't start running/i;
 
 export const isRetryableWriteError = (error: unknown) => RETRYABLE.test(error instanceof Error ? error.message : String(error));
 
@@ -32,6 +33,7 @@ export async function writeSplitting<T>(batch: T[], submit: (rows: T[]) => Promi
       left = await submit(batch);
     } else {
       const half = Math.ceil(batch.length / 2);
+      await pause(250);
       await writeSplitting(batch.slice(0, half), submit);
       await writeSplitting(batch.slice(half), submit);
       return;
