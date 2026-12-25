@@ -23,6 +23,7 @@ const TARGETS_HREF = "/dashboard/settings/targets";
 
 const FIXED_PAGES = [
   { name: "Revenue and forecast", href: "/dashboard/revenue" },
+  { name: "What gets answers", href: "/dashboard/outreach" },
   { name: "Customer health", href: "/dashboard/health" },
   { name: "Data health", href: "/dashboard/data-health" },
   { name: "Stage history and time in stage", href: "/dashboard/reports?view=stages" },
@@ -63,13 +64,14 @@ export function ReportsHome() {
 
   const back = { id: "reports-back", label: "Reports", icon: <ArrowLeft className="size-3.5" />, onClick: () => setUrl({ d: "" }) };
   const allReports = <AllReports dashboards={dashboards ?? []} onOpen={(d) => setUrl({ d })} />;
+  const answersLink = mine.objects.contact?.read && <Link href="/dashboard/outreach" className="text-xs underline underline-offset-2">Are your emails and calls getting answers?</Link>;
   if (current === undefined || !me) return <ViewFrame title="Reports"><LoadingRows count={4} /></ViewFrame>;
   const { year, fyStart } = current;
   const yearName = fiscalYearName(year, fyStart);
   const board = url.d ? dashboards?.find((d) => d._id === url.d) : null;
 
   if (url.d) {
-    return board ? <Board key={board._id} dashboard={board} canChange={board.mine || me.role === "admin"} back={back} controls={allReports} onRemoved={() => setUrl({ d: "" })} />
+    return board ? <Board key={board._id} dashboard={board} canChange={board.mine || me.role === "admin"} back={back} controls={board.builtIn === "activity" ? <div className="flex flex-wrap items-center gap-3">{allReports}{answersLink}</div> : allReports} onRemoved={() => setUrl({ d: "" })} />
       : <ViewFrame title="Dashboard" actions={[back]} controls={allReports}>
         {dashboards === undefined ? <LoadingRows count={3} /> : <p className="text-sm text-muted-foreground">That dashboard is no longer available.</p>}
       </ViewFrame>;
@@ -84,6 +86,7 @@ export function ReportsHome() {
       }] : []}
       controls={<div className="flex flex-wrap items-center gap-3 text-xs">
         {allReports}
+        {answersLink}
         <span className="text-muted-foreground">{current.plan ? `${yearName} target ${money(current.plan.total)}` : `No targets for ${yearName}`}</span>
       </div>}
     >

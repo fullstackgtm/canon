@@ -5,7 +5,7 @@ import test from "node:test";
 import { applyEdgeCommand, type EdgeStore } from "../convex/lib/objects/associations.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const files = loadConvex(["associations.ts", "hubspotImport.ts", "salesforceImportCanon.ts", "dealCommittee.ts"]);
+const files = loadConvex(["associations.ts", "hubspotImport.ts", "salesforceImportCanon.ts", "dealCommittee.ts", "buyerEvents.ts"]);
 const assoc = files["associations.ts"];
 
 /** A workspace with one deal (stream `deal-s`, Salesforce `006A`) and people Salesforce knows by id. */
@@ -163,6 +163,25 @@ test("using Salesforce's role writes it and hands the role back to Salesforce", 
   assert.deepEqual(w.claims(), []);
   await w.salesforceRoles([["jane", "n1"]]);
   assert.deepEqual(await w.people(), ["jane:n1"]);
+});
+
+test("a module hears of someone put on an open deal when it happened, and again when they are put back", async () => {
+  const w = world(), made = Date.now() - 60 * 86_400_000;
+  await w.db.patch("deal-1", { createdAt: made });
+  await w.db.insert("moduleWakes", { orgId: "org", moduleId: "m", packageId: "p", plan: { version: 1, feeds: { buyers: { feed: "buyers.events" } } } });
+  const ctx = { db: w.db, scheduler: { runAfter: async (_ms: number, _ref: unknown, args: any) => { if (args.events) await files["buyerEvents.ts"].tell.handler(ctx, args); } } } as any;
+  const store = (assoc.edgeStore as unknown as (ctx: unknown) => EdgeStore)(ctx);
+  const now = Date.now(), day = 86_400_000;
+  const crm = { orgId: "org", source: { kind: "salesforce" as const, ref: "salesforce:00K1" }, actor: { kind: "integration" as const, id: "salesforce" }, now };
+  const heard = (person: string) => w.db.rows("feedItems").map((r: any) => r.data).filter((d: any) => d.person === person).map((d: any) => d.at);
+  const put = (at: object, contactId: string) => applyEdgeCommand(store, { ...crm, ...at }, { op: "setRole", dealId: "deal-s", contactId, role: "user" });
+  await put({ createdAt: now - 2 * day }, "con_dated");
+  await put({}, "con_undated");
+  assert.deepEqual([heard("con_dated"), heard("con_undated")], [[now - 2 * day], [made]], "an undated link of an old deal is not news");
+  const person = { ...crm, source: { kind: "user" as const, ref: "user:admin" }, actor: { kind: "user" as const, id: "admin" } };
+  await applyEdgeCommand(store, person, { op: "removeFromDeal", dealId: "deal-s", contactId: "con_dated" });
+  await applyEdgeCommand(store, { ...person, now: now - 5 }, { op: "setRole", dealId: "deal-s", contactId: "con_dated", role: "user" });
+  assert.deepEqual(heard("con_dated"), [now - 2 * day, now - 5]);
 });
 
 test("a CRM does not put back a record a person took an activity off", async () => {

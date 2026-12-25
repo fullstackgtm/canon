@@ -73,15 +73,16 @@ const META = new Set(["key", "version", "owner", "parentKey", "createdAt", "upda
 /**
  * One value of a bound doc or the row: a field, Canon's metadata (`key`, `version`, `owner`, `parentKey`,
  * `createdAt`, `updatedAt`) when the doc has no field of that name, a count, a joined doc's field (`deal.amount`) or
- * a nested object's (`followUp.due`).
+ * a nested object's (`followUp.due`). Of a list of objects it is the first one's (`variants.body`).
  */
 export function valueAt(doc: unknown, path: string): unknown {
   if (!isDoc(doc)) return undefined;
   const [first, second] = path.split(".");
   if (second !== undefined) {
     if (doc.joined && Object.hasOwn(doc.joined, first)) return doc.joined[first]?.[second];
-    const nested = doc.data[first];
-    return typeof nested === "object" && nested !== null && !Array.isArray(nested) ? (nested as Record<string, unknown>)[second] : undefined;
+    const held = doc.data[first];
+    const nested: unknown = Array.isArray(held) ? held[0] : held;
+    return typeof nested === "object" && nested !== null && Object.hasOwn(nested, second) ? (nested as Record<string, unknown>)[second] : undefined;
   }
   if (first === "key" || first === "version") return doc[first];
   if (Object.hasOwn(doc.data, first)) return doc.data[first];

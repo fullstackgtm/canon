@@ -1,17 +1,21 @@
 /**
  * The buyers who never answered (docs/gmail-sending.md, "No reply"): a member's latest email to each person, sent by
  * hand from Canon or their linked mailbox, recorded as sent from their own mail program or on LinkedIn, or logged by their CRM. One `unansweredEmails` row per member and person
- * says which message, when Home may bring it up, and whether the member is done with them.
+ * says which message, when Home may bring it up, and whether the member is done with them. Someone whose planned
+ * follow-ups ended unanswered waits here too (`handBack`), also when Canon saw none of the emails.
  *
  * Whether it is still unanswered is never stored: it is read from the person's log each time (readSilence), so a reply,
  * a bounce or a teammate's email counts however it got there.
  */
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { currentContact } from "../dealCommittee";
+import { contactNames, currentContact } from "../dealCommittee";
+import { roleIn } from "../permissions";
 import { emailReceivedKey } from "./conversations/intake";
 import { answerSubject } from "./email/replies";
 import { unreadMail, type Unread } from "./connectionStops";
+import { resolveInterface } from "./modules/interfaceChoices";
+import { systemScope } from "./modules/scope";
 import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
 
 const DAY = 86_400_000;
@@ -36,22 +40,56 @@ export const rowOf = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"use
  */
 export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizations">; userId: Id<"users">; contactId: string; key: string; at: number; copy?: true }): Promise<void> {
   const held = await rowOf(ctx, sent.orgId, sent.userId, sent.contactId);
-  const fresh = { key: sent.key, at: sent.at, showAt: sent.at + SILENT_DAYS * DAY, state: "waiting" as const };
+  const fresh = { key: sent.key, at: sent.at, showAt: sent.at + SILENT_DAYS * DAY, state: "waiting" as const, endedAt: undefined, startedAt: undefined };
   // Two sends can finish out of order: the later one waits. One told twice keeps what the member did about it since.
   if (held && (held.key === sent.key || held.at > sent.at - (sent.copy ? SAME_EMAIL_MS : 0))) return;
   if (held) await ctx.db.patch(held._id, fresh);
   else await ctx.db.insert("unansweredEmails", { orgId: sent.orgId, userId: sent.userId, contactId: sent.contactId, ...fresh });
 }
 
+/** The key of a row that names no email: Canon never saw one, only that the follow-ups ended. */
+const ENDED = "ended:";
+export const namesNoEmail = (key: string) => key.startsWith(ENDED);
+
+/**
+ * The member's planned follow-ups to this person ended and nobody answered: Home brings them up a few days on, as it
+ * would after an email. What they said since the follow-ups started counts, also when Canon reads it later, and nothing
+ * before does: an email from before then no longer waits.
+ */
+export async function handBack(ctx: MutationCtx, orgId: Id<"organizations">, rep: string, contactId: string, startedAt?: number): Promise<void> {
+  const userId = ctx.db.normalizeId("users", rep);
+  if (!userId || !(await roleIn(ctx, { _id: userId }, orgId))) return;
+  const now = Date.now(), waits = { endedAt: now, startedAt, showAt: now + SILENT_DAYS * DAY, state: "waiting" as const };
+  const held = await rowOf(ctx, orgId, userId, contactId);
+  const unseen = { key: `${ENDED}${now}`, at: startedAt ?? now, ...waits };
+  if (held) await ctx.db.patch(held._id, held.at < (startedAt ?? 0) ? unseen : waits);
+  else await ctx.db.insert("unansweredEmails", { orgId, userId, contactId, ...unseen });
+}
+
+/** The member's follow-ups ended because this person answered, which they may have told Canon themselves: nothing of theirs waits. */
+export async function heardBack(ctx: MutationCtx, orgId: Id<"organizations">, rep: string, contactId: string): Promise<void> {
+  const userId = ctx.db.normalizeId("users", rep);
+  if (!userId) return;
+  for (const id of await contactNames(ctx, orgId, await currentContact(ctx, orgId, contactId) ?? contactId)) {
+    const row = await rowOf(ctx, orgId, userId, id);
+    if (row?.state === "waiting") await ctx.db.patch(row._id, { state: "done" });
+  }
+}
 /** The key of a LinkedIn message the member says they sent themselves (unanswered.ts saveSent). */
 export const ownLinkedinKey = (at: number) => `linkedin:own:${at}`;
 const onLinkedin = (row: Pick<Doc<"unansweredEmails">, "key">) => row.key.startsWith("linkedin:");
 
+/** Whether a notice about `address` is late: the member has written to this person at another one since. */
+export async function wroteElsewhere(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string, address: string | undefined): Promise<boolean> {
+  const row = address ? await rowOf(ctx, orgId, userId, contactId) : null;
+  const to = row && (await sentEmail(ctx, row))?.to;
+  return Boolean(to) && to!.toLowerCase() !== address!.toLowerCase();
+}
+
 /** The email was not delivered: that is not silence, so Home says it now rather than in a few days. */
 export async function notDelivered(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string, address?: string): Promise<void> {
+  if (await wroteElsewhere(ctx, orgId, userId, contactId, address)) return;
   const row = await rowOf(ctx, orgId, userId, contactId);
-  const to = row && address ? (await sentEmail(ctx, row))?.to : null;
-  if (to && to.toLowerCase() !== address!.toLowerCase()) return;
   const now = Date.now();
   if (row?.state === "waiting" && row.showAt > now && !onLinkedin(row)) await ctx.db.patch(row._id, { showAt: now });
 }
@@ -62,8 +100,9 @@ export const waitingRows = (ctx: QueryCtx, orgId: Id<"organizations">, userId: I
 
 export type SentEmail = { row: Doc<"unansweredEmails">; channel: "email" | "linkedin"; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
 
-/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself, and a LinkedIn message has no `subject` or `to`. */
+/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself, a LinkedIn message has no `subject` or `to`, and follow-ups Canon saw no email of have none of them. */
 export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<SentEmail | null> {
+  if (namesNoEmail(row.key)) return { row, channel: "email", to: "", subject: "", body: "", own: false, ...await silenceOf(ctx, { ...row, subject: "" }, unread) };
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
   if (line?.body.type === "linkedin" && line.body.event.kind === "sent") {
@@ -84,14 +123,14 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unr
 }
 
 /** What came of one email, under the person it is about now. */
-export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string; to?: string }, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<Pick<SentEmail, "contactId" | "silence" | "unread">> {
+export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at" | "endedAt" | "startedAt"> & { subject: string; to?: string }, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<Pick<SentEmail, "contactId" | "silence" | "unread">> {
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
-  const ids = [...new Set([contactId, row.contactId])];
+  const ids = [...new Set([...await contactNames(ctx, row.orgId, contactId), row.contactId])];
   const told = await Promise.all(ids.map((id) => ctx.db.query("notifications")
     .withIndex("by_orgId_and_replyContactId", (q) => q.eq("orgId", row.orgId).eq("reply.contactId", id)).order("desc").take(SAID_READ)));
   const logs = await Promise.all(ids.flatMap((id) => [
-    ctx.db.query("observations").withIndex("by_orgId_subjectContactId_observedAt", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("observedAt", row.at)).order("desc").take(LOG_READ),
+    ctx.db.query("observations").withIndex("by_orgId_subjectContactId_observedAt", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("observedAt", Math.min(row.startedAt ?? row.at, row.at))).order("desc").take(LOG_READ),
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("body.key", emailReceivedKey("")).lt("body.key", emailReceivedKey("\uffff"))).take(SAID_READ),
   ]));
   const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body }));
@@ -99,11 +138,25 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
   const send = ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
   const accountId = (send && await ctx.db.get(send))?.accountId ?? null;
   const gapOf = unread ?? await unreadMail(ctx, row.orgId, row.userId);
-  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId, to: row.to }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId, to: row.to, endedAt: row.endedAt, startedAt: row.startedAt }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
-/** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. The step the message itself did is not next (plays/model.ts touchDoing). */
-async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, sent: { channel: "email" | "linkedin"; at: number }): Promise<boolean> {
+/** Follow-ups of one person, ended ones too: a read past its limit fails. */
+const FOLLOW_UPS_READ = 1000;
+/** Whether a module plans to follow up with someone (`followUps.v1`), looked up once for all the people asked about. */
+export function moduleFollowUps(ctx: QueryCtx, orgId: Id<"organizations">): (contactId: string) => Promise<boolean> {
+  let scope: Promise<Awaited<ReturnType<typeof systemScope>> | null> | undefined;
+  return async (contactId) => {
+    scope ??= resolveInterface(ctx, orgId, "followUps.v1").then((from) => ("moduleId" in from ? systemScope(ctx, orgId, from.moduleId) : null));
+    const from = await scope;
+    // Follow-ups planned before a merge stay under the person's old id.
+    const planned = from && await from.provide("followUps.v1", { contacts: await contactNames(ctx, orgId, contactId) }, FOLLOW_UPS_READ);
+    return Array.isArray(planned) && planned.length > 0;
+  };
+}
+
+/** Whether a sequence, a LinkedIn cadence, a deal's plan or a module's follow-ups write to them next. The step the message or call itself did is not next (plays/model.ts touchDoing). */
+export async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, sent: { channel: "email" | "linkedin" | "call"; at: number }, followUps: (contactId: string) => Promise<boolean>): Promise<boolean> {
   const enrolled = (state: "pending" | "active") => ctx.db.query("sequenceEnrollments")
     .withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", state)).first();
   const [pending, active, steps, cadences] = await Promise.all([
@@ -111,7 +164,7 @@ async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactI
     ctx.db.query("dealPlaySteps").withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", "planned")).take(20),
     ctx.db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", orgId).eq("contactId", contactId)).order("desc").take(20),
   ]);
-  return Boolean(pending || active || steps.some((s) => s.channel !== sent.channel || s.createdAt > sent.at) || cadences.some((c) => c.state === "queued" || c.state === "invited" || c.state === "connected"));
+  return Boolean(pending || active || steps.some((s) => s.channel !== sent.channel || s.createdAt > sent.at) || cadences.some((c) => c.state === "queued" || c.state === "invited" || c.state === "connected")) || followUps(contactId);
 }
 
 /** The member's emails that nobody answered and nothing followed, one per person, latest first. */
@@ -120,12 +173,13 @@ export async function unansweredBy(ctx: QueryCtx, orgId: Id<"organizations">, us
   const out = new Map<string, SentEmail>();
   let read = 0;
   const unread = await unreadMail(ctx, orgId, userId);
+  const followUps = moduleFollowUps(ctx, orgId);
   for await (const row of waitingRows(ctx, orgId, userId, now, now)) {
     if (++read > ROWS_READ || out.size >= PEOPLE_READ) break;
     const email = await sentEmail(ctx, row, unread);
     if (!email || out.has(email.contactId)) continue;
     const { answered, touched, refused, backOn } = email.silence;
-    if (answered || touched || refused || (backOn !== null && backOn > today) || await writtenByPlan(ctx, orgId, email.contactId, { channel: email.channel, at: row.at })) continue;
+    if (answered || touched || refused || (backOn !== null && backOn > today) || await writtenByPlan(ctx, orgId, email.contactId, { channel: email.channel, at: row.at }, followUps)) continue;
     out.set(email.contactId, email);
   }
   return [...out.values()];

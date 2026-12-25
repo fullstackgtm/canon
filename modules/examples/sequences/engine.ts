@@ -9,7 +9,7 @@
  * calls as tasks. The budget here is the sequence's own pacing on top of Canon's caps.
  */
 
-import { addDays, DAY_MS, localDate, type Step, type StepKind } from "../../kernel/sequences.ts";
+import { addDays, DAY_MS, localDate, nextOpenDay, replyRate, zonedMs, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
 
 export type FinishReason = "completed" | "replied" | "bounced" | "unsubscribed" | "meeting" | "opportunity" | "manual" | "failed";
 export type OutcomeKind = "reply" | "auto_reply" | "bounce" | "unsubscribe" | "accepted" | "meeting" | "opportunity" | "call_logged";
@@ -103,6 +103,26 @@ export function onOutcome(o: Outcome, timeZone: string): Effect {
   }
 }
 
+/** What a person's follow-ups are when something is heard of them (server.ts `stop`). */
+export type Running = { state: string; addedAt: number; nextAt?: number | null };
+/** Where hearing `o` leaves them: finished and why, held until `until` (ms), or as they were (null). */
+export type Heard = { finish: FinishReason } | { hold: number; day: string } | null;
+
+/**
+ * An outcome applied to follow-ups that may be waiting, running, held or paused. Outcomes come late, twice and out of
+ * order, so what one does depends only on what it says: one from before the person was added does nothing, a finish is
+ * final, and a hold only ever moves the return later, never into the past. Paused follow-ups finish but aren't held: a
+ * person paused them.
+ */
+export function hear(o: Outcome, e: Running, s: Schedule, now: number): Heard {
+  if (e.state === "finished" || o.at < e.addedAt) return null;
+  const effect = onOutcome(o, s.timeZone);
+  if (effect.transition === "finish") return { finish: effect.finishReason };
+  if (effect.transition !== "hold" || e.state === "paused") return null;
+  const day = nextOpenDay(effect.holdUntil, s), hold = zonedMs(day, s.start, s.timeZone);
+  return hold <= now || (e.state === "held" && hold <= (e.nextAt ?? 0)) ? null : { hold, day };
+}
+
 // ── A day's sends ──
 
 /** A send due today: `first` is a sequence's first email to the contact (it takes a new-thread slot); else a follow-up. */
@@ -150,10 +170,10 @@ export function funnel(enrollments: ReadonlyArray<{ key: string; state: string; 
   const once = (kind: OutcomeKind, pred: (o: { hard?: boolean }) => boolean = () => true) => new Set(outcomes.filter((o) => o.kind === kind && pred(o)).map((o) => o.enrollment)).size;
   const bounced = once("bounce", (o) => o.hard !== false);
   const replies = once("reply");
-  const delivered = firstSent - bounced;
+  const { delivered, rate } = replyRate(replies, firstSent, bounced);
   return {
     enrolled: enrollments.length, firstSent, bounced, delivered, replies,
-    replyRate: delivered > 0 ? Math.round((replies / delivered) * 1000) / 10 : 0,
+    replyRate: rate,
     ooo: once("auto_reply"), unsubscribed: once("unsubscribe"), meetings: once("meeting"),
     finished: enrollments.filter((e) => e.state === "finished").length,
     activeOrHeld: enrollments.filter((e) => e.state === "active" || e.state === "held").length,

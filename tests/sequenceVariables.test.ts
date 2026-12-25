@@ -23,6 +23,9 @@ test("the rendered greeting falls back to the company team and fails closed on u
   assert.equal(result.body, "Hi Smith Paving team, meet Smith Paving.");
   assert.deepEqual(result.problems, []);
   assert.deepEqual(renderVariables(template, values, "catch_all").problems, ["Email must have Canon status valid."]);
+  // A person who reads and sends the email judges an unchecked address, but not one known to fail.
+  assert.deepEqual(renderVariables(template, values, "not_checked", "usable").problems, []);
+  assert.deepEqual(renderVariables(template, values, "invalid", "usable").problems, ["Their email address doesn't work."]);
   assert.deepEqual(renderVariables({ subject: "Hi", body: "Hello {{custom.missing}}" }, values, "valid").problems, ["Required variable custom.missing is empty.", "The message contains a leftover placeholder."]);
   assert.deepEqual(renderVariables({ subject: "Hi", body: "{{custom.code}}" }, { ...values, "custom.code": "PLACEHOLDER" }, "valid").problems, ["Variable custom.code is still all caps."]);
   assert.deepEqual(renderVariables({ subject: "Hi", body: "{{constructor}}" }, values, "valid").problems, ["Required variable constructor is empty.", "The message contains a leftover placeholder."]);
@@ -32,7 +35,7 @@ test("the rendered greeting falls back to the company team and fails closed on u
 test("approval requires a signed review of the same recipients and template versions", async () => {
   const graph = loadConvex(["lib/sequences/preflight.ts"], {}, { process: { env: { TOKEN_ENCRYPTION_KEY: "fixture-only" } } });
   const { signVariableReview, requireVariableReview } = graph["lib/sequences/preflight.ts"] as unknown as typeof import("../convex/lib/sequences/preflight");
-  const plan = { orgId: "org", moduleId: "@canon/sequences", userId: "user", sequenceKey: "seq", version: 1, templates: [{ step: 1, variant: "A", subject: "Hi", body: "Hello" }], recipients: [{ key: "enrolled", version: 1, contactId: "con_a", name: "John" }], senders: [], usesEmail: true };
+  const plan = { orgId: "org", moduleId: "@canon/sequences", userId: "user", sequenceKey: "seq", version: 1, templates: [{ step: 1, variant: "A", subject: "Hi", body: "Hello" }], recipients: [{ key: "enrolled", version: 1, contactId: "con_a", name: "John" }], senders: [], address: "valid" as const };
   await assert.rejects(requireVariableReview(plan));
   const token = await signVariableReview(plan);
   await requireVariableReview(plan, token);

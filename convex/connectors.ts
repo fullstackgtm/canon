@@ -172,6 +172,7 @@ export const removeLink = mutation({
   handler: async (ctx, args) => {
     const { user, link } = await ownLink(ctx, args.id);
     if (connectorOf(link.connector)?.scope !== "workspace") throw new ConvexError("A member's link is removed where they connected it");
+    if (connectorOf(link.connector)?.auth === "canon") throw new ConvexError("Canon writes this feed itself, so it can't be removed");
     await ctx.db.patch(link._id, { status: "revoked", secret: undefined });
     await ctx.db.insert("operationAuditLog", { orgId: user.orgId, userId: user._id, verb: "do", operation: "connector_link.remove", status: "applied", details: { connector: link.connector, linkId: link._id }, createdAt: Date.now() });
     return null;

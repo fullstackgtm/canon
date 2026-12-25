@@ -7,6 +7,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
+import { couldAnswer } from "./mailGap";
 
 const DAY = 86_400_000;
 /** A stop that is over within this long was no one's concern. */
@@ -77,16 +78,20 @@ export async function forget(ctx: MutationCtx, ref: string): Promise<void> {
 /** A mailbox whose mail Canon has not read: from when, and until when (null: it is still stopped). */
 export type Unread = { address: string; from: number; until: number | null };
 
-/** What the member's mailboxes hold that Canon has not read, and which of it could answer an email. */
-export async function unreadMail(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {
-  const gaps = (await ownStops(ctx, userId)).flatMap((row): Array<{ ref: string; gap: Unread }> => {
+/** What the member's mailboxes hold that Canon has not read. */
+export const mailGaps = async (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) =>
+  (await ownStops(ctx, userId)).flatMap((row): Array<{ ref: string; gap: Unread }> => {
     if (row.kind !== "mailbox" || row.orgId !== orgId) return [];
     const { missed, endedAt, since, address = "", lost = [] } = row;
     const open = endedAt === undefined ? [{ from: Math.min(since, missed?.from ?? Infinity), until: null }]
       : missed ? [{ from: missed.from, until: missed.to }] : [];
     return [...open, ...lost.map(({ from, to }) => ({ from, until: to })).reverse()].map((gap) => ({ ref: row.ref, gap: { address, ...gap } }));
   });
+
+/** Which of the member's unread mail could answer an email. */
+export async function unreadMail(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {
+  const gaps = await mailGaps(ctx, orgId, userId);
   /** `accountId`: the mailbox it went out of; null when Canon can't tell, so any of them could hold the answer. */
   return (email: { sentAt: number; accountId: string | null }): Unread | null =>
-    gaps.find(({ ref, gap }) => (email.accountId === null || email.accountId === ref) && (gap.until === null || gap.until > email.sentAt))?.gap ?? null;
+    gaps.find(({ ref, gap }) => (email.accountId === null || email.accountId === ref) && couldAnswer(gap, email.sentAt))?.gap ?? null;
 }

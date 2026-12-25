@@ -16,6 +16,7 @@ import { action, internalMutation, internalQuery, type ActionCtx, type MutationC
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { survivorOf } from "./canon";
+import { tellDealJoined } from "./lib/buyerEvents";
 import { ID } from "./lib/canon/identity";
 import { asEntry, convexObjectStore, registerIdOf } from "./objects";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
@@ -138,8 +139,10 @@ export function edgeStore(ctx: MutationCtx, mergeOrgId?: Id<"organizations">): E
         label: row.label, primary: row.primary, reason: row.reason, active: row.active, createdAt: row.createdAt,
       };
       const existing = ids.get(doc.streamId) ?? (await ctx.db.query("associations").withIndex("by_streamId", (q) => q.eq("streamId", doc.streamId)).unique())?._id;
+      const was = existing ? await ctx.db.get(existing) : null;
       if (existing) await ctx.db.replace(existing, doc);
       else ids.set(doc.streamId, await ctx.db.insert("associations", doc));
+      if (doc.association === "deal_contact" && doc.active && !(was?.active && was.toId === doc.toId)) await tellDealJoined(ctx, doc.orgId, doc, was?.active === false && was.toId === doc.toId);
     },
     async lastLifecycle(streamId) {
       const id = streamId as Id<"canonEntities">;

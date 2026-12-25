@@ -47,6 +47,7 @@ import { isMissingBundle, runModuleCall } from "./lib/recipeRuntime";
 import { historyState } from "./dealHistory";
 import { readRecordsOf, readTreesOf } from "./lib/modules/recordReadAction";
 import { outputProblems, type CallOutput, type RecordChange } from "../modules/kernel/calls.ts";
+import { contactNames } from "./dealCommittee";
 import { ACTIVITY_OBJECTS } from "./lib/activities";
 import { currentFeedGrants } from "./lib/connectors/grants";
 import { feedOf } from "./lib/connectors/registry";
@@ -627,7 +628,8 @@ async function recordChange(ctx: QueryCtx, def: Awaited<ReturnType<typeof loadDe
   const about = [...new Set([str(lookups.dealId), str(lookups.accountId), str(lookups.contactId), ...edges.filter((e) => e.active).map((e) => e.toId)].filter((x): x is string => !!x))];
   const targets = { deals: [] as string[], companies: about.filter((x) => x.startsWith("acc_")), people: about.filter((x) => x.startsWith("con_")) };
   for (const x of about.filter((x) => !x.startsWith("acc_") && !x.startsWith("con_"))) { const d = await dealOfStream(ctx, x); if (d) targets.deals.push(d); }
-  return { change: { id, at: row.observedAt, before, after, targets }, read };
+  const merged = (await Promise.all(targets.people.map((p) => contactNames(ctx, row.orgId, p)))).flat().filter((p) => !targets.people.includes(p));
+  return { change: { id, at: row.observedAt, before, after, targets: { ...targets, ...(merged.length ? { merged } : {}) } }, read };
 }
 
 /** Dirty the keys a watch's call named and move its cursors, together; refused when another run moved them first. */

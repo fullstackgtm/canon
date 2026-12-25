@@ -73,13 +73,13 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
     } finally { setBusy(false); }
   }
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-    <DialogTitle>Review sequence variables</DialogTitle>
-    <p className="text-sm text-muted-foreground">Review the values recipients will see before approving this sequence. Only emails with Canon status valid can receive email steps.</p>
+    <DialogTitle>Read it as they will</DialogTitle>
+    <p className="text-sm text-muted-foreground">Nothing is sent when you launch: each email waits for you in Tasks. Someone whose address is known not to work can&apos;t be launched.</p>
     {!review ? <p>Checking recipients...</p> : <>
-      <p className="text-sm">{review.recipients} recipients. Samples for the first {review.samples.length} recipients, across every active template and selected sender.</p>
+      <p className="text-sm">{plural(review.recipients, "person", "people")}. Below is every email as {review.samples.length < review.recipients ? <>the first {review.samples.length} will see it</> : "they will see it"}.</p>
       {summary && <p role="status" className="text-sm">{summary}</p>}
       {!!review.unchecked?.length && <section className="space-y-2 border border-border p-3 text-sm">
-        <p>Check {review.unchecked.length} unchecked {review.unchecked.length === 1 ? "address" : "addresses"} at {credits(CREDIT_RATES.emailVerification)} per completed check, including invalid and catch-all results. Pending or failed checks are free. Only valid addresses can receive email.</p>
+        <p>Check {review.unchecked.length} unchecked {review.unchecked.length === 1 ? "address" : "addresses"} at {credits(CREDIT_RATES.emailVerification)} per completed check, including invalid and catch-all results. Pending or failed checks are free. This is optional: you send each email yourself.</p>
         {progress ? <><p role="status">{progress}</p><button className={button} onClick={() => { stop.current = true; }}>Stop after this check</button></>
           : <button className={button} disabled={busy} onClick={() => void verify()}>Verify emails · up to {credits(review.unchecked.length * CREDIT_RATES.emailVerification)}</button>}
       </section>}
@@ -99,7 +99,7 @@ export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onA
           <button type="button" className={button} disabled={busy} onClick={() => void run(failure)}>Exclude {failure.name}</button>
         </div>)}
       </section>}
-      {review.ready && <p className="text-sm" data-testid="sequence-variable-ready">All recipient variables pass. Ready to approve.</p>}
+      {review.ready && <p className="text-sm" data-testid="sequence-variable-ready">Every email is complete. Ready to launch.</p>}
     </>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="flex justify-end gap-2"><button className={button} disabled={busy} onClick={onClose}>Cancel</button><button className={button} disabled={busy || !review?.ready} onClick={() => void run()}>Approve launch</button></div>

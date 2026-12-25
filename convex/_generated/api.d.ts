@@ -45,6 +45,7 @@ import type * as automationAgent from "../automationAgent.js";
 import type * as automations from "../automations.js";
 import type * as backgroundJobs from "../backgroundJobs.js";
 import type * as billing from "../billing.js";
+import type * as buyerEvents from "../buyerEvents.js";
 import type * as buyerReplies from "../buyerReplies.js";
 import type * as calendarEvents from "../calendarEvents.js";
 import type * as callFactActions from "../callFactActions.js";
@@ -235,6 +236,7 @@ import type * as lib_automationWebhookRoute from "../lib/automationWebhookRoute.
 import type * as lib_automations from "../lib/automations.js";
 import type * as lib_batchWrites from "../lib/batchWrites.js";
 import type * as lib_boundedRead from "../lib/boundedRead.js";
+import type * as lib_buyerEvents from "../lib/buyerEvents.js";
 import type * as lib_buyerReplies from "../lib/buyerReplies.js";
 import type * as lib_byteLimit from "../lib/byteLimit.js";
 import type * as lib_calendar_events from "../lib/calendar/events.js";
@@ -273,6 +275,7 @@ import type * as lib_configLedger_validators from "../lib/configLedger/validator
 import type * as lib_configLedger_writer from "../lib/configLedger/writer.js";
 import type * as lib_connectRequired from "../lib/connectRequired.js";
 import type * as lib_connectionStops from "../lib/connectionStops.js";
+import type * as lib_connectors_buyers from "../lib/connectors/buyers.js";
 import type * as lib_connectors_feeds from "../lib/connectors/feeds.js";
 import type * as lib_connectors_grants from "../lib/connectors/grants.js";
 import type * as lib_connectors_linkedin from "../lib/connectors/linkedin.js";
@@ -409,6 +412,7 @@ import type * as lib_linkedin_unipile from "../lib/linkedin/unipile.js";
 import type * as lib_linkedin_warmPaths from "../lib/linkedin/warmPaths.js";
 import type * as lib_llmResolver from "../lib/llmResolver.js";
 import type * as lib_lookupAllowance from "../lib/lookupAllowance.js";
+import type * as lib_mailGap from "../lib/mailGap.js";
 import type * as lib_marketSize from "../lib/marketSize.js";
 import type * as lib_mcpApproval from "../lib/mcpApproval.js";
 import type * as lib_meetings from "../lib/meetings.js";
@@ -549,6 +553,7 @@ import type * as lib_outbound_sq1Preparation from "../lib/outbound/sq1Preparatio
 import type * as lib_outbound_sq1Templates from "../lib/outbound/sq1Templates.js";
 import type * as lib_outbound_unsubscribe from "../lib/outbound/unsubscribe.js";
 import type * as lib_outbound_unsubscribeRoute from "../lib/outbound/unsubscribeRoute.js";
+import type * as lib_outreach from "../lib/outreach.js";
 import type * as lib_overnight from "../lib/overnight.js";
 import type * as lib_pacing from "../lib/pacing.js";
 import type * as lib_pageEditsDashboard from "../lib/pageEditsDashboard.js";
@@ -779,6 +784,7 @@ import type * as outbound from "../outbound.js";
 import type * as outboundDispatch from "../outboundDispatch.js";
 import type * as outboundEmailPolicy from "../outboundEmailPolicy.js";
 import type * as outboundUnsubscribe from "../outboundUnsubscribe.js";
+import type * as outreach from "../outreach.js";
 import type * as overnightEmail from "../overnightEmail.js";
 import type * as ownMailbox from "../ownMailbox.js";
 import type * as ownMailboxActions from "../ownMailboxActions.js";
@@ -908,6 +914,7 @@ declare const fullApi: ApiFromModules<{
   automations: typeof automations;
   backgroundJobs: typeof backgroundJobs;
   billing: typeof billing;
+  buyerEvents: typeof buyerEvents;
   buyerReplies: typeof buyerReplies;
   calendarEvents: typeof calendarEvents;
   callFactActions: typeof callFactActions;
@@ -1098,6 +1105,7 @@ declare const fullApi: ApiFromModules<{
   "lib/automations": typeof lib_automations;
   "lib/batchWrites": typeof lib_batchWrites;
   "lib/boundedRead": typeof lib_boundedRead;
+  "lib/buyerEvents": typeof lib_buyerEvents;
   "lib/buyerReplies": typeof lib_buyerReplies;
   "lib/byteLimit": typeof lib_byteLimit;
   "lib/calendar/events": typeof lib_calendar_events;
@@ -1136,6 +1144,7 @@ declare const fullApi: ApiFromModules<{
   "lib/configLedger/writer": typeof lib_configLedger_writer;
   "lib/connectRequired": typeof lib_connectRequired;
   "lib/connectionStops": typeof lib_connectionStops;
+  "lib/connectors/buyers": typeof lib_connectors_buyers;
   "lib/connectors/feeds": typeof lib_connectors_feeds;
   "lib/connectors/grants": typeof lib_connectors_grants;
   "lib/connectors/linkedin": typeof lib_connectors_linkedin;
@@ -1272,6 +1281,7 @@ declare const fullApi: ApiFromModules<{
   "lib/linkedin/warmPaths": typeof lib_linkedin_warmPaths;
   "lib/llmResolver": typeof lib_llmResolver;
   "lib/lookupAllowance": typeof lib_lookupAllowance;
+  "lib/mailGap": typeof lib_mailGap;
   "lib/marketSize": typeof lib_marketSize;
   "lib/mcpApproval": typeof lib_mcpApproval;
   "lib/meetings": typeof lib_meetings;
@@ -1412,6 +1422,7 @@ declare const fullApi: ApiFromModules<{
   "lib/outbound/sq1Templates": typeof lib_outbound_sq1Templates;
   "lib/outbound/unsubscribe": typeof lib_outbound_unsubscribe;
   "lib/outbound/unsubscribeRoute": typeof lib_outbound_unsubscribeRoute;
+  "lib/outreach": typeof lib_outreach;
   "lib/overnight": typeof lib_overnight;
   "lib/pacing": typeof lib_pacing;
   "lib/pageEditsDashboard": typeof lib_pageEditsDashboard;
@@ -1642,6 +1653,7 @@ declare const fullApi: ApiFromModules<{
   outboundDispatch: typeof outboundDispatch;
   outboundEmailPolicy: typeof outboundEmailPolicy;
   outboundUnsubscribe: typeof outboundUnsubscribe;
+  outreach: typeof outreach;
   overnightEmail: typeof overnightEmail;
   ownMailbox: typeof ownMailbox;
   ownMailboxActions: typeof ownMailboxActions;

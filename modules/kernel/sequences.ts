@@ -14,6 +14,17 @@ export type Step = { kind: StepKind; delayDays: number; thread?: boolean; varian
 /** Steps a person does (a task in the inbox): the enrollment waits on them. The rest Canon sends. */
 export const MANUAL_STEPS: readonly StepKind[] = ["manual_email", "linkedin_task", "call", "task"];
 
+// ── How many answered ──
+
+/**
+ * Replies over the people reached: those written to, less those whose address failed. A percentage to one decimal. An
+ * out-of-office reply is not a reply. The Sequences funnel and Canon's own page (convex/outreach.ts) both say it so.
+ */
+export function replyRate(replies: number, written: number, bounced: number): { delivered: number; rate: number } {
+  const delivered = written - bounced;
+  return { delivered, rate: delivered > 0 ? Math.round((replies / delivered) * 1000) / 10 : 0 };
+}
+
 // ── Dates in a schedule's time zone ──
 
 export const DAY_MS = 86_400_000;

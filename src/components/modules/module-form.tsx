@@ -400,7 +400,7 @@ function ListEditor({ item, rows, onChange, id, label, at, siblings = {} }: { it
   const shownCols = cols ? cols.filter((c) => inherited(c, around) === undefined && !["list", "object", "variant"].includes(c.widget)).length : 0;
   return (
     <div className="space-y-2">
-      {rows.length === 0 && <p className="text-xs text-muted-foreground">No rows yet.</p>}
+      {rows.length === 0 && <p className="text-xs text-muted-foreground">None yet.</p>}
       {rows.length > 0 && (
         <ol className="space-y-2">
           {rows.map((row, i) => (

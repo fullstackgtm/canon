@@ -374,7 +374,7 @@ A collection is a set of documents of one shape.
   - **Refs to companies and people** are the record service's, which a mutation can't read. So the action in front of
     a write admits them: its first run writes nothing and lists the ones its docs don't already hold, the writer's
     record client says which of those they see (a job's: which live in the workspace), and it runs again with those.
-    `writeOp` is that action, and so are a call's and a job's writes. The original `op` mutation stays available for
+    `writeOp` is that action, and a call's arguments, its writes and a job's writes are admitted the same way. The original `op` mutation stays available for
     older clients. Dashboard and MCP writes use `describe.recordRefs` to select `writeOp` once the backend supports it.
     A transition, the original mutation, Canon's own op or transition, and an
     approved proposal admit none, so there only a company or person the doc already held passes. One layer judges them,
@@ -1804,7 +1804,8 @@ Excess items wait for the next pass. See [Connector feeds](connector-feeds.md).
   `{$<list bind>.count}` how many rows a list read ("50+" when it read short). Action labels, tab labels, chart
   titles and a navigate's path are text too: "Recalculate {$period.year}", "Needs action ({$needs.count})". `key`
   and `version` are fields too, a count is one by its name, and
-  `{$row.<join>.<field>}` is a joined doc's field (`{$row.deal.amount|money}`). A format follows a `|`: `money` (minor units, in
+  `{$row.<join>.<field>}` is a joined doc's field (`{$row.deal.amount|money}`). `{$row.<field>.<name>}` reads
+  into an object, and into the first item of a list of objects (`{$row.variants.body}`). A format follows a `|`: `money` (minor units, in
   the workspace's currency), `date` (`YYYY-MM-DD`), `number`, `percent` (a
   fraction), `user` (a member's name) and `ref` (what a deal, team or doc ref
   shows as; nothing when the reader can't see it). A value with no format shows
@@ -1995,6 +1996,7 @@ export's page (`pdf: { page: "statements/:key" }`) gets each doc's key as it is,
 opens Settings > Team filtered; one that comes out empty is left out. `{ "canon": "companies", "query": { "line": "…",
 "of": "…" } }` opens the companies list filtered by query lines (";" between them, every one of
 which a company must pass), with `of` naming them above the list.
+On a table's row, `{ "canon": "person", "ref": "contact" }` with no `bind` opens the person or company the row names.
 
 A `pdf` opens in a tab of its own (the tab opens on the click, so no popup blocker stops it); without a tab, it downloads.
 
@@ -3515,28 +3517,44 @@ contact scopes. Canon independently validates the exact scope shape. Map filters
 remain available through the platform operation. Definition dialogs, list
 integrations, default installation and the built-in page cutover belong to later units.
 
-**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.7.1, beta) schedules tasks for reps.
-Reps send their own emails and LinkedIn messages. Launch never sends a message. Replies, bounces, unsubscribes,
-meetings, and new deals do not stop the sequence automatically. To stop follow-ups for a person, choose **Finish**
-on the sequence's **People** tab. This skips their open tasks and keeps their history.
+**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.0, beta) plans a few follow-ups for the people a
+rep chooses. The rep reads and sends each one: launch never sends a message, and there is no automatic sending.
+
+What a buyer does stops their follow-ups, soon after Canon sees it and whichever member's mailbox saw it:
+
+| What happened | What Sequences does |
+|---|---|
+| They reply by email or LinkedIn, their address fails, they unsubscribe, they join an open deal, or a meeting with them is planned | Finishes the person, skips their open task and records why |
+| An out-of-office reply | Holds them, and takes their open task off **Tasks**, until the first schedule day after they are back. The same step comes up again then |
+| Every step was done and nobody answered | Finishes as "No answer". The rep's Home brings the person up three days later |
+
+An event told twice changes nothing the second time, and one from before the person was added stops nothing. **Settings**
+on a sequence turns off the stop for a planned meeting or an open deal. The events come from Canon's `buyers.events`
+feed (docs/connector-feeds.md, "What buyers do") and the activity watch. A member with no linked mailbox sees on
+**Tasks** that Canon can't see their replies. They choose **They answered** on the task or the person to stop their own
+follow-ups to them. Home then stops asking about that person too.
 
 An admin or manager can find **Sequences** under **Prospect and engage** in **Customization** → **Browse**.
 Choose **Install**, then **Turn on** in **Your workspace**. For an installed Canon copy, choose **Update**
 in **Your workspace** and review the upgrade. Reps can then open **Sequences** under **Work**.
 
-1. On the **Sequences** tab, choose **New sequence** and give it a name. The default schedule runs on weekdays
-   from 8 AM to 5 PM New York time.
-2. Choose **Add step**, keep **Task**, and add a note for the rep. A delay of zero uses the first available
-   schedule day. Save the step. **Preview task dates** assumes the sequence starts now and the rep completes each
-   task on its due date.
-3. On a person's record, choose **Add to a sequence** and select the draft. To add an audience instead, choose
-   **Add people** on the **People** tab. Review the counts, then choose **Enroll them**.
-4. Return to the draft and choose **Launch**. Review the recipients and variables, then choose **Approve launch**.
-   Only the sequence owner, a manager, or an admin can approve. An agent cannot launch. **Manual email** requires
-   an address with Canon status `valid`.
-5. Open **Tasks** when the step is due. After a **Task**, **Manual email**, or **LinkedIn task**, choose **Done**.
-   A **Call** needs a logged outbound call with an outcome. **Skip** advances without completing the task.
-   Each delay counts from the day the rep completes or skips the previous step.
+1. On the **Sequences** tab, choose **New follow-up**. Name it, pick the people, and write the first email. Canon adds
+   two short emails in the same thread, 3 and then 5 schedule days later. Someone Canon leaves out is named with the reason.
+2. Read the emails under **Steps** and change what you like. **Start from blank** makes a sequence with no steps, for
+   other kinds of step: **Task**, **Call** and **LinkedIn task**.
+3. Choose **Launch**. Canon shows each email as each person will read it. Choose **Approve launch**. Only the sequence
+   owner, a manager, or an admin can approve. An agent cannot launch. An address known not to work is refused. An
+   address nobody has checked is allowed.
+4. The first emails are in **Tasks** at once if the schedule is open. The default schedule runs on weekdays from 8 AM to
+   5 PM New York time. **Write the email** opens the person's page with the message ready to read and edit. Sending it
+   from Canon, or from the member's own linked mailbox, completes the task. Without a linked mailbox, the member copies
+   it and chooses **I sent it**, or chooses **Done** on the task.
+5. **Coming up** lists who is next and when, and **Stopped lately** who finished and why. A **Call** needs a logged
+   outbound call with an outcome. **Skip** advances without completing the task. Each delay counts from the day the rep
+   completes or skips the previous step.
+
+To add people later, use **Add people** or **Add from an audience** on the **People** tab, or **Add to a sequence** on a
+person's record.
 
 For **Manual email** drafts with `{{sender.name}}` or `{{sender.address}}`, open the sequence's **Settings**.
 Under **Sender variables for Manual email**, choose **Gmail** and enter the linked mailbox's Canon ID in **Sender**.
@@ -3547,11 +3565,11 @@ Upgrades leave saved steps as written. **Automatic email**,
 withholds dates while any automatic step remains. To keep email variants, change **Automatic email** to **Manual email**.
 For either LinkedIn step, choose **LinkedIn task**.
 
-The person panel uses `enrollOne` (agents can propose). **Add people** freezes the audience with `audiences.snapshot`.
+The person panel uses `enrollOne` (agents can propose). **Add from an audience** freezes the audience with `audiences.snapshot`.
 The `snap` job copies pages of 500 from `audiences.members`, `check` records who to skip, and `enroll` adds people
 after confirmation. Both paths skip people already in this sequence or active in another. A missing email
 address or a missing value in an email draft can also prevent enrollment.
-The `launch` job starts pending enrollments. Timed transitions (`start` and `wake` at `nextAt`) trigger `advance`,
+The `launch` job starts the first 100 pending enrollments itself and makes the rest due. Timed transitions (`start` and `wake` at `nextAt`) trigger `advance`,
 which schedules the next task or finishes the enrollment. The **Report** tab shows enrollment and task counts.
 Admins and managers can compare reps on the **Team** page and use **Export people** to download a CSV.
 See [Sequences call tasks](#sequences-call-tasks) for Dialer and call history.
@@ -4147,6 +4165,7 @@ A module asks for the interface and Canon finds the provider:
 | Interface | Lists | Fields |
 |---|---|---|
 | `callTasks.v1` | A person's open calls, each with the day it is due | `contact`, `dueDay`, `sequence`, and optionally `contactName` |
+| `followUps.v1` | The follow-ups that still run for the people asked for (`contacts`). Canon itself reads it: Home doesn't bring up someone it returns. Canon also reads these fields from each doc of the view's collection as it changes: when `finishReason` becomes `completed`, Home brings the person up to `rep`, unless they answered since `startedAt`; when it becomes `replied`, Home stops asking `rep` about them | `contact`, and optionally `rep`, `finishReason` and `startedAt` (ms) |
 | `dealReasons.v1` | The reasons a deal is won or lost, in order. Canon itself reads it, for what marking a deal lost offers | `label`, `applies` (`win`, `loss` or `both`) |
 
 - **Providing one** is a normal `provides` entry under that name. Install refuses one that isn't the contract: a
@@ -4554,6 +4573,8 @@ refused for call tasks; Skip still advances without a call. Generic and other ma
 steps retain their existing behavior. Pausing a sequence removes its tasks from the published queue. A call logged
 while paused can complete its current task, and progression waits for resume. Manually finishing an enrollment
 synchronously skips only that enrollment's open tasks, withdrawing them from the queue while retaining call history.
+
+Sequences 0.8.0 watches activities with one call, `onActivities`: planned meetings as well as logged calls.
 
 Sequences 0.7.0 adds People from recent calls on the Tasks page. Its read-only `recentPeople` call takes no
 arguments and resolves the caller's last 100 logged call steps through scoped `people.byIds`. Each currently

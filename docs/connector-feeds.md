@@ -27,7 +27,8 @@ export const webhook = {
 ```
 
 - `scope` is `member` (one link per member: their recorder, their LinkedIn
-  sender, their phone line) or `workspace` (links an admin adds).
+  sender, their phone line) or `workspace` (links an admin adds, or the one
+  link Canon makes for a connector of its own, `auth: "canon"`).
 - `env` names the Canon backend environment variables the connector needs.
   The Feeds page lists the missing ones by name, never a value.
 - A feed's name starts with its connector's id. Its `fields` are all an item
@@ -92,6 +93,30 @@ curl -X POST "$URL" -H "x-canon-timestamp: $ts" -H "x-canon-signature: v1=$sig" 
 Customer success 0.3.0 consumes `usage.daily` snapshots through this webhook.
 Its feed handler, `modules/examples/customer-success/grow.ts`, shows the daily
 metrics it reads and how it matches each snapshot to a company.
+
+## What buyers do
+
+`buyers.events` is how a module hears that a buyer answered. Canon writes it
+(`convex/lib/buyerEvents.ts`) for the whole workspace, whichever member's
+mailbox or LinkedIn saw it, and names no module. There is nothing to connect.
+
+| `kind` | When |
+|---|---|
+| `reply` | They answered by email or LinkedIn |
+| `auto_reply` | An out-of-office. `returnOn` is the day they are back, when it says |
+| `bounce` | Their address failed for good |
+| `unsubscribe` | They asked to be left alone |
+| `deal` | They were put on an open deal |
+| `sent` | A member emailed them, by hand or from Canon. `member` is who |
+
+- Each item is `{ person, kind, at, returnOn?, member? }`. It never holds what
+  anyone wrote, which mailbox saw it or which deal it was.
+- The same thing heard twice is one item. `at` is when it happened, not when
+  Canon heard, so a reader can leave out what came before its own work began.
+- Canon writes nothing while no installed module reads the feed, and nothing
+  about events more than 90 days old. An import of an old mailbox stops nothing.
+- Planned meetings are activities, which a module watches (`docs/modules.md`,
+  "Jobs, watches and schedules").
 
 ## The Feeds page
 
@@ -185,8 +210,8 @@ are recorded in the operation audit log.
 
 These are read permissions only. They authorize no sends, calls or recordings.
 LinkedIn account-owner action consent belongs to PF3; an account link, a module
-launch or a feed read grant never supplies that consent. Only `webhook.events`
-is registered today; real member connectors register their own feed contracts.
+launch or a feed read grant never supplies that consent. `registry.ts` lists the
+feeds registered today.
 
 ## Connector actions (PF3)
 

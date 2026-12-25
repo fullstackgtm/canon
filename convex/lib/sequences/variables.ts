@@ -34,11 +34,19 @@ const keyOf = (name: string) => Object.hasOwn(aliases, name) ? aliases[name] : n
 export function variableFields(template: VariableTemplate): string[] {
   return [...new Set([template.subject, template.body].flatMap((s) => [...s.matchAll(tokens())].map((m) => keyOf(m[1] ?? m[2] ?? m[4]))))].sort();
 }
-export function renderVariables(template: VariableTemplate, input: Record<string, unknown>, emailStatus: unknown, usesEmail = true): VariableSample {
+/**
+ * What a message asks of the address it goes to. `valid`: Canon sends it by itself, so the address passed a check.
+ * `usable`: a person reads and sends it, so an unchecked address is theirs to judge, and only one known to fail is not.
+ */
+export type AddressRule = "valid" | "usable" | "none";
+export function renderVariables(template: VariableTemplate, input: Record<string, unknown>, emailStatus: unknown, address: AddressRule = "valid"): VariableSample {
   const values = normalizeVariables(input), problems = new Set<string>(), renderedValues: VariableValues = Object.create(null);
-  if (usesEmail && (emailStatus !== "valid" || !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(values["to.email"] ?? ""))) problems.add("Email must have Canon status valid.");
+  const written = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(values["to.email"] ?? "");
+  if (address === "valid" && (emailStatus !== "valid" || !written)) problems.add("Email must have Canon status valid.");
+  if (address === "usable" && !written) problems.add("They have no email address.");
+  if (address === "usable" && written && emailStatus === "invalid") problems.add("Their email address doesn't work.");
   const fill = (text: string) => text.replace(tokens(), (token, a: string, b: string, fallback: string | undefined, c: string) => {
-    const key = keyOf(a ?? b ?? c), value = (Object.hasOwn(values, key) ? values[key] : "") || (key === "to.firstName" ? "" : cleanVariable(fallback));
+    const key = keyOf(a ?? b ?? c), value = (Object.hasOwn(values, key) ? values[key] : "") || (key === "to.firstName" && address === "valid" ? "" : cleanVariable(fallback));
     renderedValues[key] = value;
     if (!value) { problems.add(`Required variable ${key} is empty.`); return token; }
     if (/\{[^{}]*\}/.test(value)) problems.add(`Variable ${key} contains a placeholder.`);

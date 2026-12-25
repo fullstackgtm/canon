@@ -16,6 +16,7 @@ import { eraseContactLog, type ContactLog } from "./lib/signals/contactLog";
 import { eraseConversation, eraseMessageOfKey, readableTexts } from "./lib/conversations/store";
 import { enquiriesOf } from "./lib/enquiries";
 import { forgetSubmission } from "./lib/modules/intake";
+import { buyerEventOf, tellBuyerEvents } from "./lib/buyerEvents";
 import { linkedinEchoes } from "./lib/signals/linkedinEcho";
 import { touchBodyOf } from "./lib/signals/observationTouches";
 import { deleteFile, seenDeal } from "./lib/email/dealMail";
@@ -35,6 +36,7 @@ export async function appendObservations(ctx: MutationCtx, orgId: Id<"organizati
   for (const p of planned) await ctx.db.insert("observations", { orgId, subject, shard, seq: ++seq, source, ...p });
   if (head) await ctx.db.patch(head._id, { seq });
   else await ctx.db.insert("observationHeads", { orgId, shard, seq });
+  if (subject.object === "contact") await tellBuyerEvents(ctx, orgId, subject.contactId, planned.flatMap((p) => buyerEventOf(p) ?? []));
 }
 
 const byContact = (ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) =>

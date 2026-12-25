@@ -1,6 +1,7 @@
 import { interfaceOf } from "../../../modules/kernel/interfaces";
 import type { ModuleManifest } from "../../../modules/kernel/manifest";
 import { ACTIVITY_OBJECT } from "../../../modules/kernel/reportLanguage";
+import { feedOf } from "../connectors/registry";
 
 export const RECORD_SOURCES = {
   deals: { object: "deal", aliases: {} },
@@ -78,6 +79,9 @@ export function scoreReadiness(
     entries.push({ row: { source: name, label, count, ok: count === 1, kind: "module" }, score: count, blocker: `Needs a module that provides ${label.toLowerCase()}` });
   }
   for (const [source, spec] of Object.entries(manifest.feeds ?? {})) {
+    // Canon writes this one for every workspace, so there is nothing to connect.
+    const connector = feedOf(spec.feed)?.connector;
+    if (connector?.scope === "workspace" && connector.auth === "canon") continue;
     const name = FEED_NAMES[source] ?? words(source);
     const count = Number(received.has(spec.feed));
     entries.push({ row: { source, label: sentenceCase(name), count, ok: count === 1, kind: "feed" }, score: count, blocker: `Needs a ${name} feed connected` });

@@ -7,10 +7,13 @@ import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import { manifestOf } from "../modules/packages";
+import { wakePlanOf } from "../modules/wakes";
 import { connectorOf, feedOf, itemData } from "./registry.ts";
 
 type Org = Id<"organizations">;
 const ERROR_MAX = 300;
+/** More modules than a workspace installs. */
+const MODULES_MAX = 100;
 
 export type FeedItemIn = {
   id: string;
@@ -33,6 +36,31 @@ export async function memberLink(ctx: MutationCtx, orgId: Org, connector: string
   if (found) return found;
   const id = await ctx.db.insert("connectorLinks", { orgId, connector, userId, status: "ok", createdAt: Date.now() });
   return (await ctx.db.get(id))!;
+}
+
+/** The workspace's one link to a connector Canon writes itself, made the first time it does. */
+export async function canonLink(ctx: MutationCtx, orgId: Org, connector: string): Promise<Doc<"connectorLinks">> {
+  const decl = connectorOf(connector);
+  if (!decl || decl.scope !== "workspace" || decl.auth !== "canon") throw new Error(`${connector} is not Canon's own connector.`);
+  const found = await ctx.db.query("connectorLinks").withIndex("by_orgId_and_connector_and_userId", (q) => q.eq("orgId", orgId).eq("connector", connector)).first();
+  if (found) return found;
+  const id = await ctx.db.insert("connectorLinks", { orgId, connector, status: "ok", createdAt: Date.now() });
+  return (await ctx.db.get(id))!;
+}
+
+/**
+ * Whether an installed module reads `feed`. It asks the sweep's small rows (modules/wakes.ts), and a package, manifest
+ * and all, only while its row has no plan.
+ */
+export async function feedIsRead(ctx: MutationCtx, orgId: Org, feed: string): Promise<boolean> {
+  const reads = (feeds: Record<string, { feed: string }> | undefined) => Object.values(feeds ?? {}).some((f) => f.feed === feed);
+  for (const row of await ctx.db.query("moduleWakes").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(MODULES_MAX)) {
+    const plan = wakePlanOf(row);
+    if (plan) { if (reads(plan.feeds)) return true; continue; }
+    const pkg = await ctx.db.get(row.packageId);
+    if (pkg?.status === "installed" && reads(manifestOf(pkg).feeds)) return true;
+  }
+  return false;
 }
 
 /** Note why a link's item was refused; the Feeds page shows it. */
@@ -79,9 +107,6 @@ export async function putFeedItem(ctx: MutationCtx, link: Doc<"connectorLinks">,
     before, after: deleted ? null : data, at: now,
   });
   await ctx.db.patch(link._id, { lastItemAt: now });
-  const modules = await ctx.db.query("modulePackages").withIndex("by_orgId_and_status", (q) => q.eq("orgId", link.orgId).eq("status", "installed")).take(50);
-  if (modules.some((pkg) => Object.values(manifestOf(pkg).feeds ?? {}).some((f) => f.feed === feed))) {
-    await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId: link.orgId });
-  }
+  if (await feedIsRead(ctx, link.orgId, feed)) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId: link.orgId });
   return { status: "written", seq };
 }

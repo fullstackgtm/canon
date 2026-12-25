@@ -40,6 +40,7 @@ import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type L
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { aggregateRowsInMemory, compileAggregateRequest, GROUPS_MAX } from "../convex/lib/objects/reportSpec.ts";
 
+import { hear, type OutcomeKind } from "../modules/examples/sequences/engine.ts";
 import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
 import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
@@ -51,6 +52,26 @@ const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_C
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
 const amount = gs.integers({ minValue: 0, maxValue: 100_000 });
 const policy = defaultPolicy("2026-05-03");
+
+test("what is heard of a buyer leaves the same follow-ups however late, often and out of order it comes", () => {
+  const schedule = { days: [1, 2, 3, 4, 5], start: "08:00", end: "17:00", timeZone: "America/New_York", holidays: [] };
+  const added = Date.parse("2026-10-14T12:00:00Z"), day = 86_400_000, now = added + 3 * day;
+  hegel.test((tc) => {
+    const heard = tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 4 * 6 * 20 - 1 }), { minSize: 1, maxSize: 6 })).map((n) => ({
+      kind: (["reply", "auto_reply", "unsubscribe", "accepted"] as OutcomeKind[])[n % 4], at: added + (Math.floor(n / 4) % 6 - 2) * day,
+      returnOn: new Date(added + Math.floor(n / 24) * day).toISOString().slice(0, 10),
+    }));
+    const after = (list: typeof heard) => list.reduce((e: { state: string; addedAt: number; nextAt?: number }, o) => {
+      const does = hear(o, e, schedule, now);
+      return !does ? e : "finish" in does ? { state: "finished", addedAt: added } : { ...e, state: "held", nextAt: does.hold };
+    }, { state: "active", addedAt: added });
+    const once = after(heard);
+    assert.deepEqual(after([...heard].reverse()), once);
+    assert.deepEqual(after([...heard, ...heard]), once);
+    assert.equal(once.state === "finished", heard.some((o) => o.at >= added && (o.kind === "reply" || o.kind === "unsubscribe")));
+    if (once.state === "held") assert.ok(once.nextAt! > now);
+  }, settings);
+});
 
 test("confirming a CRM creation date only changes Created and the stream version", () => {
   hegel.test(tc => {

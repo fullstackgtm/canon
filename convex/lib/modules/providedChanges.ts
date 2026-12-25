@@ -3,11 +3,13 @@ import type { MutationCtx } from "../../_generated/server";
 import type { ModuleManifest } from "../../../modules/kernel/manifest.ts";
 import { scheduleAudienceIcpGaps, scheduleWorkspaceGaps } from "../../icpFills";
 import { interfaceOwner } from "./interfaceOwnership";
+import { handBack, heardBack } from "../unanswered";
 import { invalidateFit } from "../fitInvalidation";
 
 type Data = Record<string, unknown> | null;
 type Consumer = {
-  module: string;
+  /** Absent: whichever module serves the interface. */
+  module?: string;
   provide: string;
   fields: readonly string[];
   invalidate(ctx: MutationCtx, orgId: Id<"organizations">, before?: Data, after?: Data): Promise<unknown>;
@@ -18,10 +20,15 @@ const consumers: readonly Consumer[] = [
   { module: "@canon/icps", provide: "icps.v1", fields: ["spec", "active", "isDefault"], invalidate: invalidateFit },
   { module: "@canon/icps", provide: "icps.v1", fields: ["spec", "active"], invalidate: async (ctx, orgId) => { if (await interfaceOwner(ctx, orgId)) await scheduleWorkspaceGaps(ctx, orgId); } },
   { module: "@canon/audiences", provide: "audiences.v1", fields: ["filter"], invalidate: async (ctx, orgId, _before, after) => { if (after) await scheduleAudienceIcpGaps(ctx, orgId, after.filter); } },
+  { provide: "followUps.v1", fields: ["finishReason"], invalidate: async (ctx, orgId, before, after) => {
+    if (!before || typeof after?.rep !== "string" || typeof after.contact !== "string") return;
+    if (after.finishReason === "completed") await handBack(ctx, orgId, after.rep, after.contact, typeof after.startedAt === "number" ? after.startedAt : undefined);
+    if (after.finishReason === "replied") await heardBack(ctx, orgId, after.rep, after.contact);
+  } },
 ];
 
 function collectionOf(m: ModuleManifest, consumer: Consumer): string | null {
-  if (m.id !== consumer.module) return null;
+  if (consumer.module !== undefined && m.id !== consumer.module) return null;
   const provide = m.provides?.[consumer.provide];
   const view = provide && m.views[provide.view];
   return view && "collection" in view ? view.collection : null;

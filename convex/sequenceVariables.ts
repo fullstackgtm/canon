@@ -1,5 +1,5 @@
 import { VERIFICATION_CONFLICT, verificationIdentityMatches } from "./objects";
-import { agentClientOf } from "./lib";
+import { agentClientOf, requireUser } from "./lib";
 import { holdCredits } from "./credits";
 import { CREDIT_RATES, MICRO } from "./lib/creditPacks";
 import { validAddress } from "./lib/email/compose";
@@ -13,7 +13,9 @@ import { moduleScope } from "./lib/modules/scope";
 import { callerClient, requireCaller, handedOverFor, lookupPreflight, registerReadOf, clientFor } from "./records";
 import type { Id } from "./_generated/dataModel";
 import { namesReview } from "../modules/kernel/reviews.ts";
-import { renderVariables, variableFields } from "./lib/sequences/variables";
+import { renderVariables, variableFields, type VariableTemplate } from "./lib/sequences/variables";
+import { answerSubject } from "./lib/email/replies";
+import { arm, type Variant } from "../modules/kernel/sequences.ts";
 import { SEQUENCES_MODULE, signVariableReview, type SequenceVariablePlan, type SequencePreflight } from "./lib/sequences/preflight";
 
 export const plan = internalQuery({
@@ -50,7 +52,7 @@ export const review = action({
     if (plan.orgId !== caller.orgId || plan.userId !== caller.userId) throw new ConvexError("Sequence reader changed.");
     const client = callerClient(ctx, caller), fields = [...new Set(plan.templates.flatMap(variableFields))];
     const unchecked = new Map<string, string>();
-    const canVerify = plan.usesEmail && plan.moduleId === SEQUENCES_MODULE && mayWriteField(caller.access, "contact", "emailStatus") && fieldLevel(caller.access, "contact", "email") !== "hidden";
+    const canVerify = plan.address !== "none" && plan.moduleId === SEQUENCES_MODULE && mayWriteField(caller.access, "contact", "emailStatus") && fieldLevel(caller.access, "contact", "email") !== "hidden";
     const notChecked = (c: { emailStatus?: string }) => c.emailStatus == null || c.emailStatus === "not_checked";
     // A check just saved is on the contact's stream before the register row shows it, so an unchecked row is read as the stream has it.
     const readRecipient = async (id: string) => {
@@ -69,9 +71,9 @@ export const review = action({
       const company = fields.some((f) => f.startsWith("company.")) || fields.includes("to.firstName") && !contact.fullName?.trim() ? await client.get(caller.orgId, contact.accountId) : null;
       const values = { "to.name": contact.fullName, "to.firstName": contact.fullName?.trim().split(/\s+/)[0] ?? "", "to.email": contact.email ?? "", "company.name": company?.account.name ?? "", "company.domain": company?.account.domain ?? "" };
       const messages = plan.templates.flatMap((t) => (plan.senders.length ? plan.senders : [{ name: "", address: "" }]).map((s) => ({ step: t.step, variant: t.variant,
-        ...renderVariables(t, { ...values, "sender.name": s.name, "sender.address": s.address }, contact.emailStatus, plan.usesEmail) })));
+        ...renderVariables(t, { ...values, "sender.name": s.name, "sender.address": s.address }, contact.emailStatus, plan.address) })));
       const problems = [...new Set(messages.flatMap((m) => m.problems))];
-      if (plan.usesEmail && !plan.templates.length) problems.push(...renderVariables({ subject: "", body: "" }, values, contact.emailStatus).problems);
+      if (!plan.templates.length) problems.push(...renderVariables({ subject: "", body: "" }, values, contact.emailStatus, plan.address).problems);
       if (samples.length < 5) samples.push({ key: recipient.key, name: recipient.name, messages });
       if (problems.length) failures.push({ key: recipient.key, version: recipient.version, name: recipient.name, problems });
       checks.push({ contactId: contact.id, fullName: contact.fullName ?? "", address: (contact.email ?? "").trim().toLowerCase(), emailStatus: contact.emailStatus ?? "not_checked", companyId: contact.accountId, companyName: company?.account.name ?? "", companyDomain: company?.account.domain ?? "", ...(company?.account.ownerId ? { companyOwnerId: company.account.ownerId } : {}) });
@@ -83,6 +85,63 @@ export const review = action({
       if (held.length) waiting = { recipients: held.length, retryAt: Math.max(...held) };
     }
     return { waiting, unchecked: Array.from(unchecked, ([contactId, email]) => ({ contactId, email })), recipients: plan.recipients.length, samples, failures, ready: !failures.length, token: failures.length ? null : await signVariableReview(plan) };
+  },
+});
+
+/** One open email task, as `sequence.variables.v1` modules keep them, with the draft its step gives this person. */
+export const taskDraft = internalQuery({
+  args: { module: v.string(), task: v.string() },
+  handler: async (ctx, a): Promise<TaskDraft | null> => {
+    const user = await requireUser(ctx);
+    const scope = await moduleScope(ctx, a.module);
+    if (!scope || !namesReview(scope.manifest, "sequence.variables.v1")) return null;
+    const task = await scope.peek("tasks", a.task);
+    if (task?.data.kind !== "manual_email") return null;
+    const contactId = String(task.data.contact), back = `/dashboard/m/${encodeURIComponent(scope.slug)}/tasks`;
+    const own = task.data.rep === user._id;
+    if (task.data.state !== "open") return { contactId, back, own, open: false, thread: false, first: "", template: { subject: "", body: "" } };
+    const steps = await scope.view("steps.forSequence", { sequence: String(task.data.sequence) });
+    const ordered = (Array.isArray(steps) ? steps : []).map((s) => s.data).sort((x, y) => Number(x.position) - Number(y.position));
+    const draftOf = (i: number): VariableTemplate => {
+      const live = Array.isArray(ordered[i]?.variants) ? arm(contactId, i, ordered[i].variants as Variant[]) : null;
+      return { subject: live?.subject ?? "", body: live?.body ?? "" };
+    };
+    const at = Number(task.data.stepIndex), firstEmail = ordered.findIndex((s) => s.kind === "manual_email");
+    return { contactId, back, own, open: true, thread: ordered[at]?.thread === true && firstEmail < at, first: draftOf(firstEmail).subject, template: draftOf(at) };
+  },
+});
+type TaskDraft = { contactId: string; back: string; /** The caller's own task: only their email completes it. */ own: boolean; open: boolean; /** It answers the sequence's first email, whose subject is `first`. */ thread: boolean; first: string; template: VariableTemplate };
+
+/**
+ * The email a task asks its rep for, filled in for that person as the caller may read them, to start the message box
+ * with (compose-email.tsx). Null when the task isn't theirs to see. What can't be filled stays in its braces.
+ */
+export const draft = action({
+  args: { module: v.string(), task: v.string() },
+  handler: async (ctx, a): Promise<{ contactId: string; back: string; own: boolean; open: boolean; thread: boolean; subject: string; body: string } | null> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const plan: TaskDraft | null = await ctx.runQuery(internal.sequenceVariables.taskDraft, a);
+    if (!plan) return null;
+    const { template, first, ...task } = plan;
+    if (!plan.open) return { ...task, subject: "", body: "" };
+    const client = callerClient(ctx, caller), contact = await client.getContact(caller.orgId, plan.contactId);
+    if (!contact) return null;
+    const company = contact.accountId ? await client.get(caller.orgId, contact.accountId) : null;
+    const me: { name: string; address: string } = await ctx.runQuery(internal.sequenceVariables.writer, {});
+    const { subject, body } = renderVariables({ subject: plan.thread ? answerSubject(first) : template.subject || first, body: template.body }, {
+      "to.name": contact.fullName, "to.firstName": contact.fullName?.trim().split(/\s+/)[0] ?? "", "to.email": contact.email ?? "",
+      "company.name": company?.account.name ?? "", "company.domain": company?.account.domain ?? "", "sender.name": me.name, "sender.address": me.address,
+    }, contact.emailStatus, "none");
+    return { ...task, subject, body };
+  },
+});
+/** The caller, as the sender of an email they write by hand. */
+export const writer = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ name: string; address: string }> => {
+    const user = await requireUser(ctx);
+    const box = (await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", user._id)).take(20)).find((r) => r.orgId === user.orgId && r.status === "ok");
+    return { name: box?.displayName?.trim() || user.name || "", address: box?.address ?? "" };
   },
 });
 
@@ -144,7 +203,7 @@ export const verifyEmail = action({
     /** The contact while they are still an unchecked recipient at this address, else null. */
     const read = async () => {
       const plan: SequenceVariablePlan = await ctx.runQuery(internal.sequenceVariables.plan, { module, key });
-      if (plan.orgId !== orgId || plan.userId !== caller.userId || plan.moduleId !== SEQUENCES_MODULE || !plan.usesEmail) throw new ConvexError("Refresh the sequence review.");
+      if (plan.orgId !== orgId || plan.userId !== caller.userId || plan.moduleId !== SEQUENCES_MODULE || plan.address === "none") throw new ConvexError("Refresh the sequence review.");
       if (!plan.recipients.some(r => r.contactId === contactId)) return null;
       const person = await client.getContact(orgId, contactId);
       if (!person || person.id !== contactId || person.email !== email || !validAddress(email.trim()) ||
