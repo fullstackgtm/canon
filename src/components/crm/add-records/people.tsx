@@ -32,24 +32,34 @@ function PersonForm({ picker, draft, ctx, nouns, details, onDetails, onAdded, on
   const value = (k: Field) => details[k] ?? draft[k] ?? "";
   const set = (k: Field, next: string) => { onDetails({ ...details, [k]: next }); setError(""); };
 
-  const typed = value("company").trim();
-  const website = parseAccountList(typed).accounts[0]?.domain;
+  const given = value("company").trim();
+  const givenSite = parseAccountList(given).accounts[0]?.domain;
+  /** The employer a line wrote beside an email that spells it, until a company is typed or picked here. */
+  const written = details.company === undefined ? draft.employer : undefined;
+  const name = written ?? (givenSite ? "" : given);
   const email = value("email").trim().toLowerCase();
   const linkedinUrl = value("linkedinUrl").trim();
   const known = useLookup({
-    domains: website ? [website] : [], names: !website && typed.length > 1 ? [typed] : [], emails: email ? [email] : [], linkedinUrls: linkedinUrl ? [linkedinUrl] : [],
+    domains: givenSite ? [givenSite] : [], names: name.length > 1 ? [name] : [], emails: email ? [email] : [], linkedinUrls: linkedinUrl ? [linkedinUrl] : [],
   });
-  const matches = website ? [] : known.matches(typed);
-  const match = exactMatch(typed, matches);
-  const domain = website ?? match?.domain;
+  const byName = known.matches(name);
+  /** That employer is already an account at another domain than the email's: ask, as for a typed name. */
+  const elsewhere = written && exactMatch(written, byName)?.id && !byName.some((m) => m.domain === givenSite);
+  const typed = elsewhere ? written : given;
+  const website = elsewhere ? undefined : givenSite;
+  const matches = website ? [] : byName;
   const mail = email ? emailCompany(email) : undefined;
+  const exact = exactMatch(typed, matches);
+  /** A name is only taken for a company the work email doesn't contradict: two companies can share one, so that is asked. */
+  const match = !mail || mail === exact?.domain ? exact : undefined;
+  const domain = website ?? match?.domain;
   const choices = [
     ...matches.map((m) => ({ domain: m.domain, label: `${m.name}, ${m.domain}` })),
     ...(mail && !matches.some((m) => m.domain === mail) ? [{ domain: mail, label: `${mail}, from the email` }] : []),
   ];
   const company = domain ? known.company(domain) : undefined;
   /** The employer the box named without a website: the website given for it below is that company's. */
-  const employer = draft.company && !parseAccountList(draft.company).accounts.length ? draft.company : undefined;
+  const employer = draft.employer ?? (draft.company && !parseAccountList(draft.company).accounts.length ? draft.company : undefined);
   const companyName = domain ? company?.name ?? match?.name ?? employer ?? nameFromDomain(domain) : "";
   const named = known.person(draft);
   /** An email or profile typed in the form can be someone else's by mistake, so the form stays to correct it. */
@@ -103,7 +113,7 @@ function PersonForm({ picker, draft, ctx, nouns, details, onDetails, onAdded, on
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           {(!draft.fullName || draft.nameGuessed) && input("fullName", "Name", "Jane Doe", { required: true })}
           <div className="grid content-start gap-1.5">
-            {input("company", "Company", "Name or website", { required: true, autoCapitalize: "none" })}
+            {input("company", "Company", "Name or website", { required: true, autoCapitalize: "none", ...(elsewhere ? { value: typed } : {}) })}
             <div role="status" className={quiet}>
               {!typed ? null : known.checking && !domain ? <span className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />Looking it up…</span>
                 : domain ? <>{companyName}{website ? "" : `, ${domain}`}{company?.id ? `. Already in your ${nouns.account}.` : known.answered(website ?? typed) && known.seesAll ? ". It will be added too." : "."}</>

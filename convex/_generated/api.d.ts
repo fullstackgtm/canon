@@ -385,6 +385,7 @@ import type * as lib_modules_campaignsImport from "../lib/modules/campaignsImpor
 import type * as lib_modules_campaignsImportBatch from "../lib/modules/campaignsImportBatch.js";
 import type * as lib_modules_canonOperations from "../lib/modules/canonOperations.js";
 import type * as lib_modules_canonReads from "../lib/modules/canonReads.js";
+import type * as lib_modules_cards from "../lib/modules/cards.js";
 import type * as lib_modules_cutovers from "../lib/modules/cutovers.js";
 import type * as lib_modules_dealTarget from "../lib/modules/dealTarget.js";
 import type * as lib_modules_evidence from "../lib/modules/evidence.js";
@@ -1191,6 +1192,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/campaignsImportBatch": typeof lib_modules_campaignsImportBatch;
   "lib/modules/canonOperations": typeof lib_modules_canonOperations;
   "lib/modules/canonReads": typeof lib_modules_canonReads;
+  "lib/modules/cards": typeof lib_modules_cards;
   "lib/modules/cutovers": typeof lib_modules_cutovers;
   "lib/modules/dealTarget": typeof lib_modules_dealTarget;
   "lib/modules/evidence": typeof lib_modules_evidence;

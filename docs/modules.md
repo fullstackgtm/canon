@@ -3475,7 +3475,9 @@ a grant: it is no record's data.
 and its `server.ts`. `node --experimental-strip-types
 scripts/build-module-examples.ts` builds each one's bundle and
 `modules/examples/_examples.generated.ts`, which Convex installs from with no
-GitHub; Canon's module tests fail when either is stale. The Customization page
+GitHub. It also writes `modules/examples/_cards.generated.ts`, the title and nav
+of each one, which every page reads instead of the full manifests. Canon's module
+tests fail when any of them is stale. The Customization page
 lists them under **Browse → Modules from Canon**: **Install** previews and installs one
 in one click (an admin or manager), pinned to the hash of its files, as the
 source `canon:<slug>`. When Canon ships a newer build, the row offers **Upgrade

@@ -19,6 +19,8 @@ export type PersonDraft = {
   linkedinUrl?: string;
   title?: string;
   company?: string;
+  /** The employer as written, where `company` is the email's domain in its place. */
+  employer?: string;
 };
 
 export type Entry =
@@ -40,10 +42,10 @@ const slugWords = (slug: string) => slug.split(/[._\-+]+/).filter(Boolean);
 const personName = (slug: string) => slugWords(slug).filter((w) => !/\d/.test(w)).map(title).join(" ");
 const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
-/** The company an email's address names: none for a personal mailbox. */
+/** The company an email's address names: none for a personal mailbox, or an address still being typed. */
 export function emailCompany(email: string): string | undefined {
   const domain = normDomain(email.slice(email.lastIndexOf("@") + 1));
-  return DOMAIN_RE.test(domain) && !FREE_MAIL.has(domain) ? domain : undefined;
+  return EMAIL.test(email) && DOMAIN_RE.test(domain) && !FREE_MAIL.has(domain) ? domain : undefined;
 }
 
 function nameFromEmail(email: string): string | undefined {
@@ -135,12 +137,14 @@ function readPerson(line: Line): PersonDraft {
   const [given, jobTitle] = line.words;
   const guess = given ? undefined : (line.email && nameFromEmail(line.email)) || (line.profile && personName(decode(line.profile.split("/in/")[1])));
   const company = employerOf(line);
+  const employer = line.words[2];
   return {
     ...(given ? { fullName: given.slice(0, 120) } : guess ? { fullName: guess, nameGuessed: true } : {}),
     ...(line.email ? { email: line.email } : {}),
     ...(line.profile ? { linkedinUrl: line.profile } : {}),
     ...(jobTitle ? { title: jobTitle } : {}),
     ...(company ? { company } : {}),
+    ...(employer && !line.domain && company !== employer ? { employer } : {}),
   };
 }
 

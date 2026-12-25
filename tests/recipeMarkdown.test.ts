@@ -2,10 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { RECIPES_FILE, generate } from "../scripts/build-recipes.ts";
-import { parseRecipe } from "../recipes/md/parse.ts";
-import { DEFAULT_DEAL_PAGE, contributionsOf, groupFields } from "../recipes/index.ts";
+import { z } from "zod";
+import { parseModuleManifest } from "../modules/kernel/manifest.ts";
+import { BLOCKS } from "../recipes/blocks.ts";
+import { CONTAINER_PATCHES } from "../recipes/layout.ts";
+import { parseRecipe, recipeGrammar } from "../recipes/md/parse.ts";
+import { FIRST_PARTY } from "../recipes/_recipes.generated.ts";
+import { RECIPES, defaultDealPage, contributionsOf, groupFields } from "../recipes/index.ts";
 import { recipeOf } from "../recipes/compose.ts";
-import { fromManifest, toManifest } from "../recipes/manifest.ts";
+import { fromManifest, parseManifest, toManifest } from "../recipes/manifest.ts";
 import { STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 
 const source = readFileSync(new URL("../recipes/canon-base/recipe.md", import.meta.url), "utf8");
@@ -118,7 +123,7 @@ test("the Settings table and the actions parse into descriptors and actions, and
 
 test("a deal's fields group into the page's sections, and a custom field lands in More", () => {
   const fields = [...dealFields.filter((f) => f !== "dealType"), "renewalDate"].map((apiName) => ({ apiName }));
-  const groups = groupFields(DEFAULT_DEAL_PAGE, fields).map((g) => [g.section.title, g.fields.map((f) => f.apiName)]);
+  const groups = groupFields(defaultDealPage(), fields).map((g) => [g.section.title, g.fields.map((f) => f.apiName)]);
   assert.deepEqual(groups, [
     ["Overview", ["name", "companyId", "amount", "currency", "closeDate", "ownerId"]],
     ["Pipeline", ["stage", "probability", "forecastCategory", "nextStep", "isClosed", "isWon"]],
@@ -126,4 +131,22 @@ test("a deal's fields group into the page's sections, and a custom field lands i
     ["More", ["splitAllocations", "renewalDate"]],
     ["System", ["crmOwnerId", "createdAt", "updatedAt"]],
   ]);
+});
+
+// These are built when first read (modules/kernel/lazy.ts), so a broken one no longer fails as its file loads.
+test("every block, layout, recipe and manifest check that waits for its first read builds", () => {
+  for (const block of Object.values(BLOCKS)) {
+    assert.ok(Array.isArray(block.actions));
+    for (const [key, value] of Object.entries(block)) if (["props", "settings", "query"].includes(key)) assert.ok(z.toJSONSchema(value as z.ZodType), `${block.id}.${key}`);
+  }
+  for (const patch of Object.values(CONTAINER_PATCHES)) assert.ok(z.toJSONSchema(patch));
+  assert.ok(recipeGrammar().layout.root);
+
+  for (const [id, { recipe }] of Object.entries(FIRST_PARTY)) {
+    assert.equal(RECIPES[id as keyof typeof RECIPES].id, id);
+    const checked = parseManifest({ ...toManifest(recipe()), id: "@canon/example", author: { kind: "agency", org: "canon" } });
+    assert.deepEqual(checked.ok ? [] : checked.errors, [], id);
+  }
+  const bare = parseModuleManifest({ machines: { m: { transitions: { t: {} } } }, shares: { s: {} }, pages: [{ body: [{ c: "header" }] }] });
+  for (const missing of ["machines.m.transitions.t.label", "shares.s.label", "pages[0].body[0].title"]) assert.ok(!bare.ok && bare.errors.includes(`${missing} is missing`), missing);
 });

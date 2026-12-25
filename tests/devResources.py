@@ -141,6 +141,7 @@ def boat_checks():
         scratch = Path(directory).resolve()
         root = scratch / "repo"
         index = Path("modules/examples/_examples.generated.ts")
+        cards = Path("modules/examples/_cards.generated.ts")
         bundle = Path("modules/examples/demo/dist/custom.js")
         (root / bundle).parent.mkdir(parents=True)
         (root / index).write_text("initial")
@@ -215,6 +216,7 @@ def boat_checks():
         assert transfer("prepare").returncode == 0
         (scratch / "stage" / bundle).parent.mkdir(parents=True)
         (scratch / "stage" / index).write_text("generated")
+        (scratch / "stage" / cards).write_text("cards")
         assert transfer("apply").returncode != 0
         assert (root / index).read_text() == "initial"
         (scratch / "stage" / bundle).symlink_to(root / index)
@@ -229,6 +231,7 @@ def boat_checks():
         assert result.returncode == 0, result.stderr
         assert (root / bundle).read_text() == "bundle"
         assert (root / index).read_text() == "generated"
+        assert (root / cards).read_text() == "cards"
 
 
 def suite():

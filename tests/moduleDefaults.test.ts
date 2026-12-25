@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
 import { parseModuleManifest } from "../modules/kernel/manifest.ts";
+import { moduleCard } from "../scripts/build-module-examples.ts";
 import type { ModuleImport } from "../convex/lib/modules/imports.ts";
 import { test } from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
@@ -33,13 +34,17 @@ function example(m: Record<string, unknown>, sha: string, bundle: string | null 
 const fixtureImports: Record<string, ModuleImport> = {};
 const canonImports: Record<string, ModuleImport> = {};
 const configuration = { env: {} as Record<string, string> };
-const loaded = loadConvex(["modules.ts", "inboundForms.ts", "lib/modules/intake.ts", "moduleDefaults.ts", "moduleActivityPublications.ts", "researchSessions.ts", "reports.ts", "dashboards.ts", "templates.ts", "../modules/examples/_examples.generated.ts"], {
+const loaded = loadConvex(["modules.ts", "inboundForms.ts", "lib/modules/intake.ts", "moduleDefaults.ts", "moduleActivityPublications.ts", "researchSessions.ts", "reports.ts", "dashboards.ts", "templates.ts", "../modules/examples/_examples.generated.ts", "../modules/examples/_cards.generated.ts", "lib/modules/shipped.ts", "lib/modules/cards.ts"], {
   "lib.ts": (r) => ({ ...r, getCurrentUser: async () => caller.user, requireUser: async () => caller.user, agentClientOf: async () => caller.agent }),
   "lib/modules/imports.ts": (r) => { Object.assign(canonImports, r.MODULE_IMPORTS); return { ...r, MODULE_IMPORTS: fixtureImports }; },
 }, { process: configuration });
 const fn: (typeof loaded)[string] = { ...loaded["modules.ts"], ...loaded["moduleDefaults.ts"], ...loaded["researchSessions.ts"], examples: loaded["modules.ts"].examples };
 const shipped = loaded["../modules/examples/_examples.generated.ts"] as unknown as { MODULE_EXAMPLES: Record<string, Example> };
 const shippedExamples = shipped.MODULE_EXAMPLES;
+// The nav reads each shipped module's card, not its manifest. Build the cards from whichever examples a test has swapped in.
+Object.defineProperty(loaded["../modules/examples/_cards.generated.ts"], "MODULE_CARDS", {
+  get: () => Object.fromEntries(Object.entries(shipped.MODULE_EXAMPLES).map(([slug, ex]) => [slug, moduleCard(JSON.parse(ex.manifest))])),
+});
 // Every module is opt-in since 2026-12-05. The seeding machinery still drives starting plans, so these tests keep
 // exercising it on Canon's former default set (Work, Dialer, Reports) switched back on as a fixture.
 const FORMER_DEFAULTS = ["work", "dialer", "reports"];
@@ -723,6 +728,20 @@ test("Inbound same-version upgrades preserve forms and submissions through the g
   assert.equal(automatic.source.sha, current.sha);
   assert.equal(automatic.pending, undefined);
   assert.ok(automatic.autoUpgrade);
+});
+
+test("the nav's cards are the modules the installer picks, with and without a starting plan", async () => {
+  const h = harness();
+  const shown = (m: Record<string, unknown>) => ["id", "title", "description", "version", "server", "nav", "links"].map((field) => m[field]);
+  const compare = async (count: number) => {
+    const examples = await (loaded["lib/modules/shipped.ts"].examplesForOrg as unknown as (ctx: unknown, orgId: string) => Promise<Array<{ manifest: Record<string, unknown> }>>)(h.ctx(), "org");
+    const cards = await (loaded["lib/modules/cards.ts"].cardsForOrg as unknown as (ctx: unknown, orgId: string) => Promise<Array<Record<string, unknown>>>)(h.ctx(), "org");
+    assert.equal(cards.length, count);
+    assert.deepEqual(plain(cards.map(shown)), plain(examples.map((ex) => shown(ex.manifest))));
+  };
+  await compare(FORMER_DEFAULTS.length);
+  await h.db.patch("org", { startingPlan: { modules: [...Object.values(shippedExamples).map((ex) => ({ id: JSON.parse(ex.manifest).id })), { id: "@canon/no-longer-shipped" }].reverse() } });
+  await compare(Object.keys(shippedExamples).length);
 });
 
 test("every shipped module is opt-in: a new workspace seeds none of them", async () => {

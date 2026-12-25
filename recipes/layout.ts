@@ -1,36 +1,37 @@
 import { z } from "zod";
+import { lazy, lazyObject } from "../modules/kernel/lazy.ts";
 import { PAGE_COMPONENTS } from "./blocks.ts";
 import { PAGE_ICONS } from "./pages.ts";
 import { isPageAccent } from "./theme.ts";
 
-export const PAGE_STYLE = z.strictObject({
+export const pageStyle = /* @__PURE__ */ lazy(() => z.strictObject({
   density: z.enum(["compact", "comfortable"]).optional(),
   surface: z.enum(["bordered", "raised", "flat"]).optional(),
   headerBand: z.enum(["none", "tinted", "brand"]).optional(),
   accent: z.string().regex(/^#[0-9a-f]{6}$/).refine(isPageAccent, "accent needs 3:1 contrast on supported workspace surfaces").optional(),
-});
-export type PageStyle = z.infer<typeof PAGE_STYLE>;
+}));
+export type PageStyle = z.infer<ReturnType<typeof pageStyle>>;
 
-export const CONTAINERS = {
-  stack: z.object({}),
-  columns: z.object({ widths: z.array(z.number().int().min(1).max(12)).min(2).max(3).optional(), gap: z.enum(["tight", "normal"]).optional() }),
-  tabs: z.object({ labels: z.array(z.string().min(1).max(80)).min(1), variant: z.enum(["underline", "pills"]).optional() }),
-  card: z.object({ title: z.string().min(1).max(80), icon: z.enum(PAGE_ICONS).optional(), tone: z.enum(["default", "muted", "accent"]).optional(), collapsible: z.boolean().optional() }),
-} as const;
-const ROOT_PROPS = z.strictObject({ style: PAGE_STYLE.optional() });
-const containerSchema = (kind: ContainerKind, depth: number) => kind === "stack" && depth === 0 ? ROOT_PROPS : CONTAINERS[kind].strict();
+export const CONTAINERS = /* @__PURE__ */ lazyObject({
+  stack: () => z.object({}),
+  columns: () => z.object({ widths: z.array(z.number().int().min(1).max(12)).min(2).max(3).optional(), gap: z.enum(["tight", "normal"]).optional() }),
+  tabs: () => z.object({ labels: z.array(z.string().min(1).max(80)).min(1), variant: z.enum(["underline", "pills"]).optional() }),
+  card: () => z.object({ title: z.string().min(1).max(80), icon: z.enum(PAGE_ICONS).optional(), tone: z.enum(["default", "muted", "accent"]).optional(), collapsible: z.boolean().optional() }),
+});
+const rootProps = /* @__PURE__ */ lazy(() => z.strictObject({ style: pageStyle().optional() }));
+const containerSchema = (kind: ContainerKind, depth: number) => kind === "stack" && depth === 0 ? rootProps() : CONTAINERS[kind].strict();
 export type ContainerKind = keyof typeof CONTAINERS;
 export type ContainerProps = Partial<z.infer<typeof CONTAINERS.columns> & z.infer<typeof CONTAINERS.tabs> & z.infer<typeof CONTAINERS.card>>;
 export type ContainerPropsPatch = { [K in keyof ContainerProps]: ContainerProps[K] | (K extends "gap" | "variant" | "icon" | "tone" ? null : never) };
-export const CONTAINER_PATCHES = {
-  stack: CONTAINERS.stack.strict(),
-  columns: CONTAINERS.columns.partial().extend({ gap: CONTAINERS.columns.shape.gap.nullable() }).strict(),
-  tabs: CONTAINERS.tabs.partial().extend({ variant: CONTAINERS.tabs.shape.variant.nullable() }).strict(),
-  card: CONTAINERS.card.partial().extend({
+export const CONTAINER_PATCHES = /* @__PURE__ */ lazyObject({
+  stack: () => CONTAINERS.stack.strict(),
+  columns: () => CONTAINERS.columns.partial().extend({ gap: CONTAINERS.columns.shape.gap.nullable() }).strict(),
+  tabs: () => CONTAINERS.tabs.partial().extend({ variant: CONTAINERS.tabs.shape.variant.nullable() }).strict(),
+  card: () => CONTAINERS.card.partial().extend({
     icon: CONTAINERS.card.shape.icon.nullable(),
     tone: CONTAINERS.card.shape.tone.nullable(),
   }).strict(),
-};
+});
 export type LayoutNode = { section: string } | ({ kind: ContainerKind; id: string; children: LayoutNode[]; style?: PageStyle } & ContainerProps);
 export type LayoutTree = Extract<LayoutNode, { kind: ContainerKind }>;
 export const sectionKey = (ref: { component: string; nth?: number }) => `${ref.component}#${ref.nth ?? 0}`;
@@ -106,7 +107,7 @@ export function completeTree(tree: LayoutTree | undefined, keys: readonly string
 }
 export const layoutGrammar = () => ({
   containers: Object.fromEntries(Object.entries(CONTAINERS).map(([kind, schema]) => [kind, z.toJSONSchema(schema.strict())])),
-  root: z.toJSONSchema(ROOT_PROPS),
+  root: z.toJSONSchema(rootProps()),
   section: `${PAGE_COMPONENTS.join("|")}#nth`, indentation: 2,
 });
 

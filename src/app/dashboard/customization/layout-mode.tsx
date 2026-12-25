@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { AlertCircle, Undo2 } from "lucide-react";
 import type { DealStage } from "../../../../convex/lib/plays/model";
-import { CONTAINERS, CONTAINER_PATCHES, PAGE_STYLE, sectionKey, type LayoutNode, type LayoutTree, type PageStyle } from "../../../../recipes/layout";
+import { CONTAINERS, CONTAINER_PATCHES, pageStyle, sectionKey, type LayoutNode, type LayoutTree, type PageStyle } from "../../../../recipes/layout";
 import { PAGE_OBJECTS } from "../../../../recipes/kernel";
 import { apply, describeLayout, type LayoutOp } from "../../../../recipes/md/edit";
 import { parseRecipe } from "../../../../recipes/md/parse";
@@ -24,13 +24,13 @@ function PageStyleForm({ ctx, style }: { ctx: Ctx; style?: PageStyle }) {
   return <form key={JSON.stringify(style ?? {})} className="flex flex-wrap items-end gap-2 border bg-card p-3" aria-label="Page style" onSubmit={(event) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
-    const result = PAGE_STYLE.safeParse(Object.fromEntries([...values].filter(([, value]) => value !== "")));
+    const result = pageStyle().safeParse(Object.fromEntries([...values].filter(([, value]) => value !== "")));
     if (!result.success) ctx.refuse("page", result.error.issues[0].message);
     else ctx.edit({ op: "setPageStyle", object: ctx.layout.object, style: result.data }, "page", "Updated page style");
   }}>
-    <StyleChoice name="density" label="Density" value={style?.density} options={PAGE_STYLE.shape.density.unwrap().options} />
-    <StyleChoice name="surface" label="Surface" value={style?.surface} options={PAGE_STYLE.shape.surface.unwrap().options} />
-    <StyleChoice name="headerBand" label="Header band" value={style?.headerBand} options={PAGE_STYLE.shape.headerBand.unwrap().options} />
+    <StyleChoice name="density" label="Density" value={style?.density} options={pageStyle().shape.density.unwrap().options} />
+    <StyleChoice name="surface" label="Surface" value={style?.surface} options={pageStyle().shape.surface.unwrap().options} />
+    <StyleChoice name="headerBand" label="Header band" value={style?.headerBand} options={pageStyle().shape.headerBand.unwrap().options} />
     <label className="grid gap-1 text-xs">Accent<input name="accent" defaultValue={style?.accent} placeholder="#0176d3" className="w-28 rounded border px-2 py-1" /></label>
     <button className={btn}>Apply page style</button>
   </form>;
