@@ -49,6 +49,43 @@ Canon deletes your stored connection. Calls in progress can finish. Saved
 work and backups remain. Revoke credentials separately at the provider.
 To remove a deal chat you own, use **Delete chat and messages**.
 
+## Link your own mailbox
+
+Each person can link the mailbox they already use, send to people from it and
+see who answers. It needs no vendor account and no settings. Open
+**Integrations → Your mailbox**, a person's page, or **Start from your
+mailbox** in setup. Enter the address and an **app password**, which your
+provider makes for one app. Your normal password usually won't work.
+
+| Mailbox | Works | What you need |
+| --- | --- | --- |
+| Gmail and Google Workspace | Yes | [2-Step Verification](https://support.google.com/accounts/answer/185833), then an app password. A Workspace admin can turn these off. |
+| iCloud Mail | Yes, by your icloud.com, me.com or mac.com address | An [app-specific password](https://support.apple.com/102654) |
+| Fastmail | Yes | An app password, on a paid plan |
+| Yahoo Mail, Zoho Mail | Yes | An app password. In Zoho, also turn on IMAP. |
+| Another provider | If it offers IMAP and SMTP with a password | The server names, which Canon asks for |
+| Outlook.com, Hotmail and Microsoft 365 | **No** | Microsoft doesn't accept app passwords for this. Set `UNIPILE_API_KEY` and `UNIPILE_DSN` instead. |
+
+Before it saves anything, Canon signs in, opens the inbox and sends a test
+email to your own address. If one of these fails, nothing is linked and the
+screen says why. Canon needs outgoing TCP 993, and 465 or 587. Many hosting
+companies block the last two until you ask.
+
+Canon only connects to mail servers on the public internet. To allow one on
+your own network, name it in `.env.integrations`:
+
+```sh
+CANON_MAIL_HOSTS=mail.example.internal
+```
+
+Separate several with commas. The server needs a certificate that Canon trusts.
+For your own certificate authority, mount its file into the container and set
+`NODE_EXTRA_CA_CERTS` to that path.
+
+When you set the Unipile keys, new links go through Unipile. Mailboxes linked
+with an app password keep working. [What Canon reads, stores and sends](what-canon-runs.md#a-mailbox-you-link)
+lists the details and limits.
+
 ## Turn on search for companies and buyers
 
 Canon finds companies and buyers through [treg](https://treg.to), a separate
@@ -106,7 +143,7 @@ values with literal dollar signs. Keep both files private and out of Git.
 | Stripe billing | `STRIPE_BILLING_KEY` |
 | OpenRouter AI | `OPENROUTER_API_KEY` |
 | treg data ([or save a key in the app](#turn-on-search-for-companies-and-buyers)) | `TREG_TOKEN` |
-| Gmail, Outlook, and LinkedIn | `UNIPILE_API_KEY`, `UNIPILE_DSN` |
+| Outlook and LinkedIn, and Gmail by Google sign-in | `UNIPILE_API_KEY`, `UNIPILE_DSN` |
 | Telnyx dialer | `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID` |
 | Salesforce sign-in | `SALESFORCE_CLIENT_ID` |
 | Postmark email | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM_ADDRESS` |

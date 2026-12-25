@@ -232,14 +232,15 @@ function Detail({ integration }: { integration: IntegrationKey }) {
 /** The right rail: what the selected integration does, how it's doing, and the way in. */
 export function IntegrationRail({ integration, status }: { integration: IntegrationKey; status: IntegrationStatus }) {
   const def = integrationDef(integration);
-  const actionLabel = status.tone === "off" ? `Set up ${def.name}` : `Open ${def.name}`;
+  const name = status.name ?? def.name;
+  const actionLabel = status.tone === "off" ? `Set up ${name}` : `Open ${name}`;
   return (
-    <aside aria-label={`${def.name} details`} className="border border-border bg-card lg:sticky lg:top-8" data-testid="integration-rail">
+    <aside aria-label={`${name} details`} className="border border-border bg-card lg:sticky lg:top-8" data-testid="integration-rail">
       <div className="px-5 py-5">
         <div className="flex items-start gap-3">
           <IntegrationMark integration={integration} size="lg" />
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold">{def.name}</h2>
+            <h2 className="text-lg font-semibold">{name}</h2>
             {status.tone !== "loading" && (
               <p className={cn("mt-0.5 inline-flex items-center gap-2 text-sm", statusTextClass(status.tone))}>
                 <StatusDot tone={status.tone} /> {status.label}
@@ -258,7 +259,7 @@ export function IntegrationRail({ integration, status }: { integration: Integrat
           </Link>
         )}
         {status.tone === "unavailable" && (
-          <p className="mt-4 text-xs text-muted-foreground">{def.name} isn&apos;t set up on this deployment yet.</p>
+          <p className="mt-4 text-xs text-muted-foreground">{name} isn&apos;t set up on this deployment yet.</p>
         )}
       </div>
       <Detail integration={integration} />

@@ -94,7 +94,7 @@ export function deploy(options: Options, inherited: Env = process.env, cwd = pro
         (previous.NEXT_PUBLIC_SITE_URL && previous.NEXT_PUBLIC_SITE_URL !== site)) throw new Error("Frontend env belongs to a different install. Use a separate --app-env file.");
   }
   console.log(`Target: ${target.kind}. Backend: ${target.url}`);
-  console.log(`Plan: preserve or generate local-auth keys; keep or generate TOKEN_ENCRYPTION_KEY in ${relative(cwd, keyFile)}; set CANON_AUTH, CANON_SERVICE_JWT_ISSUER, CANON_SERVICE_JWKS, TOKEN_ENCRYPTION_KEY, FSGTM_ENABLE_DEMO_DATA=false, SITE_URL; deploy functions; write ${options.appEnv}.`);
+  console.log(`Plan: preserve or generate local-auth keys; keep or generate TOKEN_ENCRYPTION_KEY in ${relative(cwd, keyFile)}; set CANON_AUTH, CANON_SERVICE_JWT_ISSUER, CANON_SERVICE_JWKS, TOKEN_ENCRYPTION_KEY, FSGTM_ENABLE_DEMO_DATA=false, SITE_URL, APP_ENVIRONMENT; deploy functions; write ${options.appEnv}.`);
   if (options.dryRun) { console.log("Dry run: no files, subprocess deploys, or network requests."); return; }
   if (!existsSync(join(cwd, "node_modules/convex/bin/main.js"))) throw new Error("Run npm ci before deploying");
   const temporary = mkdtempSync(join(tmpdir(), "canon-selfhost-"));
@@ -133,7 +133,7 @@ export function deploy(options: Options, inherited: Env = process.env, cwd = pro
       CANON_SERVICE_JWT_ISSUER: auth.CANON_SERVICE_JWT_ISSUER, CANON_SERVICE_JWT_KID: auth.CANON_SERVICE_JWT_KID, CANON_SETUP_CODE: auth.CANON_SETUP_CODE,
       NEXT_PUBLIC_CONVEX_URL: target.url, NEXT_PUBLIC_SITE_URL: site, SITE_URL: site, APP_ENVIRONMENT: "selfhost", FSGTM_ENABLE_DEMO_DATA: "false",
     });
-    writeEnv(backendFile, { ...readEnv(backendFile), SITE_URL: site });
+    writeEnv(backendFile, { ...readEnv(backendFile), SITE_URL: site, APP_ENVIRONMENT: "selfhost" });
     run(cli, ["env", "set", "--from-file", backendFile, "--force", "--env-file", selectionFile], cliEnv, "Convex environment");
     run(cli, ["deploy", "--yes", "--env-file", selectionFile], cliEnv, "Convex deploy");
   } finally { rmSync(temporary, { recursive: true, force: true }); }

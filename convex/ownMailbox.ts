@@ -1,0 +1,191 @@
+/**
+ * People's own mailboxes on a self-hosted install (docs/gmail-sending.md, "On your own install"): linked with an app
+ * password, sent from over SMTP and read over IMAP every few minutes. The account is an `emailAccounts` row like any
+ * other; what arrives goes through the same code as Unipile's webhook (emailActions.receiveMail, conversationActions
+ * .ingestRaw). The connections are made in convex/ownMailboxActions.ts.
+ */
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { ingestRaw } from "./conversationActions";
+import { bindAccount, dropConnection, endSend, setStatus } from "./emailAccounts";
+import { receiveMail } from "./emailActions";
+import { agentClientOf, requireUser, userBelongsToOrg } from "./lib";
+import { integrationEnabled } from "./lib/integrationsAvailable";
+import { sentMailOf } from "./lib/conversations/email";
+import { isOwnMailbox, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
+import { emailReplyOf } from "./lib/linkedin/inbound";
+import { sealedV } from "./lib/sealed";
+
+const MINUTE_MS = 60_000;
+/** The wait between two reads of an inbox. */
+const EVERY_MS = 3 * MINUTE_MS;
+/** Longer than a read can take (an action's ten minutes), so one inbox is never read twice at once. */
+const CLAIM_MS = 12 * MINUTE_MS;
+const PER_SWEEP = 100;
+/** Failed reads in a row before the mailbox is shown as stopped. */
+const FAILURES_SHOWN = 3;
+/** Tries at one email before it is passed over, so a single one can't hold up the rest. */
+const TRIES_MAX = 5;
+
+const placeV = v.object({ uidValidity: v.string(), lastUid: v.number() });
+
+/** Who is linking a mailbox: a signed-in person, never an agent acting for them. */
+export const linker = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; name: string | null }> => {
+    const user = await requireUser(ctx);
+    if (await agentClientOf(ctx)) throw new ConvexError("Link a mailbox from your signed-in browser session.");
+    if (!integrationEnabled("ownMailbox")) throw new ConvexError("Linking a mailbox with an app password is for self-hosted installs.");
+    if (!process.env.TOKEN_ENCRYPTION_KEY?.trim()) throw new ConvexError("TOKEN_ENCRYPTION_KEY is not set, so Canon will not store a mailbox password. See \"Keep the token encryption key\" in docs/self-hosting.md.");
+    return { orgId: user.orgId, userId: user._id, name: user.name?.trim() || null };
+  },
+});
+
+/** Keep a mailbox that was just signed in to, read and sent from. Linking an address again replaces its password. */
+export const save = internalMutation({
+  args: {
+    orgId: v.id("organizations"), userId: v.id("users"), address: v.string(), name: v.union(v.string(), v.null()), google: v.boolean(),
+    imapHost: v.string(), smtpHost: v.string(), smtpPort: v.union(v.literal(465), v.literal(587)), password: sealedV, place: placeV, sent: v.optional(placeV),
+    /** When its test began. */
+    startedAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ ok: boolean }> => {
+    const linked = (await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", args.userId)).take(50))
+      .find((r) => r.orgId === args.orgId && r.address === args.address && isOwnMailbox(r.unipileAccountId));
+    // Unlinked while it was being tested: the later word stands.
+    if (linked?.status === "disconnected" && linked.updatedAt >= args.startedAt) throw new ConvexError(`${args.address} was unlinked while Canon tested it, so it stays unlinked. Link it again if you want it.`);
+    const accountId = await bindAccount(ctx, {
+      userId: args.userId, orgId: args.orgId, unipileAccountId: linked?.unipileAccountId ?? ownMailboxId(crypto.randomUUID()),
+      provider: args.google ? "google" : "imap", address: args.address, displayName: args.name, status: "OK",
+    });
+    if (!accountId) return { ok: false };
+    const { imapHost, smtpHost, smtpPort, password, place } = args;
+    const row = await ctx.db.query("mailboxCredentials").withIndex("by_accountId", (q) => q.eq("accountId", accountId)).unique();
+    // A mailbox linked again before it was unlinked reads on from where it stopped, so nothing that came or went meanwhile is missed.
+    const kept = row?.imapHost === imapHost ? row : null;
+    const from = kept?.uidValidity === place.uidValidity ? { uidValidity: kept.uidValidity, lastUid: kept.lastUid } : place;
+    const sent = kept?.sent ?? args.sent;
+    const now = Date.now();
+    const fields = { orgId: args.orgId, accountId, imapHost, smtpHost, smtpPort, password, ...from, ...(sent ? { sent } : {}), nextAt: now, linkedAt: now, failures: 0, tries: 0 };
+    if (row) await ctx.db.replace(row._id, fields);
+    else await ctx.db.insert("mailboxCredentials", fields);
+    return { ok: true };
+  },
+});
+
+async function mailboxOf(ctx: QueryCtx, ownId: string): Promise<{ account: Doc<"emailAccounts">; credentials: Doc<"mailboxCredentials"> } | null> {
+  const account = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", ownId)).first();
+  const credentials = account && account.status !== "disconnected" ? await ctx.db.query("mailboxCredentials").withIndex("by_accountId", (q) => q.eq("accountId", account._id)).unique() : null;
+  return account && credentials ? { account, credentials } : null;
+}
+
+/** What a connection needs, for ownMailboxActions only: the password stays encrypted until it is used. */
+export const connection = internalQuery({
+  args: { accountId: v.string() },
+  handler: async (ctx, args) => {
+    const found = await mailboxOf(ctx, args.accountId);
+    if (!found) return null;
+    const { account, credentials: c } = found;
+    return { accountId: args.accountId, address: account.address, name: account.displayName ?? null, imapHost: c.imapHost, smtpHost: c.smtpHost, smtpPort: c.smtpPort, password: c.password,
+      place: { uidValidity: c.uidValidity, lastUid: c.lastUid }, sentPlace: c.sent ?? null, tries: c.tries, linkedAt: c.linkedAt };
+  },
+});
+
+/** Every minute: read each inbox that is due. One whose owner left the workspace is unlinked. */
+export const sweep = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    for (const row of await ctx.db.query("mailboxCredentials").withIndex("by_nextAt", (q) => q.lte("nextAt", now)).take(PER_SWEEP)) {
+      const account = await ctx.db.get(row.accountId);
+      const owner = account && await ctx.db.get(account.userId);
+      if (!account || account.status === "disconnected" || !owner || !(await userBelongsToOrg(ctx, owner, account.orgId))) {
+        if (account && account.status !== "disconnected") await setStatus(ctx, account._id, "disconnected", "Its owner is no longer a member");
+        if (account) await dropConnection(ctx, account);
+        else await ctx.db.delete(row._id);
+        continue;
+      }
+      await ctx.db.patch(row._id, { nextAt: now + CLAIM_MS });
+      await ctx.scheduler.runAfter(0, internal.ownMailbox.check, { accountId: account.unipileAccountId, linkedAt: row.linkedAt });
+    }
+  },
+});
+
+/** How a read ended: where the inbox was read to, and the mailbox's state as its owner sees it. */
+export const checked = internalMutation({
+  args: { accountId: v.string(), linkedAt: v.number(), place: v.optional(placeV), sent: v.optional(placeV), more: v.optional(v.boolean()), stuck: v.optional(v.boolean()), problem: v.optional(v.string()), host: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const found = await mailboxOf(ctx, args.accountId);
+    // Linked again while this read ran: how it ended says nothing about the new password, and the next read starts now.
+    if (!found || found.credentials.linkedAt !== args.linkedAt) return;
+    const { account, credentials } = found;
+    const now = Date.now();
+    if (args.problem) {
+      const problem = args.problem as MailProblem;
+      const refused = problem === "auth" || problem === "locked";
+      const failures = credentials.failures + 1;
+      // A refused password is asked about seldom: servers lock out whoever keeps trying.
+      const wait = refused ? 6 * 60 * MINUTE_MS : Math.min(EVERY_MS * 2 ** failures, 60 * MINUTE_MS);
+      await ctx.db.patch(credentials._id, { failures, nextAt: now + wait });
+      const status = refused ? "credentials" as const : failures >= FAILURES_SHOWN ? "paused" as const : account.status;
+      if (status !== account.status) {
+        const reason = `${problemText(problem, args.host ?? credentials.imapHost)}${refused ? "" : " Canon tries again within an hour."}`;
+        await setStatus(ctx, account._id, status, reason);
+      }
+      return;
+    }
+    const place = args.place ?? { uidValidity: credentials.uidValidity, lastUid: credentials.lastUid };
+    const moved = place.lastUid !== credentials.lastUid || place.uidValidity !== credentials.uidValidity;
+    await ctx.db.patch(credentials._id, { ...place, ...(args.sent ? { sent: args.sent } : {}), failures: 0, tries: args.stuck ? (moved ? 1 : credentials.tries + 1) : 0, nextAt: args.more ? now : now + EVERY_MS });
+    if (account.status !== "ok") await setStatus(ctx, account._id, "ok");
+  },
+});
+
+/** An email of Canon's that is in Sent went out. One the mail server never confirmed is recorded as sent. */
+export const settle = internalMutation({
+  args: { accountId: v.string(), messageId: v.string(), body: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    const sendId = ctx.db.normalizeId("emailSends", /^canon-([^@]+)@/.exec(args.messageId)?.[1] ?? "");
+    const send = sendId && await ctx.db.get(sendId);
+    const account = send && await ctx.db.get(send.accountId);
+    if (!send || account?.unipileAccountId !== args.accountId || (send.state !== "unknown" && send.state !== "sending")) return;
+    // The text as it was written, where it was kept.
+    await endSend(ctx, send, { is: "went", providerId: args.messageId, body: send.onDeal?.body ?? args.body });
+  },
+});
+
+/** Read an inbox's new mail and give each email to what reads Unipile's webhook deliveries. */
+export const check = internalAction({
+  args: { accountId: v.string(), linkedAt: v.number() },
+  handler: async (ctx, { accountId, linkedAt }): Promise<void> => {
+    const read = await ctx.runAction(internal.ownMailboxActions.fresh, { accountId });
+    if (!read.ok) return void await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, problem: read.problem, host: read.host });
+    const { inbox: { mails, more }, sent, tries } = read.value;
+    let place = read.value.inbox.place;
+    for (const [i, { uid, mail }] of mails.entries()) {
+      const reply = mail && emailReplyOf({ event: "mail_received", ...mail });
+      if (reply && !(i === 0 && tries >= TRIES_MAX)) {
+        const { accountId: _, inReplyTo, at, ...rest } = reply;
+        try {
+          await receiveMail(ctx, { unipileAccountId: accountId, ...rest, ...(inReplyTo ? { inReplyTo } : {}), ...(at ? { at } : {}) });
+        } catch (cause) {
+          console.warn(`An email couldn't be logged from a person's own mailbox; it is tried again: ${cause instanceof Error ? cause.name : "unknown error"}`);
+          return void await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, place, stuck: true });
+        }
+      }
+      place = { ...place, lastUid: uid };
+    }
+    // Each on its own, as the hosted app's webhook does it, so one that fails can't hold up the rest.
+    for (const { mail } of sent?.mails ?? []) {
+      if (mail?.origin === "unipile") await ctx.runMutation(internal.ownMailbox.settle, { accountId, messageId: mail.message_id, body: mail.body_plain });
+      const out = mail && sentMailOf({ event: "mail_sent", ...mail });
+      if (out) await ctx.scheduler.runAfter(0, internal.emailActions.sent, out);
+    }
+    await ingestRaw(ctx, accountId, [...mails, ...(sent?.mails ?? [])].flatMap((m) => m.mail ?? []));
+    await ctx.runMutation(internal.ownMailbox.checked, {
+      accountId, linkedAt, place, more: more || Boolean(sent?.more), ...(sent ? { sent: { ...sent.place, lastUid: sent.mails.at(-1)?.uid ?? sent.place.lastUid } } : {}),
+    });
+  },
+});

@@ -5,6 +5,9 @@ export const INTEGRATIONS_AVAILABLE = {
   openrouter: { label: "OpenRouter AI", keys: ["OPENROUTER_API_KEY"] },
   treg: { label: "treg data", keys: ["TREG_TOKEN"] },
   unipile: { label: "Gmail, Outlook and LinkedIn", keys: ["UNIPILE_API_KEY", "UNIPILE_DSN"] },
+  // A person's own mailbox over SMTP and IMAP (convex/ownMailbox.ts), on a self-hosted install only. Linking one refuses
+  // without TOKEN_ENCRYPTION_KEY; the page stays, so a mailbox linked before the key was lost can still be unlinked.
+  ownMailbox: { label: "Mailbox with an app password", keys: [], flag: "APP_ENVIRONMENT", value: "selfhost" },
   dialer: { label: "Telnyx dialer", keys: ["TELNYX_API_KEY", "TELNYX_CONNECTION_ID"] },
   // Only the "Sign in with Salesforce" OAuth button; a workspace can always connect with its own app's key.
   salesforce: { label: "Salesforce sign-in", keys: ["SALESFORCE_CLIENT_ID"] },
@@ -19,6 +22,9 @@ export const INTEGRATIONS_AVAILABLE = {
   recordService: { label: "Record service", keys: ["RECORD_SERVICE_URL", "RECORD_SERVICE_TOKEN"] },
 } as const satisfies Record<string, { label: string; keys: readonly string[]; flag?: string; value?: string }>;
 
+/** Either way a person links a mailbox: through Canon's Unipile account, or their own on a self-hosted install. */
+export const MAILBOX_FEATURES = ["unipile", "ownMailbox"] as const satisfies readonly IntegrationFeature[];
+
 export type IntegrationFeature = keyof typeof INTEGRATIONS_AVAILABLE;
 export type IntegrationAvailability = Record<IntegrationFeature, boolean>;
 export type IntegrationEnv = Readonly<Record<string, string | undefined>>;
@@ -28,6 +34,9 @@ export function integrationEnabled(feature: IntegrationFeature, env: Integration
   return definition.keys.every((key) => Boolean(env[key]?.trim())) &&
     (!definition.flag || env[definition.flag] === definition.value);
 }
+
+/** Whether a person can link a mailbox here at all. */
+export const mailboxEnabled = (env: IntegrationEnv = process.env) => MAILBOX_FEATURES.some((feature) => integrationEnabled(feature, env));
 
 export function integrationsAvailable(env: IntegrationEnv = process.env): IntegrationAvailability {
   return Object.fromEntries(Object.keys(INTEGRATIONS_AVAILABLE).map((key) => {
@@ -49,8 +58,8 @@ export const ACTION_INTEGRATIONS: Readonly<Record<string, IntegrationFeature | r
   "kernel.draftStep": ["chatgpt", "claude"],
   "kernel.redraftStep": ["chatgpt", "claude"],
   "kernel.checkNow": "chatgpt",
-  "kernel.sendEmail": "unipile",
-  "kernel.saveGmailDraft": "unipile",
+  "kernel.sendEmail": MAILBOX_FEATURES,
+  "kernel.saveGmailDraft": MAILBOX_FEATURES,
   "kernel.callContact": "dialer",
   "kernel.checkSignals": "treg",
   "kernel.toggleSignals": "treg",

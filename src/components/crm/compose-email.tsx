@@ -9,6 +9,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
 import type { Enquiry } from "../../../convex/enquiries";
+import { MAILBOX_FEATURES } from "../../../convex/lib/integrationsAvailable";
 import { BODY_MAX, signed, SUBJECT_MAX, unsigned } from "../../../convex/lib/email/compose";
 import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
@@ -25,7 +26,7 @@ import { useEmailDraft } from "./draft-email";
 import { EmailSignature } from "./email-signature";
 import { Words } from "./enquiries";
 import { FindContactInfo } from "./find-contact-info";
-import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
+import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { notRead, sentOn } from "./unanswered";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
@@ -173,7 +174,7 @@ function ComposeEmailEnabled(props: {
     void run(async (client) => asDraft
       ? { ...await client.action(api.emailActions.draftToContact, args), threaded: sameThread }
       : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : "the timeline here."}` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${mailProgram(sender.provider)}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : "the timeline here."}` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
       setSubject(null);
       setBody("");
       drafted.clear();
@@ -192,9 +193,9 @@ function ComposeEmailEnabled(props: {
           <p aria-live="polite">
             {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again.</>
               : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason} Link it again to write to {email}.</>
-                : <>To write to {email}, link the mailbox you send from. You come back here after signing in, and nothing is sent until you press Send.</>}
+                : <>To write to {email}, link the mailbox you send from. {mine.link === "hosted" ? "You come back here after signing in, and nothing" : "Nothing"} is sent{mine.link === "hosted" ? "" : ` to ${name}`} until you press Send.</>}
           </p>
-          <LinkMailboxButtons contactId={contactId} dealId={deal?.id} />
+          <LinkMailbox contactId={contactId} dealId={deal?.id} address={stopped?.own ? stopped.address : undefined} />
           {returned !== "connected" && <button type="button" className={btn} onClick={() => setOwnMail(true)} data-testid="compose-email-own"><Mail className="h-3.5 w-3.5" /> Use my own mail program instead</button>}
         </div>
       ) : (
@@ -230,7 +231,7 @@ function ComposeEmailEnabled(props: {
               {canDraft && drafted.button}
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
                 <button key={o.action.id} type="button" className={btn} disabled={sending || signing || drafted.drafting || Boolean(deal?.held) || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
-                  <FileText className="h-3.5 w-3.5" /> {o.label}
+                  <FileText className="h-3.5 w-3.5" /> {sender.provider === "imap" ? "Save to drafts" : o.label}
                 </button>
               ) : (
                 <button key={o.action.id} type="submit" className={btn} disabled={sending || signing || drafted.drafting || Boolean(deal?.held) || o.disabled || !subject.trim() || !body.trim()} data-testid="compose-email-send">
@@ -330,5 +331,5 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
 }
 
 export function ComposeEmail(props: React.ComponentProps<typeof ComposeEmailEnabled>) {
-  return <IntegrationGate feature="unipile" otherwise={<HandOffEmail {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
+  return <IntegrationGate feature={MAILBOX_FEATURES} otherwise={<HandOffEmail {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
 }

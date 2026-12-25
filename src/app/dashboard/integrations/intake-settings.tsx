@@ -132,7 +132,7 @@ export function ReadMyMessages({ accountId, intake, channel, subject }: { accoun
   const state = readStateOf(intake);
   const kept = conversations(intake.conversations, intake.conversationsMore);
   const status = {
-    off: `Canon reads nothing from this ${WHAT[channel].place}.${intake.hasRead ? ` It keeps ${kept} read before, until you delete them.` : ""}`,
+    off: `${channel === "email" ? "Canon looks at new mail to note who answered you, and keeps no email's text" : `Canon reads nothing from this ${WHAT[channel].place}`}.${intake.hasRead ? ` It keeps ${kept} read before, until you delete them.` : ""}`,
     reading: `On since ${day(intake.consentAt)}. ${sentence(intake.progress?.detail ?? "Starting…")} This takes an hour or two; the background tray, lower right, shows how far it got.`,
     stopped: `On since ${day(intake.consentAt)}. ${intake.progress?.detail ?? ""}`,
     on: `On since ${day(intake.consentAt)} · last read ${formatRelativeTime(intake.syncedAt ?? intake.backfilledAt ?? undefined)} · ${kept} read.`,

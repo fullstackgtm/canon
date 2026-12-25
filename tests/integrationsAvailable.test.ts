@@ -4,14 +4,14 @@ import { INTEGRATIONS_AVAILABLE, integrationsAvailable, isSelfHost, moduleRuntim
 
 test("vendor features stay off until every required key is present and expose only booleans", () => {
   assert.deepEqual(integrationsAvailable({}), {
-    billing: false, chatgpt: false, claude: false, openrouter: false, treg: false, unipile: false,
+    billing: false, chatgpt: false, claude: false, openrouter: false, treg: false, unipile: false, ownMailbox: false,
     dialer: false, salesforce: false, email: false, emailLog: false, scrapingbee: false, jev: false,
     metronome: false, pi: false, recipeRuntime: false, recordService: false,
   });
   for (const feature of Object.keys(INTEGRATIONS_AVAILABLE) as IntegrationFeature[]) {
     const definition = INTEGRATIONS_AVAILABLE[feature];
     const env: Record<string, string> = Object.fromEntries(definition.keys.map((key) => [key, "secret-never-returned"]));
-    if (feature === "pi") env.CANON_PI_RESEARCH_ENABLED = "true";
+    if ("flag" in definition) env[definition.flag] = definition.value;
     assert.equal(integrationsAvailable(env)[feature], true, feature);
     for (const key of definition.keys) {
       assert.equal(integrationsAvailable({ ...env, [key]: "  " })[feature], false, `${feature} without ${key}`);

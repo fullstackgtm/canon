@@ -22,6 +22,8 @@ crons.interval("ensure unipile webhooks", { hours: 24 }, internal.linkedinAction
 crons.interval("refresh linkedin sender feeds", { minutes: 15 }, internal.linkedinFeeds.refreshSenders, {});
 // Conversation intake: re-read each opted-in account's chats, in case a webhook was missed (convex/conversations.ts).
 crons.interval("reconcile linkedin conversation intake", { hours: 24 }, internal.conversations.reconcile, {});
+// People's own mailboxes on a self-hosted install: read what arrived (convex/ownMailbox.ts).
+crons.interval("read own mailboxes", { minutes: 1 }, internal.ownMailbox.sweep, {});
 // Mailboxes and ChatGPT plans that stopped unnoticed (convex/connectionStops.ts).
 crons.interval("find stopped mailboxes", { hours: 24 }, internal.emailAccounts.sweepStopped, {});
 crons.interval("find stopped ChatGPT plans", { hours: 24 }, internal.chatgptAuth.sweepStopped, {});

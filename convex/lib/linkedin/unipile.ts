@@ -57,7 +57,7 @@ export async function inThread<T>(replyTo: string | null, post: (replyTo: string
 export const mailRefused = (cause: unknown): boolean => cause instanceof UnipileError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 409;
 
 /** An email's people in copy and files, as `POST /emails` and `POST /drafts` take them: cc as one JSON field, each file its own part. */
-type MailExtras = { cc?: readonly string[]; files?: ReadonlyArray<{ name: string; blob: Blob }> };
+type MailExtras = { cc?: readonly string[]; files?: ReadonlyArray<{ name: string; blob: Blob; /** Where Canon stores it, for a transport that reads it there. */ storageId?: string }> };
 function appendExtras(form: FormData, { cc = [], files = [] }: MailExtras) {
   if (cc.length) form.append("cc", JSON.stringify(cc.map((identifier) => ({ identifier }))));
   for (const file of files) form.append("attachments", file.blob, file.name);

@@ -6134,13 +6134,15 @@ export default defineSchema({
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
     .index("by_conversationId_and_contactId", ["conversationId", "contactId"]),
 
-  // A Gmail or Outlook account a user linked through Unipile's hosted login (docs/gmail-sending.md).
-  // Canon stores only Unipile's account id; only the owner sends from it.
+  // A mailbox a user linked (docs/gmail-sending.md): Gmail or Outlook through Unipile's hosted login, where Canon
+  // stores only Unipile's account id, or on a self-hosted install their own with an app password, where
+  // `unipileAccountId` is Canon's own id (lib/email/ownMailbox.ts isOwnMailbox) and `mailboxCredentials` holds the
+  // rest. Only the owner sends from it.
   emailAccounts: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),
     unipileAccountId: v.string(),
-    provider: v.union(v.literal("google"), v.literal("microsoft")),
+    provider: v.union(v.literal("google"), v.literal("microsoft"), v.literal("imap")),
     address: v.string(),
     displayName: v.optional(v.string()),
     status: v.union(v.literal("ok"), v.literal("credentials"), v.literal("paused"), v.literal("disconnected")),
@@ -6166,6 +6168,31 @@ export default defineSchema({
     .index("by_unipileAccountId", ["unipileAccountId"])
     .index("by_status", ["status"]),
 
+  // How Canon signs in to a person's own mailbox (convex/ownMailbox.ts), and how far it has read the inbox: every
+  // email up to `lastUid`. `nextAt` is when it reads again, moved past the longest read while one runs. Deleted when
+  // the mailbox is unlinked. No function returns the password, encrypted or not, to a browser.
+  mailboxCredentials: defineTable({
+    orgId: v.id("organizations"),
+    accountId: v.id("emailAccounts"),
+    imapHost: v.string(),
+    smtpHost: v.string(),
+    smtpPort: v.union(v.literal(465), v.literal(587)),
+    password: sealedV,
+    uidValidity: v.string(),
+    lastUid: v.number(),
+    // The same for its Sent folder, where it has one.
+    sent: v.optional(v.object({ uidValidity: v.string(), lastUid: v.number() })),
+    nextAt: v.number(),
+    // When it was last linked. A read that began before that, with the old password, changes nothing here.
+    linkedAt: v.number(),
+    // Reads that failed in a row, and tries at the first email after `lastUid`.
+    failures: v.number(),
+    tries: v.number(),
+  })
+    .index("by_accountId", ["accountId"])
+    .index("by_orgId", ["orgId"])
+    .index("by_nextAt", ["nextAt"]),
+
   // The one record that a connection needs a person (lib/connectionStops.ts): a member's mailbox or ChatGPT plan, or the
   // workspace's HubSpot or Salesforce. One row per connection, kept once it works again: `toldAt` limits how often the
   // bell speaks.
@@ -6178,7 +6205,7 @@ export default defineSchema({
     ref: v.string(),
     // A mailbox's address and provider.
     address: v.optional(v.string()),
-    provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))),
+    provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"), v.literal("imap"))),
     // The provider may recover by itself, so a person hears of it only when it has not after a day.
     passing: v.optional(v.boolean()),
     // What came in before this is here.
@@ -6240,6 +6267,8 @@ export default defineSchema({
     providerId: v.optional(v.string()),
     /** The Message-ID of the email this send became, once the mailbox tells Canon of it (lib/email/canonSends.ts). */
     messageId: v.optional(v.string()),
+    /** From a person's own mailbox: a hash of the email, so one that may have gone isn't sent twice (emailAccounts.claimSend). */
+    textKey: v.optional(v.string()),
     at: v.number(),
     /** Who was in copy. */
     cc: v.optional(v.array(v.string())),
@@ -6249,6 +6278,7 @@ export default defineSchema({
   })
     .index("by_accountId_and_at", ["accountId", "at"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
+    .index("by_accountId_textKey_state", ["accountId", "textKey", "state"])
     .index("by_orgId_onDeal_dealId_state", ["orgId", "onDeal.dealId", "state"]),
 
   // A PDF a member attached to an email on a deal (convex/dealEmails.ts). `dealId` is the deal's stream: only people who

@@ -5,14 +5,15 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { usePathname } from "next/navigation";
 import { api } from "../../convex/_generated/api";
-import { ACTION_INTEGRATIONS, INTEGRATIONS_AVAILABLE, integrationNeeds, type IntegrationFeature } from "../../convex/lib/integrationsAvailable.ts";
+import { ACTION_INTEGRATIONS, INTEGRATIONS_AVAILABLE, integrationNeeds, MAILBOX_FEATURES, type IntegrationFeature } from "../../convex/lib/integrationsAvailable.ts";
 import { ACTION_CAPABILITIES } from "../../convex/lib/providers/registry.ts";
 import type { ProviderCapability } from "../../modules/kernel/providers.ts";
 
 const subscribe = () => () => {};
 
-export function useIntegrationAvailable(feature: IntegrationFeature): boolean {
-  return useQuery(api.integrationsAvailable.status)?.[feature] === true;
+export function useIntegrationAvailable(feature: IntegrationRequirement): boolean {
+  const available = useQuery(api.integrationsAvailable.status);
+  return (typeof feature === "string" ? [feature] : feature).some((key) => available?.[key] === true);
 }
 
 /** Whether to name server settings: only to someone who may be running this install. */
@@ -27,7 +28,7 @@ export function IntegrationGate({ feature, children, note = false, otherwise = n
   const showKeys = useShowKeys();
   if (!hydrated || !available) return null;
   const features = typeof feature === "string" ? [feature] : feature;
-  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off here.{showKeys && ` ${features.map(integrationNeeds).join(" or ")}.`}</p> : otherwise;
+  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off here.{showKeys && ` ${features.filter((key) => key !== "ownMailbox").map(integrationNeeds).join(" or ")}.`}</p> : otherwise;
   return children;
 }
 
@@ -36,7 +37,7 @@ const ROUTES: readonly [string, IntegrationRequirement][] = [
   ["/dashboard/settings/email-logging", "emailLog"],
   ["/dashboard/integrations/chatgpt", "chatgpt"],
   ["/dashboard/integrations/claude", "claude"],
-  ["/dashboard/integrations/gmail", "unipile"],
+  ["/dashboard/integrations/gmail", MAILBOX_FEATURES],
   ["/dashboard/integrations/linkedin", "unipile"],
   ["/dashboard/integrations/dialer", "dialer"],
   ["/dashboard/m/dialer", "dialer"],
@@ -57,7 +58,7 @@ export function IntegrationReport() {
   return <section className="mt-6 border border-border p-4" aria-label="Deployment integrations">
     <h2 className="mb-3 font-medium">Deployment integrations</h2>
     <dl className="space-y-2 text-sm">
-      {(Object.keys(INTEGRATIONS_AVAILABLE) as IntegrationFeature[]).map((feature) => <div key={feature} className="flex flex-wrap justify-between gap-x-4">
+      {(Object.keys(INTEGRATIONS_AVAILABLE) as IntegrationFeature[]).filter((feature) => feature !== "ownMailbox" || available[feature]).map((feature) => <div key={feature} className="flex flex-wrap justify-between gap-x-4">
         <dt>{INTEGRATIONS_AVAILABLE[feature].label}</dt>
         <dd className="text-muted-foreground">{available[feature] ? "On" : showKeys ? `Off. ${integrationNeeds(feature)}` : "Off"}</dd>
       </div>)}

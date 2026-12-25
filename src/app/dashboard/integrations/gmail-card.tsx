@@ -2,21 +2,24 @@
 
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
-import { RefreshCw, Unplug } from "lucide-react";
+import { Mail, RefreshCw, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
-import { LinkMailboxButtons, useLinkMailbox } from "@/components/crm/link-mailbox";
+import { LinkMailbox, mailProgram, useLinkMailbox } from "@/components/crm/link-mailbox";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 
 const STATUS_LABEL = { ok: "Linked", credentials: "Needs sign-in", paused: "Paused", disconnected: "Unlinked" } as const;
 
-/** Gmail and Outlook: the user's own Google and Microsoft accounts, linked through Unipile's hosted login, to send email to contacts from. */
+/** The user's own mailboxes, to send email to contacts from: linked through Unipile's hosted login, or on a self-hosted install with an app password. */
 export function GmailControls() {
   const mine = useQuery(api.emailAccounts.mine);
   const disconnect = useMutation(api.emailAccounts.disconnect);
   const [working, setBusy] = useState(false);
   const { busy: linking, link } = useLinkMailbox();
   const busy = working || linking;
+  /** The mailbox whose app password is being entered again. */
+  const [again, setAgain] = useState<string>();
+  const [adding, setAdding] = useState(false);
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -43,14 +46,14 @@ export function GmailControls() {
               <div className="text-sm">
                 <div className="font-medium">{account.address}</div>
                 <div className="text-xs text-muted-foreground">
-                  {account.provider === "microsoft" ? "Outlook" : "Gmail"} · {STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
+                  {account.provider === "imap" ? "Your own mail server" : mailProgram(account.provider)} · {STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
                 </div>
                 {account.statusReason && <div className="text-xs text-amber-600 dark:text-amber-400">{account.statusReason}</div>}
               </div>
               <div className="flex gap-2">
                 {account.status !== "ok" && (
-                  <button type="button" disabled={busy} onClick={() => link(account.provider)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
-                    <RefreshCw className="h-4 w-4" /> Sign in again
+                  <button type="button" disabled={busy} onClick={() => (mine.link === "password" || account.own || account.provider === "imap" ? setAgain(account.address) : link(account.provider))} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
+                    <RefreshCw className="h-4 w-4" /> {mine.link === "password" || account.own ? "Link again" : "Sign in again"}
                   </button>
                 )}
                 <button
@@ -64,7 +67,9 @@ export function GmailControls() {
               </div>
             </div>
           ))}
-          <LinkMailboxButtons disabled={busy} />
+          {mine.link === "password" && mine.accounts.length > 0 && !again && !adding ? (
+            <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted"><Mail className="h-4 w-4" /> Link another mailbox</button>
+          ) : <LinkMailbox disabled={busy} address={again} onLinked={() => { setAgain(undefined); setAdding(false); }} />}
         </div>
       )}
     </div>

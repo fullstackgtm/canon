@@ -22,7 +22,7 @@ function words(stop: Stop): { title: string; detail: string } {
     return { title: `Some mail to ${address} was not read`, detail: `Canon could not read what arrived ${from === to ? `on ${from}` : `from ${from} to ${to}`}. Check your mailbox for replies from those days.` };
   }
   const since = day(stop.since);
-  if (kind === "mailbox") return { title: `${stop.provider === "microsoft" ? "Outlook" : "Gmail"} needs you to sign in again`, detail: `Canon has not read ${address} since ${since}. Replies that arrived since then are not on this page yet.` };
+  if (kind === "mailbox") return { title: `${{ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" }[stop.provider ?? "google"]} needs you to sign in again`, detail: `Canon has not read ${address} since ${since}. Replies that arrived since then are not on this page yet.` };
   if (kind === "chatgpt") return { title: "ChatGPT needs you to sign in again", detail: `Your plan stopped on ${since}. Until you sign in again Canon can’t draft, research or read your conversations for you.` };
   return stop.canFix
     ? { title: `${NAME[kind]} needs a new sign-in`, detail: `It no longer lets Canon in. Changes made there since ${since} may be missing here.` }
@@ -41,7 +41,8 @@ export function StoppedConnections() {
     if (!stop.canFix || mine.preview) return null;
     if (missed) return <button type="button" className="view-action shrink-0 bg-background" disabled={busy}
       onClick={() => void run((client) => client.mutation(api.connectionStops.dismissMissed, { id: stop.id, to: missed.to }), () => undefined, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); })}>Got it</button>;
-    if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider ?? "google")}>Sign in again</button>;
+    if (stop.ownMailbox) return <Link className="view-action view-action-primary shrink-0" href="/dashboard/integrations/gmail">Link again</Link>;
+    if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider === "microsoft" ? "microsoft" : "google")}>Sign in again</button>;
     return <Link className="view-action view-action-primary shrink-0" href={`/dashboard/integrations/${stop.kind}`}>Sign in again</Link>;
   };
   return (

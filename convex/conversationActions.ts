@@ -20,6 +20,7 @@ import { isOurSide, teamOf, type Team } from "./lib/calls/suggestions";
 import { intakeMailOf, mailVerdict, type IntakeMail, type MailPerson } from "./lib/conversations/email";
 import { contactBySlug, slugOf } from "./lib/conversations/intake";
 import { MESSAGE_TEXT_MAX } from "./lib/linkedin/inbound";
+import { mailTransport } from "./lib/email/transport";
 import { createUnipileClient, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { twinFetch } from "./lib/twins";
 
@@ -233,21 +234,33 @@ export const ingestEmail = internalAction({
   },
 });
 
+/** Mail just read from a person's own mailbox (convex/ownMailbox.ts), stored as `ingestEmail` does when its owner turned reading on. */
+export async function ingestRaw(ctx: ActionCtx, unipileAccountId: string, raws: readonly unknown[]): Promise<void> {
+  const account = raws.length ? await ctx.runQuery(internal.conversations.emailIntakeAccount, { unipileAccountId }) : null;
+  if (!account) return;
+  try {
+    await ingestMails(ctx, account, await teamOfOrg(ctx, account.orgId), raws.flatMap((raw) => intakeMailOf(raw, account.address) ?? []), true);
+  } catch (cause) {
+    console.warn(`Email intake failed for one read; the daily reconcile reads it again: ${cause instanceof Error ? cause.message : "unknown error"}`);
+  }
+}
+
 /** One step of an inbox's read: a page of its mail since the pass began, then the next step is scheduled. */
 export const backfillEmail = internalAction({
   args: { accountId: v.id("emailAccounts") },
   handler: async (ctx, args) => {
     const state: BackfillStep = await ctx.runQuery(internal.conversations.backfillState, args);
     const env = unipileEnv();
+    const client = state.run ? mailTransport(ctx, state.unipileAccountId, () => (env ? createUnipileClient({ ...env, fetchImpl: twinFetch }) : null)) : null;
     // The seeded local stand-in has no mailbox to read.
-    if (!state.run || state.channel !== "email" || !env || state.unipileAccountId.startsWith("local-")) {
-      const error = !env ? "Gmail isn't set up on this deployment." : state.run && state.unipileAccountId.startsWith("local-") ? "This local stand-in inbox has no mail to read." : undefined;
+    if (!state.run || state.channel !== "email" || !client || state.unipileAccountId.startsWith("local-")) {
+      const error = state.run && !client ? "Gmail isn't set up on this deployment." : state.run && state.unipileAccountId.startsWith("local-") ? "This local stand-in inbox has no mail to read." : undefined;
       await ctx.runMutation(internal.conversations.backfillAdvance, { accountId: args.accountId, since: 0, cursor: null, stop: true, ...(error ? { error } : {}) });
       return;
     }
     const step = { accountId: args.accountId, since: state.since };
     try {
-      const page = await createUnipileClient({ ...env, fetchImpl: twinFetch }).listEmails(state.unipileAccountId, { afterMs: state.since, limit: MAILS_PER_STEP, ...(state.cursor ? { cursor: state.cursor } : {}) });
+      const page = await client.listEmails(state.unipileAccountId, { afterMs: state.since, limit: MAILS_PER_STEP, ...(state.cursor ? { cursor: state.cursor } : {}) });
       const mails = page.items.flatMap((raw) => intakeMailOf(raw, state.account.address) ?? []);
       const read = await ingestMails(ctx, state.account, await teamOfOrg(ctx, state.account.orgId), mails, false);
       const reachedAt = mails.length ? Math.min(...mails.map((m) => m.at)) : undefined;

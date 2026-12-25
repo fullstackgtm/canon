@@ -1352,7 +1352,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
         <form className="border border-border bg-background text-sm" onSubmit={(e) => { e.preventDefault(); save(); }}>
           <div className={row}>
             <span className={rowLabel}>From</span>
-            {sender ? <span>{sender.address}</span> : <Link href="/dashboard/integrations?selected=gmail" className={linkBtn}>Link Gmail to send</Link>}
+            {sender ? <span>{sender.address}</span> : <Link href="/dashboard/integrations?selected=gmail" className={linkBtn}>Link a mailbox to send</Link>}
           </div>
           <div className={row}>
             <span className={rowLabel}>To</span>
@@ -1387,7 +1387,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
                     </button>
                   ),
                   "kernel.saveGmailDraft": (o) => (
-                    <button type="button" disabled={busy || o.disabled} className={linkBtn} title={d!.subject ? `Saves it in ${sender!.address} drafts to finish, or schedule, from Gmail` : "Add a subject first"}
+                    <button type="button" disabled={busy || o.disabled} className={linkBtn} title={d!.subject ? `Saves it in ${sender!.address} drafts to finish${sender!.provider === "google" ? ", or schedule, from Gmail" : " there"}` : "Add a subject first"}
                       onClick={() => void run((client) => client.action(api.emailActions.draftToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: signed(draftBody, sender!.signature), deal: { id: data.streamId } }), `Saved to ${sender!.address} drafts`)}>
                       {o.label}
                     </button>
@@ -1404,7 +1404,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
         {d && (
           <p className="flex flex-wrap gap-x-2 text-xs">
             {byLine}
-            {scheduleNote && <span className="text-muted-foreground">· To schedule a send, save to Gmail drafts, then choose Schedule send in Gmail.</span>}
+            {scheduleNote && sender?.provider === "google" && <span className="text-muted-foreground">· To schedule a send, save to Gmail drafts, then choose Schedule send in Gmail.</span>}
           </p>
         )}
         {d && !editing && <DraftChecks draft={d} pointOfView={data.pointOfView} />}

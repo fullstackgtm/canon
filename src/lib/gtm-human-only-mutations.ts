@@ -28,6 +28,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.automations.rotateWebhookSecret": "the person setting up the sender must receive the replacement webhook secret",
   "api.audiences.disconnectSequencer": "removing a sequencer key cuts off campaign access for the workspace",
   "api.billing.openPortal": "the portal URL grants access to payment methods and subscriptions",
+  "api.ownMailboxActions.link": "a person types the password of their own mailbox",
   "api.chatgptAuth.disconnect": "only the plan owner withdraws access to their ChatGPT plan",
   "api.chatgptAuthActions.start": "the plan owner must sign in and authorize their ChatGPT subscription",
   "api.credits.buy": "a person authorizes the purchase at checkout",

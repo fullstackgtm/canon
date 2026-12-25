@@ -172,7 +172,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     },
     "next/link": { default: ({ children }: { children: ReactNode }) => children },
     // The viewer has ChatGPT connected, so research starts without the credit confirmation.
-    "convex/react": { useQuery: (query: unknown) => query === "icpsInterface.list" ? { icps: savedIcps } : query === "chatgptAuth.status" ? { status: "connected" } : { accounts: [{ _id: "mail", status: "ok", address: "sender@example.com" }] } },
+    "convex/react": { useQuery: (query: unknown) => query === "icpsInterface.list" ? { icps: savedIcps } : query === "chatgptAuth.status" ? { status: "connected" } : { accounts: [{ _id: "mail", status: "ok", provider: "google", address: "sender@example.com" }] } },
     "../../../convex/_generated/api": { api: { icpsInterface: { list: "icpsInterface.list" }, chatgptAuth: { status: "chatgptAuth.status" }, credits: { summary: "credits.summary" }, dealStateActions: {}, dealPlays: { get: "get", dismissItem: "dismiss" }, dealPlayActions: {}, dealPlayKeeper: {}, records: { upsert: "upsert" }, dealCommittee: { setRole: "role" }, emailActions: {}, emailAccounts: {}, linkedin: {} } },
     "../../../convex/lib/committee": committee,
     "../../../convex/lib/plays/model": model,

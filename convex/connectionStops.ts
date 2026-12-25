@@ -10,6 +10,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { CONNECTION_SOURCE } from "./lib/approvalNotice";
 import { can } from "./lib/capabilities";
 import { ownStops, QUIET_MS, stopOf, stopped } from "./lib/connectionStops";
+import { isOwnMailbox } from "./lib/email/ownMailbox";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { NOTIFY_MAX, noticeRecipient, writeNotice } from "./lib/notifications";
 import { zoneOf } from "./lib/timeZone";
@@ -24,7 +25,7 @@ async function integrationManagers(ctx: QueryCtx, orgId: Id<"organizations">) {
   return (await workspaceMembers(ctx, orgId)).filter((u) => can({ ...u, capabilities: own.get(u.role) }, "integrations.manage"));
 }
 
-const mailName = (row: Stop) => (row.provider === "microsoft" ? "Outlook" : "Gmail");
+const mailName = (row: Stop) => ({ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" })[row.provider ?? "google"];
 
 /** What stopped, since when and what is missing because of it. */
 function words(row: Stop, day: string): { subject: string; message: string } {
@@ -83,8 +84,13 @@ export const open = query({
     // An admin previewing a member sees what that member would.
     const manages = managers.some((u) => u.id === userId);
     const fixers = manages ? [] : managers.slice(0, PEOPLE_NAMED).map((u) => u.name || u.email);
+    // Linked with an app password, so it is linked again on its page (convex/ownMailbox.ts).
+    const passwords = new Set((await Promise.all(own.map(async (r) => {
+      const id = r.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", r.ref) : null;
+      return id && isOwnMailbox((await ctx.db.get(id))?.unipileAccountId ?? "") ? [r.ref] : [];
+    }))).flat());
     return rows.flatMap((r) => {
-      const said = { id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
+      const said = { ownMailbox: passwords.has(r.ref), id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
       return [
         ...(r.endedAt === undefined ? [{ ...said, shown: r.shownAt !== undefined, missed: null }] : []),
         ...(r.lost ?? []).filter((days) => !days.seen).map(({ from, to }) => ({ ...said, shown: true, missed: { from, to } })),
