@@ -668,8 +668,27 @@ export default defineSchema({
     createdBy: v.id("users"), createdAt: v.number(),
   }).index("by_publicId", ["publicId"]).index("by_orgId_moduleId_formKey", ["orgId", "moduleId", "formKey"]),
 
+  // Enquiries from a workspace's own website forms, until someone answers them (convex/enquiries.ts). It points at the
+  // submission, which alone holds what the person wrote, and at the lead or person it landed on.
+  enquiries: defineTable({
+    orgId: v.id("organizations"),
+    submission: v.string(),
+    formKey: v.string(),
+    state: v.union(v.literal("waiting"), v.literal("answered"), v.literal("set_aside")),
+    receivedAt: v.number(),
+    leadId: v.optional(v.string()),
+    contactId: v.optional(v.string()),
+    assignee: v.optional(v.id("users")),
+    closedAt: v.optional(v.number()),
+    closedBy: v.optional(v.id("users")),
+  }).index("by_orgId_and_state", ["orgId", "state"]).index("by_orgId_and_assignee_and_state", ["orgId", "assignee", "state"])
+    .index("by_orgId_and_contactId", ["orgId", "contactId"]).index("by_orgId_and_leadId", ["orgId", "leadId"])
+    .index("by_orgId_and_submission", ["orgId", "submission"]),
+
   moduleRateLimits: defineTable({
     key: v.string(), windowStart: v.number(), count: v.number(), expiresAt: v.number(),
+    // The lead a form submission created, for the same address submitting again within minutes (lib/modules/intake.ts).
+    leadId: v.optional(v.string()),
     notice: v.optional(v.object({ cause: v.string(), ids: v.array(v.id("notifications")) })),
   }).index("by_key", ["key"]).index("by_expiresAt", ["expiresAt"]),
 

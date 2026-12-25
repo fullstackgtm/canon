@@ -19,7 +19,7 @@ import { dealsOfCompany } from "./deals";
 import { callerClient, requireCaller } from "./records";
 import { hiddenFields, isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
-import { edgeStore, peopleOfCompany, rowsById } from "./associations";
+import { edgeStore, mergedRecords, peopleOfCompany, rowsById } from "./associations";
 import { survivorOf } from "./canon";
 import { registerIdOf, registerStreamOf } from "./objects";
 import { undoRemoved } from "./lib/importUndo";
@@ -99,7 +99,14 @@ export async function currentContact(ctx: QueryCtx, orgId: Id<"organizations">, 
     ? await registerIdOf(ctx, survivor, "contact") : null;
 }
 
-async function archivedContact(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) {
+/** Every register id that names this person: their own, and those of the people merged into them. */
+export async function contactNames(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string): Promise<string[]> {
+  const names = [contactId], root = await registerStreamOf(ctx, orgId, "contact", contactId);
+  if (root) for await (const child of mergedRecords(ctx, orgId, root)) names.push(...[await registerIdOf(ctx, child, "contact")].flatMap((id) => id ?? []));
+  return names;
+}
+
+export async function archivedContact(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) {
   const stream = await registerStreamOf(ctx, orgId, "contact", contactId);
   if (!stream) return false;
   const entry = await ctx.db.query("ledgerEntries").withIndex("by_streamId_kind_version", (q) =>

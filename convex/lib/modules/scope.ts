@@ -140,7 +140,13 @@ async function deleteModuleDoc(ctx: MutationCtx, source: ModuleSourceState, id: 
   const row = await moduleRowBefore(ctx, id);
   if (row) { if (maintenance !== TRUSTED_MAINTENANCE) await assertModuleDefinitionWrite({ db }, row); await assertSq1ProjectionChange({ db }, row, null); }
   if (!row) return writeModuleState(ctx, source, { kind: "metadata" }, () => db.delete(id));
-  return writeModuleState(ctx, source, { kind: "doc", before: row, value: null }, () => db.delete(id));
+  return writeModuleState(ctx, source, { kind: "doc", before: row, value: null }, async () => {
+    // A deleted form submission waits for nobody (lib/enquiries.ts).
+    const waits = row.moduleId === "@canon/inbound" && row.collection === "submissions"
+      ? await db.query("enquiries").withIndex("by_orgId_and_submission", (q) => q.eq("orgId", row.orgId).eq("submission", row.key)).unique() : null;
+    if (waits) await db.delete(waits._id);
+    await db.delete(id);
+  });
 }
 
 export async function sq1ProjectionDoc(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations">, moduleId: string, collection: string, key: string) {
@@ -3999,12 +4005,22 @@ export async function unseedDocs(ctx: MutationCtx, scope: ModuleScope, collectio
     moduleWritable(scope.manifest, collection);
     if (await interfaceOwner(ctx, scope.orgId, scope.moduleId)) refuse("Synthetic cleanup cannot change an owning package. Use its declared editing calls.");
     const rows = await ctx.db.query("moduleDocs").withIndex("by_orgId_moduleId_collection_key", (q) => q.eq("orgId", scope.orgId).eq("moduleId", scope.moduleId).eq("collection", collection).gte("key", prefix).lt("key", `${prefix}\uffff`)).take(max);
-    for (const r of rows) {
-      await deleteModuleDoc(writeCtx(ctx), source, r._id, TRUSTED_MAINTENANCE);
-      await providedCollectionChanged(ctx, scope.orgId, scope.manifest, collection, r.data, null);
-      if (projectedCollections(scope.manifest).has(collection)) await markDirty(ctx, scope.orgId, scope.moduleId, scope.manifest, REPORT_JOB, `${collection}|${r.key}`);
-    }
+    for (const r of rows) await removeDoc(ctx, scope, source, r);
     return rows.length;
+  });
+}
+
+async function removeDoc(ctx: MutationCtx, scope: ModuleScope, source: ModuleSourceState, r: Doc<"moduleDocs">) {
+  await deleteModuleDoc(writeCtx(ctx), source, r._id, TRUSTED_MAINTENANCE);
+  await providedCollectionChanged(ctx, scope.orgId, scope.manifest, r.collection, r.data, null);
+  if (projectedCollections(scope.manifest).has(r.collection)) await markDirty(ctx, scope.orgId, scope.moduleId, scope.manifest, REPORT_JOB, `${r.collection}|${r.key}`);
+}
+
+/** Delete one doc because the person it is about is erased: no op or audit row, so it needs nothing of the installed version. */
+export async function eraseDoc(ctx: MutationCtx, scope: ModuleScope, collection: string, key: string): Promise<void> {
+  await withModulePublication(ctx, async () => {
+    const row = await sq1ProjectionDoc(ctx, scope.orgId, scope.moduleId, collection, key);
+    if (row) await removeDoc(ctx, scope, scopeModuleSource(scope), row);
   });
 }
 

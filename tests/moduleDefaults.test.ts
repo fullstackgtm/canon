@@ -656,7 +656,7 @@ test("Browse hides catalog-only modules, gates new installs, and leaves installe
 });
 
 
-test("Inbound same-version upgrades preserve forms and submissions through the generic owner and index backfill", async () => {
+test("Inbound upgrades preserve forms and submissions through the generic owner and index backfill", async () => {
   const old = JSON.parse(readFileSync("tests/fixtures/modules/inbound/pre-review.module.json", "utf8"));
   const current = originalExamples.inbound;
   const catalog = { inbound: example(old, "a") };
@@ -684,7 +684,7 @@ test("Inbound same-version upgrades preserve forms and submissions through the g
   const oldData = { formKey: "contact", answers: JSON.stringify(input.answers), utm: "{}", hidden: "{}", outcome: "received", receivedAt: 123, ipHash: "hash", userAgent: "old" };
   const oldId = await h.db.insert("moduleDocs", { orgId: "org", moduleId: old.id, collection: "submissions", key: "old", version: 1, createdAt: 1, updatedAt: 1, data: oldData });
   catalog.inbound = current;
-  assert.deepEqual(plain((await h.run("installed")).modules[0].availableUpdate), { source: "canon:inbound", version: old.version });
+  assert.deepEqual(plain((await h.run("installed")).modules[0].availableUpdate), { source: "canon:inbound", version: JSON.parse(current.manifest).version });
   await h.run("sweep"); await h.drain();
   assert.equal((await h.rows("modulePackages"))[0].source.sha, "a".repeat(64), "the sweep leaves manually installed non-default modules alone");
   const update = await h.run("previewInstall", { source: "canon:inbound" });

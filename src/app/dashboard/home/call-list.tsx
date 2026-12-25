@@ -35,19 +35,22 @@ import { YourAccounts, type YourAccountsState } from "./your-accounts";
 const FIRST = 5;
 const FIRST_SILENT = 3;
 
+/** Who already stands above, under the enquiries from the website. */
+type Enquired = ReadonlyArray<{ contactId: string | null }>;
+
 const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
 
 /** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the viewer's own accounts to start, the buyers who replied (convex/buyerReplies.ts) and the people who never answered an email (convex/unanswered.ts). It needs no AI plan. */
-export function CallList(props: { deals?: string; people?: string; accounts?: YourAccountsState }) {
+export function CallList(props: { deals?: string; people?: string; accounts?: YourAccountsState; enquired: Enquired }) {
   return <WhoFirst key={useViewerSnapshot().mine.scope} {...props} />;
 }
 
-function WhoFirst({ deals, people, accounts }: { deals?: string; people?: string; accounts?: YourAccountsState }) {
+function WhoFirst({ deals, people, accounts, enquired }: { deals?: string; people?: string; accounts?: YourAccountsState; enquired: Enquired }) {
   const { mine } = useViewerSnapshot();
   const replies = useReplies();
   const unanswered = useUnanswered();
-  const first = homeOrder({ replies: replies.rows, unanswered: unanswered.rows, accounts: accounts?.list?.rows });
-  const emails: Emails = { replies, unanswered: { ...unanswered, rows: first.unanswered } };
+  const first = homeOrder({ replies: replies.rows, enquiries: enquired, unanswered: unanswered.rows, accounts: accounts?.list?.rows });
+  const emails: Emails = { enquired, replies, unanswered: { ...unanswered, rows: first.unanswered } };
   const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
   const seesDeals = reads("deal", "isClosed");
   const href = (seesDeals && deals) || people;
@@ -58,17 +61,17 @@ function WhoFirst({ deals, people, accounts }: { deals?: string; people?: string
   </>;
 }
 
-type Emails = { replies: ReturnType<typeof useReplies>; unanswered: ReturnType<typeof useUnanswered> };
+type Emails = { enquired: Enquired; replies: ReturnType<typeof useReplies>; unanswered: ReturnType<typeof useUnanswered> };
 
 /** Home for someone with no call list still says who replied and who never did. */
-function OnlyEmails({ replies, unanswered }: Emails) {
+function OnlyEmails({ replies, unanswered }: Omit<Emails, "enquired">) {
   return <>
     <BuyerReplies replies={replies} heading="They replied" />
     <Unanswered unanswered={unanswered} />
   </>;
 }
 
-function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { replies, unanswered } }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean; hasAccounts: boolean; emails: Emails }) {
+function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enquired, replies, unanswered } }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean; hasAccounts: boolean; emails: Emails }) {
   const session = useViewerSession();
   const today = useLocalDay();
   const labels = useObjectLabels();
@@ -92,7 +95,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
   }, [notIn, load]);
 
   if (!description?.readable || list === null) return <OnlyEmails replies={replies} unanswered={unanswered} />;
-  const { unanswered: silent, calls: toCall } = homeOrder({ replies: replies.rows, unanswered: unanswered.rows, calls: list?.rows });
+  const { unanswered: silent, calls: toCall } = homeOrder({ replies: replies.rows, enquiries: enquired, unanswered: unanswered.rows, calls: list?.rows });
   // With nobody to call, their own accounts above are the next step, not adding records.
   if (hasAccounts && list && !list.rows.length && !replies.rows.length && !replies.failed && !silent.length && !unanswered.failed && !failed) return null;
   const plural = description.pluralLabel.toLowerCase();

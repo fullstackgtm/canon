@@ -27,6 +27,8 @@ import type { ActionRef, ActionWhen, CallResult, Column, ColumnTone, ComponentNa
 import { blockedId, formArguments, eachItems, expandColumns, nodeShows, rowsOfValue } from "../../../modules/kernel/document";
 import { coreOf, mapFieldSpecAt, withFieldChoices, mustTick, startWithin, type FieldSpec, type Widget } from "../../../modules/kernel/schema";
 import { LoadingRows } from "@/components/dashboard";
+import { SubmissionEnquiry } from "@/components/crm/enquiries";
+import { FormsNotOpen } from "@/components/crm/website-form";
 import { DateInput } from "@/components/ui/date-input";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -488,7 +490,7 @@ function formValueOf(data: Ready["data"], loadedDocs: Record<string, Doc>, value
   return (e: FormExpr, row?: Doc): unknown => {
     if (e !== null && typeof e === "object" && "bind" in e) {
       const doc = binds[e.bind] as Doc | null | undefined;
-      return doc && "data" in doc ? (e.field === "key" ? doc.key : doc.data[e.field]) : undefined;
+      return doc && "data" in doc ? valueAt(doc, e.field) : undefined;
     }
     if (e !== null && typeof e === "object" && "row" in e) return row ? (e.row === "key" ? row.key : valueAt(row, e.row)) : undefined;
     if (e !== null && typeof e === "object" && "today" in e) return today();
@@ -911,7 +913,15 @@ function PublicFormLink({ path }: { path: string }) {
   const copy = useCopyText();
   const origin = useOrigin();
   const url = `${origin}${path}`;
-  return <div className="flex items-center gap-3"><code>{url}</code><button type="button" onClick={() => copy(origin ? url : `${window.location.origin}${path}`)}>Copy</button><a href={path} target="_blank" rel="noreferrer">Open</a></div>;
+  return (
+    <section className="max-w-3xl space-y-2 border border-border bg-card p-4 text-sm">
+      <h2 className="font-medium">Put this link on your website</h2>
+      <p className="text-muted-foreground">Use it for a “Contact us” button. Whoever fills the form in shows on Home.</p>
+      <p className="flex flex-wrap items-center gap-2"><code className="min-w-0 break-all">{url}</code>
+        <button type="button" className={btn} onClick={() => copy(origin ? url : `${window.location.origin}${path}`)}>Copy link</button>
+        <a className={btn} href={path} target="_blank" rel="noreferrer">Open</a></p>
+    </section>
+  );
 }
 
 const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
@@ -988,14 +998,19 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   thread: (n, ctx) => <Thread n={n} ctx={ctx} />,
   approvalChain: (n, ctx) => <ApprovalChain n={n} ctx={ctx} />,
   periodNav: (n, ctx) => <PeriodNav n={n} ctx={ctx} />,
+  enquiry: (n, ctx) => {
+    const doc = ctx.view.data[n.from] as Doc | null;
+    return doc ? <SubmissionEnquiry submission={doc.key} /> : null;
+  },
   formLink: (n, ctx) => {
     const doc = ctx.view.data[n.from] as Doc | null;
+    if (doc?.data.status === "archived") return <p role="status">This form is archived, so its link no longer works.</p>;
     if (doc?.data.status === "live" && ctx.view.module.id === "@canon/inbound" && !["assignee", "candidates"].every(field => ctx.view.ops["submissions.receive"]?.fields.some(f => f.field === field))) return <p role="status">Intake is paused until Inbound is updated on the Recipes page.</p>;
     const publisher = ctx.view.members.find(member => member.id === doc?.data.publishedBy);
     if (doc?.data.status === "live" && (!publisher || publisher.role !== "admin")) return <p role="status">Form paused: its publisher is no longer an active administrator.</p>;
     const id = doc?.data.publicId;
     const path = typeof id === "string" && /^[a-zA-Z0-9_-]{22}$/.test(id) ? `/f/${id}` : null;
-    return path ? <PublicFormLink path={path} /> : null;
+    return <div className="space-y-3"><FormsNotOpen />{path && <PublicFormLink path={path} />}</div>;
   },
   shareLinks: (n, ctx) => {
     const doc = ctx.view.data[n.from] as Doc | null;
@@ -2761,6 +2776,7 @@ function prefill(x: FormPrefill, ctx: Ctx, row?: Doc): { fixed: Record<string, u
 }
 /** A value a form starts from: a text over the page and the row ("{$row.name} (Copy)"), else a form value. */
 function initialValue(e: InitialExpr, ctx: Ctx, row?: Doc): unknown {
+  if (e !== null && typeof e === "object" && "value" in e) return e.value;
   if (e !== null && typeof e === "object" && "text" in e) return renderText(e.text, row ? { ...ctx.text, row } : ctx.text);
   return ctx.formValue(e, row);
 }

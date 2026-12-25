@@ -14,12 +14,16 @@ import { shardOf } from "./lib/objects/write";
 import { subjectKey, type LoggedObservation, type PlannedObservation, type Subject } from "./lib/signals/observations";
 import { eraseContactLog, type ContactLog } from "./lib/signals/contactLog";
 import { eraseConversation, eraseMessageOfKey, readableTexts } from "./lib/conversations/store";
+import { enquiriesOf } from "./lib/enquiries";
+import { forgetSubmission } from "./lib/modules/intake";
 import { touchBodyOf } from "./lib/signals/observationTouches";
 import { deleteFile, seenDeal } from "./lib/email/dealMail";
 
 /** A contact's observations read for its timeline: a few per LinkedIn cadence step, so far more than one contact has. */
 const CONTACT_LOG_READ = 500;
 const ERASE_BATCH = 200;
+/** Each deletes a module doc with its history, so fewer at a time. */
+const ERASE_ENQUIRIES = 25;
 
 /** Append to a subject's log, issuing gap-free `seq`s from its shard's head in this transaction. */
 export async function appendObservations(ctx: MutationCtx, orgId: Id<"organizations">, subject: Subject, source: Doc<"observations">["source"], planned: readonly PlannedObservation[]) {
@@ -180,6 +184,9 @@ export const eraseContact = internalMutation({
     // One row per member who wrote to them.
     const unanswered = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
     for (const row of unanswered) await ctx.db.delete(row._id);
+    // What they wrote in a website form, and that they did.
+    const enquiries = await enquiriesOf(ctx, args.orgId, args.contactId, ERASE_ENQUIRIES);
+    for (const row of enquiries) await forgetSubmission(ctx, row);
     const log = contactLog(ctx, args.orgId);
     // The messages conversation intake read from them go with the observations that point at them.
     for (const row of await log.unerased(args.contactId, ERASE_BATCH)) {
@@ -199,7 +206,7 @@ export const eraseContact = internalMutation({
       left -= await eraseConversation(ctx, link.conversationId, left);
       if (left <= 0) break;
     }
-    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || unanswered.length === ERASE_BATCH || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
+    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || unanswered.length === ERASE_BATCH || enquiries.length === ERASE_ENQUIRIES || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
     return erased;
   },
 });

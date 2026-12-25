@@ -16,6 +16,8 @@ import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
 import { DealsToSettle } from "@/components/crm/deal-review";
 import { HomeFindings } from "@/components/crm/conversation-findings";
+import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
+import { WebsiteFormGoal } from "@/components/crm/website-form";
 import { CallList } from "./call-list";
 import { StoppedConnections } from "./stopped-connections";
 import { DailyBriefs } from "./daily-briefs";
@@ -36,6 +38,7 @@ export default function HomePage() {
   const { sections, tools, home } = useNav();
   const steps = useOnboardingSteps();
   const accounts = useYourAccounts();
+  const enquiries = useEnquiries();
   const { me } = useViewerSnapshot();
   const activity = useQuery(api.activity.background, {});
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
@@ -60,13 +63,14 @@ export default function HomePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           <StoppedConnections />
+          <EnquiryList enquiries={enquiries} heading="From your website" />
           {home && <Meetings />}
           {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
           {home && hrefOf("deals") && <DealsToSettle />}
           {home && <HomeFindings />}
           <DailyImports />
           <DailyBriefs />
-          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} accounts={hrefOf("accounts") ? accounts : undefined} />}
+          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} accounts={hrefOf("accounts") ? accounts : undefined} enquired={enquiries.rows} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
             {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
               <div className="border border-border p-5">
@@ -103,6 +107,7 @@ export default function HomePage() {
                 <Icon className="size-4" />{label}<span className="ml-auto text-xs text-muted-foreground">{item.label}</span>
               </Link>
             ))}
+            <WebsiteFormGoal />
             {hrefOf("deals") && <Link href="/dashboard/revenue" className="flex items-center gap-3 py-3 text-sm hover:underline">
               <Target className="size-4" />See if the quarter will make it<span className="ml-auto text-xs text-muted-foreground">This quarter</span>
             </Link>}

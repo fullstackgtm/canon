@@ -877,8 +877,8 @@ export type Format = (typeof FORMATS)[number];
  * `path` the page (by default the table's `rowLink` on a row, else the page's own path).
  */
 export type TransitionThen = string | { created: true | string; path?: string } | { created?: undefined; path: string };
-/** A value a form or a dialog starts from: a page value, or a text over the page and the row ("{$row.name} (Copy)"). */
-export type InitialExpr = FormExpr | { text: Text };
+/** A value a form or a dialog starts from: a page value, a text over the page and the row ("{$row.name} (Copy)"), or in an op's form a `value` written out, for a field that holds a list or an object. */
+export type InitialExpr = FormExpr | { text: Text } | { value: unknown };
 export type Prefill = { fixed?: Record<string, FormExpr>; initial?: Record<string, InitialExpr> };
 export type JsonQueryExpr = { query: string; json: true };
 export type FormPrefill = { fixed?: Record<string, FormExpr | JsonQueryExpr>; initial?: Record<string, InitialExpr> };
@@ -1160,7 +1160,10 @@ export type Node = Common & (
   | { c: "periodNav"; from: string; current: FormExpr; label: Text; link: string; sort?: RowPath }
   /** Whether a sealed doc still matches its seal: its collection's `integrity`, recomputed on the server. */
   | { c: "integrity"; from: string }
+  /** A published form's public link, or what still keeps the form from taking an answer here. */
   | { c: "formLink"; from: string }
+  /** Who sent one form submission, what they wrote and what to do next, as Home shows it. */
+  | { c: "enquiry"; from: string }
   | { c: "shareLinks"; share: string; from: string }
   /**
    * A Canon call's transcript (`call`: its id, a page value or a bound doc's field), loaded by Canon as the caller, so no
@@ -1354,7 +1357,7 @@ export type KpiExtras = { tone?: { by: Text; cases: ColumnTone["cases"] }; trend
 export type KpiItem = { label: string } & KpiExtras & ({ value: Text } | { total: { from: string; sum: RowPath; format?: Format } } | { count: string });
 /** `attention`: a row that needs the person (a field holding one of `in`, or set): the queue's Needs attention filter. */
 export type QueueSource = { from: string; label: string; title: Text; subtitle?: Text; date?: RowPath; link?: string; actions?: readonly ActionRef[]; attention?: ActionWhen };
-export const COMPONENTS = ["header", "prose", "recordEditor", "setMap", "table", "form", "actions", "empty", "tabs", "banner", "statusSteps", "timeline", "queue", "jobStatus", "detail", "kpis", "thread", "approvalChain", "periodNav", "integrity", "callResult", "bulkStatus", "pacing", "dashboards", "report", "chart", "tree", "stepper", "dateRange", "wizard", "grid", "transcript", "phone", "formLink", "shareLinks", "outbox", "flow"] as const;
+export const COMPONENTS = ["header", "prose", "recordEditor", "setMap", "table", "form", "actions", "empty", "tabs", "banner", "statusSteps", "timeline", "queue", "jobStatus", "detail", "kpis", "thread", "approvalChain", "periodNav", "integrity", "callResult", "bulkStatus", "pacing", "dashboards", "report", "chart", "tree", "stepper", "dateRange", "wizard", "grid", "transcript", "phone", "formLink", "enquiry", "shareLinks", "outbox", "flow"] as const;
 export type ComponentName = (typeof COMPONENTS)[number];
 
 export type PageDecl = {
@@ -1721,7 +1724,7 @@ const expr = either(scalar, obj({ arg: str(1, 40, NAME, "an argument name") }), 
 const pageExpr = either(scalar, obj({ route: str(1, 40, NAME, "a route parameter") }), obj({ caller: oneOf(["userId"]) }), obj({ query: str(1, 40, NAME, "a URL parameter's name"), default: scalar }, ["default"]));
 const formExpr = either(pageExpr, obj({ bind: str(1, 40, NAME, "a binding's name"), field: str(1, 40, FIELD, "a field name") }), obj({ row: str(1, 40, FIELD, "a field of the row") }), obj({ today: oneOf([true]) }));
 const jsonQueryExpr = obj({ query: str(1, 40, NAME, "a URL parameter name"), json: oneOf([true]) });
-const initialExpr = either(formExpr, obj({ text: str(1, 300) }));
+const initialExpr = either(formExpr, obj({ text: str(1, 300) }), obj({ value: () => {} }));
 const prefill = { fixed: dict(formExpr, 50, FIELD), initial: dict(initialExpr, 50, FIELD) };
 /**
  * A row condition. A `ref`'s own `where` reads that doc's fields, and may test a further doc it names (a dispute's
@@ -2055,6 +2058,7 @@ const NODE = lazy((): Record<ComponentName, Check> => ({
     cells: obj({ from: str(1, 40), row: fieldName, column: fieldName, create: str(1, 60, DOTTED, "an op name"), fixed: dict(formExpr, 10, FIELD) }, ["create", "fixed"]),
   }, ["widget", "total", "cells", ...commonKeys]),
   formLink: obj({ c: oneOf(["formLink"]), from: str(1, 40), ...common }, commonKeys),
+  enquiry: obj({ c: oneOf(["enquiry"]), from: str(1, 40), ...common }, commonKeys),
   shareLinks: obj({ c: oneOf(["shareLinks"]), share: str(1, 40, NAME, "a share name"), from: str(1, 40), ...common }, commonKeys),
   tree: obj({
     c: oneOf(["tree"]), from: str(1, 40), rows: str(1, 40, FIELD, "a field of the value"), id: rowPath, parent: rowPath, title: text(300), subtitle: text(300), link: str(1, 200), canonLink: obj({ canon: oneOf(CANON_PAGES), query: canonQuery }, ["query"]), empty: text(300), ...common,
@@ -4076,6 +4080,7 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
     /** A dialog's starting value: a page value, a bound doc's or the row's field, today, or a text over them. */
     const initialOk = (x: InitialExpr, where: string, row: boolean) => {
       if (x !== null && typeof x === "object" && "text" in x) return textOk(x.text, `${where}.text`, row);
+      if (x !== null && typeof x === "object" && "value" in x) return void e.push(`${where}: a value written out is for an op's form`);
       if (x !== null && typeof x === "object" && "row" in x && !row) return void e.push(`${where} names the row's ${x.row}, but the action isn't on a table's row`);
       formValueOk(x, where);
     };
@@ -4092,6 +4097,11 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
             if (kind !== "fixed" || !field || !isPeopleFilterField(field)) e.push(`${where}.${kind}.${f}: JSON query prefills currently take a fixed People filter`);
           }
           else if (v !== null && typeof v === "object" && "text" in v) { if (kind === "fixed") e.push(`${where}.fixed.${f}: a text is for initial`); else textOk(v.text, `${where}.initial.${f}.text`, true); }
+          else if (v !== null && typeof v === "object" && "value" in v) {
+            const field = m.collections[op.collection]?.schema.value[f];
+            if (kind === "fixed") e.push(`${where}.fixed.${f}: a value written out is for initial`);
+            else if (field) e.push(...valueProblems(v.value, field.fieldType, `${where}.initial.${f}.value`, () => false));
+          }
           else if (v !== null && typeof v === "object" && "bind" in v) { if (!Object.hasOwn(binds, v.bind)) e.push(`${where}.${kind}.${f} names ${v.bind}, which the page doesn't bind`); }
           else pageExprOk(v as PageExpr, `${where}.${kind}.${f}`);
         }
@@ -4346,6 +4356,7 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
           if (n.link !== undefined && !namesPage(m.pages, n.link)) e.push(`${nat}.link names ${n.link}, which is not a page`);
           break;
         }
+        case "enquiry":
         case "formLink": {
           oneBind(n.from, `${nat}.from`);
           break;

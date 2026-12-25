@@ -28,6 +28,7 @@ import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
 import { DealGaps } from "@/components/crm/deal-gaps";
+import { RecordEnquiries } from "@/components/crm/enquiries";
 import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from "./record-parts";
 import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
@@ -353,6 +354,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       {object === "lead" && (
         <ConvertLeadDialog leadId={id} open={converting} onClose={() => setConverting(false)} onConverted={() => inDialog?.onSaved([])} />
       )}
+      {!deleted && <RecordEnquiries object={object} id={id} />}
       {!page.some((s) => s.component === "header") && followUp(null)}
       {shape.provider(<RecordBlocks
         data={{ object, id, title: record.title, values: { ...record.values, ...computed }, desc, version: record.version, team, splitTeam,

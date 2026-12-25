@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../../convex/_generated/api.js";
+import type { FormsSetup } from "../../convex/enquiries.ts";
 import { decodeCsv } from "../../convex/lib/objects/csvImport.ts";
 import type { CsvImportShape } from "../../modules/kernel/csvImport.ts";
 import { runModuleOp } from "./module-op.ts";
@@ -21,15 +22,28 @@ export async function confirmModuleChange<T>(
 
 type Install = { kind: "upgrade"; source: string } | { kind: "installed"; title: string };
 
+async function install(client: ViewerClient, source: string): Promise<Install> {
+  const preview = await client.action(api.modules.previewInstall, { source });
+  if (preview.upgrade) return { kind: "upgrade", source };
+  await client.action(api.modules.install, {
+    source: preview.source, sha: preview.pinned.sha, manifestHash: preview.manifestHash,
+  });
+  return { kind: "installed", title: preview.title };
+}
+
 export function installCanonModule(session: ViewerSession, source: string, publish: Deliver<Install>, onError: Deliver<unknown>) {
-  return session.run(async (client): Promise<Install> => {
-    const preview = await client.action(api.modules.previewInstall, { source });
-    if (preview.upgrade) return { kind: "upgrade", source };
-    await client.action(api.modules.install, {
-      source: preview.source, sha: preview.pinned.sha, manifestHash: preview.manifestHash,
-    });
-    return { kind: "installed", title: preview.title };
-  }, publish, onError);
+  return session.run((client) => install(client, source), publish, onError);
+}
+
+/** Turn on Inbound, installing it first where a workspace has never had it, so an admin gets from Home to a form in one press. */
+export async function turnOnInbound(client: ViewerClient, { moduleId, module }: Pick<FormsSetup, "moduleId" | "module">) {
+  if (module === "none") await install(client, "canon:inbound");
+  await client.mutation(api.modules.setEnabled, { moduleId, enabled: true });
+}
+
+/** Say who a held form submission is from: one of the records it matches, someone new, or nobody worth keeping. */
+export function resolveSubmission(client: ViewerClient, { key, version }: { key: string; version: number }, action: "link" | "create" | "dismiss", candidateId?: string) {
+  return client.action(api.modules.call, { module: "inbound", call: "resolve", args: { key, expect: version, action, ...(candidateId ? { candidateId } : {}) } });
 }
 
 type Report = FunctionReturnType<typeof api.modules.savedReports>[number];

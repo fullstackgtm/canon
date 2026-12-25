@@ -27,6 +27,7 @@ import { loadDef, registerIdOf, saveAsCaller, view } from "./objects";
 import { callerClient, clientFor, editRecord, requireCaller } from "./records";
 import { canSeeRecord, lockedFields, may, type Access } from "./lib/access";
 import { edgeStore } from "./associations";
+import { enquiriesFollow } from "./lib/enquiries";
 import { createDealAsUser, dealPlanError } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
@@ -274,6 +275,7 @@ export const finish = internalMutation({
       values: { convertedAt: edgeCtx.now, convertedAccountId: args.accountId, convertedContactId: args.contactId, ...(dealStream ? { convertedDealId: dealStream } : {}) },
     });
     if (saved.status === "invalid" || saved.status === "conflict") throw new ConvexError("The lead could not be marked converted");
+    await enquiriesFollow(ctx, args.orgId, args.leadId, args.contactId);
     return { dealStreamId: dealStream, activitiesMoved: activityIds.length };
   },
 });

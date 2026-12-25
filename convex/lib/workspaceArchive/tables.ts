@@ -84,6 +84,7 @@ export const ARCHIVE_TABLES = {
   moduleShareGrants: secret("share links are verified against token hashes the visitor's link carries"),
   moduleVisitors: secret("visitor sessions are hashed bearer sessions"),
   moduleVisitCodes: secret("one-time visit codes are hashed bearer codes"),
+  enquiries: local("which website enquiries still wait; the submissions themselves move with their module"),
   moduleFormLinks: local("public form links are deployment-local and must be republished after restore"),
   reportViews: local("shared report links are bearer links for this deployment; share again after restore"),
   reportViewVersions: local("snapshots behind shared report links; they go with the links"),

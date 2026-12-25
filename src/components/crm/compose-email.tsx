@@ -9,6 +9,7 @@ import { Check, Copy, FileText, Loader2, Mail, Send, Sparkles } from "lucide-rea
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
+import type { Enquiry } from "../../../convex/enquiries";
 import { BODY_MAX, signed, SUBJECT_MAX, unsigned } from "../../../convex/lib/email/compose";
 import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
@@ -22,6 +23,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { SelectField } from "@/components/ui/select";
 import { ANSWER_HASH } from "./buyer-replies";
 import { EmailSignature } from "./email-signature";
+import { Words } from "./enquiries";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
 import { notRead, sentOn } from "./unanswered";
@@ -65,6 +67,9 @@ function EarlierEmail({ last, children, onUse }: { last: LastEmail; children: st
 
 /** What a second email is about: the first one, or the same email once more when its address failed. */
 const nextSubject = (last: LastEmail | null) => (!last?.subject ? "" : last.failed ? last.subject : answerSubject(last.subject));
+/** The subject the box starts with: an answer to what they wrote, else a second email. */
+const firstSubject = (reply: HomeReply | undefined, enquiry: { form: string } | undefined, last: LastEmail | null) =>
+  (reply ? answerSubject(reply.subject) : enquiry ? answerSubject(enquiry.form) : nextSubject(last));
 
 /** What an email written on a deal has besides its text (deal-email.tsx). */
 export type OnDeal = {
@@ -90,6 +95,8 @@ const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc
 function ComposeEmailEnabled(props: {
   /** Their reply that waits for an answer. */
   reply?: HomeReply;
+  /** What they sent in a website form, while nobody has answered it. */
+  enquiry?: Enquiry["said"][number];
   contactId: string; name: string; accountId: string | null; email: string | null;
   /** Whether the viewer may write the person's address, by a lookup or by hand. */
   mayFillEmail: boolean;
@@ -97,7 +104,7 @@ function ComposeEmailEnabled(props: {
   actions: readonly PageAction[]; ctx: Context; title?: string;
   deal?: OnDeal;
 }) {
-  const { contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, deal } = props;
+  const { contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal } = props;
   const mine = useQuery(api.emailAccounts.mine);
   const canLookUp = useCapability("email.find") === true;
   const { busy: sending, run, session } = useViewerTask();
@@ -106,12 +113,12 @@ function ComposeEmailEnabled(props: {
   // The message box is open for someone sent here to write, or on a reply that waits, until the person closes the box or it is sent.
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
-  const open = Boolean(deal) || (opened ?? (Boolean(reply) || arrived()));
+  const open = Boolean(deal) || (opened ?? (Boolean(reply ?? enquiry) || arrived()));
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
   const [typed, setSubject] = useState<string | null>(deal?.start?.subject ?? null);
   const [unanswered, readLast] = useLastEmail(contactId);
-  const last = reply ? null : unanswered;
-  const subject = typed ?? (reply ? answerSubject(reply.subject) : nextSubject(last));
+  const last = reply || enquiry ? null : unanswered;
+  const subject = typed ?? firstSubject(reply, enquiry, last);
   const [body, setBody] = useState(deal?.start?.body ?? "");
   const [signing, setSigning] = useState(false);
   /** Whether they write from their own mail program: as they chose here, else as they did last time. */
@@ -199,6 +206,7 @@ function ComposeEmailEnabled(props: {
             <span className="break-words">{email}</span>
             {deal?.copy}
           </div>
+          {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
           {last && <EarlierEmail last={last} onUse={last.failed && last.body ? () => setBody(unsigned(last.body, sender.signature)) : undefined}>
             {last.failed ? last.to === email.trim().toLowerCase() ? "Their record still has that address. Put a working one in Details before you write again." : `This one goes to ${email}.`
               : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
@@ -234,15 +242,15 @@ function ComposeEmailEnabled(props: {
  * copy it or open it in their own mail program. Canon doesn't send it or see it go, so they say themselves that they did
  * (convex/unanswered.ts recordSent).
  */
-function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, deal, onLink }: React.ComponentProps<typeof ComposeEmailEnabled> & { /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void }) {
+function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, enquiry, deal, onLink }: React.ComponentProps<typeof ComposeEmailEnabled> & { /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void }) {
   const chatgpt = useQuery(api.chatgptAuth.status);
   const { busy, run, session } = useViewerTask();
   const [drafting, setDrafting] = useState(false);
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [unanswered, readLast] = useLastEmail(contactId);
-  const last = reply ? null : unanswered;
+  const last = reply || enquiry ? null : unanswered;
   const [typed, setSubject] = useState<string | null>(deal?.start?.subject ?? null);
-  const subject = typed ?? (reply ? answerSubject(reply.subject) : nextSubject(last));
+  const subject = typed ?? firstSubject(reply, enquiry, last);
   const [body, setBody] = useState(deal?.start?.body ?? "");
   /** The message as it last left this page, so it may have been sent. */
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
@@ -299,6 +307,7 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
           <p className="text-sm text-muted-foreground"><Link href="/dashboard/integrations/chatgpt" className="underline underline-offset-2 hover:text-foreground">Connect your ChatGPT plan</Link> to have it draft the message.</p>
         )}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
+        {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
         {last && <EarlierEmail last={last}>To keep one thread, answer your own email in your mail program and paste this message there.</EarlierEmail>}
         <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
