@@ -1,7 +1,7 @@
 "use node";
 /**
  * Read the industry, country and employee count an ICP ranks accounts on from each company's public pages, on the
- * ChatGPT plan of the person who asked (lib/research/companyBasics.ts). It is what an install with no data provider
+ * ChatGPT or Claude plan of the person who asked (lib/research/companyBasics.ts). Only ChatGPT can also search the web. It is what an install with no data provider
  * has instead of enrichment. Nothing starts it but a person's press, and it saves nothing: they see each value beside
  * the sentence it came from, and `save` writes the ones they keep, as their edit, into fields that are still empty.
  */
@@ -15,7 +15,7 @@ import { callerClient, editRecord, requireCaller, waitForProjector } from "./rec
 import { fetchPage, withDeadline } from "./researchAgentActions";
 import { may, mayWriteField } from "./lib/access";
 import { EditConflictError } from "./lib/canon/partyLedger";
-import { resolveLlm } from "./lib/llmResolver";
+import { claudeStopped, requireClickLlm } from "./lib/llmResolver";
 import { moduleErrorMessage } from "./lib/modules/revision";
 import { normalizeDomain } from "./lib/recordClient";
 import { ACCOUNT_MS, evidenceText, RESEARCH_CONCURRENCY, saveBatches } from "./lib/research/agentLoop";
@@ -26,17 +26,16 @@ import { twinFetch } from "./lib/twins";
 export type RejectedFact = { id: string; name: string; attribute?: Basic; reason: string };
 export type BasicsRead = { id: string; name: string; facts: BasicFact[]; failed?: true };
 
-/** Read a few companies at once (at most RESEARCH_CONCURRENCY); the page calls it again for the next ones. */
+/** Read a few companies at once (at most RESEARCH_CONCURRENCY, or one on Claude, which answers a person one call at a time); the page calls it again for the next ones. */
 export const read = action({
-  args: { accountIds: v.array(v.string()) },
+  args: { accountIds: v.array(v.string()), useClaude: v.optional(v.literal(true)) },
   handler: async (ctx, args): Promise<BasicsRead[]> => {
     await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx);
     if (!may(caller.access, "account", "edit")) throw new ConvexError("Your role cannot edit companies");
-    if (args.accountIds.length > RESEARCH_CONCURRENCY) throw new ConvexError(`Read at most ${RESEARCH_CONCURRENCY} companies at a time`);
+    if (args.accountIds.length > (args.useClaude ? 1 : RESEARCH_CONCURRENCY)) throw new ConvexError(args.useClaude ? "Claude reads one company at a time" : `Read at most ${RESEARCH_CONCURRENCY} companies at a time`);
     const orgId = caller.orgId as Id<"organizations">;
-    const llm = await resolveLlm(ctx, caller.userId as Id<"users">);
-    if (!llm) throw new ConvexError("Connect your ChatGPT plan in Integrations → ChatGPT to read company websites.");
+    const llm = await requireClickLlm(ctx, caller.userId as Id<"users">, args.useClaude, "read company websites");
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const client = callerClient(ctx, caller);
     const checked = checkedBasics(await ctx.runQuery(internal.icps.specsForOrg, { orgId })).filter((key) => mayWriteField(caller.access, "account", key));
@@ -50,13 +49,15 @@ export const read = action({
         return readCompanyBasics({ name: row.name, domain: normalizeDomain(row.domain) }, wanted, {
           fetchPage: (url) => fetchPage(url, signal), signal,
           call: (prompt, tool, schema) => forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl }),
-          search: makeWebSearch({ fetchPage: (url) => fetchPage(url, signal), chatgpt: (q) => chatgptWebSearch(q, model, { ...llm, signal, fetchImpl }) }),
+          search: makeWebSearch({ fetchPage: (url) => fetchPage(url, signal), ...(llm.provider === "chatgpt" && { chatgpt: (q: string) => chatgptWebSearch(q, model, { ...llm, signal, fetchImpl }) }) }),
         });
       });
       for (const batch of saveBatches(pages)) await ctx.runMutation(internal.researchAgents.savePages, { orgId, pages: batch });
       return { id, name: row.name, facts };
     };
     return Promise.all(args.accountIds.map((id) => one(id).catch((error): BasicsRead => {
+      const stopped = claudeStopped(error);
+      if (stopped) throw stopped;
       console.warn(`basics: ${id} failed: ${error instanceof Error ? error.message.slice(0, 200) : error}`);
       return { id, name: "", facts: [], failed: true };
     })));

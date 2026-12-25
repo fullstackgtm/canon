@@ -21,7 +21,7 @@ import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
-import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
+import { claudeProblem, clickLlm } from "./lib/llmResolver";
 import { callerClient, requireCaller } from "./records";
 import { agentClientOf } from "./lib";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -115,9 +115,7 @@ export const send = action({
     if (args.chatId && args.streamId) return { status: "error", message: "Choose a chat or a deal." };
     // The caller's own plan pays. No plan, no answer: never a Canon key.
     const userId = caller.userId as Id<"users">;
-    const llm = args.useClaude
-      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
-      : await resolveLlm(ctx, userId);
+    const llm = await clickLlm(ctx, userId, args.useClaude);
     if (!llm) return { status: "not_connected" };
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const controller = new AbortController();
@@ -181,14 +179,14 @@ async function personCaller(ctx: ActionCtx, expected?: string) {
  */
 export const begin = action({
   /** The workspace the panel shows. A request whose session resolves elsewhere is refused, never run in another workspace. */
-  args: { orgId: v.optional(v.string()), scope: v.optional(v.string()), readOnly: v.optional(v.boolean()) },
+  args: { orgId: v.optional(v.string()), scope: v.optional(v.string()), readOnly: v.optional(v.boolean()), useClaude: v.optional(v.literal(true)) },
   handler: async (ctx, args): Promise<
     | { status: "ok"; glossary: string; scope: string; agent: { clerkUserId: string; clerkOrgId: string | null } | null }
     | { status: "not_connected" }
   > => {
     const caller = await personCaller(ctx, args.scope);
     if (args.orgId !== undefined && args.orgId !== caller.orgId) throw new ConvexError("Ask Canon is signed in to another workspace than this page. Reload the page and ask again.");
-    if (!(await resolveLlm(ctx, caller.userId as Id<"users">))) return { status: "not_connected" };
+    if (!(await clickLlm(ctx, caller.userId as Id<"users">, args.useClaude))) return { status: "not_connected" };
     const agent = args.readOnly || caller.access.preview ? null
       : await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> });
     return { status: "ok", scope: caller.scope, glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })), agent };
@@ -197,12 +195,12 @@ export const begin = action({
 
 /** One Ask Canon model step on the caller's own plan (never a Canon key). For src/app/api/ask/route.ts. */
 export const step = action({
-  args: { prompt: v.string(), schema: v.any(), scope: v.optional(v.string()) },
+  args: { prompt: v.string(), schema: v.any(), scope: v.optional(v.string()), useClaude: v.optional(v.literal(true)) },
   handler: async (ctx, args): Promise<{ status: "ok"; value: unknown } | { status: "not_connected" }> => {
     const caller = await personCaller(ctx, args.scope);
     if (args.prompt.length > STEP_PROMPT_MAX) throw new ConvexError("That step is too long.");
     if (!args.schema || typeof args.schema !== "object" || Array.isArray(args.schema)) throw new ConvexError("A step needs its schema.");
-    const llm = await resolveLlm(ctx, caller.userId as Id<"users">);
+    const llm = await clickLlm(ctx, caller.userId as Id<"users">, args.useClaude);
     if (!llm) return { status: "not_connected" };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TURN_MS);
@@ -211,6 +209,8 @@ export const step = action({
         ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal: controller.signal }),
       });
       return { status: "ok", value };
+    } catch (error) {
+      throw claudeProblem(error) ?? error;
     } finally {
       clearTimeout(timer);
     }

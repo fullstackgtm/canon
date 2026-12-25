@@ -28,9 +28,9 @@ import {
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
-import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
+import { coerce, DEAL_ROLES, isMultiValueType, readsAs, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
-/** `unmapped`: a cell that is no option of its picklist, as written; the reader can choose what it becomes. */
+/** `unmapped`: a cell that is no option of its picklist, or does not read as its custom field's type, as written; the reader can choose what it becomes. */
 export type CoerceError = FieldError & { unmapped?: string };
 
 export type ImportObject = PartyObject | "deal";
@@ -248,11 +248,38 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
 /** Columns that may share one field: their cells are joined with a space (a first and a last name). */
 const JOINED = new Set(["fullName", "contactName"]);
 
-/** Match a header by apiName, label or a common synonym, independently of other columns. */
-function headerField(object: ImportObject, def: ResolvedObjectDef) {
+/** A header as it is matched. One with no Latin letter or digit is matched as written, or every such header would be the same one. */
+const headerKey = (h: string) => norm(h) || h.trim().toLowerCase();
+
+/** A column's headerKey; one with no header is known by its position, as the import names it. */
+const columnHeaderKey = (h: string, column: number) => (headerKey(h) || headerKey(`Column ${column + 1}`)).slice(0, 200);
+
+/** What tells each column of a file apart, to know it again: its headerKey, and which one it is of those that share it. */
+export function columnKeys(header: readonly string[]): string[] {
+  const seen = new Map<string, number>();
+  return header.map((h, i) => {
+    const key = columnHeaderKey(h, i);
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    return n === 1 ? key : `${key}#${n}`;
+  });
+}
+
+/** The fields earlier imports made from a header (OrgObjectExtension csvHeaders), by columnKeys, in the order made. */
+export type KnownHeaders = ReadonlyMap<string, readonly string[]>;
+
+/** Match a header by apiName, label or a common synonym, else by a field an earlier import made from it, independently of other columns. */
+function headerFields(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known: KnownHeaders) {
+  const keys = columnKeys(header);
   const byKey = new Map<string, string>();
-  for (const f of importColumns(object, def)) byKey.set(norm(f.apiName), f.apiName).set(norm(f.label), f.apiName);
-  return (h: string) => byKey.get(norm(h)) ?? SYNONYMS[object][norm(h)] ?? null;
+  for (const f of importColumns(object, def)) byKey.set(headerKey(f.apiName), f.apiName).set(headerKey(f.label), f.apiName);
+  return (h: string, column: number): string[] => {
+    const key = columnHeaderKey(h, column);
+    const named = byKey.get(key) ?? SYNONYMS[object][key];
+    const filled = known.get(keys[column]) ?? [];
+    // A custom field given a header's name since is not the one a file with it filled. Canon's own fields always come first.
+    return !named ? [...filled] : isCustomField({ apiName: named }) ? [...filled, named] : [named, ...filled];
+  };
 }
 
 /** On a row that also names a person, these are the person's unless the header says company. */
@@ -282,22 +309,23 @@ function personNames(header: readonly string[]): number[] {
 const PERSON_NAME: Partial<Record<ImportObject, string>> = { contact: "fullName", deal: "contactName" };
 
 /** A field takes one column unless it joins them. A file's own Stage column fills the stage before its Status does. */
-export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): ImportMapping {
-  const field = headerField(object, def);
+export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known: KnownHeaders = new Map()): ImportMapping {
+  const fields = headerFields(object, def, header, known);
+  const field = (h: string, i: number) => fields(h, i)[0] ?? null;
   const taken = new Set<string>();
   const people = personNames(header);
   // In an import of people, a bare Name can only be theirs.
   const names = people.length || object !== "contact" ? people : header.flatMap((h, i) => (norm(h) === "name" ? [i] : []));
   // Beside a Company column, a bare Name is not the company's.
-  const bareName = object === "account" && header.some((h) => norm(h) !== "name" && field(h) === "name");
-  const staged = object === "deal" && header.some((h) => norm(h) !== "status" && field(h) === "stage");
+  const bareName = object === "account" && header.some((h, i) => norm(h) !== "name" && field(h, i) === "name");
+  const staged = object === "deal" && header.some((h, i) => norm(h) !== "status" && field(h, i) === "stage");
   return header.map((h, i) => {
-    const apiName = names.includes(i) ? PERSON_NAME[object] : field(h);
+    const apiName = names.includes(i) ? PERSON_NAME[object] : fields(h, i).find((f) => !taken.has(f) || JOINED.has(f));
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
     if (JOINED.has(apiName) && !names.includes(i)) return null;
-    if (bareName && norm(h) === "name") return null;
+    if (bareName && norm(h) === "name" && apiName === "name") return null;
     if (object === "account" && people.length && PERSONAL.has(apiName) && !norm(h).startsWith("company")) return null;
-    if (staged && norm(h) === "status") return null;
+    if (staged && norm(h) === "status" && apiName === "stage") return null;
     taken.add(apiName);
     return apiName;
   });
@@ -308,8 +336,8 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
  * lists companies, the people there and what each is worth, and each is an import of its own. It is an offer the person
  * can pass over, so a file with anything of a company's own beside its name holds companies.
  */
-export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): number[] {
-  const mapping = autoMap(object, def, header);
+export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known?: KnownHeaders): number[] {
+  const mapping = autoMap(object, def, header, known);
   const columns = mapping.flatMap((apiName, i) => (apiName ? [i] : []));
   const has = (apiName: string) => mapping.includes(apiName);
   const held = object === "account" ? has("name") && columns.length > 1
@@ -379,7 +407,7 @@ export function dayFirstColumn(cells: readonly string[]): boolean {
 }
 
 /** A cell Canon's export guarded against spreadsheet formulas (src/lib/csv-export.ts) as the text it was: `'=x` is `=x`. */
-const unguarded = (cell: string) => (/^'(?:[=@+\-\t\r\n]|\s+[=@+\-])/.test(cell) ? cell.slice(1) : cell);
+export const unguarded = (cell: string) => (/^'(?:[=@+\-\t\r\n]|\s+[=@+\-])/.test(cell) ? cell.slice(1) : cell);
 
 /** Checkbox cells as Canon exports them (Yes, No) and as other tools write them. */
 const CHECKBOX_CELLS: Readonly<Record<string, "true" | "false">> = { yes: "true", no: "false", true: "true", false: "false", y: "true", n: "false" };
@@ -396,7 +424,7 @@ export function cleanCell(object: string, field: FieldDef, raw: string, opts: { 
   if (field.type === "checkbox") return CHECKBOX_CELLS[cell.trim().toLowerCase()] ?? cell;
   if (field.type === "picklist" || field.type === "multipicklist") {
     // A multi-select cell lists its options separated by semicolons, by value or label.
-    const option = (s: string) => field.options.find((o) => o.value.toLowerCase() === s.toLowerCase() || o.label.toLowerCase() === s.toLowerCase())?.value ?? s;
+    const option = (s: string) => field.options.find((o) => same(o.value, s) || same(o.label, s))?.value ?? s;
     return field.type === "picklist" ? option(cell) : cell.split(";").map((s) => option(s.trim())).join(";");
   }
   if (field.type === "number") return scaled(cell.replace(/[$€£,\s]/g, ""));
@@ -430,6 +458,13 @@ export function chooseOptions(column: string, field: FieldDef, raw: string, choi
   return { cell, errors };
 }
 
+const TYPE_NOUNS: Readonly<Partial<Record<FieldDef["type"], string>>> = {
+  number: "a number", currency: "an amount", date: "a date", datetime: "a date and time", checkbox: "yes or no", emails: "an email", phones: "a phone number", links: "a link",
+};
+
+/** Whether a cell reads as the field's type, as an import cleans and parses it. */
+export const cellFits = (object: string, field: FieldDef, cell: string, opts: { dayFirst?: boolean } = {}) => readsAs(field, cleanCell(object, field, cell, opts));
+
 /** The dedupe key: a company's domain, a person's email, a deal's name. */
 function keyOf(object: ImportObject, values: PartyValues): string | null {
   if (object === "account") return typeof values.domain === "string" && values.domain ? normalizeDomain(values.domain) : null;
@@ -437,7 +472,9 @@ function keyOf(object: ImportObject, values: PartyValues): string | null {
   return typeof values.email === "string" && values.email.includes("@") ? normalizeEmail(values.email) : null;
 }
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** Whether two names are one, whatever their case and spacing: an option's label is saved with single spaces. */
+const flat = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
+const same = (a: string, b: string) => flat(a) === flat(b);
 
 /** A deal's stage by value or label, in the pipeline the row names (by name or id), else in any pipeline. */
 function dealStage(pipelines: readonly Pipeline[], stage: string, pipelineCell: string | undefined): { ok: true; value: string } | { ok: false; error: CoerceError } {
@@ -490,7 +527,15 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
         const chosen = chooseOptions(apiName, field, cell, choice);
         unmapped.push(...chosen.errors);
         if (chosen.errors.length || !chosen.cell) return;
-        const clean = cleanCell(object, field, chosen.cell, { dayFirst: dayFirst.has(col) });
+        const opts = { dayFirst: dayFirst.has(col) };
+        const clean = cleanCell(object, field, chosen.cell, opts);
+        // A lone currency sign, comma or semicolon is an empty cell too, and clears nothing.
+        if (!clean || (isMultiValueType(field.type) && !/[^;,\s]/.test(clean))) return;
+        // A picklist cell that is no option was caught above. The review step can leave any other custom value that does not fit blank.
+        if (isCustomField(field) && field.type !== "picklist" && field.type !== "multipicklist" && !cellFits(object, field, chosen.cell, opts)) {
+          if (choice(apiName, cell) !== "") unmapped.push({ field: apiName, message: `${field.label}: ${JSON.stringify(cell)} is not ${TYPE_NOUNS[field.type] ?? "a value it takes"}`, unmapped: cell });
+          return;
+        }
         input[field.apiName] = input[field.apiName] ? `${input[field.apiName]}${isMultiValueType(field.type) ? ";" : " "}${clean}` : clean;
       }
     });

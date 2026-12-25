@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
 import { hasAgentConnection } from "./agentConnections";
 import { chatgptConnected } from "./chatgptAuth";
+import { claudeConnected } from "./claudeAuth";
 import { spendableMicro } from "./credits";
 import { canSeeRecord, narrowsReads, permissionOf } from "./lib/access";
 import { can } from "./lib/capabilities";
@@ -90,15 +91,16 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const manual = canSeeRecord(access, "account", true, null) && account.create && !account.fields.domain && !account.fields.name;
   const csv = can(user, "imports.run") && !narrowsReads(access);
   const strategy = can(user, "strategy.edit");
-  const connected = await chatgptConnected(ctx, user._id);
-  const chatgpt = strategy && connected;
+  const onChatgpt = await chatgptConnected(ctx, user._id);
+  // Signals and AI fields run in the background, which a Claude plan never does.
+  const chatgpt = strategy && onChatgpt;
   const searchable = await tregSet(ctx, user.orgId);
   const paired = process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
     // Where a mailbox can be linked and a plan can look through it, for those who may add what it finds.
     link_mailbox: integrationEnabled("unipile") && integrationEnabled("chatgpt") && manual && permissionOf(access, "contact").create,
-    // Only where the deployment has no model of its own, so it is what the steps after it run on.
+    // Only where the deployment has no model of its own, so it is what the steps after it run on. A Claude plan does it too.
     connect_chatgpt: strategy && integrationEnabled("chatgpt") && !integrationEnabled("openrouter"),
     review_icp: strategy,
     triage_tam: account.read && account.edit && (!account.fields.status || !account.fields.ownerId),
@@ -111,7 +113,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     invite_team: can(user, "members.manage") && invitesEnabled(),
   };
   // Where search is off and this person can turn it on, finding buyers starts with doing that (addRecords.context).
-  return { allowed, manual, csv, connected, search: csv && (searchable || maySaveKey(user)), turnOn: !searchable };
+  return { allowed, manual, csv, connected: onChatgpt || await claudeConnected(ctx, user._id), search: csv && (searchable || maySaveKey(user)), turnOn: !searchable };
 }
 
 function stepMark(ctx: QueryCtx, orgId: Id<"organizations">, stepId: StepId) {
@@ -215,6 +217,7 @@ export const getSteps = query({
       id, done: flags.has(id), skippable: SKIPPABLE_STEP_IDS.includes(id),
       task: org.startingPlan?.tasks.find((task) => task.id === id) ?? null,
       crmProvider: id === "connect_crm" ? crmProvider : null,
+      orClaude: id === "connect_chatgpt" && integrationEnabled("claude"),
       // No mailbox can be linked here: the email is written in Canon and sent from the person's own mail program.
       handoff: id === "send_email" && !integrationEnabled("unipile"),
       entry: id === "add_records" ? { manual, csv, planned, find, scope: `${orgId}:${user._id}:${user.role}` } : null,

@@ -37,7 +37,11 @@ export type AskRouteReply =
 
 class NotConnected extends Error {}
 
-const base = { orgId: z.string().min(1).max(200), history: z.unknown().optional() };
+const base = {
+  orgId: z.string().min(1).max(200), history: z.unknown().optional(),
+  /** The person asked on their Claude plan (useClickPlan); without it, their ChatGPT plan. */
+  useClaude: z.literal(true).optional(),
+};
 const scoped = { ...base, timeZone: z.string().max(80).optional(), scope: z.string().regex(/^[0-9a-f]{64}$/) };
 const text = z.string().trim().min(1).max(MAX_QUESTION_CHARS);
 const legacyRead = z.object({ ...base, question: text }).strict();
@@ -81,7 +85,7 @@ function historyOf(value: unknown): AskMessage[] {
 }
 
 /**
- * Ask Canon's dashboard turn (docs/ask-canon.md, "Changing records"). The model runs on the person's own ChatGPT plan
+ * Ask Canon's dashboard turn (docs/ask-canon.md, "Changing records"). The model runs on the person's own ChatGPT or Claude plan
  * (askCanon.step) and reads through askCanon.read with their own session, as askCanon.send does. The /mcp tools
  * (src/app/mcp/_canonTools.ts) run as an agent connection of that person, signed as /mcp signs its callers, so Convex
  * applies /mcp's rules to them: a connection can do what its person could do through /mcp, no more. A dangerous call
@@ -102,6 +106,7 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = turnRequest.safeParse(raw);
   if (!parsed.success) return Response.json({ status: "error", message: "This request is incomplete or outdated. Reload the page and try again." } satisfies AskRouteReply, { status: 400 });
   const body = parsed.data;
+  const plan = body.useClaude ? { useClaude: true as const } : {};
   const readOnly = !("mode" in body) || body.mode === "read";
 
   const person = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!, { logger: false });
@@ -117,7 +122,7 @@ export async function POST(request: Request): Promise<Response> {
   const timer = setTimeout(() => controller.abort(), TURN_MS);
   try {
     // The workspace the panel shows: begin refuses a session that resolves to any other.
-    const started = await person.action(api.askCanon.begin, { orgId: body.orgId, readOnly, ...("scope" in body ? { scope: body.scope } : {}) });
+    const started = await person.action(api.askCanon.begin, { orgId: body.orgId, readOnly, ...plan, ...("scope" in body ? { scope: body.scope } : {}) });
     if (started.status === "not_connected") return reply({ status: "not_connected" });
 
     // The /mcp tools' identity: this person as an agent connection. Without a service key, or in a "view as" preview, Ask Canon only reads.
@@ -224,7 +229,7 @@ export async function POST(request: Request): Promise<Response> {
           signal: controller.signal,
           call: async (prompt, _tool, schema) => {
             await fresh();
-            const step = await person.action(api.askCanon.step, { prompt, schema, scope: started.scope });
+            const step = await person.action(api.askCanon.step, { prompt, schema, scope: started.scope, ...plan });
             if (step.status === "not_connected") throw new NotConnected();
             return step.value;
           },
@@ -238,7 +243,7 @@ export async function POST(request: Request): Promise<Response> {
       const held = modelBridge?.pendingCalls() ?? [];
       const changes = [...(ran ? [ran] : []), ...(modelBridge?.changes() ?? [])];
       if (!changes.length && !held.length && !approval) throw error;
-      const why = error instanceof NotConnected ? "your ChatGPT connection dropped" : controller.signal.aborted ? "it ran out of time" : errorText(error);
+      const why = error instanceof NotConnected ? `your ${body.useClaude ? "Claude" : "ChatGPT"} connection dropped` : controller.signal.aborted ? "it ran out of time" : errorText(error);
       const waiting = held.length === 1 ? " One call is waiting for your approval." : held.length ? ` ${held.length} calls are waiting for your approval.` : "";
       return reply({ status: "ok", answer: `Ask Canon stopped before it finished (${why}).${changes.length ? " Check the action results below before retrying." : ""}${waiting}`, sources: [], writes,
         ...heldOf(held), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { IntegrationGate } from "@/components/integration-gate";
-import { useOptionalQuery } from "@/lib/use-optional-query";
+import { useClickPlan } from "@/lib/use-click-plan";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
@@ -69,14 +69,14 @@ function AskCanonEnabled() {
   const draft = thread?.draft ?? "";
   const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
   const session = useViewerSession();
-  const status = useOptionalQuery(api.chatgptAuth.status);
+  const { chatgpt: status, plan, loading, name: planName, useClaude } = useClickPlan();
   const send = useCallback<AskSend>((body) => askRequest<AskReply>(session, async (client) => {
     const response = await client.step((signal) => fetch("/api/ask", {
       method: "POST", signal, headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...body, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      body: JSON.stringify({ ...body, ...(useClaude && { useClaude }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }));
     return client.step(() => readAskReply(response));
-  }), [session]);
+  }), [session, useClaude]);
   const decide = useCallback<AskDecide>((callId, approve) => askRequest(session, async (client) => {
     try {
       await client.mutation(api.mcpApprovals.decide, { id: callId as Id<"pendingActions">, approve });
@@ -119,14 +119,14 @@ function AskCanonEnabled() {
     };
   }, [askThreads, viewerMatches, preview, session]);
 
-  const connected = status?.status === "connected" && !lostPlan;
+  const connected = plan !== null && !lostPlan;
   // ⌘J opens straight into the prompt, also when the connection status lands after the sheet opens.
   useEffect(() => {
     if (open && connected && !listing) promptRef.current?.focus();
   }, [open, connected, listing, activeId]);
   useEffect(() => {
-    if (status?.status === "connected") askThreads.setLostPlan(false);
-  }, [askThreads, status?.status]);
+    if (plan) askThreads.setLostPlan(false);
+  }, [askThreads, plan]);
 
   function submit(text: string) {
     // Without its panel a reply, or a change to approve, could not be shown.
@@ -157,7 +157,7 @@ function AskCanonEnabled() {
           <SheetDescription id="ask-canon-desc" className="text-xs">
             {act
               ? "Changes enabled. Routine edits and paid research can run immediately. Risky actions follow your workspace’s approval rules. Closing this panel won’t stop a request."
-              : "Read only. Ask about your records, prepare for a meeting or draft a reply. Canon can’t change records or send messages here."}
+              : "Read only. Ask about your records, prepare for a meeting or draft a reply. Canon can’t change records or send messages here."}{connected && ` Runs on your ${planName} plan.`}
           </SheetDescription>
           {connected && (
             <div className="flex items-center gap-2 pt-1 text-xs">
@@ -175,10 +175,10 @@ function AskCanonEnabled() {
           )}
         </SheetHeader>
 
-        {status === undefined ? (
+        {loading ? (
           <div className="flex flex-1 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
         ) : status === null ? (
-          <p role="alert" className="p-4 text-sm text-muted-foreground">Canon couldn&apos;t check your ChatGPT connection. Refresh the page to try again.</p>
+          <p role="alert" className="p-4 text-sm text-muted-foreground">Canon couldn&apos;t check your plan. Refresh the page to try again.</p>
         ) : !connected ? (
           panel ? <div className="flex-1 overflow-y-auto"><panel.ConnectPrompt expired={lostPlan || status?.status === "error"} /></div> : waiting
         ) : listing ? (

@@ -65,9 +65,9 @@ function workspace(rules: ObjectRule[] = [], file: BlobPart = "") {
     await upload();
     return csv.preview.handler(ctx, { object, storageId: "file", createCompanies: true });
   };
-  const run = async (object: string, mapping: (string | null)[], createCompanies = true, addOwners?: string[]) => {
+  const run = async (object: string, mapping: (string | null)[], createCompanies = true, addOwners?: string[], more: object = {}) => {
     await upload();
-    const { jobId } = await csv.start.handler(ctx, { object, mapping, storageId: "file", createCompanies, addOwners });
+    const { jobId } = await csv.start.handler(ctx, { object, mapping, storageId: "file", createCompanies, addOwners, ...more });
     background = true;
     await csv.run.handler(ctx, scheduled);
     background = false;
@@ -1621,4 +1621,47 @@ test("a deal cannot take on an archived contact found by name", async () => {
   register.contact = [{ id: "con_ana", values: { fullName: "Ana" }, stream: streamId, updatedAt: 1, accountId: company.id }];
   await run("deal", (await preview("deal")).mapping);
   assert.deepEqual(db.rows("associations").filter(e => e.association === "deal_contact"), []);
+});
+
+test("columns kept as new fields are made with the first row they fill, by an admin only, and found again by the same file", async () => {
+  const file = "Email,Plan,Source,Seats\nnew@north.test,Growth,Webinar,n/a\nlee@north.test,,Referral,";
+  const { db, ctx, preview, run } = workspace([lock("contact", "title")], file);
+  const newFields = [{ column: 1, label: "Tier", type: "picklist" }, { column: 3, label: "Seats", type: "number" }];
+  const args = { object: "contact", storageId: "file", mapping: ["email", null, null, null], newFields };
+  const made = () => (db.rows("objectDefs")[0]?.customFields as { apiName: string; label: string }[] | undefined)?.map(f => f.apiName) ?? [];
+
+  await preview("contact");
+  await assert.rejects(csv.preview.handler(ctx, args), /role can't do this/);
+  await assert.rejects(csv.start.handler(ctx, args), /role can't do this/);
+  await db.patch("ada", { role: "admin" });
+  const reviewed = await csv.preview.handler(ctx, args);
+  // The value that is no number is named before anything is saved, and can be left blank.
+  assert.equal(JSON.stringify(reviewed.unknownValues), JSON.stringify([{ field: "custom.seats", value: "n/a", rows: 1 }]));
+  // What it hands back is what start takes.
+  assert.equal(JSON.stringify(reviewed.mapping), JSON.stringify(args.mapping));
+  assert.equal(db.rows("objectDefs").length, 0);
+
+  // A batch whose only row fails leaves no field behind.
+  const planned = [{ header: "plan", field: { fieldId: "custom.tier", apiName: "custom.tier", label: "Tier", type: "text" } }];
+  const failing = await csv.writeBatch.handler(ctx, { ...scope, object: "contact", importId: "fails", newFields: planned, rows: [
+    { kind: "update", row: 2, key: "lee@north.test", values: { "custom.tier": "Growth" }, match: { recordId: person.id, stream: "gone", snapshot: { id: person.id, ...person.values, updatedAt: 1 } } },
+  ] });
+  assert.equal(failing.failed.length, 1);
+  assert.equal(db.rows("objectDefs").length, 0);
+  assert.equal(db.rows("dataModelChanges").length, 0);
+
+  const job = await run("contact", args.mapping, true, undefined, { newFields, valueMap: [{ field: "custom.seats", from: "n/a", to: "" }] });
+  assert.equal(job?.status, "completed");
+  // Seats had no value left to hold, so there is no Seats field.
+  assert.equal(made().join(), "custom.tier");
+  // The run remembers it, so an undo can say it stays.
+  assert.equal(JSON.stringify(db.rows("csvImportRuns").map(r => r.fieldsMade)), JSON.stringify([["custom.tier"]]));
+  assert.equal(db.rows("dataModelChanges").length, 1);
+
+  const def = db.rows("objectDefs")[0];
+  // Renamed since, and its old name given to another field: the file still finds the one it filled.
+  await db.patch(def._id as string, { customFields: [...(def.customFields as object[]).map(f => ({ ...f, label: "Level" })), { fieldId: "custom.plan", apiName: "custom.plan", label: "Plan", type: "text" }] });
+  const again = await preview("contact");
+  assert.equal(JSON.stringify(again.mapping), JSON.stringify(["email", "custom.tier", null, null]));
+  assert.equal(again.columns.filter((c: { unknown: boolean }) => c.unknown).map((c: { column: number }) => c.column).join(), "2,3");
 });

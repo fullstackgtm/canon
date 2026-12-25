@@ -22,6 +22,7 @@ import {
 } from "@/components/shell/nav";
 import { useNavSections } from "@/components/shell/use-nav-sections";
 import { AgentOnboardingOverlay, useAgentGate } from "@/components/shell/agent-onboarding";
+import { FirstSyncBanner } from "@/components/shell/first-sync";
 import { OvernightBanner } from "@/components/shell/overnight";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
 import { AskCanon } from "@/components/shell/ask-canon";
@@ -371,6 +372,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           <WorkspaceTheme />
           <AccessPreviewBanner />
           {viewerMode === "clerk" && !gate.locked && <ResearchInvitation />}
+          <FirstSyncBanner />
           {pathname !== "/dashboard/home" && <OvernightBanner />}
           {children}
         </main>

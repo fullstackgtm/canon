@@ -23,6 +23,7 @@ import { NOT_WRITTEN, SYNC_STAMP_MS } from "./lib/syncUnchanged";
 import { holdWakes } from "./lib/heldWakes";
 import { unseenDeal } from "./lib/hubspotImport";
 import { connectHistory } from "./lib/crmHistory";
+import { crmReadInFull } from "./lib/crmReadInFull";
 import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, savedDealHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
 import { forget, restored } from "./lib/connectionStops";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
@@ -109,7 +110,10 @@ export const syncBaseline = internalQuery({
       .withIndex("by_orgId_provider", (q) => q.eq("orgId", args.orgId).eq("provider", PROVIDER))
       .first();
     const org = await ctx.db.get(args.orgId);
-    return { cursors: integration?.syncCursors ?? null, counts: org?.crmCounts ?? null, connectedAt: integration?.connectedAt ?? null };
+    return {
+      cursors: integration?.syncCursors ?? null, counts: org?.crmCounts ?? null, connectedAt: integration?.connectedAt ?? null,
+      firstSync: integration !== null && !(await crmReadInFull(ctx.db, integration)),
+    };
   },
 });
 

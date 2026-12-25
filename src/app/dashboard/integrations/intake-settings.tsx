@@ -115,7 +115,7 @@ export function ReadingResults() {
       <h3 className="mb-3 text-sm font-medium">Suggestions from your messages</h3>
       {findings ? <FindingsText findings={findings}>{connect}</FindingsText> : (
         <div className="space-y-3 text-sm">
-          <p>Your ChatGPT plan looks through what Canon reads and suggests companies, people and deals. You can turn reading on first; Canon catches up once the plan is connected.</p>
+          <p>Your ChatGPT plan looks through what Canon reads and suggests companies, people and deals. You can turn reading on first; Canon catches up once the plan is connected. A Claude plan can&apos;t do this, because it runs only when you press a button.</p>
           {connect}
         </div>
       )}

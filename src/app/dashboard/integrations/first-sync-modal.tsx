@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { CrmHistory } from "@/components/crm/crm-history";
@@ -46,6 +47,8 @@ export function FirstSyncModal() {
   const failed = run.status === "error";
   const partial = run.status === "partial";
   const syncing = run.status === "in_progress";
+  // A first HubSpot sync writes the open deals before the companies it is still reading (convex/hubspotActions.ts).
+  const early = syncing && !run.objects?.find((o) => o.object === "accounts")?.finished ? run.objects?.find((o) => o.object === "deals")?.done : 0;
   const status = { in_progress: "Syncing", success: "Sync complete", error: "Sync failed", partial: "Partial sync" };
 
   function dismiss() {
@@ -77,6 +80,11 @@ export function FirstSyncModal() {
               <div className="mt-4">
                 {run.objects?.length ? <SyncObjectBars objects={run.objects} provider={candidateProvider ?? "hubspot"} /> : <StageTimeline progress={run.progress} stages={CRM_SYNC_STAGES} />}
               </div>
+              {Boolean(early) && (
+                <p className="mt-4 text-sm">
+                  Your open deals and their companies come first. {early!.toLocaleString()} {early === 1 ? "deal is" : "deals are"} in. <Link href="/dashboard/deals" className="underline">See them</Link>
+                </p>
+              )}
             </>
           ) : summary === undefined ? (
             <div className="h-16 animate-pulse rounded-lg bg-muted" />

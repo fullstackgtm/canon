@@ -70,6 +70,7 @@ const stubs: Record<string, unknown> = {
   "./csv-import": { CsvImport: empty },
   "./custom-csv-import": { CustomCsvImport: empty },
   "./list-export": { ExportView: empty },
+  "./list-links": {},
   "./use-object-list": { useObjectList: (query: { related?: unknown } | null) => {
     requestedRelations = query?.related;
     return { rows: showRelatedRows ? [{ ...person, related: {

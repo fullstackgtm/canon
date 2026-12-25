@@ -12,6 +12,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { finishReply, waitingNotices, waitingReplies } from "./lib/buyerReplies";
 import { contactRules } from "./lib/contactRules";
+import { ownerThreadWith } from "./lib/conversations/store";
 import type { ReplyClass } from "./lib/email/replies";
 import { nextMeetings } from "./lib/meetings";
 import { accessFor } from "./permissions";
@@ -124,6 +125,24 @@ export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; acces
 }
 
 export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => waitingFor(ctx, await getCurrentUser(ctx)) });
+
+/** Messages of the conversation a drafted answer is written from. */
+const ANSWER_FROM = 10;
+/**
+ * The caller's latest waiting reply from this person and the conversation it is in, to draft an answer
+ * (emailDraftActions.answer). `messages` is empty when Canon holds no text of it: reading their messages is off.
+ */
+export const toAnswer = internalQuery({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<{ subject: string; messages: Array<{ from: string; direction: "us" | "them"; text: string }> } | null> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const latest = (await waitingReplies(ctx, user.orgId, user._id)).find((r) => r.contactId === contactId)?.reply;
+    if (!latest || latest.class === "unsubscribe") return null;
+    const thread = await ownerThreadWith(ctx, user.orgId, user._id, latest.messageId, ANSWER_FROM);
+    return { subject: latest.subject, messages: thread.sort((a, b) => a.at - b.at).map(({ from, direction, text }) => ({ from, direction, text })) };
+  },
+});
 
 /** What Home says of a person it lists, as the caller may see it. */
 export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "personMayCall" | "deals"> & {

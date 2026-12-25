@@ -11,12 +11,14 @@ import type { FunctionReturnType } from "convex/server";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { buyersPhrase, oneOf, plural } from "@/components/crm/add-records/phrases";
+import { ConnectPlanLink } from "@/components/connect-plan";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useClickPlan } from "@/lib/use-click-plan";
 import { getErrorMessage } from "@/lib/utils";
 
 type Gaps = NonNullable<FunctionReturnType<typeof api.icps.rankingGaps>>;
 const NAMES = { industry: "industry", country: "country", employees: "employee count" } as const;
-/** Companies one call reads or saves (companyBasics.ts). */
+/** Companies one call reads or saves (companyBasics.ts). On a Claude plan it reads one. */
 const AT_ONCE = 4;
 type Found = { id: string; name: string; fact: FunctionReturnType<typeof api.companyBasics.read>[number]["facts"][number] };
 const btn = "inline-flex items-center gap-1.5 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -30,7 +32,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
   onAdd: () => void;
 }) {
   const viewer = useViewerSession();
-  const chatgpt = useQuery(api.chatgptAuth.status);
+  const { plan, name: planName, useClaude, click } = useClickPlan();
   const lookup = useQuery(api.companyFill.status);
   const [gaps, setGaps] = useState<Gaps | null>(null);
   // Accounts read once here. One whose site didn't say isn't offered again.
@@ -39,6 +41,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
   const [found, setFound] = useState<readonly Found[]>([]);
   const [dropped, setDropped] = useState<ReadonlySet<Found>>(new Set());
   const [progress, setProgress] = useState("");
+  const reading = useRef(false);
   const [result, setResult] = useState("");
 
   const refresh = useEffectEvent(() => {
@@ -75,18 +78,22 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
   const toRead = gaps.fillable.filter((id) => !tried.has(id));
 
   async function read() {
+    if (reading.current) return; // A second press before the button is gone.
+    reading.current = true;
     setResult("");
     const found: Found[] = [];
     let failed = 0, stopped = "";
-    for (let i = 0; i < toRead.length && !stopped && viewer.isActive(); i += AT_ONCE) {
-      setProgress(`Reading ${Math.min(i + AT_ONCE, toRead.length)} of ${toRead.length}…`);
-      await viewer.run((client) => client.action(api.companyBasics.read, { accountIds: toRead.slice(i, i + AT_ONCE) }), (rows) => {
+    const atOnce = useClaude ? 1 : AT_ONCE;
+    for (let i = 0; i < toRead.length && !stopped && viewer.isActive(); i += atOnce) {
+      setProgress(`Reading ${Math.min(i + atOnce, toRead.length)} of ${toRead.length}…`);
+      await viewer.run((client) => client.action(api.companyBasics.read, { accountIds: toRead.slice(i, i + atOnce), ...click }), (rows) => {
         failed += rows.filter((r) => r.failed).length;
         found.push(...rows.flatMap((r) => r.facts.map((fact) => ({ id: r.id, name: r.name, fact }))));
         // A failed read may pass next time, so it stays on offer.
         setTried((seen) => new Set([...seen, ...rows.filter((r) => !r.failed).map((r) => r.id)]));
       }, (cause) => { stopped = getErrorMessage(cause); });
     }
+    reading.current = false;
     setProgress("");
     setFound((before) => [...before, ...found]);
     setResult([stopped, failed ? `${plural(failed, "website", "websites")} couldn't be read; try again.` : "", found.length || failed || stopped ? "" : "Their websites don't say."].filter(Boolean).join(" "));
@@ -131,12 +138,12 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
             : lookup?.finishedAt ? <p>Canon looked these companies up in its free company data and filled what it could. The rest needs you:</p> : null}
           <p>
             Add a CSV with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
-            {toRead.length > 0 && (chatgpt?.status === "connected" ? " Or have ChatGPT read their websites on your plan." : <> Or <Link href="/dashboard/integrations/chatgpt" className={link}>connect your ChatGPT plan</Link> to read it from their websites.</>)}
+            {toRead.length > 0 && (plan ? ` Or have ${planName} read their websites on your plan.${useClaude ? " Claude reads only their own pages; ChatGPT can also search the web." : ""}` : <> Or <ConnectPlanLink lead="connect" /> to read it from their websites.</>)}
             {tried.size > 0 && !toRead.length && " Their websites have been read, so add what is left by CSV or on the account's page."}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {toRead.length > 0 && !found.length && !progress && chatgpt?.status === "connected" && (
-              <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}</button>
+            {toRead.length > 0 && !found.length && !progress && plan && (
+              <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}{useClaude && " with Claude"}</button>
             )}
             {progress && <span role="status" className="inline-flex items-center gap-1.5 text-xs"><Loader2 className="size-3 motion-safe:animate-spin" /> {progress}</span>}
             <button type="button" className={btn} onClick={onAdd}>Add a CSV</button>

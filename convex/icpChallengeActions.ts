@@ -7,7 +7,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
 import type { Icp } from "../engine/src/icp.ts";
 import { clientFor } from "./records";
-import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
+import { requireClickLlm, resolveLlm } from "./lib/llmResolver";
 import { fetchPage } from "./researchAgentActions";
 import { icpToLeadsforge, type LeadsforgeFilters } from "./lib/leadsforge";
 import type { QuickEnrichQuery } from "./lib/quickenrich";
@@ -37,8 +37,7 @@ export const startWithClaude = action({
   handler: async (ctx): Promise<null> => {
     const userId = await ctx.runQuery(internal.chatgptAuth.currentUserId, {});
     if (!userId) throw new ConvexError("Not authenticated");
-    const llm = await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId });
-    if (!llm) throw new ConvexError("Connect your Claude plan under Integrations → Claude.");
+    const llm = await requireClickLlm(ctx, userId, true, "challenge your ICP");
     const runId = await ctx.runMutation(internal.icpChallenge.claimForClaude, { expectedUserId: userId });
     return runChallenge(ctx, runId, async () => llm);
   },

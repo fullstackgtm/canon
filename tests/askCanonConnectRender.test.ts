@@ -55,7 +55,7 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
     "./viewer-snapshot": { useViewerSnapshot: () => ({ signal: lifetime.signal, mine: { orgId: "org", scope: "viewer", preview: null } }) },
     "@/lib/viewer-toast": { viewerToast: () => ({ error: assert.fail }) },
     "@/lib/utils": { cn: require("clsx").clsx },
-    "@/lib/use-click-plan": { useClickPlan: () => ({ chatgpt: { status: "signed-out" }, loading: false, useClaude: false }) },
+    "@/lib/use-click-plan": { useClickPlan: () => ({ chatgpt: { status: connected ? "connected" : "signed-out" }, loading: false, plan: connected ? "chatgpt" : null, name: "ChatGPT", useClaude: false, click: {}, offersClaude: false }) },
     "@/lib/clipboard": { copyText: async () => { copies++; return true; } },
     "@/components/dashboard": { LoadingRows: noop },
     "@/components/integration-gate": { IntegrationGate: passthrough },
@@ -89,6 +89,8 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   stubs["@/lib/open-ask-canon"] = load("../src/lib/open-ask-canon.ts");
   stubs["@/components/shell/use-viewer-task"] = load("../src/components/shell/use-viewer-task.ts");
   stubs["@/app/dashboard/integrations/chatgpt-card"] = load("../src/app/dashboard/integrations/chatgpt-card.tsx");
+  stubs["@/app/dashboard/integrations/claude-card"] = {};
+  stubs["@/components/connect-plan"] = load("../src/components/connect-plan.tsx");
   stubs["./ask-answer"] = { Answer: noop };
   // The panel is a file of its own that imports the sheet's helpers back.
   let panel: object | null = null;

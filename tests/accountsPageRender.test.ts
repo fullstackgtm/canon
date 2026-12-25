@@ -82,6 +82,7 @@ function renderAccounts(query = "") {
     ),
     "@/components/tam/tam-explorer": { TamExplorer: () => createElement("div", { "data-tam-explorer": true }) },
     "@/components/tam/treemap": {},
+    "@/components/records/list-links": { AllFieldsLink: () => null },
     "@/components/records/universe-chart": {
       UniverseChart: ({ view, extra }: { view: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": view, "data-extra": extra?.id }, extra?.node),
     },

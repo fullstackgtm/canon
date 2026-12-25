@@ -41,6 +41,8 @@ export type HubspotSnapshotPull = {
 export type HubspotSyncObject = "companies" | "contacts" | "deals";
 export type HubspotSyncRecord = { companies: CanonicalAccount; contacts: CanonicalContact; deals: CanonicalDeal };
 export type HubspotSyncPage<T extends HubspotSyncObject> = { rows: HubspotSyncRecord[T][]; next: string | null };
+/** Open deals with the companies they name, and the cursor of the next page. */
+export type HubspotOpenDealPage = { deals: CanonicalDeal[]; companies: CanonicalAccount[]; next: string | null };
 /** Records last modified in [since, until), epoch milliseconds. */
 export type HubspotModifiedWindow = { since: number; until: number };
 
@@ -56,6 +58,11 @@ export type HubspotWritableConnector = GtmConnector & Required<Pick<GtmConnector
    * the window without shifting the ones after it; the next sync's window starts before this one ended, so it is read then.
    */
   readModifiedPage<T extends HubspotSyncObject>(object: T, window: HubspotModifiedWindow, afterId: string | null): Promise<HubspotSyncPage<T>>;
+  /**
+   * 100 of the deals in an open pipeline stage, soonest close date first, with the companies they name (one HubSpot
+   * does not return is left out). Empty when the pipelines cannot be read.
+   */
+  readOpenDeals(after: string | null): Promise<HubspotOpenDealPage>;
   /** How many records there are, or were modified in `window`: progress totals only. */
   countRecords(object: HubspotSyncObject, window?: HubspotModifiedWindow): Promise<number | undefined>;
   /**
@@ -362,13 +369,14 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
   }
 
   let stageCloseCache: Promise<Map<string, { isClosed: boolean; isWon: boolean }>> | undefined;
+  const stageClose = () => (stageCloseCache ??= fetchDealStageClose());
   const PROPERTY_SET = { companies: "accounts", contacts: "contacts", deals: "deals" } as const;
 
   async function canonicalRows<T extends HubspotSyncObject>(object: T, records: any[]): Promise<HubspotSyncRecord[T][]> {
     const rows = records.filter((r) => r.id);
     if (object === "companies") return rows.map((r) => hubspotAccount(r, mappings)) as HubspotSyncRecord[T][];
     if (object === "contacts") return rows.map((r) => hubspotContact(r, mappings)) as HubspotSyncRecord[T][];
-    const close = await (stageCloseCache ??= fetchDealStageClose());
+    const close = await stageClose();
     const portalCurrency = await portalCurrencyFor(rows);
     return rows.map((r) => hubspotDeal(r, mappings, close, portalCurrency)) as HubspotSyncRecord[T][];
   }
@@ -407,6 +415,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
   // read, so a sync's search requests start at least this far apart.
   const SEARCH_SPACING_MS = 220;
   let nextSearchAt = 0;
+  // Values HubSpot's search takes in one IN filter.
+  const SEARCH_VALUES_MAX = 100;
   async function searchSlot() {
     const now = Date.now();
     const at = Math.max(now, nextSearchAt);
@@ -439,6 +449,32 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     const records = object === "companies" ? results : await withCompanies(object as "contacts" | "deals", results);
     const last = results.at(-1)?.id;
     return { rows: await canonicalRows(object, records), next: results.length === SEARCH_PAGE && last ? String(last) : null };
+  }
+
+  async function readOpenDeals(after: string | null): Promise<HubspotOpenDealPage> {
+    const open = [...await stageClose()].flatMap(([stage, { isClosed }]) => (isClosed ? [] : [stage])).slice(0, SEARCH_VALUES_MAX);
+    if (!open.length) return { deals: [], companies: [], next: null };
+    await searchSlot();
+    const data = await request("/crm/v3/objects/deals/search", {
+      method: "POST",
+      body: JSON.stringify({
+        filterGroups: [{ filters: [{ propertyName: "dealstage", operator: "IN", values: open }] }],
+        sorts: [{ propertyName: "closedate", direction: "ASCENDING" }],
+        properties: hubspotProperties("deals", mappings).split(","),
+        limit: 100,
+        ...(after ? { after } : {}),
+      }),
+    });
+    const deals = await canonicalRows("deals", await withCompanies("deals", data.results ?? []));
+    const ids = [...new Set(deals.flatMap((d) => d.accountId ?? []))];
+    const companies = ids.length
+      ? await request("/crm/v3/objects/companies/batch/read", {
+          method: "POST",
+          body: JSON.stringify({ properties: hubspotProperties("accounts", mappings).split(","), inputs: ids.map((id) => ({ id })) }),
+        })
+      : null;
+    const next = data.paging?.next?.after;
+    return { deals, companies: await canonicalRows("companies", companies?.results ?? []), next: next ? String(next) : null };
   }
 
   async function countRecords(object: HubspotSyncObject, window?: HubspotModifiedWindow): Promise<number | undefined> {
@@ -1667,6 +1703,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     fetchUsers,
     readPage,
     readModifiedPage,
+    readOpenDeals,
     countRecords,
     idsAtRanks,
     firstIdFrom,

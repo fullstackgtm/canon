@@ -110,6 +110,12 @@ export async function ownerThread(ctx: QueryCtx, conversation: Doc<"conversation
   return rows.map((m) => ({ at: m.at, from: m.from, direction: m.direction === "out" ? "us" : "them", text: m.text, stored: m._creationTime }));
 }
 
+/** The latest messages of the conversation a message is in, for the member whose own inbox read it. Nothing when none of theirs did. */
+export async function ownerThreadWith(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, externalMessageId: string, limit: number): Promise<StoredMessage[]> {
+  const own = (await copiesOf(ctx, orgId, externalMessageId)).find((c) => c.conversation.ownerUserId === userId);
+  return own ? ownerThread(ctx, own.conversation, userId, limit) : [];
+}
+
 const QUOTE_READ_BYTES = 8 * 1024 * 1024;
 
 export async function isLatestInboundQuote(

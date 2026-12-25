@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useClickPlan } from "@/lib/use-click-plan";
 import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 import { useAction, useMutation, useQuery } from "convex/react";
@@ -9,7 +8,7 @@ import { Check, Loader2, Swords } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
+import { ConnectPlan, ConnectPlanLink } from "@/components/connect-plan";
 import { useDeadlinePassed } from "@/lib/use-deadline";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -39,7 +38,7 @@ function shape(p: Proposal): string {
  */
 export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const run = useQuery(api.icpChallenge.latest);
-  const { chatgpt, loading, useClaude } = useClickPlan();
+  const { plan, loading, useClaude } = useClickPlan();
   // Without data search nothing can look for a market's companies: an accepted one is saved as an ICP instead.
   const search = useIntegrationAvailable("treg");
   const start = useMutation(api.icpChallenge.start);
@@ -54,7 +53,7 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
   // A run killed mid-way stays "proposing" forever; once it is stale, show the start button again (start allows it).
   const stale = useDeadlinePassed(run?.status === "proposing" ? run.updatedAt + run.stallMs : null);
   const working = run?.status === "proposing" && !stale;
-  const connected = chatgpt?.status === "connected" || useClaude;
+  const connected = plan !== null;
 
   async function act(key: string, fn: () => Promise<unknown>) {
     setBusy(key);
@@ -89,9 +88,9 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
         {loading ? null : !connected ? (
           <div className="grid gap-2 border border-border p-3">
             <p className="text-sm text-muted-foreground">
-              Connect ChatGPT or <Link href="/dashboard/integrations/claude" className="underline">connect your Claude plan</Link> to start.
+              <ConnectPlanLink /> to start.
             </p>
-            <IntegrationGate feature="chatgpt"><ChatgptConnect /></IntegrationGate>
+            <IntegrationGate feature="chatgpt"><ConnectPlan /></IntegrationGate>
           </div>
         ) : working ? (
           <div className="flex items-center gap-2 border border-border px-3 py-3 text-sm text-muted-foreground">

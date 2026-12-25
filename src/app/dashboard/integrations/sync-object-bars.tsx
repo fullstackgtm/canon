@@ -28,7 +28,8 @@ export function chipProgress(
 /**
  * A running sync's progress per object (integrationSyncRuns.objects): a bar of records done out of the total for
  * each, its time left at its own write rate, and the whole sync's time left. Objects sync side by side, so more than
- * one bar can move at once; contacts and deals wait for accounts before they write.
+ * one bar can move at once; contacts and deals wait for accounts before they
+ * write, but for the open deals a first HubSpot sync writes before everything else.
  */
 export function SyncObjectBars({ objects, provider, className }: { objects?: ObjectProgress[] | null; provider: "hubspot" | "salesforce"; className?: string }) {
   if (!objects?.length) return null;
@@ -40,8 +41,8 @@ export function SyncObjectBars({ objects, provider, className }: { objects?: Obj
       <div className="space-y-2">
         {objects.map((o) => {
           const pct = o.finished ? 100 : o.total ? Math.min(100, Math.round((o.done / o.total) * 100)) : 0;
-          const waiting = !o.finished && o.done === 0 && o.object !== "accounts" && companies && !companies.finished;
-          const left = waiting ? `waits for ${labels.accounts.toLowerCase()}` : o.finished ? "done" : (formatTimeLeft(objectSecondsLeft(o)) ?? "estimating…");
+          const waiting = !o.finished && o.object !== "accounts" && companies && !companies.finished;
+          const left = waiting ? `${o.done ? "the rest waits" : "waits"} for ${labels.accounts.toLowerCase()}` : o.finished ? "done" : (formatTimeLeft(objectSecondsLeft(o)) ?? "estimating…");
           const label = labels[o.object] ?? o.object;
           return (
             <div key={o.object}>

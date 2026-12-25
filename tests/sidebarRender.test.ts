@@ -36,6 +36,7 @@ const stubs: Record<string, unknown> = {
   "@/lib/support": { SUPPORT_EMAIL: "support@example.test" },
   "@/components/background-activity-tray": { BackgroundActivityDock: empty, MobileActivityLink: () => createElement("a", { href: "/dashboard/home#activity" }, "Activity") },
   "@/components/shell/overnight": { OvernightBanner: empty, searchTime: () => "" },
+  "@/components/shell/first-sync": { FirstSyncBanner: empty },
   "@/components/shell/access-preview-banner": { AccessPreviewBanner: empty },
   "@/components/logo": { Logo: empty, LogoMark: empty },
   "@/components/ui/button": { Button: childrenOnly },

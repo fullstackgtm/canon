@@ -26,9 +26,24 @@ function mayImport(actor: { role: string; capabilities?: readonly string[] }, ac
   return can(actor, "imports.run") && !access.preview && !narrowsReads(access) && (object !== "deal" || canImportDeals(actor, access));
 }
 
+const ADMINS_NAMED = 3;
+async function adminNames(ctx: QueryCtx, orgId: Id<"organizations">): Promise<string[]> {
+  const names: string[] = [];
+  for await (const admin of ctx.db.query("users").withIndex("by_orgId_role", (q) => q.eq("orgId", orgId).eq("role", "admin"))) {
+    if (admin.isActive !== false && admin.name) names.push(admin.name);
+    if (names.length === ADMINS_NAMED) break;
+  }
+  return names;
+}
+
 export async function importPermissions(ctx: QueryCtx, user: Doc<"users"> | null, object?: string) {
   if (!user || !mayImport(user, await accessFor(ctx, user), object)) return null;
-  return { canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit") };
+  const canCreateFields = can(user, "dataModel.edit");
+  return {
+    canAddMembers: can(user, "members.manage"), canEditPipeline: can(user, "pipelines.edit"), canCreateFields,
+    /** Who to ask, for a member who can't add a field: only admins can. */
+    fieldAdmins: canCreateFields ? [] : await adminNames(ctx, user.orgId),
+  };
 }
 
 /** Which imports' details and errors this member may read: they quote the file's rows, so they need the right to import it. */

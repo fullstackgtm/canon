@@ -434,7 +434,7 @@ Each example is cut from `recipes/fsgtm-velocity-deal/recipe.md`.
 ### Deal health {section=keeper when="stage != in" collapsed=true}
 ### Brief & evidence {section=brief when="stage != in" collapsed=true}
 ### Activity {section=touches when="stage != in" collapsed=true}
-### Record details & history {section=fieldGrid when="stage != in" collapsed=true}
+### Record details & history {section=fieldGrid collapsed=true}
 ### Products {section=products}
 ### Credit splits {section=splits}
 ### Apps {section=apps}
@@ -453,7 +453,7 @@ Moving Activity above Next action gives this order, with Activity's prose and bl
 ### Next action {section=plan when="stage != in"}
 ### Deal health {section=keeper when="stage != in" collapsed=true}
 ### Brief & evidence {section=brief when="stage != in" collapsed=true}
-### Record details & history {section=fieldGrid when="stage != in" collapsed=true}
+### Record details & history {section=fieldGrid collapsed=true}
 ### Products {section=products}
 ### Credit splits {section=splits}
 ### Apps {section=apps}

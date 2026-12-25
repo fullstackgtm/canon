@@ -372,7 +372,7 @@ function page<T>(items: readonly T[], url: URL, max: number) {
   return { results: items.slice(start, start + limit), paging: next };
 }
 
-type SearchFilter = { propertyName: string; operator: string; value: string };
+type SearchFilter = { propertyName: string; operator: string } & ({ value: string; values?: never } | { value?: never; values: string[] });
 type SearchBody = { filterGroups?: Array<{ filters: SearchFilter[] }>; sorts?: Array<{ propertyName: string; direction?: string }>; limit?: number; after?: string };
 
 /** A record's value for a search filter or sort, as a number: ids, epoch milliseconds and ISO times compare alike. */
@@ -384,6 +384,8 @@ function searchValue(r: HsRecord, property: string): number {
 }
 
 function passes(r: HsRecord, f: SearchFilter): boolean {
+  if (f.operator === "IN" && f.values) return f.values.includes(r.properties[f.propertyName] ?? "");
+  if (f.value === undefined) throw new Error(`The fake portal does not filter with ${f.operator} on that`);
   const a = searchValue(r, f.propertyName);
   const b = /^-?\d+(\.\d+)?$/.test(f.value) ? Number(f.value) : Date.parse(f.value);
   if (f.operator === "GTE") return a >= b;

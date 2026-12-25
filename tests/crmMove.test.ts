@@ -97,6 +97,22 @@ test("a move survives archived records, day-first dates, shared emails and a los
   assert.deepEqual(db.rows("deals").map((d) => [d.name, new Date(d.closeDate as number).toISOString().slice(0, 10), !!d.isClosed]), [["Pilot", "2026-04-13", true], ["Rollout", "2027-02-03", false]]);
 });
 
+test("a column the old CRM had is kept as a new field on the record its row is, and the next export finds it", async () => {
+  const { db, bring, review } = await workspace();
+  await db.patch("ada", { role: "admin" });
+  const file = ["Deal - ID,Deal - Title,Deal - Stage,Deal - Expected close date,Deal - Renewal type,Person - Phone", "50,Pilot,Proposal,2027-01-15,Annual,555", "51,Pilot,Proposal,2027-01-15,Monthly,556"];
+  const asked = await review("deal", file.join("\n"), { source: "pipedrive" });
+  // The person's phone comes in with the people file, and the ID is the move's own: neither is offered.
+  assert.equal(asked.columns.filter((c: { unknown: boolean }) => c.unknown).map((c: { column: number; labels: { deal: string } }) => `${c.column} ${c.labels.deal}`).join(), "4 Renewal type");
+  // The value each record's ledger ends with.
+  const kept = () => [...new Map(db.rows("ledgerEntries").flatMap((e) => ((e.body as { assertions?: { fieldId: string; value: unknown }[] }).assertions ?? [])
+    .flatMap((x) => (x.fieldId === "custom.renewal_type" ? [[e.streamId, x.value] as const] : [])))).values()];
+  assert.equal((await bring("deal", file, { newFields: [{ column: 4, label: "Renewal type", type: "text" }] })).detail, "2 created 0 updated 0 unchanged");
+  assert.deepEqual(kept(), ["Annual", "Monthly"]);
+  await bring("deal", [file[0], file[1], file[2].replace("Monthly", "Annual")]);
+  assert.deepEqual(kept(), ["Annual", "Annual"]);
+});
+
 test("undoing a moved file gives up the ids it claimed, so the corrected file finds or makes the right records", async () => {
   const { bring, load, takeBack, seen, db } = await workspace();
   await load("account", "Name,Website\nElm,elm.test");

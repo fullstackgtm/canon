@@ -6,7 +6,7 @@ import { accessOf } from "../convex/lib/access.ts";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
 import { intakeMailOf, mailEventOf, mailVerdict, sentMailOf } from "../convex/lib/conversations/email.ts";
 import { contactBySlug } from "../convex/lib/conversations/intake.ts";
-import { readableTexts, readableThread } from "../convex/lib/conversations/store.ts";
+import { ownerThreadWith, readableTexts, readableThread } from "../convex/lib/conversations/store.ts";
 import { conversationRows, type ConversationSummary } from "../convex/lib/conversations/view.ts";
 import { linkedinMessageOf } from "../convex/lib/linkedin/inbound.ts";
 import { createUnipileClient } from "../convex/lib/linkedin/unipile.ts";
@@ -398,6 +398,9 @@ test("two teammates' inboxes keep their own copy of one email, and a live email 
   assert.deepEqual([await read("users:ada"), await read("users:bob")], [{ "email:msg:m1": { text: "text of m1" } }, { "email:msg:m1": { text: "text of m1" } }]);
   await M["conversations.ts"].eraseRead.handler(ctx, { accountRef: "emailAccounts:ada" });
   assert.deepEqual([await read("users:ada"), await read("users:bob")], [{ "email:msg:m1": { hidden: true, ownerUserId: "users:bob" } }, { "email:msg:m1": { text: "text of m1" } }]);
+  // A drafted answer is written from the asker's own copy, never a teammate's.
+  const drafts = (userId: string) => ownerThreadWith(ctx as never, "organizations:o" as never, userId as never, "m1", 10);
+  assert.deepEqual([(await drafts("users:ada")).length, (await drafts("users:bob")).length], [0, 1]);
 });
 
 test("a mailbox whose owner left the workspace is not read by the webhook, the backfill, the daily pass or extraction", async () => {

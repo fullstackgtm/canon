@@ -119,10 +119,14 @@ public page text.
   Accounts and **Draft with ChatGPT** on a person's page run only on a click.
   They fetch the companies' public pages and send that text with the record's
   name, title and company. The first can also run a ChatGPT web
-  search, and saves only the values you keep. An email draft isn't saved or
-  sent.
+  search, and saves only the values you keep. **Draft an answer** sends the
+  last ten messages of your conversation with that person. A draft isn't saved
+  or sent.
 - **Claude** runs when the [signed-in token owner](../convex/claudeAuth.ts)
-  clicks a supported dashboard action. Convex rejects agent credentials for
+  clicks a supported dashboard action: suggesting an ICP, reading company
+  websites (without the web search), drafting an email or an answer, Ask Canon
+  and its briefs, Challenge my ICP, and deal drafts. ChatGPT goes first when
+  both are connected. Convex rejects agent credentials for
   this flow. It posts the user ID, decrypted setup token, prompt, and model
   to the record service's authenticated `/v1/claude-code/run` endpoint over
   loopback HTTP. The CLI receives the prompt on stdin and the token in

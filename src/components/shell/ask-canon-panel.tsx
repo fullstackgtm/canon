@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { Check, CheckCheck, Loader2, ShieldAlert, Trash2, X } from "lucide-react";
 import { ApprovalReview } from "@/components/approval-review";
-import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
+import { ConnectPlan, usePlanNames } from "@/components/connect-plan";
 import {
   askThreadsFor, changeText, decisionOf, undecided,
   type AskDecide, type AskSend, type AskThread, type AskTurn, type Decided, type PendingCall,
@@ -89,14 +89,15 @@ function HeldCalls({ turn, busy, onApprove, onSkip, onApproveAll }: {
 }
 
 export function ConnectPrompt({ expired }: { expired: boolean }) {
+  const planNames = usePlanNames();
   return (
     <div className="space-y-3 p-4">
       <p className="text-sm text-muted-foreground">
-        {expired ? "Reconnect ChatGPT to continue." : "Connect your ChatGPT plan to ask a question."}{" "}
-        When you send a question, ChatGPT may receive relevant records, meetings and messages you can access.
+        {expired ? "Reconnect your plan to continue." : `Connect your ${planNames} to ask a question.`}{" "}
+        When you send a question, the plan you use may receive relevant records, meetings and messages you can access.
         You can review your draft before sending.
       </p>
-      <ChatgptConnect />
+      <ConnectPlan />
     </div>
   );
 }

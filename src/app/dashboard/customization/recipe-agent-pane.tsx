@@ -92,7 +92,7 @@ function RecipeAgentPaneEnabled({ recipeId, state, dispatch, standIn }: { recipe
         </div>
       )}
       {thread}
-      {!canAsk && chatgpt !== undefined && <div className="p-3"><ChatgptConnect /></div>}
+      {!canAsk && chatgpt !== undefined && <div className="space-y-2 p-3"><ChatgptConnect /><p className="text-xs text-muted-foreground">Without it, you can still make and save changes in the editor yourself.</p></div>}
       {!r && (
         <form className="flex items-end gap-2 p-2" onSubmit={(e) => { e.preventDefault(); void ask(); }}>
           <Sparkles className="mb-2 ml-1 h-4 w-4 shrink-0 text-muted-foreground" />
