@@ -25,6 +25,7 @@ import { AiFieldDialog } from "@/components/research/ai-field-dialog";
 import { storedContactColumn, contactTableRows, contactQuickTestIds, type ContactTableControls } from "@/lib/contact-table";
 import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
+import { PhoneLink } from "@/components/records/fields";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
@@ -382,12 +383,13 @@ function ContactsView() {
                   <th className="px-3 py-2">Title</th>
                   <th className="px-3 py-2">Account</th>
                   <th className="px-3 py-2">Email</th>
+                  <th className="px-3 py-2">Phone</th>
                   <th className="px-3 py-2">LinkedIn</th>
                   {aiFields.map((f) => <th key={f.slug} className="whitespace-nowrap px-3 py-2" title={f.question}>{f.label}</th>)}
                 </tr>
               </thead>
               <tbody>
-                {visibleRows.length === 0 && <tr><td colSpan={6 + aiFields.length} className="px-3 py-6 text-muted-foreground">{cursor ? "No loaded contacts match. Clear the column filter or load more contacts." : "No contacts match. Clear the column filter."}</td></tr>}
+                {visibleRows.length === 0 && <tr><td colSpan={7 + aiFields.length} className="px-3 py-6 text-muted-foreground">{cursor ? "No loaded contacts match. Clear the column filter or load more contacts." : "No contacts match. Clear the column filter."}</td></tr>}
                 {visibleRows.map((c) => (
                   <tr key={c.id} className="border-t border-border">
                     <td className="px-3 py-2">
@@ -424,6 +426,7 @@ function ContactsView() {
                         </button></CapabilityGate>
                       )}
                     </td>
+                    <td className="whitespace-nowrap px-3 py-2">{c.phone ? <PhoneLink number={c.phone} /> : "—"}</td>
                     <td className="px-3 py-2"><SafeExternalLink className="underline" href={c.linkedinUrl} fallback="—">profile</SafeExternalLink></td>
                     {aiFields.map((f) => <td key={f.slug} className="px-3 py-2"><AiCell field={f} answer={answers?.[c.id]?.[f.slug]} /></td>)}
                   </tr>

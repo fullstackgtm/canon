@@ -350,7 +350,8 @@ export function DealTimeline({ dealId, companyId, userName }: { dealId: string; 
   );
 }
 
-const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
+/** The day after today, the viewer's: when a follow-up is due unless they say otherwise. */
+export const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
 
 /**
  * A task about the deal, from the top of its page: the timeline that also logs one can be screens below on a phone.

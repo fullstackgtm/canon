@@ -50,6 +50,8 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
     email?: ReactNode;
     /** The due date a new task starts with; blank without it. */
     due?: () => string;
+    /** Who a new activity is with, one of `contacts`, until the person picks someone else. */
+    contactId?: string;
     onOpen?: () => void;
   };
 }) {
@@ -83,6 +85,7 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
       composer?.onOpen?.();
       if (resumes) return;
       setText(""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome("");
+      if (composer?.contactId) setContactId(composer.contactId);
     }
   }
 

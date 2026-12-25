@@ -48,7 +48,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
     "Reads, previews and aggregates with no workspace write or paid run": [
       "activityTargets.forRecord", "associations.related", "associations.relatedBatch", "audienceActions.campaigns",
       "audienceActions.exportViewCsv", "audienceActions.preview", "audienceActions.previewDefinition",
-      "automations.preview", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
+      "automations.preview", "callList.forHome", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
       "canonGate.myBatchStatusScoped", "canonGate.reviewQueueScoped", "companyPeople.read",
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
       "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal",

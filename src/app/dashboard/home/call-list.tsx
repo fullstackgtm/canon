@@ -1,0 +1,174 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowRight, Phone, RefreshCw } from "lucide-react";
+import { useQuery } from "convex/react";
+import { api } from "../../../../convex/_generated/api";
+import type { CallList as Calls, CallRow } from "../../../../convex/callList";
+import { projectedPast } from "../../../../convex/lib/objects/views";
+import { LoadingRows } from "@/components/dashboard";
+import { IntegrationGate } from "@/components/integration-gate";
+import { LogActivity, type Save } from "@/components/crm/log-activity";
+import { tomorrow } from "@/components/crm/signals-ui";
+import { PhoneLink } from "@/components/records/fields";
+import { waitForList } from "@/components/records/list-operations";
+import { isCurrentSave, RecordLink, useRecordsSaved } from "@/components/records/record-context";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { useLocalDay } from "@/components/tasks/use-local-day";
+import { formatDealAmount } from "@/lib/deal-money";
+import { localDay } from "@/lib/my-tasks";
+import { openRecordBrief } from "@/lib/open-ask-canon";
+
+/** Shown before "Show more". */
+const FIRST = 5;
+/** How long to wait for a save made on the page to reach the list, and how often to look. */
+const CATCH_UP_MS = 10_000;
+const CATCH_UP_POLL_MS = 1_000;
+
+const LOG = [{ kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
+const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
+
+/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts). It needs no AI plan. */
+export function CallList({ deals, people }: { deals?: string; people?: string }) {
+  const { mine } = useViewerSnapshot();
+  const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
+  const seesDeals = reads("deal", "isClosed");
+  const href = (seesDeals && deals) || people;
+  if (!href || (!seesDeals && !reads("contact", "phone"))) return null;
+  return <OpenCalls key={mine.scope} href={href} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} />;
+}
+
+function OpenCalls({ href, object, seesDeals }: { href: string; object: "deal" | "contact"; seesDeals: boolean }) {
+  const session = useViewerSession();
+  const today = useLocalDay();
+  const description = useQuery(api.objects.describe, { object, includeMethods: false });
+  /** Undefined until the first answer; null when the caller may not see it. */
+  const [list, setList] = useState<Calls | null>();
+  const [failed, setFailed] = useState(false);
+  const [all, setAll] = useState(false);
+
+  // The last read asked for is the one shown.
+  const latest = useRef(0);
+  /** Saves no list shown yet is known to include. */
+  const waiting = useRef<Save[]>([]);
+  const load = useCallback(async (saved: readonly Save[] = []) => {
+    const id = ++latest.current;
+    const saves = waiting.current = [...waiting.current, ...saved];
+    await session.run(async (client): Promise<Calls | null> => {
+      const started = Date.now();
+      for (;;) {
+        const next = await client.action(api.callList.forHome, { today });
+        if (!next || !saves.length || id !== latest.current || projectedPast(next.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return next;
+        await waitForList(client, CATCH_UP_POLL_MS);
+      }
+    }, (next) => { if (id === latest.current) { waiting.current = []; setList(next); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
+  }, [session, today]);
+  useEffect(() => { void load(); }, [load]);
+  // A call logged or a follow-up saved here.
+  useRecordsSaved((saves) => { if (!saves.provisional) void load(saves); });
+  // A task finished or moved in My work above.
+  useEffect(() => {
+    const onTask = (event: Event) => { if (isCurrentSave(session, event)) void load([(event as CustomEvent<Save>).detail]); };
+    window.addEventListener(TASKS_CHANGED, onTask);
+    return () => window.removeEventListener(TASKS_CHANGED, onTask);
+  }, [session, load]);
+
+  if (!description?.readable || list === null) return null;
+  const plural = description.pluralLabel.toLowerCase();
+  const stages = description.fields.find((f) => f.apiName === "stage");
+  const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
+  const shown = list?.rows.slice(0, all ? undefined : FIRST) ?? [];
+  return (
+    <section aria-label="Who to call first" className="min-w-0">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-medium">Who to call first</h2>
+        <Link className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline" href={href}>
+          All {plural} <ArrowRight className="size-3.5" />
+        </Link>
+      </div>
+      {failed && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 border border-border p-4 text-sm" role="alert">
+          Couldn’t load who to call.
+          <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
+        </div>
+      )}
+      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length ? (
+        <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
+      ) : (
+        <>
+          <p className="mb-2 text-xs text-muted-foreground">
+            {list.of === "people" ? `${seesDeals && object === "deal" ? `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
+              : "Follow-ups due and notes that ask for a call come first, then the largest amount for its stage."}
+            {list.whose === "everyone" && ` These are everyone’s you can see.`}
+            {list.partial && ` Ranked from ${list.ranked} of them.`}
+          </p>
+          <ol className="divide-y divide-border border border-border">
+            {shown.map((row, i) => <Row key={row.id} row={row} place={i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
+          </ol>
+          {list.rows.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {list.rows.length - shown.length} more</button>}
+        </>
+      )}
+    </section>
+  );
+}
+
+const dayOf = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** "today", "yesterday" or "24 days ago", by calendar day. */
+function ago(at: number, today: string): string {
+  const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${localDay(new Date(at))}T00:00:00Z`)) / 86_400_000);
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+function Row({ row, place, today, stage }: { row: CallRow; place: number; today: string; stage: string | null }) {
+  const session = useViewerSession();
+  const plan = useQuery(api.chatgptAuth.status);
+  const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
+  const due = row.task?.dueDate;
+  const late = row.closeDate && row.closeDate < today;
+  const facts = [
+    amount, stage,
+    row.lastContact && `Last contact ${ago(row.lastContact.at, today)}${CHANNEL[row.lastContact.channel] ? ` (${CHANNEL[row.lastContact.channel]})` : ""}`,
+  ].filter(Boolean).join(" · ");
+  const who = [row.person?.title, row.company?.name].filter(Boolean).join(", ");
+  return (
+    <li className="grid gap-2 px-3 py-3 text-sm sm:grid-cols-[1.25rem_minmax(0,1fr)_auto] sm:gap-3">
+      <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>
+      <div className="min-w-0 space-y-1">
+        <p className="break-words">
+          {row.person ? <RecordLink object="contact" id={row.person.id} className="font-medium hover:underline">{row.person.name}</RecordLink>
+            : row.company ? <RecordLink object="account" id={row.company.id} className="font-medium hover:underline">{row.company.name}</RecordLink> : <span className="text-muted-foreground">No person or company linked</span>}
+          {row.person && who && <span className="text-muted-foreground"> · {who}</span>}
+        </p>
+        {row.reason === "due" && due && <p className={due < today ? "text-destructive" : undefined}>Follow-up due {due === today ? "today" : dayOf(due)}: {row.task!.subject}</p>}
+        {row.reason === "handled" && due && <p className="text-muted-foreground">Follow-up planned for {dayOf(due)}: {row.task!.subject}</p>}
+        {row.task && !due && <p className="text-muted-foreground">Open follow-up: {row.task.subject}</p>}
+        {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
+        {row.reason === "none" && <p className="text-muted-foreground">{row.object === "deal" ? "No amount, note or contact" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
+        {(row.object === "deal" || facts) && <p className="break-words text-xs text-muted-foreground">
+            {row.object === "deal" && <RecordLink object="deal" id={row.id} className="underline hover:text-foreground">{row.title}</RecordLink>}
+            {facts && (row.object === "deal" ? ` · ${facts}` : facts)}
+            {late && <> · <span className="text-destructive">Close date passed {dayOf(row.closeDate!)}</span></>}
+          </p>}
+        <LogActivity targets={[{ object: row.object, id: row.id }, ...(row.company ? [{ object: "account", id: row.company.id }] : [])]}
+          contacts={row.person && row.object === "deal" ? [{ id: row.person.id, fullName: row.person.name }] : []}
+          composer={{ draftKey: `call-list:${row.id}`, controls: LOG, due: tomorrow, contactId: row.object === "deal" ? row.person?.id : undefined }} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
+        {row.phone ? (
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone.number} className="font-medium tabular-nums" />
+            {row.phone.of === "company" && <span className="text-xs text-muted-foreground">company number</span>}
+          </span>
+        ) : <span className="text-xs text-muted-foreground">{row.reason === "blocked" ? "On your do-not-call list" : "No phone number"}</span>}
+        {plan?.status === "connected" && <IntegrationGate feature="chatgpt">
+          <button type="button" aria-label={`Brief me on ${row.title}, number ${place}`} className="view-action shrink-0"
+            onClick={() => openRecordBrief(session, { object: row.object, id: row.id, title: row.title })}>Brief me</button>
+        </IntegrationGate>}
+      </div>
+    </li>
+  );
+}

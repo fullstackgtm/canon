@@ -92,6 +92,11 @@ const RECORD = "record:";
 const ACTIVITY = "module-activity:";
 const paletteFilter = (value: string, search: string, keywords?: string[]) => (value.startsWith(RECORD) || value.startsWith(ACTIVITY) ? 1 : defaultFilter(value, search, keywords));
 
+/** What a page answers, shown beside its name, for someone who searches for that instead. */
+const PAGE_ANSWERS: Readonly<Record<string, { hint: string; keywords: string[] }>> = {
+  "/dashboard/home": { hint: "Who to call first", keywords: ["who to call first", "call list", "phone numbers", "follow up today"] },
+};
+
 export type PaletteCommand = {
   id: string;
   label: string;
@@ -324,11 +329,13 @@ function ViewerPalette({ orgId }: { orgId?: string }) {
                   <Command.Item
                     key={item.href}
                     value={`${section.label} ${item.label} ${item.href}`}
+                    keywords={PAGE_ANSWERS[item.href]?.keywords}
                     onSelect={() => execute({ id: item.href, label: item.label, href: item.href })}
                     className={itemClass}
                   >
                     <item.icon className="size-4 text-muted-foreground" />
                     {item.label}
+                    {PAGE_ANSWERS[item.href] && <span className="text-xs text-muted-foreground">{PAGE_ANSWERS[item.href].hint}</span>}
                   </Command.Item>
                 ))}
               </Command.Group>
