@@ -106,6 +106,7 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
     name: HELP_TOOL,
     description: `One canon tool's argument schema, its actions and their risks, and its description. Read it before calling that tool with ${RUN_TOOL}. For a tool with many actions, pass action to read only that action's lines.`,
     args: "name (a tool from canon's list), action? (one of its actions)",
+    reads: () => true,
     async run(input) {
       const tool = find(tools, input.name);
       const action = typeof input.action === "string" ? input.action.slice(0, 60) : undefined;
@@ -123,6 +124,16 @@ export function canonBridge(tools: readonly CanonTool[], deps: { run: CanonRunne
       + "which the user reviews together; after the first one, make no other change and answer saying what each will do.\nTools:\n"
       + catalog(tools),
     args: "tool (a tool name below), args (that tool's arguments)",
+    // Judged on the arguments as they will run. Anything unclear is not a read, so it runs alone and gets its own error.
+    reads(input) {
+      try {
+        const tool = find(tools, input.tool);
+        const args = parse(tool, input.args);
+        return riskOf(tool, args) === "read" && !toolRequiresApproval(tool, args);
+      } catch {
+        return false;
+      }
+    },
     async run(input) {
       const tool = find(tools, input.tool);
       const args = parse(tool, input.args);

@@ -61,6 +61,43 @@ test("a write runs; a dangerous call is held, ends the turn's tool calls, and ru
   assert.deepEqual(ran, ["canon_create_record", "canon_delete_record"]);
 });
 
+test("one step's reads run together; a change runs only when it comes first, alone, and a dangerous call is still held", async () => {
+  const log: string[] = [];
+  const read = { name: "look", description: "", args: "id", reads: () => true, run: async ({ id }: Record<string, unknown>) => {
+    log.push(`start ${id}`);
+    await new Promise((r) => setImmediate(r));
+    log.push(`end ${id}`);
+    if (id === "bad") throw new Error("no such record");
+    return { id };
+  } };
+  const store = approvals();
+  const bridge = canonBridge(canonTools, { run: async (tool: CanonTool) => (log.push(tool.name), { ok: true }), hold: store.hold });
+  const look = (id: string) => ({ tool: "look", args: { id } });
+  const create = { tool: "canon", args: { tool: "canon_create_record", args: { object: "task", values: { subject: "Follow up" } } } };
+  const archive = { tool: "canon", args: { tool: "canon_delete_record", args: { object: "task", streamId: "task_1" } } };
+  const model = scripted([
+    { action: "call", calls: [look("a"), look("bad"), create] },
+    { action: "call", calls: [create, look("b")] },
+    { action: "call", calls: [archive, create, archive] },
+    { action: "call", calls: ["c", "d", "e", "f", "g"].map(look) },
+    { action: "call", calls: ["h", "i", "j"].map(look) },
+    { action: "answer", answer: "Done." },
+  ]);
+  const steps: string[][] = [];
+  const call: ToolCaller = async (...a) => (steps.push(log.splice(0)), model.call(...a));
+  await ask({ tools: [read, ...bridge.tools], call, writes: true, maxRounds: 10, maxPromptChars: 64_000 }, [], "Tidy my tasks");
+  assert.deepEqual(steps.slice(1), [
+    ["start a", "start bad", "end a", "end bad"],
+    ["canon_create_record"],
+    [],
+    ["start c", "start d", "start e", "start f", "end c", "end d", "end e", "end f"],
+    ["start h", "start i", "end h", "end i"], // ten calls a turn, however many run together
+  ]);
+  assert.deepEqual(bridge.pendingCalls().map((c) => c.id), ["held1"], "one held call, and nothing ran after it");
+  assert.match(model.prompts[1], /look \{"id":"a"\}\nResult: \{"id":"a"\}[^]*look \{"id":"bad"\}\nResult: \{"error":"no such record"\}[^]*\(not run\)[^]*\n- canon \{"tool":"canon_create_record"/);
+  assert.match(model.prompts.at(-1)!, /used every tool call/);
+});
+
 test("Ask Canon holds a manual rule called as a record method under its approval key", async () => {
   const store = approvals();
   const bridge = canonBridge(canonTools, {

@@ -153,11 +153,13 @@ export const propose = internalAction({
 
     const facts = raw ? groundedFacts(raw, context).map((f) =>
       f.entityType === "opportunity" ? f : { entityType: f.entityType, contactId: byEmail.get(f.email.toLowerCase())!.id, attribute: f.attribute, value: f.value, evidence: f.evidence }) : [];
-    if (!facts.length) return { proposed: 0, suggested, ...(llm ? {} : { skipped: call.recent ? "no ChatGPT plan connected" : "older meeting: suggestions only" }) };
-    const result = await ctx.runMutation(internal.callFacts.submit, {
+    const result = !facts.length ? null : await ctx.runMutation(internal.callFacts.submit, {
       orgId: args.orgId, userId: args.userId, callId: args.callId, model: `${llm!.provider}:${model}`, facts,
       ...(call.deal ? { dealId: call.deal.id as Id<"deals"> } : {}),
     });
+    // What the meeting established is in: its open deal's state no longer waits the full quiet time logging it asked for.
+    if (raw && call.recent && call.deal && !call.deal.isClosed) await ctx.scheduler.runAfter(0, internal.dealState.onDeal, { dealId: call.deal.id as Id<"deals">, read: true });
+    if (!facts.length) return { proposed: 0, suggested, ...(llm ? {} : { skipped: call.recent ? "no ChatGPT plan connected" : "older meeting: suggestions only" }) };
     return { proposed: result?.proposed ?? 0, suggested };
   },
 });

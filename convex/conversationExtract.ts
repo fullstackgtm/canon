@@ -191,7 +191,7 @@ export const finish = internalMutation({
       if (user?.isActive && user.orgId === c.orgId) {
         const contacts = [...new Set([...c.contactIds, ...(args.contactId ? [args.contactId] : [])])];
         for (const deal of await candidateDeals(ctx, c.orgId, await accessFor(ctx, user), contacts, [])) {
-          if (!deal.isClosed) await ctx.scheduler.runAfter(0, internal.dealState.onDeal, { dealId: deal.dealId as Id<"deals"> });
+          if (!deal.isClosed) await ctx.scheduler.runAfter(0, internal.dealState.onDeal, { dealId: deal.dealId as Id<"deals">, read: true });
         }
       }
     }
@@ -201,13 +201,13 @@ export const finish = internalMutation({
     if (args.readAt !== undefined && auth?.limitedUntil !== undefined && auth.limitedUntil <= Date.now()) await ctx.db.patch(auth._id, { limitedUntil: undefined });
     if (auth?.probeLease === args.lease) await ctx.db.patch(auth._id, { probeLease: undefined });
     const justConnected = args.skipped === SKIP.noPlan && auth?.status === "connected" && (auth.connectedAt ?? 0) > args.lease - LEASE_MS;
+    // `updatedAt` stays: reading a thread does not change it, and a deal's state is written again when it does (dealState.ts inputs).
     await ctx.db.patch(c._id, {
       ...(c.extractDueAt === args.lease ? { extractDueAt: justConnected ? Date.now() : undefined } : {}),
       extractAttempts: undefined,
       ...(args.readAt !== undefined ? { extractedAt: args.readAt } : {}),
       ...(args.patchPlanId ? { patchPlanId: args.patchPlanId } : {}),
       extractSkipped: args.skipped,
-      updatedAt: Date.now(),
     });
   },
 });
@@ -231,14 +231,14 @@ export const failed = internalMutation({
     if (auth?.probeLease === args.lease) await ctx.db.patch(auth._id, { probeLease: undefined });
     const held = args.limited ? await heldUntil(ctx, c.ownerUserId, now) : null;
     if (held || args.held) {
-      if (ours) await ctx.db.patch(c._id, { extractDueAt: (held ?? now) + PROBE_MS, updatedAt: now });
+      if (ours) await ctx.db.patch(c._id, { extractDueAt: (held ?? now) + PROBE_MS });
       return;
     }
     const attempts = (c.extractAttempts ?? 0) + 1;
     const wait = RETRY_AFTER_MS[attempts - 1];
     const again = wait === undefined ? undefined : now + (args.limited ? Math.max(wait, LIMIT_MS) : wait);
     if (args.limited && auth) await ctx.db.patch(auth._id, { limitedUntil: again ?? now + LIMIT_MS });
-    await ctx.db.patch(c._id, { ...(ours ? { extractDueAt: again } : {}), extractAttempts: attempts, extractSkipped: SKIP.modelFailed, updatedAt: now });
+    await ctx.db.patch(c._id, { ...(ours ? { extractDueAt: again } : {}), extractAttempts: attempts, extractSkipped: SKIP.modelFailed });
   },
 });
 
@@ -269,7 +269,7 @@ export const resume = internalMutation({
         if (put >= RESUME_BATCH) break;
         const rows = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped", (q) => q.eq("accountRef", account._id).eq("extractSkipped", reason)).order("desc").take(RESUME_BATCH - put);
         for (const c of rows) {
-          await ctx.db.patch(c._id, { extractDueAt: from + Math.floor(put / BATCH) * RESUME_EVERY_MS, extractSkipped: undefined, extractAttempts: undefined, updatedAt: Date.now() });
+          await ctx.db.patch(c._id, { extractDueAt: from + Math.floor(put / BATCH) * RESUME_EVERY_MS, extractSkipped: undefined, extractAttempts: undefined });
           put++;
         }
       }
@@ -360,7 +360,7 @@ export const reread = internalMutation({
   handler: async (ctx, args): Promise<boolean> => {
     const c = await ctx.db.get(args.conversationId);
     if (!c) return false;
-    await ctx.db.patch(c._id, { extractedAt: undefined, extractDueAt: Date.now(), updatedAt: Date.now() });
+    await ctx.db.patch(c._id, { extractedAt: undefined, extractDueAt: Date.now() });
     return true;
   },
 });

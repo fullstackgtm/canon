@@ -64,6 +64,8 @@ test("only conversations quiet past their due time start, once each, and a pass 
   s.row("conversations:due").extractDueAt = lease + 1;
   await s.call("finish", { conversationId: "conversations:due", lease, readAt: 42 });
   assert.deepEqual([s.row("conversations:due").extractDueAt, s.row("conversations:due").extractedAt], [lease + 1, 42]);
+  // Being read is not a change to the thread: a deal's state hashes `updatedAt`, so moving it would buy a model run for nothing new.
+  assert.equal(s.row("conversations:due").updatedAt, undefined);
   await s.call("finish", { conversationId: "conversations:due", lease: lease + 1, skipped: "no ChatGPT plan connected" });
   assert.deepEqual([s.row("conversations:due").extractDueAt, s.row("conversations:due").extractedAt, s.row("conversations:due").extractSkipped], [undefined, 42, "no ChatGPT plan connected"]);
 });

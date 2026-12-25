@@ -232,7 +232,7 @@ export function askTools(data: AskData): AskTool[] {
     if (!found) throw new Error(`Can't read ${object} records.`);
     return found;
   };
-  return [
+  const tools: AskTool[] = [
     {
       name: "describe_object",
       description: `The fields of one object (apiName, label, type, formula return type, picklist values) so you can filter and read it. Objects: ${ASK_OBJECTS.join(", ")}.`,
@@ -349,4 +349,5 @@ export function askTools(data: AskData): AskTool[] {
     },
     ...conversationTools(data),
   ];
+  return tools.map((t) => ({ ...t, reads: () => true }));
 }

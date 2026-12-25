@@ -17,6 +17,9 @@ import { stageVisits } from "./lib/objects/stageHistory";
 import { orgRecipe } from "./lib/recipes";
 import { RESEARCH_STALL_MS } from "./lib/plays/runs";
 
+/** Once a conversation or call has been read, its deal waits only this long, for others read in the same batch: the reading itself waited for quiet. */
+const READ_SETTLE_MS = 60_000;
+
 const principal = { orgId: v.id("organizations"), userId: v.id("users"), streamId: v.string() };
 
 export const inputs = internalQuery({
@@ -146,16 +149,16 @@ export const finish = internalMutation({
   },
 });
 
-export async function queueDealState(ctx: MutationCtx, deal: Doc<"deals">) {
+export async function queueDealState(ctx: MutationCtx, deal: Doc<"deals">, waitMs = EXTRACT_QUIET_MS) {
   const user = deal.primaryRepId ? await memberInOrg(ctx, deal.primaryRepId, deal.orgId) : null;
   if (!user || deal.archivedAt !== undefined) return;
   const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
   if (!stream) return;
   if (!(await orgRecipe(ctx, deal.orgId)).plays) return;
   const play = await ensurePlay(ctx, deal.orgId, user, deal, stream._id);
-  const dueAt = Date.now() + EXTRACT_QUIET_MS;
+  const dueAt = Date.now() + waitMs;
   await ctx.db.patch(play._id, { stateDueAt: dueAt });
-  await ctx.scheduler.runAfter(EXTRACT_QUIET_MS, internal.dealState.runDue, { orgId: deal.orgId, streamId: stream._id, dueAt });
+  await ctx.scheduler.runAfter(waitMs, internal.dealState.runDue, { orgId: deal.orgId, streamId: stream._id, dueAt });
 }
 
 export const runDue = internalMutation({
@@ -185,10 +188,11 @@ export const onCall = internalMutation({
 });
 
 export const onDeal = internalMutation({
-  args: { dealId: v.id("deals") },
+  /** `read`: Canon has just read a conversation or call of the deal, so what it established is in. */
+  args: { dealId: v.id("deals"), read: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const deal = await ctx.db.get(args.dealId);
-    if (deal) await queueDealState(ctx, deal);
+    if (deal) await queueDealState(ctx, deal, args.read ? READ_SETTLE_MS : undefined);
     return null;
   },
 });
