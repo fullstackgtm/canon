@@ -1,3 +1,4 @@
+import { pendingInvitation } from "./shell";
 import { can } from "./lib/capabilities";
 import { requireAuthBroker } from "./cliAuth";
 import { applyStartingPlan } from "./moduleDefaults";
@@ -6,7 +7,7 @@ import { mayDecide } from "./lib/recipeCaller";
 import { requireDecider } from "./recipes";
 import { rateLimitHit } from "./lib/rateLimit.ts";
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { marketSegmentsValidator } from "./lib/segments/validator";
@@ -26,7 +27,7 @@ import { buildStartingPlan, companyFindingValidator, teamShapeValidator, crmValu
 import { briefValidator } from "./lib/onboardingBrief";
 import { createFromResearch } from "./offerings";
 import { accessFor } from "./permissions";
-import { may } from "./lib/access";
+import { may, refuseNarrowed } from "./lib/access";
 import { researchAvailable, waitlistInput } from "./lib/researchAccess";
 import { resolvedPublicView } from "./researchView";
 
@@ -226,30 +227,19 @@ export const claimAccess = query({
 export const myInvitation = query({
   args: {},
   returns: v.union(v.null(), v.object({ token: v.string() })),
-  handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    const email = identity?.emailVerified ? identity.email?.toLowerCase() : undefined;
-    if (!email) return null;
-    const entries = await ctx.db.query("researchWaitlist").withIndex("by_email", (q) => q.eq("email", email)).order("desc").take(200);
-    // Sessions can be near 1 MiB each, so only a few invited ones are read.
-    for (const entry of entries.filter((row) => row.invitedAt !== undefined).slice(0, 8)) {
-      const session = await ctx.db.get(entry.sessionId);
-      if (session?.invitedEmail === email && session.status === "ready" && !session.claimedByOrgId) return { token: session.token };
-    }
-    return null;
-  },
+  handler: pendingInvitation,
 });
 
 export const claim = mutation({
-  args: { token: v.string() },
+  args: { token: v.string(), existingWorkspace: v.optional(v.boolean()) },
   returns: v.object({ orgId: v.id("organizations"), redirect: v.string(), alreadyClaimed: v.boolean() }),
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    return claimForUser(ctx, user, args.token);
+    return claimForUser(ctx, user, args.token, args.existingWorkspace);
   },
 });
 
-export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: string) {
+export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: string, existingWorkspace = false) {
   const session = await ctx.db
     .query("researchSessions")
     .withIndex("by_token", (q) => q.eq("token", token))
@@ -269,16 +259,22 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   if (!session.invitedEmail || !identity?.emailVerified || identity.email?.toLowerCase() !== session.invitedEmail || await agentClientOf(ctx)) {
     throw new ConvexError("This research is saved for the waitlist. An invitation for your verified email is required.");
   }
+  if (!can(user, "imports.run") || !can(user, "strategy.edit")) {
+    throw new ConvexError("You need permission to import records and edit strategy here. Choose another workspace or ask an admin.");
+  }
+  const access = await accessFor(ctx, user);
+  refuseNarrowed(access, "adding signup research");
   const now = Date.now();
-  const org = await ctx.db.get(user.orgId);
-  if (org && org.createdAt >= session.createdAt && !org.startingPlan && mayDecide({ user, agent: await agentClientOf(ctx) })) {
+  const org = existingWorkspace ? null : await ctx.db.get(user.orgId);
+  const newWorkspace = org !== null && org.createdAt >= session.createdAt;
+  if (newWorkspace && !org.startingPlan && mayDecide({ user, agent: await agentClientOf(ctx) })) {
     await requireDecider(ctx);
     await ctx.db.patch(org._id, { startingPlan: plan });
     await applyStartingPlan(ctx, user);
   }
-  const researchDomain = org && org.createdAt >= session.createdAt && !org.domain ? companyDomain(session.domain) : null;
+  const researchDomain = newWorkspace && !org.domain ? companyDomain(session.domain) : null;
   if (org && researchDomain) await ctx.db.patch(org._id, { domain: researchDomain, domainSource: "research" });
-  const firstSignup = org && org.createdAt >= session.createdAt && !org.signupInvestigation;
+  const firstSignup = newWorkspace && !org.signupInvestigation;
   if (firstSignup) {
     await ctx.db.patch(org._id, {
       signupInvestigation: { state: "pending", sessionId: session._id },
@@ -296,8 +292,7 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
     updatedAt: now,
   });
   // What research found about the company becomes the workspace's first offering (docs/offerings.md), for a new workspace.
-  if (org && org.createdAt >= session.createdAt) {
-    const access = await accessFor(ctx, user);
+  if (newWorkspace) {
     // A role that may not create offerings, or a locked field, skips it: the ICPs page offers the same research later.
     if (may(access, "offering", "create")) await createFromResearch(ctx, user, access, session).catch((error: unknown) => {
       if (!(error instanceof ConvexError)) throw error;

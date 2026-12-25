@@ -7,8 +7,8 @@
  * Each had a path in its feature's own file, which exports it still: open tabs and the CLI call it there.
  */
 import type { Doc } from "./_generated/dataModel";
-import { query } from "./_generated/server";
-import { getCurrentUser, requireCap } from "./lib";
+import { query, type QueryCtx } from "./_generated/server";
+import { agentClientOf, getCurrentUser, requireCap } from "./lib";
 import { refuseNarrowed } from "./lib/access";
 import { isFillJob } from "./lib/jobPhases";
 import { moduleRuntimeAvailable } from "./lib/integrationsAvailable";
@@ -40,6 +40,17 @@ export const organizationContext = query({
   },
 });
 
+export async function pendingInvitation(ctx: QueryCtx) {
+  const identity = await ctx.auth.getUserIdentity();
+  const email = identity?.emailVerified === true && identity.email?.toLowerCase();
+  if (!email || await agentClientOf(ctx)) return null;
+  const session = await ctx.db.query("researchSessions")
+    .withIndex("by_invitedEmail_and_status_and_claimedByOrgId", (q) =>
+      q.eq("invitedEmail", email).eq("status", "ready").eq("claimedByOrgId", undefined))
+    .order("desc").first();
+  return session?.waitlistedAt ? { token: session.token } : null;
+}
+
 /** The caller's workspace, or null (organizations.current). */
 export const organization = query({
   args: {},
@@ -53,6 +64,9 @@ export const organization = query({
     return {
       ...organizationWithoutEmailPolicy(org),
       currentUserRole: user.role,
+      ...(!process.env.CANON_AUTH || process.env.CANON_AUTH === "clerk"
+        ? { hasResearchInvitation: Boolean(await pendingInvitation(ctx)) }
+        : {}),
     };
   },
 });

@@ -41,9 +41,9 @@ function SwitchAccount({ token }: { token: string }) {
 }
 
 /** Switching workspace remounts this page (HostedProvider), so the choice is kept in the URL. */
-const chosenWorkspace = () => new URLSearchParams(window.location.search).get("workspace");
-function chooseWorkspace(id: string) {
-  window.history.replaceState(null, "", `?workspace=${encodeURIComponent(id)}`);
+const chosenWorkspace = () => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("workspace");
+function chooseWorkspace(id: string, existing: boolean) {
+  window.history.replaceState(null, "", `?workspace=${encodeURIComponent(id)}${existing ? "&existing=1" : ""}`);
 }
 
 function WorkspaceProvisioner({
@@ -95,7 +95,7 @@ function WorkspaceProvisioner({
       }
       if (!existing) setCreating(true);
       const organization = existing ?? (await createOrganization({ name }));
-      chooseWorkspace(organization.id);
+      chooseWorkspace(organization.id, Boolean(existing));
       await setActive({ organization: organization.id });
     })().catch(() => {
       if (claimed) onError("Could not open the workspace that claimed this research.");
@@ -115,11 +115,11 @@ function WorkspaceProvisioner({
     onError,
   ]);
 
-  async function open(organization: () => Promise<string>) {
+  async function open(organization: () => Promise<string>, existing: boolean) {
     setBusy(true);
     try {
       const id = await organization();
-      chooseWorkspace(id);
+      chooseWorkspace(id, existing);
       if (id === orgId) onReady(true);
       else await setActive!({ organization: id });
     } catch {
@@ -136,7 +136,7 @@ function WorkspaceProvisioner({
           type="button"
           disabled={busy}
           className="block w-full border border-border px-4 py-3 text-left"
-          onClick={() => void open(async () => (await createOrganization({ name })).id)}
+          onClick={() => void open(async () => (await createOrganization({ name })).id, false)}
         >
           A new workspace for {name}
         </button>
@@ -146,7 +146,7 @@ function WorkspaceProvisioner({
             type="button"
             disabled={busy}
             className="block w-full border border-border px-4 py-3 text-left"
-            onClick={() => void open(async () => organization.id)}
+            onClick={() => void open(async () => organization.id, true)}
           >
             Add it to {organization.name}
           </button>
@@ -208,7 +208,8 @@ export default function ClaimPage() {
       if (cancelled) return;
       attempts.current += 1;
       try {
-        const result = await claim({ token });
+        const existing = CLERK_HOSTED && new URLSearchParams(window.location.search).get("existing") === "1";
+        const result = await claim(existing ? { token, existingWorkspace: true } : { token });
         if (cancelled) return;
         router.replace(result.redirect);
       } catch (cause) {
@@ -324,6 +325,11 @@ export default function ClaimPage() {
           </h1>
           <p className="mt-2 text-sm text-destructive">{error}</p>
           <div className="mt-6 flex justify-center gap-4 text-sm">
+            {CLERK_HOSTED && !session.claimed && (
+              <button type="button" className="underline" onClick={() => window.location.replace(`/start/${encodeURIComponent(token)}/claim`)}>
+                Choose another workspace
+              </button>
+            )}
             <Link className="underline" href={`/start/${token}`}>
               Back to results
             </Link>

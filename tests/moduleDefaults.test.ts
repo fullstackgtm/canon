@@ -574,7 +574,7 @@ test("claim excludes queued defaults, keeps explicit choices, and leaves old wor
 });
 
 
-test("claims build missing plans for admins, import without module changes for members, and refuse agents", async () => {
+test("claims build missing plans for admins and refuse reps and agents", async () => {
   for (const [role, agent] of [["admin", null], ["rep", null], ["admin", "agent"]] as const) {
     const h = harness();
     caller.user = { ...admin, role };
@@ -587,10 +587,16 @@ test("claims build missing plans for admins, import without module changes for m
       await assert.rejects(h.run("claim", { token: "automatic" }), /invitation/);
       continue;
     }
+    if (role === "rep") {
+      await assert.rejects(h.run("claim", { token: "automatic" }), /permission to import/);
+      assert.equal((await h.rows("researchSessions"))[0].claimedByOrgId, undefined);
+      assert.equal((await h.rows("researchSessions"))[0].importStatus, undefined);
+      continue;
+    }
     assert.equal((await h.run("claim", { token: "automatic" })).redirect, "/dashboard/accounts");
     const org = await h.db.get("org");
     const plan = org?.startingPlan as { modules: Array<{ id: string }> } | undefined;
-    assert.deepEqual(plain(plan?.modules.map((m) => m.id) ?? []), role === "admin" && agent === null ? ["@canon/work"] : []);
+    assert.deepEqual(plain(plan?.modules.map((m) => m.id) ?? []), ["@canon/work"]);
     assert.equal((await h.rows("researchSessions"))[0].importStatus, "pending");
   }
   caller.user = admin;

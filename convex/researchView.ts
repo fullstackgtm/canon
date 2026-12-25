@@ -71,7 +71,7 @@ export const forMyOrg = query({
     if (!user) return null;
     const session = await ctx.db
       .query("researchSessions")
-      .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId))
+      .withIndex("by_claimedByOrgId_and_claimedAt", (q) => q.eq("claimedByOrgId", user.orgId))
       .order("desc")
       .first();
     if (!session) return null;

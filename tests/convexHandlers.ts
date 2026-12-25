@@ -7,12 +7,12 @@
  * the real one. `globals` replace sandbox globals, such as a `Date` frozen at one instant. `memoryDb` stands in for
  * Convex tables.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import ts from "typescript";
 import * as convexAuthServer from "@convex-dev/auth/server";
 import { Password } from "@convex-dev/auth/providers/Password";
 import Google from "@auth/core/providers/google";
@@ -20,6 +20,36 @@ import Resend from "@auth/core/providers/resend";
 
 const nodeRequire = createRequire(import.meta.url);
 const CONVEX = resolve(dirname(fileURLToPath(import.meta.url)), "../convex");
+const compiled = new Map<string, string>();
+const COMPILED = resolve(dirname(fileURLToPath(import.meta.url)), "../node_modules/.cache/canoncrm-test-modules");
+const typescriptVersion: string = nodeRequire("typescript/package.json").version;
+
+/**
+ * CommonJS for one TypeScript source. Compiling was three quarters of these tests' run time, and every test process
+ * compiled the same modules again, so the output is kept under node_modules. Its name is a digest of everything it
+ * depends on: the source, this function (its options) and the compiler version. Deleting the directory only costs time.
+ */
+function compile(source: string): string {
+  const key = createHash("sha256").update(JSON.stringify([typescriptVersion, compile.toString(), source])).digest("hex");
+  const known = compiled.get(key);
+  if (known !== undefined) return known;
+  const file = join(COMPILED, `${key}.cjs`);
+  let output: string;
+  try {
+    output = readFileSync(file, "utf8");
+  } catch {
+    const ts = nodeRequire("typescript") as typeof import("typescript");
+    output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    try {
+      // Test processes run side by side: a rename means none of them can read half a file.
+      mkdirSync(COMPILED, { recursive: true });
+      writeFileSync(`${file}.${process.pid}`, output);
+      renameSync(`${file}.${process.pid}`, file);
+    } catch {} // Nowhere to keep it (a read-only checkout): compile it again next time.
+  }
+  compiled.set(key, output);
+  return output;
+}
 const register = (definition: unknown) => definition;
 const server = new Proxy({}, { get: () => register });
 const ref = (path: string[]): unknown =>
@@ -36,7 +66,6 @@ export function loadConvex(files: readonly string[], overrides: Record<string, (
     if (hit) return hit;
     const exports: Module = {};
     cache.set(path, exports);
-    const { outputText } = ts.transpileModule(readFileSync(path, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
     const req = (id: string) => {
       if (id.endsWith("_generated/server")) return server;
       if (id.endsWith("_generated/api")) return api;
@@ -50,7 +79,7 @@ export function loadConvex(files: readonly string[], overrides: Record<string, (
       const target = [base, `${base}.ts`, `${base}/index.ts`].find((p) => p.endsWith(".ts") && existsSync(p));
       return target ? load(target) : nodeRequire(base);
     };
-    runInNewContext(outputText, { exports, module: { exports }, require: req, process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals }, { filename: path });
+    runInNewContext(compile(readFileSync(path, "utf8")), { exports, module: { exports }, require: req, process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals }, { filename: path });
     const override = overrides[relative(CONVEX, path)];
     if (override) {
       const replaced = override({ ...exports });

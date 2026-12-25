@@ -231,8 +231,8 @@ test("only the verified account can open or claim a hosted invitation", async ()
     Object.assign(window, { location: { search }, history: { replaceState: (_state: null, _title: string, href: string) => actions.push(href) } });
     let signedIn = true;
     const router = { replace: (href: string) => actions.push(href) };
-    const claim = async () => {
-      actions.push("claim");
+    const claim = async ({ existingWorkspace }: { existingWorkspace?: boolean }) => {
+      actions.push(existingWorkspace ? "claim existing" : "claim");
       return { redirect: landing };
     };
     const stubs: Record<string, unknown> = {
@@ -316,6 +316,7 @@ test("only the verified account can open or claim a hosted invitation", async ()
     assert.deepEqual(await visit({ claimed }), [back]);
     assert.deepEqual(await visit({ claimed, allowed: true, search: "?workspace=org" }), ["claim", landing]);
   }
+  assert.deepEqual(await visit({ allowed: true, search: "?workspace=org&existing=1" }), ["claim existing", landing]);
   // A shared workspace never receives the research without being chosen.
   assert.deepEqual(await visit({ allowed: true }), ["create", "?workspace=new", "activate"]);
   // A new person is never asked: their workspace is created and marked, and the page it remounts as claims.

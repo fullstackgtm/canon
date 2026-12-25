@@ -4262,7 +4262,9 @@ export default defineSchema({
   })
     .index("by_token", ["token"])
     .index("by_domain", ["domain", "createdAt"])
-    .index("by_claimedByOrgId", ["claimedByOrgId"]),
+    .index("by_claimedByOrgId", ["claimedByOrgId"])
+    .index("by_claimedByOrgId_and_claimedAt", ["claimedByOrgId", "claimedAt"])
+    .index("by_invitedEmail_and_status_and_claimedByOrgId", ["invitedEmail", "status", "claimedByOrgId"]),
 
   researchWaitlist: defineTable({
     sessionId: v.id("researchSessions"),
