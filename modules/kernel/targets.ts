@@ -6,6 +6,7 @@
  * month, a quarter, a team or a rep reads the same plan. Pure.
  */
 import { dayOf, monthStart, type Period } from "./pacing.ts";
+import { numberSays, plainDigits, typedStyle } from "./text.ts";
 
 export type Team = { id: string; name: string };
 /** `start` is the day they started (ramp counts from its month); `rampMonths` is how long until full productivity. */
@@ -216,11 +217,12 @@ function currencyPrefix(currency: string): string {
   return `(?:${[...all].map((p) => p.replace(/[.$]/g, "\\$&").replace(/\s+/g, "\\s*")).join("|")})`;
 }
 
-/** An amount as people type it: "1200000", "$1,200,000", "1.2M", "450k", or after the workspace's own prefix ("CHF 1.2M"). Null when it is not one. */
+/** An amount as people type it: "1200000", "$1,200,000", "1.200.000", "1.2M", "450k", or with the workspace's own sign or code on either side ("CHF 1.2M", "12.000 €"). Null when it is not one. */
 export function parseAmount(text: string, currency = "USD"): number | null {
-  const m = new RegExp(`^${currencyPrefix(currency)}?([\\d.,]+)([km]?)$`, "i").exec(text.replace(/\s/g, ""));
+  const m = new RegExp(`^${currencyPrefix(currency)}?([\\d.,]+)([km]?)${currencyPrefix(currency)}?$`, "i").exec(text.replace(/[\s'’]/g, ""));
   if (!m) return null;
-  const n = Number(m[1].replace(/,/g, "")) * (m[2].toLowerCase() === "m" ? 1e6 : m[2].toLowerCase() === "k" ? 1e3 : 1);
+  const says = numberSays(m[1], !!m[2]);
+  const n = Number(plainDigits(m[1], says === "dot" || says === "comma" ? says : typedStyle(m[1])) ?? NaN) * (m[2].toLowerCase() === "m" ? 1e6 : m[2].toLowerCase() === "k" ? 1e3 : 1);
   return Number.isFinite(n) ? Math.round(n) : null;
 }
 
@@ -233,7 +235,7 @@ export function parseTargets(text: string, named: readonly { id: string; name: s
   const amounts: Record<string, number> = {};
   const quarters: Record<string, number[]> = {};
   const unmatched: string[] = [];
-  const prefixed = new RegExp(`^(.+?)[\\s,;:]+(${currencyPrefix(currency)}\\s*\\d[\\d.,]*\\s*[km]?)$`, "i");
+  const prefixed = new RegExp(`^(.+?)[\\s,;:]+(${currencyPrefix(currency)}\\s*\\d[\\d.,'’]*\\s*[km]?|\\d[\\d.,'’]*\\s*[km]?\\s*${currencyPrefix(currency)})$`, "i");
   const find = (text: string) => {
     const name = text.toLowerCase();
     const full = named.filter((n) => n.name.toLowerCase() === name);
@@ -245,7 +247,7 @@ export function parseTargets(text: string, named: readonly { id: string; name: s
     // a name, then an amount.
     const cells = line.split("\t").map((c) => c.trim()).filter(Boolean);
     const pairs = cells.length > 1 ? [[cells[0], [...cells].reverse().find((c) => /\d/.test(c)) ?? ""]]
-      : [/^(.+?)\s*[,;:]?\s*(\$?\s*\d[\d.,]*\s*[kKmM]?)$/, prefixed].flatMap((re) => { const m = re.exec(line); return m ? [[m[1], m[2]]] : []; });
+      : [/^(.+?)\s*[,;:]?\s*(\$?\s*\d[\d.,'’]*\s*[kKmM]?)$/, prefixed].flatMap((re) => { const m = re.exec(line); return m ? [[m[1], m[2]]] : []; });
     // A longer name that starts the line is the one meant ("Sales CHF", not a rep called Sales).
     const longer = (name: string, hit: { name: string }) => [...named, ...others].some((o) => o !== hit && o.name.length > name.length
       && line.toLowerCase().startsWith(o.name.toLowerCase()) && !/^(?:[\p{L}\d]|[.,]\d)/u.test(line.slice(o.name.length)));

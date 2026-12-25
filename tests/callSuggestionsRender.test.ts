@@ -59,7 +59,7 @@ function harness() {
     "../../../convex/_generated/api": { api: { callSuggestions: {}, stageSuggestions: {} } },
     "@/components/integration-gate": { IntegrationGate: empty },
     "next/link": { default: empty },
-    "./conversations": {}, "./deal-gaps": { ProposalEvidence: empty },
+    "../../../convex/lib/objects/cellFormats": {}, "./conversations": {}, "./deal-gaps": { ProposalEvidence: empty },
     "@/components/records/record-target": { recordHref: empty },
     "@/components/records/record-context": { announceDealStage: empty },
     "@/components/shell/viewer-session": { useViewerSession: () => session },

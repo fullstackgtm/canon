@@ -28,11 +28,18 @@ import {
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
 import { customerWord, saysNoCustomer, type CustomerStatus } from "../customers.ts";
+import {
+  bareFigure, cellCurrencies, columnFormats, currencyCell, NUMERIC_DAY, PERCENT, plainNumberCell, readNumber, unguarded, unsettled,
+  type CellStyle, type ColumnFormat, type FileFormat, type FormatColumn, type FormatKind,
+} from "./cellFormats.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
 import { coerce, DEAL_ROLES, isMultiValueType, readsAs, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
-/** `unmapped`: a cell that is no option of its picklist, or does not read as its custom field's type, as written; the reader can choose what it becomes. */
-export type CoerceError = FieldError & { unmapped?: string };
+/**
+ * `unmapped`: a cell that is no option of its picklist, or does not read as its custom field's type, as written; the reader can choose what it becomes.
+ * `unsettled`: an amount or date that reads two ways, which the reader settles for its column (ReadOptions.formats).
+ */
+export type CoerceError = FieldError & { unmapped?: string; unsettled?: true };
 
 export type ImportObject = PartyObject | "deal";
 export const IMPORT_OBJECTS: readonly ImportObject[] = ["account", "contact", "deal"];
@@ -47,7 +54,7 @@ export type ImportMatch = { recordId: string; priorAccountId?: string; stream: s
   shown?: Readonly<Record<string, FieldValue>>;
 };
 /** A Canon deal with a row's name: its company link, and whether a CRM sync links it to a CRM account instead (deals.ts companyLinkOf). */
-export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean; archived?: true; /** Found by the old CRM's id, not by name (csvMove.ts). */ byId?: true };
+export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean; currency?: string; archived?: true; /** Found by the old CRM's id, not by name (csvMove.ts). */ byId?: true };
 
 /** A row's Company cell against the register: a company found by domain or exact name, one this import creates, or a row error. */
 export type CompanyLink = { kind: "linked"; companyId: string } | { kind: "created"; cell: string };
@@ -103,12 +110,13 @@ export type DealOutcome = RowOutcome<DealMatch>;
  * record's id in the CRM the file comes from (csvMove.ts), which then says which record the row is, not its name.
  */
 export type ReadRow =
-  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; person?: RowPerson; pipeline?: string; owner?: string; columns?: DealColumns; joins?: true; oldId?: string; warnings?: string[]; others?: RowPerson[]; createdAt?: number }
+  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; person?: RowPerson; pipeline?: string; owner?: string; columns?: DealColumns; joins?: true; oldId?: string; warnings?: string[]; others?: RowPerson[]; createdAt?: number;
+      /** The currencies the amount's own sign or code may mean. */ signed?: readonly (string | null)[] }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[] };
 
 /** The separator a file uses, read from its header line: a comma unless semicolons or tabs (Excel in many locales) outnumber commas outside quotes. */
-function delimiterOf(src: string): string {
+export function delimiterOf(src: string): string {
   const count = { ",": 0, ";": 0, "\t": 0 };
   let quoted = false;
   for (let i = 0; i < src.length && (quoted || (src[i] !== "\n" && src[i] !== "\r")); i++) {
@@ -245,6 +253,8 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     expectedclosedate: "closeDate", estclosedate: "closeDate", estimatedclosedate: "closeDate", targetclosedate: "closeDate", expectedclose: "closeDate",
     contact: "contactName", firstname: "contactName", lastname: "contactName", contactperson: "contactName", primarycontact: "contactName", fullname: "contactName", email: "contactEmail", emailaddress: "contactEmail", workemail: "contactEmail", companyname: "company", account: "company", accountname: "company", organization: "company",
     companydomain: "company", type: "dealType", associatedcontacts: "contacts", people: "contacts", buyingcommittee: "contacts",
+    // Canon's own export names an amount's currency after it (src/lib/list-csv.ts).
+    amountcurrency: "currency", dealcurrency: "currency", currencycode: "currency",
     dealowner: "owner", owneremail: "owner", opportunityowner: "owner", rep: "owner", repemail: "owner", salesrep: "owner", assignedto: "owner",
     revenue: "revenueType", contractlength: "contractLength", contractmonths: "contractLength", term: "contractLength", termmonths: "contractLength",
     product: "products", productname: "products", notes: "description", note: "description", dealnotes: "description", comments: "description",
@@ -363,15 +373,6 @@ export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header:
   return held ? columns : [];
 }
 
-/** A figure written short, "7.5k", "1.2m" or "2b" (any case), as its number's text; another text stays as it is. */
-function scaled(text: string): string {
-  const m = /^(-?\d+(?:\.\d+)?)([kmb])$/i.exec(text);
-  if (!m) return text;
-  const times = { k: 1e3, m: 1e6, b: 1e9 }[m[2].toLowerCase() as "k" | "m" | "b"];
-  // Rounded past float noise: 7.5k is 7500, not 7499.999….
-  return String(Math.round(Number(m[1]) * times * 1e6) / 1e6);
-}
-
 const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 /** A month by name or abbreviation (Oct, Sept, October), 1-12, else 0. */
 const monthOf = (word: string) => {
@@ -391,17 +392,17 @@ const EXCEL_EPOCH = Date.UTC(1899, 11, 30);
 
 /**
  * A date cell as YYYY-MM-DD, from the shapes spreadsheets save: 2026-10-20 or 2026/10/20 (with or without a time),
- * 10/20/2026 and 10/20/26 (month first unless `dayFirst`, or when the first part can only be a day), 20-Oct-2026,
+ * 10/20/2026 and 10/20/26 (month first unless `dayFirst`, or when a part can only be the day), 20-Oct-2026,
  * Oct 20, 2026 and October 20th 2026, and an Excel day serial (46315). Null when it reads as none of them.
  */
 export function normalizeDay(cell: string, dayFirst = false): string | null {
-  const s = cell.trim().replace(/[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:AM|PM)?\s*(?:Z|[+-]\d{2}:?\d{2})?$/i, "");
+  const s = cell.trim().replace(/(?:,? |T)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:AM|PM)?\s*(?:Z|[+-]\d{2}:?\d{2})?$/i, "");
   let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s);
   if (m) return ymdOf(Number(m[1]), Number(m[2]), Number(m[3]));
   m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/.exec(s);
   if (m) {
     const a = Number(m[1]), b = Number(m[2]), y = fullYear(m[3]);
-    return dayFirst || (a > 12 && b <= 12) ? ymdOf(y, b, a) : ymdOf(y, a, b);
+    return (dayFirst && !(b > 12 && a <= 12)) || (a > 12 && b <= 12) ? ymdOf(y, b, a) : ymdOf(y, a, b);
   }
   m = /^(\d{1,2})(?:st|nd|rd|th)?[-\s.]+([a-z]+\.?)[-\s.,]+(\d{2}|\d{4})$/i.exec(s);
   if (m && monthOf(m[2])) return ymdOf(fullYear(m[3]), monthOf(m[2]), Number(m[1]));
@@ -411,33 +412,20 @@ export function normalizeDay(cell: string, dayFirst = false): string | null {
   return null;
 }
 
-/** Whether a column's numeric dates are day first (20/10/2026): some first part is over 12 and no second part is. */
-export function dayFirstColumn(cells: readonly string[]): boolean {
-  let dayOver = false, monthOver = false;
-  for (const c of cells) {
-    const m = /^(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}\b/.exec(c.trim());
-    if (!m) continue;
-    if (Number(m[1]) > 12) dayOver = true;
-    if (Number(m[2]) > 12) monthOver = true;
-  }
-  return dayOver && !monthOver;
-}
-
-/** A cell Canon's export guarded against spreadsheet formulas (src/lib/csv-export.ts) as the text it was: `'=x` is `=x`. */
-export const unguarded = (cell: string) => (/^'(?:[=@+\-\t\r\n]|\s+[=@+\-])/.test(cell) ? cell.slice(1) : cell);
-
 /** Checkbox cells as Canon exports them (Yes, No) and as other tools write them. */
 const CHECKBOX_CELLS: Readonly<Record<string, "true" | "false">> = { yes: "true", no: "false", true: "true", false: "false", y: "true", n: "false" };
 
 /**
  * A cell as the registry parses it, the one cell parser every CSV import uses: what Canon's export writes for a
  * field (src/lib/list-csv.ts) reads back as the value it was. Users and lookups are resolved by the importer, not here.
- * `dayFirst`: the cell's column holds day-first dates (dayFirstColumn).
+ * A file's cells come here as plainRecords wrote them. A cell from elsewhere reads the American way.
  */
-export function cleanCell(object: string, field: FieldDef, raw: string, opts: { dayFirst?: boolean } = {}): string {
+export function cleanCell(object: string, field: FieldDef, raw: string): string {
   const cell = unguarded(raw);
   // A date reads in any shape normalizeDay knows; one it can't read is left for the registry to refuse.
-  if (field.type === "date") return normalizeDay(cell, opts.dayFirst) ?? cell;
+  if (field.type === "date") return normalizeDay(cell) ?? cell;
+  // A day and a time apart ("2026-04-03 14:30 +0200") as the registry takes them. One with no zone is left for it to refuse.
+  if (field.type === "datetime" && !readsAs(field, cell)) return /(?:Z|[+-]\d{2}:?\d{2})$/i.test(cell.trim()) ? isoTime(cell) ?? cell : cell;
   if (field.type === "checkbox") return CHECKBOX_CELLS[cell.trim().toLowerCase()] ?? cell;
   if (field.type === "picklist" || field.type === "multipicklist") {
     // A multi-select cell lists its options separated by semicolons, by value or label.
@@ -445,15 +433,91 @@ export function cleanCell(object: string, field: FieldDef, raw: string, opts: { 
     return field.type === "picklist" ? option(cell) : cell.split(";").map((s) => option(s.trim())).join(";");
   }
   // 15.5% is 15.5, as a percent field reads.
-  if (field.type === "number") return scaled(cell.replace(/[$€£,\s]|%\s*$/g, ""));
+  if (field.type === "number") return readNumber(cell.replace(PERCENT, ""));
   if (field.type === "currency") {
     // A CSV holds whole units; money is stored in cents across the app.
-    const units = scaled(cell.replace(/[$€£,\s]/g, ""));
+    const units = readNumber(cell);
     return units !== "" && Number.isFinite(Number(units)) ? String(Math.round(Number(units) * 100)) : units;
   }
   if (object === "account" && field.apiName === "domain") return normalizeDomain(cell);
   return cell;
 }
+
+/** A day with a time and a zone as ISO 8601, or null. */
+function isoTime(cell: string): string | null {
+  const m = /^(.*?\d),?\s+(\d{1,2})(:\d{2})(:\d{2})?(?:\.\d+)?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2})$/i.exec(cell.trim());
+  const day = m && normalizeDay(m[1]);
+  if (!m || !day) return null;
+  const hour = m[5] ? (Number(m[2]) % 12) + (m[5].toUpperCase() === "PM" ? 12 : 0) : Number(m[2]);
+  return `${day}T${String(hour).padStart(2, "0")}${m[3]}${m[4] ?? ":00"}${m[6].toUpperCase().replace(/^([+-]\d{2})(\d{2})$/, "$1:$2")}`;
+}
+
+/**
+ * The file with every cell of its number and date columns read once, by its own column's format, and written as it
+ * reads in any: 12000.50, 2026-04-03. Everything that joins, moves, scales or types a cell starts from these. Cells
+ * nothing settles stay as written. `cents`: the columns whose amounts are in cents. Doing it again changes nothing.
+ */
+export function plainRecords(records: readonly (readonly string[])[], formats: readonly ColumnFormat[], cents: readonly number[] = []): string[][] {
+  return records.map((cells, i) => {
+    const out = [...cells];
+    if (i) for (const f of formats) {
+      const raw = out[f.column] ?? "";
+      if (!raw.trim()) continue;
+      if (f.kind === "number") out[f.column] = plainNumberCell(raw, f, cents.includes(f.column));
+      else if (!unsettled(f, raw)) {
+        const cell = unguarded(raw).trim(), numeric = NUMERIC_DAY.exec(cell)?.[0];
+        const day = numeric && normalizeDay(numeric, f.as === "dayFirst");
+        if (day) out[f.column] = day + cell.slice(numeric.length).replace(/^,/, "");
+      }
+    }
+    return out;
+  });
+}
+
+/** Whether a field's cells read by a column's style: a number (money too) or a date. */
+const formatKind = (field: FieldDef | undefined): FormatKind | null =>
+  field?.type === "number" || field?.type === "currency" ? "number" : field?.type === "date" || field?.type === "datetime" ? "date" : null;
+
+/** A field's column as columnFormats takes it, when it holds numbers or dates. */
+export function formatColumn(field: FieldDef | undefined, column: number, name: string): FormatColumn[] {
+  const kind = formatKind(field);
+  return kind ? [{ column, field: name, kind, ...(field?.type === "currency" ? { money: true } : {}) }] : [];
+}
+
+/** The columns of a mapped file that hold numbers and dates. */
+export const formatColumns = (def: ResolvedObjectDef, mapping: ImportMapping): FormatColumn[] => mapping.flatMap((field, column) => {
+  return field ? formatColumn(def.byApiName.get(field), column, field) : [];
+});
+
+/** Why a cell that reads two ways fails its row. */
+export function unsettledCell(field: string, label: string, kind: FormatKind, cell: string): CoerceError {
+  const [a, b] = cellReadings(kind, cell);
+  return { field, message: `${label}: ${cell} could be ${a.reads} or ${b.reads}`, unsettled: true };
+}
+
+/** What a cell is in each style its column could be written in. */
+export function cellReadings(kind: FormatKind, cell: string): Array<{ as: CellStyle; reads: string }> {
+  if (kind === "date") {
+    return (["dayFirst", "monthFirst"] as const).map((as) => {
+      const day = normalizeDay(cell, as === "dayFirst");
+      const [y, m, d] = (day ?? "").split("-").map(Number);
+      return { as, reads: day ? `${d} ${MONTH_NAMES[m - 1][0].toUpperCase()}${MONTH_NAMES[m - 1].slice(1)} ${y}` : cell };
+    });
+  }
+  return (["comma", "dot"] as const).map((as) => {
+    const read = Number(readNumber(bareFigure(cell), as));
+    return { as, reads: Number.isFinite(read) ? read.toLocaleString("en-US", { maximumFractionDigits: 6 }) : cell };
+  });
+}
+
+/** A column whose amounts or dates the review step shows as Canon read them, or asks about: `as` null, and its cells can't import until the person says. */
+export type FormatReading = { column: number; field: string; as: CellStyle | null; cell: string; choices: Array<{ as: CellStyle; reads: string }> };
+
+/** The formats worth telling, each with one cell and what it is, both ways where it reads two ways. */
+export const formatReadings = (formats: readonly ColumnFormat[]): FormatReading[] => formats.filter((f) => f.tell && f.cell).map(({ column, field, kind, as, cell, either }) => {
+  const choices = cellReadings(kind, cell);
+  return { column, field, as, cell, choices: either ? choices : choices.filter((c) => c.as === as) };
+});
 
 /** The review step's choice for a cell, by field and by the cell's text in any case. */
 export function valueChoices(map: ValueMap): (field: string, cell: string) => string | undefined {
@@ -480,8 +544,8 @@ const TYPE_NOUNS: Readonly<Partial<Record<FieldDef["type"], string>>> = {
   number: "a number", currency: "an amount", date: "a date", datetime: "a date and time", checkbox: "yes or no", emails: "an email", phones: "a phone number", links: "a link",
 };
 
-/** Whether a cell reads as the field's type, as an import cleans and parses it. */
-export const cellFits = (object: string, field: FieldDef, cell: string, opts: { dayFirst?: boolean } = {}) => readsAs(field, cleanCell(object, field, cell, opts));
+/** Whether a cell reads as the field's type, as an import cleans and parses it. How its column is written changes what it is, never whether it reads. */
+export const cellFits = (object: string, field: FieldDef, cell: string) => readsAs(field, cleanCell(object, field, cell));
 
 /**
  * What an account cell says of being a customer. In a column of its own, "Customer - Direct" and "yes" say it is one,
@@ -524,9 +588,15 @@ function dealStage(pipelines: readonly Pipeline[], stage: string, pipelineCell: 
  * import fills and updates, it never clears. A deal's stage is checked against
  * `pipelines` and the row's Pipeline column first. `valueMap` holds what the
  * review step chose for cells that are no option of theirs; a deal whose stage
- * is left out is not imported.
+ * is left out is not imported. `formats` is how each number and date column is written (columnFormats); a cell that
+ * reads two ways in a column nothing settles fails its row. A deal's amount brings the currencies its sign or code may
+ * mean (`signed`), for classifyDeals to settle.
  */
-export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: ImportMapping, records: readonly string[][], pipelines: readonly Pipeline[] = [], valueMap: ValueMap = []): ReadRow[] {
+export function readRows(
+  object: ImportObject, def: ResolvedObjectDef, mapping: ImportMapping, file: readonly string[][], pipelines: readonly Pipeline[] = [], valueMap: ValueMap = [],
+  { formats = columnFormats(formatColumns(def, mapping), file, { american: true }) }: { formats?: readonly ColumnFormat[] } = {},
+): ReadRow[] {
+  const records = plainRecords(file, formats);
   const choice = valueChoices(valueMap);
   const named = mapping.includes("name");
   const unique = object === "contact" ? ["company", "companies", "email"] : object === "deal" ? ["company"] : [];
@@ -541,14 +611,14 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
       || IMPORT_COLUMNS.contact.some(c => c.apiName === "companies" && norm(c.label) === key);
     return list ? [col] : [];
   }) : [];
-  // Each date column reads as one convention, day first or month first, decided from all of its cells.
-  const dayFirst = new Set(mapping.flatMap((apiName, col) => (apiName && def.byApiName.get(apiName)?.type === "date" && dayFirstColumn(records.slice(1).map((r) => r[col] ?? "")) ? [col] : [])));
+  const formatOf = new Map(formats.map((f) => [f.column, f]));
   return records.slice(1).map((cells, i): ReadRow => {
     const row = i + 2;
     const input: Record<string, string> = {};
     const extra: Record<string, string> = {};
     const unmapped: CoerceError[] = [];
     let customer: string | undefined;
+    let amountCurrencies: ReturnType<typeof cellCurrencies> = null;
     mapping.forEach((apiName, col) => {
       const field = apiName ? def.byApiName.get(apiName) : undefined;
       const cell = (cells[col] ?? "").trim();
@@ -564,12 +634,17 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
         const chosen = chooseOptions(apiName, field, cell, choice);
         unmapped.push(...chosen.errors);
         if (chosen.errors.length || !chosen.cell) return;
-        const opts = { dayFirst: dayFirst.has(col) };
-        const clean = cleanCell(object, field, chosen.cell, opts);
+        const format = formatOf.get(col);
+        if (unsettled(format, chosen.cell)) {
+          unmapped.push(unsettledCell(apiName, field.label, format!.kind, chosen.cell));
+          return;
+        }
+        if (object === "deal" && field.apiName === "amount") amountCurrencies = cellCurrencies(chosen.cell);
+        const clean = object === "deal" && field.apiName === "currency" ? currencyCell(chosen.cell) : cleanCell(object, field, chosen.cell);
         // A lone currency sign, comma or semicolon is an empty cell too, and clears nothing.
         if (!clean || (isMultiValueType(field.type) && !/[^;,\s]/.test(clean))) return;
         // A picklist cell that is no option was caught above. The review step can leave any other custom value that does not fit blank.
-        if (isCustomField(field) && field.type !== "picklist" && field.type !== "multipicklist" && !cellFits(object, field, chosen.cell, opts)) {
+        if (isCustomField(field) && field.type !== "picklist" && field.type !== "multipicklist" && !cellFits(object, field, chosen.cell)) {
           if (choice(apiName, cell) !== "") unmapped.push({ field: apiName, message: `${field.label}: ${JSON.stringify(cell)} is not ${TYPE_NOUNS[field.type] ?? "a value it takes"}`, unmapped: cell });
           return;
         }
@@ -609,9 +684,23 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
       kind: "read", row, key: keyOf(object, values), values, company: object === "deal" ? extra.company ?? null : null,
       ...(links.length ? { links } : {}), ...(people.people.length ? { people: people.people } : {}), ...(owner ? { owner } : {}),
       ...(email || person.name ? { person } : {}), ...(extra.pipeline && input.stage === undefined ? { pipeline: extra.pipeline } : {}),
-      ...(Object.keys(columns.columns).length ? { columns: columns.columns } : {}), ...(joins ? { joins } : {}),
+      ...(Object.keys(columns.columns).length ? { columns: columns.columns } : {}), ...(joins ? { joins } : {}), ...(amountCurrencies ? { signed: amountCurrencies } : {}),
     };
   });
+}
+
+/**
+ * A deal row's values with the currency its amount's own sign or code gives it. A sign that can mean the currency the
+ * deal has (`held`), or the workspace's, says nothing new ("$" on a Canadian deal is its dollar). One that disagrees with a Currency
+ * cell, or could be several others, is an error.
+ */
+function signedValues(values: PartyValues, signed: readonly (string | null)[] | undefined, held: string | undefined, workspace: string): { values: PartyValues } | { error: string } {
+  const codes = signed?.filter((c) => c !== null) ?? [];
+  if (!codes.length || values.amount === undefined) return { values };
+  if (typeof values.currency === "string") return codes.includes(values.currency.toUpperCase()) ? { values } : { error: `The amount is in ${codes[0]} but the Currency column says ${values.currency}` };
+  if (codes.includes(held ?? workspace)) return { values };
+  const code = codes.includes(workspace) ? workspace : signed![0];
+  return code ? { values: { ...values, currency: code } } : { error: `The amount could be in ${codes.join(", ")}. Add a Currency column` };
 }
 
 /** A row's Revenue type, Contract length and Products cells, typed: "one time" or "recurring", a whole number of months (12 or "12 months"), a list. */
@@ -891,6 +980,8 @@ export function classifyDeals(
   const withDefaults = (row: number, values: PartyValues): PartyValues => ({
     ...(defaults.closeDate ? { closeDate: defaults.closeDate } : {}), ...(defaults.stage && !pipelined.has(row) ? { stage: defaults.stage } : {}), ...values,
   });
+  /** What the rows of a planned deal said, before its amount's sign settled its currency. */
+  const said = new Map<Planned, { values: PartyValues; signed: Read["signed"] }>();
   const plan = (r: ReadRow): DealOutcome => {
     if (r.kind !== "read") return r;
     const company = companyOf(r, companies);
@@ -903,11 +994,15 @@ export function classifyDeals(
     const same = first.get(dedupe);
     if (same && r.oldId) return { kind: "skip", row: r.row, reason: `Same record as row ${same.row}` };
     if (same) {
-      const lost = Object.keys(r.values).filter((k) => JSON.stringify(same.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
-      const merged = { ...r.values, ...same.values };
-      const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, merged), same.columns), currency);
+      const before = said.get(same)!;
+      const lost = Object.keys(r.values).filter((k) => JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
+      const together = { values: { ...r.values, ...before.values }, signed: before.values.amount === undefined ? r.signed : before.signed };
+      const settled = signedValues(together.values, together.signed, same.kind === "update" ? same.match.currency : undefined, currency);
+      if ("error" in settled) return { kind: "error", row: r.row, errors: [{ field: "currency", message: settled.error }] };
+      const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, settled.values), same.columns), currency);
       if (fits && !fits.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: fits.error }] };
-      same.values = merged;
+      same.values = settled.values;
+      said.set(same, together);
       const added = members.filter((m) => !same.members?.some((x) => x.contactId === m.contactId));
       if (added.length) same.members = [...(same.members ?? []), ...added];
       return { kind: "skip", row: r.row, reason: [`Same deal as row ${same.row}`, ...(added.length ? ["its person is added to that deal"] : []), ...warnings, ...(lost.length ? [`not imported: its ${lost.join(", ")}`] : [])].join("; ") };
@@ -915,6 +1010,7 @@ export function classifyDeals(
     if (r.joins) return { kind: "skip", row: r.row, reason: "Nothing else to import in this row" };
     const planned = <T extends Planned>(o: T): T => {
       first.set(dedupe, o);
+      said.set(o, { values: r.values, signed: r.signed });
       return o;
     };
     const sameName = (deals.get(r.key) ?? []).filter((d) => !d.archived);
@@ -943,13 +1039,15 @@ export function classifyDeals(
       ...(ownerId ? { ownerId } : {}), ...(r.owner && !ownerId ? { ownerMiss: r.owner } : {}), ...(r.columns ? { columns: r.columns } : {}),
       ...(r.oldId ? { oldId: r.oldId } : {}), ...(r.createdAt !== undefined ? { createdAt: r.createdAt } : {}),
     };
-    if (named.length === 1) return planned({ kind: "update", row: r.row, key: r.key, values: r.values, match: named[0], company: link, ...extra });
-    const values = withDefaults(r.row, r.values);
+    const settled = signedValues(r.values, r.signed, named[0]?.currency, currency);
+    if ("error" in settled) return { kind: "error", row: r.row, errors: [{ field: "currency", message: settled.error }] };
+    if (named.length === 1) return planned({ kind: "update", row: r.row, key: r.key, values: settled.values, match: named[0], company: link, ...extra });
+    const values = withDefaults(r.row, settled.values);
     const checked = planDealCreate(pipelines, dealCreateInput(values, r.columns), currency);
     if (!checked.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: checked.error }] };
     const missing = def ? missingRequired(def, values).filter((e) => e.field.startsWith("custom.")) : [];
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
-    return planned({ kind: "create", row: r.row, key: r.key, values: r.values, company: link, ...extra });
+    return planned({ kind: "create", row: r.row, key: r.key, values: settled.values, company: link, ...extra });
   };
   // A row that makes no deal itself (nothing but a contact, or no close date) joins the one another row made, wherever that is. Defaults fill what no row had.
   const joins = (r: ReadRow) => r.kind === "read" && !!r.joins;
@@ -969,7 +1067,7 @@ export type ImportPreview = {
   targets: { matched: number; unmatched: number };
   /** A deal's Owner cells: rows whose email is a member's, and the emails no member has. */
   owners: { matched: number; unknown: string[] };
-  /** A `warn` row still imports, without the link it names. `unmapped`: all that stops the row is in `unknownValues`. */
+  /** A `warn` row still imports, without the link it names. `unmapped`: all that stops the row is a choice the review step asks for (`unknownValues`, a column's format). */
   problems: Array<{ row: number; kind: "skip" | "error" | "warn"; message: string; unmapped?: true }>;
   /** Cells that are no option of their picklist, or a stage no pipeline has, each with the rows it fails: the review step maps them (ValueMap). */
   unknownValues: Array<{ field: string; value: string; rows: number }>;
@@ -1016,7 +1114,7 @@ export function summarize(outcomes: readonly Summarizable[]): ImportPreview {
     }
     if (problems.length >= PREVIEW_PROBLEMS_MAX) continue;
     if (o.kind === "skip") problems.push({ row: o.row, kind: "skip", message: o.reason ?? "" });
-    if (o.kind === "error") problems.push({ row: o.row, kind: "error", message: errors.map((e) => e.message).join("; "), ...(errors.every((e) => e.unmapped !== undefined) ? { unmapped: true as const } : {}) });
+    if (o.kind === "error") problems.push({ row: o.row, kind: "error", message: errors.map((e) => e.message).join("; "), ...(errors.every((e) => e.unmapped !== undefined || e.unsettled) ? { unmapped: true as const } : {}) });
     for (const message of o.warnings ?? []) if (problems.length < PREVIEW_PROBLEMS_MAX) problems.push({ row: o.row, kind: "warn", message });
   }
   return { counts, companies, targets, owners: { matched: owners.matched, unknown: [...owners.unknown].slice(0, PREVIEW_PROBLEMS_MAX) }, problems, unknownValues: [...unknown.values()].sort((a, b) => b.rows - a.rows).slice(0, PREVIEW_PROBLEMS_MAX) };

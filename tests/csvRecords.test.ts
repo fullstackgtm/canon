@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { autoMap, classify, classifyDeals, matchCompanies, parseCsv, readRows, summarize } from "../convex/lib/objects/csvImport.ts";
 import {
-  autoMapRecord, classifyRecords, parseDateCell, readRecordRows, recordColumns, recordKeys, type RecordDefs, type RecordLookups,
+  autoMapRecord, classifyRecords, parseDateCell, readRecordRows, recordColumns, recordFormatColumns, recordKeys, type RecordDefs, type RecordLookups,
 } from "../convex/lib/objects/csvRecords.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
+import { columnFormats, type FileFormat } from "../convex/lib/objects/cellFormats.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 
 const defs: RecordDefs = Object.fromEntries((["note", "task", "call", "meeting", "lead", "product"] as const).map((o) => [o, resolveObjectDef(STANDARD_OBJECTS[o])]));
@@ -52,8 +53,8 @@ test("an activities file: type picks the object, Date and Owner set when and who
 
 test("dates read as ISO, US or epoch and nothing else; plain objects take registry fields, skip a repeated unique value and accept Created date for Date", () => {
   assert.deepEqual(
-    ["2026-03-04", "2026-03-04T14:30:00+02:00", "3/4/2026 2:30 PM", "12/31/2025 12:00 AM", "1709562600000", "2026-02-30", "yesterday", "13/1/2026"].map(parseDateCell),
-    [Date.UTC(2026, 2, 4, 12), Date.UTC(2026, 2, 4, 12, 30), Date.UTC(2026, 2, 4, 14, 30), Date.UTC(2025, 11, 31, 0), 1709562600000, null, null, null],
+    ["2026-03-04", "2026-03-04T14:30:00+02:00", "3/4/2026 2:30 PM", "12/31/2025 12:00 AM", "1709562600000", "2026-02-30", "yesterday", "13/1/2026"].map((cell) => parseDateCell(cell)),
+    [Date.UTC(2026, 2, 4, 12), Date.UTC(2026, 2, 4, 12, 30), Date.UTC(2026, 2, 4, 14, 30), Date.UTC(2025, 11, 31, 0), 1709562600000, null, null, Date.UTC(2026, 0, 13, 12)],
   );
   const csv = parseCsv("Product name,SKU,Price,Active,Created date\nWidget,W-1,\"$9.50\",true,2024-01-02\nWidget copy,w-1,1,true,\n,X,1,,");
   const mapping = autoMapRecord("product", recordColumns("product", defs), csv[0]);
@@ -64,6 +65,20 @@ test("dates read as ISO, US or epoch and nothing else; plain objects take regist
     ["skip", "Same SKU as row 2"],
     ["error", "Product name is required"],
   ]);
+});
+
+test("a product's price and an activity's date read as the person answered, whatever other column shares the field", () => {
+  const read = (object: string, mapping: (string | null)[], lines: string[], chosen: FileFormat["chosen"]) => {
+    const csv = parseCsv(lines.join("\n"));
+    return readRecordRows(object, defs, mapping, csv, { formats: columnFormats(recordFormatColumns(object, defs, mapping), csv, { chosen }) })
+      .map((r) => (r.kind === "record" ? r.values.unitPrice ?? r.createdAt : r.kind));
+  };
+  const prices = ["Name,Unit price,Price", "A,12.000 €,", 'B,,"1,250.50"', "C,500,900"];
+  assert.deepEqual(read("product", ["name", "unitPrice", "unitPrice"], prices, []), ["error", 125_050, "error"]);
+  assert.deepEqual(read("product", ["name", "unitPrice", "unitPrice"], prices, [{ column: 1, as: "comma" }]), [1_200_000, 125_050, "error"]);
+  const calls = ["Type,Subject,Date,Time", "Call,Hi,03/04/2026,14:30"];
+  assert.deepEqual(read("activity", ["type", "subject", "date", "date"], calls, []), ["error"]);
+  assert.deepEqual(read("activity", ["type", "subject", "date", "date"], calls, [{ column: 2, as: "dayFirst" }]), [Date.UTC(2026, 3, 3, 14, 30)]);
 });
 
 test("association columns: a person's Companies (first primary, repeats once), a deal's Contacts with roles by value or label, unknown people warn, a re-run counts keyless rows as updates", () => {

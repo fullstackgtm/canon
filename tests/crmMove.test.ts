@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { columnFormats, type FileFormat } from "../convex/lib/objects/cellFormats.ts";
+import { readRows } from "../convex/lib/objects/csvImport.ts";
+import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
+import { movedFormats, readMove } from "../convex/lib/objects/csvMove.ts";
 import { importWorkspace } from "./support/importWorkspace.ts";
 
 type Rec = Record<string, unknown>;
@@ -128,4 +132,20 @@ test("undoing a moved file gives up the ids it claimed, so the corrected file fi
     for (const { jobId } of files.reverse()) await takeBack(jobId);
     assert.deepEqual(seen(), before);
   }
+});
+
+test("two amount columns matched to one field are each read their own way, and never as one figure", () => {
+  const def = resolveObjectDef(STANDARD_OBJECTS.deal), mapping = ["name", "amount", "amount"];
+  const amounts = (rows: string[][], chosen: FileFormat["chosen"] = [], cents = false) => {
+    const records = [["Title", "Value", "Forecast"], ...rows];
+    const formats = columnFormats([1, 2].map((column) => ({ column, field: "amount", kind: "number" as const, money: true })), records, { chosen });
+    const none = { of: new Map(), any: false, archived: new Set<string>() };
+    const moved = readMove({ object: "deal", mapping, records, valueMap: [], refs: { company: none, person: none, deal: none }, pipelines: [], now: 0, formats, cents });
+    return readRows("deal", def, moved.mapping, moved.records, [], [], { formats: movedFormats(formats, moved.mapping) }).map((r) => (r.kind === "read" ? r.values.amount : r.kind));
+  };
+  assert.deepEqual(amounts([["A", "500", "900"], ["B", "500", "500"], ["C", "12.000,00", ""], ["D", "", "1,250.50"]]), ["error", 50_000, 1_200_000, 125_050]);
+  const both = [["A", "12.000", ""], ["B", "", "12.000"], ["C", "", "12,000"]];
+  assert.deepEqual(amounts(both), ["error", "error", "error"]);
+  assert.deepEqual(amounts(both, [{ column: 1, as: "comma" }, { column: 2, as: "comma" }]), [1_200_000, 1_200_000, "error"]);
+  assert.deepEqual(amounts([["A", "123,4", ""], ["B", "'-$1,200,000", ""], ["C", "$12000 CAD", ""]], [], true), [123, -1_200_000, 12_000]);
 });

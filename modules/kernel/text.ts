@@ -178,6 +178,33 @@ export function formatMoney(cents: number, currency: string, decimals?: number):
   try { return new Intl.NumberFormat(undefined, { style: "currency", currency, ...places }).format(cents / 100); } catch { return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", ...places }).format(cents / 100); }
 }
 
+/** What a number's decimal point is written as. The other mark, a space or an apostrophe groups thousands. */
+export type NumberStyle = "dot" | "comma";
+
+/** What a figure's marks say of its decimal point: the style only it can be, "either" (12.000), or null when it has none. `short`: a k, m or b follows, so 1.234 is a decimal. */
+export function numberSays(digits: string, short = false): NumberStyle | "either" | null {
+  const s = digits.replace(/^[+-]/, "");
+  const dots = s.split(".").length - 1, commas = s.split(",").length - 1;
+  if (!dots && !commas) return null;
+  if (dots && commas) return s.lastIndexOf(",") > s.lastIndexOf(".") ? "comma" : "dot";
+  if (dots > 1) return "comma";
+  if (commas > 1) return "dot";
+  const [whole, part] = s.split(/[.,]/);
+  if (!part) return null;
+  if (part.length === 3 && /^[1-9]\d{0,2}$/.test(whole) && !(dots && short)) return "either";
+  return dots ? "dot" : "comma";
+}
+
+/** A figure in a style as plain digits with a decimal point, or null when its marks don't fit it (1.23.4). */
+export function plainDigits(digits: string, style: NumberStyle): string | null {
+  if (style === "comma" && !/^[+-]?(?:\d*|\d{1,3}(?:\.\d{3})+)(?:,\d*)?$/.test(digits)) return null;
+  const s = style === "dot" ? digits.replace(/,/g, "") : digits.replace(/\./g, "").replace(",", ".");
+  return Number.isFinite(Number(s)) && /\d/.test(s) ? s : null;
+}
+
+/** How an amount a person types reads when its marks could be either: money has no third decimal, so they group thousands. */
+export const typedStyle = (text: string): NumberStyle => (text.includes(",") ? "dot" : "comma");
+
 /** `MoneyScope.key` of a report whose own metrics are in different currencies, whatever it is grouped by. */
 export const NO_KEY = -1;
 /** What a total of deal money covers: one currency (null: the reader can't see currencies, or `key`, the group key that is the currency), and the deals it leaves out by theirs (null: none given). */

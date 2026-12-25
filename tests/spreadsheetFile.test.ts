@@ -11,7 +11,7 @@ import { readXlsx, shownNumber, XLSX_LIMITS, XlsxError } from "../src/lib/xlsx-r
 
 const utf8 = new TextEncoder();
 const rel = (id: string, type: string, target: string, more = "") => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"${more}/>`;
-const FORMATS = ["General", "yyyy-mm-dd", '"$"#,##0.00', "0%", "00000", "(###) ###-####"];
+const FORMATS = ["General", "yyyy-mm-dd", '"$"#,##0.00', "0%", "00000", "(###) ###-####", "#,##0.000"];
 function parts(tabs: Array<{ name: string; xml: string; hidden?: boolean }>, strings: string[] = []): Record<string, string> {
   return {
     "_rels/.rels": `<Relationships>${rel("a", "officeDocument", "xl/workbook.xml")}</Relationships>`,
@@ -29,8 +29,8 @@ const rowsOf = async (file: File) => parseCsv(await file.text());
 test("a number comes in as its cell shows it, dates year first, and in full where the format hides part of it", () => {
   for (const [value, code, shown] of [
     [46371, "m/d/yyyy", "2026-12-15"], [46371.604166666664, "m/d/yy h:mm AM/PM", "2026-12-15 14:30"], [46371, "[$-409]d-mmm-yy;@", "2026-12-15"], [46371, "yyyy", "2026"], [0.5, "h:mm", "12:00"], [1.5, "[h]:mm", "36:00"], [0.5, "h:mm:ss", "12:00:00"], [62 / 86_400, "mm:ss", "01:02"], [1.5, "[mm]:ss", "2160:00"],
-    [1234.5, '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', "$1,234.50"], [-1234.5, '"$"#,##0.00_);[Red]\\("$"#,##0.00\\)', "-$1,234.50"], [-5, "0;[Red]0", "-5"], [0, '#,##0;-#,##0;"-"', "0"],
-    [48000, '[$€-407]#,##0', "€48,000"], [48370, '0.0,"K"', "48370"], [48370, '"$"#,##0,.0"K"', "48370"], [48_370_000, '"$"#,##0,,.0"M"', "48370000"], [-1e-16, '#,##0.00;(#,##0.00)', "0.00"], [-0.004, '"$"#,##0.00_);\\("$"#,##0.00\\)', "$0.00"], [0.155, "0.0%", "15.5%"], [1.005, "0.00", "1.01"], [2.5, "0.##", "2.5"],
+    [1234.5, '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', "$1234.50"], [-1234.5, '"$"#,##0.00_);[Red]\\("$"#,##0.00\\)', "-$1234.50"], [-5, "0;[Red]0", "-5"], [0, '#,##0;-#,##0;"-"', "0"],
+    [48000, '[$€-407]#,##0', "€48000"], [48370, '0.0,"K"', "48370"], [48370, '"$"#,##0,.0"K"', "48370"], [48_370_000, '"$"#,##0,,.0"M"', "48370000"], [-1e-16, '#,##0.00;(#,##0.00)', "0.00"], [-0.004, '"$"#,##0.00_);\\("$"#,##0.00\\)', "$0.00"], [0.155, "0.0%", "15.5%"], [1.005, "0.00", "1.01"], [2.5, "0.##", "2.5"],
     [5550100142, "(###) ###-####", "(555) 010-0142"], [5550142, "[<=9999999]###-####;(###) ###-####", "555-0142"], [2139, "00000", "02139"], [42, '"ID-"0000', "ID-0042"], [123456789, "000-00-0000", "123-45-6789"],
     [12025550123, "0.00E+00", "12025550123"], [12025550123, "General", "12025550123"], [0.30000000000000004, "General", "0.3"], [1.25e-7, "General", "0.000000125"], [0.5, "# ?/?", "0.5"], [7, "@", "7"],
   ] as const) assert.equal(shownNumber(value, code), shown, `${value} as ${code}`);
@@ -54,12 +54,19 @@ test("a workbook's tab is the file the importer reads, each row at its own numbe
   assert.equal(table.headerRow, 3);
   assert.deepEqual(await rowsOf(table.file), [
     ["Company", "Name", "Seen", "Value", "Zip", "Note"], [""], [""],
-    ["Acme, Inc", "Ann\nLee", "2026-12-15", "$1,200.00", "02139", 'say "hi"'], [""], [""],
+    ["Acme, Inc", "Ann\nLee", "2026-12-15", "$1200.00", "02139", 'say "hi"'], [""], [""],
     ["Acme, Inc", "Bo"],
   ]);
   for (const said of [/Row 1 is above/, /1 hidden row left out: 5/, /Hidden column included: F/, /Merged cells/, /1 cell with an error.*: C7/, /1 formula has no saved result.*: D7/, /Hidden tab not read: Old/]) assert.ok(table.notes.some((n) => said.test(n)), String(said));
   assert.deepEqual((await rowsOf(tableOf(sheet, { tab: 0, hidden: true }).file))[4], ["Hidden Co", "Hal"]);
   assert.deepEqual((await rowsOf(tableOf(sheet, { tab: 0, headerRow: 4 }).file))[0][0], "Acme, Inc");
+});
+
+test("a number shown with three decimals can't be taken for thousands beside an amount typed 50.000", async () => {
+  const cells = [12, 12.5, 12.345, 12000].map((n, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="inlineStr"><is><t>R${i}</t></is></c><c r="B${i + 2}" s="6"><v>${n}</v></c></row>`).join("");
+  const xml = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Fee</t></is></c></row>${cells}</sheetData></worksheet>`;
+  const table = tableOf(await openSpreadsheet(asFile(zip(parts([{ name: "T", xml }])), "T.xlsx")), { tab: 0 });
+  assert.deepEqual((await rowsOf(table.file)).slice(1).map((r) => r[1]), ["12", "12.5", "12.3450", "12000.000"]);
 });
 
 test("LinkedIn's Connections.csv is read from its column names, and its URL is the person's", async () => {

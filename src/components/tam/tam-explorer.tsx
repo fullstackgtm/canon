@@ -10,6 +10,7 @@ import { ArrowUpLeft, Loader2, Sparkles, Target } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { FacetsResponse } from "../../../convex/lib/recordContract";
+import { typedMoney } from "../../../convex/lib/objects/cellFormats";
 import { NONE } from "../../../modules/kernel/dimensions";
 import { formatUsd } from "@/lib/compact-usd";
 import type { Rect } from "@/lib/squarify";
@@ -586,7 +587,7 @@ function SeatPriceNotice({ seatPrice, isDefault, offering, typed, canEdit }: {
   const [draft, setDraft] = useState(String(seatPrice));
   const [saving, setSaving] = useState(false);
   useEffect(() => setDraft(String(seatPrice)), [seatPrice, typed]);
-  const parsed = Number(draft.replace(/[$,\s]/g, ""));
+  const parsed = Number(typedMoney(draft));
   const dirty = canEdit && Number.isFinite(parsed) && parsed > 0 && parsed !== seatPrice;
 
   async function save(seatPriceUsd: number | null) {

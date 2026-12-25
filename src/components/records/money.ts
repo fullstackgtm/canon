@@ -2,6 +2,7 @@
 
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
+import { writesMonthFirst } from "../../../convex/lib/objects/cellFormats";
 import { dealMoney } from "../../../convex/lib/pipelines";
 import { currencyCode, formatMoney, moneyDecimals } from "../../../modules/kernel/text";
 
@@ -14,6 +15,12 @@ export const DEFAULT_MONEY: Money = { currency: "USD", decimals: 2 };
 export function useWorkspaceMoney(): Money {
   const org = useQuery(api.shell.organization);
   return org ? { currency: currencyCode(org.defaultCurrency), decimals: moneyDecimals(org.currencyDecimals) } : DEFAULT_MONEY;
+}
+
+/** Whether the workspace writes dates month first, which settles a file that doesn't say. */
+export function useAmericanDates(): boolean {
+  const org = useQuery(api.shell.organization);
+  return writesMonthFirst(currencyCode(org?.defaultCurrency), org?.timezone);
 }
 
 /** Cents as money: in `currency` when the record names its own (a deal's), else the workspace's. */

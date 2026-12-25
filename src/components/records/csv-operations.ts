@@ -6,6 +6,7 @@ import { decodeCsv, parseCsv } from "../../../convex/lib/objects/csvImport.ts";
 import { customCsvLookups, planCustomCsv, resolveCustomCsv, type CsvMember, type CsvTargets } from "../../../convex/lib/objects/customCsv.ts";
 import { IN_VALUES_MAX, LIST_LIMIT_MAX } from "../../../convex/lib/objects/listSpec.ts";
 import type { FieldDef } from "../../../convex/lib/objects/registry";
+import type { CsvFormatChoice } from "./csv-formats";
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
 type PreviewArgs = FunctionArgs<typeof api.csvImports.preview>;
@@ -81,11 +82,11 @@ async function readTargets(client: ViewerClient, object: string, want: { ids: Se
   return { ids, titles };
 }
 
-type CustomCsv = { file: File; object: string; label: string; fields: readonly FieldDef[]; members: readonly CsvMember[] | undefined };
+type CustomCsv = { file: File; object: string; label: string; fields: readonly FieldDef[]; members: readonly CsvMember[] | undefined; american?: boolean; formats?: readonly CsvFormatChoice[] };
 type Imported = { created: number; total: number; problems: string[]; ignored: string[] };
 
 /** A custom object's file with its columns matched: the dialog shows it, and the import writes it. */
-export const readCustomCsv = async (client: ViewerClient, { file, fields }: Pick<CustomCsv, "file" | "fields">) => planCustomCsv(fields, decodeCsv(await client.step(() => file.arrayBuffer())));
+export const readCustomCsv = async (client: ViewerClient, { file, fields, american, formats }: Pick<CustomCsv, "file" | "fields" | "american" | "formats">) => planCustomCsv(fields, decodeCsv(await client.step(() => file.arrayBuffer())), american, formats);
 
 export function importCustomCsv(
   session: ViewerSession,

@@ -4,6 +4,7 @@
  * are counted as they are read, and formulas, macros and links are never run or followed (a formula's saved result is
  * its value). Written by hand, as the writer is (modules/kernel/xlsx.ts): a zip of a few XML parts needs no dependency.
  */
+import { plainDecimals } from "../../convex/lib/objects/cellFormats.ts";
 import { crc32 } from "../../modules/kernel/xlsx.ts";
 
 export const XLSX_LIMITS = {
@@ -256,20 +257,18 @@ function digitsText(value: number, pieces: Piece[]): string | null {
   if (pieces.slice(first, last).some((p) => isCode(p, "/"))) return null;
   const whole = pieces.map((p, i) => ({ p, i })).filter(({ p, i }) => p.kind === "digit" && (point < 0 || i < point));
   const parts = pieces.map((p, i) => ({ p, i })).filter(({ p, i }) => p.kind === "digit" && point >= 0 && i > point);
-  const grouped = pieces.slice(first, last).some((p, i) => isCode(p, ",") && (point < 0 || first + i < point));
   const scaled = Number((value * 100 ** pieces.filter((p) => isCode(p, "%")).length).toPrecision(15));
   const places = Math.min(parts.length, 15);
   const [int, frac = ""] = plain(scaled * 10 ** places < 1e15 ? Number(`${Math.round(Number(`${plain(scaled)}e${places}`))}e-${places}`) : scaled).split(".");
   const digits = int === "0" ? "" : int;
   const out = pieces.map((p): string => (p.kind === "text" ? p.text : isCode(p, "%") ? "%" : isCode(p, "/") ? "/" : ""));
   // Digits fill the places from the right, and the first place takes all that are left: (555) 010-0142.
-  let left = digits.length, shown = 0;
-  const put = (d: string) => { const comma = grouped && shown > 0 && shown % 3 === 0 ? "," : ""; shown++; return d + comma; };
+  let left = digits.length;
   for (let k = whole.length - 1; k >= 0; k--) {
     let text = "";
     do {
-      if (left > 0) text = put(digits[--left]) + text;
-      else if (whole[k].p.kind === "digit" && (whole[k].p as { char: string }).char === "0") text = put("0") + text;
+      if (left > 0) text = digits[--left] + text;
+      else if (whole[k].p.kind === "digit" && (whole[k].p as { char: string }).char === "0") text = "0" + text;
     } while (k === 0 && left > 0);
     out[whole[k].i] = text;
   }
@@ -280,7 +279,7 @@ function digitsText(value: number, pieces: Piece[]): string | null {
   return out.join("");
 }
 
-/** A number as its cell shows it. Dates are written year first; where the format would lose part of the number, the number is given in full. */
+/** A number as its cell shows it, less the commas that group thousands: beside a typed 80.000 they would read as decimals. Dates are written year first; where the format would lose part of the number, the number is given in full. */
 export function shownNumber(value: number, code: string, since1904 = false, sections = sectionsOf(code)): string {
   const numeric = sections.filter((s, i) => i < 3 && !s.pieces.some((p) => p.kind === "code" && p.char === "@"));
   const section = numeric.some((s) => s.when) ? numeric.find((s) => !s.when || s.when(value)) : numeric.length > 1 && value < 0 ? numeric[1] : numeric.length > 2 && value === 0 ? numeric[2] : numeric[0];
@@ -339,7 +338,8 @@ function tabOf(xml: string, strings: readonly string[], styles: Styles, since190
   const errors: XlsxCell[] = [], unsaved: XlsxCell[] = [];
   let row = -1, column = -1, hiddenRow = false;
   let type = "n", style = 0, value = "", inline = "", formula = false, inValue = false, inText = false, phonetic = false;
-  const shown = (n: number) => { const s = styles[style]; return !s || s.code === "General" ? plain(n) : shownNumber(n, s.code, since1904, s.sections); };
+  // A number is a number whatever typed text is beside it: 12 shown as 12.000 comes as 12.
+  const shown = (n: number) => { const s = styles[style]; return plainDecimals(!s || s.code === "General" ? plain(n) : shownNumber(n, s.code, since1904, s.sections)); };
   const put = (at: XlsxRow, i: number, text: string) => {
     if (--budget.cells < 0 || (budget.text -= text.length) < 0 || (budget.blanks -= Math.max(0, i - at.cells.length)) < 0) throw large();
     while (at.cells.length < i) at.cells.push("");

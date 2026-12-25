@@ -492,6 +492,7 @@ import type * as lib_notifications from "../lib/notifications.js";
 import type * as lib_objects_associations from "../lib/objects/associations.js";
 import type * as lib_objects_automaticMerge from "../lib/objects/automaticMerge.js";
 import type * as lib_objects_calendar from "../lib/objects/calendar.js";
+import type * as lib_objects_cellFormats from "../lib/objects/cellFormats.js";
 import type * as lib_objects_createArgs from "../lib/objects/createArgs.js";
 import type * as lib_objects_csvImport from "../lib/objects/csvImport.js";
 import type * as lib_objects_csvMove from "../lib/objects/csvMove.js";
@@ -1377,6 +1378,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/associations": typeof lib_objects_associations;
   "lib/objects/automaticMerge": typeof lib_objects_automaticMerge;
   "lib/objects/calendar": typeof lib_objects_calendar;
+  "lib/objects/cellFormats": typeof lib_objects_cellFormats;
   "lib/objects/createArgs": typeof lib_objects_createArgs;
   "lib/objects/csvImport": typeof lib_objects_csvImport;
   "lib/objects/csvMove": typeof lib_objects_csvMove;

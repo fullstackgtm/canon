@@ -3,6 +3,7 @@
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
+import { typedMoney } from "../../../convex/lib/objects/cellFormats";
 import { FILTERS_MAX, OPS_OF, type ListColumn } from "../../../convex/lib/objects/listSpec";
 import type { FilterOp } from "../../../modules/kernel/reportLanguage";
 import { DAY_OPS } from "../../../convex/lib/objects/views";
@@ -77,9 +78,10 @@ function ValueInput({ filter, column, field, team, day, onChange }: {
         placeholder="comma separated"
         defaultValue={[...chosen].map((v) => (field?.type === "currency" ? String(Number(v) / 100) : v)).join(", ")}
         onBlur={(e) => {
-          const parts = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+          // "12.500,00" is one amount, not two.
+          const parts = (field?.type === "currency" && /^\D*\d{1,3}(?:\.\d{3})+,\d{1,2}\D*$/.test(e.target.value) ? [e.target.value] : e.target.value.split(",")).map((s) => s.trim()).filter(Boolean);
           const scale = field?.type === "currency" ? 100 : 1;
-          const toValue = (p: string) => (scale === 100 ? Math.round(Number(p.replace(/[$,]/g, "")) * 100) : Number(p));
+          const toValue = (p: string) => (scale === 100 ? Math.round(Number(typedMoney(p)) * 100) : Number(p));
           onChange(column.kind === "number" ? parts.map(toValue).filter(Number.isFinite) : parts);
         }}
       />
@@ -113,7 +115,8 @@ function ValueInput({ filter, column, field, team, day, onChange }: {
           placeholder={scale === 100 ? "$" : undefined}
           defaultValue={typeof filter.value === "number" ? String(filter.value / scale) : ""}
           onBlur={(e) => {
-            const raw = e.target.value.trim().replace(/[$,]/g, "");
+            const typed = e.target.value.trim();
+            const raw = scale === 100 && typed ? typedMoney(typed) : typed.replace(/[$,]/g, "");
             // Only money rounds (to whole cents); other numbers keep their decimals.
             onChange(raw === "" ? undefined : scale === 100 ? Math.round(Number(raw) * 100) : Number(raw));
           }}

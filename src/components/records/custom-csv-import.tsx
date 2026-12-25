@@ -9,6 +9,8 @@ import { api } from "../../../convex/_generated/api";
 import { fromStored } from "../../../convex/lib/objects/validators";
 import type { CustomCsvPlan } from "../../../convex/lib/objects/customCsv";
 import type { FieldDef } from "../../../convex/lib/objects/registry";
+import { useAmericanDates } from "./money";
+import type { CsvFormatChoice } from "./csv-formats";
 import { viewerToast } from "@/lib/viewer-toast";
 import { SHEET_ACCEPT } from "@/lib/sheet-accept";
 import type { SheetChoice, SheetTable, Spreadsheet } from "@/lib/spreadsheet-file";
@@ -20,12 +22,13 @@ const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-
 
 /**
  * Import records of a custom object from a spreadsheet: columns match fields by name, owners and lookups resolve to the members and
- * records they name. The dialog says how the file was read and which columns come in before anything is written, every row is checked as a form save is, and the rows that fail are listed by row number. Rows go in
+ * records they name. The dialog says how the file was read and which columns come in, and asks about amounts and dates that read two ways, before anything is written, every row is checked as a form save is, and the rows that fail are listed by row number. Rows go in
  * calls of 25, one after another.
  */
 export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescription; className?: string }) {
   const session = useViewerSession();
   const team = useQuery(api.users.list);
+  const american = useAmericanDates();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string[]>([]);
@@ -33,6 +36,8 @@ export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescrip
   const [table, setTable] = useState<SheetTable | null>(null);
   const [asking, setAsking] = useState<Spreadsheet | null>(null);
   const [plan, setPlan] = useState<CustomCsvPlan | null>(null);
+  const [formats, setFormats] = useState<CsvFormatChoice[]>([]);
+  const asks = plan && parts ? parts.formatReadings(plan.formats) : [];
   const fields = () => fromStored<readonly FieldDef[]>(desc.fields);
   const close = () => { setAsking(null); setTable(null); setPlan(null); };
   const refused = (cause: unknown): undefined => {
@@ -57,14 +62,19 @@ export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescrip
     }, refused);
   }
 
-  function take(read: NonNullable<typeof parts>, sheet: Spreadsheet, choice: SheetChoice): undefined {
+  function take(from: NonNullable<typeof parts>, sheet: Spreadsheet, choice: SheetChoice): undefined {
     let next: SheetTable;
-    try { next = read.tableOf(sheet, choice); } catch (cause) { return refused(cause); }
+    try { next = from.tableOf(sheet, choice); } catch (cause) { return refused(cause); }
     setAsking(null);
     setTable(next);
     setPlan(null);
+    match(from, next.file, []);
+  }
+
+  function match(from: NonNullable<typeof parts>, file: File, formats: CsvFormatChoice[]) {
     setBusy(true);
-    void session.run((client) => read.readCustomCsv(client, { file: next.file, fields: fields() }), (matched) => { setBusy(false); setPlan(matched); }, refused);
+    setFormats(formats);
+    void session.run((client) => from.readCustomCsv(client, { file, fields: fields(), american, formats }), (matched) => { setBusy(false); setPlan(matched); }, refused);
   }
 
   function run({ file }: SheetTable) {
@@ -72,7 +82,7 @@ export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescrip
     close();
     setBusy(true);
     const members = team?.map((u) => ({ id: u._id, name: u.name, email: u.email, active: u.isActive !== false }));
-    void parts.importCustomCsv(session, { file, fields: fields(), object: desc.apiName, label: desc.label, members },
+    void parts.importCustomCsv(session, { file, fields: fields(), object: desc.apiName, label: desc.label, members, american, formats },
       ({ created, total, problems, ignored }) => {
         setBusy(false);
         setFailed(problems);
@@ -103,9 +113,11 @@ export function CustomCsvImport({ desc, className = btn }: { desc: ObjectDescrip
                     {plan.ignored.length > 0 && <p className="break-words">Left out, as no field has the name: {plan.ignored.join(", ")}</p>}
                   </div>
                 )}
+                <parts.CsvFormats formats={asks} disabled={busy} label={(field) => fields().find((f) => f.apiName === field)?.label ?? field}
+                  onChoose={(choice) => match(parts, table.file, [...formats.filter((f) => f.column !== choice.column), choice])} />
                 <DialogFooter>
                   <button type="button" className={btn} onClick={close}>Cancel</button>
-                  <button type="button" className={btn} disabled={busy || !plan?.mapped.length} onClick={() => run(table)}>Import {table.rows.toLocaleString("en-US")} {table.rows === 1 ? "row" : "rows"}</button>
+                  <button type="button" className={btn} disabled={busy || !plan?.mapped.length || asks.some((f) => f.as === null)} onClick={() => run(table)}>Import {table.rows.toLocaleString("en-US")} {table.rows === 1 ? "row" : "rows"}</button>
                 </DialogFooter>
               </>
             )}

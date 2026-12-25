@@ -90,6 +90,16 @@ test("a custom object's CSV export imports back as the values it held, for every
   }
 });
 
+test("a custom date and time a person chose the order of is one the save takes", () => {
+  const { apiName, ext } = made();
+  const def = resolveOrgObject(apiName, { ...ext, customFields: [...ext.customFields, { fieldId: "custom.kickoff" as never, apiName: "custom.kickoff", label: "Kickoff", type: "datetime" }] })!;
+  const read = (chosen?: Parameters<typeof planCustomCsv>[3]) => planCustomCsv(def.fields, "Project name,Kickoff\nA,03/04/2026 14:30+0200\n", false, chosen);
+  assert.deepEqual([read().formats[0].as, read().rows[0].problems?.length], [null, 1]);
+  const kept = coerce(def, read([{ column: 1, as: "dayFirst" }]).rows[0].values, { mode: "create" });
+  assert.ok(kept.ok);
+  assert.equal(kept.values.find((c) => c.fieldId === "custom.kickoff")?.value, Date.UTC(2026, 3, 3, 12, 30));
+});
+
 test("a CSV owner or lookup that names no one, or several, fails its row instead of storing the text", () => {
   const { apiName, ext } = made();
   const def = resolveOrgObject(apiName, addField(apiName, ext, { label: "Client", type: "lookup", lookupTo: "account" }).ext)!;

@@ -7,15 +7,16 @@
  * registry's `coerce` then checks every value on save, so a CSV row follows the
  * same rules as a form save and an API call. Pure.
  */
-import { cleanCell, memberNamed, parseCsv, type CsvMember } from "./csvImport.ts";
+import { columnFormats, unsettled, type ColumnFormat, type FileFormat } from "./cellFormats.ts";
+import { cleanCell, delimiterOf, formatColumn, memberNamed, parseCsv, plainRecords, unsettledCell, type CsvMember } from "./csvImport.ts";
 import type { FieldDef } from "./registry.ts";
 
 /** A cell naming a member or a record, resolved against what the workspace holds (resolveCustomCsv). */
 export type CustomCsvRef =
   | { apiName: string; label: string; kind: "user"; cell: string }
   | { apiName: string; label: string; kind: "lookup"; lookupTo: string; cell: string | null; id: string | null };
-export type CustomCsvRow = { row: number; values: Record<string, string>; refs: CustomCsvRef[] };
-export type CustomCsvPlan = { rows: CustomCsvRow[]; mapped: Array<{ header: string; apiName: string }>; ignored: string[] };
+export type CustomCsvRow = { row: number; values: Record<string, string>; refs: CustomCsvRef[]; problems?: string[] };
+export type CustomCsvPlan = { rows: CustomCsvRow[]; mapped: Array<{ header: string; apiName: string }>; ignored: string[]; /** How each number and date column is written. */ formats: ColumnFormat[] };
 
 export type { CsvMember };
 /** A lookup target's records that the file's cells name and the importer can see: ids, and ids by exact title. */
@@ -24,7 +25,8 @@ export type CsvTargets = { ids: ReadonlySet<string>; titles: ReadonlyMap<string,
 /** The export's id column beside a lookup's title column (src/lib/list-csv.ts). */
 const idHeader = (label: string) => `${label} id`.toLowerCase();
 
-export function planCustomCsv(fields: readonly FieldDef[], text: string): CustomCsvPlan {
+/** `american`: the workspace's own dates are month first (cellFormats.ts writesMonthFirst). `chosen`: what the person said of a column. A cell that reads two ways and nothing settles is its row's problem. */
+export function planCustomCsv(fields: readonly FieldDef[], text: string, american = true, chosen?: FileFormat["chosen"]): CustomCsvPlan {
   const records = parseCsv(text);
   const writable = fields.filter((f) => !f.system && f.type !== "formula" && f.archivedAt === undefined);
   const byName = new Map<string, { field: FieldDef; idColumn: boolean }>();
@@ -37,25 +39,35 @@ export function planCustomCsv(fields: readonly FieldDef[], text: string): Custom
   const columns = header.map((h) => byName.get(h.toLowerCase()) ?? null);
   const mapped = columns.flatMap((c, i) => (c ? [{ header: header[i], apiName: c.field.apiName }] : []));
   const ignored = header.filter((h, i) => h && !columns[i]);
+  const formats = columnFormats(columns.flatMap((c, column) => (c ? formatColumn(c.field, column, c.field.apiName) : [])), records, { american, semicolons: delimiterOf(text) === ";", chosen });
+  const formatOf = new Map(formats.map((f) => [f.column, f]));
   const rows: CustomCsvRow[] = [];
-  records.slice(1).forEach((cells, i) => {
+  plainRecords(records, formats).slice(1).forEach((cells, i) => {
     if (cells.every((c) => c.trim() === "")) return;
     const values: Record<string, string> = {};
     const lookups = new Map<string, Extract<CustomCsvRef, { kind: "lookup" }>>();
     const refs: CustomCsvRef[] = [];
+    const problems: string[] = [];
     columns.forEach((c, j) => {
       const cell = (cells[j] ?? "").trim();
       if (!c || cell === "") return;
       const f = c.field;
-      if (f.type === "user") refs.push({ apiName: f.apiName, label: f.label, kind: "user", cell });
-      else if (f.type === "lookup") {
+      if (f.type === "user") {
+        refs.push({ apiName: f.apiName, label: f.label, kind: "user", cell });
+        return;
+      }
+      if (f.type === "lookup") {
         const ref = lookups.get(f.apiName) ?? { apiName: f.apiName, label: f.label, kind: "lookup", lookupTo: f.lookupTo, cell: null, id: null };
         lookups.set(f.apiName, c.idColumn ? { ...ref, id: cell } : { ...ref, cell });
-      } else values[f.apiName] = cleanCell("custom", f, cell);
+        return;
+      }
+      const format = formatOf.get(j);
+      if (unsettled(format, cell)) problems.push(unsettledCell(f.apiName, f.label, format!.kind, cell).message);
+      else values[f.apiName] = cleanCell("custom", f, cell);
     });
-    rows.push({ row: i + 2, values, refs: [...refs, ...lookups.values()] });
+    rows.push({ row: i + 2, values, refs: [...refs, ...lookups.values()], ...(problems.length ? { problems } : {}) });
   });
-  return { rows, mapped, ignored };
+  return { rows, mapped, ignored, formats };
 }
 
 /** What a plan's lookup cells ask for, by target object: the ids and titles to look up. */
@@ -85,7 +97,7 @@ export function resolveCustomCsv(plan: CustomCsvPlan, members: readonly CsvMembe
   const problems: ResolvedCustomCsv["problems"] = [];
   for (const r of plan.rows) {
     const values = { ...r.values };
-    const errors: string[] = [];
+    const errors: string[] = [...r.problems ?? []];
     for (const ref of r.refs) {
       if (ref.kind === "user") {
         const member = memberNamed(ref.cell, members);

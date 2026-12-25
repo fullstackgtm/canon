@@ -5,7 +5,7 @@
  * blank, which every import skips. Runs in the browser; the server only ever gets the CSV.
  */
 import { toCsv } from "../../convex/lib/addEntry.ts";
-import { decodeCsvWithEncoding, IMPORT_ROWS_MAX, parseCsv, READ_AS_WINDOWS } from "../../convex/lib/objects/csvImport.ts";
+import { decodeCsvWithEncoding, delimiterOf, IMPORT_ROWS_MAX, parseCsv, READ_AS_WINDOWS } from "../../convex/lib/objects/csvImport.ts";
 import type { XlsxRow, XlsxTab } from "./xlsx-read.ts";
 
 const SAVE_AS = "Open it, choose Save As, pick Excel Workbook (.xlsx), and choose that file.";
@@ -27,6 +27,8 @@ export type Spreadsheet = {
   excel: boolean;
   /** A CSV that isn't UTF-8: the server says so of the file itself, and tableOf of one it rewrote. */
   windows: boolean;
+  /** What a CSV's cells are apart by. A semicolon says its decimal point is a comma (cellFormats.ts), so tableOf keeps it. */
+  separator?: string;
   hiddenTabs: string[];
 };
 /** What the person chose; the rest is worked out. */
@@ -72,9 +74,10 @@ export async function openSpreadsheet(file: File): Promise<Spreadsheet> {
   if (!isZip(bytes)) {
     if (/\.xls[xm]$/i.test(file.name)) throw new Error(`${file.name} is damaged or isn't an Excel workbook. Open it in Excel, save a new copy as .xlsx, and choose that one.`);
     const { text, encoding } = decodeCsvWithEncoding(buffer);
-    const rows = csvRows(text);
+    const separator = separatorUnder(text) ?? delimiterOf(text);
+    const rows = csvRows(text, separator);
     if (!rows) throw new Error(tooLarge);
-    return { file, tabs: [{ name: file.name, rows }], excel: false, windows: encoding === "windows-1252", hiddenTabs: [] };
+    return { file, tabs: [{ name: file.name, rows }], excel: false, windows: encoding === "windows-1252", separator, hiddenTabs: [] };
   }
   const { readXlsx, XlsxError } = await import("./xlsx-read.ts");
   let tabs: XlsxTab[];
@@ -119,10 +122,10 @@ function separatorUnder(text: string): string | undefined {
 }
 /** Cells a CSV may have, blank ones too: counted before any is made. */
 const CSV_CELLS = 5_000_000;
-function csvRows(text: string): XlsxRow[] | null {
+function csvRows(text: string, separator: string): XlsxRow[] | null {
   let cells = 0;
   for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); if ((c === 44 || c === 59 || c === 9 || c === 10 || c === 13) && ++cells > CSV_CELLS) return null; }
-  return parseCsv(text, separatorUnder(text)).flatMap((cells, i) => (cells.some((c) => c.trim()) ? [{ at: i + 1, cells, hidden: false }] : []));
+  return parseCsv(text, separator).flatMap((cells, i) => (cells.some((c) => c.trim()) ? [{ at: i + 1, cells, hidden: false }] : []));
 }
 
 /** How many rows are under the column names. */
@@ -152,7 +155,7 @@ export function tableOf(sheet: Spreadsheet, choice: SheetChoice): SheetTable {
       if (!renumbered) while (lines.length < r.at - 1) lines.push([]);
       lines.push(r.cells);
     }
-    file = new File([toCsv(lines)], name, { type: "text/csv" });
+    file = new File([toCsv(lines, sheet.separator)], name, { type: "text/csv" });
   }
   const inBody = new Set(body.map((r) => r.at));
   const [errors, unsaved] = [tab.errors, tab.unsaved].map((cells = []) => cells.filter((c) => inBody.has(c.at)).map((c) => `${c.column}${c.at}`));
