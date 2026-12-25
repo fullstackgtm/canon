@@ -2,11 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useMutation, useQuery } from "convex/react";
 import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
-import { Loader2, Sparkles } from "lucide-react";
+import { Loader2, Target } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { SearchSentence } from "@/components/crm/add-records/sentence";
+import { oneOf, sizesPhrase, countryNames } from "@/components/crm/add-records/phrases";
+import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { marketIsNarrow } from "../../../convex/lib/addRecords";
+import { emptySpec } from "../../../convex/lib/icps";
 import { INDUSTRIES } from "../../../modules/kernel/industries";
 import { bandsLabel } from "../../../modules/kernel/icpSentence";
 import type { IcpSpec } from "../../../modules/kernel/icpSpec";
@@ -31,9 +38,43 @@ export function specLines(spec: IcpSpec): Array<[string, string]> {
   return lines;
 }
 
+/** A described market's name, from what it says: "Retail, 51–200 employees". */
+function nameOf({ market }: IcpSpec): string {
+  const what = oneOf(market.industries.map(industryLabel), "") || "Companies";
+  const size = market.employeeBands.length ? `${sizesPhrase(market.employeeBands)} employees` : "";
+  return [what, size, oneOf(countryNames(market.countries), "")].filter(Boolean).join(", ").slice(0, 80);
+}
+
+/** Say who you sell to by picking the parts of a sentence: no website, model or research needed. */
+function DescribeIcp({ start, submit, onSaved, onCancel }: { start?: IcpSpec; submit: string; onSaved: (icpId: Id<"icps">) => void; onCancel?: () => void }) {
+  const create = useMutation(api.icps.create);
+  const [spec, setSpec] = useState<IcpSpec>(() => start ?? emptySpec());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ready = marketIsNarrow(spec.market);
+  async function save() {
+    setBusy(true);
+    setError("");
+    try { onSaved(await create({ name: nameOf(spec), spec, active: true })); } catch (cause) { setError(getErrorMessage(cause)); setBusy(false); }
+  }
+  return (
+    <div className="mt-3" data-testid="describe-icp">
+      <p className="mb-2 text-sm text-muted-foreground">Tap a part of the sentence to change it.</p>
+      <SearchSentence spec={spec} onChange={setSpec} lead="companies" />
+      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button type="button" className={primary} disabled={busy || !ready} onClick={() => void save()}>{busy && <Loader2 className="size-3 animate-spin" />}{submit}</button>
+        {onCancel && <button type="button" className={btn} disabled={busy} onClick={onCancel}>Back</button>}
+        {!ready && <span className="text-xs text-muted-foreground">Pick an industry, company size or location first.</span>}
+      </div>
+    </div>
+  );
+}
+
 /**
- * "We think your ICP is…": shown where a workspace with no ICP would otherwise see an empty page. It starts a
- * suggestion from the workspace's domain on its own (once per domain), and saves it only when accepted.
+ * "Who do you sell to?": shown where a workspace with no ICP would otherwise see an empty page. It starts a suggestion
+ * from the workspace's domain on its own (once per domain), and saves it only when accepted. Someone with no company
+ * website gives one here, or describes their market. Either way the saved ICP opens the search for who fits it.
  */
 export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: Id<"icps">) => void; className?: string }) {
   const state = useQuery(api.icpSuggestions.current);
@@ -42,7 +83,11 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const accept = useMutation(api.icpSuggestions.accept);
   const dismiss = useMutation(api.icpSuggestions.dismiss);
   const importResearch = useMutation(api.icps.importFromResearch);
+  const router = useRouter();
+  const search = useBuyerSearch();
   const [busy, setBusy] = useState(false);
+  const [describing, setDescribing] = useState(false);
+  const [website, setWebsite] = useState("");
   const [requestError, setRequestError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const asked = useRef("");
@@ -79,26 +124,50 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     try { await work(); } catch (cause) { void toast.error(getErrorMessage(cause)); } finally { setBusy(false); }
   }
 
-  const frame = (children: React.ReactNode) => (
+  /** The ICP is saved: go straight to who fits it, where that search can run. */
+  function saved(icpId: Id<"icps">) {
+    onAccepted?.(icpId);
+    if (search.mayRun) router.push(buyerSearchHref(icpId));
+    else void toast.success("ICP saved. You can edit it any time.");
+  }
+  const next = search.mayRun ? "Use this and find buyers" : "Use this ICP";
+
+  const frame = (children: React.ReactNode, describe = true) => (
     <section className={cn("border border-border bg-card p-5", className)} data-testid="suggested-icp">
-      <h2 className="flex items-center gap-2 text-sm font-semibold"><Sparkles className="size-4 text-primary" /> Suggested ICP</h2>
-      {children}
+      <h2 className="flex items-center gap-2 text-sm font-semibold"><Target className="size-4 text-primary" /> Who do you sell to?</h2>
+      {search.mayRun && <p className="mt-1 text-sm text-muted-foreground">Say it once and Canon finds companies and buyers that fit. You choose who to keep.</p>}
+      {search.on && !search.mayRun && <p className="mt-1 text-sm text-muted-foreground">{WHO_CAN_SEARCH}</p>}
+      {describing ? <DescribeIcp start={suggestion?.status === "ready" ? suggestion.spec ?? undefined : undefined} submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} onCancel={() => setDescribing(false)} /> : <>
+        {children}
+        {describe && <p className="mt-4 text-sm"><button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDescribing(true)}>{suggestion?.status === "ready" ? "Change it first" : "Describe who you sell to instead"}</button></p>}
+      </>}
     </section>
   );
 
   if (research) {
     return frame(<>
-      <p className="mt-2 text-sm">Your signup research found an ICP for {research.domain}. Save it to start scoring accounts and building audiences.</p>
+      <p className="mt-2 text-sm">Your signup research found an ICP for {research.domain}. Save it to rank your accounts by fit.</p>
       <div className="mt-3 flex gap-2">
-        <button type="button" className={primary} disabled={busy} onClick={() => void run(async () => { const id = await importResearch({}); onAccepted?.(id); void toast.success("ICP saved"); })}>Save this ICP</button>
+        <button type="button" className={primary} disabled={busy} onClick={() => void run(async () => saved(await importResearch({})))}>{next}</button>
       </div>
     </>);
   }
 
   if (!domain) {
-    return frame(<p className="mt-2 text-sm text-muted-foreground">
-      Tell Canon your company&apos;s domain and it will suggest an ICP. <Link className="underline underline-offset-2" href="/dashboard/settings">Add it in Settings</Link>.
-    </p>);
+    if (!state.canSetWebsite) return frame(<DescribeIcp submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} />, false);
+    return frame(<>
+      <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        setRequestError("");
+        void run(() => request({ domain: website }));
+      }}>
+        <label className="grid min-w-0 flex-1 basis-56 gap-1 text-sm">Your company&apos;s website
+          <input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="acme.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
+        </label>
+        <button type="submit" className={cn(primary, "py-2")} disabled={busy || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
+      </form>
+      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website and suggests your ideal customer. Nothing is saved until you accept it.</p>
+    </>);
   }
 
   if (connectFirst) {
@@ -156,7 +225,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       {specLines(suggestion.spec).map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd>{value}</dd></div>)}
     </dl>
     <div className="mt-4 flex flex-wrap gap-2">
-      <button type="button" className={primary} disabled={busy} onClick={() => void run(async () => { const id = await accept({ suggestionId: suggestion._id }); onAccepted?.(id); void toast.success("ICP saved. You can edit it any time."); })}>Use this ICP</button>
+      <button type="button" className={primary} disabled={busy} onClick={() => void run(async () => saved(await accept({ suggestionId: suggestion._id })))}>{next}</button>
       <button type="button" className={btn} disabled={busy} onClick={() => void run(() => dismiss({ suggestionId: suggestion._id }))}>Dismiss</button>
     </div>
   </>);

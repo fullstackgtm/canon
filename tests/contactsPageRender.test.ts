@@ -25,6 +25,8 @@ const stubs: Record<string, unknown> = {
     ...SAFE_STUBS,
   "@/components/integration-gate": { CapabilityGate: ({ children }: { children: ReactNode }) => children },
   "next/link": { default: empty },
+  "next/navigation": { useSearchParams: () => new URLSearchParams() },
+  "@/components/imports/landed-banner": { LandedBanner: empty },
   "convex/react": {
     // As Convex's: a skipped query (the live rows of a list with no worked people) answers nothing.
     useQuery: (ref: unknown, args?: unknown) => args === "skip" ? undefined : ref === "describe" ? { canCreate: false } : { contactsSampled: 25, contactsNote: legacyNote },
@@ -41,6 +43,7 @@ const stubs: Record<string, unknown> = {
   },
   "@/lib/list-filters": {
     useListFilters: (_list: string, _member: string | undefined, defaults: unknown) => [defaults, empty],
+    useVisitFilters: (_visit: string | null, defaults: unknown) => [defaults, empty],
     useDebouncedFilter: (value: string) => value,
   },
   "@/components/shell/viewer-session": { useViewerSession: () => ({ isActive: () => true, run: assert.fail }) },

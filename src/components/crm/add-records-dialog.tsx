@@ -84,7 +84,7 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
             <><Head title={title} /><p role="status" className={`${pad} flex items-center gap-2 text-sm text-muted-foreground`}><Loader2 className="size-4 animate-spin" />Loading…</p></>
           ) : (
             <AddScreen key={JSON.stringify([object, prefill.status === "ready" ? prefill.revision : null])} title={title} object={object} ctx={ctx} nouns={nouns}
-              initial={prefill.status === "ready" ? { name: ctx.icps.find((i) => i.key === prefill.icp.key)?.name ?? title, spec: prefill.icp.spec } : undefined}
+              initial={prefill.status === "ready" ? { name: ctx.icps.find((i) => i.key === prefill.icp.key)?.name ?? title, spec: prefill.icp.spec, key: prefill.icp.key } : undefined}
               text={text} onText={setText} details={form.text === entry ? form.details : picker?.company ? { company: picker.company } : {}} onDetails={(details) => setForm({ text: entry, details })}
               picker={picker} onAdded={onAdded} onClear={clear} onDone={close}
               onImport={(picked, review) => { setFile({ file: picked, review }); close(); }} />
@@ -116,7 +116,7 @@ function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, 
     <>
       <Head title={search?.name ?? title} onBack={search && (() => setSearch(undefined))} />
       <div className="flex min-h-0 flex-1 scroll-pb-28 flex-col overflow-y-auto overscroll-contain">
-        {search ? <MarketView object={object} start={search.spec} onStarted={onDone} />
+        {search ? <MarketView object={object} start={search.spec} icpKey={search.key} onStarted={onDone} />
           : <AddBox picker={!!picker} object={object} ctx={ctx} nouns={nouns} text={text} onText={onText} details={details} onDetails={onDetails} onSearch={setSearch} onImport={onImport} onAdded={onAdded}
               onDone={(picked) => { if (shown.current === text) { onClear(); onDone(); if (picked) picker?.select(picked); } }} />}
       </div>

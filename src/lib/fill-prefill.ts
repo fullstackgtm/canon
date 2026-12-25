@@ -1,7 +1,10 @@
 import type { IcpSpec } from "../../modules/kernel/icpSpec";
 
+/** For someone who may not run a search: who can. */
+export const WHO_CAN_SEARCH = "Searching for companies and buyers needs permission to import and to see every record. Ask an admin to run it for you.";
+
 type FillIcp = { key: string; active: boolean; updatedAt: number; spec: IcpSpec };
-type FillContext = { canRun: boolean; configured: boolean; icps: readonly { key: string }[] };
+type FillContext = { canChoose: boolean; configured: boolean; icps: readonly { key: string }[] };
 export type FillPrefill =
   | { status: "none" }
   | { status: "loading" }
@@ -23,8 +26,11 @@ export function resolveFillPrefill(
   if (!icp || !icp.active || !context.icps.some((i) => i.key === request)) {
     return { status: "refused", reason: "This ICP is unavailable or off. Close this dialog and choose a current active ICP." };
   }
-  if (!context.canRun || !context.configured) {
-    return { status: "refused", reason: "Filling from this ICP is unavailable for your current access or data-source configuration." };
+  if (!context.configured) {
+    return { status: "refused", reason: "Data search is off here, so Canon can't look for companies. Close this and add them by name, website or CSV." };
+  }
+  if (!context.canChoose) {
+    return { status: "refused", reason: WHO_CAN_SEARCH };
   }
   return { status: "ready", icp, revision: JSON.stringify([icp.key, icp.updatedAt, icp.spec]) };
 }

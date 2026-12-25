@@ -108,7 +108,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     connect_crm: can(user, "integrations.manage") && Boolean(process.env.TOKEN_ENCRYPTION_KEY?.trim()),
     invite_team: can(user, "members.manage") && invitesEnabled(),
   };
-  return { allowed, manual, csv, connected };
+  return { allowed, manual, csv, connected, search: csv && integrationEnabled("treg") };
 }
 
 function stepMark(ctx: QueryCtx, orgId: Id<"organizations">, stepId: StepId) {
@@ -160,10 +160,15 @@ export const getSteps = query({
         .withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", orgId)).order("desc").first();
       if (session?.signupAddedRecords || (session?.importedAccounts ?? 0) > 0) flags.add("add_records");
     }
+    // Where the workspace can search for companies, finding ones that fit is the first step, and it starts from who they sell to.
+    let find: { icp: string | null } | null = null;
     if (ids.has("connect_agent") && !flags.has("connect_agent") && await hasAgentConnection(ctx, user)) flags.add("connect_agent");
     if (ids.has("review_icp") || ids.has("watch_signals") || (ids.has("add_records") && manual)) {
       try {
-        if ((await readIcps(ctx, orgId)).length) flags.add("review_icp");
+        const icps = await readIcps(ctx, orgId);
+        if (icps.length) flags.add("review_icp");
+        const active = icps.find((icp) => icp.active);
+        if (ids.has("add_records") && available.search && (active || (available.allowed.review_icp && !icps.length))) find = { icp: active?.key ?? null };
       } catch (error) {
         if (!(error instanceof ConvexError)) throw error;
         ids.delete("review_icp");
@@ -201,13 +206,15 @@ export const getSteps = query({
     }
     // Whether the first account was added is partly the page's to know (useOnboardingSteps), so it doesn't count here.
     if (org.createdAt < LATE_STEPS_SINCE && [...ids].every((id) => LATE_STEP_IDS.includes(id) || id === "add_records" || flags.has(id))) for (const id of LATE_STEP_IDS) ids.delete(id);
-    return [...ids].map((id) => ({
+    // Who they sell to comes before the accounts it finds.
+    const order = find && !find.icp ? [...new Set<StepId>(["review_icp", ...ids])] : [...ids];
+    return order.map((id) => ({
       id, done: flags.has(id), skippable: SKIPPABLE_STEP_IDS.includes(id),
       task: org.startingPlan?.tasks.find((task) => task.id === id) ?? null,
       crmProvider: id === "connect_crm" ? crmProvider : null,
       // No mailbox can be linked here: the email is written in Canon and sent from the person's own mail program.
       handoff: id === "send_email" && !integrationEnabled("unipile"),
-      entry: id === "add_records" ? { manual, csv, planned, scope: `${orgId}:${user._id}:${user.role}` } : null,
+      entry: id === "add_records" ? { manual, csv, planned, find, scope: `${orgId}:${user._id}:${user.role}` } : null,
     }));
   },
 });

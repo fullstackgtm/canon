@@ -11,7 +11,7 @@ const selected = { key: "icps:exact/key+value", active: true, updatedAt: 2, spec
   exclude: { industries: ["retail"], countries: ["gb"], titles: ["Consultant"] },
 } };
 const source = { icps: [first, selected] };
-const context = { canRun: true, configured: true, icps: source.icps };
+const context = { canChoose: true, configured: true, icps: source.icps };
 
 test("explicit fill resolves the exact current key and complete spec while absent intent keeps defaults", () => {
   assert.deepEqual(resolveFillPrefill(undefined, new Error("offline"), null), { status: "none" });
@@ -29,7 +29,7 @@ test("explicit empty, malformed, foreign, inactive, unavailable and failed inten
   for (const current of [null, new Error("unavailable"), { icps: [] }, { icps: [{ ...selected, active: false }] }]) {
     assert.equal(resolveFillPrefill(selected.key, current, context).status, "refused");
   }
-  for (const current of [null, new Error("denied"), { ...context, icps: [] }, { ...context, canRun: false }, { ...context, configured: false }]) {
+  for (const current of [null, new Error("denied"), { ...context, icps: [] }, { ...context, canChoose: false }, { ...context, configured: false }]) {
     assert.equal(resolveFillPrefill(selected.key, source, current).status, "refused");
   }
   assert.equal(resolveFillPrefill(selected.key, undefined, context).status, "loading");

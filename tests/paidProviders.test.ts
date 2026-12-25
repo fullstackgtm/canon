@@ -138,10 +138,10 @@ test("a capped paid fill bills only new review contacts and survives interruptio
       existingProfiles: async (_ws: string, profiles: { key: string; fullName: string; accountId?: string }[]) =>
         profiles.filter(p => ["linkedin.com/in/known", "linkedin.com/in/josé", ...raced.map(name => "linkedin.com/in/" + name)].includes(p.key)
           || (p.accountId === "buyer" && p.fullName === "Legacy Jones")).map(p => p.key),
-      upsertAccounts: async () => ({ upserted: 1 }),
+      upsertAccounts: async () => ({ upserted: 1, ids: ["a"] }),
       upsertContacts: async (_ws: string, a: { records: { fullName: string }[] }) => {
         crm.push(...a.records.map(r => r.fullName));
-        return { upserted: a.records.length };
+        return { upserted: a.records.length, ids: a.records.map(r => r.fullName) };
       },
     }) }),
   }, { process: { env } });
@@ -219,7 +219,7 @@ test("a capped paid fill bills only new review contacts and survives interruptio
   await next("promote");
   await next("promote");
   assert.deepEqual(crm.sort(), ["Amy Jones", "Bo Jones"]);
-  assert.equal((await staging.run.handler(ctx, { jobId })).approval.added, 3);
+  assert.equal((await staging.run.handler(ctx, { jobId })).approval.added, 4);
   assert.equal(await balance(), before - 2 * price * MICRO);
 
   const second = await runs.start.handler(ctx, { provider: "icypeas", market, persona, capCredits: min, confirmedCreditsPerRecord: price });

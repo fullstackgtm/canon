@@ -557,13 +557,17 @@ export const list = action({
     limit: v.optional(v.number()),
     // Query lines (modules/kernel/icpQuery.ts) every listed company must pass: a territory and the lines above it.
     lines: v.optional(v.array(v.string())),
+    /** Only the companies this import's review added (staging.ts landedIds). */
+    importJob: v.optional(v.id("backgroundJobs")),
   },
   handler: async (ctx, args): Promise<AccountsListResponse> => {
     const caller = await requireCaller(ctx, { read: true });
-    const { lines, ...rest } = args;
+    const { lines, importJob, ...rest } = args;
     if ((lines?.length ?? 0) > 8) throw new ConvexError("Filter by at most 8 query lines.");
     const criteria = (lines ?? []).map(lineCriteria);
-    return callerClient(ctx, caller).list(caller.orgId, { ...rest, ...(criteria.length ? { filter: { ...rest.filter, criteria } } : {}), limit: Math.min(args.limit ?? 50, 200) });
+    const ids = importJob && await ctx.runQuery(internal.staging.landedIds, { jobId: importJob, kind: "account" });
+    const filter = { ...rest.filter, ...(criteria.length ? { criteria } : {}), ...(ids ? { ids } : {}) };
+    return callerClient(ctx, caller).list(caller.orgId, { ...rest, ...(rest.filter || Object.keys(filter).length ? { filter } : {}), limit: Math.min(args.limit ?? 50, 200) });
   },
 });
 
@@ -601,6 +605,8 @@ export const listContacts = action({
   args: {
     column: v.optional(v.object({ field: contactColumn, contains: v.string(), missing: v.boolean() })),
     sort: v.optional(v.object({ field: contactColumn, descending: v.boolean() })),
+    /** Only the people this import's review added (staging.ts landedIds), those at the best-fitting companies first unless sorted. */
+    importJob: v.optional(v.id("backgroundJobs")),
     accountId: v.optional(v.string()),
     /** The people at any of these companies, at most 200. */
     accountIds: v.optional(v.array(v.string())),
@@ -613,9 +619,10 @@ export const listContacts = action({
   handler: async (ctx, args): Promise<ContactsListResponse & { accountNames: Record<string, string> }> => {
     const caller = await requireCaller(ctx, { read: true });
     const client = callerClient(ctx, caller);
+    const ids = args.importJob && await ctx.runQuery(internal.staging.landedIds, { jobId: args.importJob, kind: "contact" });
     const page = await client.listContacts(caller.orgId, {
-      filter: { accountId: args.accountId, ...(args.accountIds ? { accountIds: args.accountIds } : {}), q: args.q },
-      column: args.column, sort: args.sort,
+      filter: { ...(ids ? { ids } : {}), accountId: args.accountId, ...(args.accountIds ? { accountIds: args.accountIds } : {}), q: args.q },
+      column: args.column, sort: args.sort ?? (ids ? { field: "accountFit", descending: true } : undefined),
       cursor: args.cursor,
       limit: Math.min(args.limit ?? 50, 200),
       ...(args.levels ? { levels: true } : {}),

@@ -17,6 +17,7 @@ import { parseQuery, type NodeKind } from "../../../../modules/kernel/icpQuery";
 import { treeMoveError } from "../../../../modules/kernel/icpTreeMove";
 import type { IcpTreeCounts } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
+import { FindBuyers, useBuyerSearch } from "@/components/icps/find-buyers";
 import { AddRecordsDialog } from "@/components/crm/add-records-dialog";
 import { label } from "@/components/crm/icp-fields";
 import { WinnersCheck } from "@/components/icps/winners-check";
@@ -412,6 +413,7 @@ function QueryCell({ row, canEdit }: { row: Row; canEdit: boolean }) {
 
 function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving }: { row: Row; onAdd: (kind: "segment" | "persona") => void; onCreated: (id: string) => void; onDeleted: () => void; moveTargets: Row[]; onMove: (target: Row) => void; moving: boolean }) {
   const router = useRouter();
+  const search = useBuyerSearch();
   const setDefault = useMutation(api.icps.setDefault);
   const create = useMutation(api.icps.create);
   const duplicate = useMutation(api.icps.duplicate);
@@ -444,7 +446,7 @@ function RowMenu({ row, onAdd, onCreated, onDeleted, moveTargets, onMove, moving
             <>
               {row.on && <DropdownMenuItem asChild><Link href={`/dashboard/accounts?icp=${row.icp._id}`}>View accounts</Link></DropdownMenuItem>}
               {row.on && <DropdownMenuItem onSelect={() => void run(async () => router.push(`/dashboard/records/contact?audience=${await createAudience({ icpId: row.icp._id })}`), "Audience created. Narrow it, then save.")}>New audience</DropdownMenuItem>}
-              <DropdownMenuItem onSelect={() => setFill(true)}>Fill from this ICP</DropdownMenuItem>
+              {row.on && search.mayRun && <DropdownMenuItem onSelect={() => setFill(true)}>Find companies and buyers</DropdownMenuItem>}
               {!row.icp.isDefault && <DropdownMenuItem onSelect={() => void run(() => setDefault({ icpId: row.icp._id }), `${row.name} is the default.`)}>Make default</DropdownMenuItem>}
               <DropdownMenuItem onSelect={() => void run(async () => onCreated(row.icp.offering === undefined
                 ? await create({ name: `${row.name} (copy)`, query: row.query, pointOfView: row.pointOfView, offer: row.offer })
@@ -527,6 +529,7 @@ function Focus({ row, rows, counts, market, fields, canEdit, showQuery, onSelect
         <span className={label}>{KIND[row.kind]}</span>
         {size && <span className="ml-auto whitespace-nowrap text-xs tabular-nums text-primary">{size}</span>}
       </div>
+      {row.kind === "icp" && <FindBuyers icpKey={row.icp._id} active={row.on} />}
       {row.kind === "icp" && canEdit && offering !== undefined && (choices.size > 1 || offering?.archived) && (
         <label className="grid gap-1">
           <span className={label}>{names("offering")!.label}</span>

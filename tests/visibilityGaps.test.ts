@@ -192,7 +192,7 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   const review = async (rules: boolean) => {
     const morgan = await as(fill(rules), "users:morgan");
     const run = await fn("staging.run").handler(morgan.ctx, { jobId: "backgroundJobs:j" });
-    const only = await fn("staging.sample").handler(morgan.ctx, { jobId: "backgroundJobs:j", kind: "account", selection: { existing: "existing" } });
+    const { rows: only } = await fn("staging.rows").handler(morgan.ctx, { jobId: "backgroundJobs:j", kind: "account", selection: { existing: "existing" } });
     return [run.knowsExisting, run.cells.map((c: { count: number; dims: { existing: boolean } }) => [c.count, c.dims.existing]), only.map((r: { existing: boolean }) => r.existing)];
   };
   // Morgan, a manager who sees only his own companies: one cell, nothing marked; "only those" keeps every record, unmarked.
@@ -203,8 +203,8 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   const { ctx } = await as(db, "users:morgan");
   const args = { jobId: "backgroundJobs:j", selection: {} };
   assert.equal(await fn("staging.run").handler(ctx, args), null);
-  assert.deepEqual(await fn("staging.sample").handler(ctx, { ...args, kind: "account" }), []);
-  assert.deepEqual(await fn("staging.countSelection").handler(ctx, args), { cells: [], sample: [] });
+  assert.deepEqual(await fn("staging.rows").handler(ctx, { ...args, kind: "account" }), { rows: [], next: null });
+  assert.deepEqual(await fn("staging.countSelection").handler(ctx, args), { cells: [] });
 
   // A receipt belongs on the authorized review, even though the shared tray carries no counts.
   await db.delete("rolePermissions:manager");

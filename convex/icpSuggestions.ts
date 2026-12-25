@@ -11,10 +11,10 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { needsChatgpt } from "./chatgptAuth";
-import { can } from "./lib/capabilities";
+import { can, refusal } from "./lib/capabilities";
 import { readIcps } from "./lib/icpsInterface";
 import { interfaceOwner } from "./lib/modules/interfaceOwnership";
-import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
+import { companyDomain, resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { reserveDaily, ICP_DERIVATIONS_PER_DAY } from "./lib/spendLimits";
 import { insertIcp } from "./icps";
 import { icpSpecValidator } from "../modules/kernel/icpSpec";
@@ -56,7 +56,7 @@ export const current = query({
       _id: row._id, domain: row.domain, status: row.status, name: row.name, summary: row.summary, spec: row.spec, error: row.error, icpId: row.icpId, updatedAt: row.updatedAt,
       stale: row.status === "running" && Date.now() - row.updatedAt > STALE_RUNNING_MS,
     };
-    return { suggestion, domain, hasIcps: icps.length > 0, canEdit: !moduleOwned && mayEdit(user), needsChatgpt: noModel };
+    return { suggestion, domain, hasIcps: icps.length > 0, canEdit: !moduleOwned && mayEdit(user), canSetWebsite: can(user, "workspace.edit"), needsChatgpt: noModel };
   },
 });
 
@@ -65,14 +65,25 @@ export const current = query({
  * returns the existing suggestion for that domain unless it failed, went stale, or `retry` asks for a new one.
  */
 export const request = mutation({
-  args: { retry: v.optional(v.boolean()) },
-  handler: async (ctx, { retry }) => {
+  args: {
+    retry: v.optional(v.boolean()),
+    /** The company website of a workspace that has none yet. One already saved is changed in Settings. */
+    domain: v.optional(v.string()),
+  },
+  handler: async (ctx, { retry, domain: given }) => {
     const user = await requireUser(ctx);
     if (!mayEdit(user) || await interfaceOwner(ctx, user.orgId)) return null;
     if ((await readIcps(ctx, user.orgId)).length > 0) return null;
     // The signup research already found one: the card offers to save that instead, with no model call.
     const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
     if (session?.icp && session.icpSource !== "heuristic") return null;
+    if (given !== undefined && !await domainFor(ctx, user)) {
+      // The same workspace setting organizations.update guards.
+      if (!can(user, "workspace.edit")) throw new ConvexError(refusal("workspace.edit"));
+      const typed = companyDomain(given);
+      if (!typed) throw new ConvexError(`"${given.trim()}" is not a company website. Enter one like acme.com.`);
+      await ctx.db.patch(user.orgId, { domain: typed, domainSource: "manual" });
+    }
     const resolved = await domainFor(ctx, user);
     // Without a model it could only fail: the card has them connect ChatGPT first.
     if (!resolved || await needsChatgpt(ctx, user._id)) return null;

@@ -15,7 +15,7 @@ const modules = loadConvex(["populateActions.ts", "staging.ts", "backgroundJobs.
     listRegister: async (_ws: string, object: string) => ({ rows: object === "account"
       ? ["known.test", "mixed.test"].map(domain => ({ values: { domain } }))
       : ["known", "returning"].map(slug => ({ values: { linkedinUrl: "https://www.linkedin.com/in/" + slug } })) }),
-    upsertAccounts: async () => ({ upserted: 1 }), upsertContacts: async () => response === 298 ? ({ upserted: 0, rejected: [{ index: 0, reason: "invalid" }] }) : { upserted: 1 },
+    upsertAccounts: async () => ({ upserted: 1, ids: ["a"] }), upsertContacts: async () => response === 298 ? ({ upserted: 0, ids: [], rejected: [{ index: 0, reason: "invalid" }] }) : { upserted: 1, ids: ["c"] },
     contractVersion: async () => "1.5.0", list: async () => ({ total: 500 }), listContacts: async () => ({ total: 3000 }),
   }) }),
   "lib/twins.ts": (m) => ({ ...m, twinFetch: async (_url: string, init: RequestInit) => {
@@ -699,7 +699,8 @@ test("daily decisions release the next import before saving 90 days of review hi
       await assert.rejects(decide());
     }
     const saves: typeof w.queue = [];
-    while (w.queue[0]?.at <= now) {
+    const due = () => w.queue.sort((a, b) => a.at - b.at)[0]?.at <= now;
+    while (due()) {
       if (w.queue[0].ref === "internal.staging.rememberPage") saves.push(w.queue.shift()!);
       else await w.step();
     }

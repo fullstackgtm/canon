@@ -239,8 +239,10 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       const page = await base.list(ws, scope ? { ...req, filter: { ...req.filter, scope } } : req);
       return { ...page, rows: page.rows.map((r) => stripLegacy("account", r)) };
     },
-    async listContacts(ws, req) {
+    async listContacts(ws, asks) {
       await loadHidden();
+      // The order would tell how companies the caller can't see, or whose fit they can't, compare.
+      const req = asks.sort?.field === "accountFit" && narrows ? { ...asks, sort: undefined } : asks;
       refuse("contact", [req.column?.field, req.sort?.field, ...(req.filter?.q ? ["fullName", "title", "email"] : [])]);
       if ((req.filter?.accountId || req.filter?.accountIds?.length) && hidden("contact").has("accountId")) return { rows: [], nextCursor: null, total: 0 };
       const scope = await legacyScope(base, accesses, "contact");

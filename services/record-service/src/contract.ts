@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.73.0"; // p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
+export const CONTRACT_VERSION = "1.74.0"; // accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
+// 1.73.0: p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
 // 1.72.0: A value Canon filled from a free dataset goes to the outbox as op `fill`, which the Salesforce sync never pushes. accounts/list takes `blank` and sorts by id.
 // 1.71.0: Automatic duplicate scans can resume or revisit listed groups.
 // 1.70.0: contacts/upsert: a record can name the person by their ledger stream.
@@ -237,6 +238,8 @@ export const AccountFilter = z.object({
   custom: z.record(z.string().regex(FIELD_SLUG_RE), z.array(str(200)).min(1).max(50)).optional(),
   /** 1.29.0 (CP14): only accounts the caller may see. */
   scope: LegacyScope.optional(),
+  /** 1.74.0: only these rows. */
+  ids: z.array(str(64)).max(5000).optional(),
   /** 1.40.0: company criteria as a tree node's (query lines: a territory and the lines above it), every one of which must pass. */
   criteria: z.array(z.lazy(() => TerritoryAccount)).max(8).optional(),
   /** 1.72.0: accounts with any of these blank, changed at or after `since`, past `afterId`. Sorted by id, a caller can fill them page by page. */
@@ -261,8 +264,9 @@ export type ListAccountsBody = z.infer<typeof ListAccountsBody>;
 const ContactColumn = z.enum(["fullName", "title", "email"]);
 export const ListContactsBody = z.object({
   column: z.object({ field: ContactColumn, contains: z.string().max(500), missing: z.boolean() }).optional(),
-  sort: z.object({ field: ContactColumn, descending: z.boolean() }).optional(),
-  filter: z.object({ accountId: optStr(64), accountIds: z.array(str(64)).max(200).optional(), q: optStr(200), sfId: SfId.optional(), scope: LegacyScope.optional() }).optional(),
+  /** `accountFit` (1.74.0): the fit of the contact's account. */
+  sort: z.object({ field: z.enum([...ContactColumn.options, "accountFit"]), descending: z.boolean() }).optional(),
+  filter: z.object({ ids: z.array(str(64)).max(5000).optional(), accountId: optStr(64), accountIds: z.array(str(64)).max(200).optional(), q: optStr(200), sfId: SfId.optional(), scope: LegacyScope.optional() }).optional(),
   cursor: z.string().max(200).optional(),
   limit: z.number().int().min(1).max(200).optional(), // default 50
   /** Also count every match by seniority (1.65.0). */

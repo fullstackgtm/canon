@@ -43,7 +43,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
     ],
     "Lists Salesforce objects and counts, refreshing the existing access token only as needed": ["salesforceImport.preview"],
     "Backtests recorded signals without saving the suggested settings": ["signalBacktest.run"],
-    "Counts and samples staged rows without approving or discarding them": ["staging.countSelection"],
+    "Counts staged rows without approving or discarding them": ["staging.countSelection"],
     "Plans Stripe bookings without applying them": ["stripeBookings.preview"],
     "Reads, previews and aggregates with no workspace write or paid run": [
       "accountHandovers.toStart", "activityTargets.forRecord", "associations.related", "associations.relatedBatch", "audienceActions.campaigns",

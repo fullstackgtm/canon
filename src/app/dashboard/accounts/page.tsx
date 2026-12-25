@@ -14,10 +14,13 @@ import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordCon
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
-import { useDebouncedFilter, useListFilters, useTypedFilter } from "@/lib/list-filters";
+import { useDebouncedFilter, useListFilters, useTypedFilter, useVisitFilters } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
+import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";
+import { SuggestedIcp } from "@/components/icps/suggested-icp";
+import { LandedBanner } from "@/components/imports/landed-banner";
 import { RankingGaps } from "@/components/icps/ranking-gaps";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
@@ -110,12 +113,17 @@ function AccountsView() {
   const plural = useObjectLabels()("account")!.pluralLabel;
   const viewer = useViewerSession();
   const { me, mine } = useViewerSnapshot();
-  const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
+  const params = useSearchParams();
+  // After a review: only the companies it added, on filters of their own, so remembered ones can't hide them.
+  const importJob = params.get("import");
+  const kept = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
+  const visit = useVisitFilters(importJob, DEFAULTS);
+  const [state, setState] = importJob ? visit : kept;
   const q = useTypedFilter(state.q);
   // The chart counts every match, so it waits for the typing to stop and leaves the list the first turn.
   const chartQ = useDebouncedFilter(state.q);
-  // Raw presence distinguishes an explicit empty key from ordinary Add records.
-  const fillIcp = useSearchParams().get("fill") ?? undefined;
+  // Raw presence distinguishes an explicit empty key from ordinary Add records. "new" opens Add with no ICP picked.
+  const fillIcp = params.get("fill") ?? undefined;
   const session = useOptionalQuery(api.researchView.forMyOrg);
   // What the workspace last scored with (icpVersions): its saved ICPs' gates, or older weights, so the explanation matches the stored fit.
   const scoredWith = useOptionalQuery(api.icpVersions.list)?.at(-1) ?? null;
@@ -232,9 +240,10 @@ function AccountsView() {
       ...listed(q),
       sort: { field: (state.sort || "fit") as SortField, dir: (state.dir === "asc" ? "asc" : "desc") as "asc" | "desc" },
       limit,
+      ...(importJob ? { importJob: importJob as Id<"backgroundJobs"> } : {}),
       ...(after ? { cursor: after } : {}),
     }),
-    [listed, q, state.sort, state.dir],
+    [listed, q, state.sort, state.dir, importJob],
   );
 
   const importStatus = session?.importStatus;
@@ -276,7 +285,7 @@ function AccountsView() {
           : { rows: page.rows, cursor: page.nextCursor };
         setRows(next.rows);
         setTotal(page.total);
-        if (!Object.keys(request().filter).length && !request().lines) setAllTotal(page.total);
+        if (!importJob && !Object.keys(request().filter).length && !request().lines) setAllTotal(page.total);
         setCursor(next.cursor);
         setError("");
         setPending(false);
@@ -300,6 +309,7 @@ function AccountsView() {
   const [chartError, setChartError] = useState(false);
   useRecordsSaved(() => setChartTick((n) => n + 1));
   useEffect(() => {
+    if (importJob) return;
     let on = true;
     const { filter: matched, lines } = listed(chartQ);
     // The bubbles show the list without a picked bubble's own cell, so the others stay in view to pick from.
@@ -326,7 +336,7 @@ function AccountsView() {
       },
     );
     return () => { on = false; };
-  }, [viewer, listed, chartQ, state.minFit, pathFilterKey, chartTick, fillTick, importStatus]);
+  }, [viewer, listed, chartQ, state.minFit, pathFilterKey, chartTick, fillTick, importStatus, importJob]);
   // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
   // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
   // follows a save can come first, and a company the filters or search no longer match stays only until then.
@@ -443,6 +453,10 @@ function AccountsView() {
   const segments = session?.segments ?? [];
   const hasFilters = Boolean(state.q.trim() || state.segment || state.status || owner || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
   const importing = importStatus === "pending" || importStatus === "running";
+  // Nothing here yet: the way to first companies is saying who they are, or searching for who fits.
+  const fresh = !importing && !hasFilters && !importJob;
+  const search = useBuyerSearch();
+  const first = icps.find((i) => i.active);
   const ownerName = (id?: string) => team?.find((u) => u._id === id)?.name;
 
   return (
@@ -492,11 +506,11 @@ function AccountsView() {
         )}</>,
       })
     )}>
-      <CallSuggestions kind="account" className="mb-4" />
+      {importJob ? <LandedBanner jobId={importJob} object="account" onFinished={() => setAdded((n) => n + 1)} /> : <CallSuggestions kind="account" className="mb-4" />}
       <AddRecordsDialog open={adding || fillIcp !== undefined} onOpenChange={(open) => {
         setAdding(open);
         if (!open && fillIcp !== undefined) setState({ fill: "" });
-      }} icpId={fillIcp} object="account" onAdded={() => setAdded((n) => n + 1)} />
+      }} icpId={fillIcp === "new" ? undefined : fillIcp} object="account" onAdded={() => setAdded((n) => n + 1)} />
 
       {importing && (
         <div role="status" className="mb-4 flex items-center gap-2 border border-border bg-card px-4 py-3 text-sm">
@@ -516,9 +530,9 @@ function AccountsView() {
       )}
 
       {/* Counts the whole workspace: after the first rows, and again only when the workspace changes, never for a filter. */}
-      {!importing && rows && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
+      {!importing && !importJob && rows && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
 
-      {listBlocks.chart(<UniverseChart
+      {!importJob && listBlocks.chart(<UniverseChart
         object="account"
         view="fit"
         title="Fit × size"
@@ -543,12 +557,15 @@ function AccountsView() {
       {rows === null ? (
         error ? null : <LoadingRows />
       ) : rows.length === 0 ? (
+        <>
+        {fresh && icps.length === 0 && <SuggestedIcp className="mb-4" />}
         <EmptyState
           icon={Building2}
-          title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
-          action={!importing && !hasFilters && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
+          title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : importJob ? "No companies from this import to list" : "No accounts yet"}
+          description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : importJob ? "They may have been removed since, or belong to someone whose records you can't see." : fresh && search.mayRun && first ? `Canon can find companies and buyers that fit ${first.name}. You choose who to keep. Or add your own by name, website or CSV.` : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
+          action={fresh && search.mayRun && first ? { label: "Find companies and buyers", href: buyerSearchHref(first.key) } : fresh && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
+        </>
       ) : (
         <>
           {/* The table's own toolbar: the count, and what to do with a selection. No band of its own. */}

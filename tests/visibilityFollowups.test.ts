@@ -351,7 +351,7 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   const promote = async () => {
     mutations.length = 0;
     await fn("internal.staging.promote").handler(ctx, { jobId, kind: "contact", cursor: null, added: 2 });
-    return mutations.find(m => m.ref === "internal.staging.settleApproval")!.args;
+    return mutations.find(m => m.ref === "internal.staging.settleApproval")?.args ?? {};
   };
   await rules(locked("contact", "title"));
   assert.match(String((await promote()).error), /title is read-only/);
@@ -367,7 +367,10 @@ test("staged approval rechecks the approver and both kinds before writing a cont
   await db.patch(MORGAN, { role: "manager", isActive: true });
   await rules(locked("contact", "email"));
   records.upsertContacts = async () => ({ upserted: 0, ids: [], rejected: [{ index: 0, reason: "invalid" }] });
-  await fn("internal.staging.settleApproval").handler(ctx, await promote());
+  // The two companies the first page added.
+  await db.patch((db.rows("stagedRuns")[0].approval as { jobId: string }).jobId, { counters: { added: 2, refused: 0 } });
+  await promote();
+  await fn("internal.staging.finishPage").handler(ctx, mutations.find(m => m.ref === "internal.staging.finishPage")!.args);
   const { approval } = await fn("staging.run").handler(ctx, { jobId });
   assert.equal(approval.added, 3);
   assert.equal(approval.refused, 1);

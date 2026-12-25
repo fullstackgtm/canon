@@ -113,6 +113,13 @@ export function useListFilters<T extends Fields>(list: List, memberId: string | 
   }];
 }
 
+/** The filters of one visit, such as the list of what an import added: they start empty and nothing remembers them. */
+export function useVisitFilters<T extends Fields>(visit: string | null, defaults: T): [T, (patch: Partial<T>) => void] {
+  const [held, setHeld] = useState({ visit, value: defaults });
+  const value = held.visit === visit ? held.value : defaults;
+  return [value, (patch) => setHeld((now) => ({ visit, value: { ...(now.visit === visit ? now.value : defaults), ...patch } }))];
+}
+
 /** A value once it has stopped changing for 300 ms. */
 export function useDebouncedFilter(value: string): string {
   const [settled, setSettled] = useState(value);

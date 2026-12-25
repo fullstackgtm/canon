@@ -16,6 +16,7 @@ import { marketIsNarrow } from "../../../../convex/lib/addRecords";
 import { emptySpec } from "../../../../convex/lib/icps";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { notCsv } from "@/components/records/csv-import";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
@@ -27,7 +28,8 @@ import { field, Foot, heading, pad, quiet, textLink } from "./shell";
 import { missing, useMarketSizes } from "./use-market";
 
 export type AddContext = NonNullable<FunctionReturnType<typeof api.addRecords.context>>;
-export type Search = { name: string; spec: IcpSpec };
+/** `key`: the saved ICP it starts from. */
+export type Search = { name: string; spec: IcpSpec; key?: string };
 /** What was filled in under the box, by field. */
 export type Details = Readonly<Record<string, string>>;
 export type AddProps = {
@@ -130,8 +132,8 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
       ) : <>
         {!rest.picker && entry.kind === "empty" && (
           <div className={pad}>
-            {ctx.canRun && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
-              : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
+            {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
+              : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
           </div>
         )}
         {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}

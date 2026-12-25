@@ -44,6 +44,7 @@ import { batchKey, nameFromDomain, normDomain, peopleToRecords, type Person } fr
 import { icpGeosToCountries, segmentFor } from "./lib/researchPipeline";
 import { TregRefusal } from "./lib/treg";
 import { CALLS_PER_MIN, NO_FREE_ALLOWANCE, nextPause, nextSlot } from "./lib/pacing";
+import { askedValidator, stagedAccount, stagedContact, type Asked } from "./lib/stagingValidators";
 import { phasesOf } from "./lib/jobPhases";
 import { acceptable, paidProvider, type PaidProvider } from "./lib/paidProviders";
 import { CREDIT_USD, MICRO, creditsPerRecord } from "./lib/creditPacks";
@@ -51,7 +52,7 @@ import type { Market, Persona } from "./lib/addRecords";
 import { checkImporter } from "./automations";
 import { holdCredits, settleHold } from "./credits";
 import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
-import { addStagedBatch, dropUnbilled, keepBilled, preparePaidPage, unbilledRows, unstagedContacts, stagedAccount, stagedContact, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
+import { addStagedBatch, dropUnbilled, keepBilled, preparePaidPage, unbilledRows, unstagedContacts, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
 import { MAX_JOB_MS, MAX_RUNNING, canProgress, runningFills, cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill, staleForNotice } from "./lib/fillRecovery";
 
 export type PopulateTask =
@@ -1588,7 +1589,7 @@ async function initLegacyJob(ctx: MutationCtx, args: { jobId: Id<"backgroundJobs
 }
 
 type FillOptions = Pick<NonNullable<Doc<"backgroundJobs">["fillPlan"]>, "starter" | "icpKey" | "ruleId" | "actsAs" | "strategy"> & {
-  stage?: boolean; capMicro?: number;
+  stage?: boolean; capMicro?: number; asked?: Asked;
 };
 
 export const beginFill = internalMutation({
@@ -1596,7 +1597,7 @@ export const beginFill = internalMutation({
     orgId: v.id("organizations"), sessionId: v.optional(v.id("researchSessions")), roots: v.array(v.any()),
     title: v.string(), detail: v.string(), stage: v.optional(v.boolean()),
     icpKey: v.optional(v.string()), ruleId: v.optional(v.id("automationRules")), actsAs: v.optional(v.id("users")), strategy: v.optional(v.boolean()),
-    starter: v.optional(v.id("users")), capMicro: v.optional(v.number()),
+    starter: v.optional(v.id("users")), capMicro: v.optional(v.number()), asked: v.optional(askedValidator),
   },
   handler: initPopulationJob,
 });
@@ -1608,6 +1609,8 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
 }): Promise<Id<"backgroundJobs">> {
   const { orgId, sessionId, roots, title, detail, stage, starter, capMicro } = args;
   const now = Date.now();
+  const from = args.asked?.icpKey ? (await readIcps(ctx, orgId)).find((i) => i.key === args.asked!.icpKey) : undefined;
+  if (args.asked?.icpKey && !from) throw new ConvexError("That ICP is gone. Open the ICPs page and search again.");
   // A zero says the search found no companies. Without it, Data health can't tell that from an older run that never counted them.
   const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, accounts: 0 };
   if (capMicro !== undefined) {
@@ -1623,7 +1626,7 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
     status: "processing", startedAt: now, updatedAt: now,
   });
   if (stage) await createStagedRun(ctx, {
-    jobId, orgId, title, icpKey: args.icpKey,
+    jobId, orgId, icpKey: args.icpKey, title: from ? `Matches for ${from.name}` : title, ...(args.asked ? { asked: args.asked } : {}),
     ...(args.ruleId ? { newRows: { accounts: 0, contacts: 0 } } : {}),
   });
   if (capMicro === undefined && freeRoots(roots)) {
@@ -1709,7 +1712,7 @@ export const restartFill = internalMutation({
       return;
     }
     if (await runningFills(ctx, job.orgId, !!plan.starter && !plan.ruleId) >= MAX_RUNNING) return deferRetry(ctx, job, args.giveUpAt);
-    if (run) await ctx.db.patch(run._id, { state: "collecting" });
+    if (run) await ctx.db.patch(run._id, { state: "collecting", choices: (run.choices ?? 0) + 1 }); // Numbers read before this search don't cover what it adds.
     // Keep the task sequence monotonic across attempts. Old completion receipts remain valid.
     const counters: Record<string, number> = { pending: 0, tasks: 0, people: 0, accounts: 0, fillAttempt: plan.attempt + 1, nextTaskId: job.counters?.nextTaskId ?? 0 };
     await scheduleChildren(ctx, counters, { jobId, sessionId: plan.sessionId }, plan.roots);

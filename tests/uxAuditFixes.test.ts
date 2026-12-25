@@ -9,6 +9,7 @@ import ts from "typescript";
 import { buildStartingPlan } from "../convex/lib/startingPlan.ts";
 import { matchPage, moduleSlug, pagesOf, parseModuleManifest } from "../modules/kernel/manifest.ts";
 import * as agentOnboarding from "../src/lib/agentOnboarding.ts";
+import { emptySpec } from "../convex/lib/icps.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
 
@@ -49,8 +50,9 @@ test("Integrations -> Dialer links to /dashboard/m/dialer/dialer", () => {
   assert.doesNotMatch(html, /href="\/dashboard\/dialer"/);
 });
 
+const env: Record<string, string> = { CANON_AUTH: "local", TOKEN_ENCRYPTION_KEY: "fixture", CANON_SERVICE_JWT_ISSUER: "fixture", CANON_SERVICE_JWKS: "fixture" };
 const handlers = loadConvex(["onboarding.ts", "records.ts", "apiIdempotency.ts", "csvImports.ts", "researchAgents.ts"], {}, {
-  process: { env: { CANON_AUTH: "local", TOKEN_ENCRYPTION_KEY: "fixture", CANON_SERVICE_JWT_ISSUER: "fixture", CANON_SERVICE_JWKS: "fixture" } },
+  process: { env },
 });
 const onboarding = handlers["onboarding.ts"];
 const owner = { _id: "owner", clerkUserId: "owner", isActive: true, orgId: "org", role: "admin", name: "Owner", email: "owner@example.test" };
@@ -117,6 +119,16 @@ test("checklist writes refuse preview and unauthorized members and mark only the
   const steps = await checklist(ctx);
   assert.ok(steps.find((step) => step.id === "watch_signals")?.done);
   assert.ok(steps.find((step) => step.id === "invite_team")?.done);
+});
+
+test("where companies can be searched for, setup asks who they sell to and then opens that search", async (t) => {
+  env.TREG_TOKEN = "fixture";
+  t.after(() => { delete env.TREG_TOKEN; });
+  const ctx = workspace();
+  const next = async () => (await checklist(ctx)).find((step) => !step.skippable && !step.done);
+  assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
+  await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
+  assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
 });
 
 test("a core workspace offers only usable record entry paths and needs no research provider", async () => {

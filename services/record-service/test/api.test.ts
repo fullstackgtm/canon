@@ -239,6 +239,29 @@ describe("record service API", () => {
     assert.ok(q.json.total >= 1);
   });
 
+  it("lists only the rows named, and people by their company's fit (1.74.0)", async () => {
+    const ws = ctx.client.ws("named-rows");
+    await ws.post("provision");
+    await ws.post("rescore", { icp: ICP });
+    const accounts = await ws.post("accounts/upsert", { records: fixtureAccounts(12), source: "t", idempotencyKey: "a" });
+    const people = await ws.post("contacts/upsert", { records: fixtureAccounts(12).map((a) => ({ accountDomain: a.domain, fullName: `Person at ${a.domain}` })), source: "t", idempotencyKey: "c" });
+    const some = await ws.post("accounts/list", { filter: { ids: [...accounts.json.ids.slice(0, 3), "acc_none"] } });
+    assert.deepEqual([some.json.total, some.json.rows.map((r: any) => r.id).sort()], [3, accounts.json.ids.slice(0, 3).sort()]);
+    // No ids means no rows, not every row.
+    assert.equal((await ws.post("contacts/list", { filter: { ids: [] } })).json.total, 0);
+
+    const fitOf = new Map((await ws.post("accounts/list", { limit: 50 })).json.rows.map((r: any) => [r.id, r.fit]));
+    const ids = people.json.ids.slice(0, 8);
+    const first = await ws.post("contacts/list", { filter: { ids }, sort: { field: "accountFit", descending: true }, limit: 5 });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    const rest = await ws.post("contacts/list", { filter: { ids }, sort: { field: "accountFit", descending: true }, limit: 5, cursor: first.json.nextCursor });
+    const rows = [...first.json.rows, ...rest.json.rows];
+    assert.deepEqual(rows.map((r: any) => r.id).sort(), [...ids].sort());
+    const fits = rows.map((r: any) => fitOf.get(r.accountId) as number);
+    assert.deepEqual(fits, [...fits].sort((a, b) => b - a));
+    assert.ok(new Set(fits).size > 1);
+  });
+
   it("facets group by TAM dimensions and annotate carries revenue and traits (1.4.0)", async () => {
     const ws = ctx.client.ws("facets");
     await ws.post("provision");

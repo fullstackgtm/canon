@@ -66,7 +66,7 @@ export const ALLOWLIST: Record<string, string[]> = {
     "expleeActions.connect", "granola.disconnect", "granola.setFolders", "providerTests.run",
   ],
   "A website's domain (the user's own company, a homepage visitor's), not a record in the register": [
-    "icpActions.deriveFromWebsite",
+    "icpActions.deriveFromWebsite", "icpSuggestions.request",
   ],
   "Anonymous waitlist opt-in: an opaque research-session token permits a rate-limited submission and returns only a saved flag, never workspace records": [
     "researchSessions.joinWaitlist",
