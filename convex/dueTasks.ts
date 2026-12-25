@@ -1,7 +1,8 @@
 /**
  * Tells each person, on the morning a task of theirs is due, that it is (docs/icp-auto-import.md, "Follow-ups due
- * today"): one notice in the bell however many are due and, for who asked, the morning's one email (overnightEmail.ts).
- * A task is told on its due day only. Moved to another day, it is told on that one; overdue, it isn't told again.
+ * today"): one notice in the bell however many are due and, unless they turned it off, the morning's one email
+ * (overnightEmail.ts). A task is told on its due day only. Moved to another day, it is told on that one; overdue, it
+ * isn't told again.
  */
 import { v } from "convex/values";
 import { internal } from "./_generated/api";

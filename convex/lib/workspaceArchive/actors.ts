@@ -467,7 +467,7 @@ export const QUIET: Readonly<Record<string, string>> = {
   "internal.operatorTools.purgeExpiredStates": "Canon's operator sign-in states",
   "internal.apiIdempotency.purgeExpired": "deletes record creates' idempotency keys past their day",
   "internal.memberCredentials.purgeExpiredLocalSessions": "deletes self-hosted sign-in sessions past their expiry",
-  "internal.dueTasks.sweep": "tells active members here of their own tasks due today, and emails only who turned that on here",
+  "internal.dueTasks.sweep": "tells active members here, in the bell and by email, of their own tasks due today; an imported task counts once someone here sets its date or owner",
   "internal.emailAccounts.sweepStopped": "tells a mailbox's owner here that it stopped; linked mailboxes never move",
   "internal.chatgptAuth.sweepStopped": "tells a ChatGPT plan's owner here that it stopped; plans never move",
   "internal.staging.expire": "expires fills held for review, which never move",

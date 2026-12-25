@@ -465,7 +465,10 @@ test("an exported workspace imports into an empty one and exports back the same,
   await db.patch(A, { nightlyEmailOwner: w.ada, memberVisitAt: Date.now(), nightlyEmailRun: { startedAt: 1, lookups: 2, found: 1 } });
   await db.insert("notifications", { orgId: A, userId: w.ada, source: { kind: "module", moduleId: "core:agent-approvals" }, at: 1, message: "Review" });
   await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:agent-approvals", mode: "off", at: 1 });
-  await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:tasks", mode: "digest", at: 1 });
+  await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:tasks", mode: "off", at: 1 });
+  // Behind it, one an earlier import added: the first is in force.
+  const second = await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:tasks", mode: "digest", at: 1 });
+  await db.insert("notificationEmail", { orgId: B, userId: w.adaB, moduleId: "core:tasks", mode: "digest", at: 1 });
   const via = { client: `canon-cli:${mint()}`, name: a.note.streamId };
   const original = of(db, "ledgerEntries", A).find(e => e.streamId === a.note.streamId && e.version === 1)!;
   await db.patch(original._id, { via, redactedAt: 12_345 });
@@ -497,8 +500,8 @@ test("an exported workspace imports into an empty one and exports back the same,
   const leftOut = (t: string) => Object.values(report.sections.find((x) => x.section === t)?.notWritten ?? {}).reduce((n, k) => n + k, 0);
   for (const t of imported) assert.equal(after.manifest.sections[t]?.count ?? 0, before.manifest.sections[t].count - leftOut(t), t);
   assert.deepEqual(report.sections.find(x => x.section === "notifications")?.notWritten, { "needs pendingActions": 1 });
-  assert.equal(of(db, "notificationEmail", B).find(row => row.userId === w.adaB && row.moduleId === "core:agent-approvals")?.mode, "off");
-  assert.deepEqual(report.sections.find((x) => x.section === "notificationEmail")?.notWritten, { "module moduleId": 1, "module core:tasks": 1 }, "the email about due tasks is turned on again here");
+  for (const moduleId of ["core:agent-approvals", "core:tasks"]) assert.deepEqual(of(db, "notificationEmail", B).filter(row => row.userId === w.adaB && row.moduleId === moduleId).map(row => row.mode), ["off"], moduleId);
+  assert.deepEqual(report.sections.find((x) => x.section === "notificationEmail")?.notWritten, { "module moduleId": 1, repeated: 1 });
   assert.equal(report.sections.find((x) => x.section === "parentDisagreements")?.status, "not imported yet");
   // Rows that need a connection of the source deployment, which never moves, are left out and counted.
   const needs = Object.fromEntries(["linkedinCadences", "linkedinEnrollments", "dialerCalls", "feedItems", "emailSends"].map((t) => [t, report.sections.find((x) => x.section === t)?.notWritten]));
@@ -506,7 +509,7 @@ test("an exported workspace imports into an empty one and exports back the same,
   // A play's LinkedIn cadences name a sender connected on the source, which never moves.
   assert.deepEqual(report.sections.find((x) => x.section === "dealPlays")?.cleared, { linkedinAccounts: 1 });
   // Every row of every table imported as rows equals A's through the id map, but what ROW_EXCEPTIONS says differs and why.
-  const leftIds = new Set(db.rows("workspaceImportIds").filter((r) => r.newId === "\u0000skipped").map((r) => r.oldId));
+  const leftIds = new Set(db.rows("workspaceImportIds").filter((r) => r.newId === "\u0000skipped" || r.oldId === second).map((r) => r.oldId));
   for (const t of imported.filter((t) => IMPORT_TABLES[t].kind === "rows" || IMPORT_TABLES[t].kind === "facts")) {
     // A table that can act arrives through its arrival (actors.ts), the only declared difference: B holds exactly
     // what that arrival makes of A's row, at the clock and ledger heads B's row was stamped with.

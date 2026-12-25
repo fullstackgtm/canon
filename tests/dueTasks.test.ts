@@ -20,7 +20,7 @@ test("a due task is told once, on its morning, to its owner, in one email with t
   const user = (id: string, name: string, role: string) => ({ _id: id, orgId: ORG, role, isActive: true, name, email: `${name}@acme.test`, clerkUserId: `user_${name}` });
   const db = memoryDb({
     organizations: [{ _id: ORG, name: "Acme", timezone: "America/New_York" }], users: [user(AVERY, "Avery", "admin"), user(RILEY, "Riley", "rep"), { ...user(LEE, "Lee", "rep"), clerkUserId: "member:lee" }],
-    notificationEmail: [{ _id: "e1", orgId: ORG, userId: AVERY, moduleId: "core:tasks", mode: "digest" }],
+    notificationEmail: [{ _id: "e1", orgId: ORG, userId: RILEY, moduleId: "core:tasks", mode: "off" }],
   });
   const queue: Array<{ ref: string; args: Record<string, unknown>; ms: number }> = [];
   const ctx = { db, scheduler: { runAfter: async (ms: number, ref: unknown, args: Record<string, unknown>) => void queue.push({ ref: String(ref), args, ms }) } };
@@ -74,7 +74,7 @@ test("a due task is told once, on its morning, to its owner, in one email with t
   now += 900_000;
   await sweep();
   assert.deepEqual([bell(AVERY), bell(RILEY)], [["2 tasks are due today"], ["Avery gave you tasks", "1 task is due today"]]);
-  assert.deepEqual(mail(), [[AVERY, "queued", "2 tasks are due today in Acme"]], "off until asked for");
+  assert.deepEqual(mail(), [[AVERY, "queued", "2 tasks are due today in Acme"]], "on until turned off");
   assert.doesNotMatch(JSON.stringify([db.rows("notifications"), db.rows("outboundMessages")]), /Dana|quote|Sam/);
 
   // The imports' own check finds the day's email there, and one task done since is left out of it.
@@ -98,11 +98,11 @@ test("a due task is told once, on its morning, to its owner, in one email with t
   await sweep();
   assert.equal(bell(AVERY)[2], "1 task is due today", "the imported task moved here");
   // Everything done or turned off before it goes: nothing is sent.
-  await db.patch("e1", { mode: "off" });
+  const tasksOff = await db.insert("notificationEmail", { orgId: ORG, userId: AVERY, moduleId: "core:tasks", mode: "off" });
   await db.insert("notificationEmail", { orgId: ORG, userId: AVERY, moduleId: "core:daily-import", mode: "off" });
   assert.deepEqual([await send(), mail()[2][1]], [[], "refused"]);
   // Dropped unsent, it goes after all when something waits again that day.
-  await db.patch("e1", { mode: "digest" });
+  await db.patch(tasksOff, { mode: "digest" });
   await db.delete(db.rows("notificationEmail").find((r) => r.moduleId === "core:daily-import")!._id);
   await M["overnightEmail.ts"]!.check!.handler(ctx, { orgId: ORG, slot: now });
   assert.deepEqual([mail().length, (await send()).length], [3, 1]);

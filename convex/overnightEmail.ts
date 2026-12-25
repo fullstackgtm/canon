@@ -1,8 +1,8 @@
 /**
  * The one email a member gets in the morning: imports that wait for a person (docs/icp-auto-import.md, "The morning
- * after") and tasks due today (convex/dueTasks.ts). Each part has its own choice (noticeMode in lib/outbound/queue.ts):
- * imports on until a member turns them off, tasks off until they turn them on. It goes through the outbox and its gate,
- * at most once per member and workspace day, whichever part is ready first, and carries the other part too.
+ * after") and tasks due today (convex/dueTasks.ts). Each part has its own choice (noticeMode in lib/outbound/queue.ts),
+ * on until a member turns it off. It goes through the outbox and its gate, at most once per member and workspace day,
+ * whichever part is ready first, and carries the other part too.
  */
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
