@@ -123,7 +123,10 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
         <div className="flex min-h-11 items-center justify-between gap-3 text-sm text-muted-foreground sm:min-h-9">
           <span>{size > 1 ? (entry.kind === "people" ? plural(size, "person", "people") : plural(size, "company", "companies")) : lists && !text.trim() && "Paste as many as you like"}</span>
           {text.trim() ? <button type="button" onClick={() => onText("")} className={textLink}>Clear</button>
-            : importable && <button type="button" onClick={() => files.current?.click()} className={textLink}>Choose a CSV</button>}
+            : importable && <span className="flex items-center gap-4">
+              {!rest.picker && <DialogClose asChild><Link href="/dashboard/imports" className={textLink}>Past imports</Link></DialogClose>}
+              <button type="button" onClick={() => files.current?.click()} className={textLink}>Choose a CSV</button>
+            </span>}
           <input ref={files} type="file" accept=".csv,text/csv" aria-label="CSV file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
       </div>

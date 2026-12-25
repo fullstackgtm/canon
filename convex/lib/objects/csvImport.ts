@@ -28,7 +28,7 @@ import {
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
-import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError as FieldError, type DealRole, type FieldDef, type ResolvedObjectDef } from "./registry.ts";
+import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
 /** `unmapped`: a cell that is no option of its picklist, as written; the reader can choose what it becomes. */
 export type CoerceError = FieldError & { unmapped?: string };
@@ -41,14 +41,17 @@ export const IMPORT_ROWS_MAX = 25_000;
 export type ImportMapping = readonly (string | null)[];
 
 /** The register row a dedupe key found: a row with a stream is written there, an unworked one is promoted. */
-export type ImportMatch = { recordId: string; priorAccountId?: string; stream: string | null; snapshot: RecordAccountSnapshot | RecordContactSnapshot };
+export type ImportMatch = { recordId: string; priorAccountId?: string; stream: string | null; snapshot: RecordAccountSnapshot | RecordContactSnapshot;
+  /** Every value the register shows for the record: what an undo of this import puts back where the ledger held none. */
+  shown?: Readonly<Record<string, FieldValue>>;
+};
 /** A Canon deal with a row's name: its company link, and whether a CRM sync links it to a CRM account instead (deals.ts companyLinkOf). */
-export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean };
+export type DealMatch = { dealId: string; companyId: string | null; crmAccount: boolean; archived?: true };
 
 /** A row's Company cell against the register: a company found by domain or exact name, one this import creates, or a row error. */
 export type CompanyLink = { kind: "linked"; companyId: string } | { kind: "created"; cell: string };
 export type CompanyMiss = { kind: "unmatched"; cell: string } | { kind: "ambiguous"; cell: string; count: number };
-export type CompanyMatch = CompanyLink | CompanyMiss | { kind: "displaced" };
+export type CompanyMatch = CompanyLink | CompanyMiss | { kind: "displaced" } | { kind: "archived"; name: string };
 
 /** A person on a deal's Contacts cell: an email and a role (`email:role`, `involved` when none is given). */
 export type DealPerson = { email: string; role: DealRole };
@@ -647,6 +650,14 @@ export function matchCompanies(cells: readonly string[], companies: readonly Reg
 type Read = Extract<ReadRow, { kind: "read" }>;
 type RowError = Extract<RowOutcome<never>, { kind: "error" }>;
 
+/** Why a row that names something a person archived is not imported. */
+export const archivedMessage = (name: string) => `${name} is archived in Canon. Restore it to import this row.`;
+
+const ARCHIVED_DEAL = "is also the name of an archived deal, which stays archived. This row makes a new one";
+const archivedDealWarning = (name: string) => `${name} ${ARCHIVED_DEAL}`;
+/** Whether a review's warning is about an archived deal, not a link the import leaves out. */
+export const isArchivedDealWarning = (message: string) => message.endsWith(ARCHIVED_DEAL);
+
 /** A row's company, or the row error its Company cell is. */
 function companyOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { ok: true; link: CompanyLink | null } | { ok: false; outcome: RowError } {
   const match = row.company ? companies.get(row.company) : undefined;
@@ -655,6 +666,9 @@ function companyOf(row: Read, companies: ReadonlyMap<string, CompanyMatch>): { o
   if (match.kind === "displaced") {
     const message = "The original company is missing or a different company now matches. Wait for the list to refresh. If it was merged or replaced, review the company and upload a corrected file.";
     return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message }] } };
+  }
+  if (match.kind === "archived") {
+    return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message: archivedMessage(match.name) }] } };
   }
   const message = match.kind === "ambiguous" ? `${match.count} companies are named ${match.cell}` : `No company matches ${match.cell}`;
   return { ok: false, outcome: { kind: "error", row: row.row, errors: [{ field: "company", message }], company: match } };
@@ -802,8 +816,10 @@ export function classifyDeals(
       first.set(dedupe, o);
       return o;
     };
-    const sameName = deals.get(r.key) ?? [];
-    const named = sameName.filter((d) => !byCompany || (d.companyId ?? "") === companyKey);
+    const sameName = (deals.get(r.key) ?? []).filter((d) => !d.archived);
+    const matches = (d: DealMatch) => !byCompany || (d.companyId ?? "") === companyKey;
+    const named = sameName.filter(matches);
+    if (!named.length && deals.get(r.key)?.some((d) => d.archived && matches(d))) warnings.push(archivedDealWarning(r.key));
     // A CRM deal's company is its CRM account's, which the import cannot compare: neither duplicate it nor guess.
     if (!named.length && companyKey && sameName.some((d) => d.companyId === null && d.crmAccount)) {
       return { kind: "error", row: r.row, errors: [{ field: "name", message: `A CRM deal is named ${r.key}; link it to a company first` }] };

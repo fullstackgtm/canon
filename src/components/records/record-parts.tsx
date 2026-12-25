@@ -85,7 +85,7 @@ function describeEntry(entry: HistoryEntry, fields: readonly FieldDescription[],
     case "confirm":
       return [`Confirmed ${b.fieldIds.map((id) => field(id)?.label ?? id).join(", ")}`];
     case "revert":
-      return [`Undid a merge${b.fields.length ? `: ${b.fields.map((f) => field(f.fieldId)?.label ?? f.fieldId).join(", ")} back as before` : ""}`];
+      return [`${b.mergeId.startsWith("import:") ? "Undid an import" : "Undid a merge"}${b.fields.length ? `: ${b.fields.map((f) => field(f.fieldId)?.label ?? f.fieldId).join(", ")} back as before` : ""}`];
   }
 }
 

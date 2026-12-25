@@ -53,7 +53,7 @@ const READ_ACTIONS = new Set([
   "accountHandovers:toStart",
   "dataHealth:read", "employmentChecks:forPerson", "employmentChecks:suggestions",
   "recordChanges:list",
-  "csvImports:preview", "linkedinCadences:previewEnroll",
+  "csvImports:preview", "importUndo:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",
   "activityTargets:forRecord", "buyerReplies:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "suppressions:mayContact", "callList:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",

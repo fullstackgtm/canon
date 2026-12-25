@@ -25,6 +25,7 @@ import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
+import { importRecorder } from "./lib/importReceipts";
 import { checkOf, employmentOf } from "./employmentChecks";
 import { commitNightlyEmail, nightlyTarget } from "./nightlyEmails";
 import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
@@ -295,7 +296,7 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
   /** The person who wrote each task's newest entry, until its row is written. */
   const taskWriters = new Map<string, string>();
   const org = (id: string) => id as Id<"organizations">;
-  return {
+  const store: ObjectStore = {
     ...readStore(ctx, hotRowIds, reads, merge),
     async createStream(orgId, object, label) {
       const id = await ctx.db.insert("canonEntities", {
@@ -387,6 +388,8 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
       return (id && (await ctx.db.get(id))?.mergedInto) ?? null;
     },
   };
+  // A spreadsheet import keeps what it changes, so it can be taken back (lib/importReceipts.ts).
+  return importRecorder(ctx)?.watch(store) ?? store;
 }
 
 /** An account given a website it can be looked up by. A row's own copy, which starts its stream, brings nothing new. */

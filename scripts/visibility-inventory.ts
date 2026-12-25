@@ -50,6 +50,7 @@ export const RECORD_TABLES = new Set([
   "stagedRecords", "agentTurns", "researchPages", "researchAttempts", "audienceMembers", "audienceAdditions",
   "icpScores", "leadScores", "scorecardResults", "accountEnrichments", "abmListAccounts", "customerHealthScores",
   "winLossRecords", "touchpoints", "partnerDeals", "ledgerEntries", "automationRuns",
+  "csvImportReceipts",
   "fakeRecordAccounts", "fakeRecordContacts", "fakeRecordHistory", "fakeRecordKeys",
 ]);
 

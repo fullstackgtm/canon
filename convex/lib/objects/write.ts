@@ -403,7 +403,7 @@ async function uniqueConflicts(store: ClaimReader, ctx: Pick<SaveContext, "orgId
  * would make two people one. The same record reached from its CRM row and its
  * TAM twin is one entity, so it never conflicts with itself.
  */
-async function heldElsewhere(store: ClaimReader, ctx: Pick<SaveContext, "orgId" | "def">, fieldId: Assertion["fieldId"], value: FieldValue, streamId: string | null): Promise<string | null> {
+export async function heldElsewhere(store: ClaimReader, ctx: Pick<SaveContext, "orgId" | "def">, fieldId: Assertion["fieldId"], value: FieldValue, streamId: string | null): Promise<string | null> {
   const claim = await store.findByExternalId(ctx.orgId, uniqueProvider(ctx.def, fieldId), claimKey(ctx.def, fieldId, value));
   if (claim !== null && claim !== streamId && !(streamId && await mergedInto(store, claim, streamId))) return claim;
   const identity = uniqueValueIdentity(ctx.def.apiName, fieldId, value);

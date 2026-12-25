@@ -169,6 +169,8 @@ export type EdgeState = {
   link?: LinkOwner;
   fields?: RevertedField[];
   decisions?: string[];
+  /** A person's role on a deal. */
+  label?: string | null;
 };
 /** An edge stream a merge wrote, with its state before (null: the merge created it). */
 export type TouchedEdge = {
@@ -264,6 +266,15 @@ export async function restoreEdges(store: EdgeStore, ctx: EdgeContext, touched: 
   return new EdgeWriter(store, ctx).restore(touched);
 }
 
+/** An edge's state now, as `restoreEdges` compares and restores it, or null when the stream has none. */
+export const edgeStateOf = (store: EdgeStore, orgId: string, streamId: string): Promise<EdgeState | null> =>
+  new EdgeWriter(store, { orgId, source: { kind: "import", ref: "read" }, actor: { kind: "integration", id: "canon" }, now: 0 }).stateOf(streamId);
+
+/** Whether an edge is still as an undo snapshot left it: nobody made, removed or decided it since. */
+export const edgeUnchanged = (now: EdgeState, after: EdgeState): boolean =>
+  now.active === after.active && now.primary === after.primary
+  && (!after.decisions || (JSON.stringify(now.decisions) === JSON.stringify(after.decisions) && JSON.stringify(now.link) === JSON.stringify(after.link)));
+
 /** A deal role set before edges (a `dealContacts` row, #225): who set it, when, and Canon's reason if accepted. */
 export type LegacyDealRole = { contactId: string; role: DealRole; reason: string | null; setBy: string; at: number };
 
@@ -342,7 +353,7 @@ class EdgeWriter {
     return out;
   }
 
-  private async stateOf(streamId: string, flagsOnly = false) {
+  async stateOf(streamId: string, flagsOnly = false) {
     const state = await this.store.getHotRow(streamId);
     if (!state) return null;
     const row = project(this.def, state);
@@ -505,8 +516,7 @@ class EdgeWriter {
       const after = t.after;
       const legacy = !after?.decisions;
       const now = await this.stateOf(t.streamId, legacy);
-      const same = now && after && now.active === after.active && now.primary === after.primary &&
-        (!after.decisions || (JSON.stringify(now.decisions) === JSON.stringify(after.decisions) && JSON.stringify(now.link) === JSON.stringify(after.link)));
+      const same = now && after && edgeUnchanged(now, after);
       const group = now && (now.association === CONTACT_ACCOUNT || now.association === ACCOUNT_PARENT)
         ? now.association + ":" + now.fromId : undefined;
       return { streamId: t.streamId, now, before: same ? t.before : undefined, legacy, group };
@@ -519,9 +529,17 @@ class EdgeWriter {
       const peers = await this.store.edgesFrom(this.ctx.orgId, now.association, now.fromId, EDGES_PER_RECORD_MAX + 1);
       if (peers.length > EDGES_PER_RECORD_MAX || peers.some((e) => !restoring.has(e.streamId) && e.active && (e.primary || e.association === ACCOUNT_PARENT))) held.add(group);
     }
+    // A role one person holds goes back only when nobody else on the deal holds it once this is done.
+    const heldRoles = new Set<string>();
+    const settled = new Map(rows.map((r) => [r.streamId, r.before]));
+    for (const { streamId, now, before } of rows) {
+      if (now?.association !== DEAL_CONTACT || !before?.active || !before.label || !DEAL_SINGLE_ROLES.has(before.label as DealRole)) continue;
+      const peers = await this.store.edgesFrom(this.ctx.orgId, DEAL_CONTACT, now.fromId, EDGES_PER_RECORD_MAX + 1);
+      if (peers.length > EDGES_PER_RECORD_MAX || peers.some((e) => e.streamId !== streamId && e.active && e.label === before.label && settled.get(e.streamId) === undefined)) heldRoles.add(streamId);
+    }
     const kept: string[] = [];
     for (const { streamId, now, before, legacy, group } of rows.sort((a, b) => Number(!!a.before?.primary) - Number(!!b.before?.primary))) {
-      if (!now || before === undefined || (group && held.has(group))) {
+      if (!now || before === undefined || (group && held.has(group)) || heldRoles.has(streamId)) {
         kept.push(`link:${streamId}`);
         continue;
       }

@@ -3,6 +3,7 @@
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
@@ -14,11 +15,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
-import type { ValueMap } from "../../../convex/lib/objects/csvImport.ts";
+import { isArchivedDealWarning, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
 import { announceRecordsSaved } from "./record-context";
+import { ImportResult } from "./import-undo";
 
 const btn = "inline-flex items-center justify-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const n = (x: number) => x.toLocaleString("en-US");
@@ -113,6 +115,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   // A corrected copy of the file keeps the choices made for the columns it still has.
   const kept = useRef<Map<string, string | null>>(new Map());
   const [createCompanies, setCreateCompanies] = useState(start?.review === true);
+  const [restoreArchived, setRestoreArchived] = useState(false);
   const [allowUntargeted, setAllowUntargeted] = useState(false);
   const [ownerChoice, setUnknownOwners] = useState<UnknownOwners>("mine");
   const unknownOwners = ownerChoice === "add" && !permissions?.canAddMembers ? "mine" : ownerChoice;
@@ -148,7 +151,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   const after = also.filter((o) => ORDER.indexOf(o.object) > ORDER.indexOf(object))[0];
   const columnNames = (columns: readonly number[]) => columns.map((i) => result?.header[i] || `Column ${i + 1}`).join(", ");
 
-  const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}) };
+  const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, restoreArchived, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}) };
   const request: Request = { ...options, mapping, valueMap: [...valueMap] };
   const [reviewed, setReviewed] = useState<Request | null>(null);
   const stale = JSON.stringify(request) !== JSON.stringify(reviewed);
@@ -290,7 +293,10 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
         {at === 1 && (
           <div className="space-y-2">
             <DropZone busy={busy} onFile={(picked) => void choose(picked)} />
-            {SAMPLES[object] && <a className="text-xs underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
+            <p className="flex flex-wrap gap-x-4 text-xs">
+              {SAMPLES[object] && <a className="underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
+              <Link className="underline" href="/dashboard/imports" onClick={close}>Past imports and undo</Link>
+            </p>
           </div>
         )}
 
@@ -454,6 +460,16 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 </div>
               ))}
             </div>
+            {result.archived.count > 0 && (
+              <div className="space-y-2 border border-border p-3 text-xs">
+                <p>This file names {n(result.archived.count)} archived {result.archived.count === 1 ? "record" : "records"}: {result.archived.names.join(", ")}{result.archived.count > result.archived.names.length ? ` and ${n(result.archived.count - result.archived.names.length)} more` : ""}. {restoreArchived ? "Importing restores " : "Rows can't import into "}{result.archived.count === 1 ? "it" : "them"}{restoreArchived ? "." : " while archived."}</p>
+                {result.archived.mayRestore ? (
+                  <button type="button" className={`${btn} max-sm:min-h-11 max-sm:px-3`} disabled={busy} onClick={() => void check({ ...request, restoreArchived: !restoreArchived }, () => setRestoreArchived(!restoreArchived))}>
+                    {restoreArchived ? `Leave ${result.archived.count === 1 ? "it" : "them"} archived` : `Restore ${result.archived.count === 1 ? "it" : "them"} and import`}
+                  </button>
+                ) : <p className="text-muted-foreground">Ask an admin or manager to restore them.</p>}
+              </div>
+            )}
             {companyMapped && (
               <p className="font-mono text-xs text-muted-foreground">
                 Company: {n(result.companies.linked)} linked · {n(result.companies.created)} new · {n(result.companies.unmatched + result.companies.ambiguous)} unmatched
@@ -488,7 +504,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
               <ul className="max-h-48 overflow-y-auto border border-border text-xs">
                 {problems.map((p, i) => (
                   <li key={i} className="border-t border-border px-2 py-1 first:border-t-0">
-                    <span className="font-mono">Row {p.row}</span> {p.name && <span className="font-medium">{p.name}</span>} <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" ? "Imports without this link: " : ""}{p.message}</span>
+                    <span className="font-mono">Row {p.row}</span> {p.name && <span className="font-medium">{p.name}</span>} <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" && !isArchivedDealWarning(p.message) ? "Imports without this link: " : ""}{p.message}</span>
                   </li>
                 ))}
               </ul>
@@ -542,6 +558,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 {job.nextPage !== null && <p className="mt-1">These are the first {n(job.failures.length)}.</p>}
               </div>
             )}
+            {jobId && job && job.status !== "pending" && job.status !== "processing" && <ImportResult jobId={jobId} />}
             {done && result && <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />}
             {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
               : search.on ? `Next: the people to contact at these companies. ${WHO_CAN_SEARCH}` : "Next: add the people you know at these companies, by hand or from a file."}</p>}
@@ -587,7 +604,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                     if (!file || !reviewed || !session.isActive()) return;
                     setBusy(true);
                     void session.run((client) => client.action(api.csvImports.start, {
-                      ...reviewed, storageId: file.storageId, ...(additions.size ? { addOwners: [...additions] } : {}),
+                      ...reviewed, storageId: file.storageId, fileName: file.name, ...(additions.size ? { addOwners: [...additions] } : {}),
                     }), (started) => {
                       setBusy(false);
                       setJobId(started.jobId);
