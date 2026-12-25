@@ -301,7 +301,7 @@ function Shell({ children }: { children: React.ReactNode }) {
               className="mx-2 mt-3 flex h-8 items-center gap-2 border border-sidebar-border px-2 text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent">
               <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Search records</span>
             </button>
-            <NotificationsBell />
+            <NotificationsBell side="bottom" />
             <MobileActivityLink onNavigate={() => setMobileOpen(false)} />
             {/* One scroll column on a phone: the checklist follows the nav instead of pinning over it. */}
             <div className="min-h-0 flex-1 overflow-y-auto">

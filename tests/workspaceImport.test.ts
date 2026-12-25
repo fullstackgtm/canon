@@ -459,6 +459,7 @@ test("an exported workspace imports into an empty one and exports back the same,
   await db.patch(A, { nightlyEmailOwner: w.ada, memberVisitAt: Date.now(), nightlyEmailRun: { startedAt: 1, lookups: 2, found: 1 } });
   await db.insert("notifications", { orgId: A, userId: w.ada, source: { kind: "module", moduleId: "core:agent-approvals" }, at: 1, message: "Review" });
   await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:agent-approvals", mode: "off", at: 1 });
+  await db.insert("notificationEmail", { orgId: A, userId: w.ada, moduleId: "core:tasks", mode: "digest", at: 1 });
   const via = { client: `canon-cli:${mint()}`, name: a.note.streamId };
   const original = of(db, "ledgerEntries", A).find(e => e.streamId === a.note.streamId && e.version === 1)!;
   await db.patch(original._id, { via, redactedAt: 12_345 });
@@ -491,7 +492,7 @@ test("an exported workspace imports into an empty one and exports back the same,
   for (const t of imported) assert.equal(after.manifest.sections[t]?.count ?? 0, before.manifest.sections[t].count - leftOut(t), t);
   assert.deepEqual(report.sections.find(x => x.section === "notifications")?.notWritten, { "needs pendingActions": 1 });
   assert.equal(of(db, "notificationEmail", B).find(row => row.userId === w.adaB && row.moduleId === "core:agent-approvals")?.mode, "off");
-  assert.deepEqual(report.sections.find((x) => x.section === "notificationEmail")?.notWritten, { "module moduleId": 1 });
+  assert.deepEqual(report.sections.find((x) => x.section === "notificationEmail")?.notWritten, { "module moduleId": 1, "module core:tasks": 1 }, "the email about due tasks is turned on again here");
   assert.equal(report.sections.find((x) => x.section === "parentDisagreements")?.status, "not imported yet");
   // Rows that need a connection of the source deployment, which never moves, are left out and counted.
   const needs = Object.fromEntries(["linkedinCadences", "linkedinEnrollments", "dialerCalls", "feedItems", "emailSends"].map((t) => [t, report.sections.find((x) => x.section === t)?.notWritten]));

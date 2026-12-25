@@ -56,6 +56,7 @@ import { readIcps } from "./lib/icpsInterface";
 import { LEDGER_OBJECTS, materialize, save, saveBatch, shardOf, type ObjectReader, type ObjectStore, type SaveCommand, type SaveContext, type SaveResult } from "./lib/objects/write";
 import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
+import { dueOf, tellNewOwner } from "./lib/dueTasks";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, listProblems, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
@@ -285,6 +286,8 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
   const merge: MergeRows | undefined = options.mergeOrgId ? { orgId: options.mergeOrgId, rows: new Map() } : undefined;
   const hotRowIds = new Map<string, Id<"recordRows">>();
   const heads = new Map<number, { _id: Id<"ledgerShardHeads">; seq: number }>();
+  /** The person who wrote each task's newest entry, until its row is written. */
+  const taskWriters = new Map<string, string>();
   const org = (id: string) => id as Id<"organizations">;
   return {
     ...readStore(ctx, hotRowIds, reads, merge),
@@ -334,6 +337,7 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
         version: e.version, observedAt: e.observedAt, source: e.source, actor: e.actor, body: toStored(e.body),
         ...meta,
       });
+      if (e.object === "task" && !replay && e.actor.kind === "user" && e.source.kind !== "import" && !e.source.ref.startsWith("automation:")) taskWriters.set(e.streamId, e.actor.id);
       // A CRM sync holds these and wakes the readers itself (lib/heldWakes.ts).
       if (wakesHeld(ctx)) return;
       await scheduleNudge(ctx, org(orgId));
@@ -349,9 +353,15 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
         lifecycle: state.lifecycle, fields: toStored(state.fields), watermarks: toStored(state.watermarks), createdAt: state.createdAt, updatedAt: state.updatedAt,
         lastReadAt: now,
         ...(def.apiName === "lineItem" ? { parentStreamId: row.values.dealId as Id<"canonEntities"> } : {}),
+        ...(def.apiName === "task" ? { due: dueOf({ lifecycle: state.lifecycle, values: row.values }) } : {}),
       };
       merge?.rows.set(state.streamId, { state, object: def.apiName });
       const existing = hotRowIds.get(state.streamId);
+      const writer = taskWriters.get(state.streamId);
+      if (writer) {
+        taskWriters.delete(state.streamId);
+        await tellNewOwner(ctx, org(orgId), writer, existing ? await ctx.db.get(existing) : null, doc);
+      }
       if (existing) await ctx.db.replace(existing, doc);
       else hotRowIds.set(state.streamId, await ctx.db.insert("recordRows", doc));
     },
