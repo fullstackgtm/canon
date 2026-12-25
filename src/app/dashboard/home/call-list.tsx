@@ -6,6 +6,7 @@ import { ArrowRight, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls, CallRow } from "../../../../convex/callList";
+import { companyWords } from "../../../../convex/lib/customers";
 import { homeOrder } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
@@ -33,7 +34,7 @@ import { formatDealAmount } from "@/lib/deal-money";
 import { tomorrow } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
 import { cn } from "@/lib/utils";
-import { YourAccounts, type YourAccountsState } from "./your-accounts";
+import { OnlyCustomers, YourAccounts, type YourAccountsState } from "./your-accounts";
 
 /** Shown before "Show more". */
 const FIRST = 5;
@@ -61,7 +62,7 @@ function WhoFirst({ deals, people, accounts, enquired }: { deals?: string; peopl
   return <>
     {accounts && <YourAccounts accounts={accounts} rows={first.accounts} />}
     {!href || (!seesDeals && !reads("contact", "phone")) ? <OnlyEmails {...emails} />
-      : <OpenCalls href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} hasAccounts={Boolean(accounts?.list?.rows.length)} emails={emails} />}
+      : <OpenCalls href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} hasAccounts={Boolean(accounts?.list?.rows.length || accounts?.list?.customers)} emails={emails} />}
   </>;
 }
 
@@ -156,19 +157,20 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enq
   );
 }
 
-/** Nobody to call, but records to go on from: people to write to, or companies whose people come next. */
+/** Nobody to call, but records to go on from: people to write to, companies whose people come next, or customers to find more like. */
 function NobodyToCall({ from, writeTo }: { from: NonNullable<Calls["startFrom"]>; writeTo: Calls["writeTo"] }) {
   const search = useBuyerSearch();
+  if (from === "customers") return <OnlyCustomers>Every company you have is a customer already, so there is nobody new to call. A customer is listed here once they reply or something is planned with them.</OnlyCustomers>;
   if (from === "people") return (
     <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
-      <p className="min-w-0 flex-1 basis-64">None of your people has a phone number yet. {writeTo ? `Start with ${writeTo.name}${writeTo.by === "linkedin" ? ", whose LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ", who has an email address"}.` : "Write to them instead, or add their numbers."}</p>
+      <p className="min-w-0 flex-1 basis-64">There is nobody to call with a phone number yet. {writeTo ? `Start with ${writeTo.name}${writeTo.by === "linkedin" ? ", whose LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ", who has an email address"}.` : "Write to them instead, or add their numbers."}</p>
       {writeTo && <Link className="view-action view-action-primary" href={recordHref("contact", writeTo.id) + WRITE_HASH[writeTo.by]}>{writeTo.by === "linkedin" ? `Write to ${writeTo.name} on LinkedIn` : `Write to ${writeTo.name}`}</Link>}
       <Link className={cn("view-action", !writeTo && "view-action-primary")} href="/dashboard/contacts">Open people</Link>
     </div>
   );
   return (
     <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
-      <p className="min-w-0 flex-1 basis-64">You have companies, but nobody there yet. {search.mayRun ? "Pick the ones you most want to reach, and Canon looks for the people to contact there."
+      <p className="min-w-0 flex-1 basis-64">You have companies to win, but nobody to call there yet. {search.mayRun ? "Pick the ones you most want to reach, and Canon looks for the people to contact there."
         : search.on ? WHO_CAN_SEARCH : "Add the people you know there, with their phone numbers or emails."}</p>
       {(search.mayRun || (!search.on && search.mayAdd)) && <Link className="view-action view-action-primary" href={FIND_BUYERS_HREF}>{search.mayRun ? "Find their buyers" : "Add their people"}</Link>}
     </div>
@@ -187,14 +189,14 @@ function Row({ row, place, today, noHistory, stage, onBusy }: { row: CallRow; pl
     row.lastContact && `Last contact ${ago(row.lastContact.at, today)} ${how ? ` (${how})` : ""}`,
     row.tried && `${row.tried.onDeal ? "Call on this deal" : ["Called", row.tried.with].filter(Boolean).join(" ")} ${ago(row.tried.at, today)}, not reached`,
   ].filter(Boolean).join(" · ");
-  const who = [row.person?.title, row.company?.name].filter(Boolean).join(", ");
+  const who = [row.person?.title, companyWords(row.company)].filter(Boolean).join(", ");
   return (
     <li className="grid gap-2 px-3 py-3 text-sm sm:grid-cols-[1.25rem_minmax(0,1fr)_auto] sm:gap-3">
       <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>
       <div className="min-w-0 space-y-1">
         <p className="break-words">
           {row.person ? <RecordLink object="contact" id={row.person.id} recordName={row.person.name} className="font-medium hover:underline">{row.person.name}</RecordLink>
-            : row.company ? <RecordLink object="account" id={row.company.id} recordName={row.company.name} className="font-medium hover:underline">{row.company.name}</RecordLink> : <span className="text-muted-foreground">No person or company linked</span>}
+            : row.company ? <RecordLink object="account" id={row.company.id} recordName={row.company.name} className="font-medium hover:underline">{companyWords(row.company)}</RecordLink> : <span className="text-muted-foreground">No person or company linked</span>}
           {row.person && who && <span className="text-muted-foreground"> · {who}</span>}
         </p>
         {row.reason === "due" && due && <p className={due < today ? "text-destructive" : undefined}>Follow-up due {due === today ? "today" : dayOf(due)}: {row.task!.subject}</p>}

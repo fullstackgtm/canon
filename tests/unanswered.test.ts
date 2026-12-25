@@ -216,8 +216,8 @@ test("follow-ups that ended unanswered bring back someone who answered an older 
   const logged = (contactId: string, body: string) => w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: Date.now() - DAY, body: { type: "email", key: `crm:${contactId}`, event: { kind: "logged", provider: "hubspot", direction: "inbound", from: "", to: "", subject: "Re: Out of office cover", body } } });
   await w.send("ooo");
   await w.send("spoke");
-  await logged("ooo", "I'm away until January 8.");
-  await logged("spoke", "Sure.\n\nOn Mon, Nov 2 Ada wrote:\n> I'm away until January 8.");
+  await logged("ooo", "I'm away until 2999-01-08.");
+  await logged("spoke", "Sure.\n\nOn Mon, Nov 2 Ada wrote:\n> I'm away until 2999-01-08.");
   assert.deepEqual((await w.listed()).filter((r) => ["ooo", "spoke"].includes(r.contactId)).length, 0);
   const said = async (id: string) => (await M["lib/unanswered.ts"] as any).sentEmail(w.ctx(), w.db.rows("unansweredEmails").find((r) => r.contactId === id)!);
   assert.deepEqual([(await said("ooo")).silence.answered, (await said("spoke")).silence.answered], [false, true]);

@@ -27,6 +27,7 @@ import {
 } from "../canon/partyLedger.ts";
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
+import { customerWord, saysNoCustomer, type CustomerStatus } from "../customers.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
 import { coerce, DEAL_ROLES, isMultiValueType, readsAs, type CoerceError as FieldError, type DealRole, type FieldDef, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
@@ -228,6 +229,8 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     company: "name", companyname: "name", account: "name", accountname: "name", organization: "name", website: "domain", url: "domain", companydomain: "domain",
     companywebsite: "domain", numberofemployees: "employees", employeecount: "employees", headcount: "employees", revenue: "annualRevenue", linkedin: "linkedinUrl",
     companyphone: "phone", companylinkedin: "linkedinUrl",
+    customer: "customerStatus", iscustomer: "customerStatus", existingcustomer: "customerStatus", client: "customerStatus", isclient: "customerStatus",
+    lifecyclestage: "customerStatus", lifecycle: "customerStatus", accounttype: "customerStatus", companytype: "customerStatus", customertype: "customerStatus", type: "customerStatus", relationship: "customerStatus",
   },
   contact: {
     name: "fullName", firstname: "fullName", lastname: "fullName", contact: "fullName", contactname: "fullName", contactperson: "fullName", primarycontact: "fullName", contactemail: "email", emailaddress: "email", workemail: "email", jobtitle: "title", position: "title",
@@ -311,8 +314,15 @@ function personNames(header: readonly string[]): number[] {
 /** What a person's name fills in each import. */
 const PERSON_NAME: Partial<Record<ImportObject, string>> = { contact: "fullName", deal: "contactName" };
 
-/** A field takes one column unless it joins them. A file's own Stage column fills the stage before its Status does. */
-export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known: KnownHeaders = new Map()): ImportMapping {
+/**
+ * Whether a column fills the account's customer status: many files have a Type or a Lifecycle stage, and only one with a
+ * cell that names a customer is about this: a yes or a 1 says so only under a header that asks. Without the rows, only Canon's own header is sure to be.
+ */
+export const namesCustomers = (header: string, cells?: readonly string[]) =>
+  norm(header) === "customerstatus" || !!cells?.some((c) => (/customer|client/.test(norm(header)) ? customerCell("customerStatus", c.trim()) : customerWord(c)));
+
+/** A field takes one column unless it joins them. A file's own Stage column fills the stage before its Status does. `records`: the file, for a header its cells explain. */
+export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[], known: KnownHeaders = new Map(), records?: readonly string[][]): ImportMapping {
   const fields = headerFields(object, def, header, known);
   const field = (h: string, i: number) => fields(h, i)[0] ?? null;
   const taken = new Set<string>();
@@ -326,6 +336,8 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
   const linkedIn = people.length > 0 && header.some((h) => norm(h) === "connectedon");
   return header.map((h, i) => {
     const apiName = names.includes(i) ? PERSON_NAME[object] : linkedIn && norm(h) === "url" ? (object === "contact" ? "linkedinUrl" : null) : fields(h, i).find((f) => !taken.has(f) || JOINED.has(f));
+    // Beside a person's name, a lifecycle stage or a type is theirs.
+    if (object === "account" && apiName === "customerStatus" && (!namesCustomers(h, records?.slice(1).map((r) => r[i] ?? "")) || (people.length && !/^(?:is|existing)?(?:customer|client|account|company)/.test(norm(h))))) return null;
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
     if (JOINED.has(apiName) && !names.includes(i)) return null;
     if (bareName && norm(h) === "name" && apiName === "name") return null;
@@ -471,6 +483,19 @@ const TYPE_NOUNS: Readonly<Partial<Record<FieldDef["type"], string>>> = {
 /** Whether a cell reads as the field's type, as an import cleans and parses it. */
 export const cellFits = (object: string, field: FieldDef, cell: string, opts: { dayFirst?: boolean } = {}) => readsAs(field, cleanCell(object, field, cell, opts));
 
+/**
+ * What an account cell says of being a customer. In a column of its own, "Customer - Direct" and "yes" say it is one,
+ * "Former customer" that it is not, and a stage before that ("Prospect", "Lead") says nothing. In the Status column
+ * only the word customer itself is read, which is no account status.
+ */
+export function customerCell(field: "status" | "customerStatus", cell: string): CustomerStatus | "" | undefined {
+  const word = customerWord(cell);
+  if (word || field === "status") return word ?? undefined;
+  if (/^(?:y|yes|true|1|x)$/i.test(cell)) return "customer";
+  if (/^(?:n|no|false|0)$/i.test(cell)) return "not_customer";
+  return saysNoCustomer(cell) ? "" : undefined;
+}
+
 /** The dedupe key: a company's domain, a person's email, a deal's name. */
 function keyOf(object: ImportObject, values: PartyValues): string | null {
   if (object === "account") return typeof values.domain === "string" && values.domain ? normalizeDomain(values.domain) : null;
@@ -523,13 +548,19 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
     const input: Record<string, string> = {};
     const extra: Record<string, string> = {};
     const unmapped: CoerceError[] = [];
+    let customer: string | undefined;
     mapping.forEach((apiName, col) => {
       const field = apiName ? def.byApiName.get(apiName) : undefined;
       const cell = (cells[col] ?? "").trim();
       if (!cell || !apiName) return;
       if (!field) extra[apiName] = JOINED.has(apiName) && extra[apiName] ? `${extra[apiName]} ${cell}` : cell;
       else if (object === "deal" && apiName === "stage") input.stage = cell;
-      else {
+      else if (object === "account" && (apiName === "status" || apiName === "customerStatus") && choice(apiName, cell) === undefined && customerCell(apiName, unguarded(cell).trim()) !== undefined) {
+        const said = customerCell(apiName, unguarded(cell).trim())!;
+        // A column of its own is asked before the Status column.
+        if (apiName === "customerStatus") customer = said || customer;
+        else customer ??= said;
+      } else {
         const chosen = chooseOptions(apiName, field, cell, choice);
         unmapped.push(...chosen.errors);
         if (chosen.errors.length || !chosen.cell) return;
@@ -545,6 +576,7 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
         input[field.apiName] = input[field.apiName] ? `${input[field.apiName]}${isMultiValueType(field.type) ? ";" : " "}${clean}` : clean;
       }
     });
+    if (customer && input.customerStatus === undefined) input.customerStatus = customer;
     // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes.
     const joins = object === "deal" && !named && !Object.keys(input).length && !unmapped.length && !!extra.company;
     if (!Object.keys(input).length && !unmapped.length && !joins) return { kind: "skip", row, reason: "Empty row" };

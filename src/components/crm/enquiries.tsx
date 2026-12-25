@@ -92,7 +92,7 @@ function EnquiryRow({ row, dealId, reload }: { row: Enquiry; dealId?: string; re
         <p className="break-words">
           {about ? <RecordLink {...about} className="font-medium hover:underline">{person.name}</RecordLink> : <span className="font-medium">{person.name}</span>}
           {person.title && <span className="text-muted-foreground"> · {person.title}</span>}
-          {company && <span className="text-muted-foreground"> · {company.id ? <RecordLink object="account" id={company.id} className="hover:underline">{company.name}</RecordLink> : company.name}</span>}
+          {company && <span className="text-muted-foreground"> · {company.id ? <RecordLink object="account" id={company.id} className="hover:underline">{company.name}</RecordLink> : company.name}{company.customer && " (customer)"}</span>}
           {email && email !== person.name && <span className="block text-xs text-muted-foreground">{email}</span>}
         </p>
         {row.said.map((said) => (

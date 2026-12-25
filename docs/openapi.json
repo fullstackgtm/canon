@@ -11153,6 +11153,14 @@
             ],
             "title": "Status"
           },
+          "isCustomer": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "Customer",
+            "readOnly": true
+          },
           "ownerId": {
             "type": [
               "string",
@@ -11206,6 +11214,18 @@
               "null"
             ],
             "title": "LinkedIn URL"
+          },
+          "customerStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "customer",
+              "not_customer",
+              null
+            ],
+            "title": "Customer status"
           },
           "phone": {
             "type": [
@@ -11403,6 +11423,18 @@
               "null"
             ],
             "title": "LinkedIn URL"
+          },
+          "customerStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "customer",
+              "not_customer",
+              null
+            ],
+            "title": "Customer status"
           }
         },
         "additionalProperties": false

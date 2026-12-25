@@ -11,6 +11,7 @@ import { Building2, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { AccountRow, AccountsListResponse, AccountStatus } from "../../../../convex/lib/recordContract";
+import { isCustomerRow, showsCustomers } from "../../../../convex/lib/customers";
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
@@ -31,6 +32,7 @@ import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/recor
 import { useAssignOwner } from "@/components/records/assign-owner";
 import {
   ACCOUNT_STATUSES,
+  CustomerMark,
   FitBar,
   StatusSelect,
   formatEmployees,
@@ -77,7 +79,7 @@ const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
   { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
 ];
 
-const DEFAULTS = { segment: "", status: "", owner: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "", find: "" };
+const DEFAULTS = { segment: "", status: "", customer: "", owner: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "", find: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
 /** Companies "Tick the first" picks: enough for a first round of outreach. */
 const FIRST_PICK = 10;
@@ -146,6 +148,8 @@ function AccountsView() {
     scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
 
   // In a "view as" preview, `me` is the member previewed: their accounts are the ones the list reads.
+  const marksCustomers = showsCustomers(mine.objects.account?.fields);
+  const customer = marksCustomers ? state.customer : "";
   const seesOwners = mine.objects.account?.fields.ownerId !== "hidden";
   const self = mine.preview?.asUserId ?? me?._id;
   const owner = !seesOwners ? "" : state.owner === MINE ? self ?? "" : state.owner;
@@ -231,6 +235,7 @@ function AccountsView() {
         ...JSON.parse(pathFilterKey),
         ...(state.segment ? { segmentId: state.segment } : {}),
         ...(state.status ? { status: state.status as AccountStatus } : {}),
+        ...(customer ? { customer: customer === "yes" } : {}),
         ...(state.icp ? { icpId: state.icp } : {}),
         ...(owner && owner !== NO_OWNER ? { ownerId: owner } : {}),
         ...(search ? { q: search } : {}),
@@ -241,7 +246,7 @@ function AccountsView() {
       ...(state.line || owner === NO_OWNER
         ? { lines: [...state.line.split(";").map((l) => l.trim()).filter(Boolean), ...(owner === NO_OWNER ? ["owner:none"] : [])] } : {}),
     }),
-    [pathFilterKey, state.segment, state.status, state.icp, owner, state.minFit, cell, state.line],
+    [pathFilterKey, state.segment, state.status, customer, state.icp, owner, state.minFit, cell, state.line],
   );
   const request = useCallback(
     (after?: string, limit = 50) => ({
@@ -465,6 +470,8 @@ function AccountsView() {
 
   const selectedRows = (shownRows ?? rows ?? []).filter((row) => selected.has(row.id));
   const selectedCount = selectedRows.length;
+  // New business starts with companies still to win; a customer can still be ticked by hand.
+  const toWin = (shownRows ?? rows ?? []).filter((row) => !isCustomerRow(row)).slice(0, FIRST_PICK);
   const assign = useAssignOwner({ selected: selectedRows, onDone: (left) => { setSelected(new Set(left)); setAdded((n) => n + 1); } });
   const search = useBuyerSearch();
   const selectable = canArchive || assign.canAssign || search.mayRun || search.mayAdd;
@@ -497,7 +504,7 @@ function AccountsView() {
   const emptyCount = Object.values(empty).filter(Boolean).length;
   const shown = (col: keyof typeof empty) => showEmpty || !empty[col];
   const segments = session?.segments ?? [];
-  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || owner || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
+  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || customer || owner || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
   const importing = importStatus === "pending" || importStatus === "running";
   // Nothing here yet: the way to first companies is saying who they are, or searching for who fits.
   const fresh = !importing && !hasFilters && !importJob;
@@ -525,6 +532,8 @@ function AccountsView() {
           }] : []),
           { key: "status", label: "Status", value: state.status, onChange: (status) => setState({ status }),
             options: [{ value: "", label: "All" }, ...ACCOUNT_STATUSES.map((status) => ({ value: status, label: titleCase(status) }))] },
+          ...(marksCustomers ? [{ key: "customer", label: "Customers", value: state.customer, onChange: (value: string) => setState({ customer: value }),
+            options: [{ value: "", label: "All" }, { value: "yes", label: "Customers" }, { value: "no", label: "Not customers" }] }] : []),
           ...(seesOwners ? [{ key: "owner", label: "Owner", value: state.owner, onChange: (value: string) => setState({ owner: value }), options: [
             { value: "", label: "All" }, { value: MINE, label: "Me" }, { value: NO_OWNER, label: "Unassigned" },
             ...(team ?? []).filter((u) => u._id === state.owner || (u.isActive && u._id !== self)).map((u) => ({ value: u._id as string, label: u.name })),
@@ -578,7 +587,7 @@ function AccountsView() {
         <section aria-label="Find buyers" className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 border border-border bg-card px-4 py-3 text-sm">
           <p className="min-w-0 flex-1 basis-64">{search.mayRun ? "Tick the companies you most want to reach, then find their buyers. Nobody is added until you choose them."
             : search.on ? WHO_CAN_SEARCH : "Search is off here, so Canon can't look for buyers. Add the people you know at these companies by hand or from a file."}</p>
-          {search.mayRun && rows && rows.length > 0 && selectedCount === 0 && <button type="button" className="view-action" onClick={() => setSelected(new Set(rows.slice(0, FIRST_PICK).map((r) => r.id)))}>Tick the first {Math.min(FIRST_PICK, rows.length)}</button>}
+          {search.mayRun && toWin.length > 0 && selectedCount === 0 && <button type="button" className="view-action" onClick={() => setSelected(new Set(toWin.map((r) => r.id)))}>Tick the first {toWin.length}{toWin.length < rows!.length && rows!.some(isCustomerRow) ? " who aren’t customers" : ""}</button>}
           {(search.mayRun ? selectedCount > 0 : !search.on) && <BuyersAtAccounts ids={selectedRows.map((r) => r.id)} className="view-action view-action-primary" />}
           <button type="button" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setState({ find: "" })}>Not now</button>
         </section>
@@ -706,7 +715,7 @@ function AccountsView() {
                         <RecordLink object="account" id={row.id} recordName={row.name} title={row.name} className="record-name block truncate underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
                           {row.name}
                         </RecordLink>
-                        <div className="truncate text-xs text-muted-foreground" title={row.domain}>{row.domain}</div>
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">{isCustomerRow(row) && <CustomerMark className="shrink-0" />}<span className="truncate" title={row.domain}>{row.domain}</span></div>
                       </div>
                       {/* The row's preview: over the cell's trailing edge on row hover or focus (28px target), so the domain keeps the width. */}
                       <RecordQuickView object="account" id={row.id} label={row.name} name="Preview account"

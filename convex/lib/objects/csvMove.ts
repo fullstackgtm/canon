@@ -13,7 +13,7 @@ import { normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import { htmlToText } from "../emailLog/mime.ts";
 import { stageOutcome, type Pipeline } from "../pipelines.ts";
 import { allValuesOf } from "./registry.ts";
-import { dayFirstColumn, norm, normalizeDay, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
+import { customerCell, dayFirstColumn, namesCustomers, norm, normalizeDay, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
 import { activityKind, parseDateCell, type Column, type RecordRead } from "./csvRecords.ts";
 
 /** What a file of the move holds. Activities of several types share one file in some CRMs. */
@@ -131,7 +131,9 @@ const HEADERS: Readonly<Record<MoveObject, ReturnType<typeof headers>>> = {
     sourceId: "id recordid organizationid accountid companyid leadid",
     name: "name organizationname accountname companyname displayname leadname", domain: "domain domains website url", phone: "phone primaryphone",
     industry: "industry", employees: "employees numberofemployees employeecount", annualRevenue: "annualrevenue", country: "country countryofaddress billingcountry addresscountry",
-    city: "city billingcity cityofaddress addresscity billingaddresscity", linkedinUrl: "linkedin linkedinprofile linkedinurl", description: "description", owner: `accountowner organizationowner companyowner leadowner ${OWNERS}`,
+    city: "city billingcity cityofaddress addresscity billingaddresscity", linkedinUrl: "linkedin linkedinprofile linkedinurl", description: "description",
+    // Every CRM has its own column that says who is a customer. Its other words say nothing of that (customerCell).
+    customerStatus: "customerstatus lifecyclestage accounttype companytype type leadstatus statuslabel status label labels", owner: `accountowner organizationowner companyowner leadowner ${OWNERS}`,
   }),
   contact: headers({
     sourceId: "id recordid personid contactid", fullName: "name fullname contactname personname", firstName: "firstname", lastName: "lastname", title: "jobtitle title",
@@ -180,12 +182,13 @@ export const plainHeader = (object: MoveObject, header: string) =>
 /** Fields that take every column that names them: a second phone is one more phone. */
 const MANY: Readonly<Record<string, string>> = { email: "additionalEmails", phone: "additionalPhones", additionalEmails: "additionalEmails", additionalPhones: "additionalPhones" };
 
-/** Match an export's headers. A field takes its most telling header; a first and last name together win over a whole name. */
-export function autoMapMove(object: MoveObject, columns: readonly Column[], header: readonly string[]): (string | null)[] {
+/** Match an export's headers. A field takes its most telling header; a first and last name together win over a whole name. `records`: the file, to tell which column says who is a customer. */
+export function autoMapMove(object: MoveObject, columns: readonly Column[], header: readonly string[], records?: readonly string[][]): (string | null)[] {
   const allowed = new Set(columns.map((c) => c.apiName));
-  const hits = header.map((h) => {
+  const hits = header.map((h, i) => {
     const key = headerKey(object, h);
-    return key === null ? null : HEADERS[object].get(key) ?? null;
+    const hit = key === null ? null : HEADERS[object].get(key) ?? null;
+    return hit?.field === "customerStatus" && !namesCustomers(key!, records?.slice(1).map((r) => r[i] ?? "")) ? null : hit;
   });
   const best = new Map<string, number>();
   hits.forEach((hit, i) => {
@@ -339,7 +342,11 @@ export function readMove(o: MoveOptions): Moved {
       set(field, to ?? undefined);
     };
 
-    if (object === "account") set("domain", list(all("domain"))[0]);
+    if (object === "account") {
+      set("domain", list(all("domain"))[0]);
+      const said = get("customerStatus") ?? "";
+      if (choice("customerStatus", said) === undefined && !customerCell("customerStatus", said)) cell.delete("customerStatus");
+    }
     if (object === "contact") {
       const parts = [get("firstName"), get("lastName")].filter(Boolean).join(" ");
       if (!get("fullName")) set("fullName", parts);

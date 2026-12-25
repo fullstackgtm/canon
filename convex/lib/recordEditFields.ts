@@ -18,7 +18,7 @@ export const reusedEditKeyMessage = (idempotencyKey: string) => `idempotency key
  * (services/record-service/src/contract.ts EDITABLE_FIELDS) still takes a contact's `status`, for a Salesforce
  * inbound edit; a person no longer edits it: on dev every contact's was `new`, so `leadStatus` carries it.
  */
-export const EDITABLE_ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId"] as const;
+export const EDITABLE_ACCOUNT_FIELDS = ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "ownerId"] as const;
 export const EDITABLE_CONTACT_FIELDS = ["fullName", "title", "email", "emailStatus", "linkedinUrl", "phone"] as const;
 /**
  * What the record service's records/edit itself takes, per object (services/record-service/src/contract.ts

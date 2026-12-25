@@ -17,13 +17,13 @@
  */
 import { ConvexError } from "convex/values";
 import {
-  canSeeRecord, hasOwnerField, hiddenFields, intersectScopes, isRestricted, narrowsReads, ownerScope, refuseHiddenUse, scopeFor,
+  canSeeRecord, hasOwnerField, hiddenFields, intersectScopes, isRestricted, may, narrowsReads, ownerScope, refuseHiddenUse, scopeFor,
   type Access,
 } from "./access.ts";
 import { withheldFields } from "./withheldFields.ts";
 import type { ObjectDef } from "./objects/registry.ts";
 import { TEXT_OBJECTS, TEXT_TARGETS } from "./objects/textSearch.ts";
-import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, type OwnerScope } from "./objects/listSpec.ts";
+import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, SCOPE_IDS_MAX, type OwnerScope, type WonDeals } from "./objects/listSpec.ts";
 import { accountCriterionFields, personCriterionFields } from "./icpCriteria.ts";
 import type { AccountsFilter } from "./recordContract.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
@@ -126,6 +126,19 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     dealIds ??= accesses.some((a) => ownerScope(a, "deal", true)) ? dealScope() : Promise.resolve(null);
     return dealIds;
   };
+  /**
+   * The won deals that may mark a company a customer for these principals (listSpec.ts WonDeals): those they all see, or
+   * none when a role can't read deals, whether one was won, or its company. A role with more deals than a scope holds
+   * gets the mark only where someone said so: its account lists must still open.
+   */
+  let won: Promise<WonDeals | undefined> | undefined;
+  const wonDeals = () => won ??= accesses.some((a) => !may(a, "deal", "read") || ["isWon", "isClosed", "stage", "forecastCategory", "companyId"].some((f) => hiddenFields(a, "deal").includes(f)))
+    ? Promise.resolve(false)
+    : scopeOf("deal").then((scope) => (!scope ? undefined : scope.field === "id" && scope.owners.length <= SCOPE_IDS_MAX ? { ...scope, unowned: false } : false), () => false as const);
+  const withWon = async <T extends object>(req: T): Promise<T> => {
+    const seen = await wonDeals();
+    return seen === undefined ? req : { ...req, wonDeals: seen };
+  };
   let computedHidden = new Map<string, Set<string>>();
   let loaded: Promise<void> | undefined;
   const loadHidden = () => loaded ??= (async () => {
@@ -180,7 +193,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     ...(f?.criteria ?? []).flatMap(accountCriterionFields), ...(f?.blank?.any ?? []),
     ...(f?.industry?.length ? ["industry"] : []), ...(f?.country?.length || f?.region?.length ? ["country"] : []),
     ...(f?.employeeMin !== undefined || f?.employeeMax !== undefined || f?.sizeBand?.length ? ["employees"] : []),
-    ...(f?.status ? ["status"] : []), ...(f?.minFit !== undefined || f?.maxFit !== undefined ? ["fit"] : []), ...(f?.ownerId ? ["ownerId"] : []), ...(f?.q ? ["name", "domain"] : []),
+    ...(f?.status ? ["status"] : []), ...(f?.customer !== undefined ? ["isCustomer"] : []), ...(f?.minFit !== undefined || f?.maxFit !== undefined ? ["fit"] : []), ...(f?.ownerId ? ["ownerId"] : []), ...(f?.q ? ["name", "domain"] : []),
     ...Object.keys(f?.custom ?? {}).map((slug) => `custom.${slug}`),
     ...(groupBy === "industry" ? ["industry"] : groupBy === "country" || groupBy === "region" ? ["country"] : groupBy === "sizeBand" ? ["employees"] : groupBy === "fitChart" ? ["fit", "employees", "status"] : groupBy?.startsWith("field:") ? [`custom.${groupBy.slice(6)}`] : []),
   ];
@@ -205,10 +218,14 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     return { ...req, company: { ...requested, ...(companyScope ? { scope: requested?.scope ? intersectScopes(companyScope, requested.scope)! : companyScope } : {}), fields: companyFields.filter((f) => !requested || requested.fields.includes(f)) } };
   };
 
+  /** A register read that can say or ask who is a customer carries the won deals the caller sees. */
+  const withCustomers = async <T extends Pick<ListRequest, "company">>(object: string, req: T): Promise<T> =>
+    (object === "account" || (object === "contact" && req.company?.filter?.length) ? withWon(req) : req);
+
   const prepareList = async (kind: "projection" | "register", object: string, req: ListRequest) => {
     await loadHidden();
     refuse(object, listFields(req));
-    return scoped(object, kind === "register" ? await companyRequest(object, req) : req);
+    return scoped(object, kind === "register" ? await withCustomers(object, await companyRequest(object, req)) : req);
   };
 
   const prepareAggregate = async (object: string, req: Parameters<RecordClient["aggregate"]>[2]) => {
@@ -216,7 +233,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     // A key on a related record reads that record's fields, which this scope does not cover: not for a role with narrowed reads.
     if (narrows && req.groupBy?.some((g) => g.via !== undefined)) throw new ConvexError("Grouping by a related record's field isn't available for your role yet");
     refuse(object, [...(req.filter ?? []).map((f) => f.field), ...(req.groupBy ?? []).map((g) => g.field), ...req.measures.flatMap((m) => [m.field, m.weight])]);
-    return scoped(object, await companyRequest(object, req));
+    return scoped(object, await withCustomers(object, await companyRequest(object, req)));
   };
 
   /** Every object a rule narrows, by its scope; objects with no rule are seen whole. */
@@ -236,7 +253,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       await loadHidden();
       refuse("account", [...legacyFields(req.filter), req.sort?.field === "employees" ? "employees" : req.sort?.field === "name" ? "name" : undefined]);
       const scope = await legacyScope(base, accesses, "account");
-      const page = await base.list(ws, scope ? { ...req, filter: { ...req.filter, scope } } : req);
+      const page = await base.list(ws, { ...req, filter: await withWon(scope ? { ...req.filter, scope } : { ...req.filter }) });
       return { ...page, rows: page.rows.map((r) => stripLegacy("account", r)) };
     },
     async listContacts(ws, asks) {
@@ -256,17 +273,17 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       await loadHidden();
       refuse("account", legacyFields(filter));
       const scope = await legacyScope(base, accesses, "account");
-      return base.countSegment(ws, scope ? { ...filter, scope } : filter);
+      return base.countSegment(ws, await withWon(scope ? { ...filter, scope } : filter));
     },
     async facets(ws, req) {
       await loadHidden();
       refuse("account", [...legacyFields(req.filter, req.groupBy), "employees", "revenue", "annualRevenue"]);
       const scope = await legacyScope(base, accesses, "account");
-      return base.facets(ws, scope ? { ...req, filter: { ...req.filter, scope } } : req);
+      return base.facets(ws, { ...req, filter: await withWon(scope ? { ...req.filter, scope } : { ...req.filter }) });
     },
     async get(ws, id) {
       await loadHidden();
-      const detail = await base.get(ws, id);
+      const detail = await base.get(ws, id, await wonDeals());
       if (!detail || !sees("account", detail.account)) return null;
       return {
         ...detail, account: stripLegacy("account", detail.account),

@@ -16,8 +16,10 @@ import { isDone } from "@/lib/my-tasks";
 import { viewerToast } from "@/lib/viewer-toast";
 import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
 import { getErrorMessage } from "@/lib/utils";
-import type { Save } from "./board-move";
+import { saveProblem, type Save } from "./board-move";
 import { FieldInput, type CellValue, type FieldDescription } from "./fields";
+import { readRegisterRow } from "./list-operations";
+import { editParty } from "./party-edit";
 import { announceRecordsSaved, dispatchSaveEvent } from "./record-context";
 
 export type ClosedDeal = NonNullable<FunctionReturnType<typeof api.dealClosing.asked>>;
@@ -80,6 +82,33 @@ function Row({ label, hint, children }: { label: string; hint?: string | null; c
       <span className="text-sm font-medium" aria-hidden="true">{label}</span>
       {children}
       {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+/** A won deal makes its company a customer, unless someone said it is not one: that stands until a person changes it, so ask. */
+function StillNotCustomer({ companyId }: { companyId: string }) {
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
+  const [name, setName] = useState<string | null>(null);
+  const may = Boolean(mine.objects.account?.edit) && !mine.objects.account?.fields.customerStatus && !mine.preview;
+  useEffect(() => {
+    if (may) void session.run((client) => readRegisterRow(client, "account", companyId), ({ row, binned }) => { setName(row && !binned && row.values.customerStatus === "not_customer" ? row.title || "The company" : null); }, () => undefined);
+  }, [session, companyId, may]);
+  if (!name) return null;
+  const mark = () => void session.run(async (client) => {
+    const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args) }, { object: "account", id: companyId, values: { customerStatus: "customer" }, idempotencyKey: crypto.randomUUID() });
+    if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
+    return out;
+  }, ({ saves }) => {
+    setName(null);
+    announceRecordsSaved(session, saves, ["account"]);
+    void viewerToast(session).success(`${name} is a customer`);
+  }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border border-border p-3 text-sm">
+      <p className="min-w-0 flex-1 basis-48">{name} is marked “Not a customer”, so this win alone doesn’t change that.</p>
+      <Button type="button" size="sm" variant="outline" onClick={mark}>Mark as customer</Button>
     </div>
   );
 }
@@ -187,6 +216,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
               {deal.won && may.amount && <Row label={deal.currency ? `Amount (${deal.currency})` : "Amount"}><FieldInput field={AMOUNT} value={amount} onChange={setAmount} /></Row>}
             </div>
           )}
+          {deal.won && deal.companyId && <StillNotCustomer companyId={deal.companyId} />}
           {items.length > 0 && (
             <fieldset className="grid gap-1">
               <legend className="mb-1 text-sm font-medium">Still open on this deal</legend>

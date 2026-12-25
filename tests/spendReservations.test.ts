@@ -69,6 +69,8 @@ test("account reads and polls never start research, including from an old tab", 
     if (fn === "callerContext") return { orgId: "org", access };
     if (fn === "fakeOverlay") return { rows: args.rows, done: args.rows!.length };
     if (fn === "heads") return { defs: [] };
+    // The won deals that say who is a customer: none here.
+    if (fn === "fakeObjectRows") return { rows: [], defs: [], heads: {}, isDone: true };
     if (fn === "sourcesForDomain") return [];
     return files[`${file}.ts`][fn].handler(ctx, args);
   };

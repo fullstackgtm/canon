@@ -234,6 +234,8 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
     `CREATE TABLE pending_merge_links (pending BOOLEAN PRIMARY KEY)`,
     SETTLE_LINKS,
   ],
+  // 21: whether someone said a company is a customer. Blank, its won deals answer (projectionQuery.ts customerSql).
+  [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customerStatus VARCHAR`],
 ];
 
 /**

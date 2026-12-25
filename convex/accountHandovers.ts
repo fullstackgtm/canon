@@ -11,6 +11,7 @@ import type { Id } from "./_generated/dataModel";
 import { settleAfterCommit } from "./associations";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { contactRules, waysToWrite } from "./lib/contactRules";
+import { seesCustomers } from "./lib/customers";
 import { phoneHref } from "./lib/dialer/telnyx";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { nextMeetings } from "./lib/meetings";
@@ -100,9 +101,13 @@ export type StartAccount = {
   /** When the next meeting planned with that person starts. */
   meetingAt: number | null;
 };
-export type AccountsToStart = { rows: StartAccount[]; total: number };
+export type AccountsToStart = {
+  rows: StartAccount[]; total: number;
+  /** Only with none to start: how many of theirs are customers already, which this list leaves out. */
+  customers?: number;
+};
 
-/** The caller's own accounts still marked New, best fit first, each with who to call or email. Null when their role can't tell which are theirs. */
+/** The caller's own accounts still marked New and still to win, best fit first, each with who to call or email. Null when their role can't tell which are theirs. */
 export const toStart = action({
   /** `settle`: read past a save just made, such as the hand-over the caller was told of. */
   args: { settle: v.optional(v.boolean()) },
@@ -112,9 +117,15 @@ export const toStart = action({
     if (!seesOwnAccounts(caller.access) || hidden.has("status")) return null;
     const client = callerClient(ctx, caller);
     if (settle) await settleAfterCommit(ctx, client, caller.orgId);
+    const knows = seesCustomers(caller.access);
     const { rows, total } = await client.list(caller.orgId, {
-      filter: { ownerId: caller.access.userId, status: "new" }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: LISTED,
+      filter: { ownerId: caller.access.userId, status: "new", ...(knows ? { customer: false } : {}) }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: LISTED,
     });
+    if (!rows.length) {
+      // Only says why the list is empty, so a record service too old to tell leaves it plainly empty.
+      const customers = knows ? await client.list(caller.orgId, { filter: { ownerId: caller.access.userId, customer: true }, limit: 1 }).then((page) => page.total, () => 0) : 0;
+      return { rows: [], total: 0, ...(customers ? { customers } : {}) };
+    }
     const people = await Promise.all(rows.map(async (row): Promise<ContactRow[]> =>
       may(caller.access, "contact", "read") ? (await client.listContacts(caller.orgId, { filter: { accountIds: [row.id] }, limit: PEOPLE_READ })).rows : []));
     // The same check as Home's call list: a number or address on the do-not-contact list is not offered.

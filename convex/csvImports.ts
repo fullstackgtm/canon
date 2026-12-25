@@ -887,11 +887,11 @@ function dropCompanies(rows: readonly ReadRow[], companies: ReadonlyMap<string, 
 }
 
 /** The field each header fills: by the old CRM's own names when the file came from one, and always the fields an earlier import made from it. */
-function matchHeader(object: ImportObject, ext: OrgObjectExtension | undefined, header: readonly string[], moved: boolean): ImportMapping {
+function matchHeader(object: ImportObject, ext: OrgObjectExtension | undefined, header: readonly string[], moved: boolean, records: readonly string[][]): ImportMapping {
   const def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
-  const auto = autoMap(object, def, header, knownHeaders(ext));
+  const auto = autoMap(object, def, header, knownHeaders(ext), records);
   if (!moved) return auto;
-  const mapping = autoMapMove(object, [...importColumns(object, def), ...MOVE_COLUMNS[object]], header);
+  const mapping = autoMapMove(object, [...importColumns(object, def), ...MOVE_COLUMNS[object]], header, records);
   const custom = new Set(def.fields.filter(isCustomField).map(f => f.apiName));
   return mapping.map((m, i) => m ?? (custom.has(auto[i] ?? "") ? auto[i] : null));
 }
@@ -981,7 +981,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const ext = await extOf(ctx, a.orgId, object);
   let def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
   const own = moving ? MOVE_COLUMNS[moving] : [];
-  let mapping = a.mapping ?? matchHeader(object, ext, header, !!from);
+  let mapping = a.mapping ?? matchHeader(object, ext, header, !!from, records);
   fit([...importColumns(object, def), ...own], mapping);
   let fields: PlannedField[] = [];
   let kept: string[] = [];
@@ -1373,7 +1373,7 @@ async function alsoIn(ctx: ActionCtx, plan: Plan, moved: boolean): Promise<{ als
     const ext = await extOf(ctx, rights.orgId, object);
     const def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
     const known = knownHeaders(ext);
-    return { object, ext, columns: object === current ? matchHeader(object, ext, plan.header, moved).flatMap((m, i) => m ? [i] : []) : columnsFor(object, def, plan.header, known) };
+    return { object, ext, columns: object === current ? matchHeader(object, ext, plan.header, moved, plan.records).flatMap((m, i) => m ? [i] : []) : columnsFor(object, def, plan.header, known) };
   }));
   const here = held.filter(o => o.object === current || o.columns.length);
   const matched = new Set(here.flatMap(o => o.columns));

@@ -72,13 +72,43 @@ export type ListSort = { field: string; dir: "asc" | "desc" };
 export type OwnerScope = { field: string; owners: readonly string[]; unowned: boolean };
 /** The most values a scope carries: owners, or record ids for an `id` scope. */
 export const SCOPE_IDS_MAX = 5000;
+/**
+ * The won deals that may make a company a customer in this read (contract
+ * 1.75.0): those an id scope names, none with `false`, all of them when absent.
+ * Convex derives it from the caller's role, so the mark never tells someone of
+ * a deal, or of a win, their role hides.
+ */
+export type WonDeals = false | OwnerScope;
+/**
+ * Whether a company is a customer: what someone said (`customerStatus`), else
+ * whether it has a won deal the caller may see. Computed on every read and
+ * never stored, so winning, reopening, archiving or moving a deal changes it.
+ */
+export const isCustomerOf = (customerStatus: unknown, hasWonDeal: boolean): boolean =>
+  customerStatus === "customer" || (customerStatus !== "not_customer" && hasWonDeal);
+/** `wonDeals` as a request may carry it, or null for every won deal. */
+export function compileWonDeals(w: WonDeals | undefined): false | { owners: string[]; unowned: false } | null {
+  if (w === undefined) return null;
+  if (w === false) return false;
+  if (w.field !== "id" || w.unowned || w.owners.length > SCOPE_IDS_MAX || w.owners.some((o) => typeof o !== "string" || !o || o.length > TEXT_VALUE_MAX)) {
+    throw new ListRequestError(`wonDeals must name at most ${SCOPE_IDS_MAX} deals by id`);
+  }
+  return { owners: [...new Set(w.owners)].sort(), unowned: false };
+}
+/** The companies with a won deal among deal rows, as the record service reads `p_deal`. */
+export function wonCompaniesOf(deals: readonly ListRow[], w: WonDeals | undefined): Set<string> {
+  const seen = compileWonDeals(w);
+  if (seen === false) return new Set();
+  const ids = seen && new Set(seen.owners);
+  return new Set(deals.flatMap((d) => (d.object === "deal" && d.status === "active" && d.values.isWon === true && typeof d.values.companyId === "string" && (!ids || ids.has(d.id)) ? [d.values.companyId] : [])));
+}
 /** Contact company access, supplied by the trusted caller adapter (contract 1.51.0).
  * Missing fields are unreadable; filter narrows companies in addition to scope.
  */
 export type CompanyPredicate = { scope?: OwnerScope; filter?: readonly ListFilter[]; fields: readonly ("fit" | "icpIds")[] };
 export type CompiledCompany = { scope: CompiledScope | null; filters: CompiledFilter[]; groups?: { column: string; filters: CompiledFilter[] }[]; fields: readonly ("fit" | "icpIds")[]; required: boolean };
 /** fields narrows values (system metadata and the sort key remain). With skipCount, total is the page length. */
-export type ListRequest = { fields?: readonly string[]; skipCount?: boolean; company?: CompanyPredicate; filter?: readonly ListFilter[]; sort?: ListSort; limit?: number; cursor?: string; deleted?: boolean; scope?: OwnerScope };
+export type ListRequest = { fields?: readonly string[]; skipCount?: boolean; company?: CompanyPredicate; filter?: readonly ListFilter[]; sort?: ListSort; limit?: number; cursor?: string; deleted?: boolean; scope?: OwnerScope; wonDeals?: WonDeals };
 
 /** One projected record as a list returns it. `values` is keyed by fieldId, like a Convex hot row. */
 export type ListRow = {
@@ -390,12 +420,15 @@ export function compileListRequest(def: ResolvedObjectDef, req: ListRequest, com
     if (sortCol.fieldId !== null) fieldIds.add(sortCol.fieldId);
   }
   const deleted = req.deleted === true;
+  const wonDeals = compileWonDeals(req.wonDeals);
+  const readsCustomers = sortCol.field === "isCustomer" || filters.some((f) => f.col.field === "isCustomer") || req.company?.filter?.some((f) => f.field === "isCustomer");
   const key = hashKey(JSON.stringify([
     def.apiName, deleted, sortCol.field, sortReq.dir,
     filters.map((f) => [f.col.field, f.op, "value" in f ? f.value : "values" in f ? f.values : null, ...(f.anyGroup !== undefined ? [f.orGroup ?? null, f.anyGroup] : f.orGroup === undefined ? [] : [f.orGroup])]),
     // A cursor is bound to the scope it was read under, so it cannot page past what another caller may see.
     ...(scope ? [[scope.col.field, scope.owners, scope.unowned]] : []),
     ...(company ? [["company", company.scope, company.filters, company.fields, company.required, ...(company.groups ? [company.groups] : [])]] : []),
+    ...(readsCustomers && wonDeals !== null ? [["wonDeals", wonDeals && wonDeals.owners]] : []),
   ]));
   if (req.skipCount && req.cursor) throw new ListRequestError("skipCount cannot be combined with cursor");
   let cursor: ListCursor | null = null;
@@ -609,7 +642,7 @@ export const isRegisterObject = (o: string): o is RegisterObject => o === "accou
 export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<string, string>>>> = {
   account: {
     name: "name", domain: "domain", industry: "industry", employees: "employees", country: "country", linkedinUrl: "linkedinUrl",
-    status: "status", ownerId: "ownerId", phone: "phone", city: "city", description: "description", annualRevenue: "annualRevenue",
+    status: "status", ownerId: "ownerId", phone: "phone", city: "city", description: "description", annualRevenue: "annualRevenue", customerStatus: "customerStatus",
   },
   contact: {
     fullName: "fullName", title: "title", email: "email", additionalEmails: "additionalEmails", emailStatus: "emailStatus", phone: "phone", additionalPhones: "additionalPhones",
@@ -619,8 +652,8 @@ export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<s
 
 /**
  * Columns the record service derives, listed beside the registry's fields:
- * for accounts, ICP fit 0-100, revenue in USD, segments and the saved ICPs the
- * account passes; for contacts, their account's fit and ICPs, read at query
+ * for accounts, ICP fit 0-100, revenue in USD, segments, the saved ICPs the
+ * account passes, and whether it is a customer (1.75.0, isCustomerOf); for contacts, their account's fit and ICPs, read at query
  * time (service 1.15.0). They are not registry fields, and nothing writes them
  * through the ledger. The ICP options are the workspace's, filled in where the
  * definition is described.
@@ -631,6 +664,7 @@ const REGISTER_DERIVED: Readonly<Record<RegisterObject, readonly FieldDef[]>> = 
     { fieldId: "revenue" as FieldId, apiName: "revenue", label: "Revenue (USD)", type: "number" },
     { fieldId: "segmentIds" as FieldId, apiName: "segmentIds", label: "Segments", type: "multipicklist", options: [] },
     { fieldId: "icpIds" as FieldId, apiName: "icpIds", label: "ICPs", type: "multipicklist", options: [] },
+    { fieldId: "isCustomer" as FieldId, apiName: "isCustomer", label: "Customer", type: "checkbox" },
   ],
   contact: [
     { fieldId: "accountFit" as FieldId, apiName: "accountFit", label: "Account fit", type: "number" },
@@ -646,7 +680,7 @@ export const ICP_FIELDS: readonly string[] = ["icpIds", "accountIcpIds"];
 
 /** Field order on the register pages: the fields people triage by first. */
 const REGISTER_ORDER: Readonly<Record<RegisterObject, readonly string[]>> = {
-  account: ["name", "domain", "industry", "employees", "country", "status", "ownerId", "fit", "revenue", "segmentIds"],
+  account: ["name", "domain", "industry", "employees", "country", "status", "isCustomer", "ownerId", "fit", "revenue", "segmentIds"],
   contact: ["fullName", "title", "email", "emailStatus", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
 };
 

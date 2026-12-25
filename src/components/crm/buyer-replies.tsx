@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react";
 import Link from "next/link";
 import { Check, Phone } from "lucide-react";
+import { companyWords } from "../../../convex/lib/customers";
 import { api } from "../../../convex/_generated/api";
 import type { HomeReply } from "../../../convex/buyerReplies";
 import { REPLY_CLASS_LABEL } from "../../../convex/lib/email/replies";
@@ -85,7 +86,7 @@ export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () =>
       <div className="min-w-0 space-y-1">
         <p className="break-words">
           <RecordLink object="contact" id={row.contactId} className="font-medium hover:underline">{person.name}</RecordLink>
-          {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, company?.name].filter(Boolean).join(", ")}</span>}
+          {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, companyWords(company)].filter(Boolean).join(", ")}</span>}
         </p>
         <p className="break-words">
           Replied {formatRelativeTime(row.receivedAt)}: {row.subject || "(No subject)"}

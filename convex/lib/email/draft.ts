@@ -9,6 +9,8 @@ export type FirstEmail = {
   seller: { name: string; domain: string | null };
   person: { name: string; title: string | null };
   company: string | null;
+  /** The company buys from us already. */
+  customer?: boolean;
   pointOfView: string | null;
   offer: string | null;
   /** The company's homepage and the seller's own, each when it could be read. */
@@ -28,11 +30,16 @@ export const FIRST_EMAIL_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+/** Nobody pitches a company what it bought. */
+const customerLine = (e: Pick<FirstEmail, "customer" | "company">) =>
+  (e.customer ? [`${e.company ?? "Their company"} is a customer of ours already. Write as to a customer: don't introduce us, and don't pitch them what they already buy.`] : []);
+
 /** `linkedin`: a note short enough to go with an invitation from a free account, which LinkedIn cuts at 200 characters. */
 export function firstEmailPrompt(e: FirstEmail, channel: "email" | "linkedin" = "email"): string {
   const note = channel === "linkedin";
   return [
     `Write the ${note ? "first LinkedIn note" : "first email"} from ${e.sender ?? "the sender"} at ${e.seller.name} to ${e.person.name}${e.person.title ? `, ${e.person.title}` : ""}${e.company ? ` at ${e.company}` : ""}.`,
+    ...customerLine(e),
     e.pointOfView ? `Our point of view on this buyer's problem; build the message on it:\n${e.pointOfView}` : "We have no point of view for this buyer. Stick to their situation and what the pages say.",
     e.offer ? `The one free thing we can send them: ${e.offer}` : "We have nothing specific to send. Don't offer anything.",
     e.ours ? `What we do, from our own site:\n${trimPages([e.ours])}` : "We have no description of what we sell. Don't guess it.",
@@ -62,13 +69,14 @@ export const ANSWER_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-export function answerPrompt(e: Pick<FirstEmail, "sender" | "seller" | "person" | "company" | "ours"> & {
+export function answerPrompt(e: Pick<FirstEmail, "sender" | "seller" | "person" | "company" | "customer" | "ours"> & {
   subject: string;
   /** Oldest first. */
   messages: ReadonlyArray<{ from: string; direction: "us" | "them"; text: string }>;
 }): string {
   return [
     `Write the answer from ${e.sender ?? "the sender"} at ${e.seller.name} to the last message ${e.person.name}${e.person.title ? `, ${e.person.title}` : ""}${e.company ? ` at ${e.company}` : ""} sent.`,
+    ...customerLine(e),
     `The conversation, "${e.subject}", oldest first:\n${e.messages.map((m) => `[${m.direction === "us" ? "We wrote" : `${m.from || "They"} wrote`}]\n${m.text.slice(0, MESSAGE_CHARS)}`).join("\n\n")}`,
     e.ours ? `What we do, from our own site:\n${trimPages([e.ours])}` : "We have no description of what we sell. Don't guess it.",
     [

@@ -98,10 +98,15 @@ export function accessOf(input: { userId: string; role: RoleKey; rules?: readonl
   return { userId: input.userId, role: input.role, teamOwners, rules, ...(input.preview ? { preview: input.preview } : {}) };
 }
 
+/** What was said of who is a customer, and what follows from it (lib/customers.ts): hiding either hides both, or one would tell the other. */
+export const CUSTOMER_FIELDS = ["customerStatus", "isCustomer"] as const;
+
 /** The caller's permission on an object: its rule over the full default. Admins always have full access. */
 export function permissionOf(access: Access, object: string): ObjectPermission {
   const rule = access.role === "admin" ? undefined : access.rules[object];
   if (!rule) return FULL_PERMISSION;
+  const fields: Record<string, FieldLevel> = Object.fromEntries((rule.fields ?? []).map((f) => [f.apiName, f.level]));
+  if (object === "account" && CUSTOMER_FIELDS.some((f) => fields[f] === "hidden")) for (const f of CUSTOMER_FIELDS) fields[f] = "hidden";
   return {
     visibility: rule.visibility ?? "all",
     unowned: rule.unowned ?? true,
@@ -109,7 +114,7 @@ export function permissionOf(access: Access, object: string): ObjectPermission {
     create: rule.create ?? true,
     edit: rule.edit ?? true,
     delete: rule.delete ?? true,
-    fields: Object.fromEntries((rule.fields ?? []).map((f) => [f.apiName, f.level])),
+    fields,
   };
 }
 

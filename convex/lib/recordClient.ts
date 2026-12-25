@@ -57,8 +57,8 @@ import { SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import { industryFilterKeys, industryKey } from "../../modules/kernel/industries.ts";
 import { indexObjectDef, resolveObjectDef, STANDARD_OBJECTS, type ObjectDef } from "./objects/registry.ts";
 import {
-  compileListRequest, companyRowsInMemory, compileSearch, matchesScope, IN_VALUES_MAX, isRegisterObject, LIST_LIMIT_MAX, listRowsInMemory, ListRequestError, ownerAdmitted, rankSearchHits, registerListDef, searchAdmits, registerListRow, searchRowsInMemory,
-  type ListRequest, type ListResponse, type ListRow, type ProjectedThrough, type RegisterListResponse, type RegisterObject, type SearchRequest, type SearchResponse,
+  compileListRequest, companyRowsInMemory, compileSearch, isCustomerOf, matchesScope, IN_VALUES_MAX, isRegisterObject, LIST_LIMIT_MAX, listRowsInMemory, ListRequestError, ownerAdmitted, rankSearchHits, registerListDef, searchAdmits, registerListRow, searchRowsInMemory, wonCompaniesOf,
+  type ListRequest, type ListResponse, type ListRow, type ProjectedThrough, type RegisterListResponse, type RegisterObject, type SearchRequest, type SearchResponse, type WonDeals,
 } from "./objects/listSpec.ts";
 import { compileTextSearch, searchTextInMemory, TARGET_TITLE, TEXT_OBJECTS, type TextSearchRequest, type TextSearchResponse, type TextTarget } from "./objects/textSearch.ts";
 import { SHARDS } from "./objects/write.ts";
@@ -102,7 +102,8 @@ export type RecordClient = {
   provision(ws: string): Promise<{ created: boolean }>;
   list(ws: string, req: AccountsListRequest): Promise<AccountsListResponse>;
   listContacts(ws: string, req: ContactsListRequest): Promise<ContactsListResponse>;
-  get(ws: string, id: string): Promise<GetResponse | null>;
+  /** `wonDeals`: the won deals the caller may see, which can make the company a customer; absent, all of them. */
+  get(ws: string, id: string, wonDeals?: WonDeals): Promise<GetResponse | null>;
   getContact(ws: string, id: string): Promise<ContactRow | null>;
   /** System import only. Count all parsed data rows before filtering. Acceptance says nothing about the current company. */
   csvCompanyContacts(ws: string, importId: string, fileRows: number, provision?: "ifMissing" | "never"): Promise<string[]>;
@@ -253,6 +254,7 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
     if ((r.segmentIds ?? []).length) return false;
   } else if (filter.segmentId && !(r.segmentIds ?? []).includes(filter.segmentId)) return false;
   if (filter.ids && !filter.ids.includes(r.id ?? "")) return false;
+  if (filter.customer !== undefined && (r.isCustomer ?? false) !== filter.customer) return false;
   if (filter.status && (r.status ?? "new") !== filter.status) return false;
   if (filter.ownerId && r.ownerId !== filter.ownerId) return false;
   if (filter.scope && !ownerAdmitted(filter.scope, r.ownerId)) return false;
@@ -553,7 +555,16 @@ export function createFakeRecordClient(opts: {
   // What the register lists: an archived, merged or erased row (its stream's `deletedAt`, convex/objects.ts
   // fakeRowsWithStreams) is in the recycle bin, not in a list, a count, a search or a duplicate group.
   const live = <T,>(rows: T[]) => rows.filter((r) => !(r as { deletedAt?: unknown }).deletedAt);
+  const withCustomers = async <R extends AccountRow>(ws: string, rows: R[], wonDeals: WonDeals | undefined): Promise<R[]> => {
+    const won = rows.length && objects ? wonCompaniesOf((await objects.rows(ws, ["deal"])).rows, wonDeals) : new Set<string>();
+    return rows.map((r) => ({ ...r, isCustomer: isCustomerOf(r.customerStatus, won.has(r.id)) }));
+  };
   const liveAccounts = async (ws: string) => live(await store.allAccounts(ws));
+  // Deals are read only for a filter that asks, and for the rows shown.
+  const listed = async (ws: string, filter: AccountsFilter | undefined) => {
+    const rows = await liveAccounts(ws);
+    return (filter?.customer === undefined ? rows : await withCustomers(ws, rows, filter.wonDeals)).filter((row) => matchesFilter(row, filter));
+  };
   const liveContacts = async (ws: string) => live(await store.allContacts(ws));
   const shared = opts.shared ?? (() => pdlSampleAccounts());
   const gatesByWs = new Map<string, IcpGate[]>();
@@ -561,11 +572,11 @@ export function createFakeRecordClient(opts: {
    * The register's rows of `object` as list rows of `def`, a registerListDef. A merged row is in no list, the recycle
    * bin included: the service lists only rows deleted and not merged (services/record-service/src/projectionQuery.ts).
    */
-  async function registerRows(ws: string, object: RegisterObject, def: ReturnType<typeof registerListDef>) {
+  async function registerRows(ws: string, object: RegisterObject, def: ReturnType<typeof registerListDef>, wonDeals: WonDeals | undefined) {
     const unmerged = <T,>(rows: T[]) => rows.filter((r) => !(r as { mergedInto?: unknown }).mergedInto);
     // The fake keeps fit as the app reads it (0..1); the register lists the service's 0-100.
     return object === "account"
-      ? unmerged(await store.allAccounts(ws)).map((row) => registerListRow(object, def, { ...row, fit: row.fit * 100 }))
+      ? (await withCustomers(ws, unmerged(await store.allAccounts(ws)), wonDeals)).map((row) => registerListRow(object, def, { ...row, fit: row.fit * 100 }))
       : await (async () => {
         // A contact carries its account's fit and ICPs (1.15.0): its account's, else (as the service links it, 1.16.0) its email's domain's.
         const all = await store.allAccounts(ws);
@@ -584,8 +595,9 @@ export function createFakeRecordClient(opts: {
     contractVersion: async () => FAKE_CONTRACT_VERSION,
     async provision(ws) { return { created: await store.provision(ws) }; },
     async list(ws, req) {
-      const rows = (await liveAccounts(ws)).filter((row) => matchesFilter(row, req.filter));
-      return pageOf(sortAccounts(rows, req.sort), req.cursor, req.limit);
+      const rows = await listed(ws, req.filter);
+      const page = pageOf(sortAccounts(rows, req.sort), req.cursor, req.limit);
+      return { ...page, rows: await withCustomers(ws, page.rows, req.filter?.wonDeals) };
     },
     async listContacts(ws, req) {
       const q = req.filter?.q?.toLowerCase();
@@ -609,9 +621,10 @@ export function createFakeRecordClient(opts: {
       for (const c of rows) { const level = classifyTitle(SENIORITY, c.title) ?? NONE; levels[level] = (levels[level] ?? 0) + 1; }
       return { ...pageOf(rows, req.cursor, req.limit), levels };
     },
-    async get(ws, id) {
-      const account = await store.getAccount(ws, id);
-      if (!account) return null;
+    async get(ws, id, wonDeals) {
+      const row = await store.getAccount(ws, id);
+      if (!row) return null;
+      const [account] = await withCustomers(ws, [row], wonDeals);
       const [contacts, history] = await Promise.all([store.contactsFor(ws, id).then(live), store.history(ws, id)]);
       return { account, contacts, history };
     },
@@ -684,10 +697,10 @@ export function createFakeRecordClient(opts: {
     },
     async edit(ws, body) { return store.edit(ws, body, now()); },
     async countSegment(ws, filter) {
-      return { total: (await liveAccounts(ws)).filter((row) => matchesFilter(row, filter)).length };
+      return { total: (await listed(ws, filter)).length };
     },
     async facets(ws, req) {
-      return facetRows((await liveAccounts(ws)).filter((row) => matchesFilter(row, req.filter)), req);
+      return facetRows(await listed(ws, req.filter), req);
     },
     async annotate(ws, records) {
       const byDomain = records.some((r) => !r.id)
@@ -792,11 +805,11 @@ export function createFakeRecordClient(opts: {
     async listRegister(ws, object, req) {
       const storedDef = objects ? (await objects.rows(ws, [object])).defs.find((d) => d.apiName === object) : undefined;
       const def = registerListDef(object, storedDef ? indexObjectDef(storedDef) : resolveObjectDef(STANDARD_OBJECTS[object]));
-      const rows = await registerRows(ws, object, def);
+      const rows = await registerRows(ws, object, def, req.wonDeals);
       const companyDefs = req.company && objects ? await objects.rows(ws, ["account"]) : undefined;
       const storedAccountDef = companyDefs?.defs.find((d) => d.apiName === "account");
       const accountDef = req.company ? registerListDef("account", storedAccountDef ? indexObjectDef(storedAccountDef) : resolveObjectDef(STANDARD_OBJECTS.account)) : undefined;
-      const companies = accountDef ? { def: accountDef, rows: await registerRows(ws, "account", accountDef) } : undefined;
+      const companies = accountDef ? { def: accountDef, rows: await registerRows(ws, "account", accountDef, req.wonDeals) } : undefined;
       const email = object === "contact" ? def.fields.find((f) => f.apiName === "email")?.fieldId : undefined;
       if (!email) return listRowsInMemory(def, rows, req, throughAll({}), companies) as RegisterListResponse;
       // An email matches whatever its case, as in the service (1.13.0).
@@ -827,7 +840,7 @@ export function createFakeRecordClient(opts: {
       // Activities are every note, task, call and meeting, typed by which it is, as the service's union reads them.
       const activities = () => source.rows.filter((r) => (ACTIVITY_TYPES as readonly string[]).includes(r.object))
         .map((r) => ({ ...r, object: ACTIVITY_OBJECT, values: { type: r.object, ownerId: r.values.ownerId ?? null } }));
-      const rowsOf = async (o: string) => (o === ACTIVITY_OBJECT ? activities() : isRegisterObject(o) ? registerRows(ws, o, defOf(o)!) : source.rows.filter((r) => r.object === o));
+      const rowsOf = async (o: string) => (o === ACTIVITY_OBJECT ? activities() : isRegisterObject(o) ? registerRows(ws, o, defOf(o)!, req.wonDeals) : source.rows.filter((r) => r.object === o));
       const def = defOf(object);
       if (!def) return { groups: [], subtotals: [], total: req.measures.map((m) => (m.fn === "count" ? 0 : null)), rows: 0, truncated: false, projectedThrough: throughAll(source.heads) };
       let rows = await rowsOf(object);
@@ -1054,7 +1067,38 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   const checkFilterGroups = (version: string | null) => {
     if (!atLeastVersion(version, "1.55.0")) throw new ListRequestError("Filter groups need record service 1.55.0 or newer.");
   };
-  const listBody = async (req: ListRequest) => {
+  /**
+   * Customers need service 1.75.0. An older one knows of none: a read of the companies that are not customers is a
+   * read of them all, the mark is left out, and only a read of the customers themselves is refused.
+   */
+  const knowsCustomers = async () => atLeastVersion(await contractVersion(), "1.75.0");
+  const refuseCustomers = () => new ConvexError("Listing customers needs record service 1.75.0 or newer. Ask an admin to update it.");
+  const legacyFilter = async (filter: AccountsFilter | undefined) => {
+    const sent = withFilterFit(filter);
+    if (!sent || (sent.customer === undefined && sent.wonDeals === undefined) || await knowsCustomers()) return sent;
+    const { customer, wonDeals: _, ...older } = sent;
+    if (customer) throw refuseCustomers();
+    return older;
+  };
+  const CUSTOMER_FIELDS = ["isCustomer", "customerStatus"];
+  const withoutCustomers = <T extends Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">>(req: T): T => {
+    const kept = (filter: ListRequest["filter"]) => {
+      const rest = filter?.filter((f) => !CUSTOMER_FIELDS.includes(f.field));
+      if (filter?.some((f) => CUSTOMER_FIELDS.includes(f.field) && !(f.field === "isCustomer" && f.op === "eq" && f.value === false && f.orGroup === undefined && f.anyGroup === undefined))) throw refuseCustomers();
+      return rest?.length ? rest : undefined;
+    };
+    const { wonDeals: _, ...older } = req;
+    return {
+      ...older, ...(req.filter ? { filter: kept(req.filter) } : {}), ...(req.fields ? { fields: req.fields.filter((f) => !CUSTOMER_FIELDS.includes(f)) } : {}),
+      ...(req.company?.filter?.length ? { company: { ...req.company, filter: kept(req.company.filter) } } : {}),
+    } as T;
+  };
+  const namesCustomers = (req: Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">) => req.wonDeals !== undefined
+    || req.fields?.some((f) => CUSTOMER_FIELDS.includes(f)) || [...req.filter ?? [], ...req.company?.filter ?? []].some((f) => CUSTOMER_FIELDS.includes(f.field));
+  const known = async <T extends Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">>(req: T): Promise<T> =>
+    (namesCustomers(req) && !await knowsCustomers() ? withoutCustomers(req) : req);
+  const listBody = async (asked: ListRequest) => {
+    const req = await known(asked);
     const narrow = req.fields !== undefined || req.skipCount !== undefined;
     const grouped = hasFilterGroups(req);
     if (!narrow && !grouped) return req;
@@ -1072,7 +1116,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     delete result.moduleActivities;
     return result;
   };
-  const aggregate: RecordClient["aggregate"] = async (ws, object, req) => {
+  const aggregate: RecordClient["aggregate"] = async (ws, object, asked) => {
+    const req = await known(asked);
     const groups = hasFilterGroups(req);
     const version = groups || req.groupOrder || req.moduleActivities?.length ? await contractVersion() : null;
     if (groups) checkFilterGroups(version);
@@ -1101,14 +1146,14 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   }
   const http: RecordClient = {
     mode: "http",
-    listBatch: (ws, queries) => batches(ws, "/list-batch", queries, listBatchVersion, (items) => singleLists(http, ws, items)),
+    listBatch: async (ws, queries) => batches(ws, "/list-batch", await Promise.all(queries.map(async (q) => ({ ...q, body: await known(q.body) }))), listBatchVersion, (items) => singleLists(http, ws, items)),
     contractVersion,
     prepareResearch: async (body) => (await call<{ total: number }>("/v1/research/prepare", null, body))!,
     commitResearch: async (ws, sessionId) => (await call<{ importedAccounts: number; total: number; done: boolean }>(`${w(ws)}/research/commit`, ws, { sessionId }))!,
     provision: async (ws) => (await call<{ created: boolean }>(`${w(ws)}/provision`, ws, {}))!,
     list: async (ws, req) => {
       if (req.filter?.ids && !atLeastVersion(await contractVersion(), "1.74.0")) throw new ConvexError("Listing chosen records needs record service 1.74.0 or newer.");
-      const r = (await call<AccountsListResponse>(`${w(ws)}/accounts/list`, ws, { ...req, filter: withFilterFit(req.filter) }))!;
+      const r = (await call<AccountsListResponse>(`${w(ws)}/accounts/list`, ws, { ...req, filter: await legacyFilter(req.filter) }))!;
       return { ...r, rows: r.rows.map(toUnit) };
     },
     listContacts: async (ws, req) => {
@@ -1118,8 +1163,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       const { levels, ...plain } = req;
       return (await call<ContactsListResponse>(`${w(ws)}/contacts/list`, ws, levels && atLeastVersion(await contractVersion(), "1.65.0") ? req : plain))!;
     },
-    get: async (ws, id) => {
-      const r = await call<GetResponse>(`${w(ws)}/accounts/get`, ws, { id }, true);
+    get: async (ws, id, wonDeals) => {
+      const r = await call<GetResponse>(`${w(ws)}/accounts/get`, ws, { id, ...(wonDeals !== undefined && await knowsCustomers() ? { wonDeals } : {}) }, true);
       return r && { ...r, account: toUnit(r.account) };
     },
     getContact: async (ws, id) => (await call<GetContactResponse>(`${w(ws)}/contacts/get`, ws, { id }, true))?.contact ?? null,
@@ -1140,12 +1185,12 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     },
     upsertContacts: async (ws, body) => (await call<UpsertResponse>(`${w(ws)}/contacts/upsert`, ws, { ...body, followMerged: true }))!,
     edit: async (ws, body) => (await call<EditResponse>(`${w(ws)}/records/edit`, ws, body))!,
-    countSegment: async (ws, filter) => (await call<{ total: number }>(`${w(ws)}/segments/count`, ws, { filter: withFilterFit(filter) }))!,
+    countSegment: async (ws, filter) => (await call<{ total: number }>(`${w(ws)}/segments/count`, ws, { filter: await legacyFilter(filter) }))!,
     rescore: async (ws, icp, version, gates) => (await call<{ rescored: number }>(`${w(ws)}/rescore`, ws, { icp, version, ...(gates ? { gates } : {}) }))!,
     icpStats: async (ws) => (await call<IcpStats>(`${w(ws)}/icp-stats`, ws, {}, true)) ?? { gates: [] },
     icpTreeCounts: async (ws, req) => (await call<IcpTreeCounts>(`${w(ws)}/icp-tree/counts`, ws, req))!,
     territoryTreeCounts: async (ws, req) => (await call<TerritoryTreeResult>(`${w(ws)}/territory-tree/counts`, ws, req))!,
-    facets: async (ws, req) => (await call<FacetsResponse>(`${w(ws)}/accounts/facets`, ws, { ...req, filter: withFilterFit(req.filter) }))!,
+    facets: async (ws, req) => (await call<FacetsResponse>(`${w(ws)}/accounts/facets`, ws, { ...req, filter: await legacyFilter(req.filter) }))!,
     annotate: async (ws, records) => {
       const out: AnnotateResponse = { updated: 0, missing: [] };
       for (let i = 0; i < records.length; i += 2000) {
@@ -1186,7 +1231,7 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     async aggregateBatch(ws, object, reqs) {
       const singles = (items: ActivityAggregateRequest[]) => Promise.all(items.map((req) => aggregate(ws, object, req)));
       if (reqs.length <= 1) return singles(reqs);
-      return batches(ws, aggregatePath(object) + "-batch", reqs, batchVersion, singles, checkedResult);
+      return batches(ws, aggregatePath(object) + "-batch", await Promise.all(reqs.map(known)), batchVersion, singles, checkedResult);
     },
     matchInbound: async (ws, input) => {
       if (!atLeastVersion(await contractVersion(), "1.42.0")) throw new Error("Inbound matching needs record service 1.42.0 or newer.");

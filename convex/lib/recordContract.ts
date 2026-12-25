@@ -9,6 +9,7 @@
  *    0-100 from ICP weights via `rescore`).
  */
 import { z } from "zod";
+import type { WonDeals } from "./objects/listSpec.ts";
 import type { TerritoryCriteria } from "../../services/record-service/src/territoryTree.ts";
 
 export const AccountStatus = z.enum(["new", "working", "qualified", "disqualified"]);
@@ -70,6 +71,9 @@ export const AccountRow = z.object({
   annualRevenue: z.number().optional(),
   /** Service 1.14.0+: the saved ICPs (icps ids) this account passes as a whole. */
   icpIds: z.array(z.string()).optional(),
+  /** Service 1.75.0+: what someone said, and whether the company is a customer (lib/customers.ts). */
+  customerStatus: z.string().optional(),
+  isCustomer: z.boolean().optional(),
   /** When each field was last set (epoch ms); the fake client leaves it out. */
   fieldUpdatedAt: z.record(z.string(), z.number()).optional(),
 });
@@ -127,6 +131,10 @@ export const AccountsFilter = z.object({
   minFit: z.number().optional(),
   /** Service 1.74.0+: only these rows. */
   ids: z.array(z.string()).max(5000).optional(),
+  /** Service 1.75.0+: only customers, or only companies that are not. */
+  customer: z.boolean().optional(),
+  /** Service 1.75.0+: the won deals the caller may see (lib/objects/listSpec.ts WonDeals); lib/scopedRecordClient.ts sets it. */
+  wonDeals: z.custom<WonDeals>().optional(),
   /** Service 1.57.0+: fit strictly below this (0–1 in the app). */
   maxFit: z.number().optional(),
   q: z.string().optional(),

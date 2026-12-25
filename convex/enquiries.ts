@@ -61,7 +61,7 @@ export type Enquiry = Pick<HomeReply, "person" | "phone" | "personMayCall" | "de
   said: Said[];
   contactId: string | null; leadId: string | null; submission: string;
   email: string | null;
-  company: { id: string | null; name: string } | null;
+  company: { id: string | null; name: string; customer?: true } | null;
   /** The company's website when the address is a work one, which is what adding the lead to People needs. */
   domain: string | null;
   /** The caller may turn the lead into a person and company. */

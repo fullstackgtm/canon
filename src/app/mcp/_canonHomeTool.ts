@@ -8,6 +8,7 @@
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api.js";
 import { can } from "../../../convex/lib/capabilities.ts";
+import { companyWords, showsCustomers } from "../../../convex/lib/customers.ts";
 import { homeOrder } from "../../../convex/lib/homeOrder.ts";
 import { zoneOf } from "../../../convex/lib/timeZone.ts";
 import { taskListFor } from "../../components/tasks/task-list.ts";
@@ -26,7 +27,7 @@ export type StartState = {
   /** What their role allows: see people, add companies and people, fill in either, log a call, and import a file. */
   mayRead: boolean; mayAdd: boolean; mayEditCompanies: boolean; mayEditPeople: boolean; mayLogCalls: boolean; mayImport: boolean;
   /** Records the person can see; null when the count could not be read. */
-  companies: number | null; people: number | null; withEmail: number | null; withPhone: number | null;
+  companies: number | null; /** Of the companies, those that aren't customers. Left out when their role can't see who is one. */ toWin?: number | null; people: number | null; withEmail: number | null; withPhone: number | null;
   /** Companies with a fit to sort by, and how many of the others lack each value the ICPs check. */
   ranking: { ranked: number; missing: Record<string, number> } | null;
   icps: number; mayEditIcps: boolean; domain: string | null;
@@ -99,12 +100,17 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
     ...(s.withEmail ? [`To email: ${write} ${send}`] : ["Nobody has an email address yet, so the first contact is a call."]),
     ...(s.withPhone ? ["To call: give them the number and two or three things to say. " + (s.mayLogCalls ? "Afterwards ask how it went and save it with canon_activities log, object call." : "Their role can't log calls in Canon, so an admin has to record it.")] : []),
   ].join("\n");
+  if (s.companies && s.toWin === 0 && (s.icps || !s.mayEditIcps)) return {
+    step: "find_more_like_customers", do: `Every company here is a customer already, so there is nobody new to start with. Say so, and offer to look for more companies like them. ${s.icps ? "Who they sell to is saved: read it with canon_icp tree." : describeBuyers} ${findCompanies} To write to a customer on purpose, name them and call canon_home may_contact first.`,
+    link: `${site}/dashboard/icps`,
+  };
   // On a quiet day someone they can reach comes before setup: after it, start would only say today again.
   if (s.companies && !s.icps && s.mayEditIcps && !(quiet && reachable)) return {
     step: "who_to_sell_to", do: `Their companies are in, but Canon can't rank them until it knows who they sell to. ${describeBuyers} Then call canon_home start again.${reachable ? ` If they already chose who to contact first, do that now instead:\n${contact}` : ""}`,
     link: `${site}/dashboard/icps`,
   };
-  const best = "canon_list_records {object:\"account\", sort:{field:\"fit\",dir:\"desc\"}, limit:5}";
+  // A customer is nobody to start with.
+  const best = `canon_list_records {object:"account", ${s.toWin == null ? "" : 'filter:[{field:"isCustomer",op:"eq",value:false}], '}sort:{field:"fit",dir:"desc"}, limit:5}`;
   if (!reachable) return {
     step: "find_a_person", do: `Nobody in the workspace has an email address or a phone number. ${s.people ? "Someone with a LinkedIn profile (canon_list_records on contact, filter linkedinUrl notEmpty) can still be written to: check canon_home may_contact, write a note under 200 characters with your person, have them send it themselves on LinkedIn, and only when they say it's sent save it with canon_email record_sent {contactId, channel:\"linkedin\", body}. Otherwise show" : "Show"} the companies that fit best (${best}) with why, and ask which to start with. ${
       s.people ? "Find the right person there with canon_list_records on contact and ask for their address." : "Ask who the buyer there is and how to reach them."} ${
@@ -143,8 +149,9 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
   // What their role hides is not theirs to use. Asking for it would be refused, which reads like a failure.
   const people = (name: string, field?: "email" | "phone") => !may("contact")?.read || (field && may("contact")?.fields[field] === "hidden") ? 0
     : count(name, "contact", field ? [{ field, op: "notEmpty" }] : []);
-  const [companies, everyone, withEmail, withPhone, calls, icps, suggested, mailboxes, plan, integrations, offers, adding, fills, steps, emailed, runs, gaps, providers] = await Promise.all([
-    may("account")?.read ? count("companies", "account") : 0, people("people"), people("people with an email", "email"), people("people with a phone", "phone"),
+  const seesCustomers = may("account")?.read === true && showsCustomers(may("account")?.fields);
+  const [companies, toWin, everyone, withEmail, withPhone, calls, icps, suggested, mailboxes, plan, integrations, offers, adding, fills, steps, emailed, runs, gaps, providers] = await Promise.all([
+    may("account")?.read ? count("companies", "account") : 0, seesCustomers ? count("companies still to win", "account", [{ field: "isCustomer", op: "eq", value: false }]) : undefined, people("people"), people("people with an email", "email"), people("people with a phone", "phone"),
     may("call")?.read ? count("calls", "call", [{ field: "ownerId", op: "eq", value: me._id }]) : 0,
     attempt(failed, "who they sell to", convex.query(api.icps.list, {})), attempt(failed, "the suggested ICP", convex.query(api.icpSuggestions.current, {})),
     attempt(failed, "mailboxes", convex.query(api.emailAccounts.mine, {})), attempt(failed, "the ChatGPT plan", convex.query(api.chatgptAuth.status, {})),
@@ -168,7 +175,7 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
     state: {
       readOnly: me.access === "readOnly", mayRead: may("contact")?.read === true, mayAdd: may("account")?.create === true && adding?.canAddPerson === true, mayImport: adding?.canChoose === true,
       mayEditCompanies: may("account")?.edit === true, mayEditPeople: may("contact")?.edit === true && !may("contact")?.fields.email, mayLogCalls: may("call")?.create === true,
-      companies, people: everyone, withEmail, withPhone,
+      companies, toWin, people: everyone, withEmail, withPhone,
       ranking: gaps?.hasIcp ? { ranked: gaps.ranked, missing: gaps.missing } : null,
       icps: icps?.icps.length ?? 0, mayEditIcps: icps?.canEdit === true, domain: suggested?.domain?.domain ?? null,
       suggestion: status === "running" || status === "ready" || status === "failed" ? status : null,
@@ -192,7 +199,7 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
 
 /** Words other people wrote, cut to one short line. What they wrote in full is in the item's record. */
 const short = (words: string, max = 80) => { const line = words.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim(); return line.length > max ? `${line.slice(0, max - 1)}…` : line; };
-const whoIs = (person: { name: string } | null, company: { name: string } | null) => [person?.name, company?.name].flatMap((name) => (name ? short(name) : [])).join(" at ") || "someone Canon has no name for";
+const whoIs = (person: { name: string } | null, company: { name: string; customer?: boolean } | null) => [person?.name && short(person.name), companyWords(company && { ...company, name: short(company.name) })].filter(Boolean).join(" at ") || "someone Canon has no name for";
 const at = (ms: number, zone: string) => new Date(ms).toLocaleString("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 type Item = { kind: "enquiry" | "meeting_over" | "meeting" | "task" | "deals_to_settle" | "account_to_start" | "reply" | "no_reply" | "call"; what: string; record: unknown };
@@ -279,6 +286,6 @@ export const canonHomeTool: CanonTool = groupTool(
   {
     start: local((_args, convex) => start(convex), "{} -> { workspace, state, next: { step, do, ways?, link? } }. state is what Canon already knows, so don't ask the person for it. couldNotRead names what is missing from the answer"),
     may_contact: readAction(api.suppressions.mayContact, "{ contactId } -> { email: { to, may, why? }, phone: { to, may, why? }, linkedin: { to, may, why? } }. linkedin is their profile: Canon sends nothing there on a person's behalf from this, they write it themselves. may: open | person (that person unsubscribed or replied before, as why says: tell your person, who may still decide to write or call themselves with this address or number; you may not do it for them) | barred (nobody here may, as why says: when the address failed find another one, otherwise suggest someone else) | none (no address, number or profile on record that they can see)"),
-    today: local((args, convex) => today(convex, args.today), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record }], next? }. Answers \"what should I do today?\": enquiries from the website form (canon_activities enquiries_waiting says how to answer one), meetings, tasks due, deals that need a decision, accounts to start, buyers who replied, people who never answered an email or LinkedIn message, then calls, in Home's order. Keep that order. record holds the ids, and the number where you may use it. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
+    today: local((args, convex) => today(convex, args.today), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record }], next? }. Answers \"what should I do today?\": enquiries from the website form (canon_activities enquiries_waiting says how to answer one), meetings, tasks due, deals that need a decision, accounts to start, buyers who replied, people who never answered an email or LinkedIn message, then calls, in Home's order. Keep that order. \"(customer)\" and company.customer mark a company that buys already: don't pitch it as a stranger. Customers are left out of accounts to start, and of people to call unless something is planned with them. record holds the ids, and the number where you may use it. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
   },
 );

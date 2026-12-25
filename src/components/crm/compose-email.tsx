@@ -22,6 +22,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { readRegisterRow } from "@/components/records/list-operations";
 import { SelectField } from "@/components/ui/select";
 import { ANSWER_HASH, LINKEDIN_HASH } from "./buyer-replies";
 import { useEmailDraft } from "./draft-email";
@@ -54,6 +55,17 @@ function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"
   // Another person was picked and their answer isn't here yet: never this one's.
   const known = answer?.contactId === contactId;
   return [known && answer.last?.channel === channel ? answer.last : null, read, known];
+}
+
+/** Says who they are about to write to is a customer. Nothing is held back: someone may well mean to. */
+function CustomerNote({ accountId }: { accountId: string | null }) {
+  const session = useViewerSession();
+  const [customer, setCustomer] = useState<{ id: string; name: string } | null>(null);
+  useEffect(() => {
+    // The box works without it.
+    if (accountId) void session.run((client) => readRegisterRow(client, "account", accountId), ({ row }) => { setCustomer(row?.values.isCustomer === true ? { id: accountId, name: row.title } : null); }, () => undefined);
+  }, [session, accountId]);
+  return customer && customer.id === accountId ? <p className="border-l-2 border-primary pl-2 text-sm" data-testid="compose-email-customer">{customer.name || "Their company"} is a customer already, so write to them as one.</p> : null;
 }
 
 /** The earlier email's address failed and they have another one now: the same message goes there. */
@@ -147,7 +159,7 @@ function ComposeEmailEnabled(props: {
   /** It went, or they say it did. */
   onSent?: () => void;
 }) {
-  const { contactId, name, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, onSent } = props;
+  const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, onSent } = props;
   const mine = useQuery(api.emailAccounts.mine);
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
@@ -242,6 +254,7 @@ function ComposeEmailEnabled(props: {
             <span className="break-words">{email}</span>
             {deal?.copy}
           </div>
+          {!deal && <CustomerNote accountId={accountId} />}
           {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
           {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }} onUse={(last.failed || last.returned) && last.body && !body.trim() ? () => setBody(unsigned(last.body, sender.signature)) : undefined}>
             {last.failed ? `This one goes to ${email}.`
@@ -282,7 +295,7 @@ function ComposeEmailEnabled(props: {
  * (convex/unanswered.ts recordSent). With `profile` it is a LinkedIn message or an invitation's note instead, which they
  * paste there themselves.
  */
-function HandOff({ contactId, name, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
+function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
   /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
   profile?: string; /** Not known yet whether they may be written to there. */ barred?: boolean; onClose?: () => void;
 }) {
@@ -344,6 +357,7 @@ function HandOff({ contactId, name, email, mayFillEmail, onFound, actions, ctx, 
         </p>
         {canDraft && drafted.connect}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
+        {!deal && <CustomerNote accountId={accountId} />}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
         {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{profile ? "What you write now goes under it in the same LinkedIn conversation." : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
         {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}

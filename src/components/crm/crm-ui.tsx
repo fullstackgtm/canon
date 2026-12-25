@@ -131,6 +131,23 @@ export function WhyThisFit({
   );
 }
 
+/** A company that buys from us already (convex/lib/customers.ts). */
+export const CustomerMark = ({ className }: { className?: string }) => <span className={cn("inline-block border border-border px-1.5 text-xs font-medium text-[var(--stage-won)]", className)}>Customer</span>;
+
+/** Whether a company is a customer, to see and correct. Someone who may not change it sees only the mark. */
+export function CustomerSelect({ value, onChange }: { value: boolean; /** Left out for someone who may only read it. */ onChange?: (next: "customer" | "not_customer") => void }) {
+  if (!onChange) return value ? <CustomerMark /> : null;
+  return (
+    <Select value={value ? "customer" : "not_customer"} onValueChange={(next) => onChange(next as "customer" | "not_customer")}>
+      <SelectTrigger size="sm" aria-label="Customer" className={value ? "text-[var(--stage-won)]" : "text-muted-foreground"}><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="customer">Customer</SelectItem>
+        <SelectItem value="not_customer">Not a customer</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
 export function StatusSelect({
   value,
   onChange,

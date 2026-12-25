@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { accessOf } from "../convex/lib/access.ts";
 import { winnersCheck } from "../convex/lib/tam/winnersCheck.ts";
 
 const accounts = Array.from({ length: 20 }, (_, i) => ({ fit: i / 20, count: 1 }));
@@ -29,69 +30,28 @@ test("ties share a midpoint rank and the warning applies strictly below 60", () 
 const winnersHandlers = (async () => {
   const { loadConvex } = await import("./convexHandlers.ts");
   return loadConvex(["icpWinners.ts"], {
-    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org" }), callerClient: (ctx: { client: unknown }) => ctx.client }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", access: accessOf({ userId: "u", role: "rep" }) }), callerClient: (ctx: { client: unknown }) => ctx.client }),
   })["icpWinners.ts"];
 })();
 
-test("the caller-visible read uses one histogram and one stored fit per distinct won account", async () => {
-  const handlers = await winnersHandlers;
-  const gets: string[] = [];
-  let aggregates = 0;
-  const result = await handlers.read.handler({
-    runQuery: async () => true,
-    client: {
-      listObjects: async (org: string, object: string, args: { cursor?: string; limit: number; filter: unknown }) => {
-        assert.equal(org, "org");
-        assert.equal(object, "deal");
-        assert.ok(args.limit <= 200);
-        assert.deepEqual(JSON.parse(JSON.stringify(args.filter)), [{ field: "isWon", op: "eq", value: true }]);
-        return args.cursor
-          ? { rows: [{ values: { companyId: "9" } }, { values: { companyId: "0" } }, { values: { companyId: "hidden" } }] }
-          : { rows: accounts.slice(0, 9).map((_, i) => ({ values: { companyId: String(i) } })), nextCursor: "deals-next" };
-      },
-      aggregate: async (org: string, object: string, request: unknown) => {
-        aggregates++;
-        assert.equal(org, "org");
-        assert.equal(object, "account");
-        assert.deepEqual(JSON.parse(JSON.stringify(request)), { groupBy: [{ field: "fit" }], measures: [{ fn: "count" }] });
-        return { groups: accounts.map((a) => ({ keys: [a.fit * 100], values: [a.count] })), truncated: false };
-      },
-      get: async (_org: string, id: string) => {
-        gets.push(id);
-        return id === "hidden" ? null : { account: { fit: accounts[Number(id)].fit } };
-      },
-    },
-  }, {});
-  assert.equal(aggregates, 1);
-  assert.deepEqual(gets, [...Array.from({ length: 10 }, (_, i) => String(i)), "hidden"]);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { sampled: false, check: {
-    status: "ready", wonAccounts: 10, totalAccounts: 20, medianPercentile: 25, topQuarter: 0, below60: true,
-  } });
+/** The caller's customers with a fit of 0..100, `per` a page, `pages` of them. */
+const client = (fits: (page: number) => Array<number | null>, pages: number, histogram: Array<{ fit: number; count: number }>) => ({
+  listRegister: async (_org: string, object: string, args: { cursor?: string; filter: unknown }) => {
+    assert.equal(object, "account");
+    assert.deepEqual(JSON.parse(JSON.stringify(args.filter)), [{ field: "isCustomer", op: "eq", value: true }]);
+    const page = Number(args.cursor ?? 0);
+    assert.ok(page < 5, "reads at most 500");
+    return { rows: fits(page).map((fit) => ({ values: { fit } })), nextCursor: page + 1 < pages ? String(page + 1) : null };
+  },
+  aggregate: async () => ({ groups: histogram.map((a) => ({ keys: [a.fit * 100], values: [a.count] })), truncated: false }),
 });
 
-test("the read stops deal pagination and stored-fit reads at 500 distinct won accounts", async () => {
+test("the read compares every customer's stored fit with the histogram, and samples the first 500", async () => {
   const handlers = await winnersHandlers;
-  let pages = 0;
-  const gets = new Set<string>();
-  const result = await handlers.read.handler({
-    runQuery: async () => true,
-    client: {
-      listObjects: async () => {
-        const start = pages++ * 200;
-        assert.ok(pages <= 3);
-        return { rows: Array.from({ length: 200 }, (_, i) => ({ values: { companyId: String(start + i) } })), nextCursor: "more" };
-      },
-      aggregate: async () => ({ groups: [{ keys: [100], values: [1000] }], truncated: false }),
-      get: async (_org: string, id: string) => {
-        assert.ok(!gets.has(id));
-        gets.add(id);
-        return { account: { fit: 1 } };
-      },
-    },
-  }, {});
-  assert.equal(pages, 3);
-  assert.equal(gets.size, 500);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { sampled: true, check: {
-    status: "ready", wonAccounts: 500, totalAccounts: 1000, medianPercentile: 50, topQuarter: 0, below60: true,
+  const read = async (of: ReturnType<typeof client>) => JSON.parse(JSON.stringify(await handlers.read.handler({ runQuery: async () => true, client: of }, {})));
+  assert.deepEqual(await read(client((page) => (page ? [accounts[9]!.fit * 100, null] : accounts.slice(0, 9).map((a) => a.fit * 100)), 2, accounts)), { sampled: false, check: {
+    status: "ready", wonAccounts: 10, totalAccounts: 20, medianPercentile: 25, topQuarter: 0, below60: true,
   } });
+  const { sampled, check } = await read(client(() => Array(100).fill(100), 9, [{ fit: 1, count: 1000 }]));
+  assert.deepEqual([sampled, check.wonAccounts], [true, 500]);
 });

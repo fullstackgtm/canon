@@ -2878,6 +2878,8 @@ async function readRecords(ctx: ActionCtx, ids: readonly string[]): Promise<unkn
     if (now && "hidden" in now) return;
     const values = !now ? {} : object === "contact" ? overContactRow(row, now.values) : now.values;
     const current = { ...row, ...Object.fromEntries(Object.entries(values).filter(([field]) => isStandardEditField(object, field))), version: now ? now.version : at[n]!.version };
+    // What was just said decides at once, as the version does.
+    if ("isCustomer" in current && values.customerStatus) current.isCustomer = values.customerStatus === "customer";
     out[i] = { ...wrap(current), ...(object === "contact" ? await employment(row.id, checked) : {}) };
   }));
   return out;

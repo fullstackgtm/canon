@@ -711,8 +711,8 @@ test("buyers are searched at the companies picked, but not at one on the do-not-
   const ids = ["acc_1", "acc_3"];
   const check = await w.callScoped({ object: "account", ids, method: "findBuyersCheck" });
   assert.deepEqual(plain(check.value), { gone: 0, accounts: [
-    { id: "acc_1", name: "Atlas", domain: "atlas.example", people: 2, skip: null },
-    { id: "acc_3", name: "Babbage Engines", domain: "babbage.example", people: 1, skip: "do_not_contact" },
+    { id: "acc_1", name: "Atlas", domain: "atlas.example", people: 2, customer: false, skip: null },
+    { id: "acc_3", name: "Babbage Engines", domain: "babbage.example", people: 1, customer: false, skip: "do_not_contact" },
   ] });
   assert.deepEqual(w.db.rows("stagedRuns"), []);
   assert.equal((await w.callScoped({ object: "account", ids, method: "findBuyers", args: { levels: ["vp"], icpId: "x" } })).status, "invalid");

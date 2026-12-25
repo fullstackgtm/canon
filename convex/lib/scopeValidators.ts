@@ -10,6 +10,8 @@ const statusValidator = v.union(v.literal("new"), v.literal("working"), v.litera
 export const filterValidator = v.object({
   segmentId: v.optional(v.string()),
   status: v.optional(statusValidator),
+  // Customers only, or everyone else (record service 1.75.0).
+  customer: v.optional(v.boolean()),
   ownerId: v.optional(v.string()),
   minFit: v.optional(v.number()),
   maxFit: v.optional(v.number()),

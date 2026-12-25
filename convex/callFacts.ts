@@ -13,7 +13,6 @@ import { internalMutation, internalQuery, type MutationCtx } from "./_generated/
 import type { Id } from "./_generated/dataModel";
 import { accessFor, dealVisible } from "./permissions";
 import { submitProposalBatch } from "./canonGate";
-import { candidateDeals } from "./granola";
 import { conversationClosed } from "./conversations";
 import { declaredLabel } from "./lib/agents/attribution";
 import { CALL_FACTS_MAX_AGE_MS } from "./lib/calls/granola";
@@ -53,15 +52,9 @@ export const context = internalQuery({
     const team = teamOf(members, ourTeam);
     const contactIds = Array.isArray(metadata.contactIds) ? (metadata.contactIds as string[]) : [];
     const accountIds = Array.isArray(metadata.accountIds) ? (metadata.accountIds as string[]) : [];
-    // A meeting with a company the workspace has won a deal with is a customer's: not new business by default.
-    let customer = false;
-    for (const d of (await candidateDeals(ctx, args.orgId, await accessFor(ctx, user), contactIds, accountIds.map((id) => ({ id })))).filter((x) => x.isClosed)) {
-      if ((await ctx.db.get(d.dealId as Id<"deals">))?.forecastCategory === "closed_won") customer = true;
-    }
     const thesisEnabled = await installedAndEnabled(ctx, args.orgId, "@canon/account-thesis");
     return {
       thesisEnabled,
-      customer,
       teamAddresses: teamAddresses(team),
       // Our side's people by name: never suggested as the other company's.
       memberNames: memberRows.map((m) => m.name),

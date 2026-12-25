@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Clock, Phone } from "lucide-react";
+import { companyWords } from "../../../convex/lib/customers";
 import { api } from "../../../convex/_generated/api";
 import type { HomeUnanswered } from "../../../convex/unanswered";
 import type { Unread } from "../../../convex/lib/connectionStops";
@@ -122,7 +123,7 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
       <div className="min-w-0 space-y-1">
         <p className="break-words">
           <RecordLink object="contact" id={row.contactId} className="font-medium hover:underline">{person.name}</RecordLink>
-          {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, company?.name].filter(Boolean).join(", ")}</span>}
+          {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, companyWords(company)].filter(Boolean).join(", ")}</span>}
         </p>
         <p className="break-words">
           {answered ? <>They answered on LinkedIn. What’s next?</>
