@@ -117,8 +117,8 @@ const RULES = {
 const shown = (r: { related: Lists | null | undefined }) => r.related?.companies.map((c) => `${c.id}${c.primary ? "*" : ""}`);
 type Hook = ReturnType<typeof useRelatedChanges<Lists, Co>>;
 
-function Related({ k, load, out, told }: { k: string; load: () => Promise<Lists | null>; out: (hook: Hook) => void; told: string[] }) {
-  out(useRelatedChanges<Lists, Co>(k, load, RULES, { onError: (cause) => told.push(`error: ${(cause as Error).message}`), onDone: (m) => told.push(m) }));
+function Related({ k, load, out, told, refresh }: { refresh?: number; k: string; load: () => Promise<Lists | null>; out: (hook: Hook) => void; told: string[] }) {
+  out(useRelatedChanges<Lists, Co>(k, load, RULES, { onError: (cause) => told.push(`error: ${(cause as Error).message}`), onDone: (m) => told.push(m) }, refresh));
   return null;
 }
 /** What a mounted hook last rendered, for the test to read. */
@@ -140,6 +140,20 @@ function server(first: Lists) {
   const fail = async () => { await act(async () => { while (answered < reads.length) reads[answered++]!.reject(new Error("read failed")); }); };
   return { load, reads, answer, fail };
 }
+
+test("a related record saved elsewhere supersedes a slow read of the same record", async () => {
+  const s = server({ companies: [] });
+  const out = latest<Hook>();
+  const props = { k: "contact:con_1", load: s.load, out: out.set, told: [] };
+  const view = mount(h(Related, props));
+  await view.render();
+  const earlier = s.reads.splice(0);
+  await view.rerender(h(Related, { ...props, refresh: 1 }));
+  await s.answer({ companies: [{ id: "acc_a", primary: true }] });
+  await act(async () => { for (const read of earlier) read.resolve({ companies: [] }); });
+  assert.deepEqual(shown(out.current!), ["acc_a*"]);
+  await view.unmount();
+});
 
 test("a link and a new primary show from the click, hold over a read that trails them, and retire when a read shows them; two at once compose", async () => {
   const s = server({ companies: [{ id: "acc_a", primary: true }] });

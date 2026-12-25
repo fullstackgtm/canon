@@ -521,7 +521,7 @@ function AccountSections(p: Page) {
     ) : null,
     companyDeals: (section) => data ? <CompanyDeals companyId={id} name={data.account.name} domain={data.account.domain} stream={data.account.stream} title={section.title} actions={sectionActions(section)} ctx={p.ctx} /> : null,
     peopleAcrossDeals: (section) => data ? <PeopleAcrossDeals companyId={id} domain={data.account.domain} stream={data.account.stream} currentIds={new Set(data.contacts.map((c) => c.id))} title={section.title} /> : null,
-    related: (section) => <CompanyRelations accountId={id} mayFindPeople={p.mayFindPeople} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
+    related: (section) => <CompanyRelations accountId={id} domain={data?.account.domain} mayFindPeople={p.mayFindPeople} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
   };
   return <PageSections object="account" page={p.page} stage={null} renderers={renderers} />;
 }

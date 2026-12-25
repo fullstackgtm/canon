@@ -128,7 +128,7 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
       else void viewerToast(session).success(jobId ? `Added ${name}. Its buyers are being found.` : `Added ${name}.`, {
         duration: NOTICE_MS, action: { label: jobId ? "Review" : "Open", onClick: () => router.push(jobId ? `/dashboard/imports/${jobId}` : recordHref("account", id!)) },
       });
-      onDone();
+      onDone(id ? { id, title: name, domain: given.domain } : undefined);
     }, (cause) => { setError(getErrorMessage(cause)); });
   }
 
@@ -162,6 +162,7 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
         {given && search && <BuyersChoice object={object} ctx={ctx} buyers={buyers} setBuyers={setBuyers} icp={company?.icp} many={false} />}
         {given && object === "contact" && !search && <p className={`mt-4 ${quiet}`}>{noSearch(ctx)}</p>}
       </div>
+      {props.picker && company?.id && given && <Foot label={`Select ${name}`} onClick={() => onDone({ id: company.id!, title: name, domain: given.domain })} />}
       {given && (find
         ? <Foot label={object === "account" && !company?.id ? `Add ${name} and find buyers` : `Find buyers at ${name}`} busy={busy} error={error} disabled={known.checking} onClick={go}
             note={object === "account" && !company?.id ? "The company is added now. You review the people first." : "Free. You review them before they're added."} />
@@ -270,7 +271,7 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
 }
 
 export function CompanyEntry(props: Props) {
-  const search = props.ctx.canRun && props.ctx.configured;
+  const search = !props.picker && props.ctx.canRun && props.ctx.configured;
   const shared = { ...props, search, noun: props.nouns.account };
   return props.entry.accounts.length + props.entry.names.length === 1 && !props.entry.unread.length
     ? <OneCompany key={props.entry.accounts[0]?.domain ?? props.entry.names[0]} {...shared} /> : <CompanyList {...shared} />;

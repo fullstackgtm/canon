@@ -2,7 +2,8 @@
 
 import { useObjectLabels } from "@/components/records/object-labels";
 import { useState } from "react";
-import { RecordLink } from "@/components/records/record-context";
+import { saveOf } from "@/components/records/board-move";
+import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { offered, type Context, type PageAction } from "../../../recipes";
@@ -21,7 +22,8 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
 }) {
   const names = useObjectLabels();
   const session = useViewerSession();
-  const related = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId, domain, ...(stream ? { stream } : {}) });
+  const [revision, setRevision] = useState(0);
+  const related = useScopedQuery(api.deals.forCompany, api.deals.forCompanyScoped, { companyId, domain, ...(stream ? { stream } : {}) }, revision);
   const deals = related?.some((d) => !d.closeDate)
     ? [...related].sort((a, b) => a.name.localeCompare(b.name) || a.dealId.localeCompare(b.dealId))
     : related;
@@ -67,9 +69,11 @@ export function CompanyDeals({ companyId, name, domain, stream, title, actions, 
         <DealCreateDialog
           desc={desc}
           open={creating}
-          company={{ id: companyId, title: name }}
+          company={{ id: companyId, title: name, domain }}
           onClose={() => setCreating(false)}
-          onCreated={() => {
+          onCreated={({ result }) => {
+            setRevision((n) => n + 1);
+            announceRecordsSaved(session, saveOf(result), ["deal"]);
             setCreating(false);
             void viewerToast(session).success("Created deal");
           }}

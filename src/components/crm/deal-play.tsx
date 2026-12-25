@@ -140,7 +140,7 @@ function EditText({ value, placeholder, multiline, disabled, onSave, className }
 export type RecordRenderers = Pick<Renderers, Extract<RecordComponent | import("../../../recipes/data").DataComponent | "header", keyof Renderers>>;
 
 /** `page` is the workspace recipe's `deal.page` slot. Every section, the play's and the record's, shows in its order. */
-export function DealPlay({ streamId, amount, currency, team, page, record }: { streamId: string; amount: number | null; currency: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
+export function DealPlay({ streamId, amount, currency, team, page, record, relationsKey, onRoster }: { onRoster?: (roster: { companyId: string | null; domain: string | null; members: string }) => void; relationsKey?: string; streamId: string; amount: number | null; currency: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
   const session = useViewerSession();
   const [data, setData] = useState<ControlPlane | null | undefined>(undefined);
   const [failed, setFailed] = useState<string | null>(null);
@@ -153,14 +153,20 @@ export function DealPlay({ streamId, amount, currency, team, page, record }: { s
       (cause) => { if (live) { setData(null); setFailed(getErrorMessage(cause)); } },
     );
     return () => { live = false; };
-  }, [load, session]);
+  }, [load, session, relationsKey]);
+  const members = JSON.stringify(data?.people.map((p) => [p.contactId, p.role]));
+  const companyId = data?.deal.companyId;
+  const domain = data?.deal.domain;
+  useEffect(() => {
+    if (members && companyId !== undefined) onRoster?.({ companyId, domain: domain ?? null, members });
+  }, [onRoster, companyId, domain, members]);
   const running = data?.research?.status === "running" || data?.peopleResearch?.status === "running" || data?.stateRun?.status === "running";
   useEffect(() => {
     if (!running) return;
     let live = true;
     const t = setInterval(() => void session.run(load, (next) => { if (live) setData(next); }, () => {}), 4000);
     return () => { live = false; clearInterval(t); };
-  }, [running, load, session]);
+  }, [running, load, session, relationsKey]);
   const run = useCallback<Run>(async (change, done, publish) => {
     if (!session.isActive()) return;
     setBusy(true);

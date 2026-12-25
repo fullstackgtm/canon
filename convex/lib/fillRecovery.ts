@@ -192,7 +192,7 @@ export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts:
     ].filter(Boolean);
     // The same company can be accepted on more than one page. Staging deduplicates across pages.
     notes.push((!staged && c.tasks > 1 ? "Found about " : "Found ") + counts.join(" and ") + ".");
-    if (staged?.needsReview) notes.push("Review the results before adding them to your CRM.");
+    if (staged?.needsReview) notes.push("Review any matches still waiting to be added.");
   } else if (!failed && !c.stoppedByUser) notes.push("No matches. Widen your market and try again.");
   if (c.searchFailures) notes.push(`${c.searchFailures} of ${c.searches} ${c.searches === 1 ? "search" : "searches"} failed.`);
   const errors = Object.entries(job.fillErrors ?? {}).filter(([provider]) => provider !== "names" && c["failed_" + provider]).map(([, error]) => error);

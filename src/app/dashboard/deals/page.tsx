@@ -23,7 +23,8 @@ import { DealCreateDialog } from "@/components/records/deal-create";
 import type { FieldDescription, ObjectDescription, TeamMember } from "@/components/records/fields";
 import { GroupedRows } from "@/components/records/grouped-list";
 import { useLookupTitles } from "@/components/records/lookup-field";
-import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
+import { saveOf } from "@/components/records/board-move";
+import { announceRecordsSaved, RecordLink, RecordQuickView, useRecordInspection, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart, type LaneBin, type UniverseRing } from "@/components/records/universe-chart";
 import { useObjectList, type Save } from "@/components/records/use-object-list";
 import {
@@ -187,6 +188,7 @@ function DealsView() {
 function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines: Pipelines; plural: string }) {
   const listBlocks = useListPageBlocks("deals", "Search deal or account");
   const viewer = useViewerSession();
+  const inspection = useRecordInspection();
   const { me, mine } = useViewerSnapshot();
   const [state, setState] = useListFilters("deals", me?._id, LIST_DEFAULTS, {
     urlOnly: ["split"], previousKey: me?._id ? rangeKey(me._id) : undefined,
@@ -587,11 +589,12 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
           desc={desc}
           open={creating}
           onClose={() => setCreating(false)}
-          onCreated={() => {
+          onCreated={({ result, streamId }) => {
             setCreating(false);
-            void list.reload();
-            reloadOverview();
-            void viewerToast(viewer).success("Created deal");
+            announceRecordsSaved(viewer, saveOf(result), ["deal"]);
+            void viewerToast(viewer).success("Created deal", inspection ? {
+              action: { label: "Open", onClick: () => inspection.open({ object: "deal", id: streamId }) },
+            } : undefined);
           }}
         />
       )}

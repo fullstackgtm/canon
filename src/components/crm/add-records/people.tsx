@@ -25,7 +25,7 @@ type Field = "fullName" | "company" | "title" | "email" | "linkedinUrl";
 
 const RecordLink = ({ id }: { id: string }) => <Link href={recordHref("contact", id)} className="font-medium text-primary underline-offset-2 hover:underline">Open the record</Link>;
 
-function PersonForm({ draft, ctx, nouns, details, onDetails, onAdded, onDone }: Props & { draft: PersonDraft }) {
+function PersonForm({ picker, draft, ctx, nouns, details, onDetails, onAdded, onDone }: Props & { draft: PersonDraft }) {
   const router = useRouter();
   const { session, busy, run } = useViewerTask();
   const [error, setError] = useState("");
@@ -73,15 +73,18 @@ function PersonForm({ draft, ctx, nouns, details, onDetails, onAdded, onDone }: 
     }, (id) => {
       void viewerToast(session).success(`Added ${fullName}.`, id ? { duration: NOTICE_MS, action: { label: "Open", onClick: () => router.push(recordHref("contact", id)) } } : undefined);
       onAdded?.();
-      onDone();
+      onDone(id ? { id, title: fullName } : undefined);
     }, (cause) => { setError(getErrorMessage(cause)); });
   }
 
+  const existing = (person: NonNullable<typeof here>) => picker
+    ? <button type="button" className="underline" onClick={() => onDone({ id: person.id, title: person.fullName })}>Select</button>
+    : <RecordLink id={person.id} />;
   if (named) {
     return (
       <div className={pad}>
         <p className="pt-4 font-display text-xl leading-snug font-semibold break-words">{named.fullName}</p>
-        <p className="mt-1 text-sm" role="status">Already in your {nouns.contact}. <RecordLink id={named.id} /></p>
+        <p className="mt-1 text-sm" role="status">Already in your {nouns.contact}. {existing(named)}</p>
       </div>
     );
   }
@@ -119,7 +122,7 @@ function PersonForm({ draft, ctx, nouns, details, onDetails, onAdded, onDone }: 
           {!draft.email && input("email", "Email", "Optional", { type: "email", autoCapitalize: "none" })}
           {!draft.linkedinUrl && input("linkedinUrl", "LinkedIn URL", "Optional", { inputMode: "url", autoCapitalize: "none" })}
         </div>
-        {here && <p className="mt-4 text-sm" role="status">{email && known.person({ email }) ? "That email" : "That LinkedIn URL"} is {here.fullName}&apos;s, already in your {nouns.contact}. <RecordLink id={here.id} /></p>}
+        {here && <p className="mt-4 text-sm" role="status">{email && known.person({ email }) ? "That email" : "That LinkedIn URL"} is {here.fullName}&apos;s, already in your {nouns.contact}. {existing(here)}</p>}
       </div>
       <Foot label={fullName ? `Add ${fullName}` : "Add person"} busy={busy} error={error} disabled={!fullName || !domain || known.checking || Boolean(here)}
         note={!fullName ? "Add a name first." : !domain && !known.checking ? "Every person needs a company." : undefined} />

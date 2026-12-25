@@ -5,7 +5,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { RecordLink } from "./record-context";
+import { RecordLink, useRecordsSaved } from "./record-context";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Related, RelatedCompany, RelatedPerson } from "../../../convex/associations";
@@ -28,7 +28,7 @@ import { offered, type ActionId, type Context, type Offer, type PageAction } fro
 const linkBtn = "py-1 text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50 sm:py-0";
 
 /** Data a panel loads, reread after every change it makes. */
-function useLoaded<T>(load: (client: ViewerClient) => Promise<T>) {
+function useLoaded<T>(load: (client: ViewerClient) => Promise<T>, onChanged: () => void, members?: string) {
   const session = useViewerSession();
   const [value, setValue] = useState<T | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,7 @@ function useLoaded<T>(load: (client: ViewerClient) => Promise<T>) {
     let live = true;
     void session.run(load, (r) => { if (live) setValue(r); }, () => { if (live) setValue(null); });
     return () => { live = false; };
-  }, [session, load]);
+  }, [session, load, members]);
   const run = useCallback(async (change: (client: ViewerClient) => Promise<unknown>, done?: string) => {
     if (!session.isActive()) return;
     setBusy(true);
@@ -46,6 +46,7 @@ function useLoaded<T>(load: (client: ViewerClient) => Promise<T>) {
       setBusy(false);
     };
     await session.run(change, () => {
+      onChanged();
       reread = session.run(load, (value) => { setValue(value); complete(); }, (cause) => {
         void viewerToast(session).error(getErrorMessage(cause));
         setValue(null);
@@ -56,7 +57,7 @@ function useLoaded<T>(load: (client: ViewerClient) => Promise<T>) {
       void viewerToast(session).error(getErrorMessage(cause));
     });
     await reread;
-  }, [session, load]);
+  }, [session, load, onChanged]);
   return { value, busy, run };
 }
 
@@ -95,11 +96,13 @@ const offerIn = (object: "account" | "contact", { actions, ctx }: Placed, runs: 
 
 function useRelated(object: "account" | "contact", id: string) {
   const session = useViewerSession();
+  const [refresh, setRefresh] = useState(0);
+  useRecordsSaved(() => setRefresh((n) => n + 1), { object: object === "account" ? "contact" : "account" });
   const load = useCallback((client: ViewerClient) => client.action(api.associations.related, { object, id }), [object, id]);
   const { related, busy, run } = useRelatedChanges(`${object}:${id}`, load, RELATED_RULES, {
     onError: (cause) => void viewerToast(session).error(getErrorMessage(cause)),
     onDone: (message) => void viewerToast(session).success(message),
-  });
+  }, refresh);
   return { related, busy, run: run as Run };
 }
 
@@ -117,13 +120,13 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
 }
 
 /** "Add …": a button that opens a search of one object, and runs `onPick` with the record chosen. Absent when the page leaves it out. */
-function AddRecord({ object, offer, disabled, onPick }: { object: "account" | "contact"; offer: Pick<Offer, "label" | "disabled"> | null; disabled: boolean; onPick: (picked: PickedRecord) => void }) {
+function AddRecord({ object, offer, disabled, onPick, company }: { company?: string; object: "account" | "contact"; offer: Pick<Offer, "label" | "disabled"> | null; disabled: boolean; onPick: (picked: PickedRecord) => void }) {
   const [open, setOpen] = useState(false);
   if (!offer) return null;
   if (!open) return <button type="button" disabled={disabled || offer.disabled} onClick={() => setOpen(true)} className={linkBtn}>{offer.label}</button>;
   return (
     <div className="w-64">
-      <RecordPicker object={object} label={`Search ${object === "account" ? "companies" : "people"}`} autoFocus onCancel={() => setOpen(false)} onPick={(p) => { setOpen(false); onPick(p); }} />
+      <RecordPicker object={object} label={`Search ${object === "account" ? "companies" : "people"}`} autoFocus allowAdd company={company} onCancel={() => setOpen(false)} onPick={(p) => { setOpen(false); onPick(p); }} />
     </div>
   );
 }
@@ -274,7 +277,8 @@ function NoPeople({ mayFind }: { mayFind: boolean | null }) {
 }
 
 /** A company's people (each marked by whether this is their primary company) and its parent and child companies, with the page's actions. */
-export function CompanyRelations({ accountId, placed, mayFindPeople }: {
+export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
+  domain?: string;
   accountId: string; placed: Placed;
   /** What the page's Find people block says of this member; null while it loads or where the page has none. */
   mayFindPeople: boolean | null;
@@ -289,7 +293,7 @@ export function CompanyRelations({ accountId, placed, mayFindPeople }: {
     <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">
       <Panel
         title={`People (${people.length})`}
-        action={<AddRecord object="contact" offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
+        action={<AddRecord object="contact" company={domain} offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
           // Whether this becomes their primary company is the read's to say: shown without a mark until then.
           { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
@@ -376,9 +380,9 @@ export function CompanyRelations({ accountId, placed, mayFindPeople }: {
  * A deal's people on its record page: the buying committee by slot, and
  * everyone on the deal with their role, including people with no slot.
  */
-export function DealRelations({ streamId }: { streamId: string }) {
+export function DealRelations({ streamId, domain, members, onChanged }: { members?: string; domain?: string; streamId: string; onChanged: () => void }) {
   const load = useCallback((client: ViewerClient) => client.action(api.dealCommittee.forDeal, { streamId }), [streamId]);
-  const { value: data, busy, run } = useLoaded(load);
+  const { value: data, busy, run } = useLoaded(load, onChanged, members);
   const [fieldOpen, setFieldOpen] = useState(false);
   const fields = useContactAiFields();
   const contactIds = data?.members.map((m) => m.contactId) ?? [];
@@ -394,7 +398,7 @@ export function DealRelations({ streamId }: { streamId: string }) {
         action={<div className="flex flex-wrap items-center gap-3">
           {contactIds.length > 0 && <ContactResearchMenu selectedIds={contactIds} />}
           <button type="button" className={linkBtn} onClick={() => setFieldOpen(true)}>Add AI column</button>
-          {data.canEdit && <AddRecord object="contact" offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(p) => void onSet("involved", p.id)} />}
+          {data.canEdit && <AddRecord object="contact" company={domain} offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(p) => void onSet("involved", p.id)} />}
         </div>}
       >
         {data.members.length === 0 ? <p className="text-sm text-muted-foreground">No one on this deal yet.</p> : (
