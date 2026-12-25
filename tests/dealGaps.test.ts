@@ -80,3 +80,32 @@ test("viewing someone else's deal does not authorize checks or searches against 
     }
   }
 });
+
+test("company search on a deal without a proposal offers a retry on failure and a way to link a new account on a miss", async () => {
+  const { loadConvex } = await import("./convexHandlers.ts");
+  let outage = true;
+  const gaps = loadConvex(["dealGapActions.ts"], {
+    "lib/providers/treg.ts": (real) => ({ ...real, tregKey: () => "configured", companyDomain: async () => {
+      if (outage) throw new Error("provider failure");
+      return null;
+    } }),
+  })["dealGapActions.ts"];
+  const ctx = { runQuery: async (ref: unknown) => {
+    switch (String(ref)) {
+      case "internal.records.callerContext": return { orgId: "org", userId: "owner", access: { rules: {} } };
+      case "internal.dealCommittee.dealPeople": return { canEdit: true };
+      case "internal.dealGaps.dealOf": return { ownerId: "owner", name: "Stripe" };
+      default: assert.fail("unexpected read");
+    }
+  } };
+  const search = () => gaps.search.handler(ctx, { streamId: "deal", kind: "account" });
+  const failure = await search();
+  assert.equal(failure.added, 0);
+  assert.match(failure.message, /try again/i);
+  assert.doesNotMatch(failure.message, /website|provider|not found/i);
+  outage = false;
+  const miss = await search();
+  assert.equal(miss.added, 0);
+  assert.match(miss.message, /Stripe.*link/i);
+  assert.doesNotMatch(miss.message, /website/i);
+});

@@ -104,7 +104,10 @@ function PersonForm({ draft, ctx, nouns, details, onDetails, onAdded, onDone }: 
             <div role="status" className={quiet}>
               {!typed ? null : known.checking && !domain ? <span className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />Looking it up…</span>
                 : domain ? <>{companyName}{website ? "" : `, ${domain}`}{company?.id ? `. Already in your ${nouns.account}.` : known.answered(website ?? typed) && known.seesAll ? ". It will be added too." : "."}</>
-                : choices.length ? <>Which {typed}?</> : "Not found. Enter its website instead."}
+                : choices.length ? <>Which {typed}?</>
+                : typed.length === 1 ? "Keep typing or enter a website."
+                : !known.answered(typed) ? "Company search didn’t work. Enter the website to continue."
+                : "Not found. Enter its website instead."}
             </div>
             {typed && !domain && !known.checking && choices.length > 0 && (
               <div className="flex flex-wrap gap-2">

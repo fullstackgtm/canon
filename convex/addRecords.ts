@@ -181,7 +181,7 @@ type KnownPerson = { id: string; fullName: string; email?: string; emails: strin
 export type EntryLookup = {
   /** The companies the CRM or the shared index knows; `id` on the CRM's, `icp` the key of an active ICP whose market it is in. */
   companies: KnownCompany[];
-  names: Array<{ name: string; matches: Array<{ domain: string; name: string; id?: string }> }>;
+  names: Array<{ name: string; failed: boolean; matches: Array<{ domain: string; name: string; id?: string }> }>;
   people: KnownPerson[];
   /** False when the caller's role hides records: one with no id may still exist. */
   seesAll: boolean;
@@ -220,13 +220,13 @@ export const lookup = action({
       }))).then((pages) => pages.flatMap((page) => page.rows)),
       Promise.all(asked.map(async (name) => tregKey("company.enrich")
         // A busy source leaves the name to the CRM's own companies, or to the website the user gives.
-        ? companyMatches({ name, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => [])
-        : [])),
+        ? companyMatches({ name, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null)
+        : null)),
     ]);
     const names = asked.map((name, i) => {
       const own = named.filter((row) => row.title.toLowerCase().startsWith(name.toLowerCase()))
         .flatMap((row) => { const domain = text(row.values.domain); return domain ? [{ domain: normDomain(domain), name: row.title }] : []; });
-      return { name, matches: [...new Map([...sourced[i], ...own].map((m) => [m.domain, m])).values()]
+      return { name, failed: sourced[i] === null, matches: [...new Map([...(sourced[i] ?? []), ...own].map((m) => [m.domain, m])).values()]
         .sort((a, b) => Number(own.some((o) => o.domain === b.domain)) - Number(own.some((o) => o.domain === a.domain))).slice(0, NAME_MATCHES) };
     });
 
@@ -270,7 +270,7 @@ export const lookup = action({
     }));
     return {
       companies: [...companies.values()],
-      names: names.map((n) => ({ name: n.name, matches: n.matches.map((m) => { const id = idOf.get(m.domain); return id ? { ...m, id } : m; }) })),
+      names: names.map((n) => ({ ...n, matches: n.matches.map((m) => { const id = idOf.get(m.domain); return id ? { ...m, id } : m; }) })),
       people: [...people.values()],
       seesAll: seesEveryRecord(caller.access, "account") && seesEveryRecord(caller.access, "contact"),
     };

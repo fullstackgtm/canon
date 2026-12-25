@@ -4,7 +4,6 @@
  * (observed 2026-10-06). Used beside Crustdata to resolve domain-guessed
  * account names: an exact domain match gave the real name for 30 of 32.
  */
-import { ConvexError } from "convex/values";
 import { tregCall, type TregMeta } from "./treg.ts";
 import { normDomain } from "./peopleSources.ts";
 
@@ -20,21 +19,8 @@ export async function companyNameFor(opts: {
   timeoutMs?: number;
 }): Promise<string | null> {
   const domain = normDomain(opts.domain);
-  const res = await tregCall({
-    token: opts.token,
-    endpoint: COMPANYENRICH_AUTOCOMPLETE,
-    query: { query: domain },
-    meta: opts.meta,
-    free: true,
-    baseUrl: opts.baseUrl,
-    fetchImpl: opts.fetchImpl,
-    timeoutMs: opts.timeoutMs,
-  });
-  if (res.status === 404) return null;
-  if (res.status !== 200) throw new Error(`CompanyEnrich autocomplete failed: HTTP ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
-  const rows = Array.isArray(res.body) ? (res.body as Array<{ domain?: string; name?: string }>) : [];
-  const hit = rows.find((r) => r.domain && normDomain(r.domain) === domain && r.name);
-  return hit?.name ?? null;
+  const rows = await companiesNamed({ ...opts, name: domain });
+  return rows.find((row) => row.domain === domain)?.name ?? null;
 }
 
 /** Companies autocomplete finds for `name`, best match first. */
@@ -44,10 +30,19 @@ export async function companiesNamed(opts: { token: string; name: string; meta: 
     baseUrl: opts.baseUrl, timeoutMs: opts.timeoutMs, fetchImpl: opts.fetchImpl,
   });
   if (res.status === 404) return [];
-  if (res.status !== 200) throw new ConvexError(`CompanyEnrich autocomplete failed: HTTP ${res.status}`);
-  if (!Array.isArray(res.body)) throw new ConvexError("CompanyEnrich returned an invalid autocomplete response");
-  const rows = res.body as Array<{ domain?: string; name?: string }>;
-  return rows.flatMap((r) => (r.domain && r.name ? [{ name: r.name.trim(), domain: normDomain(r.domain) }] : []));
+  if (res.status !== 200) throw new Error(`Company autocomplete failed: HTTP ${res.status}`);
+  const { body } = res;
+  const rows: unknown = body && typeof body === "object" && "items" in body ? body.items : body;
+  if (!Array.isArray(rows)) throw new Error("Invalid company search results");
+  const matches = rows.flatMap((row: unknown) => {
+    if (!row || typeof row !== "object" || !("name" in row) || !("domain" in row)
+      || typeof row.name !== "string" || typeof row.domain !== "string") return [];
+    const name = row.name.trim();
+    const domain = normDomain(row.domain);
+    return name && domain ? [{ name, domain }] : [];
+  });
+  if (rows.length && !matches.length) throw new Error("Invalid company search results");
+  return matches;
 }
 
 /** The domain of the company named `name`: the first autocomplete result with exactly that name, or null. */

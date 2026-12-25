@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Icp } from "../engine/src/icp.ts";
 import { identifyCompanies } from "../convex/lib/crustdata.ts";
-import { companyNameFor } from "../convex/lib/companyenrich.ts";
+import { companiesNamed, companyNameFor, domainForName } from "../convex/lib/companyenrich.ts";
 import { cacheAnswer, NAME_MISS_TTL_MS } from "../convex/lib/nameCache.ts";
 import { findWorkEmailViaGetleads } from "../convex/lib/emailFinder.ts";
 import { FIRST_PAUSE_MS, MAX_PAUSE_MS, nextPause, nextSlot, RATE_LIMIT_PAUSE_MS } from "../convex/lib/pacing.ts";
@@ -156,15 +156,33 @@ test("a big QuickEnrich query splits into disjoint slices: countries, then sizes
   assert.deepEqual(byIndustry[0].title, q.title);
 });
 
-test("CompanyEnrich gives a name only for an exact domain match", async () => {
+test("Company autocomplete preserves ranked names and requires exact domain and name matches", async () => {
+  const id = "0192577c-1d7a-715c-a5b7-1b9b530445e0";
+  const items = [{ id, name: "Stripe", domain: "stripe.com", logoUrl: `https://api.companyenrich.com/companies/logo/${id}` },
+    { id: "0192577c-7f5f-7cbf-bca9-87c8b73b4c50", name: "Stripe", domain: "stripe.dev", logoUrl: "https://api.companyenrich.com/companies/logo/0192577c-7f5f-7cbf-bca9-87c8b73b4c50" }];
   const seen: string[] = [];
-  const fetchImpl = (async (url: string) => {
-    seen.push(url);
-    return Response.json([{ domain: "bloomerang.com", name: "Bloomerang" }, { domain: "thetradedesk.com", name: "The Trade Desk" }], { headers: { "X-Treg-Cost-Micro": "0" } });
-  }) as unknown as typeof fetch;
-  assert.equal(await companyNameFor({ token: "t", domain: "www.TheTradeDesk.com", meta: { customer: "o" }, fetchImpl }), "The Trade Desk");
-  assert.match(seen[0], /companyenrich\.companies\.autocomplete\?query=thetradedesk\.com$/);
-  assert.equal(await companyNameFor({ token: "t", domain: "bloomerang.co", meta: { customer: "o" }, fetchImpl }), null, "a near miss is not a match");
+  const options = (body: unknown, status = 200) => ({
+    token: "t", meta: { customer: "o" },
+    fetchImpl: (async (url) => {
+      seen.push(String(url));
+      return Response.json(body, { status, headers: { "X-Treg-Cost-Micro": "0" } });
+    }) satisfies typeof fetch,
+  });
+  const opts = options({ items });
+  assert.equal(await companyNameFor({ ...opts, domain: "www.Stripe.dev" }), "Stripe");
+  assert.match(seen[0], /companyenrich\.companies\.autocomplete\?query=stripe\.dev$/);
+  assert.equal(await companyNameFor({ ...opts, domain: "stripe.co" }), null);
+  assert.deepEqual(await companiesNamed({ ...opts, name: "Stripe" }), [{ name: "Stripe", domain: "stripe.com" }, { name: "Stripe", domain: "stripe.dev" }]);
+  assert.equal(await domainForName({ ...opts, name: "stripe" }), "stripe.com");
+  assert.equal(await domainForName({ ...opts, name: "Strip" }), null);
+  assert.deepEqual(await companiesNamed({ ...options({ items: [] }), name: "Unknown" }), []);
+  assert.deepEqual(await companiesNamed({ ...options({}, 404), name: "Unknown" }), []);
+  assert.equal(await companyNameFor({ ...options({}, 404), domain: "unknown.test" }), null);
+  await assert.rejects(companiesNamed({ ...options({}, 503), name: "Stripe" }));
+  const partial = options({ items: [{ name: "Stripe", domain: null }, items[0]] });
+  assert.equal(await domainForName({ ...partial, name: "Stripe" }), "stripe.com");
+  await assert.rejects(companiesNamed({ ...options({ items: [{}] }), name: "Stripe" }));
+  await assert.rejects(companyNameFor({ ...options({}), domain: "stripe.com" }));
 });
 
 test("getleadsio person lookup: name + domain -> email at its price; a one-word name is not looked up", async (t) => {

@@ -86,6 +86,7 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
   const known = useLookup({ ...entryAsk(entry), domains: given ? [given.domain] : [] });
   const { session, busy, run, open } = useReview(onDone);
   const matches = typed ? known.matches(typed) : [];
+  const failed = typed && typed.length > 1 && !known.checking && !known.answered(typed);
   const company = given && known.company(given.domain);
   const name = company?.id ? company.name! : typed ?? given?.name ?? company?.name ?? (given ? nameFromDomain(given.domain) : "");
   const find = search && (object === "contact" || buyers.on);
@@ -121,7 +122,7 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
     }, (cause) => { setError(getErrorMessage(cause)); });
   }
 
-  const pickWebsite = !given && !known.checking && (elsewhere || !matches.length);
+  const pickWebsite = !given && !known.checking && (elsewhere || failed || !matches.length);
   return (
     <>
       <div className={pad}>
@@ -137,12 +138,13 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
                 </button>
               ))}
             </div>
-            {!elsewhere && <button type="button" onClick={() => setElsewhere(true)} className={textLink}>None of these</button>}
+            {!pickWebsite && <button type="button" onClick={() => setElsewhere(true)} className={textLink}>None of these</button>}
           </>
         )}
+        {failed && !given && <p role="status" className={quiet}>Company search didn’t work. Enter the website to continue.</p>}
         {typed && (pickWebsite || (given && website)) && (
           <label className="mt-4 grid gap-1 text-sm">
-            {matches.length ? `${typed}'s website` : `No company found for "${typed}". What's its website?`}
+            {matches.length || !known.answered(typed) ? `${typed}'s website` : `No company found for "${typed}". What's its website?`}
             <input value={website} onChange={(e) => onDetails({ website: e.target.value })} placeholder="acme.com" inputMode="url" autoCapitalize="none" className={field} />
           </label>
         )}
@@ -194,7 +196,8 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
   const here = all.filter((a) => isHere(a.domain)).length;
   const checked = all.every((a) => known.answered(a.domain) || names.some((n) => n.domain === a.domain));
   const ask = names.filter((n) => n.matches.length && n.domain === undefined);
-  const lost = known.checking ? [] : names.filter((n) => !n.matches.length).map((n) => n.name);
+  const missing = known.checking ? [] : names.filter((n) => !n.matches.length).map((n) => n.name);
+  const failed = missing.filter((name) => name.length > 1 && !known.answered(name));
   const spec = buyers.spec ?? ctx.start.spec;
   const find = object === "contact" || buyers.on;
   const tooMany = all.length > MAX_TARGET_ACCOUNTS;
@@ -228,7 +231,8 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
               <Row label={known.seesAll ? "New" : "New as far as you can see"} value={all.length - here} />
               {here > 0 && <Row label={`Already in your ${noun}`} note="Only their empty fields are filled" value={here} />}
             </>}
-          <Unread lines={lost} what="a known company, so add a website" />
+          {failed.length > 0 && <Row label="Company search didn’t work" note={`Add websites for ${failed.join(", ")}.`} value={failed.length} />}
+          <Unread lines={missing.filter((name) => name.length === 1 || known.answered(name))} what="a known company, so add a website" />
           {entry.names.length > NAMES_MAX && <Row label="Not looked up" note={`Only the first ${NAMES_MAX} names are. Add a website to the rest.`} value={entry.names.length - NAMES_MAX} />}
           <Unread lines={entry.unread} what="a company" />
         </div>
