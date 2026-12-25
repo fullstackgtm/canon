@@ -866,10 +866,13 @@ export const spotCheck = action({
         const ids = sampled.map((r) => r.id);
         const targets = await engagementTargets(ctx, rc, run.orgId, ids, await engagementAssocs(client, object, ids));
         const canonObject = object === "emails" ? "email" : ({ calls: "call", meetings: "meeting", notes: "note", tasks: "task" } as const)[object];
-        const stored = new Map((await ctx.runQuery(internal.hubspotImport.engagementRows, {
+        const held = await ctx.runQuery(internal.hubspotImport.engagementRows, {
           orgId: run.orgId, object: canonObject, items: sampled.map((r) => ({ id: r.id, contactIds: targets.get(r.id)!.people })),
-        })).map((x) => [x.id, x.row]));
-        check(object, sampled.map((r) => {
+        });
+        const stored = new Map(held.map((x) => [x.id, x.row]));
+        // One Canon wrote there never came in, and may have been changed on either side since.
+        const own = new Set(held.flatMap((x) => ("own" in x ? [x.id] : [])));
+        check(object, sampled.filter((r) => !own.has(r.id)).map((r) => {
           const t = targets.get(r.id)!;
           const m = engagementOf(object, r, attachmentText(attachmentIds(r.properties), new Map()) ?? "");
           const row = stored.get(r.id) as Record<string, unknown> | null | undefined;

@@ -39,6 +39,8 @@ const INTERNAL: Record<string, string> = {
   "convex/lib/automaticMergeFacts.ts": "check who worked on a duplicate",
   "convex/recordMerges.ts": "a merge's fold of each record",
   "convex/associations.ts": "an edge's last entry",
+  "convex/crmEntries.ts": "whether a call, note or meeting changed after HubSpot got it",
+  "convex/crmEntryWrites.ts": "whether only people wrote a call, note or meeting",
   "convex/hubspotImport.ts": "an imported engagement's fold",
   "convex/lib/outbound/recipients.ts": "a contact's head version against its hot row",
   "convex/workspaceImport.ts": "a workspace import's copy of the ledger",

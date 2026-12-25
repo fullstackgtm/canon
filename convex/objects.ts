@@ -63,6 +63,8 @@ import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/o
 import { dueOf, tellNewOwner } from "./lib/dueTasks";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { requestCompanyFill } from "./lib/companyFillWake";
+import { isEntryKind } from "./lib/crmEntries";
+import { notAllTheirs } from "./lib/crmEntryQueue";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, listProblems, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
 import { admitApiRun, enabledSources, runApiAutomationJob, runApiMethod, runApiMethodOnMany, sourceOfMethod } from "./apiSources";
@@ -405,6 +407,8 @@ type SaveOpts = {
   /** The caller names the write's users and lookups (lib/recordReferences.ts): checked, with these companies and people an action admitted. */
   references?: ReadonlySet<string>;
   access?: Access;
+  /** The person makes this change themselves. Without it, an entry they logged is no longer written to the CRM (lib/crmEntryQueue.ts). */
+  byHand?: boolean;
 };
 
 async function userSaveContext(ctx: MutationCtx, user: Caller, object: string, opts: SaveOpts = {}): Promise<SaveContext> {
@@ -438,6 +442,7 @@ export async function saveAsCaller(ctx: MutationCtx, user: Caller, object: strin
     return (await saveDealLinesAsCaller(ctx, user, deal, [cmd], opts))[0];
   }
   const result = await save(convexObjectStore(ctx), await userSaveContext(ctx, user, object, opts), cmd);
+  if (!opts.byHand && cmd.op !== "create" && "streamId" in cmd && isEntryKind(object) && result.status === "applied") await notAllTheirs(ctx, cmd.streamId);
   if (object === "meeting" && result.status === "applied" && (cmd.op === "update" || cmd.op === "delete")) {
     await syncPlanned(ctx, user.orgId, cmd.streamId, { deleted: cmd.op === "delete", startAt: cmd.op === "update" ? cmd.values.startAt : undefined });
   }
@@ -828,7 +833,7 @@ export async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: Reado
     if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("Agents propose deal values through the fact gate");
     return saveDealAsCaller(ctx, user, args.streamId, args.values, args.expectedVersion, undefined, admitted);
   }
-  const opts: SaveOpts = { ...args, references: admitted };
+  const opts: SaveOpts = { ...args, references: admitted, byHand: true };
   if (args.streamId) {
     const cmd: SaveCommand = { op: "update", streamId: args.streamId, values: args.values, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}) };
     return saveAsCaller(ctx, user, args.object, cmd, opts);
@@ -1735,7 +1740,7 @@ export async function lifecycle(ctx: MutationCtx, args: { object: string; stream
   const user = await requireUser(ctx);
   await requireWritable(ctx, user, await requireWriteAccess(ctx, user), args.object, "delete", args.streamId);
   if (args.object === "deal") return archiveDealAsCaller(ctx, user, args.streamId, op, args.expectedVersion);
-  return saveAsCaller(ctx, user, args.object, { op, streamId: args.streamId, expectedVersion: args.expectedVersion });
+  return saveAsCaller(ctx, user, args.object, { op, streamId: args.streamId, expectedVersion: args.expectedVersion }, { byHand: true });
 }
 
 /** Archive or restore a deal, as deals are edited: by admins and managers. */

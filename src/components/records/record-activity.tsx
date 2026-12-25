@@ -14,6 +14,7 @@ import { activityComposerKinds, pageKind } from "../../../recipes/catalog";
 import type { Context } from "../../../recipes/conditions";
 import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, activityTimeline, type ActivityItem } from "../../../recipes/recordActivity";
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";
+import { CrmEntryStatuses } from "@/components/crm/crm-entry-status";
 import { EmailExtras, useDealEmails } from "@/components/crm/email-extras";
 import { CallNotes, receivedAs, useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
 import { MeetingCalls } from "@/components/crm/meeting-calls";
@@ -169,6 +170,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
     </details>}
     {moduleActivityUnavailable && <p role="status" className="record-meta">Module activities are unavailable. Open the module to view its records.</p>}
     {!count && <p className="record-meta">{activities ? "No matching activities." : "Loading activities…"}</p>}
+    <CrmEntryStatuses items={page.flatMap(({ rows }) => rows.map(({ item }) => item))}>
     {page.map(({ label, rows }) => (
       <div key={label} className="record-panel-divider-top record-field-row">
         {label && <h3 className="record-section-title">{label}</h3>}
@@ -190,6 +192,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
         </ul>
       </div>
     ))}
+    </CrmEntryStatuses>
     {count > visible && <button type="button" className={`${btn} justify-self-start`} onClick={() => setVisible(visible + limit)}>Show more</button>}
   </section>;
 }

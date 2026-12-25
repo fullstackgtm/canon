@@ -6,6 +6,9 @@ import { parseRequestBody, sendJson, type HubSpotSeed, type ParsedRequest, type 
 
 const OBJECT_TYPES = ["companies", "contacts", "deals", "notes", "emails", "calls", "meetings", "tasks"] as const;
 
+/** What HubSpot's own association types from an activity lead to. */
+const TARGET_OF: Record<number, "companies" | "contacts" | "deals"> = { 182: "companies", 188: "companies", 190: "companies", 194: "contacts", 200: "contacts", 202: "contacts", 206: "deals", 212: "deals", 214: "deals" };
+
 type OAuthTokenRecord = {
   accessToken: string;
   refreshToken: string;
@@ -85,6 +88,7 @@ export class HubSpotTwin {
         properties: {
           hs_object_id: id,
           createdate: stamp,
+          hs_createdate: stamp,
           hs_lastmodifieddate: stamp,
           lastmodifieddate: stamp,
           ...row.properties,
@@ -198,6 +202,14 @@ export class HubSpotTwin {
       });
     }
 
+    // What a private-app token may do; it goes in the body. An OAuth token is not one.
+    if (path === "/oauth/v2/private-apps/get/access-token-info" && method === "POST") {
+      const key = (JSON.parse(raw || "{}") as { tokenKey?: string }).tokenKey;
+      if (!key || this.tokens.has(key)) return sendJson(res, 404, { status: "error" });
+      const objects = ["companies", "contacts", "deals"].flatMap((o) => [`crm.objects.${o}.read`, `crm.objects.${o}.write`]);
+      return sendJson(res, 200, { hubId: this.portalId, scopes: [...objects, "crm.objects.owners.read"] });
+    }
+
     // Require valid bearer for all API calls
     const token = this.checkBearer(req);
     if (!token) {
@@ -253,8 +265,13 @@ export class HubSpotTwin {
     // Create record
     const create = /^\/crm\/v3\/objects\/(\w+)$/.exec(path);
     if (create && method === "POST") {
-      const parsed = JSON.parse(raw || "{}") as { properties?: Record<string, string | null> };
+      const parsed = JSON.parse(raw || "{}") as { properties?: Record<string, string | null>; associations?: Array<{ to: { id: string }; types: Array<{ associationCategory: string; associationTypeId: number }> }> };
+      const links = (parsed.associations ?? []).flatMap((a) => a.types.map((t) => ({ to: String(a.to.id), typeId: t.associationTypeId, object: TARGET_OF[t.associationTypeId] })));
+      if (links.some((l) => !l.object || !this.portal.objects[l.object]?.some((r) => r.id === l.to))) {
+        return sendJson(res, 400, { status: "error", category: "VALIDATION_ERROR", message: "One or more associations are not valid" });
+      }
       const [rec] = this.upsert(create[1]!, [{ properties: parsed.properties ?? {} }]);
+      for (const l of links) (this.portal.associations[`${create[1]}/${l.object}`] ??= []).push({ from: rec!.id, to: l.to, types: [{ category: "HUBSPOT_DEFINED", typeId: l.typeId, label: null }] });
       return sendJson(res, 201, rec);
     }
 

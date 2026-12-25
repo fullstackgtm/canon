@@ -1,20 +1,147 @@
 /**
- * What becomes of a call, note or meeting a person logs in Canon while a CRM is connected: it stays in Canon.
- * Kept light: every log form asks this as it opens.
+ * What becomes of a call, note or meeting a person logs in Canon while a CRM is connected: it stays here, or HubSpot
+ * gets a copy too (docs/crm-activity-writeback.md). What the screens read of it. The writing is crmEntryWrites.ts.
+ * Kept light: every log form and timeline asks this.
  */
 import { v } from "convex/values";
-import { query } from "./_generated/server";
-import { getCurrentUser } from "./lib";
+import { internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { ConvexError } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { crmConnection, crmProvider } from "./lib/crmHistory";
+import { ENTRY_KINDS, entryKind, entryTarget, FINAL, REASON_TEXT, roleKeeping, type EntryKind } from "./lib/crmEntries";
+import { grantStop, latestGrant, roleRulesOf } from "./lib/crmEntryGrants";
+import { accessFor, requireUnrestricted, sightJudge } from "./permissions";
+import { rerun } from "./lib/crmEntryQueue";
 
-/** The connected CRMs, none of which gets what is logged here. */
+/** The connected CRMs, with the kinds of entry each gets a copy of. */
 export const keptFrom = query({
   args: {},
-  returns: v.array(crmProvider),
+  returns: v.array(v.object({ crm: crmProvider, writes: v.array(entryKind) })),
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
-    const found = await Promise.all((["hubspot", "salesforce"] as const).map(async (provider) => ((await crmConnection(ctx, user.orgId, provider))?.isActive ? [provider] : [])));
+    const found = await Promise.all((["hubspot", "salesforce"] as const).map(async (crm) => {
+      if (!(await crmConnection(ctx, user.orgId, crm))?.isActive) return [];
+      return [{ crm, writes: crm === "hubspot" ? await kindsOn(ctx, user.orgId) : [] }];
+    }));
     return found.flat();
+  },
+});
+
+async function kindsOn(ctx: QueryCtx, orgId: Id<"organizations">): Promise<EntryKind[]> {
+  const grant = await latestGrant(ctx, orgId);
+  if (!grant || await grantStop(ctx, grant)) return [];
+  const roles = await roleRulesOf(ctx, orgId);
+  return grant.kinds.filter((kind) => !roleKeeping(roles, kind));
+}
+
+const nullableString = v.union(v.string(), v.null());
+
+/** The switch on the HubSpot page. */
+export const writing = query({
+  args: {},
+  returns: v.union(v.null(), v.object({
+    kinds: v.array(entryKind), by: nullableString, at: v.union(v.number(), v.null()),
+    /** Why nothing is written although it is on. */
+    stopped: nullableString,
+    /** The role that keeps all of a kind here. */
+    keptBy: v.object({ call: nullableString, note: nullableString, meeting: nullableString }),
+    salesforce: v.boolean(), mayChange: v.boolean(), viewer: v.string(),
+  })),
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !(await crmConnection(ctx, user.orgId, "hubspot"))?.isActive) return null;
+    const grant = await latestGrant(ctx, user.orgId);
+    const stop = grant && await grantStop(ctx, grant);
+    const roles = await roleRulesOf(ctx, user.orgId);
+    const [call, note, meeting] = ENTRY_KINDS.map((kind) => roleKeeping(roles, kind));
+    return {
+      kinds: grant?.kinds ?? [], by: grant ? (await ctx.db.get(grant.createdBy))?.name ?? null : null, at: grant?.createdAt ?? null,
+      stopped: stop ? REASON_TEXT[stop] : null, keptBy: { call, note, meeting },
+      salesforce: Boolean((await crmConnection(ctx, user.orgId, "salesforce"))?.isActive), mayChange: user.role === "admin", viewer: user.name,
+    };
+  },
+});
+
+/** The signed-in admin who may change what is written to the CRM. An agent acting as one may not. */
+async function requireApprover(ctx: QueryCtx): Promise<Doc<"users">> {
+  const user = await requireUnrestricted(ctx, "what is written to HubSpot");
+  if (user.role !== "admin" || await agentClientOf(ctx)) throw new ConvexError("Only an admin, signed in to Canon, can change what is written to HubSpot.");
+  return user;
+}
+
+/** Whether the caller may turn these kinds on, before HubSpot is asked about the connection. Also checked as it is saved. */
+export const approver = internalQuery({
+  args: { kinds: v.array(entryKind) },
+  returns: v.object({ orgId: v.id("organizations"), userId: v.id("users") }),
+  handler: async (ctx, { kinds }) => {
+    const user = await requireApprover(ctx);
+    if ((await crmConnection(ctx, user.orgId, "salesforce"))?.isActive) throw new ConvexError("Salesforce is connected too, and HubSpot can copy activities there. Canon would then bring them in a second time, so this stays off while both are connected.");
+    const roles = await roleRulesOf(ctx, user.orgId);
+    for (const kind of kinds) {
+      const role = roleKeeping(roles, kind);
+      if (role) throw new ConvexError(`The role ${role} can’t see every ${kind} here, and HubSpot shows them to its own users. Change that in Settings, Permissions, or leave this off.`);
+    }
+    return { orgId: user.orgId, userId: user._id };
+  },
+});
+
+/** Stop writing. What still waits is not sent. */
+export const turnOff = mutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await requireUser(ctx); // Refuses while they view as another member.
+    const user = await requireApprover(ctx);
+    const grant = await latestGrant(ctx, user.orgId);
+    if (grant) await ctx.db.patch(grant._id, { revokedAt: Date.now(), revokedBy: user._id });
+    return null;
+  },
+});
+
+const IDS_MAX = 400;
+/** Where each of these entries is with the CRM, for whoever sees it. One logged while nothing was written is not listed. */
+export const statuses = query({
+  args: { ids: v.array(v.string()) },
+  returns: v.array(v.object({
+    id: v.string(), state: v.union(v.literal("written"), v.literal("waiting"), v.literal("out"), v.literal("unsure")),
+    reason: v.optional(v.string()), leftOff: v.array(entryTarget), changedSince: v.boolean(), mayRetry: v.boolean(),
+  })),
+  handler: async (ctx, { ids }) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return [];
+    const asPerson = await agentClientOf(ctx) === null;
+    const judge = sightJudge(ctx, [await accessFor(ctx, user)]);
+    const rows = await Promise.all(ids.slice(0, IDS_MAX).map(async (id) => {
+      const streamId = ctx.db.normalizeId("canonEntities", id);
+      const row = streamId && await ctx.db.query("crmEntryWrites").withIndex("by_streamId", (q) => q.eq("streamId", streamId)).unique();
+      if (!row || row.orgId !== user.orgId || !(await judge.entity(await ctx.db.get(row.streamId)))) return [];
+      const state = row.state === "refused" ? "out" as const : row.state === "written" || row.state === "unsure" ? row.state : "waiting" as const;
+      const later = row.state === "written" && row.sentAt !== undefined
+        ? await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", row.streamId)).order("desc").first() : null;
+      return [{
+        id, state, ...(row.reason ? { reason: REASON_TEXT[row.reason] } : {}), leftOff: row.leftOff ?? [],
+        changedSince: Boolean(later && later.observedAt > row.sentAt!),
+        mayRetry: asPerson && (state === "unsure" || (state === "out" && !FINAL.has(row.reason!))) && (row.by === user._id || user.role === "admin"),
+      }];
+    }));
+    return rows.flat();
+  },
+});
+
+/** Try an entry again that is not in HubSpot. One HubSpot never answered for is only looked for again, never sent again. */
+export const tryAgain = mutation({
+  args: { id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    const user = await requireUser(ctx);
+    const streamId = ctx.db.normalizeId("canonEntities", id);
+    const row = streamId && await ctx.db.query("crmEntryWrites").withIndex("by_streamId", (q) => q.eq("streamId", streamId)).unique();
+    const seen = row?.orgId === user.orgId && await sightJudge(ctx, [await accessFor(ctx, user)]).entity(await ctx.db.get(row.streamId));
+    if (!row || !seen) throw new ConvexError("Entry not found");
+    if (await agentClientOf(ctx) || (row.by !== user._id && user.role !== "admin")) throw new ConvexError("Only the person who logged it, or an admin, can try again.");
+    await rerun(ctx, row);
+    return null;
   },
 });

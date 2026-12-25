@@ -458,6 +458,11 @@ function fakeHubspotServe(portal: FakePortal) {
       const archived = url.searchParams.get("archived") === "true";
       return json(page(portal.owners.filter((o) => Boolean(o.archived) === archived).map(({ archived: _, ...o }) => o), url, 100));
     }
+    const owner = /^\/crm\/v3\/owners\/(\w+)$/.exec(path);
+    if (owner && method === "GET") {
+      const found = portal.owners.find((o) => o.id === owner[1] && !o.archived);
+      return found ? json(found) : json({ status: "error", category: "OBJECT_NOT_FOUND" }, 404);
+    }
     if (path === "/crm/v3/pipelines/deals") return json({ results: portal.pipelines });
     const props = /^\/crm\/v3\/properties\/(\w+)$/.exec(path);
     if (props) return json({ results: portal.properties[props[1]] ?? [] });

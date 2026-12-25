@@ -78,7 +78,7 @@ async function followLink(
       if (!open) values.outcome = "scheduled";
     }
     if (Object.keys(values).length) {
-      const result = await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: link.meetingStreamId, values });
+      const result = await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: link.meetingStreamId, values }, { byHand: true }); // Only when it is and whether it was called off, as the member's own calendar has it.
       if (result.status === "invalid" || result.status === "conflict") return "skipped";
     }
   }

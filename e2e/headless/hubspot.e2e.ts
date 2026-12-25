@@ -223,6 +223,46 @@ test("Connecting HubSpot brings in who was already spoken to, once, and each syn
   assert.deepEqual(writes, [], "nothing is written to HubSpot");
 });
 
+test("A note logged in Canon is in HubSpot once when an admin allowed it, also after a lost answer and a sync", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const company = `91${id}`;
+  await canon.twins.reset({ hubspot: { portalId: Number(id.slice(-9)), companies: [{ id: company, properties: { name: `Entry Co ${id}`, domain: `entry-${id}.example` } }] } });
+  // With Salesforce connected too, HubSpot could copy it there, and the switch stays off.
+  if ((await canon.salesforce.connection())?.isActive) await canon.salesforce.disconnect();
+  const connectedAt = Date.now();
+  await canon.hubspot.connectWithToken(`twin:${id}`);
+  await canon.historyIn("hubspot", connectedAt);
+  const account = await canon.eventually("the company", async () => (await canon.crm.findAccounts(`Entry Co ${id}`))[0], 90_000);
+  const log = async (body: string) => (await canon.client.action(api.activityTargets.logScoped, { object: "note", values: { body }, targets: [{ object: "account", id: account.id }] })).streamId as string;
+  const creates = async () => (await canon.twins.calls("hubspot")).filter((c) => c.method === "POST" && c.path === "/crm/v3/objects/notes").length;
+  const status = async (note: string) => (await canon.client.query(api.crmEntries.statuses, { ids: [note] }))[0]?.state;
+  const written = (note: string) => canon.eventually("the note in HubSpot", async () => (await status(note)) === "written", 150_000);
+
+  const before = await log("Logged before");
+  await canon.client.action(api.crmEntryActions.save, { kinds: ["note"] });
+  try {
+    const first = await log("Budget approved");
+    await written(first);
+    await canon.twins.injectFault({ service: "hubspot", method: "POST", path: "/crm/v3/objects/notes", status: 502, after: true, remaining: 1 });
+    const second = await log("Its answer is lost");
+    await written(second);
+    assert.equal(await creates(), 2, "one request each");
+    const { notes } = await canon.twins.state("hubspot");
+    assert.deepEqual(notes.map((n: { properties: Record<string, string> }) => n.properties.hs_note_body.split("<br>")[0]).sort(), ["Budget approved", "Its answer is lost"]);
+    const since = Date.now();
+    await canon.hubspot.syncAll();
+    await canon.historyIn("hubspot", since);
+    assert.deepEqual((await canon.crm.timeline("account", account.id)).filter((a) => a.kind === "note").map((a) => a.id).sort(), [before, first, second].sort(), "reading them back adds nothing");
+    assert.equal(await status(before), undefined);
+  } finally {
+    await canon.twins.clearFaults();
+    await canon.client.mutation(api.crmEntries.turnOff, {});
+  }
+  await log("After it was turned off");
+  assert.equal(await creates(), 2);
+});
+
 test("HubSpot OAuth 2.0 connect flow exchanges code against twin and rejects reused state/code", { timeout: 120_000 }, async () => {
   const canon = createDriver();
   const id = runId();

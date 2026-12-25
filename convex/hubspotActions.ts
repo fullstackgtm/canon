@@ -56,7 +56,8 @@ const HS_SCOPES = [
 /**
  * Asked for as optional scopes (CP12): the portal import reads logged emails (`sales-email-read`) and note
  * attachments (`files`) with them, and skips those, saying so on the import screen, when the app or the token
- * lacks them. Calls, meetings, notes and tasks read under the contacts scope above. Each must also be added to the
+ * lacks them. Calls, meetings, notes and tasks read under the contacts scope above, and calls, notes and meetings
+ * are written under its write scope (crmEntryActions.ts). Each must also be added to the
  * HubSpot app's optional scopes, a step in HubSpot's developer portal.
  */
 const HS_OPTIONAL_SCOPES = ["sales-email-read", "files"];

@@ -297,6 +297,8 @@ export const ARCHIVE_TABLES = {
   agentTurns: child("agents", "agentId", "by_agentId_and_createdAt"),
   agentGrants: secret("a grant's signature is an HMAC under this deployment's key over its own id"),
   agentGrantApprovals: secret("each approval's digest binds it to its grant's signature"),
+  crmEntryGrants: secret("an approval's signature is an HMAC under this deployment's key over its own id"),
+  crmEntryWrites: local("what this deployment sent to its connected CRM; the CRM's id of an entry moves with canonExternalIds"),
   researchAgents: data("by_orgId_and_slug"),
   piPrototypeLeases: local(),
   piPrototypeCommits: local(),

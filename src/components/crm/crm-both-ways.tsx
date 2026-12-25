@@ -1,6 +1,11 @@
+"use client";
+
 import Link from "next/link";
+import { api } from "../../../convex/_generated/api";
 import { CRM_NAME } from "@/components/records/crm-note";
+import { and, entriesOf } from "./stays-in-canon";
 import { Panel } from "@/components/salesforce-sync/ui";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 
 const WORDS = {
   hubspot: { records: "Companies, contacts, deals and their owners", deals: "deals", people: "contacts", plan: ", such as one that fills empty fields or corrects an owner," },
@@ -10,6 +15,8 @@ const WORDS = {
 /** What a connected CRM and Canon give each other: what comes in, what stays here, and what is written there. */
 export function CrmBothWays({ provider }: { provider: "hubspot" | "salesforce" }) {
   const crm = CRM_NAME[provider];
+  const writes = useOptionalQuery(api.crmEntries.keptFrom, {})?.find((c) => c.crm === provider)?.writes ?? [];
+  const stays = and.format([...entriesOf(writes, false), "tasks"]);
   const { records, deals, people, plan } = WORDS[provider];
   return (
     <Panel title="What goes where" testId="crm-both-ways">
@@ -21,13 +28,13 @@ export function CrmBothWays({ provider }: { provider: "hubspot" | "salesforce" }
         <div>
           <dt className="font-medium">Stays in Canon</dt>
           <dd className="mt-1 text-muted-foreground">
-            Calls, notes, meetings and tasks you log here. New companies, {people} and {deals}, stage changes and other edits. {crm} doesn’t get them, so colleagues who work there won’t see them.
+            {stays[0].toUpperCase() + stays.slice(1)} you log here. New companies, {people} and {deals}, stage changes and other edits. {crm} doesn’t get them, so colleagues who work there won’t see them.
           </dd>
         </div>
         <div>
           <dt className="font-medium">Written to {crm}</dt>
           <dd className="mt-1 text-muted-foreground">
-            Only what someone approves: <Link className="underline hover:text-foreground" href="/dashboard/patch-plans">a plan</Link>{plan} or <Link className="underline hover:text-foreground" href="/dashboard/canon-fields">a Canon field</Link> written to its columns.
+            Only what someone approves: {writes.length > 0 && <>the {and.format(entriesOf(writes, true))} people log here, as an admin allowed below; </>} <Link className="underline hover:text-foreground" href="/dashboard/patch-plans">a plan</Link>{plan} or <Link className="underline hover:text-foreground" href="/dashboard/canon-fields">a Canon field</Link> written to its columns.
           </dd>
         </div>
       </dl>

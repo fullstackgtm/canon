@@ -32,6 +32,7 @@ import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
 import { historyRead } from "./lib/crmHistory";
+import { entryKind, entryReason, entryTarget } from "./lib/crmEntries";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
@@ -5046,6 +5047,56 @@ export default defineSchema({
     revokedAt: v.optional(v.number()),
     revokedBy: v.optional(v.id("users")),
   }).index("by_agentId", ["agentId"]),
+
+  // An admin's standing approval to write the calls, notes and meetings people log here to one HubSpot account
+  // (docs/crm-activity-writeback.md). `signature` is HMAC-SHA256 over the exact terms. Revoked ones are kept for the record.
+  crmEntryGrants: defineTable({
+    orgId: v.id("organizations"),
+    provider: v.literal("hubspot"),
+    portal: v.string(),
+    kinds: v.array(entryKind),
+    wording: v.number(),
+    signature: v.string(),
+    // The approval this one changed while it still held. Entries waiting under that one go on, if their kind is in both.
+    continues: v.optional(v.id("crmEntryGrants")),
+    createdBy: v.id("users"),
+    createdAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedBy: v.optional(v.id("users")),
+  }).index("by_orgId", ["orgId"]),
+
+  // One entry a person logged while such an approval was on, and whether it is in HubSpot. It never holds the entry's text.
+  crmEntryWrites: defineTable({
+    orgId: v.id("organizations"),
+    streamId: v.id("canonEntities"),
+    kind: entryKind,
+    // What the entry carries into HubSpot, to be found there again.
+    ref: v.string(),
+    by: v.id("users"),
+    // Changed since by something other than a person's own edit, under their name.
+    notAllTheirs: v.optional(v.boolean()),
+    state: v.union(v.literal("waiting"), v.literal("sending"), v.literal("checking"), v.literal("unsure"), v.literal("written"), v.literal("refused")),
+    reason: v.optional(entryReason),
+    // Not sent before this.
+    dueAt: v.number(),
+    // Tries that sent nothing, and looks for an answer that never came.
+    tries: v.number(),
+    // Raised with each change of state: only the latest scheduled step acts.
+    tick: v.number(),
+    // The approval it was put in line under, then the one it was claimed under.
+    grantId: v.id("crmEntryGrants"),
+    // The one request: when it was claimed, for which account, and what binds its content to the approval.
+    sentAt: v.optional(v.number()),
+    portal: v.optional(v.string()),
+    digest: v.optional(v.string()),
+    hubspotId: v.optional(v.string()),
+    // What it is about that HubSpot does not have.
+    leftOff: v.optional(v.array(entryTarget)),
+    createdAt: v.number(),
+  })
+    .index("by_streamId", ["streamId"])
+    .index("by_orgId_and_ref", ["orgId", "ref"])
+    .index("by_orgId_and_kind_and_hubspotId", ["orgId", "kind", "hubspotId"]),
 
   // One proposal batch approved under a grant: the plan's hash and the digest binding it to the
   // grant's signature. Its facts are decided `grant:<grantId>`; `factCount` feeds the daily cap.
