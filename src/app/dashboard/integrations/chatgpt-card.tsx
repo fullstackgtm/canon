@@ -131,14 +131,25 @@ export function ChatgptConnect() {
                 <span>{status.error}</span>
               </div>
             )}
-            <button
-              onClick={() => void connect()}
-              disabled={busy}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {status.status === "error" ? "Reconnect ChatGPT" : "Connect ChatGPT"}
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => void connect()}
+                disabled={busy}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {status.status === "error" ? "Reconnect ChatGPT" : "Connect ChatGPT"}
+              </button>
+              {status.status === "error" && (
+                <button
+                  onClick={() => void signOut()}
+                  disabled={busy}
+                  className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

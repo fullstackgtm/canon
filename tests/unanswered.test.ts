@@ -91,6 +91,26 @@ test("putting someone off or being done holds, is the member's alone, and lasts 
   assert.deepEqual(w.db.rows("unansweredEmails").map((r) => r.contactId), ["later", "fresh"]);
 });
 
+test("an email whose mailbox Canon could not read since is not called silent", async () => {
+  const w = await workspace();
+  await w.send("silent");
+  const stop = { orgId: w.orgId, userId: "users:ada", kind: "mailbox", ref: "emailAccounts:a", address: "ada@acme.example", since: Date.now() - DAY, openedAt: Date.now() - DAY };
+  const id = await w.db.insert("connectionStops", stop);
+  const unread = async () => (await w.listed() as unknown as Array<{ unread: { address: string; until: number | null } | null }>)[0].unread;
+  assert.deepEqual([(await unread())?.address, (await unread())?.until], ["ada@acme.example", null]);
+  // It works again: the days it missed count until they are read, and only for an email sent before they ended.
+  await w.db.patch(id, { endedAt: Date.now(), missed: { from: stop.since, to: Date.now() - 1 } });
+  assert.equal(typeof (await unread())?.until, "number");
+  await w.db.patch(id, { missed: { from: Date.now() - 9 * DAY, to: Date.now() - 8 * DAY } });
+  assert.equal(await unread(), null);
+  // Days given up on count too, seen or not.
+  await w.db.patch(id, { missed: undefined, lost: [{ from: stop.since, to: Date.now() - 1, seen: true }] });
+  assert.equal(typeof (await unread())?.until, "number");
+  // Another mailbox of theirs holds no answer to it.
+  await w.db.patch(id, { endedAt: undefined, missed: undefined, lost: undefined, ref: "emailAccounts:other" });
+  assert.equal(await unread(), null);
+});
+
 test("a second email joins a thread only from the same mailbox, to the same address, under its subject", async () => {
   const w = await workspace();
   const after = await w.send("silent");

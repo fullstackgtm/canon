@@ -29,8 +29,8 @@ export type AttachedFile = { id: Id<"emailFiles">; name: string; bytes: number }
 export type UnconfirmedEmail = { sendId: Id<"emailSends">; contactId: string; to: string; subject: string; at: number; cc: string[]; files: string[] };
 export type DealEmails = {
   log: LoggedObservation[];
-  /** What came of the newest ones, by their key. */
-  answers: Record<string, "answered" | "failed" | "waiting">;
+  /** What came of the newest ones, by their key. `unread`: Canon has not read all mail that could answer it. */
+  answers: Record<string, "answered" | "failed" | "waiting" | "unread">;
 };
 const NONE: DealEmails = { log: [], answers: {} };
 
@@ -49,8 +49,8 @@ async function forDealAs(ctx: QueryCtx, user: Doc<"users">, dealId: string, admi
     const { event, key } = o.body;
     value.log.push({ seq: o.seq, observedAt: o.observedAt, body: o.body, ...(o.occurredAt === undefined ? {} : { occurredAt: o.occurredAt }) });
     if (value.log.length > ANSWERS_READ) continue;
-    const { silence } = await silenceOf(ctx, { orgId, userId: event.userId, contactId, key, at: o.occurredAt ?? o.observedAt, subject: event.subject });
-    value.answers[key] = silence.answered ? "answered" : silence.failed ? "failed" : "waiting";
+    const { silence, unread } = await silenceOf(ctx, { orgId, userId: event.userId, contactId, key, at: o.occurredAt ?? o.observedAt, subject: event.subject });
+    value.answers[key] = silence.answered ? "answered" : silence.failed ? "failed" : unread ? "unread" : "waiting";
   }
   return { pending: judge.pending, value };
 }

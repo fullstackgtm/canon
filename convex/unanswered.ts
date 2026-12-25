@@ -22,6 +22,7 @@ import { SILENT_DAYS } from "./lib/email/silence";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { didNotHappen } from "./lib/plays/model";
+import { unreadMail, type Unread } from "./lib/connectionStops";
 import { awaitAnswer, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { markOnboardingStep } from "./onboarding";
@@ -46,6 +47,8 @@ type Email = {
   failed: boolean;
   /** Their auto-reply said they are back on this day (YYYY-MM-DD). */
   backOn: string | null;
+  /** The mailbox it went out of has mail Canon has not read, so an answer may be there: since when, and until when (null: still). */
+  unread: Unread | null;
 };
 export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "phone" | "personMayCall" | "deals"> & {
   /** They have an address other than the one that failed. */
@@ -56,17 +59,22 @@ export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedTh
 export type LastEmail = Email & { /** "" for one sent from the mailbox itself, whose text Canon has only when it reads that mailbox. */ body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
 
 /**
- * Each email that waits and when Home may bring it up, and nothing else, so a page notices one sent, put off or done.
+ * Each email that waits, when Home may bring it up and the mail Canon has not read since, and nothing else, so a page
+ * notices one sent, put off or done, and a mailbox that stopped or was caught up on.
  * The page compares the times itself: a query runs again when its data changes, not when time passes. Who they are
  * comes from forHome, with the caller's access as it is then.
  */
 export const waiting = query({
   args: {},
-  handler: async (ctx): Promise<Array<{ id: Id<"unansweredEmails">; showAt: number }>> => {
+  handler: async (ctx): Promise<Array<{ id: Id<"unansweredEmails">; showAt: number; unread: string | null }>> => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
-    return (await waitingRows(ctx, user.orgId, userId as Id<"users">, Date.now()).take(WAITING_READ)).map((r) => ({ id: r._id, showAt: r.showAt }));
+    const unread = await unreadMail(ctx, user.orgId, userId as Id<"users">);
+    return (await waitingRows(ctx, user.orgId, userId as Id<"users">, Date.now()).take(WAITING_READ)).map((r) => {
+      const gap = unread({ sentAt: r.at, accountId: null });
+      return { id: r._id, showAt: r.showAt, unread: gap && `${gap.from}-${gap.until ?? ""}` };
+    });
   },
 });
 
@@ -83,6 +91,7 @@ export const everSent = query({
 
 const emailV = v.object({
   id: v.id("unansweredEmails"), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
+  unread: v.union(v.null(), v.object({ address: v.string(), from: v.number(), until: v.union(v.number(), v.null()) })),
 });
 
 export const unanswered = internalQuery({
@@ -94,7 +103,7 @@ export const unanswered = internalQuery({
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
     return (await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map((e) => ({
-      id: e.row._id, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to,
+      id: e.row._id, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to, unread: e.unread,
     }));
   },
 });
@@ -186,7 +195,7 @@ export const lastOf = internalQuery({
     // The text of one sent from the mailbox itself is there only when conversation intake read it.
     const read = email.body ? undefined : (await readableTexts(ctx, access, user.orgId, [row.key]))[row.key];
     return {
-      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to,
+      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
       sent: send ? { id: send._id, accountId: send.accountId } : null,
     };
   },

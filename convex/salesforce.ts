@@ -22,6 +22,7 @@ import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { crmCreatedAt } from "./lib/crmCreatedAt";
 import { connectHistory } from "./lib/crmHistory";
 import { NOT_WRITTEN, SYNC_STAMP_MS, syncFingerprint, unchangedRow } from "./lib/syncUnchanged";
+import { forget, restored } from "./lib/connectionStops";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
 const PROVIDER = "salesforce";
@@ -192,6 +193,7 @@ export const storeTokens = internalMutation({
         ...patch, syncConfig,
         ...(!args.externalOrgId || args.externalOrgId !== existing.externalOrgId ? { syncCursors: undefined } : {}),
       });
+      await restored(ctx, existing._id);
       await ctx.scheduler.runAfter(0, internal.salesforceActions.syncAllInternal, {
         orgId: args.orgId,
         trigger: "oauth",
@@ -233,6 +235,7 @@ export const updateTokens = internalMutation({
       updates.refreshToken = await encryptForStorage(args.refreshToken);
     }
     await ctx.db.patch(args.integrationId, updates);
+    await restored(ctx, args.integrationId);
   },
 });
 
@@ -278,6 +281,7 @@ export const updateSyncStatus = internalMutation({
     }
 
     await ctx.db.patch(integration._id, updates);
+    if (args.status === "success" || args.status === "partial") await restored(ctx, integration._id);
   },
 });
 
@@ -356,6 +360,7 @@ export const disconnect = mutation({
 
     if (!integration) throw new ConvexError("No Salesforce integration found");
     await ctx.db.delete(integration._id);
+    await forget(ctx, integration._id);
   },
 });
 

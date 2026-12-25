@@ -16,6 +16,7 @@ export const runScheduledSyncs = internalAction({
         orgId: any;
         provider: "hubspot" | "salesforce" | "gong" | "chorus" | "fathom" | "avoma" | "granola";
       }>;
+      stranded: Array<{ integrationId: any; tokenExpiresAt?: number }>;
       continueCursor: string;
       isDone: boolean;
     };
@@ -29,6 +30,8 @@ export const runScheduledSyncs = internalAction({
         internal.integrations.listDueForScheduledSync,
         { now: Date.now(), cursor, numItems: SYNC_SCAN_PAGE },
       );
+
+      for (const connection of page.stranded) await ctx.runMutation(internal.connectionStops.crmStopped, connection);
 
       // Each sync is its own scheduled action: one org's slow or failing sync
       // neither eats this cron's time limit nor stops the orgs after it.

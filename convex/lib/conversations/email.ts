@@ -106,7 +106,7 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   const out = from.email === me || role === "sent" || folders.some((f) => f.includes("SENT"));
   return {
     emailId: emailId.slice(0, 300),
-    messageId: bareMessageId(str(r.message_id) ?? emailId).slice(0, 300),
+    messageId: bareMessageId(str(r.message_id) ?? headerIds(headers.get("message-id"))[0] ?? emailId).slice(0, 300),
     threadId: str(r.thread_id)?.slice(0, 300) ?? null,
     inReplyTo: ((id) => (id ? bareMessageId(id).slice(0, 300) : null))(str(rec(r.in_reply_to).message_id) ?? headerIds(headers.get("in-reply-to"))[0]),
     references: ((ids) => (ids.length > 50 ? [ids[0], ...ids.slice(-49)] : ids))(headerIds(headers.get("references"))),
@@ -155,6 +155,12 @@ export function mailEventOf(body: unknown): { accountId: string; emailId: string
   const emailId = str(b.email_id) ?? str(b.id);
   return accountId && emailId ? { accountId, emailId } : null;
 }
+
+/** A listed email as its webhook would have told it. A list may name an email, and the one it answers, in other fields. */
+export const webhookEventOf = (raw: unknown, mail: IntakeMail, accountId: string) => ({
+  ...rec(raw), event: mail.direction === "in" ? "mail_received" : "mail_sent", account_id: accountId,
+  message_id: mail.messageId, in_reply_to: mail.inReplyTo ? { message_id: mail.inReplyTo } : null,
+});
 
 /** An email sent from a linked inbox, as its `mail_sent` webhook tells it: who and what, never the text. */
 export type SentMail = {

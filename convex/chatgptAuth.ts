@@ -5,6 +5,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
+import { forget, restored, stopOf, stopped } from "./lib/connectionStops";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 
 /**
@@ -67,6 +68,7 @@ export const disconnect = mutation({
     const user = await requireUser(ctx);
     const row = await rowFor(ctx, user._id);
     if (row) await ctx.db.delete(row._id);
+    await forget(ctx, user._id);
     return null;
   },
 });
@@ -106,7 +108,11 @@ export const expirePending = internalMutation({
   handler: async (ctx, { userId, expectedUserCode }) => {
     const row = await rowFor(ctx, userId);
     if (row?.status === "pending" && row.userCode === expectedUserCode && (row.deviceExpiresAt ?? 0) <= Date.now()) {
-      await ctx.db.delete(row._id);
+      // A plan that stopped is still stopped, and its owner can still disconnect it.
+      const stop = await stopOf(ctx, userId);
+      if (stop && stop.endedAt === undefined) {
+        await ctx.db.replace(row._id, { userId, status: "error", error: "The sign-in code ran out. Start again.", updatedAt: Date.now() });
+      } else await ctx.db.delete(row._id);
     }
     return null;
   },
@@ -134,6 +140,7 @@ export const saveConnected = internalMutation({
     if (!row || row.status !== "pending" || row.userCode !== expectedUserCode) return false;
     const now = Date.now();
     await ctx.db.replace(row._id, { userId, status: "connected", ...fields, connectedAt: now, updatedAt: now });
+    await restored(ctx, userId);
     // What was read from their messages while there was no plan to look through it.
     await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId });
     return true;
@@ -151,6 +158,32 @@ export const saveRefreshed = internalMutation({
     if (!row || row.status !== "connected" || row.refreshToken !== expectedRefreshToken) return false;
     await ctx.db.patch(row._id, { ...fields, updatedAt: Date.now() });
     return true;
+  },
+});
+
+/** ChatGPT refused a session that had time left: treat it as run out, so the next use refreshes it or finds it is dead. */
+export const expireSession = internalMutation({
+  args: { userId: v.id("users"), expectedRefreshToken: v.string() },
+  handler: async (ctx, { userId, expectedRefreshToken }) => {
+    const row = await rowFor(ctx, userId);
+    if (row?.status !== "connected" || row.refreshToken !== expectedRefreshToken || row.accessTokenExpiresAt === 0) return false;
+    await ctx.db.patch(row._id, { accessTokenExpiresAt: 0 });
+    return true;
+  },
+});
+
+async function planStopped(ctx: MutationCtx, userId: Id<"users">, since: number) {
+  const user = await ctx.db.get(userId);
+  if (user) await stopped(ctx, { orgId: user.orgId, userId, kind: "chatgpt", ref: userId }, { since });
+}
+
+/** Plans that stopped before Canon told anyone of it. A sign-in that was never finished is not one. */
+export const sweepStopped = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    for (const row of await ctx.db.query("chatgptAuth").withIndex("by_status", (q) => q.eq("status", "error")).take(500)) {
+      if (row.error?.startsWith("ChatGPT session can no longer be refreshed")) await planStopped(ctx, row.userId, row.updatedAt);
+    }
   },
 });
 
@@ -174,6 +207,8 @@ export const markError = internalMutation({
       error: args.error.slice(0, 300),
       updatedAt: Date.now(),
     });
+    // A sign-in that failed half way is on the person's screen; a plan that worked and stopped is not.
+    if (row.status === "connected") await planStopped(ctx, args.userId, Date.now());
     return null;
   },
 });

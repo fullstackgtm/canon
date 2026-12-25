@@ -9,7 +9,7 @@
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { readReceived } from "./lib/email/replies";
 import { internal } from "./_generated/api";
@@ -17,6 +17,8 @@ import type { Id } from "./_generated/dataModel";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
+import { intakeMailOf, sentMailOf, webhookEventOf } from "./lib/conversations/email";
+import { emailReplyOf } from "./lib/linkedin/inbound";
 import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
@@ -240,34 +242,95 @@ export const draftToContact = action({
  * ChatGPT plan; a deal's play reads a real reply. Anyone else's mail is ignored here; conversation intake
  * (conversationActions.ingestEmail) reads it, with its text, for an inbox whose owner opted in.
  */
-export const receive = internalAction({
-  args: {
-    unipileAccountId: v.string(), from: v.string(), subject: v.string(), body: v.optional(v.string()), inReplyTo: v.optional(v.string()),
-    messageId: v.string(), at: v.optional(v.number()),
-  },
-  handler: async (ctx, args): Promise<boolean> => {
-    const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: args.unipileAccountId });
-    if (!inbox) return false;
-    const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: inbox.orgId, userId: inbox.userId });
-    if (!owner) return false;
-    const read = readReceived({ from: args.from, subject: args.subject, body: args.body ?? "", inbox: inbox.address, now: Date.now() });
-    const address = read.kind === "bounce" ? read.bounce.recipient : args.from;
-    if (!address) return false;
-    // Read as the inbox's owner (CP14): mail about someone they can't see stays unlogged.
-    const rows = (await principalClient(ctx, inbox.orgId, [owner.access]).listRegister(inbox.orgId, "contact", {
-      filter: [{ field: "email", op: "eq", value: address }], limit: 2,
-    })).rows;
-    if (rows.length !== 1) return false;
-    const cls = read.kind !== "reply" ? null
-      : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
-    return ctx.runMutation(internal.emailAccounts.logReceived, {
-      orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
-      subject: args.subject, messageId: args.messageId, at: args.at ?? Date.now(),
-      reply: read.kind,
-      ...(cls ? { class: cls } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
-      ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
-      ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
-    });
+const received = {
+  unipileAccountId: v.string(), from: v.string(), subject: v.string(), body: v.optional(v.string()), inReplyTo: v.optional(v.string()),
+  messageId: v.string(), at: v.optional(v.number()),
+};
+export const receive = internalAction({ args: received, handler: (ctx, args): Promise<boolean> => receiveMail(ctx, args) });
+
+async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>): Promise<boolean> {
+  const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: args.unipileAccountId });
+  if (!inbox) return false;
+  const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: inbox.orgId, userId: inbox.userId });
+  if (!owner) return false;
+  const read = readReceived({ from: args.from, subject: args.subject, body: args.body ?? "", inbox: inbox.address, now: Date.now() });
+  const address = read.kind === "bounce" ? read.bounce.recipient : args.from;
+  if (!address) return false;
+  // Read as the inbox's owner (CP14): mail about someone they can't see stays unlogged.
+  const rows = (await principalClient(ctx, inbox.orgId, [owner.access]).listRegister(inbox.orgId, "contact", {
+    filter: [{ field: "email", op: "eq", value: address }], limit: 2,
+  })).rows;
+  if (rows.length !== 1) return false;
+  if (await ctx.runQuery(internal.emailAccounts.alreadyReceived, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, messageId: args.messageId })) return false;
+  const cls = read.kind !== "reply" ? null
+    : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
+  return ctx.runMutation(internal.emailAccounts.logReceived, {
+    orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
+    subject: args.subject, messageId: args.messageId, at: args.at ?? Date.now(),
+    reply: read.kind,
+    ...(cls ? { class: cls } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
+    ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
+    ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
+  });
+}
+
+/** Mail read per step of a catch-up, and the wait between steps. */
+const CATCH_UP_PAGE = 50;
+const CATCH_UP_GAP_MS = 5_000;
+/** The furthest back a catch-up goes, from the day the mailbox came back. */
+const CATCH_UP_DAYS = 30;
+/** Mail from just before the stop, in case its webhook was the first one lost. */
+const CATCH_UP_OVERLAP_MS = 3_600_000;
+/** The email service fills in its own copy over a while, so the gap is read a second time before it counts as read. */
+const SECOND_PASS_MS = 3_600_000;
+const CATCH_UP_RETRIES_MS = [10 * 60_000, 3_600_000, 6 * 3_600_000];
+
+/**
+ * Read the mail that came and went while a mailbox was stopped (lib/connectionStops.ts `restored`), as `receive` and
+ * `sent` would have read each email then: a buyer its owner answered from the mailbox does not wait on Home. An email
+ * read twice is logged once. What can't be read stays on record as missing.
+ */
+export const catchUp = internalAction({
+  args: { ref: v.string(), endedAt: v.number(), cursor: v.optional(v.string()), second: v.optional(v.boolean()), failures: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<null> => {
+    const { ref, endedAt, failures = 0 } = args;
+    const gap = await ctx.runQuery(internal.connectionStops.gap, { ref, endedAt });
+    if (!gap) return null;
+    const oldest = endedAt - CATCH_UP_DAYS * 86_400_000;
+    const again = (delayMs: number, next: Partial<typeof args>) => ctx.scheduler.runAfter(delayMs, internal.emailActions.catchUp, { ref, endedAt, ...next });
+    const env = unipileEnv();
+    let page: { items: unknown[]; cursor: string | null };
+    try {
+      if (!env || gap.unipileAccountId.startsWith("local-")) throw new Error("No mailbox to read here");
+      page = await createUnipileClient({ ...env, fetchImpl: twinFetch }).listEmails(gap.unipileAccountId, {
+        afterMs: Math.max(gap.from - CATCH_UP_OVERLAP_MS, oldest), limit: CATCH_UP_PAGE, ...(args.cursor ? { cursor: args.cursor } : {}),
+      });
+      for (const raw of page.items) {
+        // Null for drafts, spam and trash.
+        const seen = intakeMailOf(raw, gap.address);
+        if (!seen || seen.at > gap.to) continue;
+        const event = webhookEventOf(raw, seen, gap.unipileAccountId);
+        const out = sentMailOf(event);
+        if (out) await sentMail(ctx, out);
+        const mail = emailReplyOf(event);
+        if (mail) await receiveMail(ctx, {
+          unipileAccountId: gap.unipileAccountId, from: mail.from, subject: mail.subject, body: mail.body, messageId: mail.messageId,
+          ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}), ...(mail.at ? { at: mail.at } : {}),
+        });
+      }
+    } catch (cause) {
+      const retry = env && !gap.unipileAccountId.startsWith("local-") ? CATCH_UP_RETRIES_MS[failures] : undefined;
+      if (retry !== undefined) await again(retry, { cursor: args.cursor, second: args.second, failures: failures + 1 });
+      else {
+        console.warn(`Reading the mail a mailbox missed stopped: ${cause instanceof Error ? cause.message : "unknown error"}`);
+        await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, missingUntil: gap.to });
+      }
+      return null;
+    }
+    if (page.cursor) await again(CATCH_UP_GAP_MS, { cursor: page.cursor, second: args.second });
+    else if (!args.second) await again(SECOND_PASS_MS, { second: true });
+    else await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, ...(gap.from < oldest ? { missingUntil: oldest } : {}) });
+    return null;
   },
 });
 
@@ -277,23 +340,23 @@ export const receive = internalAction({
  * without its text, on each person it was to whom the mailbox's owner can see in Canon, as a received one is. Mail to
  * the team, to more people than a conversation has, and to anyone not in Canon leaves nothing here.
  */
-export const sent = internalAction({
-  args: {
-    accountId: v.string(), messageId: v.string(), inReplyTo: v.union(v.string(), v.null()), subject: v.string(), at: v.number(),
-    to: v.array(v.string()), cc: v.array(v.string()), providerIds: v.array(v.string()),
-  },
-  handler: async (ctx, { accountId, inReplyTo, to, cc, ...mail }): Promise<void> => {
-    const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: accountId });
-    if (!inbox) return;
-    const team = await teamOfOrg(ctx, inbox.orgId);
-    const outside = (list: string[]) => list.filter((email) => email !== inbox.address.toLowerCase() && !isOurSide(team, email));
-    const [addressed, copied] = [outside(to), outside(cc)];
-    if (addressed.length + copied.length > BULK_RECIPIENTS) return;
-    const contacts = await contactsByEmail(ctx, inbox, [...addressed, ...copied]);
-    const people = [...contacts].map(([address, contactId]) => ({ address, contactId, addressed: addressed.includes(address) }));
-    if (!people.length) return;
-    await ctx.runMutation(internal.emailAccounts.logSent, {
-      ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(inReplyTo ? { inReplyTo } : {}),
-    });
-  },
-});
+const sentArgs = {
+  accountId: v.string(), messageId: v.string(), inReplyTo: v.union(v.string(), v.null()), subject: v.string(), at: v.number(),
+  to: v.array(v.string()), cc: v.array(v.string()), providerIds: v.array(v.string()),
+};
+export const sent = internalAction({ args: sentArgs, handler: (ctx, args): Promise<void> => sentMail(ctx, args) });
+
+async function sentMail(ctx: ActionCtx, { accountId, inReplyTo, to, cc, ...mail }: ObjectType<typeof sentArgs>): Promise<void> {
+  const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: accountId });
+  if (!inbox) return;
+  const team = await teamOfOrg(ctx, inbox.orgId);
+  const outside = (list: string[]) => list.filter((email) => email !== inbox.address.toLowerCase() && !isOurSide(team, email));
+  const [addressed, copied] = [outside(to), outside(cc)];
+  if (addressed.length + copied.length > BULK_RECIPIENTS) return;
+  const contacts = await contactsByEmail(ctx, inbox, [...addressed, ...copied]);
+  const people = [...contacts].map(([address, contactId]) => ({ address, contactId, addressed: addressed.includes(address) }));
+  if (!people.length) return;
+  await ctx.runMutation(internal.emailAccounts.logSent, {
+    ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(inReplyTo ? { inReplyTo } : {}),
+  });
+}

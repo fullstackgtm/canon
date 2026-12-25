@@ -134,6 +134,8 @@ export type LlmCallOptions = {
   chatgptBaseUrl?: string;
   chatgptReasoningEffort?: "low";
   chatgptSignal?: AbortSignal;
+  /** Called when ChatGPT answers 401, before the call fails. */
+  onChatgptRefused?: () => Promise<void>;
   claudeCode?: { userId: string; baseUrl: string; serviceToken: string };
   claudeCodeSignal?: AbortSignal;
   /** Optional OpenAI-compatible streaming telemetry. Raw reasoning text is
@@ -683,7 +685,7 @@ async function chatgptToolCall(
     const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
     throw new Error(`Cannot reach ${new URL(url).hostname}${cause}. Check network access.`);
   }
-  if (!response.ok) throw chatgptApiError(response);
+  if (!response.ok) throw await chatgptRefusal(response, options);
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
   try {
     const argumentsJson = await readChatgptFunctionArguments(response.body, toolName, count);
@@ -733,7 +735,7 @@ async function searchChatgpt(query: string, model: string, options: LlmCallOptio
       stream: true,
     }),
   });
-  if (!response.ok) throw chatgptApiError(response);
+  if (!response.ok) throw await chatgptRefusal(response, options);
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
   return readChatgptSearchHits(response.body, count);
 }
@@ -788,6 +790,12 @@ export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Arr
     }
   }
   return done || deltas;
+}
+
+async function chatgptRefusal(response: Response, options: LlmCallOptions): Promise<Error> {
+  // The caller hears why the call failed even when the follow-up fails too.
+  if (response.status === 401) await options.onChatgptRefused?.().catch(() => {});
+  return chatgptApiError(response);
 }
 
 function chatgptApiError(response: Response): Error {

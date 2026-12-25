@@ -17,6 +17,7 @@ import { chipProgress, OBJECT_LABEL, SyncObjectBars } from "./sync-object-bars";
 import { runCount, sharedDomainNote, SyncResult } from "./sync-result";
 import { useIntegrationAvailable } from "@/components/integration-gate";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { safeHttpUrl } from "@/lib/safeUrl";
 
 export type CrmProvider = "hubspot" | "salesforce";
@@ -236,8 +237,16 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
   );
 }
 
-/** HubSpot isn't connected yet: OAuth, or a private-app token. */
-export function HubspotConnectPanel() {
+/** The CRM no longer lets Canon in, for someone who can fix that; undefined while it does. */
+export const useStopped = (provider: CrmProvider) => useOptionalQuery(api.connectionStops.open, {})?.find((stop) => stop.kind === provider && stop.canFix);
+
+/** What a stopped CRM needs, above the ways to connect it. */
+function SignInAgain({ provider, since }: { provider: CrmProvider; since: number }) {
+  return <p role="alert" className="mb-4 text-sm">{NAME[provider]} no longer lets Canon in. Changes made there since {new Date(since).toLocaleDateString(undefined, { month: "short", day: "numeric" })} may be missing here. Connect again and Canon brings them in; nothing here is lost.</p>;
+}
+
+/** HubSpot isn't connected yet, or stopped (`since`): OAuth, or a private-app token. */
+export function HubspotConnectPanel({ since }: { since?: number }) {
   const getAuthUrl = useAction(api.hubspotActions.getAuthUrl);
   const connectWithToken = useAction(api.hubspotActions.connectWithToken);
   const [token, setToken] = useState("");
@@ -255,14 +264,15 @@ export function HubspotConnectPanel() {
   }
 
   return (
-    <Panel title="Connect" testId="hubspot-connect">
+    <Panel title={since ? "Sign in again" : "Connect"} testId="hubspot-connect">
+      {since && <SignInAgain provider="hubspot" since={since} />}
       <button
         onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
         disabled={busy !== null}
         className={primary}
       >
         {busy === "oauth" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
-        Connect HubSpot
+        {since ? "Sign in to HubSpot" : "Connect HubSpot"}
       </button>
       <form
         className="mt-4 space-y-2 border-t border-border/70 pt-4"
@@ -299,8 +309,8 @@ export function HubspotConnectPanel() {
   );
 }
 
-/** Salesforce isn't connected yet: the workspace's own app key (client-credentials flow), or OAuth when this deployment has an app. */
-export function SalesforceConnectPanel() {
+/** Salesforce isn't connected yet, or stopped (`since`): the workspace's own app key (client-credentials flow), or OAuth when this deployment has an app. */
+export function SalesforceConnectPanel({ since }: { since?: number }) {
   const oauthAvailable = useIntegrationAvailable("salesforce");
   const getAuthUrl = useAction(api.salesforceActions.getAuthUrl);
   const connectWithKey = useAction(api.salesforceActions.connectWithClientCredentials);
@@ -325,7 +335,8 @@ export function SalesforceConnectPanel() {
   }
 
   return (
-    <Panel title="Connect" testId="sf-connect">
+    <Panel title={since ? "Sign in again" : "Connect"} testId="sf-connect">
+      {since && <SignInAgain provider="salesforce" since={since} />}
       {oauthAvailable && (
         <button
           onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
@@ -333,7 +344,7 @@ export function SalesforceConnectPanel() {
           className={cn(primary, "mb-4")}
         >
           {busy === "oauth" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
-          Connect Salesforce
+          {since ? "Sign in to Salesforce" : "Connect Salesforce"}
         </button>
       )}
       <form

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Clock, Phone } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { HomeUnanswered } from "../../../convex/unanswered";
+import type { Unread } from "../../../convex/lib/connectionStops";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
 import { PhoneLink } from "@/components/records/fields";
 import { RecordLink } from "@/components/records/record-context";
@@ -42,10 +43,20 @@ export function useUnanswered(): UnansweredRows {
     return () => clearInterval(timer);
   }, []);
   const waiting = useOptionalQuery(api.unanswered.waiting, {}) ?? [];
-  const ids = waiting.filter((w) => w.showAt <= now).map((w) => w.id);
+  const listed = waiting.filter((w) => w.showAt <= now);
+  const ids = listed.map((w) => w.id);
+  const unread = listed.map((w) => w.unread ?? "").join();
   const rows = useWaitingRows(ids, read, idsOf);
   const { reload } = rows;
   const due = ids.length > 0;
+  // What Canon could not read changed for the same emails: what the rows say about a reply changed with it.
+  const seen = useRef({ ids: "", unread: "" });
+  const key = ids.join();
+  useEffect(() => {
+    const changed = key !== "" && seen.current.ids === key && seen.current.unread !== unread;
+    seen.current = { ids: key, unread };
+    if (changed) void reload();
+  }, [key, unread, reload]);
   useEffect(() => {
     if (!due) return;
     const again = () => { if (document.visibilityState === "visible") void reload(); };
@@ -57,17 +68,23 @@ export function useUnanswered(): UnansweredRows {
 }
 
 /** Who is listed, as Home says it. */
-export const WHO_IS_SILENT = `people you emailed ${SILENT_DAYS} or more days ago with no reply seen, and any whose address failed`;
+export const whoIsSilent = (rows: ReadonlyArray<Pick<HomeUnanswered, "unread">>) => `people you emailed ${SILENT_DAYS} or more days ago ${rows.some((r) => r.unread) ? "whose reply Canon has not seen or could not read" : "with no reply seen"}, and any whose address failed`;
 
 export const sentOn = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** Why Canon can't say that someone is silent: mail it has not read. */
+export const notRead = ({ address, from, until }: Unread) => until === null
+  ? `Canon has not read ${address} since ${sentOn(from)}, so a reply may be waiting there.`
+  : `Canon has not read what reached ${address} ${sentOn(from) === sentOn(until) ? `on ${sentOn(from)}` : `from ${sentOn(from)} to ${sentOn(until)}`}, so a reply may be among it.`;
 
 /** On their own, for someone who has no call list to put them in. */
 export function Unanswered({ unanswered }: { unanswered: UnansweredRows }) {
   if (!unanswered.rows.length && !unanswered.failed) return null;
+  const heading = unanswered.rows.some((r) => r.unread) ? "Replies not seen or not read" : "No reply seen";
   return (
-    <section aria-label="No reply seen" className="min-w-0">
-      <h2 className="text-sm font-medium">No reply seen</h2>
-      <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {WHO_IS_SILENT}.</p>
+    <section aria-label={heading} className="min-w-0">
+      <h2 className="text-sm font-medium">{heading}</h2>
+      <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {whoIsSilent(unanswered.rows)}.</p>
       <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
       {unanswered.rows.length > 0 && <ul className="divide-y divide-border border border-border">
         {unanswered.rows.map((row, i) => <UnansweredRow key={row.id} row={row} onCalendar={unanswered.hold(row, i)} />)}
@@ -94,7 +111,8 @@ export function UnansweredRow({ row, place, onCalendar }: { row: HomeUnanswered;
         </p>
         <p className="break-words">
           {row.failed ? <><span className="text-destructive">Not delivered: their address failed.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
-            : <>You emailed them on {sentOn(row.sentAt)}, no reply seen since: {subject}</>}
+            : row.unread ? <>You emailed them on {sentOn(row.sentAt)}: {subject}. {notRead(row.unread)}</>
+              : <>You emailed them on {sentOn(row.sentAt)}, no reply seen since: {subject}</>}
         </p>
         <p className="break-words text-xs text-muted-foreground">
           {[row.failed ? row.newAddress && "They have another address now." : row.own ? "You sent it from your own mail program, where Canon can’t see an answer. Press Done if they replied." : "Press Done if they answered somewhere else.",

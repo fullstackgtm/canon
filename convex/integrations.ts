@@ -234,12 +234,12 @@ export const listDueForScheduledSync = internalQuery({
       provider: "hubspot" | "salesforce" | "gong" | "chorus" | "fathom" | "avoma" | "granola";
     }> = [];
 
+    const stranded: Array<{ integrationId: Id<"integrations">; tokenExpiresAt?: number }> = [];
     for (const integration of page.page) {
       if (!integration.isActive) continue;
       // Stripe is not a scheduled CRM sync: invoice reads happen through the
       // governed backfill flow (stripeActions), never the sync engine.
       if (!isSynced(integration.provider)) continue;
-      if (integration.provider === "salesforce" && !salesforceCanRefresh(integration)) continue;
       const schedule = integration.syncConfig?.schedule;
       if (!schedule || schedule === "manual") continue;
       const interval = SCHEDULE_MS[schedule];
@@ -249,13 +249,19 @@ export const listDueForScheduledSync = internalQuery({
         continue;
       }
 
+      // This deployment has no Salesforce app to renew the sign-in with: once it runs out, a person has to connect again.
+      if (integration.provider === "salesforce" && !salesforceCanRefresh(integration)) {
+        if ((integration.tokenExpiresAt ?? 0) <= args.now) stranded.push({ integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
+        continue;
+      }
+
       due.push({
         orgId: integration.orgId,
         provider: integration.provider,
       });
     }
 
-    return { due, continueCursor: page.continueCursor, isDone: page.isDone };
+    return { due, stranded, continueCursor: page.continueCursor, isDone: page.isDone };
   },
 });
 

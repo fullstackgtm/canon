@@ -16,7 +16,7 @@ import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history"
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
 import { tomorrow } from "@/components/crm/signals-ui";
-import { Unanswered, UnansweredRow, useUnanswered, WHO_IS_SILENT } from "@/components/crm/unanswered";
+import { Unanswered, UnansweredRow, useUnanswered, whoIsSilent } from "@/components/crm/unanswered";
 import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { PhoneLink } from "@/components/records/fields";
 import { useObjectLabels } from "@/components/records/object-labels";
@@ -125,7 +125,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
         <>
           <p className="mb-2 text-xs text-muted-foreground">
             {replies.rows.length > 0 && `Buyers who replied come first, and stay ${LEAVES}. `}
-            {silent.length > 0 && `${replies.rows.length ? "Then come" : "First come"} ${WHO_IS_SILENT}. `}
+            {silent.length > 0 && `${replies.rows.length ? "Then come" : "First come"} ${whoIsSilent(silent)}. `}
             {list && calls.length > 0 && <>
               {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
                 : `${before ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${before ? "" : " come first"}, then the largest amount for its stage. Ones with a meeting planned, and ones with no number to call, come after.`}
