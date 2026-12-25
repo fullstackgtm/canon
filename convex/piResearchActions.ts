@@ -12,6 +12,7 @@ import { piContextStamp, piFinding, piSpecJson, type PiLanding, type PiNext } fr
 import { fetchPage } from "./researchAgentActions";
 import { resolveLlm } from "./lib/llmResolver";
 import { DEFAULT_MODELS, chatgptWebSearch } from "../engine/src/llm";
+import { loggedModelCall } from "../engine/src/modelCallLog";
 import { makeWebSearch } from "./lib/research/webSearch";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
@@ -138,11 +139,18 @@ export const effect = internalAction({
           models.setProvider(openaiCodexProvider());
           const model = models.getModel("openai-codex", modelId);
           if (!model) throw new ConvexError("The configured ChatGPT model is unavailable in pinned pi-ai");
-          const response = await models.complete(model, {
-            messages: [{ role: "user", content: data.prompt, timestamp: Date.now() }],
-            tools: [{ name: STEP_TOOL, description: "Return the research step.", parameters: JSON.parse(data.schemaJson as string) as Tool["parameters"] }],
-          }, { apiKey: llm.apiKey, signal, transport: "sse", toolChoice: "required", maxTokens: 4096, maxRetryDelayMs: 1000 });
-          if (response.stopReason === "error" || response.stopReason === "aborted") throw new ConvexError("Pi model request failed");
+          const { prompt } = data;
+          const response = await loggedModelCall({ feature: STEP_TOOL, provider: "chatgpt", model: modelId }, async (count) => {
+            const answer = await models.complete(model, {
+              messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+              tools: [{ name: STEP_TOOL, description: "Return the research step.", parameters: JSON.parse(data.schemaJson as string) as Tool["parameters"] }],
+            }, { apiKey: llm.apiKey, signal, transport: "sse", toolChoice: "required", maxTokens: 4096, maxRetryDelayMs: 1000 });
+            // Pi keeps cached tokens out of `input`; the providers count them in.
+            const { input, cacheRead, cacheWrite, output, reasoning } = answer.usage;
+            count({ input_tokens: input + cacheRead + cacheWrite, input_tokens_details: { cached_tokens: cacheRead }, output_tokens: output, output_tokens_details: { reasoning_tokens: reasoning } });
+            if (answer.stopReason === "error" || answer.stopReason === "aborted") throw new ConvexError("Pi model request failed");
+            return answer;
+          });
           const call = response.content.find((part) => part.type === "toolCall" && part.name === STEP_TOOL);
           if (!call || call.type !== "toolCall") throw new ConvexError("Pi model returned no research step");
           result = call.arguments;

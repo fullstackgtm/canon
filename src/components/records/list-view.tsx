@@ -43,7 +43,7 @@ import { useObjectList, type ListedObject, type Save } from "./use-object-list";
 import { DealCreateDialog } from "./deal-create";
 import { useLookupTitles } from "./lookup-field";
 import { dealAmountText, useWorkspaceMoney, type Money } from "./money";
-import { RecordLink, RecordQuickView, useRecordInspection, useRecordsSaved } from "./record-context";
+import { announceDealStage, RecordLink, RecordQuickView, STAGE_FIELDS, useRecordInspection, useRecordsSaved } from "./record-context";
 import { recordHref } from "./record-target";
 export { recordHref } from "./record-target";
 import { ConvertLeadDialog } from "./convert-lead";
@@ -480,6 +480,9 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       const verb = op === "update" ? "Updated" : op === "delete" ? "Archived" : "Restored";
       if (failed) void viewerToast(session).error(`${verb} ${ok} of ${ids.length}. ${[...new Set([...problems, ...out.failed.values()])].slice(0, 3).join(" ")}`);
       else void viewerToast(session).success(`${verb} ${ok} ${ok === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase()}`);
+      // One deal closed from the list is asked about as anywhere else; several are not, and hold today's date.
+      const [only] = ids.length === 1 ? out.results.values() : [];
+      if (object === "deal" && op === "update" && only?.status === "applied" && Object.keys(values ?? {}).some((f) => STAGE_FIELDS.includes(f))) announceDealStage(session, ids[0], only.version);
       // Keep the ones that failed selected, so a retry is one click.
       setSelected(new Set([...out.failed.keys(), ...[...out.results].filter(([, r]) => saveProblem(r)).map(([id]) => id)]));
       refresh = reload(saves);
@@ -512,6 +515,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   async function moveCard(field: string, row: ListRow, key: Scalar | null) {
     return moveBoardCard(session, { object: desc.apiName, register: desc.register, field }, row, key, (out) => {
       if (out.problem) void viewerToast(session).error(`Couldn't move ${row.title || "this record"}. ${out.problem}`);
+      else if (object === "deal" && STAGE_FIELDS.includes(field)) announceDealStage(session, row.id, out.version);
       setBoardSaves((cur) => ({ n: cur.n + 1, saves: out.saves }));
     });
   }

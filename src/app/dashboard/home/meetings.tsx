@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery } from "convex/react";
 import { CalendarPlus, Check, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -10,7 +11,7 @@ import { LogActivity } from "@/components/crm/log-activity";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
 import { NewDeal } from "@/components/crm/new-deal";
 import { tomorrow } from "@/components/crm/signals-ui";
-import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
+import { announceDealStage, announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -230,7 +231,9 @@ function DealNext({ meeting: { person, company, deal } }: { meeting: HomeMeeting
 function DealStage({ deal }: { deal: MeetingDeal }) {
   const session = useViewerSession();
   const write = useTaskWrite();
-  const [now, setNow] = useState({ stage: deal.stage, version: deal.version });
+  // Read live: closing the deal here asks about it, and that can save it again or undo it (deal-closed.tsx).
+  const live = useQuery(api.objects.get, { streamId: deal.id as Id<"canonEntities"> });
+  const now = live ? { stage: typeof live.values.stage === "string" ? live.values.stage : null, version: live.version } : deal;
   const [saving, setSaving] = useState(false);
   const { options, labelOf, may } = useDealStages(now.stage);
   const inStage = Boolean(now.stage) && options.length > 0;
@@ -240,8 +243,8 @@ function DealStage({ deal }: { deal: MeetingDeal }) {
       setSaving(false);
       if (r.status === "invalid") void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       else if (r.status === "applied") {
-        setNow({ stage, version: r.version });
         announceRecordsSaved(session, [{ shard: r.shard, seq: r.seq }]);
+        announceDealStage(session, deal.id, r.version);
         void viewerToast(session).success(`Moved ${deal.name} to ${labelOf(stage)}`);
       } else void viewerToast(session).error(`${deal.name} changed elsewhere. Open it to move its stage.`);
     }, (cause) => { setSaving(false); void viewerToast(session).error(getErrorMessage(cause)); });

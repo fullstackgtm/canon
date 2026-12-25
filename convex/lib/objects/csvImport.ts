@@ -166,7 +166,7 @@ export function parseCsv(text: string): string[][] {
  * the Company column; Notes fill the deal's description. No column maps to a CRM id: an import never links a deal to
  * a CRM record (M16).
  */
-const DEAL_FIELDS = new Set(["name", "amount", "currency", "closeDate", "stage", "dealType", "nextStep", "description"]);
+const DEAL_FIELDS = new Set(["name", "amount", "currency", "closeDate", "stage", "dealType", "nextStep", "lossReason", "description"]);
 /** A field's name in the wizard where it differs from the record's: a deal's description takes a file's notes. */
 const IMPORT_LABELS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>> = { account: {}, contact: {}, deal: { description: "Notes (description)" } };
 

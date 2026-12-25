@@ -64,7 +64,7 @@ const OFFERINGS_SCANNED_MAX = 1000;
 const DEAL_FIELDS: Record<string, (d: Doc<"deals">, access: Access) => unknown> = {
   name: (d) => d.name, amount: (d) => d.amount ?? null, currency: (d) => d.currency, closeDate: (d) => d.closeDate, stage: (d) => d.stage ?? null,
   dealType: (d) => d.dealType, revenueType: (d) => d.revenueType, forecastCategory: (d) => d.forecastCategory ?? null, probability: (d) => d.probability ?? null,
-  isClosed: (d) => d.isClosed, isWon: (d) => d.isWon, closedAt: (d) => d.closedAt ?? null, nextStep: (d) => d.nextStep ?? null, ownerId: (d) => d.primaryRepId ?? null,
+  isClosed: (d) => d.isClosed, isWon: (d) => d.isWon, closedAt: (d) => d.closedAt ?? null, nextStep: (d) => d.nextStep ?? null, lossReason: (d) => d.lossReason ?? null, ownerId: (d) => d.primaryRepId ?? null,
   splits: (d) => d.splitAllocations ?? [], companyId: (d) => d.companyId ?? null,
   products: (d, access) => (permissionOf(access, "lineItem").read && fieldLevel(access, "lineItem", "name") !== "hidden" ? d.lineItemProducts : undefined) ?? d.products ?? [],
   // The company's name is the record service's: a read plan carries the company's id here, and the call's action

@@ -12088,6 +12088,13 @@
             ],
             "title": "Next step"
           },
+          "lossReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Loss reason"
+          },
           "splitAllocations": {
             "type": [
               "array",
@@ -12369,6 +12376,13 @@
               "null"
             ],
             "title": "Next step"
+          },
+          "lossReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "Loss reason"
           },
           "splitAllocations": {
             "type": [

@@ -504,7 +504,7 @@ export async function saveDealLinesAsCaller(ctx: MutationCtx, user: Caller, deal
 }
 
 /** The version a stream is at: its hot row's, which is written with every entry, else its last entry's. 0 for one with no entries. */
-async function streamVersion(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">): Promise<number> {
+export async function streamVersion(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">): Promise<number> {
   const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
   return hot?.version ?? (await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).order("desc").first())?.version ?? 0;
 }
@@ -806,7 +806,7 @@ async function writeParty(
     : { status: "unchanged", id: registerId, streamId: entityId, version: result.version };
 }
 
-async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>, party: PartyWriteOpts = {}, rowChecked = false): Promise<SaveResult | AccountWriteResult | DeferredWrite> {
+export async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: ReadonlySet<string>, party: PartyWriteOpts = {}, rowChecked = false): Promise<SaveResult | AccountWriteResult | DeferredWrite> {
   if (isParty(args.object)) {
     const user = await requireUser(ctx);
     const access = await requireWriteAccess(ctx, user);
@@ -1704,7 +1704,7 @@ export const job = action({
 
 const lifecycleArgs = { object: objectValidator, streamId: v.id("canonEntities"), expectedVersion: v.optional(v.number()) };
 
-async function lifecycle(ctx: MutationCtx, args: { object: string; streamId: Id<"canonEntities">; expectedVersion?: number }, op: "delete" | "restore") {
+export async function lifecycle(ctx: MutationCtx, args: { object: string; streamId: Id<"canonEntities">; expectedVersion?: number }, op: "delete" | "restore") {
   if (args.object !== "deal") requireGeneric(args.object);
   const user = await requireUser(ctx);
   await requireWritable(ctx, user, await requireWriteAccess(ctx, user), args.object, "delete", args.streamId);

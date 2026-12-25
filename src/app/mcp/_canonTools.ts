@@ -104,7 +104,7 @@ export function structuredResult(value: unknown): Record<string, unknown> {
 }
 
 const AGENT_SOURCES = ["agent_run", "enrichment", "call", "pipeline"] as const;
-const DEAL_FIELDS = ["name", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "crmOwnerId", "dealType", "nextStep"] as const;
+const DEAL_FIELDS = ["name", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "crmOwnerId", "dealType", "nextStep", "lossReason"] as const;
 
 const ENTITY_TYPES = ["opportunity", "account", "contact"] as const;
 /** Objects with list views (convex/objects.ts `list`). Accounts and contacts list from the register. */
@@ -145,7 +145,7 @@ const factSchema = z.object({
 }).strict();
 
 function compactDeal(d: Record<string, unknown>) {
-  const keep = ["_id", "name", "companyId", "amount", "currency", "stage", "closeDate", "forecastCategory", "probability", "isClosed", "isWon", "crmProvider", "crmId", "crmOwnerId", "nextStep", "updatedAt"];
+  const keep = ["_id", "name", "companyId", "amount", "currency", "stage", "closeDate", "forecastCategory", "probability", "isClosed", "isWon", "crmProvider", "crmId", "crmOwnerId", "nextStep", "lossReason", "updatedAt"];
   return Object.fromEntries(keep.filter((k) => d[k] !== undefined).map((k) => [k, d[k]]));
 }
 
@@ -191,7 +191,7 @@ export const canonRecordTools: CanonTool[] = [
       amount: z.number().optional(), currency: z.string().optional(), stage: z.string().optional(),
       closeDate: z.string().optional(), forecastCategory: z.string().optional(), probability: z.number().optional(),
       isClosed: z.boolean().optional(), isWon: z.boolean().optional(), crmProvider: z.string().optional(),
-      crmId: z.string().optional(), crmOwnerId: z.string().optional(), nextStep: z.string().optional(), updatedAt: z.number().optional(),
+      crmId: z.string().optional(), crmOwnerId: z.string().optional(), nextStep: z.string().optional(), lossReason: z.string().optional(), updatedAt: z.number().optional(),
     })) },
     risk: "read",
     run: async (convex, args) => {
@@ -451,7 +451,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_update_record", title: "Update record",
     description:
-      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id. Pass expectedVersion, the version a read or the last write answered (0 for an account or contact not yet edited), to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field. For several records, canon_records update_rows.",
+      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id. Pass expectedVersion, the version a read or the last write answered (0 for an account or contact not yet edited), to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field. Moving a deal to a won or lost stage sets closeDate to today unless you send one; give lossReason, a short text, with a loss; moving it back to an open stage restores the expected closeDate. For several records, canon_records update_rows.",
     inputSchema: {
       object: z.union([z.enum(["account", "contact", "deal", ...LEDGER_OBJECTS]), CUSTOM_OBJECT]),
       id: z.string(),

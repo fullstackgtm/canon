@@ -33,13 +33,13 @@ export type ModuleActivityRow = { activity: ModuleActivity; createdAt: number; r
 /** What an id names: the register's ids carry a prefix; a deal's or a lead's is its stream id, so an unprefixed id is read as a deal (targetNames tells the two apart). */
 export const targetObjectOf = (id: string): "account" | "contact" | "deal" => (id.startsWith("acc_") ? "account" : id.startsWith("con_") ? "contact" : "deal");
 
-/** One activity on a timeline. `at` places it: a call's time, a meeting's start, else when it was logged. */
+/** One activity on a timeline. `at` places it: a call's time, a meeting's start, else when it was logged. `version`: the record's, for an edit that must not cross another. */
 export type Activity =
   | ModuleActivity
   | (Common & { kind: "note"; body: string })
-  | (Common & { kind: "task"; subject: string; dueDate: string | null; status: string | null })
+  | (Common & { kind: "task"; subject: string; dueDate: string | null; status: string | null; version?: number })
   | (Common & { kind: "call"; subject: string | null; outcome: string | null })
-  | (Common & { kind: "meeting"; title: string; startAt: number; outcome?: string });
+  | (Common & { kind: "meeting"; title: string; startAt: number; outcome?: string; version?: number });
 export type LedgerActivity = Exclude<Activity, ModuleActivity>;
 
 const text = (v: FieldValue | undefined) => (typeof v === "string" && v !== "" ? v : null);
@@ -52,13 +52,13 @@ export function activityOf(object: ActivityObject, row: ListRow): LedgerActivity
     case "note":
       return { ...common, kind: "note", at: row.createdAt, body: text(v.body) ?? row.title };
     case "task":
-      return { ...common, kind: "task", at: row.createdAt, subject: text(v.subject) ?? row.title, dueDate: text(v.dueDate), status: text(v.status) };
+      return { ...common, kind: "task", at: row.createdAt, subject: text(v.subject) ?? row.title, dueDate: text(v.dueDate), status: text(v.status), version: row.version };
     case "call":
       return { ...common, kind: "call", at: time(v.callAt) ?? row.createdAt, subject: text(v.subject), outcome: text(v.outcome) };
     case "meeting": {
       const startAt = time(v.startAt) ?? row.createdAt;
       const outcome = text(v.outcome);
-      return { ...common, kind: "meeting", at: startAt, title: text(v.title) ?? row.title, startAt, ...(outcome ? { outcome } : {}) };
+      return { ...common, kind: "meeting", at: startAt, title: text(v.title) ?? row.title, startAt, ...(outcome ? { outcome } : {}), version: row.version };
     }
   }
 }

@@ -16,7 +16,8 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import type { ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { DEV_ORG_CLERK_ID, getCurrentUser, requireCap } from "./lib";
+import { DEV_ORG_CLERK_ID } from "./lib/demoOrg";
+import { getCurrentUser, requireCap } from "./lib";
 import { createOrganization } from "./lib/orgKeys";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import {

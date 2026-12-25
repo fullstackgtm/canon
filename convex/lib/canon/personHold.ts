@@ -28,7 +28,7 @@ type Names = Pick<ResolvedObjectDef, "byFieldId">;
  * held; the Canon owner is `ownerId`. Every other field still follows the newest value.
  */
 export const PERSON_HELD_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  deal: ["name", "companyId", "ownerId", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "dealType", "nextStep"],
+  deal: ["name", "companyId", "ownerId", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "dealType", "nextStep", "lossReason"],
   account: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "phone", "description", "linkedinUrl", "ownerId", "status"],
   contact: ["fullName", "title", "email", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
 };

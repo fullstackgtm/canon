@@ -36,7 +36,7 @@ const meeting = resolveObjectDef(STANDARD_OBJECTS.meeting);
 test("the ledger's attribute lists follow the registry's factLedger fields", () => {
   assert.deepEqual(DEAL_ATTRIBUTES, [
     "name", "amount", "currency", "closeDate", "stage", "forecastCategory",
-    "probability", "isClosed", "isWon", "crmOwnerId", "dealType", "nextStep", "splitAllocations",
+    "probability", "isClosed", "isWon", "crmOwnerId", "dealType", "nextStep", "lossReason", "splitAllocations",
   ]);
   assert.deepEqual(ACCOUNT_ATTRIBUTES, ["name", "domain", "industry", "employees", "annualRevenue", "country", "linkedinUrl", "ownerId"]);
   assert.deepEqual(CONTACT_ATTRIBUTES, ["fullName", "title", "email", "phone", "linkedinUrl", "ownerId"]);

@@ -1091,7 +1091,7 @@ reclamation. This change does not add an orphan cleanup sweep.
   Deals are the ones the caller sees, never archived ones, with the granted
   fields their role doesn't hide: `name`, `amount`, `currency`, `closeDate`,
   `stage`, `dealType`, `revenueType`, `forecastCategory`, `probability`,
-  `isClosed`, `isWon`, `closedAt`, `nextStep`, `ownerId` (the owner, a member's id: the fact ledger's deal attribute
+  `isClosed`, `isWon`, `closedAt`, `nextStep`, `lossReason`, `ownerId` (the owner, a member's id: the fact ledger's deal attribute
   `crmOwnerId` is the CRM's user id instead, a different value), `splits` (split
   allocations), `companyId`, `products`, `contractLengthMonths`, `arr`, `mrr`,
   `createdAt`, `updatedAt`, `crmProvider` and `crmId`, `source` (how the deal came in: the CRM it syncs from, as
@@ -3930,7 +3930,7 @@ and a proposal of it is `unknown_attribute`. A test checks this table against th
 
 | Object | Standard attributes |
 | --- | --- |
-| `deals` | `name` text, `amount` money, `currency` text, `closeDate` date, `stage` choice, `forecastCategory` choice, `probability` number, `isClosed` boolean, `isWon` boolean, `crmOwnerId` user, `dealType` choice, `nextStep` text, `splitAllocations` splits |
+| `deals` | `name` text, `amount` money, `currency` text, `closeDate` date, `stage` choice, `forecastCategory` choice, `probability` number, `isClosed` boolean, `isWon` boolean, `crmOwnerId` user, `dealType` choice, `nextStep` text, `lossReason` text, `splitAllocations` splits |
 | `companies` | `name` text, `domain` text, `industry` text, `employees` number, `annualRevenue` money, `country` text, `linkedinUrl` text, `ownerId` user |
 | `people` | `fullName` text, `title` text, `email` text, `phone` text, `linkedinUrl` text, `ownerId` user |
 
@@ -4146,6 +4146,7 @@ A module asks for the interface and Canon finds the provider:
 | Interface | Lists | Fields |
 |---|---|---|
 | `callTasks.v1` | A person's open calls, each with the day it is due | `contact`, `dueDay`, `sequence`, and optionally `contactName` |
+| `dealReasons.v1` | The reasons a deal is won or lost, in order. Canon itself reads it, for what marking a deal lost offers | `label`, `applies` (`win`, `loss` or `both`) |
 
 - **Providing one** is a normal `provides` entry under that name. Install refuses one that isn't the contract: a
   missing or optional required field, another type, a different argument, or a `one` view. It may hand over more

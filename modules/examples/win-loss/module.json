@@ -2,7 +2,7 @@
   "kind": "module",
   "visibility": "open",
   "id": "@canon/win-loss",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "title": "Win-loss",
   "description": "A review on every closed deal: why it was won or lost, with the reasons from your own taxonomy, confirmed by the rep and approved by a manager. When a deal closes, Canon drafts its review with AI from the deal's calls, meetings and notes, on the owner's ChatGPT plan, keeping only quotes it finds word for word. Reviews open as deals close, or by backfill. Admins keep the reasons, the program's settings and the competitors you meet.",
   "author": {
@@ -2750,6 +2750,15 @@
           }
         }
       }
+    }
+  },
+  "provides": {
+    "dealReasons.v1": {
+      "view": "reasons.active",
+      "fields": [
+        "label",
+        "applies"
+      ]
     }
   },
   "reads": {

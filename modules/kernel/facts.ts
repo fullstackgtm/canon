@@ -90,7 +90,7 @@ export const FACT_ATTRIBUTES = {
     { name: "name", kind: "text" }, { name: "amount", kind: "money" }, { name: "currency", kind: "text" }, { name: "closeDate", kind: "date" },
     { name: "stage", kind: "choice" }, { name: "forecastCategory", kind: "choice" }, { name: "probability", kind: "number" },
     { name: "isClosed", kind: "boolean" }, { name: "isWon", kind: "boolean" }, { name: "crmOwnerId", kind: "user" }, { name: "dealType", kind: "choice" },
-    { name: "nextStep", kind: "text" }, { name: "splitAllocations", kind: "splits" },
+    { name: "nextStep", kind: "text" }, { name: "lossReason", kind: "text" }, { name: "splitAllocations", kind: "splits" },
   ],
 } as const satisfies Record<FactObject, readonly FactAttributeDecl[]>;
 export type StandardFactAttribute<O extends FactObject> = (typeof FACT_ATTRIBUTES)[O][number]["name"];

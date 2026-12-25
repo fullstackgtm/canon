@@ -955,6 +955,7 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; exten
         "title": "Pipeline",
         "fields": [
           "stage",
+          "lossReason",
           "probability",
           "forecastCategory",
           "dealType",

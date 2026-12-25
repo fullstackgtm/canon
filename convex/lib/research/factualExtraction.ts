@@ -1,5 +1,6 @@
 import { CLAIRIC_MODEL, EXTRACT_TIMEOUT_MS, clairicInput, extractRequest, extractResult, type ExtractResult } from "../../../services/recipe-runtime/src/extraction.ts";
 import { SIGNATURE_HEADER, TIMESTAMP_HEADER, sign } from "../../../services/recipe-runtime/src/protocol.ts";
+import { loggedModelCall } from "../../../engine/src/modelCallLog.ts";
 import { pageAllowances, type AgentSpec, type FetchedPage, type Subject } from "./agentLoop.ts";
 
 export type FactualCandidate = { kind: "declined" } | { kind: "found"; value: string | number; quote: string; sourceUrl: string; confidence: number };
@@ -57,15 +58,17 @@ export function runtimeExtractor(options: { signal?: AbortSignal; chargeBeforeDi
     options.chargeBeforeDispatch(JSON.stringify(clairicInput(request)));
     const signal = AbortSignal.any([AbortSignal.timeout(EXTRACT_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])]);
     try {
-      const res = await (options.fetchImpl ?? fetch)(new URL("/extract", url), {
-        method: "POST", body, signal,
-        headers: { "content-type": "application/json", [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: signature },
+      return await loggedModelCall({ feature: "factual_extract", provider: "cloudflare", model: CLAIRIC_MODEL }, async () => {
+        const res = await (options.fetchImpl ?? fetch)(new URL("/extract", url), {
+          method: "POST", body, signal,
+          headers: { "content-type": "application/json", [TIMESTAMP_HEADER]: timestamp, [SIGNATURE_HEADER]: signature },
+        });
+        if (!res.ok) throw new Error("provider failed");
+        const out = extractResult.safeParse(await res.json());
+        if (!out.success || (out.data.kind === "found" && typeof out.data.value !== (request.answerType === "text" ? "string" : "number"))) throw new Error("invalid response");
+        signal.throwIfAborted();
+        return candidateFromResult(out.data, source);
       });
-      if (!res.ok) throw new Error("provider failed");
-      const out = extractResult.safeParse(await res.json());
-      if (!out.success || (out.data.kind === "found" && typeof out.data.value !== (request.answerType === "text" ? "string" : "number"))) throw new Error("invalid response");
-      signal.throwIfAborted();
-      return candidateFromResult(out.data, source);
     } catch {
       throw new Error(signal.aborted ? "Clairic extraction stopped or timed out" : "Clairic extraction failed");
     }

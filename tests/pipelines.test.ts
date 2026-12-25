@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { closeDeal } from "../convex/lib/dealClosing.ts";
 import { planImportedPipelines, planPipelineSave, resolvePipelines, stageOf, type PipelineWrite, type StoredPipeline } from "../convex/lib/pipelines.ts";
 import { matchPicklistOption, resolveObjectDef, STANDARD_OBJECTS, withPicklistOption, type PicklistOption } from "../convex/lib/objects/registry.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
@@ -179,4 +180,109 @@ test("a removed stage stays removed for a deal's past values and returns when a 
   await files["canonGate.ts"]!.decide!.handler(gate.ctx, { decisions: [{ factId: fact._id, status: "accepted" }] });
   assert.equal(gate.deal.stage, "qualification");
   assert.ok((await gate.stages()).includes("qualification"), "an accepted move never leaves the deal outside every pipeline");
+});
+
+/** closeDeal for an edit whose stage's outcome is `outcome`. */
+const close = (deal: Parameters<typeof closeDeal>[0], edit: Parameters<typeof closeDeal>[1], outcome: Parameters<typeof closeDeal>[2] = {}) =>
+  closeDeal(deal, edit, { ...outcome, ...edit }, "2026-12-25");
+
+test("closing a deal in Canon dates it today unless the edit names a day, and reopening puts the expected day back", () => {
+  const open = { stage: "proposal", amount: 100, closeDate: "2027-02-05", isClosed: false, isWon: false };
+  const [WON, LOST, OPEN] = [{ isClosed: true, isWon: true }, { isClosed: true, isWon: false }, { isClosed: false, isWon: false }];
+  const won = close(open, { stage: "closed_won" }, WON);
+  assert.equal(won.values.closeDate, "2026-12-25");
+  assert.deepEqual(won.closing, { openCloseDate: "2027-02-05", from: { stage: "proposal", amount: 100, closeDate: "2027-02-05" } });
+  assert.equal(close(open, { stage: "closed_won", closeDate: "2026-12-01" }, WON).values.closeDate, "2026-12-01");
+  // Someone corrected the day it closed: won to lost keeps it, and the expected day is still known.
+  const closed = { ...open, stage: "closed_won", closeDate: "2026-12-20", ...WON, closing: won.closing! };
+  const lost = close(closed, { stage: "closed_lost" }, LOST);
+  assert.equal("closeDate" in lost.values, false);
+  assert.equal(lost.closing!.openCloseDate, "2027-02-05");
+  // A deal that isn't lost has no loss reason, even one the edit names.
+  for (const named of [[], [["lossReason", "Price"]]]) {
+    const edit = { stage: "proposal", ...Object.fromEntries(named) };
+    assert.deepEqual(close({ ...closed, isWon: false, lossReason: "Price", closing: lost.closing! }, edit, OPEN), { values: { stage: "proposal", ...OPEN, closeDate: "2027-02-05", lossReason: null }, closing: null });
+  }
+  // Moving a closed deal between won stages, or editing anything else, changes no date.
+  assert.deepEqual(close(closed, { amount: 200 }), { values: { amount: 200 } });
+});
+
+test("putting a deal back in the stage it was in before it closed gives it what it had there", () => {
+  const open = { stage: "proposal", forecastCategory: "commit", probability: 0.9, closeDate: "2027-02-05", isClosed: false, isWon: false };
+  const LOST = { forecastCategory: "closed_lost", probability: 0, isClosed: true, isWon: false };
+  const WON = { forecastCategory: "closed_won", probability: 1, isClosed: true, isWon: true };
+  const PROPOSAL = { forecastCategory: "pipeline", probability: 0.6, isClosed: false, isWon: false };
+  const lost = close(open, { stage: "closed_lost" }, LOST);
+  const lostDeal = { ...open, ...LOST, stage: "closed_lost", lossReason: "Price", closing: lost.closing! };
+  // A hand-set probability returns, unless the edit says another; any other stage brings its own.
+  assert.deepEqual([close(lostDeal, { stage: "proposal" }, PROPOSAL).values].map((v) => [v.probability, v.forecastCategory])[0], [0.9, "commit"]);
+  assert.equal(close(lostDeal, { stage: "proposal", probability: 0.3 }, PROPOSAL).values.probability, 0.3);
+  assert.equal(close(lostDeal, { stage: "qualification" }, PROPOSAL).values.probability, 0.6);
+  // Marked won by mistake, then lost again: the reason someone gave is still there.
+  const won = close(lostDeal, { stage: "closed_won" }, WON);
+  assert.equal(won.values.lossReason, null);
+  assert.equal(close({ ...open, ...WON, stage: "closed_won", closing: won.closing! }, { stage: "closed_lost" }, LOST).values.lossReason, "Price");
+});
+
+test("an agent's stage a person accepts closes the deal as the person's own edit does", async () => {
+  const user = { _id: "users:ana", orgId: "org", name: "Ana", role: "admin", isActive: true };
+  const files = loadConvex(["deals.ts", "canonGate.ts"], { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, requireCap: async () => user }) });
+  const db = memoryDb({ organizations: [{ _id: "org" }], users: [user] });
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } };
+  await files["deals.ts"]!.create!.handler(ctx, { name: "Lanterns", stage: "proposal", closeDate: "2099-05-20" });
+  const deal = db.rows("deals")[0]!;
+  await db.insert("canonFieldOwnership", { orgId: "org", sourceKind: "agent_run", attribute: "stage", allowed: true });
+  const accept = async (value: string) => {
+    const batch = await (files["canonGate.ts"] as any).submitProposalBatch(ctx, {
+      attribution: { kind: "user", orgId: "org", userId: user._id, label: "agent" }, sourceKind: "agent_run", title: "Move it", admitted: [],
+      facts: [{ dealId: deal._id, attribute: "stage", value, evidence: "They said so." }],
+    });
+    assert.equal(batch.proposed, 1, JSON.stringify(batch.rejected));
+    const fact = db.rows("facts").find((f) => f.status === "proposed")!;
+    await files["canonGate.ts"]!.decide!.handler(ctx, { decisions: [{ factId: fact._id, status: "accepted" }] });
+  };
+  await accept("closed_lost");
+  assert.deepEqual([deal.stage, deal.isClosed, deal.isWon, deal.probability, deal.forecastCategory], ["closed_lost", true, false, 0, "closed_lost"]);
+  assert.match(String(deal.closeDate), /^20[2-8]/, "it closed today, not on the day it was expected");
+  assert.ok(deal.closedAt);
+  assert.equal((deal.closing as { openCloseDate: string }).openCloseDate, "2099-05-20");
+});
+
+test("what a person says of a closed deal is saved whole, never over a newer change, and undone whole", async () => {
+  const user = { _id: "users:ana", orgId: "org", name: "Ana", role: "admin", isActive: true };
+  const files = loadConvex(["deals.ts", "dealClosing.ts", "objects.ts"], { "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, requireUser: async () => user, requireCap: async () => user }) });
+  const db = memoryDb({ organizations: [{ _id: "org" }], users: [user] });
+  const ctx = { db, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => null } };
+  const { finish, undo, asked } = files["dealClosing.ts"]!, { write } = files["objects.ts"]!;
+  const row = (id: string) => db.rows("recordRows").find((r) => r.streamId === id)!;
+  await files["deals.ts"]!.create!.handler(ctx, { name: "Lanterns", stage: "proposal", closeDate: "2099-05-20", amount: 100 });
+  const deal = db.rows("deals")[0]!;
+  const streamId = db.rows("canonEntities")[0]!._id;
+  const task = await write!.handler(ctx, { object: "task", values: { subject: "Chase them", status: "not_started" } });
+  const item = () => ({ object: "task", id: task.streamId, version: row(task.streamId).version, was: "not_started" });
+  const lose = async () => {
+    await write!.handler(ctx, { object: "deal", streamId, values: { stage: "closed_lost" } });
+    const { closing, closeDate, amount, lossReason } = await asked!.handler(ctx, { streamId });
+    return { closing, closeDate, amount, lossReason };
+  };
+
+  const seen = await lose();
+  const said = { streamId, key: "k1", seen, values: { lossReason: "Price" }, items: [item()], next: { subject: "Try again", dueDate: "2099-01-01" } };
+  const saved = await finish!.handler(ctx, said);
+  assert.deepEqual(await finish!.handler(ctx, said), saved, "sent again after a lost answer, it is one save");
+  assert.equal(deal.lossReason, "Price");
+  assert.equal(db.rows("canonEntities").filter((e) => e.entityType === "task").length, 2, "its task and one follow-up");
+  assert.equal(await finish!.handler(ctx, { ...said, key: "k2", values: { lossReason: "Timing" } }), null, "someone else's reason is not written over");
+
+  // A teammate reopens the task: the undo puts the deal back and leaves theirs alone.
+  await write!.handler(ctx, { object: "task", streamId: task.streamId, values: { status: "in_progress" } });
+  const undone = await undo!.handler(ctx, { streamId, closing: seen.closing, done: saved.done });
+  assert.deepEqual([...undone.left], [task.streamId]);
+  assert.deepEqual([deal.stage, deal.closeDate, deal.lossReason ?? null], ["proposal", "2099-05-20", null]);
+  assert.equal(await undo!.handler(ctx, { streamId, closing: seen.closing, done: saved.done }), null, "once");
+
+  // A task changed while the step was open refuses the save.
+  const again = await lose(), stale = item();
+  await write!.handler(ctx, { object: "task", streamId: task.streamId, values: { subject: "Chase them harder" } });
+  await assert.rejects(finish!.handler(ctx, { streamId, key: "k3", seen: again, values: {}, items: [stale] }), /changed since/);
 });

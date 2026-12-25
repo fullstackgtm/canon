@@ -53,7 +53,7 @@ const LABELS: Readonly<Record<EntityType, Readonly<Record<string, string>>>> = {
   opportunity: {
     name: "deal name", amount: "deal amount", currency: "currency", closeDate: "expected close date", stage: "sales stage",
     forecastCategory: "forecast category", probability: "win probability", isClosed: "closed flag", isWon: "won flag",
-    crmOwnerId: "deal owner", dealType: "deal type", nextStep: "next step",
+    crmOwnerId: "deal owner", dealType: "deal type", nextStep: "next step", lossReason: "loss reason",
   },
   account: {
     name: "company name", domain: "website domain", industry: "industry", employees: "employee count",

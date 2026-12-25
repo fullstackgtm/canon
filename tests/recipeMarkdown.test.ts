@@ -25,7 +25,7 @@ test("canon-base's recipe.md parses to the default deal page, the generated modu
   assert.deepEqual(recipe.dealPage, [
     { component: "header", title: "Deal", actions: [{ id: "archive", label: "Archive", runs: "kernel.archive" }, { id: "restore", label: "Restore", runs: "kernel.restore" }] },
     { component: "fields", title: "Overview", fields: ["name", "companyId", "amount", "currency", "closeDate", "ownerId"] },
-    { component: "fields", title: "Pipeline", fields: ["stage", "probability", "forecastCategory", "dealType", "nextStep", "isClosed", "isWon"] },
+    { component: "fields", title: "Pipeline", fields: ["stage", "lossReason", "probability", "forecastCategory", "dealType", "nextStep", "isClosed", "isWon"] },
     { component: "fields", title: "Notes", fields: ["description"] },
     { component: "fields", title: "More", fields: ["rest"] },
     { component: "fields", title: "System", fields: ["crmOwnerId", "createdAt", "updatedAt"], collapsed: true },
@@ -41,13 +41,13 @@ test("canon-base's recipe.md parses to the default deal page, the generated modu
   const broken = source
     .replace(/^version: .*$/m, "version: one")
     .replace("## Notes {section=fields}", "## Notes {section=fieldz}")
-    .replace("stage, probability", "stage, probabilty")
+    .replace("stage, lossReason, probability", "stage, lossReason, probabilty")
     .replace("## History {section=history}", '## History {section=history when="stage = won"}')
     .replace("| healthAccountsScored | int | 50 | 1 to 200 |", "| healthAccountsScored | int | 50 | 1 to 500 |");
   const got = parseRecipe(broken, { objectFields: { deal: dealFields } }).problems.map(({ line, level }) => ({ line, level }));
   assert.deepEqual(got, [
     { line: lineOf(source, "version:"), level: "error" },
-    { line: lineOf(source, "stage, probability"), level: "warning" },
+    { line: lineOf(source, "stage, lossReason, probability"), level: "warning" },
     { line: lineOf(source, "## Notes"), level: "error" },
     { line: lineOf(source, "## History"), level: "error" },
     { line: lineOf(source, "{model=health.model}"), level: "error" },
@@ -126,7 +126,7 @@ test("a deal's fields group into the page's sections, and a custom field lands i
   const groups = groupFields(defaultDealPage(), fields).map((g) => [g.section.title, g.fields.map((f) => f.apiName)]);
   assert.deepEqual(groups, [
     ["Overview", ["name", "companyId", "amount", "currency", "closeDate", "ownerId"]],
-    ["Pipeline", ["stage", "probability", "forecastCategory", "nextStep", "isClosed", "isWon"]],
+    ["Pipeline", ["stage", "lossReason", "probability", "forecastCategory", "nextStep", "isClosed", "isWon"]],
     ["Notes", ["description"]],
     ["More", ["splitAllocations", "renewalDate"]],
     ["System", ["crmOwnerId", "createdAt", "updatedAt"]],

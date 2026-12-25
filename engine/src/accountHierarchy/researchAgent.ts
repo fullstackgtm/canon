@@ -30,6 +30,7 @@ import {
   type PageReader,
   type ResearchVerification,
 } from "./research.ts";
+import { loggedModelCall, type CountTokens } from "../modelCallLog.ts";
 import { readSseEvents } from "../portable/sse.ts";
 
 const CODEX_URL = "https://chatgpt.com/backend-api/codex/responses";
@@ -172,10 +173,11 @@ When you are done, call submit_research once with every account above assigned t
 }
 
 /** Every output item of one streamed, unstored Responses call, in order. */
-export async function readResponseItems(body: ReadableStream<Uint8Array>): Promise<Item[]> {
+export async function readResponseItems(body: ReadableStream<Uint8Array>, count?: CountTokens): Promise<Item[]> {
   const items: Item[] = [];
   for await (const raw of readSseEvents(body)) {
-    const event = raw as { type?: string; item?: Item; response?: { error?: { message?: string } } };
+    const event = raw as { type?: string; item?: Item; response?: { usage?: unknown; error?: { message?: string } } };
+    if (event.type === "response.completed") count?.(event.response?.usage);
     if (event.type === "response.failed" || event.type === "error") {
       throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
     }
@@ -184,7 +186,7 @@ export async function readResponseItems(body: ReadableStream<Uint8Array>): Promi
   return items;
 }
 
-async function callCodex(llm: LlmCallOptions, model: string, input: Item[], fetchImpl: typeof fetch): Promise<Item[]> {
+async function callCodex(llm: LlmCallOptions, model: string, input: Item[], fetchImpl: typeof fetch, count: CountTokens): Promise<Item[]> {
   if (llm.provider !== "chatgpt" || !llm.chatgptAccountId) throw new Error("Account hierarchy research runs on a ChatGPT sign-in (provider chatgpt).");
   const url = llm.chatgptBaseUrl ? `${llm.chatgptBaseUrl.replace(/\/$/, "").replace(/\/responses$/, "")}/responses` : CODEX_URL;
   const response = await fetchImpl(url, {
@@ -216,7 +218,7 @@ async function callCodex(llm: LlmCallOptions, model: string, input: Item[], fetc
     throw new Error(`ChatGPT API error ${response.status}.${hint}`);
   }
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
-  return readResponseItems(response.body);
+  return readResponseItems(response.body, count);
 }
 
 /** Runs the tool loop until the model calls submit_research. Returns its parsed arguments and call id. */
@@ -237,7 +239,7 @@ async function runUntilSubmitted(
       warned = true;
       input.push({ type: "message", role: "user", content: [{ type: "input_text", text: "Time is up. Call submit_research now with what you have verified so far, following the citation rules." }] });
     }
-    const output = await callCodex(llm, model, input, fetchImpl);
+    const output = await loggedModelCall({ feature: "account_hierarchy", provider: llm.provider, model }, (count) => callCodex(llm, model, input, fetchImpl, count));
     input.push(...output);
     const calls = output.filter((i) => i.type === "function_call") as Array<Item & { name: string; arguments: string; call_id: string }>;
     const submit = calls.find((c) => c.name === "submit_research");

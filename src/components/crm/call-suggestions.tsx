@@ -12,6 +12,7 @@ import { conversationHref } from "./conversations";
 import { ProposalEvidence } from "./deal-gaps";
 import { recordHref } from "@/components/records/record-target";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { announceDealStage } from "@/components/records/record-context";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
@@ -220,7 +221,7 @@ function CallSuggestionsEnabled({ kind: initialKind, className, defaultOpen = fa
       for (const id of stageIds) {
         try {
           const r = await client.mutation(api.stageSuggestions.accept, { id: id as Id<"callSuggestions"> });
-          if (r.moved) moved.push(r.stage);
+          if (r.moved) { moved.push(r.stage); if (stageIds.size === 1) announceDealStage(session, r.dealId, r.version); }
           else failed.push(`Stage change: ${r.reason}`);
         } catch (cause) {
           if (!session.isActive()) throw cause;

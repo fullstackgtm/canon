@@ -61,6 +61,7 @@ function harness() {
     "next/link": { default: empty },
     "./conversations": {}, "./deal-gaps": { ProposalEvidence: empty },
     "@/components/records/record-target": { recordHref: empty },
+    "@/components/records/record-context": { announceDealStage: empty },
     "@/components/shell/viewer-session": { useViewerSession: () => session },
     "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) }, "@/lib/utils": { cn: empty },
     "lucide-react": new Proxy({}, { get: () => empty }),

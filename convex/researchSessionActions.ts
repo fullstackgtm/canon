@@ -157,7 +157,7 @@ export const run = internalAction({
               const page = await fetchPage(`https://${domain}/`);
               const text = page ? websiteText(page.text).slice(0, 12_000) : "";
               if (text.length < 200) throw new Error(`could not read enough of ${domain}`);
-              return marketSegments(jevAsk(jevKey), domain, text);
+              return marketSegments(jevAsk(jevKey, { feature: "market_segments" }), domain, text);
             }
           : undefined,
         onFinding: async (patch) => { await finding({ sessionId: args.sessionId, ...patch, event: { kind: "segments", text: "Identified buyer segments from your website." } }); },

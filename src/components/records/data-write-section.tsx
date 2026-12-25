@@ -19,7 +19,7 @@ import { saveOf, saveProblem, type MoveOutcome, type SaveResult } from "./board-
 import { overlaid } from "./hot-overlay";
 import { editParty, type Patch } from "./party-edit";
 import { createDataRecord } from "./data-create";
-import { announceRecordsSaved, RecordLink } from "./record-context";
+import { announceDealStage, announceRecordsSaved, RecordLink, STAGE_FIELDS } from "./record-context";
 import type { ListedObject } from "./use-object-list";
 import { LookupField } from "./lookup-field";
 import { useEditedRow } from "./record-edits";
@@ -71,6 +71,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
   const row = listed && (overlaid(listed.stream || !stream ? listed : { ...listed, stream }, hot?.[0]) ?? listed);
   const detail = useEditedRow(q.object, row?.id ?? "", row, desc.titleFieldId);
   const changed = (saved: BoardSaves["saves"] = []) => { reload(); announceRecordsSaved(session, saved, [q.object]); };
+  const stageSaved = (id: string, field: string, version: number | undefined) => { if (q.object === "deal" && STAGE_FIELDS.includes(field)) announceDealStage(session, id, version); };
   const offers = offered(section.actions ?? [], section.component, ["kernel.editField", "kernel.createRecord", "kernel.logActivity"], { deleted: false, ...context, canEdit: section.component === "form" ? desc.canCreate : desc.writable }, {}, pageObject);
   const edit = offers.find((o) => o.action.runs === "kernel.editField");
   const canEdit = Boolean(edit && !edit.disabled && desc.writable);
@@ -95,6 +96,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
       setError(result.problem ?? "");
       setSaves((s) => ({ n: s.n + 1, saves: result.saves }));
       if (!result.problem) changed(result.saves);
+      if (!result.problem) stageSaved(row.id, field, result.version);
     }, (cause) => {
       answer = { problem: getErrorMessage(cause), saves: [] };
       setError(getErrorMessage(cause));
@@ -118,6 +120,7 @@ export function DataWriteResult({ section, query: q, desc, rows, pageObject, con
     if ("cause" in out) return { problem: null };
     if (out.stream && !row.stream) setAdopted({ id: row.id, stream: out.stream });
     changed(out.saves);
+    stageSaved(row.id, field.apiName, out.version);
     return { problem: null };
   }
   if (section.component === "form" && "fields" in q) {

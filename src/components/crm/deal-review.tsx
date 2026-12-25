@@ -11,7 +11,7 @@ import { stageUndo, type ReviewReason } from "../../../convex/lib/dealReview";
 import { stageOf, stageOutcome } from "../../../convex/lib/pipelines";
 import { LoadingRows } from "@/components/dashboard";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { announceRecordsSaved, isCurrentSave, RecordLink } from "@/components/records/record-context";
+import { announceDealStage, announceRecordsSaved, isCurrentSave, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -159,6 +159,7 @@ export function DealReviewList() {
         setVersions((was) => new Map(was).set(row.id, r.version));
         then(r.version);
         announceRecordsSaved(session, [{ shard: r.shard, seq: r.seq }]);
+        if ("stage" in values) announceDealStage(session, row.id, r.version);
       } else {
         problem(`${row.name} changed elsewhere. Reloaded.`);
         void load();
@@ -166,8 +167,12 @@ export function DealReviewList() {
     }, (cause) => { problem(getErrorMessage(cause)); });
   }
   const versionOf = (row: ReviewRow) => Math.max(row.version, versions.get(row.id) ?? 0);
-  const change = (row: ReviewRow, values: Edit, before: Edit | null, settles: readonly ReviewReason[], what: string) => edit(row, versionOf(row), values, (version) =>
-    settle(row, settles, what, before ? { undo: () => edit(row, version, before, () => forget(row.id)) } : {}));
+  const change = (row: ReviewRow, values: Edit, before: Edit | null, settles: readonly ReviewReason[], what: string, closed = false) => edit(row, versionOf(row), values, (version) =>
+    settle(row, settles, what, before ? { undo: () => (closed ? reopen(row, version, before) : edit(row, version, before, () => forget(row.id))) } : {}));
+  /** A deal closed here was asked about (deal-closed.tsx), which may have saved it again: only another close or a reopening stands in the way. */
+  const reopen = (row: ReviewRow, version: number, before: Edit) => void run((client) => client.query(api.dealClosing.asked, { streamId: row.id }), (now) => {
+    edit(row, now?.closing === version ? now.version : version, before, () => forget(row.id));
+  });
   const forget = (id: string) => { setSettled((was) => was.filter((s) => s.id !== id)); setSaid("Undone."); focus.current = id; };
   const stillFine = (row: ReviewRow) => void run((client) => client.mutation(api.dealReview.putOff, { id: row.id, today }), ({ until }) => {
     settle(row, reasonsOf(row), `Still fine until ${dayOf(until)}`, {
@@ -213,7 +218,7 @@ export function DealReviewList() {
             owner={value.whose === "everyone" ? team?.find((m) => m._id === row.ownerId)?.name ?? "Unassigned" : null}
             place={(el) => { if (el) places.current.set(row.id, el); else places.current.delete(row.id); }}
             onDate={(closeDate) => change(row, { closeDate }, { closeDate: row.closeDate }, ["past-close-date"], `Closes ${dayOf(closeDate)}`)}
-            onStage={(stage, label, closed, undo) => change(row, { stage }, undo, closed ? reasonsOf(row) : [], closed ? label : `Moved to ${label}`)}
+            onStage={(stage, label, closed, undo) => change(row, { stage }, undo, closed ? reasonsOf(row) : [], closed ? label : `Moved to ${label}`, closed)}
             onFine={() => stillFine(row)} onLogged={(saved) => logged(row, saved)}
             onCalendar={(open) => { held.hold(row, i)(open); if (!open) next(row); }} />)}
         </ol>}

@@ -2,6 +2,7 @@ import { fromJSONSchema } from "zod";
 import { getCredential } from "./credentials.ts";
 import type { CallInsightType, ExtractedCallInsight } from "./calls.ts";
 import { CALL_TYPE_IDS, type CallType } from "./callTypes.ts";
+import { loggedModelCall, type CountTokens } from "./modelCallLog.ts";
 import { readSseEvents } from "./portable/sse.ts";
 
 /**
@@ -111,6 +112,8 @@ export type LlmCallOptions = {
   model?: string;
   fetchImpl?: typeof fetch;
   imageUrls?: readonly string[];
+  /** What the log calls this call, when the tool's name is a workspace's own words. Unset → the tool's name. */
+  feature?: string;
   /**
    * Override the Anthropic Messages endpoint — point the package at an
    * OpenAI/Anthropic-compatible gateway (GLM-5.2, z.ai, a local proxy) without
@@ -435,7 +438,8 @@ export async function classifyCallLlm(
  * Shared constrained-tool-call plumbing: force the model to answer through a
  * single tool whose input_schema is the output contract. Exported for other
  * semi-deterministic features (market classification) — every LLM feature in
- * the package goes through this one seam.
+ * the package goes through this one seam. Each call leaves one line in the
+ * log, without text (modelCallLog.ts).
  */
 export async function forcedToolCall(
   prompt: string,
@@ -444,15 +448,21 @@ export async function forcedToolCall(
   model: string,
   options: LlmCallOptions,
 ): Promise<unknown> {
+  // OpenRouter speaks OpenAI's protocol, so callers name it by its address.
+  const provider = options.provider === "openai" && options.openaiBaseUrl?.startsWith("https://openrouter.ai/") ? "openrouter" : options.provider;
+  return loggedModelCall({ feature: options.feature ?? toolName, provider, model }, (count) => callTool(prompt, toolName, schema, model, options, count));
+}
+
+async function callTool(prompt: string, toolName: string, schema: object, model: string, options: LlmCallOptions, count: CountTokens): Promise<unknown> {
   const fetchImpl = options.fetchImpl ?? fetch;
   if (options.provider !== "claude-code" && options.apiKey.startsWith("sk-ant-oat")) {
     throw new Error("Claude setup tokens require the Claude Code runner.");
   }
   if (options.provider === "chatgpt") {
-    return chatgptToolCall(fetchImpl, prompt, toolName, schema, model, options);
+    return chatgptToolCall(fetchImpl, prompt, toolName, schema, model, options, count);
   }
   if (options.imageUrls?.length) throw new Error("Image references require a connected ChatGPT plan.");
-  if (options.provider === "claude-code") return claudeCodeToolCall(fetchImpl, prompt, schema, model, options);
+  if (options.provider === "claude-code") return claudeCodeToolCall(fetchImpl, prompt, schema, model, options, count);
   if (options.provider === "anthropic") {
     const anthropicUrl = resolveLlmUrl(options.anthropicBaseUrl, ANTHROPIC_URL, "/v1/messages");
     const response = await llmFetch(fetchImpl, anthropicUrl, {
@@ -470,6 +480,7 @@ export async function forcedToolCall(
         messages: [{ role: "user", content: prompt }],
       }),
     });
+    count((response as { usage?: unknown }).usage);
     const block = (response as { content?: Array<{ type: string; input?: unknown }> }).content?.find(
       (item) => item.type === "tool_use",
     );
@@ -484,13 +495,14 @@ export async function forcedToolCall(
     tool_choice: { type: "function", function: { name: toolName } },
   };
   if (options.onReasoningSummary || options.onReasoningActivity || options.onReasoningPhase) {
-    return streamOpenAiToolCall(fetchImpl, openaiUrl, requestBody, options);
+    return streamOpenAiToolCall(fetchImpl, openaiUrl, requestBody, options, count);
   }
   const response = await llmFetch(fetchImpl, openaiUrl, {
     method: "POST",
     headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(requestBody),
   });
+  count((response as { usage?: unknown }).usage);
   const call = (response as { choices?: Array<{ message?: { tool_calls?: Array<{ function?: { arguments?: string } }> } }> })
     .choices?.[0]?.message?.tool_calls?.[0];
   if (!call?.function?.arguments) throw new Error("OpenAI returned no tool call — try again or a different --model.");
@@ -502,13 +514,14 @@ async function streamOpenAiToolCall(
   url: string,
   body: object,
   options: LlmCallOptions,
+  count: CountTokens,
 ): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, stream: true, reasoning: { enabled: true, exclude: false } }),
+      body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true }, reasoning: { enabled: true, exclude: false } }),
     });
   } catch (error) {
     const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
@@ -520,10 +533,13 @@ async function streamOpenAiToolCall(
   let reasoningCharacters = 0;
   let lastActivityReport = 0;
   let recentReasoning = "";
+  // Each report covers the whole answer so far.
+  let usage: unknown;
   const seenSummaries = new Set<string>();
   const seenPhases = new Set<string>();
   for await (const event of readSseEvents(response.body)) {
-    const chunk = event as { choices?: Array<{ delta?: { reasoning?: string; reasoning_details?: Array<{ type?: string; summary?: string; text?: string }>; tool_calls?: Array<{ function?: { arguments?: string } }> } }> };
+    const chunk = event as { usage?: unknown; choices?: Array<{ delta?: { reasoning?: string; reasoning_details?: Array<{ type?: string; summary?: string; text?: string }>; tool_calls?: Array<{ function?: { arguments?: string } }> } }> };
+    usage = chunk.usage ?? usage;
     const delta = chunk.choices?.[0]?.delta;
     argumentsJson += delta?.tool_calls?.[0]?.function?.arguments ?? "";
     const detailText = (delta?.reasoning_details ?? []).filter((detail) => detail.type === "reasoning.text").map((detail) => detail.text ?? "").join("");
@@ -544,6 +560,7 @@ async function streamOpenAiToolCall(
       options.onReasoningActivity?.(reasoningCharacters);
     }
   }
+  count(usage);
   if (!argumentsJson) throw new Error("OpenAI-compatible model returned no streamed tool call — try again or a different --model.");
   return JSON.parse(argumentsJson);
 }
@@ -554,6 +571,7 @@ async function claudeCodeToolCall(
   schema: object,
   model: string,
   options: LlmCallOptions,
+  count: CountTokens,
 ): Promise<unknown> {
   const runner = options.claudeCode;
   if (!runner) throw new Error("Claude Code runner is unavailable.");
@@ -577,7 +595,8 @@ async function claudeCodeToolCall(
     if (response.status === 429) throw new Error("Claude Code is busy. Try again shortly.");
     if (response.status === 504) throw new Error("Claude Code timed out. Try again.");
     if (!response.ok) throw new Error("Claude Code could not complete the request. Check your plan or reconnect your token.");
-    const result = (await response.json().catch(() => null)) as { text?: unknown } | null;
+    const result = (await response.json().catch(() => null)) as { text?: unknown; usage?: unknown } | null;
+    count(result?.usage);
     // A response that echoes the token is fatal: never send the token again.
     if (typeof result?.text !== "string" || result.text.includes(options.apiKey)) {
       throw new Error("Claude Code returned an invalid response.");
@@ -626,6 +645,7 @@ async function chatgptToolCall(
   schema: object,
   model: string,
   options: LlmCallOptions,
+  count: CountTokens,
 ): Promise<unknown> {
   if (!options.chatgptAccountId) throw new Error("ChatGPT provider needs chatgptAccountId.");
   const url = resolveLlmUrl(options.chatgptBaseUrl, `${CHATGPT_CODEX_URL}/responses`, "/responses");
@@ -666,7 +686,7 @@ async function chatgptToolCall(
   if (!response.ok) throw chatgptApiError(response);
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
   try {
-    const argumentsJson = await readChatgptFunctionArguments(response.body, toolName);
+    const argumentsJson = await readChatgptFunctionArguments(response.body, toolName, count);
     if (!argumentsJson) throw new Error("ChatGPT returned no tool call — try again or a different model.");
     return JSON.parse(argumentsJson);
   } catch (error) {
@@ -685,6 +705,10 @@ export type WebSearchHit = { url: string; title: string };
  */
 export async function chatgptWebSearch(query: string, model: string, options: LlmCallOptions & { signal?: AbortSignal }): Promise<WebSearchHit[]> {
   if (options.provider !== "chatgpt" || !options.chatgptAccountId) throw new Error("Web search needs a ChatGPT sign-in.");
+  return loggedModelCall({ feature: "web_search", provider: "chatgpt", model }, (count) => searchChatgpt(query, model, options, options.chatgptAccountId!, count));
+}
+
+async function searchChatgpt(query: string, model: string, options: LlmCallOptions & { signal?: AbortSignal }, accountId: string, count: CountTokens): Promise<WebSearchHit[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const url = resolveLlmUrl(options.chatgptBaseUrl, `${CHATGPT_CODEX_URL}/responses`, "/responses");
   const response = await fetchImpl(url, {
@@ -692,7 +716,7 @@ export async function chatgptWebSearch(query: string, model: string, options: Ll
     signal: options.signal,
     headers: {
       Authorization: `Bearer ${options.apiKey}`,
-      "chatgpt-account-id": options.chatgptAccountId,
+      "chatgpt-account-id": accountId,
       "OpenAI-Beta": "responses=experimental",
       originator: "codex_cli_rs",
       Accept: "text/event-stream",
@@ -711,20 +735,20 @@ export async function chatgptWebSearch(query: string, model: string, options: Ll
   });
   if (!response.ok) throw chatgptApiError(response);
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
-  return readChatgptSearchHits(response.body);
+  return readChatgptSearchHits(response.body, count);
 }
 
-/** A streamed answer's failure: `response.failed` holds it under the response, an `error` event at its own top level. */
-type StreamFailure = { code?: string | null; message?: string; response?: { error?: { code?: string; message?: string } } };
+/** How a streamed answer ends: `response.completed` holds its usage; `response.failed` holds the error under the response, an `error` event at its own top level. */
+type StreamEnd = { code?: string | null; message?: string; response?: { usage?: unknown; error?: { code?: string; message?: string } } };
 
 /** What the backend said went wrong, with its code: the code is what tells a rate limit apart (callGate.ts). */
-function streamFailure(event: StreamFailure): string {
+function streamFailure(event: StreamEnd): string {
   const { message, code } = event.response?.error ?? event;
   return [message, message && code ? `(${code})` : code].filter(Boolean).join(" ") || "unknown error";
 }
 
 /** The pages a web-search response found: its search calls' sources, then its answer's URL citations. Exported for tests. */
-export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): Promise<WebSearchHit[]> {
+export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>, count?: CountTokens): Promise<WebSearchHit[]> {
   const hits = new Map<string, string>();
   const add = (u: unknown, t: unknown) => {
     if (typeof u !== "string" || !/^https?:\/\//i.test(u)) return;
@@ -732,7 +756,8 @@ export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): P
     if (!hits.has(clean) || (!hits.get(clean) && typeof t === "string")) hits.set(clean, typeof t === "string" ? t : "");
   };
   for await (const raw of readSseEvents(body)) {
-    const event = raw as { type?: string; item?: Record<string, unknown> } & StreamFailure;
+    const event = raw as { type?: string; item?: Record<string, unknown> } & StreamEnd;
+    if (event.type === "response.completed") count?.(event.response?.usage);
     if (event.type === "response.failed" || event.type === "error") {
       throw new Error(`ChatGPT web search failed: ${streamFailure(event)}`);
     }
@@ -747,11 +772,12 @@ export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): P
 }
 
 /** Parse a Responses-API SSE stream; returns the named function call's arguments. Exported for tests. */
-export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Array>, toolName: string): Promise<string> {
+export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Array>, toolName: string, count?: CountTokens): Promise<string> {
   let deltas = "";
   let done = "";
   for await (const raw of readSseEvents(body)) {
-    const event = raw as { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string } } & StreamFailure;
+    const event = raw as { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string } } & StreamEnd;
+    if (event.type === "response.completed") count?.(event.response?.usage);
     if (event.type === "response.function_call_arguments.delta") deltas += event.delta ?? "";
     if (event.type === "response.output_item.done" && event.item?.type === "function_call" && event.item.name === toolName) {
       done = event.item.arguments ?? "";

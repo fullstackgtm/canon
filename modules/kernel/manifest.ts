@@ -319,7 +319,7 @@ export const CANON_FIELDS = {
   me: ["profile", "posts", "counterparts"],
   plan: ["status", "available"],
   signup: ["domain", "spec", "query", "heuristic", "saved", "icp", "sells"],
-  deals: ["name", "amount", "currency", "closeDate", "stage", "dealType", "revenueType", "forecastCategory", "probability", "isClosed", "isWon", "closedAt", "nextStep", "ownerId", "splits", "companyId", "companyName", "products", "contractLengthMonths", "arr", "mrr", "createdAt", "updatedAt", "crmProvider", "crmId", "source", "custom"],
+  deals: ["name", "amount", "currency", "closeDate", "stage", "dealType", "revenueType", "forecastCategory", "probability", "isClosed", "isWon", "closedAt", "nextStep", "lossReason", "ownerId", "splits", "companyId", "companyName", "products", "contractLengthMonths", "arr", "mrr", "createdAt", "updatedAt", "crmProvider", "crmId", "source", "custom"],
   dealState: ["state", "stateHidden", "terms"],
   conversations: ["dealId", "channel", "at", "ownerUserId", "counterpart", "subject", "messages", "more", "inventoryLimited"],
   stageHistory: ["deal", "stage", "fromStage", "changedAt", "leftAt", "daysInStage", "daysSoFar", "current", "ownerId"],

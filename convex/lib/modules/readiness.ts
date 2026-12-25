@@ -53,7 +53,7 @@ const FEED_NAMES: Record<string, string> = {
  */
 const NORMALLY_EMPTY: Partial<Record<DataSource, ReadonlySet<string>>> = {
   users: new Set(["endDate", "startDate", "department", "title"]),
-  deals: new Set(["closedAt", "nextStep", "splits", "products", "custom", "crmProvider", "crmId", "source", "probability", "updatedAt", "isClosed", "isWon"]),
+  deals: new Set(["closedAt", "nextStep", "lossReason", "splits", "products", "custom", "crmProvider", "crmId", "source", "probability", "updatedAt", "isClosed", "isWon"]),
   people: new Set(["suppression", "phone", "linkedinUrl", "lifecycleStage"]),
   stageHistory: new Set(["leftAt", "fromStage"]),
 };

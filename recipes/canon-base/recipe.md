@@ -39,7 +39,7 @@ name, companyId, amount, currency, closeDate, ownerId
 ## Pipeline {section=fields}
 
 ```fields
-stage, probability, forecastCategory, dealType, nextStep, isClosed, isWon
+stage, lossReason, probability, forecastCategory, dealType, nextStep, isClosed, isWon
 ```
 
 ## Notes {section=fields}

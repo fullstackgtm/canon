@@ -11,6 +11,7 @@ import type { Id } from "./_generated/dataModel";
 import { asListError, readStore } from "./objects";
 import { companiesSeen, contactHistory, dialable, IDS_PER_READ, inBatches, latestOf, peopleOnDeals } from "./contactHistory";
 import { agentClientOf } from "./lib";
+import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { hiddenFields, may } from "./lib/access";
@@ -175,7 +176,14 @@ export const forHome = action({
           batch.forEach((n, j) => blocked.set(n, found[j].voice.blocked));
         }));
 
-        return first.map((d, i) => {
+        // Nobody is chased over a deal that is lost: they are back once someone speaks with them again, plans to, or a task names them.
+        const quiet = people ? first.filter((d) => !history.ahead.get(d.id)?.length && !taskOf.has(d.id)) : [];
+        const lostAt = quiet.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
+          orgId, access: caller.access, people: quiet.map(({ id }) => { const company = companyFor(id); return { contactId: id, ...(company ? { company: companyRef(company) } : {}) }; }),
+        }) : [];
+        const lost = new Set(quiet.filter((d, i) => (lostAt[i] ?? 0) > (history.last.get(d.id)?.at ?? 0)).map((d) => d.id));
+        return first.flatMap((d, i) => {
+          if (lost.has(d.id)) return [];
           const row = byId.get(d.id)!;
           const company = companyFor(d.id);
           const theirs = [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].filter((id) => id !== undefined);
@@ -195,7 +203,7 @@ export const forHome = action({
           const person = personId ? contacts.get(personId)! : null;
           const phone: CallRow["phone"] = withPhone ? { number: phoneOf(withPhone)!, of: "person" } : callable(office) ? { number: office!, of: "company" } : null;
           const facts = factsOf(row, noteTimes[d.id]);
-          return {
+          return [{
             ...facts, task: d.task, lastContactAt: last?.at ?? null, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
             // Every number on record is on the list: say so rather than show none.
             doNotCall: !phone && [...peopleOf[i].map(phoneOf), office].some(barred),
@@ -208,7 +216,7 @@ export const forHome = action({
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
               meeting: next && whom(next),
             },
-          };
+          }];
         });
       }
 
