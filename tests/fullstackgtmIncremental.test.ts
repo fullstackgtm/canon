@@ -17,6 +17,8 @@ test("hubspot fetchChanges uses the search API with modified-date filters and pa
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/owners")) return jsonResponse({ results: [] });
+    // Neither deal names a currency, so the portal's own is read.
+    if (url.endsWith("/account-info/v3/details")) return jsonResponse({ companyCurrency: "EUR" });
     assert.match(url, /\/search$/);
     const body = JSON.parse(String(init?.body));
     searches.push({ url, body });
@@ -43,6 +45,7 @@ test("hubspot fetchChanges uses the search API with modified-date filters and pa
     changes.deals.map((deal) => deal.id),
     ["d1", "d2"],
   );
+  assert.deepEqual(changes.deals.map((deal) => deal.currency), ["EUR", "EUR"]);
 
   const dealSearches = searches.filter((entry) => entry.url.includes("/deals/search"));
   assert.equal(dealSearches.length, 2);

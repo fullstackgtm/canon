@@ -120,7 +120,9 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   canonExternalIds: { kind: "rows", dedupe: { index: "by_orgId_provider_externalId", fields: ["provider", "externalId"] }, dependsOn: ["ledgerEntries"] },
   recordMerges: { kind: "rows", dependsOn: ["ledgerEntries"] },
   duplicateDismissals: { kind: "rows", dependsOn: STREAM_TABLES },
-  observations: { kind: "observations", dependsOn: STREAM_TABLES },
+  // An email sent on a deal names the files that went with it.
+  emailFiles: { kind: "rows", prose: ["name"], dependsOn: STREAM_TABLES },
+  observations: { kind: "observations", dependsOn: [...STREAM_TABLES, "emailFiles"] },
 
   // The review queue and field values: the replay writes no facts (appendHistory keeps no `facts` mirror), so every
   // fact arrives here, and canonFieldState is resolved again from them. A fact names its ledger copy as <stream>@v#i.
@@ -215,7 +217,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   sequenceLaunches: { kind: "rows", arrive: ARRIVALS.sequenceLaunches, module: { field: "moduleId" }, dependsOn: RECORDS },
   sequenceEnrollments: { kind: "rows", arrive: ARRIVALS.sequenceEnrollments, module: { field: "moduleId" }, dependsOn: RECORDS },
   // A send's history needs its mailbox, which never moves, so every row is left out and counted.
-  emailSends: { kind: "rows", dependsOn: RECORDS },
+  emailSends: { kind: "rows", prose: ["onDeal.body"], dependsOn: [...RECORDS, "emailFiles"] },
 
   // Agents come before the history that names them (`agent:<id>` in a source ref); their routing waits for the audiences.
   agents: { kind: "rows", arrive: ARRIVALS.agents, defer: { fields: ["route"], after: "audiences" }, prose: ["label"], dependsOn: ["users"] },

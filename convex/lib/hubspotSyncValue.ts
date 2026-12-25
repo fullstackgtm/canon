@@ -141,7 +141,8 @@ export function dealSyncValues(deal: Infer<typeof syncDealRow>) {
   return {
     name: deal.name,
     amount: deal.amount,
-    currency: "USD",
+    // Unknown is left out: the deal keeps the currency it has, and a new one starts in the workspace's (hubspot.ts upsertDeals).
+    ...(deal.currency !== undefined ? { currency: deal.currency } : {}),
     closeDate: deal.closeDate,
     dealType: deal.dealType,
     crmOwnerId: deal.crmOwnerId,
@@ -188,6 +189,9 @@ export function contactUnchanged(existing: Record<string, unknown> | null, value
 export const dealSyncHash = (deal: Infer<typeof syncDealRow>, value: ReturnType<typeof dealSyncValue>, follows = "") =>
   syncFingerprint({ ...value, ...dealSyncValues(deal), primaryRepId: deal.primaryRepId, ...(follows ? { crmFollows: follows } : {}) });
 
+/** The fingerprint a deal's row keeps. An archived deal's ledger takes no writes, so its mark makes the next sync after a restore write the deal in full. */
+export const savedDealHash = (existing: Record<string, unknown>, hash: string) => (existing.archivedAt !== undefined && existing.lastSyncAt !== NOT_WRITTEN ? `archived:${hash}` : hash);
+
 export function dealUnchanged(existing: Record<string, unknown> | null, deal: Infer<typeof syncDealRow>, value: ReturnType<typeof dealSyncValue>, extra?: unknown, follows = ""): boolean {
-  return !!existing && !extra && existing.syncHash === dealSyncHash(deal, value, follows);
+  return !!existing && !extra && existing.syncHash === savedDealHash(existing, dealSyncHash(deal, value, follows));
 }

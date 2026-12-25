@@ -21,7 +21,7 @@ import { ImportRecorder, joined, unitOf, type EdgeChange, type ReceiptUndo } fro
 import { edgeStateOf, edgeUnchanged, restoreEdges, type EdgeStore } from "./objects/associations";
 import type { Fact, FieldFold, FoldState, LedgerEntry, RevertedField } from "./objects/fold";
 import { claimsUnique, type FieldValue, type ResolvedObjectDef } from "./objects/registry";
-import { heldElsewhere, materialize, save, WRITE_FOLD_CAP, type ObjectStore, type SaveContext } from "./objects/write";
+import { claimKey, heldElsewhere, materialize, save, uniqueProvider, WRITE_FOLD_CAP, type ObjectStore, type SaveContext } from "./objects/write";
 
 type OrgId = Id<"organizations">;
 type StreamId = Id<"canonEntities">;
@@ -592,11 +592,11 @@ export async function withoutLost<R extends { row: number }, T extends { failed:
   }
 }
 
-/** A unique value (a product's SKU, a custom order number) that an undone record still holds is free for an import's row. Says whether it took one. */
+/** A unique value (a product's SKU, a custom order number) that an undone record still holds is free for an import's row. Says which it freed. */
 export async function releaseUnique(
   ctx: MutationCtx, reads: ObjectStore, a: { orgId: OrgId; userId: Id<"users">; def: ResolvedObjectDef; object: string; values: Readonly<Record<string, unknown>>; own: string | null; stores: () => UndoStores },
-): Promise<boolean> {
-  let released = false;
+): Promise<Freed[]> {
+  const freed: Freed[] = [];
   for (const [name, value] of Object.entries(a.values)) {
     const field = a.def.byApiName.get(name);
     if (!field || !claimsUnique(field) || value === null || value === undefined) continue;
@@ -604,9 +604,19 @@ export async function releaseUnique(
     const held = holder ? await matched(ctx, a.orgId, holder) : null;
     if (held?.kind !== "free") continue;
     await revive(ctx, a.stores(), a.orgId, a.userId, { streamId: held.streamId, object: a.object }, held.receipts, unitOf(a.object, field.fieldId).key);
-    released = true;
+    freed.push({ provider: uniqueProvider(a.def, field.fieldId), externalId: claimKey(a.def, field.fieldId, value as FieldValue) });
   }
-  return released;
+  return freed;
+}
+
+/** A value taken off an undone record, as the claim that says who holds it. */
+export type Freed = { provider: string; externalId: string };
+export const NOT_TAKEN = "An archived record has a value of this row, and the row could not take it over. Nothing was changed.";
+
+/** Whether the row's record holds every value freed for it. A write's own answer can't tell: it may be put off, or a source that outranks the file may win. */
+export async function tookAll(reads: Pick<ObjectStore, "findByExternalId">, orgId: OrgId, freed: readonly Freed[], streamId: string): Promise<boolean> {
+  for (const f of freed) if (await reads.findByExternalId(orgId, f.provider, f.externalId) !== streamId) return false;
+  return true;
 }
 
 /** Whether an undo removed this link and nobody has decided it since, so an import may make it again. */

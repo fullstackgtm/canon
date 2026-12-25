@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
@@ -12,6 +12,8 @@ import { api } from "../../../convex/_generated/api";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useUrlState } from "@/lib/url-state";
 import { getErrorMessage } from "@/lib/utils";
+import { useWorkspaceMoney } from "@/components/records/money";
+import { DealQuarterAnswer } from "@/components/crm/deal-quarter";
 import { Board } from "./dashboard-view";
 import { usePacingMoney } from "./pacing-chart";
 import { fiscalYearName } from "../../../modules/kernel/pacing";
@@ -38,7 +40,11 @@ export function ReportsHome() {
   const current = useQuery(api.targets.get, { withPrevious: true });
   // The pacing chart below waits for the deal's fields before it reads: ask for them now, not once the targets are in.
   useQuery(PACING_FIELDS.query, url.d ? "skip" : PACING_FIELDS.args);
-  const { me } = useViewerSnapshot();
+  const { me, mine } = useViewerSnapshot();
+  const { currency } = useWorkspaceMoney();
+  // A deal won or moved from the answer changes the chart under it too.
+  const [changes, setChanges] = useState(0);
+  const changed = useCallback(() => setChanges((n) => n + 1), []);
   const dashboards = useQuery(api.dashboards.list);
   const session = useViewerSession();
   const seeding = useRef(false);
@@ -73,7 +79,7 @@ export function ReportsHome() {
 
   return (
     <ViewFrame
-      title="Reports" description="Bookings pacing against this year's targets."
+      title="Reports" description="Whether this quarter will make it, and how bookings pace against the year's targets."
       actions={current.canEdit || current.plan ? [{
         id: "reports-targets", label: current.canEdit ? (current.plan ? "Edit targets" : "Set targets") : "See targets",
         icon: <Target className="size-3.5" />, primary: current.canEdit, onClick: () => router.push(TARGETS_HREF),
@@ -83,7 +89,12 @@ export function ReportsHome() {
         <span className="text-muted-foreground">{current.plan ? `${yearName} target ${money(current.plan.total)}` : `No targets for ${yearName}`}</span>
       </div>}
     >
-      <PacingView plans={{ [year]: current.plan, [year - 1]: current.previousPlan ?? null }} roster={current.roster} meId={me._id} meRole={me.role} />
+      <DealQuarterAnswer key={mine.scope} onChange={changed} />
+      {/* Bookings are won deals' amounts by close date: a role that doesn't see those has nothing to read here. */}
+      {mine.objects.deal?.read && !["amount", "currency", "closeDate", "isWon"].some((f) => mine.objects.deal!.fields[f] === "hidden") && <>
+        <h2 className="mt-10 mb-3 border-t border-border pt-6 font-display text-lg">Over time{currency && <span className="font-sans text-sm text-muted-foreground"> · amounts in {currency} only</span>}</h2>
+        <PacingView changes={changes} plans={{ [year]: current.plan, [year - 1]: current.previousPlan ?? null }} roster={current.roster} meId={me._id} meRole={me.role} />
+      </>}
     </ViewFrame>
   );
 }

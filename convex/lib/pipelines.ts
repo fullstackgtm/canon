@@ -145,11 +145,11 @@ export function dealCloseDateError(value: string): string | null {
   return "Close date is a date (YYYY-MM-DD)";
 }
 
-/** Parse a new deal against the org's pipelines. The stage must be an active stage of the chosen pipeline. */
-export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreateInput): { ok: true; deal: DealCreate; revenueType: RevenueType } | { ok: false; error: string; /** The stages to pick from, when the stage was the problem. */ stages?: PipelineStage[] } {
+/** Parse a new deal against the org's pipelines. The stage must be an active stage of the chosen pipeline. A deal that names no currency is in the workspace's. */
+export function planDealCreate(pipelines: readonly Pipeline[], input: DealCreateInput, workspaceCurrency: string): { ok: true; deal: DealCreate; revenueType: RevenueType } | { ok: false; error: string; /** The stages to pick from, when the stage was the problem. */ stages?: PipelineStage[] } {
   const name = input.name.trim();
   if (!name || name.length > 200) return { ok: false, error: "A deal needs a name of up to 200 characters" };
-  const currency = (input.currency ?? "USD").trim().toUpperCase();
+  const currency = (input.currency?.trim() || workspaceCurrency).toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) return { ok: false, error: "Currency is a three-letter code, such as USD" };
   const dateError = dealCloseDateError(input.closeDate);
   if (dateError) return { ok: false, error: dateError };

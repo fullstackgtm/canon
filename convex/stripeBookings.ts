@@ -119,7 +119,7 @@ async function bookingPlanner(ctx: QueryCtx, who: Scope) {
       name: deal.name, closeDate: deal.closeDate, stage: won.value, currency: deal.currency,
       dealType: deal.dealType, revenueType: "recurring",
       ...(deal.amountCents !== undefined ? { amount: deal.amountCents } : {}),
-    });
+    }, deal.currency);
     if (!plan.ok) return plan;
     const values = {
       ...plan.deal, ownerId: who.userId,

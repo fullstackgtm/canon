@@ -12,7 +12,7 @@ import { stageOf, stageOutcome } from "../../../convex/lib/pipelines";
 import { LoadingRows } from "@/components/dashboard";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { announceDealStage, announceRecordsSaved, isCurrentSave, RecordLink } from "@/components/records/record-context";
-import { useProjectedRead } from "@/components/records/use-projected-read";
+import { useProjectedRead, useReadAgain } from "@/components/records/use-projected-read";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
@@ -30,9 +30,6 @@ import { LogActivity, type Logged, type Save } from "./log-activity";
 import { tomorrow } from "./signals-ui";
 import { useHeld } from "./waiting-rows";
 
-/** How long to leave a list that is slow to show a save before asking again. */
-const READ_AGAIN_MS = 15_000;
-
 /** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. */
 function useDealReview(owner?: string) {
   const today = useLocalDay();
@@ -49,7 +46,7 @@ function useDealReview(owner?: string) {
 }
 
 const many = (n: number, names: { label: string; pluralLabel: string }) => `${n} open ${(n === 1 ? names.label : names.pluralLabel).toLowerCase()}`;
-const useDealNames = () => useObjectLabels()("deal")!;
+export const useDealNames = () => useObjectLabels()("deal")!;
 
 /** Home's line about them. Nothing shows while there is nothing to settle. */
 export function DealsToSettle() {
@@ -90,11 +87,7 @@ export function DealReviewList() {
   // The last answer known to include every save made here. One that is behind leaves what was settled settled, and is asked for again.
   const [basis, setBasis] = useState(value);
   if (!behind && basis !== value) setBasis(value);
-  useEffect(() => {
-    if (!behind) return;
-    const again = setTimeout(() => void load(), READ_AGAIN_MS);
-    return () => clearTimeout(again);
-  }, [behind, value, load]);
+  useReadAgain({ value, behind, load });
   const { mine, me } = useViewerSnapshot();
   const { busy, run, session } = useViewerTask();
   const names = useDealNames();
@@ -249,8 +242,8 @@ export function DealReviewList() {
   );
 }
 
-/** Why it is here, in the facts themselves. */
-function why(row: ReviewRow, reasons: readonly ReviewReason[], today: string, contactKnown: string): Array<{ text: string; late?: boolean }> {
+/** Why it needs a decision, in the facts themselves. */
+export function why(row: ReviewRow, reasons: readonly ReviewReason[], today: string, contactKnown: string): Array<{ text: string; late?: boolean }> {
   const quiet = reasons.some((r) => r !== "past-close-date");
   const soon = reasons.includes("closing-soon-inactive") && row.closeDate ? daysFrom(today, row.closeDate) : null;
   return [

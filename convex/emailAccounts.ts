@@ -9,12 +9,13 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 import { callerOutreachPurpose, suppressionFor } from "./lib/suppressions/store";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentAttribution, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { sentByCanon } from "./lib/email/canonSends";
-import { DAILY_SEND_CAP } from "./lib/email/compose";
+import { DAILY_SEND_CAP, SIGNATURE_MAX } from "./lib/email/compose";
+import { dealPart, giveBackFiles, readFiles, takeFiles, writableDeal } from "./lib/email/dealMail";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
 import { appendObservations } from "./observations";
@@ -49,6 +50,7 @@ export const mine = query({
       address: r.address,
       provider: r.provider,
       displayName: r.displayName ?? null,
+      signature: r.signature ?? null,
       status: r.status,
       statusReason: r.statusReason ?? null,
       connectedAt: r.connectedAt,
@@ -57,6 +59,20 @@ export const mine = query({
       intake: await intakeView(ctx, r),
     })));
     return { configured: configured(), dailyCap: DAILY_SEND_CAP, accounts };
+  },
+});
+
+/** The caller's own sign-off for one of their mailboxes; blank takes it off. The message box shows it and puts it under what they write. */
+export const setSignature = mutation({
+  args: { accountId: v.id("emailAccounts"), signature: v.string() },
+  handler: async (ctx, args): Promise<null> => {
+    const user = await requireUser(ctx);
+    const row = await ctx.db.get(args.accountId);
+    if (!row || row.orgId !== user.orgId || row.userId !== user._id) throw new ConvexError("Pick one of your own linked email accounts.");
+    const signature = args.signature.replace(/\r\n?/g, "\n").trim();
+    if (signature.length > SIGNATURE_MAX) throw new ConvexError(`Keep the signature under ${SIGNATURE_MAX.toLocaleString("en-US")} characters.`);
+    await ctx.db.patch(row._id, { signature: signature || undefined, updatedAt: Date.now() });
+    return null;
   },
 });
 
@@ -147,6 +163,20 @@ export const applyStatus = internalMutation({
   },
 });
 
+const dealMail = v.object({ dealId: v.string(), cc: v.array(v.string()), files: v.array(v.id("emailFiles")), body: v.string() });
+/**
+ * Whether everyone an email reaches may be emailed, or a refusal that names who may not. A send and a draft both ask
+ * here: the mailbox sends a draft without asking Canon again.
+ */
+async function mayReach(ctx: QueryCtx, orgId: Id<"organizations">, to: string, cc: readonly string[] = []) {
+  const purpose = await callerOutreachPurpose(ctx);
+  for (const email of [to, ...cc]) {
+    const suppressed = (await suppressionFor(ctx, orgId, { email }, purpose)).email;
+    if (suppressed.blocked) throw new ConvexError({ code: suppressed.code, message: email === to ? suppressed.text : `${email} can't be in copy. ${suppressed.text}` });
+  }
+}
+const SEND_LOST_MS = 11 * 60_000;
+
 /**
  * Claim one send before calling Unipile: the account must be the caller's and
  * connected, and under its daily cap. The claimed row counts toward the cap,
@@ -161,15 +191,28 @@ export const claimSend = internalMutation({
     to: v.string(),
     subject: v.string(),
     after: v.optional(v.id("emailSends")),
+    /** The deal it is written on, with who is in copy, its files and its text, and the caller's access to judge it by. */
+    onDeal: v.optional(dealMail),
+    access: v.optional(v.any()),
   },
-  handler: async (ctx, args): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">; replyTo: string | null }> => {
+  handler: async (ctx, args): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">; replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't send right now. Link it again on the Integrations page.`);
-    const suppressed = (await suppressionFor(ctx, args.orgId, { email: args.to }, await callerOutreachPurpose(ctx))).email;
-    if (suppressed.blocked) throw new ConvexError({ code: suppressed.code, message: suppressed.text });
+    await mayReach(ctx, args.orgId, args.to, args.onDeal?.cc);
+    if (args.onDeal) {
+      const { dealId } = args.onDeal;
+      await writableDeal(ctx, args, dealId, args.access);
+      // While one email to them may or may not have gone, another could be the same one twice.
+      for (const state of ["sending", "unknown"] as const) {
+        const earlier = ctx.db.query("emailSends").withIndex("by_orgId_onDeal_dealId_state", (q) => q.eq("orgId", args.orgId).eq("onDeal.dealId", dealId).eq("state", state));
+        for await (const s of earlier) if (s.userId === args.userId && s.contactId === args.contactId) {
+          throw new ConvexError(state === "sending" ? "Your last email to them from this deal is still going out. Wait until it has." : `Your mailbox never confirmed "${s.subject}" to them. Say on the deal whether it went, then write again. Nothing was sent now.`);
+        }
+      }
+    }
     const now = Date.now();
     if ((await readMailboxDailyCapacity(ctx, account._id, now)).count >= DAILY_SEND_CAP) {
       throw new ConvexError(`${account.address} has sent ${DAILY_SEND_CAP} emails in the last 24 hours, Canon's cap. Try again later.`);
@@ -180,21 +223,32 @@ export const claimSend = internalMutation({
     const sendId = await ctx.db.insert("emailSends", {
       ...(agent && { via: agent.via }),
       orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now,
+      ...(args.onDeal ? { onDeal: { dealId: args.onDeal.dealId, files: args.onDeal.files, body: args.onDeal.body }, cc: args.onDeal.cc } : {}),
     });
-    return { sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await threadOf(ctx, args) };
+    const files = args.onDeal ? await takeFiles(ctx, args, args.onDeal) : [];
+    // Should the send stop without a word, its sender is asked about it: an action ends within ten minutes.
+    if (args.onDeal) await ctx.scheduler.runAfter(SEND_LOST_MS, internal.emailAccounts.finishSend, { sendId, ok: false, unconfirmed: true, body: args.onDeal.body });
+    return {
+      sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await threadOf(ctx, args),
+      files: files.map(({ storageId, name }) => ({ storageId, name })),
+    };
   },
 });
 
 /** One of the caller's own linked inboxes that can take a draft: the same ownership and status rules as a send, no daily cap. */
 export const draftAccount = internalQuery({
-  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")) },
-  handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> & { replyTo: string | null }> => {
+  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")), onDeal: v.optional(dealMail), access: v.optional(v.any()) },
+  handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> & { replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't take drafts right now. Link it again on the Integrations page.`);
-    return { unipileAccountId: account.unipileAccountId, address: account.address, replyTo: await threadOf(ctx, args) };
+    await mayReach(ctx, args.orgId, args.to, args.onDeal?.cc);
+    if (args.onDeal) await writableDeal(ctx, args, args.onDeal.dealId, args.access);
+    // The mailbox keeps its own copy of a draft's files: here they stay unused, and go in a day.
+    const files = args.onDeal ? await readFiles(ctx, args, args.onDeal) : [];
+    return { unipileAccountId: account.unipileAccountId, address: account.address, replyTo: await threadOf(ctx, args), files: files.map(({ storageId, name }) => ({ storageId, name })) };
   },
 });
 
@@ -206,28 +260,66 @@ export const finishSend = internalMutation({
     error: v.optional(v.string()),
     providerId: v.optional(v.string()),
     body: v.string(),
+    /** With `ok` false: the mailbox never said whether it took the email, so it may have gone. */
+    unconfirmed: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const send = await ctx.db.get(args.sendId);
     if (!send || send.state !== "sending" || send.outboxAttempt) return;
-    if (!args.ok) {
-      await ctx.db.patch(send._id, { state: "failed", error: args.error ?? "Send failed" });
-      return;
-    }
-    await ctx.db.patch(send._id, { state: "sent", ...(args.providerId ? { providerId: args.providerId } : {}) });
-    await markOnboardingStep(ctx, send.orgId, "send_email");
-    await answerReplies(ctx, send);
-    const key = `email:${send._id}`;
-    await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
-    const account = await ctx.db.get(send.accountId);
-    await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
-      observedAt: Date.now(),
-      body: {
-        type: "email",
-        key,
-        event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body },
-      },
-    }]);
+    await endSend(ctx, send, { is: args.ok ? "went" : args.unconfirmed ? "unsure" : "refused", providerId: args.providerId, error: args.error, body: args.body });
+  },
+});
+
+/**
+ * The one place a claimed send ends, whoever has word of it: the mailbox's answer (`went`, `refused`), no answer
+ * (`unsure`), or its sender, who looked in their Sent folder (`went`, `denied`). The mailbox's own copy of the email
+ * (`messageId`, lib/email/canonSends.ts) outweighs a missing answer and its sender's memory, so an email that went is
+ * never handed back to be sent twice. Returns whether it went, or null while nobody knows.
+ */
+export async function endSend(ctx: MutationCtx, send: Doc<"emailSends">, word: { is: "went" | "refused" | "unsure" | "denied"; providerId?: string; error?: string; body: string }): Promise<boolean | null> {
+  if (word.is === "went" || (word.is !== "refused" && send.messageId)) {
+    await wentOut(ctx, send, word);
+    return true;
+  }
+  const error = word.error ?? "Send failed";
+  // One written on a deal keeps its text and files until its sender says what happened (dealEmails.settle).
+  if (word.is === "unsure" && send.onDeal) {
+    await ctx.db.patch(send._id, { state: "unknown", error });
+    return null;
+  }
+  const { onDeal } = send;
+  await ctx.db.patch(send._id, { state: "failed", error, onDeal: undefined });
+  if (onDeal) await giveBackFiles(ctx, onDeal.files);
+  return false;
+}
+
+/** The email went: its row, the setup step, the replies it answers, and its exact text on the contact's timeline. */
+async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { providerId?: string; body: string }): Promise<void> {
+  const { onDeal } = send;
+  await ctx.db.patch(send._id, { state: "sent", onDeal: undefined, ...(args.providerId ? { providerId: args.providerId } : {}) });
+  await markOnboardingStep(ctx, send.orgId, "send_email");
+  await answerReplies(ctx, send);
+  const key = `email:${send._id}`;
+  await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
+  const account = await ctx.db.get(send.accountId);
+  await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
+    observedAt: Date.now(),
+    // One its sender or mailbox confirms later went when it was sent, before any reply to it.
+    occurredAt: send.at,
+    body: {
+      type: "email",
+      key,
+      event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body, ...await dealPart(ctx, onDeal && { ...onDeal, cc: send.cc ?? [] }) },
+    },
+  }]);
+}
+
+/** The mailbox told Canon of an email whose send it never confirmed: it went, and nobody needs to say so. */
+export const heard = internalMutation({
+  args: { sendId: v.id("emailSends") },
+  handler: async (ctx, { sendId }): Promise<void> => {
+    const send = await ctx.db.get(sendId);
+    if (send?.state === "unknown" && send.onDeal) await endSend(ctx, send, { is: "went", body: send.onDeal.body });
   },
 });
 

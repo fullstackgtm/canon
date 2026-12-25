@@ -16,6 +16,7 @@ export const DAY_MS = 24 * 60 * 60_000;
 
 export const SUBJECT_MAX = 200;
 export const BODY_MAX = 20_000;
+export const SIGNATURE_MAX = 1_000;
 
 const EMAIL = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 
@@ -44,4 +45,15 @@ export function bodyHtml(text: string): string {
     .split(/\n{2,}/)
     .map((block) => `<p>${escapeHtml(block).replace(/\n/g, "<br>")}</p>`)
     .join("\n");
+}
+
+const plainText = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+
+/** What is sent: the message with the sender's signature under it. */
+export const signed = (body: string, signature: string | null) => (signature?.trim() ? `${plainText(body)}\n\n${plainText(signature)}` : plainText(body));
+
+/** A sent email's message without that signature, to write it again. */
+export function unsigned(body: string, signature: string | null): string {
+  const tail = signature?.trim() ? `\n\n${plainText(signature)}` : "";
+  return tail && plainText(body).endsWith(tail) ? plainText(body).slice(0, -tail.length) : body;
 }

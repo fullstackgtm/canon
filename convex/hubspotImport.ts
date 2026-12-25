@@ -251,7 +251,7 @@ export const dealRefs = internalQuery({
     return {
       crmId,
       deal: {
-        streamId: stream?._id ?? null, name: deal.name, amount: deal.amount ?? null, stage: deal.stage ?? null, closeDate: deal.closeDate,
+        streamId: stream?._id ?? null, name: deal.name, amount: deal.amount ?? null, currency: deal.currency, stage: deal.stage ?? null, closeDate: deal.closeDate,
         ownerId: deal.primaryRepId ?? null, company: account?.crmId ?? null, createdAt: deal.createdAt, isClosed: deal.isClosed, isWon: deal.isWon, people,
         ...(stream ? await dealProjection(ctx, args.orgId, stream._id) : { custom: {}, streamCreatedAt: null }),
       },

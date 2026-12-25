@@ -6,7 +6,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalQuery, mutation, type MutationCtx } from "./_generated/server";
+import { action, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { theirsFirst } from "./callList";
 import { contactHistory, inBatches, latestOf, peopleOnDeals, readsHistory } from "./contactHistory";
 import { dealOfStream } from "./dealCommittee";
@@ -17,13 +17,14 @@ import { lowestThrough } from "./lib/collections";
 import { byUrgency, dayAfter, PUT_OFF_DAYS, reviewReasons, type ReviewReason } from "./lib/dealReview";
 import { hygienePolicy } from "./lib/hygienePolicy";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type ProjectedThrough } from "./lib/objects/listSpec";
-import type { ListBatchItem } from "./lib/recordClient";
+import type { ListBatchItem, RecordClient } from "./lib/recordClient";
 import { asListError } from "./objects";
 import { accessFor, dealVisible } from "./permissions";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, requireCaller, type ActionCaller } from "./records";
+import type { HygieneModel } from "../recipes/models";
 
 /** Deals whose people and history are read at once. */
-const READ_AT_ONCE = 30;
+export const DEALS_AT_ONCE = 30;
 /** Deals one member can have put off at once. */
 const PUT_OFF_READ = 1000;
 const DAY = 86_400_000;
@@ -81,9 +82,61 @@ export const editsEveryDeal = internalQuery({
   },
 });
 
-function calendarDay(today: string) {
+export function calendarDay(today: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today))) throw new ConvexError("today must be YYYY-MM-DD");
   return today;
+}
+
+/**
+ * Reads deals, at most DEALS_AT_ONCE at a time, each with its last contact, what is planned on it and why it needs a decision,
+ * with no reason for one that is fine. `readable`: whether the caller's role shows what contact and plans rest on.
+ * What each read reflects is added to `through`.
+ */
+export function dealFacts(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, today: string, model: HygieneModel, through: ProjectedThrough[]) {
+  const { access } = caller;
+  const orgId = caller.orgId as Id<"organizations">;
+  const hidden = new Set(hiddenFields(access, "deal"));
+  const policy = hygienePolicy(model, today);
+  const now = Date.now();
+  const taskHidden = new Set(hiddenFields(access, "task"));
+  const readable = may(access, "contact", "read") && readsHistory(caller, "call", LINKS) && readsHistory(caller, "meeting", LINKS)
+    && may(access, "task", "read") && ![...LINKS, "status", "dueDate"].some((f) => taskHidden.has(f)) && !hidden.has("companyId");
+
+  async function read(batch: readonly ListRow[]): Promise<ReviewRow[]> {
+    const { companies, of: people } = await peopleOnDeals(ctx, caller, client, batch.map((d) => ({ id: d.id, companyId: text(d.values.companyId) })));
+    const ids = { dealId: batch.map((d) => d.id), contactId: [...new Set(people.flat())], accountId: [...companies.keys()] };
+    const open = { field: "status", op: "neq", value: "completed" } as const;
+    const reads: ListBatchItem[] = !readable ? [] : LINKS.flatMap((field) => (!ids[field].length ? [] : [{
+      kind: "projection" as const, object: "task", body: {
+        filter: [{ field, op: "in" as const, value: ids[field] }, open, { field: "dueDate", op: "gte" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true },
+    }])).concat({ kind: "projection", object: "task", body: { filter: [{ field: "dealId", op: "in", value: ids.dealId }, open], sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX, skipCount: true } });
+    const [history, pages] = readable ? await Promise.all([
+      contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId }, now),
+      asListError(() => client.listBatch(orgId, reads)),
+    ]) : [null, []];
+    through.push(...history?.through ?? [], ...pages.map((p) => p.projectedThrough));
+    const tasks = [...new Map(pages.flatMap((p) => p.rows).map((t) => [t.id, t])).values()];
+    return batch.map((d, i): ReviewRow => {
+      const company = companies.get(text(d.values.companyId) ?? "");
+      const about = new Set([d.id, ...people[i], ...(company ? [company.id] : [])]);
+      // What names another deal is planned for that one.
+      const here = (dealId: string | null) => dealId === null || dealId === d.id;
+      const planned = tasks.some((t) => (text(t.values.dueDate) ?? "") >= today && here(text(t.values.dealId)) && LINKS.some((f) => about.has(text(t.values[f]) ?? "")))
+        || [...about].some((id) => history?.ahead.get(id)?.some((m) => here(m.dealId)));
+      const lastContactAt = history ? latestOf(history.last, [...about])?.at ?? null : null;
+      const closeDate = text(d.values.closeDate);
+      const reasons = reviewReasons({ closeDate, activity: history && { lastContactAt, planned }, addedAt: d.createdAt }, policy, model.disabledRules);
+      const left = tasks.filter((t) => text(t.values.dealId) === d.id && (text(t.values.dueDate) ?? "") < today).sort((a, b) => (text(b.values.dueDate) ?? "").localeCompare(text(a.values.dueDate) ?? ""))[0];
+      const currency = text(d.values.currency)?.toUpperCase() ?? null;
+      return {
+        id: d.id, version: d.version, name: d.title, reasons, company: company ? { id: company.id, name: company.title || company.id } : null,
+        ownerId: text(d.values.ownerId), amount: currency ? num(d.values.amount) : null, currency, stage: text(d.values.stage), closeDate, forecastCategory: text(d.values.forecastCategory), probability: num(d.values.probability),
+        nextStep: text(d.values.nextStep), task: left ? { subject: text(left.values.subject) ?? left.title, dueDate: text(left.values.dueDate) } : null,
+        lastContactAt, addedAt: d.createdAt,
+      };
+    });
+  }
+  return { read, readable };
 }
 
 export const list = action({
@@ -129,53 +182,11 @@ export const list = action({
     ]);
     const held = new Set(off);
     const deals = found.rows.filter((d) => !held.has(d.id));
-    const policy = hygienePolicy(model, today);
-    const now = Date.now();
     const through: ProjectedThrough[] = [found.through];
 
-    const taskHidden = new Set(hiddenFields(access, "task"));
-    const readable = may(access, "contact", "read") && readsHistory(caller, "call", LINKS) && readsHistory(caller, "meeting", LINKS)
-      && may(access, "task", "read") && ![...LINKS, "status", "dueDate"].some((f) => taskHidden.has(f)) && !hidden.has("companyId");
-
-    /** These deals with their contact and plans, the ones that need nothing left out. */
-    async function review(batch: ListRow[]): Promise<ReviewRow[]> {
-      const { companies, of: people } = await peopleOnDeals(ctx, caller, client, batch.map((d) => ({ id: d.id, companyId: text(d.values.companyId) })));
-      const ids = { dealId: batch.map((d) => d.id), contactId: [...new Set(people.flat())], accountId: [...companies.keys()] };
-      const open = { field: "status", op: "neq", value: "completed" } as const;
-      const reads: ListBatchItem[] = !readable ? [] : LINKS.flatMap((field) => (!ids[field].length ? [] : [{
-        kind: "projection" as const, object: "task", body: {
-          filter: [{ field, op: "in" as const, value: ids[field] }, open, { field: "dueDate", op: "gte" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true },
-      }])).concat({ kind: "projection", object: "task", body: { filter: [{ field: "dealId", op: "in", value: ids.dealId }, open], sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX, skipCount: true } });
-      const [history, pages] = readable ? await Promise.all([
-        contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId }, now),
-        asListError(() => client.listBatch(orgId, reads)),
-      ]) : [null, []];
-      through.push(...history?.through ?? [], ...pages.map((p) => p.projectedThrough));
-      const tasks = [...new Map(pages.flatMap((p) => p.rows).map((t) => [t.id, t])).values()];
-      return batch.flatMap((d, i) => {
-        const company = companies.get(text(d.values.companyId) ?? "");
-        const about = new Set([d.id, ...people[i], ...(company ? [company.id] : [])]);
-        // What names another deal is planned for that one.
-        const here = (dealId: string | null) => dealId === null || dealId === d.id;
-        const planned = tasks.some((t) => (text(t.values.dueDate) ?? "") >= today && here(text(t.values.dealId)) && LINKS.some((f) => about.has(text(t.values[f]) ?? "")))
-          || [...about].some((id) => history?.ahead.get(id)?.some((m) => here(m.dealId)));
-        const lastContactAt = history ? latestOf(history.last, [...about])?.at ?? null : null;
-        const closeDate = text(d.values.closeDate);
-        const reasons = reviewReasons({ closeDate, activity: history && { lastContactAt, planned }, addedAt: d.createdAt }, policy, model.disabledRules);
-        if (!reasons.length) return [];
-        const left = tasks.filter((t) => text(t.values.dealId) === d.id && (text(t.values.dueDate) ?? "") < today).sort((a, b) => (text(b.values.dueDate) ?? "").localeCompare(text(a.values.dueDate) ?? ""))[0];
-        const currency = text(d.values.currency)?.toUpperCase() ?? null;
-        return [{
-          id: d.id, version: d.version, name: d.title, reasons, company: company ? { id: company.id, name: company.title || company.id } : null,
-          ownerId: text(d.values.ownerId), amount: currency ? num(d.values.amount) : null, currency, stage: text(d.values.stage), closeDate, forecastCategory: text(d.values.forecastCategory), probability: num(d.values.probability),
-          nextStep: text(d.values.nextStep), task: left ? { subject: text(left.values.subject) ?? left.title, dueDate: text(left.values.dueDate) } : null,
-          lastContactAt, addedAt: d.createdAt,
-        }];
-      });
-    }
-
     const rows: ReviewRow[] = [];
-    for (const batch of inBatches(deals, READ_AT_ONCE)) rows.push(...await review(batch));
+    const { read, readable } = dealFacts(ctx, caller, client, today, model, through);
+    for (const batch of inBatches(deals, DEALS_AT_ONCE)) rows.push(...(await read(batch)).filter((r) => r.reasons.length));
     const sums = new Map<string, number>();
     for (const d of found.rows) {
       const currency = text(d.values.currency)?.toUpperCase(), amount = num(d.values.amount);

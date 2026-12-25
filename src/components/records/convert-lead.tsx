@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FieldInput, type CellValue } from "./fields";
 import { recordHref } from "./lookup-field";
+import { useWorkspaceMoney } from "./money";
 import { SelectField } from "@/components/ui/select";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -41,13 +42,14 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
   const session = useViewerSession();
   const { me, mine } = useViewerSnapshot();
   const dealDesc = useQuery(api.objects.describe, open ? { object: "deal", includeMethods: false } : "skip");
+  const { currency } = useWorkspaceMoney();
   const pipelines = useQuery(api.pipelines.list, open ? {} : "skip") ?? undefined;
   const mayDeal = !mine.preview && (me.role === "admin" || me.role === "manager");
 
   const [domain, setDomain] = useState<string | null>(null);
   const [companyName, setCompanyName] = useState<string | null>(null);
   const [withDeal, setWithDeal] = useState(false);
-  const [deal, setDeal] = useState<Record<string, CellValue>>({ currency: "USD", dealType: "new_business", closeDate: today() });
+  const [deal, setDeal] = useState<Record<string, CellValue>>({ dealType: "new_business", closeDate: today() });
   const [pipeline, setPipeline] = useState(0);
   const [stage, setStage] = useState<string | null>(null);
   const [plan, setPlan] = useState<Preview | null>(null);
@@ -86,7 +88,7 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
         ...(companyName ? { companyName } : {}),
         ...(withDeal && chosen ? {
           deal: {
-            name: String(deal.name ?? ""), ...(typeof amount === "number" ? { amount } : {}), currency: String(deal.currency ?? "USD"),
+            name: String(deal.name ?? ""), ...(typeof amount === "number" ? { amount } : {}),
             closeDate: String(deal.closeDate ?? ""), dealType: String(deal.dealType ?? "new_business"), pipelineId: chosen.id, stage: chosenStage,
           },
         } : {}),
@@ -179,7 +181,7 @@ export function ConvertLeadDialog({ leadId, open, onClose, onConverted }: {
                           const f = dealField(name);
                           return f && (
                             <label key={name} className="flex flex-col gap-1">
-                              <span className={label}>{f.label}{name !== "amount" ? " *" : ""}</span>
+                              <span className={label}>{f.label}{name === "amount" ? ` (${currency})` : " *"}</span>
                               <FieldInput field={f} value={deal[name] ?? null} onChange={(next) => setDeal((cur) => ({ ...cur, [name]: next }))} />
                             </label>
                           );

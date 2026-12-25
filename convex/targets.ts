@@ -5,6 +5,7 @@
  * saved with the choices that made it). Everyone in the workspace reads the
  * plan; admins and managers set it.
  */
+import { fieldLevel } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
@@ -13,9 +14,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, requireUser } from "./lib";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
 import { asListError } from "./objects";
+import type { ListFilter } from "./lib/objects/listSpec";
 import { targetPlanChoices, targetPlanFields } from "./lib/reports/validators";
 import { buildPlan, planInput } from "../modules/kernel/targets";
 import { fiscalMonth, lastDay, monthStart, periodOf, type Grain } from "../modules/kernel/pacing";
+import { currencyCode } from "../modules/kernel/text";
 
 /** The team a rep's target counts toward when they are on no team. */
 export const NO_TEAM = "none";
@@ -54,6 +57,22 @@ export const fyStart = internalQuery({
   handler: (ctx, { orgId }) => fyStartOf(ctx, orgId),
 });
 
+export const workspaceCurrency = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }) => currencyCode((await ctx.db.get(orgId))?.defaultCurrency),
+});
+
+/**
+ * Targets and bookings are in the workspace's currency, so only deals in it are added up. A role that can't see
+ * currencies can't be told which those are, and gets every deal. So does one who filters or splits by currency.
+ */
+export async function inWorkspaceCurrency(ctx: ActionCtx, caller: ActionCaller, asked: { split?: string; filter?: readonly { field: string }[] } = {}): Promise<ListFilter[]> {
+  if (asked.split === "currency" || asked.filter?.some((f) => f.field === "currency")) return [];
+  if (fieldLevel(caller.access, "deal", "currency") === "hidden") return [];
+  const unit = await ctx.runQuery(internal.targets.workspaceCurrency, { orgId: caller.orgId as Id<"organizations"> });
+  return unit ? [{ field: "currency", op: "eq", value: unit }] : [];
+}
+
 /** The signed-in caller's roster, for actions (pacing splits and filters by team). */
 export const callerRoster = internalQuery({
   args: {},
@@ -84,8 +103,9 @@ export const get = query({
 /** What the caller can see booked in fiscal `year`: by month (12) and by owner, in cents. */
 async function bookedIn(ctx: ActionCtx, caller: ActionCaller, year: number, fyStart: number) {
   const first = monthStart(year, 0, fyStart);
+  const unit = await inWorkspaceCurrency(ctx, caller);
   const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, "deal", {
-    filter: [{ field: "isWon", op: "eq", value: true }, { field: "closeDate", op: "gte", value: first }, { field: "closeDate", op: "lte", value: lastDay(periodOf(first, "year", fyStart)) }],
+    filter: [...unit, { field: "isWon", op: "eq", value: true }, { field: "closeDate", op: "gte", value: first }, { field: "closeDate", op: "lte", value: lastDay(periodOf(first, "year", fyStart)) }],
     groupBy: [{ field: "closeDate", bucket: "month" }, { field: "ownerId" }],
     measures: [{ fn: "sum", field: "amount" }],
   }));

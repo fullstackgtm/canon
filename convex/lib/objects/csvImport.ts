@@ -756,8 +756,8 @@ export function dealCreateInput(values: PartyValues, columns?: DealColumns): Dea
 
 /** What a deals file's cells found: people by email, and by name at a company (nameAt); members by their Owner cell. */
 export type DealLookups = { people?: ReadonlyMap<string, string>; named?: ReadonlyMap<string, string>; owners?: ReadonlyMap<string, string> };
-/** `skipUnknownOwners`: skip a row whose Owner cell names no member, rather than import it owned by the importer. */
-export type DealOptions = { skipUnknownOwners?: boolean; defaults?: DealDefaults };
+/** `currency`: the workspace's, for a new deal whose row names none. `skipUnknownOwners`: skip a row whose Owner cell names no member, rather than import it owned by the importer. */
+export type DealOptions = { currency?: string; skipUnknownOwners?: boolean; defaults?: DealDefaults };
 
 /**
  * What each deal row will do. A deal is the same as another with its name and
@@ -769,7 +769,7 @@ export type DealOptions = { skipUnknownOwners?: boolean; defaults?: DealDefaults
 export function classifyDeals(
   rows: readonly ReadRow[], deals: ReadonlyMap<string, readonly DealMatch[]>, companies: ReadonlyMap<string, CompanyMatch>,
   pipelines: readonly Pipeline[], byCompany: boolean, def?: ResolvedObjectDef, { people = new Map(), named: byName = new Map(), owners = new Map() }: DealLookups = {},
-  { skipUnknownOwners = false, defaults = {} }: DealOptions = {},
+  { currency = "USD", skipUnknownOwners = false, defaults = {} }: DealOptions = {},
 ): DealOutcome[] {
   type Planned = Extract<DealOutcome, { kind: "create" | "update" }>;
   const first = new Map<string, Planned>();
@@ -804,7 +804,7 @@ export function classifyDeals(
     if (same) {
       const lost = Object.keys(r.values).filter((k) => JSON.stringify(same.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
       const merged = { ...r.values, ...same.values };
-      const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, merged), same.columns));
+      const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, merged), same.columns), currency);
       if (fits && !fits.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: fits.error }] };
       same.values = merged;
       const added = members.filter((m) => !same.members?.some((x) => x.contactId === m.contactId));
@@ -835,7 +835,7 @@ export function classifyDeals(
     };
     if (named.length === 1) return planned({ kind: "update", row: r.row, key: r.key, values: r.values, match: named[0], company: link, ...extra });
     const values = withDefaults(r.row, r.values);
-    const checked = planDealCreate(pipelines, dealCreateInput(values, r.columns));
+    const checked = planDealCreate(pipelines, dealCreateInput(values, r.columns), currency);
     if (!checked.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: checked.error }] };
     const missing = def ? missingRequired(def, values).filter((e) => e.field.startsWith("custom.")) : [];
     if (missing.length) return { kind: "error", row: r.row, errors: missing };

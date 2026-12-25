@@ -204,6 +204,8 @@ export type StreamWrite = Omit<StreamTarget, "attributes"> & {
   partial?: true;
   /** Append the values even where the source already said them, dated validFrom (SaveCommand `reassert`). */
   reassert?: true;
+  /** SaveCommand `reread`. */
+  reread?: readonly string[];
   /** The person who ran an agent-class source and accepts its values as they land (SaveContext `acceptedBy`). */
   acceptedBy?: Decider;
   /** For a CRM's write: the field groups it always wins (SaveContext `crmFollows`). */
@@ -266,7 +268,7 @@ export async function appendWrite(s: StreamStores, w: StreamWrite): Promise<Stre
     orgId: w.orgId, def: w.def, source: w.source, actor: w.actor, now: w.now, personal: w.personal, ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
     ...(w.mayWrite ? { mayWrite: w.mayWrite } : {}), ...(w.acceptedBy ? { acceptedBy: w.acceptedBy } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}),
     ...(s.fieldClaims ? { fieldClaims: s.fieldClaims } : {}),
-  }, { op: "update", streamId: w.streamId, values, ...(w.validFrom !== undefined ? { validFrom: w.validFrom } : {}), ...(w.validFromOf ? { validFromOf: w.validFromOf } : {}), ...(w.partial || rejected.some((e) => e.retryable) ? { partial: true as const } : {}), ...(w.reassert ? { reassert: true as const } : {}) });
+  }, { op: "update", streamId: w.streamId, values, ...(w.reread ? { reread: w.reread } : {}), ...(w.validFrom !== undefined ? { validFrom: w.validFrom } : {}), ...(w.validFromOf ? { validFromOf: w.validFromOf } : {}), ...(w.partial || rejected.some((e) => e.retryable) ? { partial: true as const } : {}), ...(w.reassert ? { reassert: true as const } : {}) });
   // Each stage (ownership, then unique claims) can refuse different fields; leave each out until the rest lands.
   let result = await run();
   while (result.status === "invalid" && result.errors.some((e) => e.field in values)) {

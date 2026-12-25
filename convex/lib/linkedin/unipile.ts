@@ -53,6 +53,16 @@ export async function inThread<T>(replyTo: string | null, post: (replyTo: string
   return { out: await post(null, replyTo ? ":new" : ""), threaded: false };
 }
 
+/** Unipile answered that it didn't take the email. Anything else (a timeout, its own failure, no answer) leaves open whether it went. */
+export const mailRefused = (cause: unknown): boolean => cause instanceof UnipileError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 409;
+
+/** An email's people in copy and files, as `POST /emails` and `POST /drafts` take them: cc as one JSON field, each file its own part. */
+type MailExtras = { cc?: readonly string[]; files?: ReadonlyArray<{ name: string; blob: Blob }> };
+function appendExtras(form: FormData, { cc = [], files = [] }: MailExtras) {
+  if (cc.length) form.append("cc", JSON.stringify(cc.map((identifier) => ({ identifier }))));
+  for (const file of files) form.append("attachments", file.blob, file.name);
+}
+
 const MAIL_DEFINITIVE_HTTP = new Set([400, 401, 403, 404, 429]);
 const MAIL_DEFINITIVE_422 = new Set(["errors/invalid_account", "errors/invalid_recipient", "errors/invalid_message", "errors/invalid_headers", "errors/send_as_denied", "errors/sender_rejected", "errors/recipient_rejected"]);
 
@@ -280,13 +290,14 @@ export function createUnipileClient(config: UnipileConfig) {
     },
 
     /** `replyTo`: the provider's id of an email from this account to answer in its thread. The subject must be that email's, or "Re: " and that. */
-    async sendEmail(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; idempotencyKey: string; replyTo?: string | null }): Promise<{ providerId: string | null }> {
+    async sendEmail(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; idempotencyKey: string; replyTo?: string | null } & MailExtras): Promise<{ providerId: string | null }> {
       const form = new FormData();
       form.append("account_id", accountId);
       form.append("to", JSON.stringify([{ identifier: email.to.address, ...(email.to.name ? { display_name: email.to.name } : {}) }]));
       form.append("subject", email.subject);
       form.append("body", email.html);
       if (email.replyTo) form.append("reply_to", email.replyTo);
+      appendExtras(form, email);
       const out = await call<{ provider_id?: unknown; tracking_id?: unknown }>("POST", "/emails", form, { "Idempotency-Key": email.idempotencyKey });
       return { providerId: str(out.provider_id) ?? str(out.tracking_id) };
     },
@@ -314,13 +325,14 @@ export function createUnipileClient(config: UnipileConfig) {
     },
 
     /** Save an email as a draft in the account's mailbox (Gmail drafts): nothing is sent. */
-    async createDraft(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null }): Promise<{ draftId: string | null }> {
+    async createDraft(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null } & MailExtras): Promise<{ draftId: string | null }> {
       const form = new FormData();
       form.append("account_id", accountId);
       form.append("to", JSON.stringify([{ identifier: email.to.address, ...(email.to.name ? { display_name: email.to.name } : {}) }]));
       form.append("subject", email.subject);
       form.append("body", email.html);
       if (email.replyTo) form.append("reply_to", email.replyTo);
+      appendExtras(form, email);
       const out = await call<{ draft_id?: unknown }>("POST", "/drafts", form);
       return { draftId: str(out.draft_id) };
     },

@@ -272,8 +272,8 @@ test("a deal created in Canon lands with its pipeline stage's outcome, created b
     { id: "p2", name: "Renewals", stages: [{ value: "Discovery", probability: 35, forecastCategory: "best_case" }], createdAt: 2 },
   ]);
   const input = { name: " Globex expansion ", amount: 1250000, closeDate: "2026-11-30", pipelineId: "p2", stage: "Discovery" };
-  assert.equal(planDealCreate(pipelines, { ...input, pipelineId: "p1" }).ok, false);
-  const plan = planDealCreate(pipelines, input);
+  assert.equal(planDealCreate(pipelines, { ...input, pipelineId: "p1" }, "USD").ok, false);
+  const plan = planDealCreate(pipelines, input, "EUR");
   assert.ok(plan.ok);
   assert.equal(plan.revenueType, "recurring");
 
@@ -286,7 +286,7 @@ test("a deal created in Canon lands with its pipeline stage's outcome, created b
   const { values } = m.hotRows.get(d.streamId)!.row;
   assert.deepEqual(
     Object.fromEntries(["name", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "dealType"].map((k) => [k, values[k]])),
-    { name: "Globex expansion", amount: 1250000, currency: "USD", closeDate: "2026-11-30", stage: "Discovery", forecastCategory: "best_case", probability: 0.35, isClosed: false, isWon: false, dealType: "new_business" },
+    { name: "Globex expansion", amount: 1250000, currency: "EUR", closeDate: "2026-11-30", stage: "Discovery", forecastCategory: "best_case", probability: 0.35, isClosed: false, isWon: false, dealType: "new_business" },
   );
 });
 
@@ -316,7 +316,7 @@ test("re-importing the same deals CSV finds each deal by name and company and ch
 
   const first = dryRun(new Map());
   assert.equal(first.kind, "create");
-  const plan = planDealCreate(pipelines, dealCreateInput(first.kind === "create" ? first.values : {}));
+  const plan = planDealCreate(pipelines, dealCreateInput(first.kind === "create" ? first.values : {}), "USD");
   assert.ok(plan.ok && first.kind === "create");
   const m = memory();
   const d = await newDeal(m, "deal1", { ...plan.deal });

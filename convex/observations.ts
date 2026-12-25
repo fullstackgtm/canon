@@ -15,6 +15,7 @@ import { subjectKey, type LoggedObservation, type PlannedObservation, type Subje
 import { eraseContactLog, type ContactLog } from "./lib/signals/contactLog";
 import { eraseConversation, eraseMessageOfKey, readableTexts } from "./lib/conversations/store";
 import { touchBodyOf } from "./lib/signals/observationTouches";
+import { deleteFile, seenDeal } from "./lib/email/dealMail";
 
 /** A contact's observations read for its timeline: a few per LinkedIn cadence step, so far more than one contact has. */
 const CONTACT_LOG_READ = 500;
@@ -77,7 +78,15 @@ async function forContactAs(ctx: QueryCtx, user: Doc<"users">, contactId: string
   const judge = sightJudge(ctx, [access], admitted);
   if (!judge.record("contact", contactId)) return { pending: judge.pending, value: null };
   const rows = await byContact(ctx, user.orgId, contactId).take(CONTACT_LOG_READ);
-  const log: LoggedObservation[] = rows.map((o) => ({ seq: o.seq, observedAt: o.observedAt, body: o.body, ...(o.occurredAt === undefined ? {} : { occurredAt: o.occurredAt }) }));
+  // Which deal an email was written on, and its files' names, are for whoever sees that deal.
+  const dealIds = new Set(rows.flatMap((o) => (o.body.type === "email" && o.body.event.kind === "sent" && o.body.event.dealId ? [o.body.event.dealId] : [])));
+  const deals = new Set((await Promise.all([...dealIds].map(async (id) => (await seenDeal(ctx, { orgId: user.orgId, userId: user._id }, id) ? [id] : [])))).flat());
+  const shownBody = (body: LoggedObservation["body"]): LoggedObservation["body"] => {
+    if (body.type !== "email" || body.event.kind !== "sent" || !body.event.dealId || deals.has(body.event.dealId)) return body;
+    const { dealId: _deal, files: _files, ...event } = body.event;
+    return { ...body, event };
+  };
+  const log: LoggedObservation[] = rows.map((o) => ({ seq: o.seq, observedAt: o.observedAt, body: shownBody(o.body), ...(o.occurredAt === undefined ? {} : { occurredAt: o.occurredAt }) }));
   const cadences: Record<string, string> = {};
   for (const o of rows) {
     if (o.body.type !== "linkedin" || o.body.event.kind === "message" || o.body.event.cadenceId in cadences) continue;
@@ -173,7 +182,17 @@ export const eraseContact = internalMutation({
     for (const row of unanswered) await ctx.db.delete(row._id);
     const log = contactLog(ctx, args.orgId);
     // The messages conversation intake read from them go with the observations that point at them.
-    for (const row of await log.unerased(args.contactId, ERASE_BATCH)) await eraseMessageOfKey(ctx, args.orgId, row.body.key);
+    for (const row of await log.unerased(args.contactId, ERASE_BATCH)) {
+      await eraseMessageOfKey(ctx, args.orgId, row.body.key);
+      // So do the files that went to them.
+      if (row.body.type === "email" && row.body.event.kind === "sent") for (const file of row.body.event.files ?? []) await deleteFile(ctx, file.id);
+    }
+    // An email on a deal whose end isn't known holds its text and files on its own row.
+    for await (const send of ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId))) {
+      if (!send.onDeal) continue;
+      for (const id of send.onDeal.files) await deleteFile(ctx, id);
+      await ctx.db.patch(send._id, { onDeal: undefined, ...(send.state === "unknown" ? { state: "failed" as const } : {}) });
+    }
     const erased = await eraseContactLog(log, args.contactId, Date.now(), ERASE_BATCH);
     let left = ERASE_BATCH;
     for (const link of await ctx.db.query("conversationContacts").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH)) {

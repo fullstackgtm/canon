@@ -182,6 +182,8 @@ export type DealWrite = {
   columns?: Record<string, unknown>;
   /** When the CRM's snapshot these values follow from was taken: dates them without counting as that snapshot again, which would be refused as seen. */
   asOf?: number;
+  /** Fields this CRM's last seen snapshot may still say (lib/objects/write.ts SaveCommand `reread`). */
+  reread?: readonly string[];
   /** For a CRM's write: the field groups it always wins, an admin's "always follow this CRM" (lib/canon/personHold.ts). */
   crmFollows?: (group: string) => boolean;
 };
@@ -285,7 +287,7 @@ export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteR
     orgId: w.orgId, def: w.def, streamId: w.streamId, entityType: "opportunity", source, actor, values: w.values, now: w.now,
     ...(validFrom !== undefined ? { validFrom } : {}), ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
     ...(w.asOf !== undefined ? { validFromOf: Object.fromEntries(Object.keys(w.values).map((f) => [f, w.asOf!])) } : {}),
-    ...(w.deferMirror ? { deferMirror: true as const } : {}), ...(taken ? { reassert: true as const } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}),
+    ...(w.deferMirror ? { deferMirror: true as const } : {}), ...(taken ? { reassert: true as const } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}), ...(w.reread ? { reread: w.reread } : {}),
   });
 
   const held = result.status === "applied" || result.status === "unchanged" ? result.held ?? [] : [];

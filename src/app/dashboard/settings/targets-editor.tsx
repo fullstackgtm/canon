@@ -5,7 +5,7 @@ import { useAction } from "convex/react";
 import { toast } from "sonner";
 import { ArrowLeft, Check, Lock, Unlock } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
-import { buildPlan, parseAmount, parseTargets, planInput, type PlanChoices } from "../../../../modules/kernel/targets";
+import { buildPlan, newPlan, parseAmount, parseTargets, planInput, type PlanChoices } from "../../../../modules/kernel/targets";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { SettingsTabs } from "./settings-ui";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -55,10 +55,7 @@ function Select<T extends string>({ label, value, options, onChange, disabled }:
   );
 }
 
-const defaults = (year: number, last: number): PlanChoices => ({
-  year, total: Math.max(10_000_00, Math.round((last * 1.1) / 10_000_00) * 10_000_00), coverage: 3,
-  months: { method: "history" }, teams: { method: "history" }, reps: { method: "history" },
-});
+const defaults = (year: number, last: number) => newPlan(year, Math.max(10_000_00, Math.round((last * 1.1) / 10_000_00) * 10_000_00));
 
 export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }: { year: number; fyStart: number; saved: PlanChoices | null; roster: Roster; canEdit: boolean; onDone: () => void }) {
   const money = usePacingMoney();

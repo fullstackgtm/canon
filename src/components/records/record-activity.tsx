@@ -7,12 +7,14 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
+import type { DealEmails } from "../../../convex/dealEmails";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
 import { recordTimeline } from "../../../convex/lib/timeline";
 import { activityComposerKinds, pageKind } from "../../../recipes/blocks";
 import type { Context } from "../../../recipes/conditions";
 import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, activityTimeline, type ActivityItem } from "../../../recipes/recordActivity";
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";
+import { EmailExtras, useDealEmails } from "@/components/crm/email-extras";
 import { receivedAs, useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -64,9 +66,10 @@ function EmailDraft({ id, email, accounts, disabled, label, draftKey }: {
   </form>;
 }
 
-function ActivityEntry({ item }: { item: ActivityItem }) {
+function ActivityEntry({ item, outcome }: { item: ActivityItem; outcome?: DealEmails["answers"][string] }) {
   const { entry } = useFoundEntry();
-  if (item.kind === "email") return <span className="font-medium">{item.event.subject || "(No subject)"}</span>;
+  if (item.kind === "email") return <><span className="font-medium">{item.event.subject || "(No subject)"}</span><EmailExtras event={item.event} outcome={outcome} />
+    {item.event.kind === "sent" && item.event.dealId && item.event.body && <details><RecordSummary className="record-meta">Message</RecordSummary><p className="whitespace-pre-wrap break-words record-value">{item.event.body}</p></details>}</>;
   if (item.kind === "module") return <Link href={item.source.href} className="record-link font-medium hover:underline">{item.subject}</Link>;
   const label = ACTIVITY_LABELS[item.kind];
   const title = item.kind === "note" ? entry === item.id ? label : item.body : item.kind === "meeting" ? item.title : item.subject;
@@ -81,6 +84,7 @@ function activityDetail(item: ActivityItem): string | null {
   if (item.kind === "email") {
     const event = item.event;
     if (event.kind === "received") return ["Received", receivedAs(event)].filter(Boolean).join(" · ");
+    if (event.kind === "sent" && event.to) return `Sent to ${event.to}`;
     return (event.kind === "message" && event.direction === "in") ||
       (event.kind === "logged" && event.direction === "inbound") ? "Received" : "Sent";
   }
@@ -118,9 +122,10 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
   const contacts = useCompanyPeople(object === "account" ? id : object === "deal" ? companyId : undefined);
   const { activities, moduleActivityUnavailable } = useActivities({ object, id });
   const observations = useScopedQuery(api.observations.forContact, api.observations.forContactScoped, object === "contact" ? { contactId: id } : "skip");
+  const dealEmails = useDealEmails(object === "deal" ? id : undefined);
   const items: ActivityItem[] = [
     ...(activities ?? []),
-    ...recordTimeline([], observations?.log ?? [], []).filter((item) => item.kind === "email"),
+    ...recordTimeline([], observations?.log ?? dealEmails?.log ?? [], []).filter((item) => item.kind === "email"),
   ];
   const kinds = [...new Set([...activityComposerKinds(kind), ...items.map(activityKind), ...(filter.kinds ?? [])])].sort();
   const groups = activityTimeline(items, filter, group, now, me?._id);
@@ -175,7 +180,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
             const when = new Date(at);
             return <li key={item.kind === "email" ? item.key : item.id} className="flex flex-wrap justify-between gap-x-3 record-field-row border-b border-border last:border-b-0">
               <div className="min-w-0 break-words record-value">
-                <ActivityEntry item={item} />
+                <ActivityEntry item={item} outcome={item.kind === "email" ? dealEmails?.answers[item.key] : undefined} />
                 <div className="record-meta">{details.filter(Boolean).join(" · ")}</div>
               </div>
               <time className="record-meta" dateTime={date ?? when.toISOString()}>{date ? when.toLocaleDateString() : when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>

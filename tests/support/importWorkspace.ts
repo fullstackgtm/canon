@@ -151,13 +151,13 @@ export function importWorkspace(base: { account?: Record<string, Values>; contac
     const out = await ctx.runMutation("internal.objects.writeFor", { orgId: "org", userId: "boss", object, id, values, idempotencyKey: JSON.stringify([id, values]), admitted: [], unchecked: true });
     assert.equal(out.status, "applied", JSON.stringify(out));
   };
-  /** What Canon's own background checks save on a company or person. */
-  const enrich = async (object: string, stream: string, values: Values) => {
+  /** What Canon's own background checks, or a CRM, save on a company or person. */
+  const enrich = async (object: string, stream: string, values: Values, kind = "enrichment") => {
     const { partyStores } = handlers["canon.ts"] as any;
     const { save } = handlers["lib/objects/write.ts"] as any;
     const stores = partyStores(ctx);
     const out = await save(stores.objects, {
-      orgId: "org", def: await stores.defWith("org", object, {}), source: { kind: "enrichment", ref: "check:1" }, actor: { kind: "integration", id: "check" }, acceptedBy: { kind: "rule", rule: "check" }, now: Date.now(),
+      orgId: "org", def: await stores.defWith("org", object, {}), source: { kind, ref: `${kind}:1` }, actor: { kind: "integration", id: "check" }, acceptedBy: { kind: "rule", rule: "check" }, now: Date.now(),
     }, { op: "update", streamId: stream, values });
     assert.equal(out.status, "applied", JSON.stringify(out));
   };

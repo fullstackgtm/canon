@@ -289,7 +289,7 @@ export async function saveDealValues(
   deal: Doc<"deals">,
   source: DealSource,
   values: DealValues,
-  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown>; asOf?: number } = {},
+  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown>; asOf?: number; reread?: readonly string[] } = {},
 ): Promise<DealWriteResult & { entityId: string }> {
   const entityId = await dealEntity(ctx, deal, source);
   // A stage a CRM names in its own words ("Closed Won") is the stage Canon already has ("closed_won"), not a second column.
@@ -303,7 +303,7 @@ export async function saveDealValues(
   const out = await writeDeal(dealStores(ctx), {
     orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage, isHistoricalSource(source)), dealId: deal._id, streamId: entityId,
     source, values, now: opts.now ?? Date.now(), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.creates ? { creates: opts.creates } : {}),
-    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}), ...(opts.asOf !== undefined ? { asOf: opts.asOf } : {}),
+    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}), ...(opts.asOf !== undefined ? { asOf: opts.asOf } : {}), ...(opts.reread ? { reread: opts.reread } : {}),
     ...(follows?.size ? { crmFollows: (group: string) => follows.has(group) } : {}),
   });
   // A person's edit of a field that follows the deal's CRM lasts until that CRM's next sync: the deal's fingerprint is

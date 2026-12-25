@@ -25,12 +25,13 @@ import { clientFor } from "./records";
 import { dealDef, dealStores, partyStores, partySyncHasBudget, survivorOf } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
 import { setDealRoles } from "./dealCommittee";
-import { matched, recorded, restoreFor, revive, undoneReceipts, undoRemoved, undoRunning, undoStores, releaseUnique, rowLost, withoutLost, type UndoStores } from "./lib/importUndo";
+import { matched, recorded, restoreFor, revive, undoneReceipts, undoRemoved, undoRunning, undoStores, releaseUnique, rowLost, tookAll, NOT_TAKEN, type Freed, withoutLost, type UndoStores } from "./lib/importUndo";
 import type { ImportRecorder } from "./lib/importReceipts";
 import { displayedCompanyEdge, edgeStore } from "./associations";
 import { loadDef } from "./objects";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate, withStageOutcome, type Pipeline } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { mayWrite, type OwnershipOverride } from "./lib/canon/gate";
 import type { ScalarFactValue as FactValue } from "./lib/canon/policy";
 import { ID, normalizeDomain, normalizeEmail } from "./lib/canon/identity";
@@ -138,9 +139,10 @@ export const objectExtension = internalQuery({
   },
 });
 
-export const pipelinesOf = internalQuery({
+/** What a new deal takes from the workspace: its pipelines, and the currency of one that names none. */
+export const dealSettings = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: (ctx, args) => orgPipelines(ctx, args.orgId),
+  handler: async (ctx, args) => ({ pipelines: await orgPipelines(ctx, args.orgId), currency: await workspaceCurrency(ctx, args.orgId) }),
 });
 
 /** The org's deals with these exact names, and the company each is linked to. */
@@ -718,7 +720,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
 type PlanBase = { archived: Map<string, string>; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
-  | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
+  | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; currency: string; invitations: Map<string, OwnerRequest> }
   | { object: "records"; name: string; outcomes: RecordOutcome[] }
 );
 type PlanArgs = {
@@ -841,7 +843,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const columns = importColumns(target.kind === "deal" ? "deal" : target.object, def);
   const mapping = a.mapping ?? autoMap(target.kind === "deal" ? "deal" : target.object, def, header);
   fit(columns, mapping);
-  const pipelines = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.pipelinesOf, { orgId: a.orgId }) : [];
+  const { pipelines, currency } = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.dealSettings, { orgId: a.orgId }) : { pipelines: [], currency: "" };
   let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, valueMap);
   const contact = target.kind === "party" && target.object === "contact";
   const providers = contact && read.some(r => r.kind === "read" && r.links?.some(l => l.op === "promote"))
@@ -1011,8 +1013,8 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)), lookupNamed(client, a.orgId, names),
       refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : { matches: [], unavailable: [] },
     ]);
-    return { ...base, object: "deal", contactStreams: new Map([...named.streams, ...people.streams]), pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def,
-      { people: people.ids, named: named.ids, owners: new Map(owners.matches.map((o) => [o.ref, o.userId])) }, { skipUnknownOwners: a.skipUnknownOwners, defaults: a.defaults }) };
+    return { ...base, object: "deal", contactStreams: new Map([...named.streams, ...people.streams]), pipelines, currency, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def,
+      { people: people.ids, named: named.ids, owners: new Map(owners.matches.map((o) => [o.ref, o.userId])) }, { currency, skipUnknownOwners: a.skipUnknownOwners, defaults: a.defaults }) };
   }
   return { ...base, object: target.object, legacyContacts, history, populated, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
@@ -1104,7 +1106,7 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
   const checked = <T extends { row: number }>(row: T, message: string | null) =>
     message ? { kind: "error" as const, row: row.row, errors: [{ field: "permission", message }] } : row;
   if (plan.object === "deal") {
-    const { pipelines } = plan;
+    const { pipelines, currency } = plan;
     const unavailable = new Set(plan.unavailable);
     const approved = new Set(args.addOwners);
     plan.outcomes = plan.outcomes.map(row => {
@@ -1112,9 +1114,9 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
       const email = row.ownerMiss && MEMBER_EMAIL.test(row.ownerMiss) ? normalizeEmail(row.ownerMiss) : null;
       const create = row.company?.kind === "created" ? row.company.cell : undefined;
       const input = dealWire(row, row.company?.kind === "linked" ? row.company.companyId : null);
-      const denied = dealWriteError(rights, pipelines, input, create);
+      const denied = dealWriteError(rights, pipelines, currency, input, create);
       if (denied || !email || unavailable.has(email)) return checked(row, denied);
-      const assignment = dealWriteError(rights, pipelines, input, create, true);
+      const assignment = dealWriteError(rights, pipelines, currency, input, create, true);
       if (!assignment) plan.invitations.set(email, { email, input, ...(create ? { create } : {}) });
       return checked(row, approved.has(email) ? assignment : null);
     });
@@ -1312,10 +1314,10 @@ export const resolveOwners = internalMutation({
     const { actor, access } = await requireImporter(ctx, "deal", a);
     if (!can(actor, "members.manage")) throw new ConvexError(refusal("members.manage"));
     const rights = { access, ownership: await importOwnership(ctx, a.orgId) };
-    const pipelines = await orgPipelines(ctx, a.orgId);
+    const pipelines = await orgPipelines(ctx, a.orgId), currency = await workspaceCurrency(ctx, a.orgId);
     const resolved = [];
     for (const request of a.requests) {
-      const message = dealWriteError(rights, pipelines, request.input, request.create, true);
+      const message = dealWriteError(rights, pipelines, currency, request.input, request.create, true);
       if (message) throw new ConvexError(message);
       const email = normalizeEmail(request.email);
       const existing = await ctx.db.query("users").withIndex("by_orgId_email", q => q.eq("orgId", a.orgId).eq("email", email)).take(2);
@@ -1341,7 +1343,7 @@ export const resolveOwners = internalMutation({
   },
 });
 
-function dealWriteError(rights: ImportRights, pipelines: readonly Pipeline[], row: DealRow, createCompany?: string, assignOwner = false): string | null {
+function dealWriteError(rights: ImportRights, pipelines: readonly Pipeline[], currency: string, row: DealRow, createCompany?: string, assignOwner = false): string | null {
   const { access } = rights;
   // Name and company are match keys, never edited. Roles govern explicit inputs. Ownership also governs defaults.
   const fields = Object.keys(row.values).filter(key => row.kind === "create" || (key !== "name" && key !== "companyId"));
@@ -1355,7 +1357,7 @@ function dealWriteError(rights: ImportRights, pipelines: readonly Pipeline[], ro
     ?? (createCompany ? autoError(rights, createCompany) : null);
   if (denied) return denied;
   if (row.kind === "create") {
-    const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns));
+    const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns), currency);
     if (!plan.ok) return plan.error;
     fields.push(...Object.keys(plan.deal), "ownerId", "revenueType");
   } else {
@@ -1532,7 +1534,7 @@ export const writeAutoCompanies = internalMutation({
   handler: (ctx, a) => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, a.rows.some(r => r.origin.object === "deal") ? "deal" : "contact", a);
     const { access } = rights;
-    const pipelines = a.rows.some(r => r.origin.object === "deal") ? await orgPipelines(ctx, a.orgId) : [];
+    const pipelines = a.rows.some(r => r.origin.object === "deal") ? await orgPipelines(ctx, a.orgId) : [], currency = await workspaceCurrency(ctx, a.orgId);
     const importId = `${a.importId}.company`;
     const rows: PartyBatch["rows"] = [];
     const failed: Tally["failed"] = [];
@@ -1543,7 +1545,7 @@ export const writeAutoCompanies = internalMutation({
       if (seen.has(key)) continue;
       let denied = autoError(rights, cell);
       if (origin.object === "deal") {
-        denied ??= dealWriteError(rights, pipelines, origin.input, cell);
+        denied ??= dealWriteError(rights, pipelines, currency, origin.input, cell);
         if (origin.input.ownerId && !await dealOwner(ctx, a.orgId, origin.input.ownerId)) denied ??= departedOwner;
       } else {
         const input = origin.input;
@@ -1987,8 +1989,10 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
       /** The stream an undo or a person had archived, brought back for this row. */
       let back: Id<"canonEntities"> | undefined;
       let wasArchived = false;
-      // Whether the row changed a record before its own values are saved: then it is saved, or all of it goes.
+      // Whether the row brought its record back before its own values are saved: then some are saved, or all of it goes.
       let touched = false;
+      // The values freed on other records for it: its record holds them in the end, or all of it goes.
+      const freed: Freed[] = [];
       if (access) {
         if (row.kind === "update") {
           const { recordId, stream } = row.match;
@@ -2054,21 +2058,23 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
           const held = holder && holder !== found && holder !== back ? await matched(ctx, a.orgId, holder) : null;
           if (held?.kind !== "free") continue;
           await revive(ctx, stores, a.orgId, a.userId, { streamId: held.streamId, object: a.object }, held.receipts, a.object === "contact" ? "email" : "domain");
-          touched = true;
+          freed.push({ provider: unique, externalId: address });
         }
-        if (await releaseUnique(ctx, s.objects, { orgId: a.orgId, userId: a.userId, def: partyDef!, object: a.object, values: row.values, own: back ?? found, stores: () => stores })) touched = true;
+        freed.push(...await releaseUnique(ctx, s.objects, { orgId: a.orgId, userId: a.userId, def: partyDef!, object: a.object, values: row.values, own: back ?? found, stores: () => stores }));
       }
       const prior = row.kind === "update" ? row.match.prior : undefined;
       const def = rec && prior ? await s.defWith(a.orgId, a.object, {}) : null;
       rec?.begin(def ? { prior: Object.fromEntries(Object.entries(prior!).map(([name, value]) => [def.byApiName.get(name)?.fieldId ?? name, value])) } : {});
       const res = await writeImportRow(s, { orgId: a.orgId, object: a.object, importId, actorId: a.userId, now: Date.now(), outcome, ...(back ?? streamId ? { streamId: back ?? streamId } : {}) });
-      if (touched && unsaved(res)) throw rowLost(row.row, problemsOf(res).map((p) => p.message).join("; ") || "The record could not be saved. Review it again.");
+      const problems = problemsOf(res);
+      const why = problems.map((p) => p.message).join("; ");
+      if (touched && unsaved(res)) throw rowLost(row.row, why || "The record could not be saved. Review it again.");
+      if (!await tookAll(s.objects, a.orgId, freed, res.entityId)) throw rowLost(row.row, why || NOT_TAKEN);
       await rec?.mark(res.entityId, a.object, {
         created: !edit && res.result.status === "applied", wasArchived,
         ...(res.result.status === "deferred" ? { blocked: "Its history is too long to put back" } : {}),
       });
-      const problems = problemsOf(res);
-      if (problems.length) return fail(problems.map((p) => p.message).join("; "));
+      if (why) return fail(why);
       if (access && (res.result.status === "conflict" || (once && res.result.status !== "applied"))) {
         return fail("The record could not be saved. Review it again.");
       }
@@ -2145,11 +2151,11 @@ export const writeDeals = internalMutation({
   handler: (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, "deal", a);
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
-    const pipelines = await orgPipelines(ctx, a.orgId);
+    const pipelines = await orgPipelines(ctx, a.orgId), currency = await workspaceCurrency(ctx, a.orgId);
     const def = await dealDef(ctx, a.orgId);
     const reads = edgeStore(ctx);
     for (const row of a.rows) {
-      const message = dealWriteError(rights, pipelines, row)
+      const message = dealWriteError(rights, pipelines, currency, row)
         ?? await unavailableParty(ctx, a.orgId, "account", [row.companyId, row.companyStream].flatMap(id => id ? [id] : []));
       if (message) {
         out.failed.push({ row: row.row, message });
@@ -2163,17 +2169,17 @@ export const writeDeals = internalMutation({
         continue;
       }
       const release = () => releaseUnique(ctx, reads, { orgId: a.orgId, userId: a.userId, def, object: "deal", values: row.values, own: null, stores: () => undoStores(ctx) });
-      let released = false;
+      let freed: Freed[] = [];
       const vals: Record<string, FactValue> = { ...row.values, ...(row.companyId ? { companyId: row.companyId } : {}), ...(owner ? { ownerId: owner._id } : {}) };
       let res;
       let before: Doc<"deals"> | null = null;
       if (row.kind === "create") {
-        const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns));
+        const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns), currency);
         if (!plan.ok) {
           out.failed.push({ row: row.row, message: plan.error });
           continue;
         }
-        released = await release();
+        freed = await release();
         res = await insertDeal(ctx, { orgId: a.orgId, repId: owner?._id ?? a.userId, plan, values: { ...vals, ...plan.deal }, source });
         // Revenue type went in with the plan; contract length and products go on the new row.
         const { contractLengthMonths, products } = row.columns ?? {};
@@ -2192,7 +2198,7 @@ export const writeDeals = internalMutation({
         }
         delete vals.name;
         delete vals.companyId;
-        released = await release();
+        freed = await release();
         res = await saveDealEdit(ctx, deal, source, vals);
         // The row's own columns change on the row; a change to one alone still counts as an update.
         const changed = Object.fromEntries(Object.entries(row.columns ?? {}).filter(([k, x]) => JSON.stringify(deal[k as keyof typeof deal]) !== JSON.stringify(x)));
@@ -2202,7 +2208,7 @@ export const writeDeals = internalMutation({
         }
       }
       const problems = problemsOf(res);
-      if (released && unsaved(res)) throw rowLost(row.row, problems.map((p) => p.message).join("; ") || "The deal could not be saved");
+      if (!await tookAll(reads, a.orgId, freed, res.entityId)) throw rowLost(row.row, problems.map((p) => p.message).join("; ") || NOT_TAKEN);
       const after = before && await ctx.db.get(before._id);
       await rec?.mark(res.entityId, "deal", {
         created: row.kind === "create",
@@ -2430,17 +2436,18 @@ export const writeRecords = internalMutation({
         continue;
       }
       if (undone?.kind === "free") await revive(ctx, stores, a.orgId, a.userId, { streamId: undone.streamId, object: r.object }, undone.receipts);
-      const touched = await releaseUnique(ctx, store, { orgId: a.orgId, userId: a.userId, def, object: r.object, values: r.values, own: found, stores: () => stores }) || undone?.kind === "free";
+      const freed = await releaseUnique(ctx, store, { orgId: a.orgId, userId: a.userId, def, object: r.object, values: r.values, own: found, stores: () => stores });
       const cmd: SaveCommand = found
         ? { op: "update", streamId: found, values: r.values }
         : { op: "create", values: r.values, externalId: { provider, externalId: String(r.row) }, ...(r.createdAt !== null ? { createdAt: r.createdAt } : {}) };
       const res = await save(store, saveCtx, cmd);
       if (res.status === "invalid" || res.status === "conflict") {
         const why = res.status === "invalid" ? res.errors.map((e) => e.message).join("; ") : "The record changed while it was imported";
-        if (touched) throw rowLost(r.row, why);
+        if (freed.length || undone?.kind === "free") throw rowLost(r.row, why);
         fail(r.row, why);
         continue;
       }
+      if (!await tookAll(store, a.orgId, freed, res.streamId)) throw rowLost(r.row, NOT_TAKEN);
       if (isNew) await rec?.mark(res.streamId, r.object, { created: true });
       let changed = res.status !== "unchanged";
       if (r.targets.length) {

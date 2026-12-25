@@ -100,6 +100,28 @@ export type PlanChoices = {
 };
 export type Roster = { teams: readonly Team[]; reps: readonly { id: string; name: string; team: string }[] };
 
+/** A year's plan nobody split by hand yet: `total` spread over months, teams and reps like last year, or evenly without one. */
+export const newPlan = (year: number, total: number): PlanChoices => ({
+  year, total, coverage: 3, months: { method: "history" }, teams: { method: "history" }, reps: { method: "history" },
+});
+
+/** Whether someone set amounts, start dates or ramps for single teams or reps: another total would no longer fit them. */
+export const splitByHand = ({ teams, reps }: Pick<PlanChoices, "teams" | "reps">) =>
+  [teams.locks, reps.locks, reps.quarters, reps.profiles].some((by) => Object.keys(by ?? {}).length > 0);
+
+/**
+ * The choices that make fiscal quarter `quarter` (0-3) come to `amount` and leave the saved plan's other months as they are.
+ * With no plan, the year is this quarter alone: what nobody set stays unset. A plan splitByHand is for its editor.
+ */
+export function withQuarter(saved: (PlanChoices & Pick<Plan, "teamMonths">) | null, year: number, quarter: number, amount: number): PlanChoices {
+  const months = companyMonths(saved?.teamMonths ?? {});
+  const at = [0, 1, 2].map((i) => quarter * 3 + i);
+  const split = allocate(amount, Object.fromEntries(at.map((m) => [m, months[m]])));
+  for (const m of at) months[m] = split[m];
+  const base = saved ? { year, coverage: saved.coverage, teams: saved.teams, reps: saved.reps } : newPlan(year, 0);
+  return { ...base, total: sumOf(months), months: { method: "custom", custom: months } };
+}
+
 /** What buildPlan splits: the choices, over today's roster, against last year's bookings by month and rep. */
 export function planInput(c: PlanChoices, roster: Roster, history: { months: readonly number[]; reps: Record<string, number> }, fyStart = 1): PlanInput {
   const teams: Record<string, number> = {};
@@ -162,6 +184,14 @@ export function buildPlan(input: PlanInput): Plan {
   }
   const months = seasonality.map((_, m) => sumOf(teamIds.map((id) => teamMonths[id][m])));
   return { year, fyStart, total, seasonality, teams, reps, repMonths, teamMonths, months, misfits };
+}
+
+const companyMonths = (teamMonths: Record<string, number[]>) => Array.from({ length: 12 }, (_, m) => sumOf(Object.values(teamMonths).map((t) => t[m] ?? 0)));
+
+/** A saved plan as targetFor reads it: the company's months are its teams' months added up. */
+export function savedPlan(doc: Pick<Plan, "year" | "fyStart" | "total" | "repMonths" | "teamMonths">): Plan {
+  const { year, fyStart, total, repMonths, teamMonths } = doc;
+  return { year, fyStart, total, seasonality: [], teams: {}, reps: {}, repMonths, teamMonths, months: companyMonths(teamMonths), misfits: [] };
 }
 
 /**

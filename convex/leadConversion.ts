@@ -30,6 +30,7 @@ import { edgeStore } from "./associations";
 import { createDealAsUser, dealPlanError } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { planDealCreate } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
 import type { RecordPatch } from "./lib/canon/partyLedger";
 import { lifecycleAfterConversion, planConversion, writesFor, type ConversionPlan, type MappedField } from "./lib/objects/leadConversion";
@@ -82,7 +83,7 @@ export const read = internalQuery({
       if (!can(caller, "deals.write")) dealError = "Only admins and managers can create deals";
       else {
         const { pipelineId, ...input } = args.deal;
-        const plan = planDealCreate(await orgPipelines(ctx, args.orgId), { ...input, ...(pipelineId !== null ? { pipelineId } : {}) });
+        const plan = planDealCreate(await orgPipelines(ctx, args.orgId), { ...input, ...(pipelineId !== null ? { pipelineId } : {}) }, await workspaceCurrency(ctx, args.orgId));
         if (!plan.ok) dealError = dealPlanError(plan);
       }
     }

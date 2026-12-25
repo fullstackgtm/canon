@@ -51,6 +51,10 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
     email?: ReactNode;
     /** The due date a new task starts with; blank without it. */
     due?: () => string;
+    /** The words a new activity starts with; blank without it. */
+    text?: string;
+    /** A button before the others, for what isn't an activity. */
+    before?: ReactNode;
     /** Who a new activity is with, one of `contacts`, until the person picks someone else. */
     contactId?: string;
     onOpen?: () => void;
@@ -80,7 +84,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
   // A deal's own row knows more than its company's.
   const source = targets[0]?.object === "deal" ? about.find((t) => t.object === "deal") : about[0];
   const plan = useMeetingPlan({ draftKey: prefix, source, open: active === "meeting", contactId: contactId || undefined, title: text });
-  const typed = Boolean(text.trim()) || ((kind ?? folded) === "meeting" && plan.typed);
+  const typed = Boolean(text.trim() && text !== composer?.text) || ((kind ?? folded) === "meeting" && plan.typed);
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
 
   function closeCalendar() {
@@ -99,7 +103,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
     if (next !== kind) {
       composer?.onOpen?.();
       if (resumes) return;
-      setText(""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome(""); plan.reset(); closeCalendar();
+      setText(composer?.text ?? ""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome(""); plan.reset(); closeCalendar();
       if (composer?.contactId) setContactId(composer.contactId);
     }
   }
@@ -154,6 +158,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
     <div className={composer ? "grid record-field-grid" : "mb-3"}>
       {confirmDialog}
       <div className={composer ? "flex flex-wrap record-field-grid" : "flex gap-1"} role={composer ? "group" : undefined} aria-label={composer ? "Log an activity" : undefined}>
+        {composer?.before}
         {controls.map(({ kind, label }) => composer
           ? <button key={kind} type="button" aria-pressed={active === kind} className={cn(btn, active === kind && "bg-muted")} disabled={saving || !enabled(kind)} onClick={() => void open(kind)}>{label}</button>
           : <Button key={kind} type="button" size="xs" variant={active === kind ? "secondary" : "outline"} disabled={saving} onClick={() => void open(kind)}>{label}</Button>)}

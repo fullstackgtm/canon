@@ -12,6 +12,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FieldInput, type CellValue, type ObjectDescription, type TeamMember } from "./fields";
+import { useWorkspaceMoney } from "./money";
 import { RecordPicker, type PickedRecord } from "./lookup-field";
 import { SelectField } from "@/components/ui/select";
 
@@ -59,7 +60,9 @@ export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPre
   const pipelines = useQuery(api.pipelines.list, open ? {} : "skip") ?? undefined;
   const team = useQuery(api.users.list, open ? {} : "skip") as TeamMember[] | undefined;
   const { me, mine } = useViewerSnapshot();
-  const [values, setValues] = useState<Record<string, CellValue>>({ currency: "USD", dealType: "new_business" });
+  // The deal starts in the workspace's currency until the person types another.
+  const { currency } = useWorkspaceMoney();
+  const [values, setValues] = useState<Record<string, CellValue>>({ dealType: "new_business" });
   const [pipeline, setPipeline] = useState(0);
   const [stage, setStage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,7 +110,7 @@ export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPre
     }, ({ created, warning }) => {
       if (warning) void viewerToast(session).warning(warning);
       setBusy(false);
-      setValues({ currency: "USD", dealType: "new_business" });
+      setValues({ dealType: "new_business" });
       setStage(null);
       setError(null);
       onCreated(created);
@@ -130,7 +133,7 @@ export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPre
               {fields.map((f) => (
                 <label key={f.fieldId} className="flex flex-col gap-1">
                   <span className={label}>{f.label}{REQUIRED.has(f.apiName) || f.required ? " *" : ""}</span>
-                  <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me._id : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
+                  <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me._id : f.apiName === "currency" && values.currency === undefined ? currency : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
                 </label>
               ))}
             </form>

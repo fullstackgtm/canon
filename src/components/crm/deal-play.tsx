@@ -19,6 +19,7 @@ import { useQuery } from "convex/react";
 import { ArrowRight, Check, ExternalLink, Loader2, Plus, Send, Sparkles, X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { ControlPlane, PlayPerson, PlayRow, PlayStep } from "../../../convex/dealPlays";
+import { signed } from "../../../convex/lib/email/compose";
 import { emailParagraphs, type DraftCheck } from "../../../convex/lib/plays/drafts";
 import { DEAL_ROLES, ROLE_LABEL, type DealRole } from "../../../convex/lib/committee";
 import {
@@ -1367,7 +1368,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
             <textarea aria-label="Message" rows={14} value={body} onChange={(e) => setBody(e.target.value)} className="block w-full resize-y bg-transparent px-3 py-3 leading-relaxed outline-none" />
           ) : (
             <div className="grid gap-3 px-3 py-4 leading-relaxed">
-              {draftBody.split(/\n{2,}/).map((p, i) => <p key={i} className="whitespace-pre-wrap">{p}</p>)}
+              {signed(draftBody, sender?.signature ?? null).split(/\n{2,}/).map((p, i) => <p key={i} className="whitespace-pre-wrap">{p}</p>)}
             </div>
           )}
           <div className="flex flex-wrap items-center gap-3 border-t border-border px-3 py-2 text-xs">
@@ -1381,13 +1382,13 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
                 {slot(actions, "draftPanel", ctx, {
                   "kernel.sendEmail": (o) => (
                     <button type="button" disabled={busy || o.disabled} className={primaryBtn} title={d!.subject ? `From ${sender!.address} to ${person.email}` : "Add a subject first"}
-                      onClick={() => void run((client) => client.action(api.emailActions.sendToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Sent to ${person.email}`)}>
+                      onClick={() => void run((client) => client.action(api.emailActions.sendToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: signed(draftBody, sender!.signature), deal: { id: data.streamId } }), `Sent to ${person.email}`)}>
                       <Send className="h-3 w-3" /> {o.label}
                     </button>
                   ),
                   "kernel.saveGmailDraft": (o) => (
                     <button type="button" disabled={busy || o.disabled} className={linkBtn} title={d!.subject ? `Saves it in ${sender!.address} drafts to finish, or schedule, from Gmail` : "Add a subject first"}
-                      onClick={() => void run((client) => client.action(api.emailActions.draftToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: draftBody }), `Saved to ${sender!.address} drafts`)}>
+                      onClick={() => void run((client) => client.action(api.emailActions.draftToContact, { accountId: sender!._id, contactId: person.contactId, subject: d!.subject ?? "", body: signed(draftBody, sender!.signature), deal: { id: data.streamId } }), `Saved to ${sender!.address} drafts`)}>
                       {o.label}
                     </button>
                   ),

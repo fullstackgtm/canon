@@ -9,11 +9,11 @@ import { viewerToast } from "@/lib/viewer-toast";
 
 export type MailboxProvider = "google" | "microsoft";
 
-/** Open the hosted Google or Microsoft sign-in. With `contactId`, it returns to that person's page, else to the Gmail and Outlook page. */
-export function useLinkMailbox(contactId?: string) {
+/** Open the hosted Google or Microsoft sign-in. With `contactId` or `dealId`, it returns to that person's or deal's page, else to the Gmail and Outlook page. */
+export function useLinkMailbox(contactId?: string, dealId?: string) {
   const { busy, run } = useViewerTask();
   const link = (provider: MailboxProvider) => void run(
-    (client) => client.action(api.emailActions.startConnect, { provider, ...(contactId ? { contactId } : {}) }),
+    (client) => client.action(api.emailActions.startConnect, { provider, ...(contactId ? { contactId } : {}), ...(dealId ? { dealId } : {}) }),
     ({ url }) => { if (url) window.location.assign(url); },
   );
   return { busy, link };
@@ -21,6 +21,9 @@ export function useLinkMailbox(contactId?: string) {
 
 /** The hosted sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect). */
 const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
+
+/** Whether a sign-in just came back to this page, whoever reads its answer. */
+export const cameBackFromLink = () => typeof window !== "undefined" && returnedFromLink() !== null;
 
 /** How the sign-in the person just came back from ended, or null. Use it only in what is drawn after hydration. */
 export function useMailboxReturn(): string | null {
@@ -36,8 +39,8 @@ export function useMailboxReturn(): string | null {
   return returned;
 }
 
-export function LinkMailboxButtons({ contactId, disabled }: { contactId?: string; disabled?: boolean }) {
-  const { busy, link } = useLinkMailbox(contactId);
+export function LinkMailboxButtons({ contactId, dealId, disabled }: { contactId?: string; dealId?: string; disabled?: boolean }) {
+  const { busy, link } = useLinkMailbox(contactId, dealId);
   return (
     <div className="flex flex-wrap gap-2">
       {(["google", "microsoft"] as const).map((provider) => (
