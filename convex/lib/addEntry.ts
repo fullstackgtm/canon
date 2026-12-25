@@ -17,6 +17,7 @@ export type PersonDraft = {
   nameGuessed?: boolean;
   email?: string;
   linkedinUrl?: string;
+  phone?: string;
   title?: string;
   company?: string;
   /** The employer as written, where `company` is the email's domain in its place. */
@@ -33,6 +34,16 @@ export type Entry =
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const PROFILE = /linkedin\.com\/in\/([^/?#\s]+)/i;
 const COMPANY_PAGE = /linkedin\.com\/company\/([^/?#\s]+)/i;
+/** A number to call, on its own or after a name: at least seven digits, so a year or a count is not one. */
+const NUMBER = /^(.*?)(?:^|[\s:])((?:\+|00)?\(?\d[\d\s().-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d{1,6})?)$/iu;
+const CALL_LABEL = /\s*\b(?:tel|telephone|phone|mobile|mob|cell|direct|office|work)\b[.:]?\s*$/i;
+const DATE = /^\d{4}[-.]\d{1,2}[-.]\d{1,2}$|^\d{1,2}[-.]\d{1,2}[-.]\d{4}$/;
+/** A cell as the words in it and the number it ends with. */
+function numbered(part: string): { words: string; phone?: string } {
+  const [, words, phone] = NUMBER.exec(part.replace(/^tel:/i, "")) ?? [];
+  if (!phone || phone.replace(/\D/g, "").length < 7 || DATE.test(phone)) return { words: part };
+  return { words: words.replace(CALL_LABEL, "").replace(/[\s:–-]+$/, ""), phone: phone.trim() };
+}
 /** Mailboxes that name a team, not a person. */
 const SHARED_MAILBOX = new Set(["info", "sales", "support", "hello", "contact", "admin", "team", "office", "help", "billing", "marketing"]);
 
@@ -75,7 +86,7 @@ function splitLine(raw: string): string[] {
   return parts.length > 1 && parts.every((p) => DOMAIN_RE.test(normDomain(p))) ? parts : [raw];
 }
 
-type Line = { raw: string; domain?: string; email?: string; profile?: string; startsWithCompany: boolean; words: string[] };
+type Line = { raw: string; domain?: string; email?: string; profile?: string; phone?: string; startsWithCompany: boolean; words: string[] };
 
 /** "Doe, Jane <jane@acme.com>" as its name and its address, else null. */
 function named(text: string): string[] | null {
@@ -86,7 +97,10 @@ function named(text: string): string[] | null {
 function readLine(raw: string): Line {
   const line: Line = { raw, startsWithCompany: false, words: [] };
   const parts = (named(raw) ?? cells(raw).flatMap((cell) => named(cell) ?? [cell])).filter((part) => /[\p{L}\p{N}]/u.test(part));
-  parts.forEach((part, i) => {
+  parts.forEach((whole, i) => {
+    const { words: part, phone } = numbered(whole);
+    if (phone) line.phone ??= phone;
+    if (!part) return;
     const domain = normDomain(part);
     const email = part.replace(/^mailto:/i, "");
     // The first address of a kind is the line's: a second one is never read as a name or a title.
@@ -142,6 +156,7 @@ function readPerson(line: Line): PersonDraft {
     ...(given ? { fullName: given.slice(0, 120) } : guess ? { fullName: guess, nameGuessed: true } : {}),
     ...(line.email ? { email: line.email } : {}),
     ...(line.profile ? { linkedinUrl: line.profile } : {}),
+    ...(line.phone ? { phone: line.phone } : {}),
     ...(jobTitle ? { title: jobTitle } : {}),
     ...(company ? { company } : {}),
     ...(employer && !line.domain && company !== employer ? { employer } : {}),
@@ -162,10 +177,16 @@ export function readEntry(text: string, object: "account" | "contact"): Entry {
   const headed = raw.length > 1 && isHeader(header) && !(/^linkedin$/i.test(raw[0]) && !/linkedin\.com\//i.test(raw[1]));
   if (headed && header.length > 1) return { kind: "csv", rows: parseCsv(text).filter((row) => row.some((cell) => cell.trim())).length - 1 };
   // One headed column is a list with a title on it.
-  const lines = (headed ? raw.slice(1) : raw).flatMap(splitLine).map(readLine);
+  const lines = (headed ? raw.slice(1) : raw).flatMap(splitLine).map(readLine).filter((line, i, all) => {
+    // A number on a line of its own belongs to whoever the line above names.
+    const above = all[i - 1];
+    if (!line.phone || line.words.length || line.email || line.profile || line.domain || !above || above.phone || !(above.words.length || above.email || above.profile)) return true;
+    above.phone = line.phone;
+    return false;
+  });
   const isCompany = (l: Line) => l.startsWithCompany && !l.email && !l.profile;
   if (object === "account" || lines.every(isCompany)) return readCompanies(lines);
-  const isPerson = (l: Line) => !isCompany(l) && Boolean(l.words.length || l.email || l.profile);
+  const isPerson = (l: Line) => !isCompany(l) && Boolean(l.words.length || l.email || l.profile || l.phone);
   const people = new Map<string, PersonDraft>();
   for (const line of lines.filter(isPerson)) {
     const person = readPerson(line);
@@ -185,8 +206,9 @@ export const toCsv = (rows: ReadonlyArray<ReadonlyArray<string | undefined>>, co
 
 /** A pasted list of people as the file the importer reviews. `isNew` false or unknown leaves a guessed name out: an import writes the cells it has. */
 export function peopleCsv(people: readonly PersonDraft[], isNew: (p: PersonDraft) => boolean): string {
-  return toCsv([["Full name", "Email", "Title", "LinkedIn", "Company"],
-    ...people.map((p) => [p.nameGuessed && !isNew(p) ? undefined : p.fullName, p.email, p.title, p.linkedinUrl, p.company])]);
+  const phones = people.some((p) => p.phone);
+  return toCsv([["Full name", "Email", "Title", "LinkedIn", "Company", ...(phones ? ["Phone"] : [])],
+    ...people.map((p) => [p.nameGuessed && !isNew(p) ? undefined : p.fullName, p.email, p.title, p.linkedinUrl, p.company, ...(phones ? [p.phone] : [])])]);
 }
 
 /** Named companies as text parseAccountList reads back, or as the importer's file. */

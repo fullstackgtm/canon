@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { createElement, isValidElement, type ReactNode, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import type { newDraft as NewDraft, retyped as Retyped } from "../src/components/crm/add-records-dialog.tsx";
 import { emptySpec } from "../convex/lib/icps.ts";
 import { resolveFillPrefill } from "../src/lib/fill-prefill.ts";
 
@@ -44,12 +45,13 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
         return children;
       },
     },
+    "./met": { MetPerson: () => null },
     "./box": { AddBox: () => { shown = { screen: "box" }; return null; } },
     "@/components/crm/turn-on-search": { TurnOnSearch: () => { shown = { screen: "key" }; return null; } },
     "./market": { MarketView: ({ start }: { start: unknown }) => { shown = { screen: "search", start }; return null; } },
   };
   function run(source: string) {
-    const exports: { AddRecordsDialog?: ComponentType<{ open: boolean; icpId?: string; onOpenChange: () => void }> } = {};
+    const exports: { AddRecordsDialog?: ComponentType<{ open: boolean; icpId?: string; onOpenChange: () => void }>; newDraft?: typeof NewDraft; retyped?: typeof Retyped } = {};
     runInNewContext(source, { exports, Error, require: (id: string) => {
       if (Object.hasOwn(stubs, id)) return stubs[id];
       assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), id);
@@ -57,9 +59,9 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
     } });
     return exports;
   }
-  const { AddRecordsDialog } = run(dialog);
+  const { AddRecordsDialog, newDraft, retyped } = run(dialog);
   const html = renderToStaticMarkup(createElement(AddRecordsDialog!, { open, icpId, onOpenChange: () => {} }));
-  return { html, shown: shown as { screen: "box" | "search" | "key"; start?: unknown } | null, formKey };
+  return { html, shown: shown as { screen: "box" | "search" | "key"; start?: unknown } | null, formKey, newDraft: newDraft!, retyped: retyped! };
 }
 
 test("Add records opens an ICP link on exactly that ICP's search, and otherwise on the box", () => {
@@ -101,4 +103,16 @@ test("a changed link or ICP replaces the screen, and closing unmounts it", () =>
   assert.notEqual(after.formKey, before.formKey);
   assert.deepEqual(after.shown?.start, changed.spec);
   assert.equal(render(selected.key, { source, context }, false).shown, null);
+});
+
+test("a number typed for one person stays through a correction of their name and never reaches the next person", () => {
+  const { newDraft, retyped } = render();
+  const phoneFor = (steps: string[]) => {
+    const { text, form } = steps.reduce((draft, next) => retyped(draft, next, "contact"), newDraft("Dana Fox", { phone: "0113 496 0158" }));
+    return form.text === text.trim() ? form.details.phone : undefined;
+  };
+  assert.equal(phoneFor(["Dana Foxe", "Dana Fox Reed"]), "0113 496 0158");
+  assert.equal(phoneFor(["", "Dana Fox"]), undefined);
+  // Backspaced letter by letter into someone else.
+  assert.equal(phoneFor(["Dana Fo", "Dana F", "Dana ", "Dana", "Dan", "Da", "D", "Do", "Don", "Don Hill"]), undefined);
 });

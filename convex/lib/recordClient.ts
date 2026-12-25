@@ -672,6 +672,7 @@ export function createFakeRecordClient(opts: {
       const named = body.records.some((r) => r.stream) ? await store.allContacts(ws) : [];
       const byStream = new Map(named.flatMap((c) => (c.stream ? [[c.stream, c] as const] : [])));
       const streamOf = new Map(named.map((c) => [c.id, c.stream]));
+      let created = 0;
       const rejected: NonNullable<UpsertResponse["rejected"]> = [];
       for (const [index, { stream, ...input }] of body.records.entries()) {
         const accountId = input.accountId ?? (input.accountDomain ? accountIdFor(input.accountDomain) : undefined);
@@ -688,10 +689,12 @@ export function createFakeRecordClient(opts: {
           continue;
         }
         const prior = existing.get(row.id);
+        if (!prior) created++;
         rows.push(prior ? fillMissing(prior, row, t) : row);
       }
       await store.putContacts(ws, rows);
-      const response: UpsertResponse = { upserted: rows.length, ids: rows.map((r) => r.id), ...(rejected.length ? { rejected } : {}) };
+      // Only "missing" reads what is there.
+      const response: UpsertResponse = { upserted: rows.length, ids: rows.map((r) => r.id), ...(body.fill === "missing" ? { created } : {}), ...(rejected.length ? { rejected } : {}) };
       await store.rememberKey(ws, body.idempotencyKey, response);
       return response;
     },

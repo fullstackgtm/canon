@@ -46,6 +46,9 @@ export const NEXT_STEPS = [{ kind: "task", label: "Follow up", disabled: false }
 /** What comes after a call brings the new-deal form with it, so it loads once a call is saved. */
 const AfterCall = dynamic(() => import("./what-next").then((m) => m.AfterCall), { ssr: false });
 
+/** The form open in a composer: `kind` when there is something in it to save, `typed` when a person wrote it. */
+export type FormState = { kind: Exclude<ActivityComposerKind, "email"> | null; typed: boolean; saving: boolean };
+
 type SavedCall = { outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; /** The saved call and its day, when someone answered and there are notes to read. */ noted?: { callId: string; day: string }; /** The saved call, when someone answered. */ callId?: string };
 
 /** What comes after a call just saved, here or by the dialer (what-next.tsx). */
@@ -83,6 +86,10 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
     /** Who a new activity is with, one of `contacts`, until the person picks someone else. */
     contactId?: string;
     onOpen?: () => void;
+    /** Once `start` is saved, `then` opens, whose words start as `text`. */
+    flow?: { then: ActivityComposerKind; text: string };
+    /** The page draws the form's Save button itself, from what this says is open. */
+    onForm?: (form: FormState) => void;
   };
 }) {
   // Through the action, which admits the companies and people for a role that sees only some (CP14).
@@ -114,7 +121,8 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
   const plan = useMeetingPlan({ draftKey: prefix, source, open: active === "meeting", contactId: contactId || undefined, dealId: aboutDeal, title: text });
   const loading = plan.loading || callWho.loading;
   const stays = useStaysInCanon(active !== null && active !== "email");
-  const typed = Boolean(text.trim() && text !== composer?.text) || ((kind ?? folded) === "meeting" && plan.typed) || ((kind ?? folded) === "call" && call.typed);
+  const typed = Boolean(text.trim() && text !== composer?.text && text !== composer?.flow?.text) || ((kind ?? folded) === "meeting" && plan.typed) || ((kind ?? folded) === "call" && call.typed)
+    || Boolean(kind === "task" && composer?.flow && date !== (composer.due?.() ?? ""));
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
 
   const busy = active === "call" || Boolean(next || calendar);
@@ -126,6 +134,12 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
     return () => { tell.current?.(false); };
   }, [busy]);
 
+  const told = useRef(composer?.onForm);
+  useEffect(() => { told.current = composer?.onForm; });
+  const filled = active && active !== "email" && (typed || (active === "task" && text.trim())) ? active : null;
+  useEffect(() => { told.current?.({ kind: filled, typed, saving }); }, [filled, typed, saving]);
+
+  const wordsFor = (next: ActivityComposerKind) => (composer?.flow?.then === next ? composer.flow.text : composer?.text ?? "");
   async function open(next: ActivityComposerKind) {
     if (!session.isActive() || saving || !enabled(next)) return;
     const resumes = kind === null && next === folded && typed;
@@ -137,7 +151,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
     if (next !== kind) {
       composer?.onOpen?.();
       if (resumes) return;
-      setText(composer?.text ?? ""); setDate(composer?.due?.() ?? ""); plan.reset(); call.reset(); setCalendar(null);
+      setText(wordsFor(next)); setDate(composer?.due?.() ?? ""); plan.reset(); call.reset(); setCalendar(null);
       if (composer?.contactId) setContactId(composer.contactId);
     }
   }
@@ -166,9 +180,11 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
     await session.run((client) => client.action(api.activityTargets.logScoped, { object: kind, values, targets: about }), (r) => {
       setSaving(false);
       if (r.status === "applied" || r.status === "proposed") {
-        setKind(null);
+        const then = composer?.flow && composer.start === kind ? composer.flow.then : null;
+        setKind(then);
         setFolded(null);
-        setText("");
+        setText(then ? wordsFor(then) : "");
+        if (then) setDate(composer?.due?.() ?? "");
         call.reset();
         const save = { shard: r.shard, seq: r.seq };
         if (r.status === "proposed") void viewerToast(session).success(`${KIND_LABEL[kind]} proposed for review`);
@@ -203,8 +219,8 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
         {!next && controls.map(({ kind, label }) => composer
           ? <button key={kind} type="button" aria-pressed={active === kind} className={cn(btn, active === kind && "bg-muted")} disabled={saving || !enabled(kind)} onClick={() => void open(kind)}>{label}</button>
           : <Button key={kind} type="button" size="xs" variant={active === kind ? "secondary" : "outline"} disabled={saving} onClick={() => void open(kind)}>{label}</Button>)}
-        {/* Beside Log call: the same call, when its words are at hand. */}
-        {!next && source && controls.some((control) => control.kind === "call") && <BringCall about={source} className={composer ? btn : buttonVariants({ size: "xs", variant: "outline" })} />}
+        {/* Beside Log call: the same call, when its words are at hand. Not where one step leads to the next: it has a dialog of its own. */}
+        {!next && source && !composer?.flow && controls.some((control) => control.kind === "call") && <BringCall about={source} className={composer ? btn : buttonVariants({ size: "xs", variant: "outline" })} />}
       </div>
       {active === "email" && composer?.email}
       {active && active !== "email" && (
@@ -224,7 +240,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
               <SelectField aria-label="Contact" className={composer ? "record-value" : undefined} value={contactId} onValueChange={setContactId}
                 options={[{ value: "", label: "No contact" }, ...contacts.map((c) => ({ value: c.id, label: c.fullName }))]} />
             )}
-            {composer ? <button type="submit" disabled={saving || loading} className={cn(btn, "ml-auto self-center")}>Save</button> : <Button type="submit" size="xs" disabled={saving || loading} className="ml-auto self-center">Save</Button>}
+            {composer?.onForm ? null : composer ? <button type="submit" disabled={saving || loading} className={cn(btn, "ml-auto self-center")}>Save</button> : <Button type="submit" size="xs" disabled={saving || loading} className="ml-auto self-center">Save</Button>}
           </div>
           </fieldset>
         </form>

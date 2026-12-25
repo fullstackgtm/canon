@@ -4,8 +4,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import { flushSync } from "react-dom";
 import { useConvex } from "convex/react";
 import { Command, defaultFilter } from "cmdk";
-import { CornerDownLeft, FileText, MessageSquareText, Search } from "lucide-react";
+import { CornerDownLeft, FileText, MessageSquareText, Search, UserPlus } from "lucide-react";
 import { Marked } from "@/components/records/found-entry";
+import { openAddPerson } from "@/lib/open-add-person";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -115,6 +116,7 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
     setSelected("");
     setQuery(value);
   };
+  const session = useViewerSession();
   const nav = useNav();
   // The sidebar's sections, then the tools off the fixed nav, so every Canon page stays one search away.
   const sections = useMemo(() => (nav.tools ? [...nav.sections, nav.tools] : nav.sections), [nav.sections, nav.tools]);
@@ -283,6 +285,12 @@ export function PaletteResults({ open, orgId, query, setQuery, tall, extra, exec
           <p className="px-3 pt-3 text-xs text-muted-foreground">{text.value.available ? "The text of emails isn't searched." : "The text of notes, activities and emails isn't searched."}</p>
         )}
       </Command.List>
+      {q.length > 1 && names.kind === "ready" && !pages.length && !records.some((group) => group.object === "contact" || group.object === "account") && (
+        <button type="button" className="flex min-h-11 items-center gap-2 border-t border-border px-3 text-left text-sm hover:bg-accent focus-visible:bg-accent"
+          onClick={() => execute({ id: "add-person", label: "Add a person", run: () => openAddPerson(session, q) })}>
+          <UserPlus className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 truncate">Add “{q}” as a person</span>
+        </button>
+      )}
     </Command>
   );
 }

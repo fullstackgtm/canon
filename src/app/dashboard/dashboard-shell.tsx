@@ -25,6 +25,7 @@ import { AgentOnboardingOverlay, useAgentGate } from "@/components/shell/agent-o
 import { FirstSyncBanner } from "@/components/shell/first-sync";
 import { OvernightBanner } from "@/components/shell/overnight";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
+import { AddPerson } from "@/components/crm/add-person";
 import { AskCanon } from "@/components/shell/ask-canon";
 import { CommandPalette, CommandScope, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
 import { AnswerCommands } from "@/components/shell/answer-commands";
@@ -378,7 +379,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
 
-        {!gate.locked && <><CommandPalette /><AnswerCommands /></>}
+        {!gate.locked && <><CommandPalette /><AnswerCommands /><AddPerson /></>}
         {!gate.locked && <AskCanon />}
       </div>
       {gate.locked && <AgentOnboardingOverlay />}

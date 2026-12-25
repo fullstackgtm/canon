@@ -18,6 +18,7 @@ import type * as acquisitionCheckpointActions from "../acquisitionCheckpointActi
 import type * as acquisitionCheckpoints from "../acquisitionCheckpoints.js";
 import type * as activity from "../activity.js";
 import type * as activityTargets from "../activityTargets.js";
+import type * as addPerson from "../addPerson.js";
 import type * as addRecords from "../addRecords.js";
 import type * as adminAudit from "../adminAudit.js";
 import type * as agentAuth from "../agentAuth.js";
@@ -926,6 +927,7 @@ declare const fullApi: ApiFromModules<{
   acquisitionCheckpoints: typeof acquisitionCheckpoints;
   activity: typeof activity;
   activityTargets: typeof activityTargets;
+  addPerson: typeof addPerson;
   addRecords: typeof addRecords;
   adminAudit: typeof adminAudit;
   agentAuth: typeof agentAuth;

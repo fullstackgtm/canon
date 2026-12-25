@@ -3,26 +3,17 @@
 import { useState } from "react";
 import { STANDARD_OBJECTS } from "../../../convex/lib/objects/registry";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { keep, readKept } from "@/lib/tab-draft";
 import { cn } from "@/lib/utils";
 import { localInput, WhoFields, type useWhoAbout } from "./meeting-plan";
 
 type Draft = { notes: string; outcome: string; when: string; contactId: string | null; dealId: string | null };
 const empty = (): Draft => ({ notes: "", outcome: "", when: localInput(Date.now()), contactId: null, dealId: null });
 
-/** A call half written up, kept in this tab until it is saved or discarded: a phone can drop the page while its person is on the call. */
+/** A call half written up, kept in this tab until it is saved or discarded. */
 function readDraft(key: string): Draft | null {
-  try {
-    const held: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? "null");
-    return held && typeof held === "object" ? { ...empty(), ...held } : null;
-  } catch {
-    return null;
-  }
-}
-function keepDraft(key: string, draft: Draft | null) {
-  try {
-    if (draft) window.sessionStorage.setItem(key, JSON.stringify(draft));
-    else window.sessionStorage.removeItem(key);
-  } catch { /* Kept for this visit. */ }
+  const held = readKept<Partial<Draft>>(key);
+  return held && typeof held === "object" ? { ...empty(), ...held } : null;
 }
 
 const keyOf = ({ me, mine }: ReturnType<typeof useViewerSnapshot>, draftKey: string) => `canon:call:${me._id}:${mine.scope}:${draftKey}`;
@@ -55,9 +46,9 @@ export function useCallLog(draftKey: string, outcome = "") {
     set(next: Partial<Draft>) {
       const now = { ...draft, ...next };
       setDraft(now);
-      keepDraft(key, wrote(now) ? now : null);
+      keep(key, wrote(now) ? now : null);
     },
-    reset() { setDraft(empty()); keepDraft(key, null); },
+    reset() { setDraft(empty()); keep(key, null); },
     /** `who`: whoever it was with, or their company, for the name lists show it by. */
     values: (who?: string): Record<string, string | number | null> => ({
       ...(may("subject") && who ? { subject: `Call with ${who}` } : {}),

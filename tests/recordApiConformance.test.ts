@@ -35,7 +35,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
+const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts", "addRecords.ts", "addPerson.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {
@@ -75,6 +75,7 @@ const STUBS: Record<string, unknown> = {
   // A find-people run is never started here: it would call providers. A test inserts the run this names.
   "companyPeople:start": "companyPeopleRuns:none",
   "users:me": null,
+  "prospectResearch:context": { canResearch: false, gates: [], names: {}, labels: {} },
   "duplicates:list": [{ ids: ["acc_a", "acc_b"] }],
   "duplicates:dismiss": null,
   "recordMerges:preview": { fields: [], records: [], picks: {} },
@@ -1122,6 +1123,56 @@ test("contact imports admit company references and respect the accountId field r
     const there = await run("records:listContacts", { accountId: added.rows[0]!.id }) as { rows: Array<{ id: string }> };
     assert.equal(added.rows[0]!.name, "Together");
     assert.equal(there.rows.map((p) => p.id).join(), ids.join());
+  } finally { user = ADMIN; await db.patch("rolePermissions:rep", { rules: original }); }
+});
+
+test("a person met with only their company's name joins the company Canon has, and a hidden one is neither doubled nor given away", async () => {
+  const run = runner("action");
+  await run("records:upsert", { object: "account", accounts: [{ domain: "met.example", name: "Met Works" }], idempotencyKey: "met-company" });
+  const [company] = (await run("records:list", { filter: { q: "met.example" } }) as { rows: Array<{ id: string }> }).rows;
+  const original = (await db.get("rolePermissions:rep"))!.rules;
+  const lookup = { domains: [], names: [], emails: [], linkedinUrls: [] };
+  try {
+    const args = { person: { fullName: "Dana Met", phone: "(415) 555-0129" }, company: { name: "Met Works, Inc." }, idempotencyKey: "met-1" };
+    const added = await run("addPerson:add", args) as { id: string; accountId?: string };
+    assert.equal(added.accountId, company!.id);
+    assert.deepEqual(await run("addPerson:add", args), added);
+    // Another person of that name there: their number must not land on the first one's record.
+    await assert.rejects(() => run("addPerson:add", { ...args, person: { fullName: "Dana Met", phone: "0113 496 0158" }, idempotencyKey: "met-2" }), /already has a Dana Met/);
+    // Two saves at one new company at once make one company.
+    const start = (key: string, name: string) => runner("mutation")("addPerson:start", { orgId: ORG, userId: ADMIN._id, object: "account", values: { name }, key });
+    assert.equal(await start("a", "Brand New Works"), await start("b", "Brand New Works Ltd"));
+    // An email that is someone else's is refused before a company is made for it.
+    await run("addPerson:add", { person: { fullName: "Eve Met", email: "eve@met.example" }, company: { name: "Met Works" }, idempotencyKey: "met-3" });
+    const untouched = db.checkpoint();
+    await assert.rejects(() => run("addPerson:add", { person: { fullName: "Someone Else", email: "eve@met.example", phone: "0113 496 0159" }, company: { name: "Yet Another Works" }, idempotencyKey: "met-4" }), /is Eve Met's/);
+    assert.deepEqual(db.checkpoint(), untouched);
+    // Two people of one name saved there at the same moment don't end up on one record.
+    const twins = await Promise.allSettled(["0113 496 0161", "0113 496 0162"].map((phone, i) => run("addPerson:add", { person: { fullName: "Twin Met", phone }, company: { name: "Met Works" }, idempotencyKey: `twin-${i}` })));
+    assert.deepEqual(twins.map((t) => t.status).sort(), ["fulfilled", "rejected"]);
+    // An email the ledger has as someone's, though no list shows them, is not given to a new person.
+    await runner("mutation")("addPerson:start", { orgId: ORG, userId: ADMIN._id, object: "contact", values: { fullName: "Gone Met", email: "gone@met.example" }, key: "gone-person" });
+    const held = db.checkpoint();
+    for (const company of [undefined, { name: "Met Works" }]) {
+      await assert.rejects(() => run("addPerson:add", { person: { fullName: "New Met", email: "Gone@met.example" }, ...(company ? { company } : {}), idempotencyKey: "held" }), /is or was on another record/);
+    }
+    assert.deepEqual(db.checkpoint(), held);
+    user = REP;
+    await db.patch("rolePermissions:rep", { rules: [{ object: "account", visibility: "own", unowned: false }] });
+    const before = db.checkpoint();
+    const words: string[] = [];
+    for (const name of ["Met Works", "Nowhere Works"]) {
+      await assert.rejects(() => run("addPerson:add", { ...args, company: { name }, idempotencyKey: name }), (e: Error) => { words.push(e.message.replace(name, "X")); return true; });
+    }
+    assert.equal(words[0], words[1]);
+    assert.deepEqual(db.checkpoint(), before);
+    // A number the role may not see is not told by a lookup, nor found by.
+    await db.patch("rolePermissions:rep", { rules: [{ object: "contact", fields: [{ apiName: "phone", level: "hidden" }] }] });
+    const named = await run("addRecords:lookup", { ...lookup, people: ["Dana Met"] }) as { people: Array<Record<string, unknown>> };
+    assert.equal(named.people.length, 1);
+    assert.equal(named.people[0]!.id, added.id);
+    assert.equal("phones" in named.people[0]!, false);
+    assert.equal((await run("addRecords:lookup", { ...lookup, phones: ["415 555 0129"] }) as { people: unknown[] }).people.length, 0);
   } finally { user = ADMIN; await db.patch("rolePermissions:rep", { rules: original }); }
 });
 
