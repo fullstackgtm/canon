@@ -6,7 +6,7 @@
  */
 import type { Icp } from "../../engine/src/icp.ts";
 import { icpIndustriesToLeadsforge } from "./leadsforge.ts";
-import { icpGeosToIso } from "./researchPipeline.ts";
+import { icpGeosToIso } from "../../modules/kernel/icpGeography.ts";
 import { tregCall, type TregMeta } from "./treg.ts";
 import { peopleToRecords, type Person } from "./peopleSources.ts";
 import type { AccountInput } from "./recordContract.ts";

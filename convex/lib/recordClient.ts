@@ -52,8 +52,9 @@ import type {
 import { editRequestKey, RECORDS_EDIT_FIELDS, reusedEditKeyMessage } from "./recordEditFields.ts";
 import type { AnnotateRecord, AnnotateResponse, FacetDimension, FacetGroup, FacetsRequest, FacetsResponse } from "./recordContract.ts";
 import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
+import { fitUnderWeights } from "./fitWeights.ts";
 import { SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
-import { industryFilterKeys, industryKey, industryWeight } from "../../modules/kernel/industries.ts";
+import { industryFilterKeys, industryKey } from "../../modules/kernel/industries.ts";
 import { indexObjectDef, resolveObjectDef, STANDARD_OBJECTS, type ObjectDef } from "./objects/registry.ts";
 import {
   compileListRequest, companyRowsInMemory, compileSearch, matchesScope, IN_VALUES_MAX, isRegisterObject, LIST_LIMIT_MAX, listRowsInMemory, ListRequestError, ownerAdmitted, rankSearchHits, registerListDef, searchAdmits, registerListRow, searchRowsInMemory,
@@ -171,20 +172,6 @@ export interface FakeObjectSource {
 
 const throughAll = (heads: Record<string, number>): ProjectedThrough =>
   Object.fromEntries(Array.from({ length: SHARDS }, (_, s) => [String(s), heads[String(s)] ?? 0]));
-
-/**
- * Fit (0..1) of an account under ICP weights; the same model as the record
- * service (services/record-service ops.ts FIT_FROM and pdl.ts fitSql), used by
- * the fake client so dev and tests rank identically.
- */
-export function fitUnderWeights(row: { industry?: string; country?: string; employees?: number }, w: IcpWeights): number {
-  let pts = w.base ?? 0;
-  const ctry = (row.country ?? "").toLowerCase();
-  pts += industryWeight(w.industries, row.industry) ?? 0;
-  for (const [k, v] of Object.entries(w.countries ?? {})) if (k.toLowerCase() === ctry) pts += v;
-  if (row.employees !== undefined) for (const b of w.employeeBands ?? []) if (row.employees >= b.min && row.employees <= b.max) pts += b.weight;
-  return Math.min(100, Math.max(0, pts)) / 100;
-}
 
 // ───────────────────────────── Pure list helpers ─────────────────────────────
 

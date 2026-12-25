@@ -45,7 +45,7 @@ test("inspection preserves drafts in the same lifetime and clears them on a work
     "@/components/shell/viewer-session": { useViewerSession: () => viewer.session },
     "next/navigation": { usePathname: () => "/dashboard/accounts", useSearchParams: () => new URLSearchParams("peekObject=account&peekId=acc_1"), useRouter: () => ({}) },
     "./record-target": { inspectionHref, inspectionTarget },
-    "next/dynamic": { __esModule: true, default: () => "dialog" },
+    "@/lib/lazy-part": { lazyPart: () => ({ usePart: () => ({ part: { RecordDialog: "dialog" }, failed: false }) }) },
     "./record-context": { RecordInspectionContext: React.createContext(null), RecordDraftContext: React.createContext(null) },
   });
   function render() {

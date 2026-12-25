@@ -91,6 +91,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
   // Outbound is a tab of Integrations now: what the old row's summary said, the tab's presence says.
   const { useSettingsViewer } = load("src/app/dashboard/settings/settings-ui.tsx");
   const Summary = () => createElement("p", null, String((useSettingsViewer as unknown as () => { needed(key: string): boolean })().needed("outbound")));
+  stubs["@/lib/lazy-part"] = { lazyPart: () => ({ usePart: () => ({ part: load("src/components/shell/notifications-panel.tsx"), failed: false }) }), useEscape: () => {} };
   const { NotificationsBell } = load("src/components/shell/notifications-bell.tsx");
   const { OutboundTab } = load("src/app/dashboard/settings/outbound-tab.tsx");
   const { ModuleOutbox, SendPreview } = load("src/components/modules/module-outbox.tsx");

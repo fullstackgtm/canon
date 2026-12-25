@@ -89,7 +89,12 @@ test("Ask Canon waits for a click to connect and opens palette questions as edit
   stubs["@/lib/open-ask-canon"] = load("../src/lib/open-ask-canon.ts");
   stubs["@/components/shell/use-viewer-task"] = load("../src/components/shell/use-viewer-task.ts");
   stubs["@/app/dashboard/integrations/chatgpt-card"] = load("../src/app/dashboard/integrations/chatgpt-card.tsx");
-  const { AskCanon } = load("../src/components/shell/ask-canon.tsx");
+  stubs["./ask-answer"] = { Answer: noop };
+  // The panel is a file of its own that imports the sheet's helpers back.
+  let panel: object | null = null;
+  stubs["@/lib/lazy-part"] = { lazyPart: () => ({ warm: noop, usePart: () => ({ part: panel, failed: false }) }) };
+  const { AskCanon } = stubs["./ask-canon"] = load("../src/components/shell/ask-canon.tsx");
+  panel = load("../src/components/shell/ask-canon-panel.tsx");
   renderToStaticMarkup(createElement(AskCanon));
   effects.forEach((effect) => effect());
   assert.equal(starts, 0);

@@ -121,7 +121,7 @@ test("the pencil tray's Page versions shelf switches with pills and deletes as i
 });
 
 test("the Pencil save bar offers a first workspace save only for an admin editing the workspace page", () => {
-  const source = readFileSync(new URL("../src/components/customize/customize-mode.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/components/customize/customize-panel.tsx", import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source + "\nexport { SaveBar };", {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
   });

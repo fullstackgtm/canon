@@ -3,8 +3,7 @@ import {
 } from "lucide-react";
 import { objectIcon } from "../records/object-icons.ts";
 import { recordListOf } from "../records/record-target.ts";
-import { NAV_PAGES, type NavPage } from "../../../recipes/models.ts";
-import { NAV_SECTIONS as SECTION_ORDER, NAV_SLOTS, type NavIcon } from "../../../modules/kernel/manifest.ts";
+import { NAV_PAGES, NAV_SECTIONS as SECTION_ORDER, NAV_SLOTS, type NavIcon, type NavPage } from "../../../modules/kernel/nav.ts";
 
 export type NavItem = {
   /** How workspace.nav names it to add it, hide it or open on it; Settings and Customization have none, so they always show. */
@@ -208,6 +207,46 @@ export function withoutHidden(sections: readonly NavSection[], hidden: readonly 
 export function homeHref(sections: readonly NavSection[], home: string): string {
   const items = sections.flatMap((s) => s.items);
   return (items.find((i) => i.id === home) ?? items.find((i) => i.id))?.href ?? HOME_HREF;
+}
+
+/** The unread notices that a teammate gave this person accounts (convex/accountHandovers.ts), which open Home first. */
+export const HANDOVER_NOTICES = { module: "core:account-handover", limit: 20 };
+
+type Available = { unipile?: boolean; chatgpt?: boolean; openrouter?: boolean; dialer?: boolean };
+/** What the nav is worked out from. A read is null when it failed, and undefined while it loads. */
+export type NavReads = {
+  nav: { hidden: readonly string[]; shown: readonly string[]; home: string | null } | null | undefined;
+  modules: readonly NavModule[] | null | undefined;
+  available: Available | null | undefined;
+  pages: readonly { slug: string; title: string; icon?: string; nav: string }[] | null | undefined;
+  /** The viewer reads tasks. */
+  tasks: boolean;
+  objects?: readonly NavRecordObject[] | null;
+  plural?: (object: string) => string | undefined;
+};
+
+/**
+ * The sidebar's and the palette's sections, the palette's off-nav tools, and where /dashboard opens (null until its
+ * reads have loaded). The browser (use-nav-sections.ts) and the server's /dashboard redirect (src/lib/dashboardLanding.ts)
+ * both ask this, so they open the same page.
+ */
+export function navFor({ nav, modules, available, pages, tasks, objects, plural }: NavReads): { sections: readonly NavSection[]; tools: NavSection | null; home: string | null } {
+  const hidden = hiddenPages(nav?.hidden ?? [], Boolean(nav && modules && tasks));
+  const offered = (item: NavItem) => {
+    if (item.id === "linkedin") return available?.unipile === true;
+    if (item.id === "agents") return available?.chatgpt === true;
+    if (item.id === "ai-fields") return available?.chatgpt === true || available?.openrouter === true;
+    return true;
+  };
+  const named = withObjectLabels(visibleSections(hidden, modules ?? [], nav?.shown ?? []), plural ?? (() => undefined));
+  const sections = withRecordObjects(named, objects ?? []).map((section) => ({ ...section, items: section.items.filter((item) => offered(item) && !(item.href.startsWith("/dashboard/m/dialer") && !available?.dialer)) }));
+  const custom = (pages ?? []).filter((p) => p.nav === "main").map((p) => ({ id: p.slug, label: p.title, href: `/dashboard/p/${p.slug}`, icon: MODULE_ICONS[p.icon as keyof typeof MODULE_ICONS] ?? MODULE_ICONS.layout }));
+  const all = withoutHidden(custom.length ? [...sections, { label: "Pages", items: custom }] : sections, hidden);
+  // The off-nav tools, for the palette: the same availability and workspace.nav hiding as the sidebar.
+  const more = moreToolsSection(all);
+  const tools = (more && withoutHidden([{ ...more, items: more.items.filter(offered) }], hidden)[0]) ?? null;
+  const loaded = nav !== undefined && modules !== undefined && available !== undefined;
+  return { sections: all, tools, home: loaded ? homeHref(tools ? [...sections, tools] : sections, nav?.home ?? "accounts") : null };
 }
 
 /** The sections with each object's list named as the workspace calls the object. */

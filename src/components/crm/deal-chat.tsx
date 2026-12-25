@@ -13,7 +13,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { AskSource } from "@/lib/ask-canon-threads";
-import { Answer } from "@/components/shell/ask-canon";
+import { Answer } from "@/components/shell/ask-answer";
 import { getErrorMessage } from "@/lib/utils";
 
 const OPEN = "canon:deal-chat";

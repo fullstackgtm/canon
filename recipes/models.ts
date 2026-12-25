@@ -7,6 +7,7 @@
  */
 import type { CallInsightType } from "../engine/src/calls.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
+import { NAV_PAGES, type NavPage } from "../modules/kernel/nav.ts";
 import { SENIORITY } from "../modules/kernel/titles.ts";
 import type { TableRows } from "./builtins.ts";
 import type { AnyDescriptor, RECIPE_OBJECTS, RecipeDefinition, Settings } from "./kernel.ts";
@@ -140,12 +141,7 @@ export type AbmModel = {
   engaged: number;
 };
 
-/**
- * The pages a workspace can hide from the sidebar and the command palette (src/components/shell/nav.ts). Settings and
- * Recipes always show, so an admin can always undo a change here. The first twelve are the pages Canon can open on.
- */
-export const NAV_PAGES = ["accounts", "people", "icps", "audiences", "my-work", "review", "deals", "reports", "linkedin", "dialer", "runs", "agents", "integrations", "ai-fields", "cli-pairing", "automations", "canon-fields", "account-hierarchy"] as const;
-export type NavPage = (typeof NAV_PAGES)[number];
+export { NAV_PAGES, type NavPage } from "../modules/kernel/nav.ts";
 /**
  * What navHidden and navRepHidden accept: every page, and `consolidate`, which the sidebar no longer has (its fields
  * moved to each CRM's Fields tab). A customization that still lists it reads as before; the id hides nothing.

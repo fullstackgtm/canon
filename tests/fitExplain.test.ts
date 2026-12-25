@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fitUnderWeights } from "../convex/lib/recordClient.ts";
+import { fitUnderWeights } from "../convex/lib/fitWeights.ts";
 import { explainFit, parseCitation } from "../convex/lib/fitExplain.ts";
 import { evidenceText } from "../convex/lib/research/agentLoop.ts";
 import type { IcpWeights } from "../convex/lib/recordContract.ts";

@@ -7,7 +7,7 @@
 import type { Icp } from "../../engine/src/icp.ts";
 import { icpToLeadsforge, type LeadsforgeFilters } from "./leadsforge.ts";
 import { excludeFromQuery, icpToQuickEnrich, type QuickEnrichQuery } from "./quickenrich.ts";
-import { icpGeosToCountries } from "./researchPipeline.ts";
+import { icpGeosToCountries } from "../../modules/kernel/icpGeography.ts";
 import { normDomain } from "./peopleSources.ts";
 import type { IcpExclude } from "../../modules/kernel/icpSpec.ts";
 import type { ListFilter } from "./objects/listSpec.ts";

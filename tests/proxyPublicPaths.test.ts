@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { NextRequest } from "next/server.js";
+import { loadConvex } from "./convexHandlers.ts";
 import { isClerkContextOnlyPath, isPublicPath } from "../src/publicPaths.ts";
 
 /**
@@ -113,4 +116,38 @@ test("hosted form public paths are bounded and do not expose sibling APIs", () =
   assert.equal(isPublicPath("/f/abcdefghijklmnopqrstuv"), true);
   assert.equal(isPublicPath("/api/forms/submit"), true);
   for (const path of ["/f/", "/forms", "/f/abcdefghijklmnopqrstuv/edit", "/api/forms/submissions", "/api/forms/submit/other"]) assert.equal(isPublicPath(path), false);
+});
+
+test("a password session renewed on the way keeps the proxy's redirect and 401", async (t) => {
+  const jwt = (exp: number) => [{ alg: "RS256" }, { sub: "u", iat: exp - 3600, exp }, "x"].map((part) => Buffer.from(typeof part === "string" ? part : JSON.stringify(part)).toString("base64url")).join(".");
+  const now = Math.floor(Date.now() / 1000), renewed = jwt(now + 3600);
+  const env = { CANON_AUTH: "convex", NEXT_PUBLIC_CONVEX_URL: "http://127.0.0.1:1" };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => { for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+  let renews = true;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const { path } = JSON.parse(String(init.body)) as { path: string };
+    return Response.json({ status: "success", value: path === "auth:signIn" ? { tokens: renews ? { token: renewed, refreshToken: "next" } : null } : true, logLines: [] });
+  });
+  // Stands in for Next's bundler, and for the request Next makes current while the proxy runs.
+  const current = globalThis as { proxied?: NextRequest };
+  const files: Record<string, string> = {
+    "next/server": "next/server.js", "server-only": "data:text/javascript,",
+    "next/headers": "data:text/javascript,export const headers = async () => globalThis.proxied.headers, cookies = async () => globalThis.proxied.cookies;",
+  };
+  const hooks = registerHooks({ resolve: (id, context, next) => next(files[id] ?? id, context) });
+  t.after(() => { hooks.deregister(); delete current.proxied; });
+  const proxy = loadConvex(["../src/proxy.ts"], { "../src/lib/dashboardLanding.ts": () => ({ dashboardLanding: async () => "/dashboard/home" }) }, { Buffer, fetch: globalThis.fetch })["../src/proxy.ts"].proxy as unknown as (request: NextRequest) => Promise<Response>;
+  const open = async (path = "/dashboard") => {
+    const response = await proxy(current.proxied = new NextRequest(`http://localhost:3000${path}`, { headers: { host: "localhost:3000", accept: "text/html", cookie: `__convexAuthJWT=${jwt(now - 60)}; __convexAuthRefreshToken=last` } }));
+    return { status: response.status, to: response.headers.get("location"), cookies: response.headers.getSetCookie().join("\n") };
+  };
+  const signedIn = await open();
+  assert.deepEqual([signedIn.status, signedIn.to], [307, "http://localhost:3000/dashboard/home"]);
+  assert.ok(signedIn.cookies.includes(renewed), "the renewed session is kept");
+  renews = false;
+  const signedOut = await open();
+  assert.deepEqual([signedOut.status, signedOut.to], [307, "http://localhost:3000/sign-in"]);
+  assert.equal((await open("/api/ask")).status, 401);
 });

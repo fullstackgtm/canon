@@ -1,7 +1,8 @@
 import type { Activity, ActivityComposerKind } from "../convex/lib/activities.ts";
 import type { TimelineItem } from "../convex/lib/timeline.ts";
 import { offered, type PageAction } from "./actions.ts";
-import { activityComposerKinds, type PageKind, type RecordProps } from "./blocks.ts";
+import type { RecordProps } from "./blocks.ts";
+import { activityComposerKinds, type PageKind } from "./catalog.ts";
 import type { Context } from "./conditions.ts";
 
 export const ACTIVITY_LABELS: Record<ActivityComposerKind, string> = {
