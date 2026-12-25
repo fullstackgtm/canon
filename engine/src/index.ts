@@ -130,15 +130,12 @@ export {
   type ClayKeyValidation,
 } from "./connectors/clay.ts";
 export {
+  checkHubspotKey,
   DEFAULT_LOOPBACK_PORT,
   DEFAULT_OAUTH_SCOPES,
   exchangeHubspotCode,
-  HUBSPOT_SYNC_SCOPES,
-  hubspotTokenScopes,
-  missingHubspotScopes,
   refreshHubspotToken,
   runHubspotLoopbackLogin,
-  validateHubspotToken,
   type HubspotTokenSet,
   type LoopbackLoginOptions,
 } from "./connectors/hubspotAuth.ts";

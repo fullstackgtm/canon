@@ -72,6 +72,8 @@ export const wordPattern = (word: string): string => `${UNSPACED.test(word) ? "(
 export const wordProbe = (word: string): string => word.split(/['’‘]/).reduce((a, b) => (b.length > a.length ? b : a));
 
 const has = (text: string, word: string) => new RegExp(wordPattern(word), "iu").test(text);
+/** Whether every word the caller looks for starts a word of `text`. */
+export const saysAll = (text: string, s: CompiledTextSearch): boolean => s.words.length > 0 && s.words.every((w) => has(text, w));
 
 /** The fields of `def` searched for the caller, in TEXT_FIELDS order: those it has and they may read (none when its title is hidden). A deal's own text fields count as its notes. */
 export function textFields(def: ResolvedObjectDef, s: CompiledTextSearch): Array<{ apiName: string; fieldId: string }> {
@@ -87,7 +89,7 @@ export function textFields(def: ResolvedObjectDef, s: CompiledTextSearch): Array
 export const linksHidden = (object: string, s: CompiledTextSearch): boolean => TEXT_TARGETS.some(([, field]) => field !== null && s.hides(object, field));
 
 /** The part of `text` around the words, on one line. */
-function snippet(text: string, s: CompiledTextSearch): string {
+export function textAround(text: string, s: CompiledTextSearch): string {
   const line = text.replace(/\s+/g, " ").trim();
   if (line.length <= SNIPPET_MAX) return line;
   const at = [s.phrase, ...s.words].map((w) => line.search(new RegExp(wordPattern(w), "iu"))).find((i) => i >= 0) ?? 0;
@@ -125,7 +127,7 @@ export function textHits(entries: readonly TextEntry[], records: TextRecords, s:
     const best = e.texts.reduce((a, b) => (words(b.text) > words(a.text) ? b : a));
     return {
       object: open.object, id: open.id, title: open.title, updatedAt: open.updatedAt, detail: { person: contact?.title ?? null, company },
-      match: { object: e.object, id: e.id, field: best.field, text: snippet(best.text, s), at: e.at },
+      match: { object: e.object, id: e.id, field: best.field, text: textAround(best.text, s), at: e.at },
     };
   });
 }
@@ -156,6 +158,13 @@ export function searchTextInMemory(rows: readonly ListRow[], defs: ReadonlyMap<s
     }];
   });
   return textHits(entries.sort(byRank(s)).slice(0, s.limit), records, s);
+}
+
+/** Two lists of hits as one, in the order each came in (byRank): an entry both found is shown once, as the first has it. */
+export function mergeTextHits(hits: readonly TextHit[], more: readonly TextHit[], s: CompiledTextSearch): TextHit[] {
+  const entries = new Map([...more, ...hits].map((h) => [`${h.match.object}/${h.match.id}`, h]));
+  const phrase = (h: TextHit) => Number(h.match.text.toLowerCase().includes(s.phrase));
+  return [...entries.values()].sort((a, b) => phrase(b) - phrase(a) || b.match.at - a.match.at).slice(0, s.limit);
 }
 
 /** `text` in parts, those that match a word of `q` marked: how a screen shows why a result was found. */

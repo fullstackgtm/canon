@@ -187,6 +187,8 @@ export const eraseContact = internalMutation({
     // One row per member who wrote to them.
     const unanswered = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
     for (const row of unanswered) await ctx.db.delete(row._id);
+    const offers = await ctx.db.query("meetingOffers").withIndex("by_orgId_and_contactId_and_userId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
+    for (const row of offers) await ctx.db.delete(row._id);
     // What they wrote in a website form, and that they did.
     const enquiries = await enquiriesOf(ctx, args.orgId, args.contactId, ERASE_ENQUIRIES);
     for (const row of enquiries) await forgetSubmission(ctx, row);
@@ -199,9 +201,9 @@ export const eraseContact = internalMutation({
     }
     // An email on a deal whose end isn't known holds its text and files on its own row.
     for await (const send of ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId))) {
-      if (!send.onDeal) continue;
-      for (const id of send.onDeal.files) await deleteFile(ctx, id);
-      await ctx.db.patch(send._id, { onDeal: undefined, ...(send.state === "unknown" ? { state: "failed" as const } : {}) });
+      if (!send.onDeal && !send.invitation) continue;
+      for (const id of send.onDeal?.files ?? []) await deleteFile(ctx, id);
+      await ctx.db.patch(send._id, { onDeal: undefined, invitation: undefined, ...(send.state === "unknown" ? { state: "failed" as const } : {}) });
     }
     const erased = await eraseContactLog(log, args.contactId, Date.now(), ERASE_BATCH);
     let left = ERASE_BATCH;
@@ -209,7 +211,7 @@ export const eraseContact = internalMutation({
       left -= await eraseConversation(ctx, link.conversationId, left);
       if (left <= 0) break;
     }
-    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || unanswered.length === ERASE_BATCH || enquiries.length === ERASE_ENQUIRIES || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
+    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || unanswered.length === ERASE_BATCH || offers.length === ERASE_BATCH || enquiries.length === ERASE_ENQUIRIES || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
     return erased;
   },
 });

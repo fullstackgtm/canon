@@ -42,6 +42,9 @@ export const ALLOWLIST: Record<string, string[]> = {
     "dialer.nextOfList", "dialer.overview", "dialer.profile",
     "emailAccounts.mine", "linkedin.mine",
   ],
+  "The times the caller offered someone in their own email, by the ids they passed: the rows are theirs alone, and no person or deal is looked up or named": [
+    "meetingOffers.open",
+  ],
   "Mailbox sign-in link for the caller: `contactId` is only put in the address the browser returns to; no person is looked up, and that page judges its reader": [
     "emailActions.startConnect",
   ],

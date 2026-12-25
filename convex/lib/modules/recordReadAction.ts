@@ -82,7 +82,7 @@ export async function readRecordsOf(ctx: ActionCtx, snap: Pick<Snapshot, "record
     }, principal),
     // What was said (P11): only for the deals the plan's query found the caller sees.
     recordingsOf: (dealIds: string[], since: number | null) => ctx.runQuery(internal.moduleActivityContent.recordingsOf, { orgId, dealIds, since }),
-    recordingContent: (id: string) => ctx.runQuery(internal.moduleActivityContent.recordingContent, { orgId, id }),
+    recordingContent: (id: string) => ctx.runQuery(internal.moduleActivityContent.recordingContent, { orgId, id, userId: caller?.access.userId ?? null }),
     observationsOf: (contactIds: string[], since: number | null, until: number | null) => ctx.runQuery(internal.observations.forPeople, { orgId, contactIds, since, until }),
     ...(caller ? { factsOf: (facts: NonNullable<RecordReadSpec["facts"]>, ids: string[], admitted: string[]) => ctx.runQuery(internal.canonGate.factsForRecords, { orgId, accesses: [caller.access], ...facts, ids, admitted }) } : {}),
     countedFields: async (): Promise<{ customFields: string[]; seesEmail: boolean }> => ({

@@ -1,6 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { readableOnPlanOf } from "./lib/calls/broughtIn";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
@@ -133,13 +135,19 @@ export const context = internalQuery({
       });
     }
     const callInsights = [];
+    // They go to the AI plan of whoever started the run.
+    const readable = new Map<string, boolean>();
+    const mayRead = async (callId: Id<"callRecordings">) => {
+      if (!readable.has(callId)) { const call = await ctx.db.get(callId); readable.set(callId, call !== null && readableOnPlanOf(call, run.createdBy)); }
+      return readable.get(callId)!;
+    };
     for (const type of CALL_INSIGHT_TYPES) {
       const rows = await ctx.db
         .query("callInsights")
         .withIndex("by_orgId_type", (q) => q.eq("orgId", orgId).eq("type", type))
         .order("desc")
         .take(INSIGHTS_PER_TYPE);
-      for (const r of rows) if (r.status !== "dismissed") callInsights.push({ type, text: r.text, evidence: r.evidence });
+      for (const r of rows) if (r.status !== "dismissed" && await mayRead(r.callId)) callInsights.push({ type, text: r.text, evidence: r.evidence });
     }
     return {
       ...(session ? { vendorDomain: session.domain } : {}),

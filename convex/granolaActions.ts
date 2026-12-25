@@ -19,6 +19,8 @@ import type { Id } from "./_generated/dataModel";
 import { principalClient, requireCaller } from "./records";
 import { GRANOLA_STALE_POLL } from "./callIntelligence";
 import { SUGGEST_VERSION } from "./lib/calls/suggestions";
+import { recordsByAddress } from "./lib/calls/match";
+import { importCall } from "./lib/calls/importCall";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { Access } from "./lib/access";
 import { CALL_SYNC_STAGES } from "../engine/src/progress.ts";
@@ -32,8 +34,6 @@ import {
 const CATCH_UP_DELAY_MS = 30_000;
 /** Polls in a row a note may fail before the feed passes over it. */
 const GRANOLA_NOTE_ATTEMPTS = 3;
-/** People and companies a meeting is matched against, at most. */
-const MATCH_MAX = 50;
 
 type Trigger = "manual" | "scheduled" | "oauth" | "system";
 type SyncState = { apiKey: string; baseUrl: string | null; cursor: string | null; window: number; lookbackDays: number; folderIds: string[]; suggestVersion: number; timingsDone: boolean; connectedBy: Id<"users"> | null; members: Array<{ userId: Id<"users">; email: string }> };
@@ -42,19 +42,8 @@ export type GranolaSyncResult = { calls: number; insights: number; meetingsLogge
 /** The register's contacts with these emails and companies with these domains (or theirs), as the writer sees them. */
 async function matchRecords(ctx: ActionCtx, orgId: Id<"organizations">, access: Access, meeting: GranolaMeeting, memberEmails: string[]) {
   const { people, domains } = externalParticipants(meeting, memberEmails);
-  if (!people.length) return { contactIds: [], companies: [] };
-  const client = principalClient(ctx, orgId, [access]);
-  const emails = people.slice(0, MATCH_MAX).map((p) => p.email);
-  const [contacts, companies] = await Promise.all([
-    client.listRegister(orgId, "contact", { filter: [{ field: "email", op: "in", value: emails }], limit: MATCH_MAX }),
-    domains.length
-      ? client.listRegister(orgId, "account", { filter: [{ field: "domain", op: "in", value: domains.slice(0, MATCH_MAX) }], limit: MATCH_MAX })
-      : Promise.resolve({ rows: [] as Array<{ id: string; values: Record<string, unknown> }> }),
-  ]);
-  const byId = new Map<string, { id: string; domain?: string }>();
-  for (const r of companies.rows) byId.set(r.id, { id: r.id, ...(typeof r.values.domain === "string" && r.values.domain ? { domain: r.values.domain } : {}) });
-  for (const r of contacts.rows) if (r.accountId && !byId.has(r.accountId)) byId.set(r.accountId, { id: r.accountId });
-  return { contactIds: contacts.rows.map((r) => r.id), companies: [...byId.values()] };
+  const { contacts, companies } = await recordsByAddress(principalClient(ctx, orgId, [access]), orgId, people.map((p) => p.email), domains);
+  return { contactIds: contacts.map((r) => r.id), companies };
 }
 
 /** One meeting into Canon. Returns what it did, for the run's counts. */
@@ -65,43 +54,36 @@ async function importMeeting(ctx: ActionCtx, orgId: Id<"organizations">, state: 
   const writer = owner?.userId ?? state.connectedBy;
   const access = writer ? await accessOf(writer) : null;
 
-  const { callId } = await ctx.runMutation(internal.callIntelligence.importProviderTranscript, {
-    orgId,
-    provider: "granola",
-    externalCallId: `granola:${meeting.noteId}`,
-    granolaWindow: state.window,
-    title: meeting.title,
-    callDate: new Date(meeting.startAt).toISOString(),
-    ...(meeting.durationSeconds !== null ? { durationSeconds: meeting.durationSeconds } : {}),
-    ...(meeting.webUrl ? { recordingUrl: meeting.webUrl } : {}),
-    participants: [
-      ...(meeting.owner ? [{ name: meeting.owner.name, email: meeting.owner.email, role: "owner" }] : []),
-      ...meeting.attendees.map((p) => ({ name: p.name, email: p.email, role: "attendee" })),
-    ],
-    transcriptText,
-    // The sides and times of the transcript's lines; a summary standing in for a transcript has none.
-    ...(meeting.transcriptText && meeting.segments.length <= GRANOLA_SEGMENTS_MAX ? { segments: meeting.segments } : {}),
-    sourceMetadata: { provider: "granola", noteId: meeting.noteId, webUrl: meeting.webUrl, summary: meeting.summary, updatedAt: meeting.updatedAt, timings: TIMINGS_VERSION },
-  });
-
-  let logged: { status: string; dealId: Id<"deals"> | null } | null = null;
-  if (writer && access) {
-    const match = await matchRecords(ctx, orgId, access, meeting, state.members.map((m) => m.email));
-    if (match.contactIds.length || match.companies.length) {
-      logged = await ctx.runMutation(internal.granola.logMeeting, {
-        orgId, userId: writer, callId,
+  const { insights, logged } = await importCall(ctx, {
+    writer: access ? writer : null,
+    recording: {
+      orgId,
+      provider: "granola",
+      externalCallId: `granola:${meeting.noteId}`,
+      granolaWindow: state.window,
+      title: meeting.title,
+      callDate: new Date(meeting.startAt).toISOString(),
+      ...(meeting.durationSeconds !== null ? { durationSeconds: meeting.durationSeconds } : {}),
+      ...(meeting.webUrl ? { recordingUrl: meeting.webUrl } : {}),
+      participants: [
+        ...(meeting.owner ? [{ name: meeting.owner.name, email: meeting.owner.email, role: "owner" }] : []),
+        ...meeting.attendees.map((p) => ({ name: p.name, email: p.email, role: "attendee" })),
+      ],
+      transcriptText,
+      // The sides and times of the transcript's lines; a summary standing in for a transcript has none.
+      ...(meeting.transcriptText && meeting.segments.length <= GRANOLA_SEGMENTS_MAX ? { segments: meeting.segments } : {}),
+      sourceMetadata: { provider: "granola", noteId: meeting.noteId, webUrl: meeting.webUrl, summary: meeting.summary, updatedAt: meeting.updatedAt, timings: TIMINGS_VERSION },
+    },
+    meeting: async () => {
+      const match = await matchRecords(ctx, orgId, access!, meeting, state.members.map((m) => m.email));
+      return match.contactIds.length || match.companies.length ? {
         title: meeting.title, startAt: meeting.startAt, ...(meeting.endAt !== null ? { endAt: meeting.endAt } : {}),
         ...(meeting.scheduledStartAt !== null ? { scheduledStartAt: meeting.scheduledStartAt } : {}),
         notes: meetingNotes(meeting), contactIds: match.contactIds, companies: match.companies,
-      });
-    }
-  }
-  const analysis: { insights: number } = await ctx.runMutation(internal.callIntelligence.analyzeImportedCall, {
-    orgId, callId, ...(writer ? { userId: writer } : {}),
+      } : null;
+    },
   });
-  // What the meeting changed (recent meetings) and what it suggests adding (lib/calls/suggestions.ts): convex/callFactActions.ts decides.
-  if (writer) await ctx.scheduler.runAfter(0, internal.callFactActions.propose, { orgId, callId, userId: writer });
-  return { insights: analysis.insights, logged: logged?.status === "logged" || logged?.status === "updated", linked: Boolean(logged?.dealId) };
+  return { insights, logged: logged?.status === "logged" || logged?.status === "updated", linked: Boolean(logged?.dealId) };
 }
 
 async function syncGranola(ctx: ActionCtx, orgId: Id<"organizations">, trigger: Trigger): Promise<GranolaSyncResult> {

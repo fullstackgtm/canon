@@ -31,6 +31,7 @@ import { FailedAddressBox, useFailedAddress } from "./failed-address";
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
+import { useOfferTimes } from "./offer-times";
 import { notRead, sentOn } from "./unanswered";
 import { useMayWrite } from "./use-may-write";
 import { ANSWER_HASH, LINKEDIN_HASH, useAskedToWrite } from "./write-to";
@@ -183,19 +184,21 @@ function ComposeEmailEnabled(props: {
   const last = reply || enquiry ? null : unanswered;
   const subject = typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
   const [typedBody, setBody] = useState<string | null>(start?.body ?? null);
+  const accounts = mine?.accounts.filter((a) => a.status === "ok") ?? [];
+  const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts.find((a) => a._id === last?.sent?.accountId) ?? accounts[0];
+  const again = last && movedOn(last, email) ? unsigned(last.body, sender?.signature) : "";
+  const body = typedBody ?? again;
   const [failedAddress, readAddress] = useFailedAddress(contactId, email);
   const [signing, setSigning] = useState(false);
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
-  if (drafted.stale) { drafted.clear(); setSubject(null); setBody(""); }
+  const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: sending });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
   /** Whether they write from their own mail program: as they chose here, else when a message is written for them to read, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
 
   if (!mine?.configured || !actions.some((a) => a.runs === "kernel.sendEmail" || a.runs === "kernel.saveGmailDraft")) return null;
   if (!email) return ctx.deleted ? null : <NoAddress {...props} />;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
-  const accounts = mine.accounts.filter((a) => a.status === "ok");
-  const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts.find((a) => a._id === last?.sent?.accountId) ?? accounts[0];
-  const body = typedBody ?? (last && movedOn(last, email) ? unsigned(last.body, sender?.signature) : "");
   const held = deal?.held ?? blanks(start, subject, body);
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
   if (!offers.length) return null;
@@ -220,7 +223,7 @@ function ComposeEmailEnabled(props: {
 
   function submit(asDraft = false) {
     if (!sender) return;
-    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...dealArgs(deal), ...(last?.sent ? { after: last.sent.id } : {}) };
+    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...dealArgs(deal), ...(last?.sent ? { after: last.sent.id } : {}), ...times.offer };
     void run(async (client) => asDraft
       ? { ...await client.action(api.emailActions.draftToContact, args), threaded: sameThread }
       : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
@@ -228,6 +231,7 @@ function ComposeEmailEnabled(props: {
       setSubject(null);
       setBody("");
       drafted.clear();
+      times.clear();
       setOpen(false);
       readLast();
       if (asDraft) deal?.onDrafted();
@@ -271,6 +275,7 @@ function ComposeEmailEnabled(props: {
           <LastNote contactId={contactId} dealId={deal?.id} about={about} />
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+          {times.panel}
           {drafted.connect}
           {drafted.note}
           <EmailSignature key={sender._id} account={sender} editing={signing} onEditing={setSigning} />
@@ -280,6 +285,7 @@ function ComposeEmailEnabled(props: {
             <span className="text-xs text-muted-foreground">{sender.sentLastDay} of {mine.dailyCap} sent from {sender.address} in the last 24 hours</span>
             <div className="flex flex-wrap gap-2">
               {!deal && <button type="button" className={btn} onClick={() => setOpen(false)} disabled={sending}>Cancel</button>}
+              {times.button}
               {drafted.button}
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
                 <button key={o.action.id} type="button" className={btn} disabled={sending || signing || drafted.drafting || Boolean(held) || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
@@ -316,22 +322,24 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   const [typed, setSubject] = useState<string | null>(subjectOf(start));
   const subject = profile ? "" : typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
   const [typedBody, setBody] = useState<string | null>(start?.body ?? null);
-  const body = typedBody ?? (last && movedOn(last, email) ? last.body : "");
+  const again = last && movedOn(last, email) ? last.body : "";
+  const body = typedBody ?? again;
   const why = deal?.held ?? blanks(start, subject, body);
   const [failedAddress, readAddress] = useFailedAddress(contactId, profile ? null : email);
   /** The message as it last left this page, so it may have been sent. */
-  const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
+  const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[]; times: ReturnType<typeof useOfferTimes>["offer"] } | null>(null);
   const written = Boolean(body.trim());
   // A send from Canon refuses these; one from their own mail program goes past it.
   const inCopy = useQuery(api.suppressions.barredCopies, !profile && deal?.cc.length ? { addresses: deal.cc } : "skip");
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
-  if (drafted.stale) { drafted.clear(); setSubject(null); setBody(""); }
+  const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: busy });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
   const mailto = email && !profile ? contactHref("emails", email) : null;
   const held = Boolean(why) || barred || Boolean(!profile && deal?.cc.length && inCopy?.length !== 0);
-  const done = () => { setHanded({ contactId, ...(email && !profile ? { to: email } : {}), subject, body, cc: deal?.cc ?? [] }); if (!profile) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+  const done = () => { setHanded({ contactId, ...(email && !profile ? { to: email } : {}), subject, body, cc: deal?.cc ?? [], times: times.offer }); if (!profile) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function copy() {
     const heads = [subject.trim() && `Subject: ${subject.trim()}`, deal?.cc.length && `Cc: ${deal.cc.join(", ")}`].filter(Boolean).join("\n");
@@ -344,13 +352,14 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   }
 
   function sent(message: NonNullable<typeof handed>) {
-    void run((client) => client.action(api.unanswered.recordSent, profile ? { contactId, channel: "linkedin", body: message.body }
-      : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }) }), () => {
+    void run((client) => client.action(api.unanswered.recordSent, profile ? { contactId, channel: "linkedin", body: message.body, ...message.times }
+      : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }), ...message.times }), () => {
       void viewerToast(session).success(profile ? `On ${name}’s timeline. Home asks you in ${SILENT_DAYS} days whether they answered.` : `On ${name}’s timeline. Canon can’t see a reply to it, ${start && !deal ? "so choose They answered when they do, and their follow-ups stop" : `so Home asks you in ${SILENT_DAYS} days`}.`);
       setHanded(null);
       setSubject(null);
       setBody("");
       drafted.clear();
+      times.clear();
       readLast();
       deal?.onSent(message.subject.trim());
       onSent?.();
@@ -374,6 +383,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         <LastNote contactId={contactId} dealId={deal?.id} about={about} />
         {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+        {times.panel}
         {profile && <p className="text-xs text-muted-foreground" data-testid="linkedin-length">
           {body.trim().length} characters. A note with an invitation holds {noteLimit("premium")}, or {noteLimit("free")} on a free LinkedIn account. A message to someone you are connected with can be longer.
         </p>}
@@ -384,6 +394,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         <div className="flex flex-wrap justify-end gap-2">
           {onLink && <button type="button" className={btn} disabled={busy} onClick={onLink}>Link a mailbox instead</button>}
           {onClose && <button type="button" className={btn} disabled={busy} onClick={onClose}>Cancel</button>}
+          {times.button}
           {drafted.button}
           <button type="button" className={btn} disabled={!written || busy || held} onClick={copy}>
             <Copy className="h-3.5 w-3.5" /> Copy

@@ -16,6 +16,7 @@ import { saveDealEdit } from "./deals";
 import { isRestricted, may, refuseLockedWrite } from "./lib/access";
 import { can } from "./lib/capabilities";
 import type { GapSource } from "./lib/deals/gaps";
+import { readableOnPlanOf } from "./lib/calls/broughtIn";
 
 /** Each inbox's and LinkedIn account's conversations read for a deal, most recent first. */
 const CONVERSATIONS_PER_ACCOUNT = 200;
@@ -77,7 +78,7 @@ export const gapDealsOf = internalQuery({
 });
 
 /** The owner's conversations and the workspace's meetings they were on (or that are on the deal), with the other side's people. */
-export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organizations">; userId: Id<"users">; dealId: Id<"deals"> }) {
+export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organizations">; userId: Id<"users">; dealId: Id<"deals">; /** Whose AI plan reads them, when that is not `userId`. */ planOf?: Id<"users"> }) {
   const out: GapSource[] = [];
   let limited = false;
   const email = await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", args.userId)).take(11);
@@ -99,10 +100,10 @@ export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organi
   limited ||= onDeal.length > 50 || recent.length > MEETINGS_MAX;
   const seen = new Set<string>();
   for (const call of [...onDeal.slice(0, 50), ...recent.slice(0, MEETINGS_MAX).filter((c) => c.ownerId === args.userId)]) {
-    if (seen.has(call._id)) continue;
+    if (seen.has(call._id) || !readableOnPlanOf(call, args.planOf ?? args.userId)) continue;
     seen.add(call._id);
     const participants = (Array.isArray(call.participants) ? call.participants : []) as Array<Record<string, unknown>>;
-    const people = participants.filter((p) => p.role !== "owner" && typeof p.email === "string")
+    const people = participants.filter((p) => p.role !== "owner" && p.role !== "ours" && typeof p.email === "string")
       .map((p) => ({ email: (p.email as string).toLowerCase(), ...(typeof p.name === "string" && p.name ? { name: p.name } : {}) }));
     const m = (call.sourceMetadata ?? {}) as Record<string, unknown>;
     const contactIds = Array.isArray(m.contactIds) ? (m.contactIds as string[]) : [];
@@ -112,7 +113,7 @@ export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organi
   return { sources: out.sort((a, b) => b.at - a.at), limited };
 }
 
-const sourceArgs = { orgId: v.id("organizations"), userId: v.id("users"), dealId: v.id("deals") };
+const sourceArgs = { orgId: v.id("organizations"), userId: v.id("users"), dealId: v.id("deals"), planOf: v.optional(v.id("users")) };
 export const sourceInventory = internalQuery({ args: sourceArgs, handler: sourceInventoryOf });
 export const sourcesOf = internalQuery({ args: sourceArgs, handler: async (ctx, args): Promise<GapSource[]> => (await sourceInventoryOf(ctx, args)).sources });
 

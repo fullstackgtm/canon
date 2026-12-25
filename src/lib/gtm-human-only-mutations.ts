@@ -39,7 +39,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.explee.disconnect": "an admin removes the key used to import interested leads",
   "api.expleeActions.connect": "an admin supplies the Explee account key",
   "api.hubspot.disconnectWithRevocation": "a person revokes the portal's OAuth grant",
-  "api.hubspotActions.connectWithToken": "an admin supplies a HubSpot private app token",
+  "api.hubspotActions.connectWithToken": "an admin supplies a HubSpot key",
   "api.hubspotActions.getAuthUrl": "a person selects a HubSpot portal and grants access",
   "api.linkedin.disconnect": "the account owner withdraws access to LinkedIn",
   "api.linkedin.updateSettings": "the sender chooses their own sending window and volume limits",

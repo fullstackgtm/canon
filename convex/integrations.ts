@@ -178,7 +178,8 @@ export const hasFinishedSyncRunBefore = query({
       .order("desc")
       .take(250);
 
-    return rows.some((run) => Boolean(run.finishedAt));
+    // One that failed brought in no whole CRM: the next is still the first.
+    return rows.some((run) => Boolean(run.finishedAt) && run.status !== "error");
   },
 });
 
@@ -375,6 +376,8 @@ export const finishSyncRun = internalMutation({
       error: args.error,
       finishedAt: Date.now(),
     });
+    // In the same transaction as the finish: a restart between the two would leave the calls and notes never read.
+    if (isCrmSync(run.provider)) await ctx.scheduler.runAfter(0, internal.crmHistory.afterSync, { orgId: run.orgId, provider: run.provider, syncRunId: run._id });
   },
 });
 
@@ -482,6 +485,39 @@ export const endStaleSyncs = internalMutation({
       ended += dead.length;
     }
     return { ended };
+  },
+});
+
+/**
+ * After a self-hosted container starts (scripts/selfhost/entrypoint.mjs): begin again every CRM sync from before
+ * `before`, and carry on the reads of calls, notes and the rest from the page they reached. Convex runs an action once,
+ * so nothing else would. A step that outlived the stop is not trusted to carry on: ending its run stops it.
+ */
+export const restartCutOffSyncs = internalMutation({
+  args: { before: v.number() },
+  returns: v.object({ restarted: v.number() }),
+  handler: async (ctx, { before }) => {
+    let restarted = 0;
+    for (const provider of CRM_SYNC_PROVIDERS) {
+      const runs = await ctx.db.query("integrationSyncRuns")
+        .withIndex("by_status_and_provider_and_startedAt", (q) => q.eq("status", "in_progress").eq("provider", provider).lt("startedAt", before)).take(100);
+      for (const run of runs) await endSyncRun(ctx, run, "Canon restarted during this sync, so it began again.");
+      // After a long stop the sweep's cron is due at once, and may have ended the run first.
+      const swept = (await ctx.db.query("integrationSyncRuns")
+        .withIndex("by_status_and_provider_and_startedAt", (q) => q.eq("status", "error").eq("provider", provider).lt("startedAt", before)).order("desc").take(100))
+        .filter((run) => run.error === STALE_SYNC_ERROR && (run.finishedAt ?? 0) >= before);
+      for (const [orgId, { trigger }] of new Map([...swept, ...runs].map((run) => [run.orgId, run]))) {
+        const connection = await ctx.db.query("integrations")
+          .withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", provider)).first();
+        if (!connection?.isActive || (await inFlightRuns(ctx, orgId, provider)).length) continue;
+        if (provider === "hubspot") await ctx.scheduler.runAfter(0, internal.hubspotActions.syncAllInternal, { orgId, trigger });
+        else await ctx.scheduler.runAfter(0, internal.salesforceActions.syncAllInternal, { orgId, trigger });
+        restarted++;
+      }
+      // Scheduled, not imported: the import engines would load with every function here.
+      await ctx.scheduler.runAfter(0, internal.crmHistory.resumeCutOffReads, { provider, before });
+    }
+    return { restarted };
   },
 });
 

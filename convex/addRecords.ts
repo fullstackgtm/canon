@@ -19,6 +19,7 @@
 import { requireWritableAgent } from "./agentIdentityData";
 
 import { can } from "./lib/capabilities";
+import { crmConnection } from "./lib/crmHistory";
 import { ConvexError, v } from "convex/values";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
@@ -61,6 +62,13 @@ const marketValidator = v.object({ industries: v.array(v.string()), employeeBand
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds imports.run. */
 const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "imports.run");
 
+/** Whether to offer connecting HubSpot or Salesforce: this person can, a key can be saved here, and neither is connected yet. */
+async function mayConnectCrm(ctx: QueryCtx, user: NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>) {
+  if (!can(user, "integrations.manage") || !process.env.TOKEN_ENCRYPTION_KEY?.trim()) return false;
+  const connected = await Promise.all((["hubspot", "salesforce"] as const).map((provider) => crmConnection(ctx, user.orgId, provider)));
+  return !connected.some((connection) => connection?.isActive);
+}
+
 /**
  * Who may run a fill or add a person, the workspace's saved ICPs to start the form from, and
  * its starting values: the first active ICP (the default leads), else, with no ICPs, the claimed session's.
@@ -84,7 +92,7 @@ export const context = query({
     }
     const canRun = isManager(user) && !access.preview;
     // Choosing what a search found takes seeing every record (staging.ts reviewedRun).
-    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, icps, start };
+    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, mayConnectCrm: !access.preview && await mayConnectCrm(ctx, user), icps, start };
   },
 });
 

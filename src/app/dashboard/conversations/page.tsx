@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, MessagesSquare } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
+import { BringCall } from "@/components/crm/bring-call";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { MAILBOX_FEATURES } from "../../../../convex/lib/integrationsAvailable";
 import { countsOf, FindingsText, useFindings } from "@/components/crm/conversation-findings";
@@ -29,7 +30,7 @@ export default function ConversationsPage() {
     { href: "/dashboard/accounts", label: "See your companies" },
   ];
   return (
-    <ViewFrame title="From your conversations" description="Companies, people and deals to add. Nothing is added until you accept it.">
+    <ViewFrame title="From your conversations" description="Companies, people and deals to add. Nothing is added until you accept it." secondaryActions={<BringCall label="Add a call transcript" />}>
       <div className="space-y-6">
         {done && (
           <section aria-label="Next" className="border border-border bg-muted/30 p-4" data-testid="conversations-next">
@@ -43,7 +44,7 @@ export default function ConversationsPage() {
           {findings && <FindingsText findings={findings} review={false}>{!findings.connected && <ChatgptConnect />}</FindingsText>}
           {!findings && !suggestions.groups.length && !done && (
             <EmptyState icon={MessagesSquare} title="Canon isn't reading your messages"
-              description={mailboxes ? "Let it read your mailbox, and it suggests the companies, people and deals in it." : "Suggestions from your meetings and messages show here."}
+              description={mailboxes ? "Let it read your mailbox, and it suggests the companies, people and deals in it. Or add the transcript of a call you just had." : "Add the transcript or notes of a call, and what it suggests shows here."}
               action={mailboxes ? { label: "Choose a mailbox", href: "/dashboard/integrations/gmail" } : undefined} />
           )}
         </>}

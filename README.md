@@ -36,6 +36,14 @@ phone in, [give it a domain](docs/self-hosting.md#open-canon-to-a-teammate-or-yo
 The [self-hosting guide](docs/self-hosting.md) covers Railway and building from
 source. Canon sends no telemetry.
 
+## Already use HubSpot or Salesforce?
+
+Connect it first. In **Integrations**, open **HubSpot** or **Salesforce** and
+follow the steps on the page. You make a key in your own account, so you need
+to be an admin there, or ask one. Canon brings in your companies, people and
+deals, then shows who to call first. It only reads.
+[The steps, with the exact permissions](docs/selfhost-integrations.md#bring-in-the-crm-you-use-now).
+
 ## Track your first deal
 
 **Installed with `install.sh`?** Open `README.md` in your install directory

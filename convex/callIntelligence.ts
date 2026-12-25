@@ -1,4 +1,5 @@
 import { readBounded, readBudget } from "./lib/boundedRead";
+import { MAX_TRANSCRIPT_CHARS } from "./lib/calls/limits";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -7,6 +8,8 @@ import type { MutationCtx } from "./_generated/server";
 import { requireCap, userBelongsToOrg } from "./lib";
 import { modelSettings } from "./lib/recipes";
 import { TIMINGS_VERSION } from "./lib/calls/granola";
+import { isBroughtIn, readableOnPlanOf } from "./lib/calls/broughtIn";
+import { handedTo } from "./lib/calls/words";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import {
@@ -62,7 +65,6 @@ function emptyCallReadiness() {
 /** The error a Granola import is refused with when its poll is stale (see importProviderTranscript). */
 export const GRANOLA_STALE_POLL = "granola_stale_poll";
 
-const MAX_TRANSCRIPT_CHARS = 128_000;
 const MAX_SEGMENTS = 2_000;
 const MAX_INSIGHTS = 500;
 const MIB = 1024 * 1024;
@@ -82,11 +84,12 @@ async function replaceableRows<T>(query: AsyncIterable<T>, limit: number) {
 }
 
 const segmentTimingValidator = v.object({
-  side: v.union(v.literal("rep"), v.literal("customer")),
+  /** `unknown`: a pasted transcript whose speakers Canon can't place on a side. */
+  side: v.union(v.literal("rep"), v.literal("customer"), v.literal("unknown")),
   startSeconds: v.union(v.number(), v.null()),
   endSeconds: v.union(v.number(), v.null()),
 });
-type SegmentTiming = { side: "rep" | "customer"; startSeconds: number | null; endSeconds: number | null };
+type SegmentTiming = { side: "rep" | "customer" | "unknown"; startSeconds: number | null; endSeconds: number | null };
 
 const insightTypeValidator = v.union(
   v.literal("pain_point"),
@@ -127,7 +130,7 @@ export const context = query({
   handler: async (ctx) => {
     const user = await unrestrictedUser(ctx);
     if (!user) return { readiness: emptyCallReadiness(), summary: emptySummary(), calls: [], insights: [] };
-    const [calls, providers, insights] = await Promise.all([
+    const [allCalls, providers, allInsights] = await Promise.all([
       readBounded(ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 200, 4 * MIB),
       ctx.db.query("integrations").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(100),
       readBounded(ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)), 500, 3 * MIB),
@@ -135,11 +138,14 @@ export const context = query({
     const activeCallProviders = providers.filter(
       (provider) => provider.isActive && ["gong", "chorus", "fathom", "avoma"].includes(provider.provider),
     );
+    const handed = await handedTo(ctx, user._id);
+    const calls = allCalls.filter(handed);
+    const callsById = new Map(calls.map((call) => [call._id, call]));
+    const insights = allInsights.filter((insight) => handed(callsById.get(insight.callId)));
     const insightCounts = new Map<string, number>();
     for (const insight of insights) {
       insightCounts.set(insight.callId, (insightCounts.get(insight.callId) ?? 0) + 1);
     }
-    const callsById = new Map(calls.map((call) => [call._id, call]));
     return {
       readiness: callReadinessFromRows(calls, insights, activeCallProviders.map((provider) => provider.provider)),
       summary: summarizeCallRows(calls, insights),
@@ -292,6 +298,7 @@ export const listCalls = query({
       .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
       .order("desc"), 500, 4 * MIB);
 
+    calls = calls.filter(await handedTo(ctx, user._id));
     if (args.provider) calls = calls.filter((call) => call.provider === args.provider);
     if (args.dealId) calls = calls.filter((call) => call.dealId === args.dealId);
     if (args.accountId) calls = calls.filter((call) => call.accountId === args.accountId);
@@ -327,7 +334,7 @@ export const getCall = query({
     const user = await unrestrictedUser(ctx);
     if (!user) return null;
     const call = await ctx.db.get(args.callId);
-    if (!call || call.orgId !== user.orgId) return null;
+    if (!call || call.orgId !== user.orgId || !(await handedTo(ctx, user._id))(call)) return null;
     const [segments, insights] = await Promise.all([
       readBounded(ctx.db
         .query("callTranscriptSegments")
@@ -375,7 +382,8 @@ export const listInsights = query({
       if (!withinBudget(call)) break;
       calls.set(call._id, call);
     }
-    return visible.map((insight) => {
+    const handed = await handedTo(ctx, user._id);
+    return visible.filter((insight) => handed(calls.get(insight.callId))).map((insight) => {
       const call = calls.get(insight.callId);
       return {
         ...insight,
@@ -468,6 +476,8 @@ export const importProviderTranscript = internalMutation({
     orgId: v.id("organizations"),
     provider: providerValidator,
     externalCallId: v.optional(v.string()),
+    /** Whose call it is, when that is known before it is logged on anyone. */
+    ownerId: v.optional(v.id("users")),
     title: v.string(),
     callDate: v.optional(v.string()),
     durationSeconds: v.optional(v.number()),
@@ -499,10 +509,13 @@ export const importProviderTranscript = internalMutation({
           )
           .first()
       : null;
+    // Two people brought the same text in at once: it stays with the one who was first, and runs on their AI plan alone.
+    if (existing && isBroughtIn(existing) && existing.ownerId !== args.ownerId) throw new ConvexError("A teammate just brought this call in. Try again.");
 
     const callPatch = {
       provider: args.provider,
       externalCallId: args.externalCallId,
+      ...(args.ownerId ? { ownerId: args.ownerId } : {}),
       title: args.title.trim(),
       callDate: args.callDate,
       durationSeconds: args.durationSeconds,
@@ -627,16 +640,18 @@ export const analyzeCall = mutation({
     // LLM pass is scheduled and will replace them. The action always resolves
     // the status back to "analyzed" (replaceInsightsLlm on success,
     // finishInsightRefinement on every skip/failure path) — never permanent.
+    // A call a teammate brought in runs on nobody's plan but theirs, so its heuristics stand.
+    const refines = readableOnPlanOf(call, user._id);
     await ctx.db.patch(args.callId, {
       transcriptStatus: "analyzed",
-      insightStatus: "refining",
+      insightStatus: refines ? "refining" : "analyzed",
       analyzedAt: now,
       updatedAt: now,
     });
 
     // Chunked LLM refinement replaces these heuristics async (no-op when no
     // server LLM key is configured).
-    await ctx.scheduler.runAfter(0, internal.callInsightActions.analyzeCallLlm, {
+    if (refines) await ctx.scheduler.runAfter(0, internal.callInsightActions.analyzeCallLlm, {
       orgId: user.orgId,
       callId: args.callId,
       userId: user._id,

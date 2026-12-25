@@ -141,7 +141,8 @@ function AccountsView() {
   const icps = (icpResult instanceof Error ? null : icpResult)?.icps ?? [];
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
   const team = useQuery(api.users.list);
-  const mailbox = useOptionalQuery(api.onboarding.getSteps, {})?.some((step) => step.id === "link_mailbox" && !step.done);
+  const setup = useOptionalQuery(api.onboarding.getSteps, {})?.filter((step) => !step.done).map((step) => step.id);
+  const mailbox = setup?.includes("link_mailbox");
   // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
   const strong = useOptionalQuery(api.shell.strongSignals);
   const tierOf = (row: AccountRow): PriorityTier | null =>
@@ -621,6 +622,12 @@ function AccountsView() {
       {rows === null ? (
         error ? null : <LoadingRows />
       ) : rows.length === 0 ? (
+        <>
+        {fresh && setup?.includes("connect_crm") && (
+          <p className="mb-4 text-sm">
+            Use HubSpot or Salesforce now? <Link href="/dashboard/integrations" className="text-primary underline underline-offset-2">Connect it first</Link>. Canon brings in its companies, people and deals, and shows who to call first.
+          </p>
+        )}
         <FirstIcp ask={!fresh ? false : icpResult === undefined ? undefined : icps.length === 0}>
         <EmptyState
           icon={Building2}
@@ -629,6 +636,7 @@ function AccountsView() {
           action={fresh && search.mayRun && first ? { label: "Find companies and buyers", href: buyerSearchHref(first.key) } : fresh && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
         </FirstIcp>
+        </>
       ) : (
         <>
           {/* The table's own toolbar: the count, and what to do with a selection. No band of its own. */}

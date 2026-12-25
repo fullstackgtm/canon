@@ -14,17 +14,16 @@ import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser, memberInOrg } from "./lib";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { Doc, Id } from "./_generated/dataModel";
-import { saveAsCaller, view } from "./objects";
-import { calendarMeetingFor } from "./lib/calendar/links";
+import { requireWritable, saveAsCaller, view } from "./objects";
+import { calendarMeetingFor, meetingOnDay, recordedMeetingFor } from "./lib/calendar/links";
 import { attachTargets } from "./activityTargets";
 import { dealsOfCompany } from "./deals";
 import { accessFor, dealVisible } from "./permissions";
-import { convexLedgerStore, mirrorDecidedFacts } from "./canon";
-import { decideFacts } from "./lib/canon/ledger";
-import { settlePlan } from "./canonGate";
-import type { Access } from "./lib/access";
+import { fieldLevel, type Access } from "./lib/access";
 import { DAY_MS, GRANOLA_DEFAULT_LOOKBACK_DAYS, GRANOLA_FOLDERS_MAX, GRANOLA_LOOKBACK_DAYS, pickDeal, TIMINGS_VERSION, type CandidateDeal } from "./lib/calls/granola";
 import { isOurSide, OUR_TEAM_MAX, teamEntry, teamOf } from "./lib/calls/suggestions";
+import { isBroughtIn } from "./lib/calls/broughtIn";
+import { purgeCall } from "./lib/calls/purge";
 
 type Company = { id: string; domain?: string };
 
@@ -236,34 +235,11 @@ export const purgeImported = internalMutation({
       .filter((c) => stillOff || c._creationTime < args.before)
       .slice(0, PURGE_CALLS);
     for (const call of calls) {
-      const segments = await ctx.db.query("callTranscriptSegments").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(PURGE_SEGMENTS);
-      for (const s of segments) await ctx.db.delete(s._id);
-      if (segments.length === PURGE_SEGMENTS) {
+      if (!(await purgeCall(ctx, call, user, PURGE_SEGMENTS)).done) {
         // A long transcript: the rest of it, and then this meeting, in the next step.
         await ctx.scheduler.runAfter(0, internal.granola.purgeImported, args);
         return;
       }
-      for (const i of await ctx.db.query("callInsights").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(500)) await ctx.db.delete(i._id);
-      for (const s of await ctx.db.query("callSuggestions").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(200)) await ctx.db.delete(s._id);
-      // Field updates it proposed and nobody decided yet are rejected, as the person disconnecting; accepted values stay.
-      const plan = ((call.sourceMetadata as Record<string, unknown> | undefined)?.callFacts as { patchPlanId?: string } | undefined)?.patchPlanId;
-      const planId = plan ? ctx.db.normalizeId("patchPlans", plan) : null;
-      if (planId && user) {
-        const pending = (await ctx.db.query("facts").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", planId)).take(500)).filter((f) => f.status === "proposed");
-        if (pending.length) {
-          const at = Date.now();
-          const decider = { kind: "user" as const, userId: user._id };
-          const out = await decideFacts(convexLedgerStore(ctx), { orgId: args.orgId, decisions: pending.map((f) => ({ factId: f._id, status: "rejected" as const })), decider, at });
-          await mirrorDecidedFacts(ctx, out.decided, decider, at);
-          await settlePlan(ctx, planId, user._id, at);
-        }
-      }
-      const meeting = (call.sourceMetadata as Record<string, unknown> | undefined)?.meetingStreamId;
-      if (typeof meeting === "string" && user) {
-        // Best-effort: a meeting someone already deleted, or one this person may not delete, is left as it is.
-        await saveAsCaller(ctx, user, "meeting", { op: "delete", streamId: meeting }).catch(() => undefined);
-      }
-      await ctx.db.delete(call._id);
     }
     if (calls.length === PURGE_CALLS) await ctx.scheduler.runAfter(0, internal.granola.purgeImported, args);
     // Done for now: one more pass later picks up anything a poll that was mid-note at the disconnect still wrote.
@@ -632,9 +608,11 @@ export async function candidateDeals(ctx: QueryCtx, orgId: Id<"organizations">, 
 /** What the meeting already says, before this note of it is written. */
 async function meetingSoFar(ctx: QueryCtx, orgId: Id<"organizations">, meetingStreamId: string) {
   const id = ctx.db.normalizeId("canonEntities", meetingStreamId);
-  const values = (id && (await view(ctx, orgId, id, 200, new Map()))?.values) ?? {};
+  const record = id ? await view(ctx, orgId, id, 200, new Map()) : null;
+  const values = record?.values ?? {};
   const text = (field: string) => { const x = values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
-  return { notes: text("notes"), contactId: text("contactId"), accountId: text("accountId"), dealId: text("dealId") };
+  const startAt = typeof values.startAt === "number" ? values.startAt : null;
+  return { notes: text("notes"), contactId: text("contactId"), accountId: text("accountId"), dealId: text("dealId"), startAt, stands: record?.object === "meeting" && record.lifecycle.status === "active" };
 }
 
 /**
@@ -644,6 +622,9 @@ async function meetingSoFar(ctx: QueryCtx, orgId: Id<"organizations">, meetingSt
  * updates its meeting instead of adding a second, and so does a note of a
  * meeting the writer's calendar logged or they planned in Canon (lib/calendar/links.ts calendarMeetingFor).
  * The person, company and deal that meeting already names stay: someone may have chosen them.
+ *
+ * A call someone brought in (convex/callImportActions.ts) is logged the same way, held to what their role may write.
+ * A meeting that was there before it keeps its title and time: only that it happened, and what was noted, are added.
  */
 export const logMeeting = internalMutation({
   args: {
@@ -659,8 +640,13 @@ export const logMeeting = internalMutation({
     contactIds: v.array(v.string()),
     /** Register companies (acc_ ids) with their domains: a CRM-synced deal is found through its company's domain. */
     companies: v.array(v.object({ id: v.string(), domain: v.optional(v.string()) })),
+    /** Brought in from this meeting, or from this deal's page: they chose it. */
+    meetingStreamId: v.optional(v.string()),
+    dealStreamId: v.optional(v.string()),
+    /** Only the day of a call brought in is known: when that day began for them. */
+    dayStart: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<{ status: "logged" | "updated" | "skipped"; dealId: Id<"deals"> | null; reason?: string }> => {
+  handler: async (ctx, args): Promise<{ status: "logged" | "updated" | "skipped"; dealId: Id<"deals"> | null; reason?: string; save?: { shard: number; seq: number } }> => {
     const user = await memberInOrg(ctx, args.userId, args.orgId);
     const call = await ctx.db.get(args.callId);
     if (!user || !call || call.orgId !== args.orgId) {
@@ -670,23 +656,45 @@ export const logMeeting = internalMutation({
     const accountIds = args.companies.map((c) => c.id);
     const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
     const joined = typeof metadata.meetingStreamId === "string" ? metadata.meetingStreamId : null;
-    const known = joined ?? await calendarMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds);
+    const broughtIn = isBroughtIn(call);
+    // A call someone brings in is logged anew when the meeting it was of has been deleted.
+    const stands = broughtIn ? async (id: string) => (await meetingSoFar(ctx, args.orgId, id)).stands : undefined;
+    const recorded = !joined && args.dayStart === undefined ? await recordedMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds, stands) : null;
+    const recordedCall = recorded && await ctx.db.get(recorded.callId);
+    const known = joined ?? args.meetingStreamId ?? (args.dayStart !== undefined ? await meetingOnDay(ctx, args.orgId, user._id, args.dayStart, args.contactIds, stands)
+      : await calendarMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds, false, stands)
+        // A Granola note and a transcript someone brought in can both be of one meeting; two notes are two.
+        ?? (recordedCall && (broughtIn || isBroughtIn(recordedCall)) ? recorded!.meetingStreamId : null));
+    // Someone else made the meeting this call joins: its title and time stay as they are.
+    const joins = broughtIn && (joined ? metadata.joinedMeeting === true : known !== null);
     const held = known ? await meetingSoFar(ctx, args.orgId, known) : null;
+    if (broughtIn && held && !held.stands) return { status: "skipped", dealId: null, reason: "That meeting is not in the workspace any more" };
     // What the person wrote when they planned it stays above what was said.
     const planned = joined ? metadata.planNotes : held?.notes;
-    const heldDeal = held?.dealId ? await dealOfStream(ctx, args.orgId, held.dealId) : null;
-    const deal = !held?.dealId ? pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies))
-      : heldDeal && dealVisible(access, heldDeal) ? { streamId: held.dealId, dealId: heldDeal._id } : null;
-    const values: Record<string, unknown> = {
-      title: args.title.slice(0, 500),
-      startAt: args.startAt,
-      ...(args.endAt !== undefined && args.endAt > args.startAt ? { endAt: args.endAt } : {}),
+    const chosen = held?.dealId ?? args.dealStreamId;
+    const heldDeal = chosen ? await dealOfStream(ctx, args.orgId, chosen) : null;
+    const deal = !chosen ? pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies))
+      : heldDeal && dealVisible(access, heldDeal) ? { streamId: chosen, dealId: heldDeal._id } : null;
+    const said: Record<string, unknown> = {
+      ...(joins ? {} : {
+        title: args.title.slice(0, 500),
+        startAt: args.startAt,
+        ...(args.endAt !== undefined && args.endAt > args.startAt ? { endAt: args.endAt } : {}),
+      }),
       outcome: "completed",
-      notes: planned ? `${planned}\n\n${args.notes}` : args.notes,
+      ...(broughtIn && !args.notes ? {} : { notes: [planned, args.notes].filter(Boolean).join("\n\n") }),
+    };
+    const all: Record<string, unknown> = {
+      // Logged once, a call brought in says no more: someone may have changed the meeting since.
+      ...(broughtIn && joined ? {} : said),
       ...(args.contactIds[0] && !held?.contactId ? { contactId: args.contactIds[0] } : {}),
       ...(accountIds[0] && !held?.accountId ? { accountId: accountIds[0] } : {}),
       ...(deal && !held?.dealId ? { dealId: deal.streamId } : {}),
     };
+    // What someone's role can't set on a meeting is left out, as the form leaves it out.
+    const values = broughtIn ? Object.fromEntries(Object.entries(all).filter(([field]) => fieldLevel(access, "meeting", field) === "editable")) : all;
+    // What was accepted from it since goes on the meeting this call made: that is still logging it, not editing another.
+    if (broughtIn) await requireWritable(ctx, user, access, "meeting", known && (!joined || joins) ? "edit" : "create", known ? ctx.db.normalizeId("canonEntities", known)! : undefined, values);
     const targets = [...args.contactIds, ...accountIds, ...(deal ? [deal.streamId] : [])];
     const result = known
       ? await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: known, values })
@@ -697,11 +705,13 @@ export const logMeeting = internalMutation({
     await attachTargets(ctx, user, result.streamId, targets);
     await ctx.db.patch(call._id, {
       ownerId: user._id,
+      meetingStreamId: result.streamId,
       ...(deal ? { dealId: deal.dealId as Id<"deals"> } : {}),
-      sourceMetadata: { ...metadata, meetingStreamId: result.streamId, contactIds: args.contactIds, accountIds, ...(planned ? { planNotes: planned } : {}), ...(args.scheduledStartAt !== undefined ? { scheduledStartAt: args.scheduledStartAt } : {}) },
+      ...(joins && held?.startAt ? { callDate: new Date(held.startAt).toISOString() } : {}),
+      sourceMetadata: { ...metadata, meetingStreamId: result.streamId, ...(broughtIn ? { joinedMeeting: joins, ...(args.dayStart !== undefined && !joins ? { dayStart: args.dayStart } : {}) } : {}), contactIds: args.contactIds, accountIds, ...(planned ? { planNotes: planned } : {}), ...(args.scheduledStartAt !== undefined ? { scheduledStartAt: args.scheduledStartAt } : {}) },
       updatedAt: Date.now(),
     });
     if (deal) await ctx.scheduler.runAfter(0, internal.dealState.onDeal, { dealId: deal.dealId as Id<"deals"> });
-    return { status: known ? "updated" : "logged", dealId: deal ? (deal.dealId as Id<"deals">) : null };
+    return { status: known ? "updated" : "logged", dealId: deal ? (deal.dealId as Id<"deals">) : null, ...("seq" in result ? { save: { shard: result.shard, seq: result.seq } } : {}) };
   },
 });

@@ -129,9 +129,9 @@ export const claim = internalMutation({
 
 export const current = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users") },
-  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; link: Sealed } | null> => {
+  handler: async (ctx, { orgId, userId }): Promise<{ id: Id<"calendarFeeds">; link: Sealed; memberEmail: string } | null> => {
     const feed = await feedOf(ctx, orgId, userId);
-    return feed && { id: feed._id, link: feed.link };
+    return feed && { id: feed._id, link: feed.link, memberEmail: (feed.address ?? (await ctx.db.get(userId))?.email ?? "").toLowerCase() };
   },
 });
 

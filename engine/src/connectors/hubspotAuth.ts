@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { HUBSPOT_SYNC_SCOPES, missingHubspotScopes } from "./hubspotScopes.ts";
 
 /**
  * HubSpot CLI authentication.
  *
  * Two paths, ordered by how little web they need:
- * 1. Private app token — no OAuth at all; created once in HubSpot settings.
+ * 1. A service key, or the token of a private app from before HubSpot stopped making new ones (2026-10-26):
+ *    no OAuth at all; made once in HubSpot.
  * 2. Bring-your-own-app OAuth with an RFC 8252 loopback redirect — the
  *    browser is used for exactly one thing (the consent grant); the CLI
  *    captures the code on 127.0.0.1 and performs the exchange itself.
@@ -52,41 +54,11 @@ export type HubspotTokenSet = {
   expiresAt: number;
 };
 
-export async function validateHubspotToken(
-  token: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<{ ok: boolean; detail: string }> {
-  const response = await fetchImpl(`${HS_API_URL}/crm/v3/owners?limit=1`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (response.ok) {
-    return { ok: true, detail: "Token accepted by the HubSpot CRM API." };
-  }
-  // Never echo the response body: provider error payloads can reflect request
-  // details and end up in logs or shell scrollback.
-  return {
-    ok: false,
-    detail: `HubSpot rejected the token: HTTP ${response.status} ${response.statusText}`.trim(),
-  };
-}
-
-/** The read scopes a HubSpot sync needs: it reads owners, then companies, contacts and deals. */
-export const HUBSPOT_SYNC_SCOPES = [
-  "crm.objects.owners.read",
-  "crm.objects.companies.read",
-  "crm.objects.contacts.read",
-  "crm.objects.deals.read",
-];
-
 /**
- * The scopes HubSpot granted a private-app token, or null when HubSpot won't say (an OAuth token, an unknown
- * token, a network failure). Connecting checks these so a token missing a scope is refused up front, naming
- * every missing scope, instead of failing the first sync one 403 at a time.
+ * The scopes HubSpot says a private-app token has, or null when it won't say: HubSpot documents this only for private
+ * apps, not for service keys.
  */
-export async function hubspotTokenScopes(
-  token: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<string[] | null> {
+async function privateAppScopes(token: string, fetchImpl: typeof fetch): Promise<string[] | null> {
   try {
     const response = await fetchImpl(`${HS_API_URL}/oauth/v2/private-apps/get/access-token-info`, {
       method: "POST",
@@ -101,16 +73,49 @@ export async function hubspotTokenScopes(
   }
 }
 
-/** Why a token with these scopes can't run the sync, naming every missing scope; null when it can. */
-export function missingHubspotScopes(granted: readonly string[]): string | null {
-  const missing = HUBSPOT_SYNC_SCOPES.filter((scope) => !granted.includes(scope));
-  if (missing.length === 0) return null;
-  // HubSpot lists the users scopes next to owners, and they don't cover it.
-  const usersNotOwners =
-    missing.includes("crm.objects.owners.read") && granted.some((scope) => scope.startsWith("crm.objects.users."))
-      ? " The token has crm.objects.users scopes, but owners is a separate scope."
-      : "";
-  return `This HubSpot token is missing ${missing.join(", ")}.${usersNotOwners} Add ${missing.length > 1 ? "them" : "it"} to the app's scopes in HubSpot, then connect again.`;
+/** One small read per scope. The owners read is the sync's own first call. */
+const SCOPE_READS: Record<string, string> = {
+  "crm.objects.owners.read": "/crm/v3/owners?limit=1",
+  "crm.objects.companies.read": "/crm/v3/objects/companies?limit=1",
+  "crm.objects.contacts.read": "/crm/v3/objects/contacts?limit=1",
+  "crm.objects.deals.read": "/crm/v3/objects/deals?limit=1",
+  "sales-email-read": "/crm/v3/objects/emails?limit=1",
+  "files.read": "/files/v3/files/search?limit=1",
+};
+
+/**
+ * Whether a service key or private-app token can run the sync, found by reading one record of each kind it reads, so
+ * a key that can't is refused up front, naming every missing scope, instead of failing the first sync one 403 at a
+ * time. `reason` says what to change, and holds nothing of the key or of HubSpot's answer.
+ */
+export async function checkHubspotKey(
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; scopes: string[] } | { ok: false; reason: string }> {
+  if (/[*•]/.test(token)) return { ok: false, reason: "That is the hidden form of the key: in HubSpot, choose Show first, then Copy, and paste it again." };
+  if (!/^[\x21-\x7e]+$/.test(token)) return { ok: false, reason: "That has characters a HubSpot key never has: copy it again with the Copy button in HubSpot." };
+  const [listed, ...reads] = await Promise.all([
+    privateAppScopes(token, fetchImpl),
+    ...Object.entries(SCOPE_READS).map(async ([scope, path]) => {
+      const status = await fetchImpl(`${HS_API_URL}${path}`, { headers: { Authorization: `Bearer ${token}` } }).then((response) => response.status, () => 0);
+      return { scope, status };
+    }),
+  ]);
+  if (reads.some((read) => read.status === 401)) {
+    return { ok: false, reason: "HubSpot doesn't accept this key: open it in HubSpot, choose Show, then Copy, and paste it again, or make a new one if it has expired." };
+  }
+  const needed = reads.filter((read) => HUBSPOT_SYNC_SCOPES.includes(read.scope));
+  const readable = reads.filter((read) => read.status >= 200 && read.status < 300).map((read) => read.scope);
+  // What HubSpot refused is missing, whatever its list says. Anything else it did not answer says nothing about the key.
+  const refused = needed.filter((read) => read.status === 403).map((read) => read.scope);
+  const scopes = [...new Set([...(listed ?? []).filter((scope) => !refused.includes(scope)), ...readable])];
+  if (refused.length) return { ok: false, reason: missingHubspotScopes([...scopes, ...needed.map((read) => read.scope).filter((scope) => !refused.includes(scope))])! };
+  const silent = needed.find((read) => !readable.includes(read.scope));
+  if (silent) {
+    const why = silent.status ? `HubSpot didn't answer (HTTP ${silent.status})` : "Canon couldn't reach HubSpot at api.hubapi.com";
+    return { ok: false, reason: `${why}, so the key could not be checked. Nothing was saved. Try again in a minute.` };
+  }
+  return { ok: true, scopes };
 }
 
 async function tokenRequest(

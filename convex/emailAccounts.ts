@@ -4,6 +4,8 @@
  * their own with an app password (convex/ownMailbox.ts). A user may link several;
  * only the owner sends from an account. The calls are in convex/emailActions.ts.
  */
+import { invitationV } from "./lib/calendar/invitations";
+import { keepOffer, offerV, settleOffer } from "./lib/calendar/offerRows";
 import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable.ts";
 
 import { callerOutreachPurpose, holdPerson, suppressionFor } from "./lib/suppressions/store";
@@ -34,6 +36,8 @@ import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
 const SWEEP_MAX = 500;
+/** Emails about one meeting's calendar event: it is not moved more often than that. */
+const INVITATIONS_MAX = 100;
 
 /** Tell the one record of broken connections (lib/connectionStops.ts) how this mailbox is now. */
 async function noteStatus(ctx: MutationCtx, account: Doc<"emailAccounts">) {
@@ -251,8 +255,15 @@ export const claimSend = internalMutation({
     /** The deal it is written on, with who is in copy, its files and its text, and the caller's access to judge it by. */
     onDeal: v.optional(dealMail),
     access: v.optional(v.any()),
+    /** It carries the calendar part of a planned meeting (meetingInvitations.send). */
+    invitation: v.optional(invitationV),
+    /** The version of that meeting the email was written from. */
+    meetingVersion: v.optional(v.number()),
   },
-  handler: async (ctx, args): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">; replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
+  handler: async (ctx, given): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">; replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
+    const { invitation } = given;
+    // An invitation goes also when the meeting's deal isn't the caller's to write on: then it is on the person's timeline alone.
+    const args = invitation && given.onDeal && !(await writableDeal(ctx, given, given.onDeal.dealId, given.access).catch(() => null)) ? { ...given, onDeal: undefined } : given;
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
@@ -270,10 +281,20 @@ export const claimSend = internalMutation({
         }
       }
     }
+    if (invitation && args.meetingVersion !== undefined) {
+      const stream = ctx.db.normalizeId("canonEntities", invitation.meetingId);
+      const last = stream && await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", stream)).order("desc").first();
+      if (last?.version !== args.meetingVersion) throw new ConvexError("This meeting has just changed. Look at the email again before you send it. Nothing was sent.");
+    }
+    if (invitation) for (const s of await invitationsOf(ctx, args.orgId, invitation.meetingId)) {
+      if (s.state === "sending") throw new ConvexError("An email about this meeting is still going out. Wait until it has.");
+      if (s.state === "unknown") throw new ConvexError(`Your mailbox never confirmed "${s.subject}". Say whether it went, then go on. Nothing was sent now.`);
+      if (s.state === "sent" && s.to === args.to && s.invitation!.sequence >= invitation.sequence) throw new ConvexError(`${s.to} has already been told. Look at the meeting again.`);
+    }
     const now = Date.now();
     // No key makes a mail server drop a second copy, so from a person's own mailbox one email goes once: the page may still
     // offer it long after a send nobody confirmed. Only one known not to have gone can be sent again as it is.
-    const textKey = isOwnMailbox(account.unipileAccountId) ? await sha256Hex(JSON.stringify([args.to, args.subject, args.body, args.onDeal?.cc ?? [], args.onDeal?.files ?? []])) : undefined;
+    const textKey = isOwnMailbox(account.unipileAccountId) ? await sha256Hex(JSON.stringify([args.to, args.subject, args.body, args.onDeal?.cc ?? [], args.onDeal?.files ?? [], ...(invitation ? [[invitation.meetingId, invitation.method, invitation.sequence]] : [])])) : undefined;
     if (textKey) for (const state of ["sending", "unknown", "sent"] as const) {
       const same = await ctx.db.query("emailSends").withIndex("by_accountId_textKey_state", (q) => q.eq("accountId", account._id).eq("textKey", textKey).eq("state", state)).order("desc").first();
       if (same) throw new ConvexError(same.state === "sent" ? `This email already went out to ${same.to}. Change its text to send another.`
@@ -290,10 +311,11 @@ export const claimSend = internalMutation({
       ...(agent && { via: agent.via }),
       orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now, ...(textKey ? { textKey } : {}),
       ...(args.onDeal ? { onDeal: { dealId: args.onDeal.dealId, files: args.onDeal.files, body: args.onDeal.body }, cc: args.onDeal.cc } : {}),
+      ...(invitation ? { invitation: { ...invitation, body: args.body } } : {}),
     });
     const files = args.onDeal ? await takeFiles(ctx, args, args.onDeal) : [];
     // Should the send stop without a word, its sender is asked about it: an action ends within ten minutes.
-    if (args.onDeal) await ctx.scheduler.runAfter(SEND_LOST_MS, internal.emailAccounts.finishSend, { sendId, ok: false, unconfirmed: true, body: args.onDeal.body });
+    if (args.onDeal || invitation) await ctx.scheduler.runAfter(SEND_LOST_MS, internal.emailAccounts.finishSend, { sendId, ok: false, unconfirmed: true, body: args.body });
     return {
       sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await parentOf(ctx, account, args),
       files: files.map(({ storageId, name }) => ({ storageId, name })),
@@ -328,10 +350,13 @@ export const finishSend = internalMutation({
     body: v.string(),
     /** With `ok` false: the mailbox never said whether it took the email, so it may have gone. */
     unconfirmed: v.optional(v.boolean()),
+    /** The times the email offers, kept when it went or may have (meetingOffers.ts). */
+    offer: v.optional(offerV),
   },
   handler: async (ctx, args) => {
     const send = await ctx.db.get(args.sendId);
     if (!send || send.state !== "sending" || send.outboxAttempt) return;
+    if (args.offer && (args.ok || args.unconfirmed)) await keepOffer(ctx, { ...send, dealId: send.onDeal?.dealId }, args.offer, args.body, { sendId: send._id, ...(args.ok ? {} : { unsure: true }) });
     await endSend(ctx, send, { is: args.ok ? "went" : args.unconfirmed ? "unsure" : "refused", providerId: args.providerId, error: args.error, body: args.body });
   },
 });
@@ -344,30 +369,40 @@ export const finishSend = internalMutation({
  */
 export async function endSend(ctx: MutationCtx, send: Doc<"emailSends">, word: { is: "went" | "refused" | "unsure" | "denied"; providerId?: string; error?: string; body: string }): Promise<boolean | null> {
   if (word.is === "went" || (word.is !== "refused" && send.messageId)) {
+    await settleOffer(ctx, send, true);
     await wentOut(ctx, send, word);
     return true;
   }
   const error = word.error ?? "Send failed";
   // One written on a deal keeps its text and files until its sender says what happened (dealEmails.settle). One from a
   // person's own mailbox stays open too: Canon may still find it in their Sent folder (ownMailbox.settle).
-  if (word.is === "unsure" && (send.onDeal || send.textKey)) {
+  if (word.is === "unsure" && (send.onDeal || send.textKey || send.invitation)) {
     await ctx.db.patch(send._id, { state: "unknown", error });
     return null;
   }
+  if (word.is !== "unsure") await settleOffer(ctx, send, false);
   const { onDeal } = send;
-  await ctx.db.patch(send._id, { state: "failed", error, onDeal: undefined });
+  await ctx.db.patch(send._id, { state: "failed", error, onDeal: undefined, ...told(send) });
   if (onDeal) await giveBackFiles(ctx, onDeal.files);
   return false;
 }
 
+/** An invitation's row once its end is known: the meeting as told, without the email's text. */
+const told = ({ invitation }: Doc<"emailSends">) => (invitation ? { invitation: { ...invitation, body: undefined } } : {});
+
+/** Every email about this meeting's calendar event. */
+export const invitationsOf = (ctx: QueryCtx, orgId: Id<"organizations">, meetingId: string) =>
+  ctx.db.query("emailSends").withIndex("by_orgId_invitation_meetingId", (q) => q.eq("orgId", orgId).eq("invitation.meetingId", meetingId)).order("desc").take(INVITATIONS_MAX);
+
 /** The email went: its row, the setup step, the replies it answers, and its exact text on the contact's timeline. */
 async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { providerId?: string; body: string }): Promise<void> {
   const { onDeal } = send;
-  await ctx.db.patch(send._id, { state: "sent", error: undefined, onDeal: undefined, ...(args.providerId ? { providerId: args.providerId } : {}) });
+  await ctx.db.patch(send._id, { state: "sent", error: undefined, onDeal: undefined, ...told(send), ...(args.providerId ? { providerId: args.providerId } : {}) });
   await markOnboardingStep(ctx, send.orgId, "send_email");
   await answerReplies(ctx, send);
   const key = `email:${send._id}`;
-  await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
+  // An invitation is answered in the calendar, and a cancellation not at all.
+  if (!send.invitation) await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
   const account = await ctx.db.get(send.accountId);
   await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
     observedAt: Date.now(),
@@ -386,7 +421,8 @@ export const heard = internalMutation({
   args: { sendId: v.id("emailSends") },
   handler: async (ctx, { sendId }): Promise<void> => {
     const send = await ctx.db.get(sendId);
-    if (send?.state === "unknown" && send.onDeal) await endSend(ctx, send, { is: "went", body: send.onDeal.body });
+    const body = send?.onDeal?.body ?? send?.invitation?.body;
+    if (send?.state === "unknown" && body !== undefined) await endSend(ctx, send, { is: "went", body });
   },
 });
 
@@ -427,6 +463,8 @@ export const logReceived = internalMutation({
     body: v.optional(v.string()), reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
     class: v.optional(replyClassValidator),
     backOn: v.optional(v.string()), returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
+    /** Their calendar says they accepted an invitation: nothing for the inbox's owner to answer. */
+    accepted: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
@@ -437,13 +475,13 @@ export const logReceived = internalMutation({
     const unread = !before || (before.body.type === "email" && before.body.event.kind === "received" && !before.body.event.class);
     // A stop holds at once, whoever read it: someone here then confirms it, or says they never asked (suppressions.release). Before the notice, which shows it.
     if (unread && (args.reply ?? "reply") === "reply" && args.class === "unsubscribe" && await answersMember(ctx, args)) await holdPerson(ctx, args);
-    if ((args.reply ?? "reply") === "reply") await tellReply(ctx, args);
+    if ((args.reply ?? "reply") === "reply" && !args.accepted) await tellReply(ctx, args);
     const did = args.reply === "auto_reply" ? { kind: "auto_reply" as const, ...(args.returnOn ? { returnOn: args.returnOn } : {}) }
       : args.reply === "bounce" ? (args.hardBounce && !(await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced)) ? { kind: "bounce" as const } : null) : { kind: args.class === "unsubscribe" ? "unsubscribe" as const : "reply" as const };
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     if (known) return false;
-    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, ...detail } = args;
+    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     if (!(await logged(emailMessageKey(args.messageId)))) {
       if (args.hardBounce || args.bounceStatus?.startsWith("5")) await notDelivered(ctx, orgId, userId, contactId, args.bounced);

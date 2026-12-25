@@ -8,7 +8,9 @@ import { api } from "../../../../convex/_generated/api";
 import { DataTable, EmptyState, LoadingRows, ProgressChip, StageTimeline } from "@/components/dashboard";
 import { CrmHistory } from "@/components/crm/crm-history";
 import { Panel } from "@/components/salesforce-sync/ui";
+import { HUBSPOT_OPTIONAL_SCOPES, HUBSPOT_SYNC_SCOPES } from "../../../../engine/src/connectors/hubspotScopes";
 import { CRM_SYNC_STAGES } from "../../../../engine/src/progress";
+import { CopyButton } from "@/components/shell/copy-button";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime, statusMeta } from "./call-provider-card";
@@ -245,19 +247,56 @@ function SignInAgain({ provider, since }: { provider: CrmProvider; since: number
   return <p role="alert" className="mb-4 text-sm">{NAME[provider]} no longer lets Canon in. Changes made there since {new Date(since).toLocaleDateString(undefined, { month: "short", day: "numeric" })} may be missing here. Connect again and Canon brings them in; nothing here is lost.</p>;
 }
 
-/** HubSpot isn't connected yet, or stopped (`since`): OAuth, or a private-app token. */
+const outside = "text-primary underline underline-offset-2";
+
+function Scope({ name, note }: { name: string; note?: string }) {
+  return (
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <code className="break-all text-foreground">{name}</code>
+      <CopyButton text={name} />
+      {note && <span>{note}</span>}
+    </li>
+  );
+}
+
+/** Where a HubSpot key is made, by whom, and what it may read: the scopes are the ones the check on connect asks for. */
+function HubspotKeySteps() {
+  return (
+    <ol className="list-decimal space-y-2 pl-5 text-sm text-muted-foreground">
+      <li>In HubSpot, open Development, then Keys, then Service keys. Choose Create service key and name it Canon. You need to be a super admin there, or have the Developer tools access permission.</li>
+      <li>
+        Choose Add new scope. Search for each of these {HUBSPOT_SYNC_SCOPES.length} and tick it:
+        <ul className="mt-1 space-y-1">{HUBSPOT_SYNC_SCOPES.map((scope) => <Scope key={scope} name={scope} />)}</ul>
+      </li>
+      <li>
+        If you want more than that, tick these too:
+        <ul className="mt-1 space-y-1">{HUBSPOT_OPTIONAL_SCOPES.map(({ scope, adds }) => <Scope key={scope} name={scope} note={`adds ${adds}`} />)}</ul>
+      </li>
+      <li>Choose Update, then Create. Open the key, choose Show, then Copy, and paste it here.</li>
+    </ol>
+  );
+}
+
+/** HubSpot isn't connected yet, or stopped (`since`): OAuth where this deployment has an app, or a key made in HubSpot. */
 export function HubspotConnectPanel({ since }: { since?: number }) {
+  const available = useQuery(api.integrationsAvailable.status);
   const getAuthUrl = useAction(api.hubspotActions.getAuthUrl);
   const connectWithToken = useAction(api.hubspotActions.connectWithToken);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState<"oauth" | "token" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!available) return <LoadingRows count={3} />;
+  // Dev can serve this page a few minutes before the backend that answers for HubSpot. Until then, sign-in stays.
+  const oauth = available.hubspot !== false;
 
   async function run(kind: "oauth" | "token", work: () => Promise<void>) {
     setBusy(kind);
+    setError(null);
     try {
       await work();
-    } catch (error) {
-      toast.error(getErrorMessage(error));
+    } catch (cause) {
+      if (kind === "token") setError(getErrorMessage(cause));
+      else toast.error(getErrorMessage(cause));
     } finally {
       setBusy(null);
     }
@@ -266,16 +305,18 @@ export function HubspotConnectPanel({ since }: { since?: number }) {
   return (
     <Panel title={since ? "Sign in again" : "Connect"} testId="hubspot-connect">
       {since && <SignInAgain provider="hubspot" since={since} />}
-      <button
-        onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
-        disabled={busy !== null}
-        className={primary}
-      >
-        {busy === "oauth" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
-        {since ? "Sign in to HubSpot" : "Connect HubSpot"}
-      </button>
+      {oauth && (
+        <button
+          onClick={() => void run("oauth", () => openAuthTab(async () => (await getAuthUrl({})).authUrl))}
+          disabled={busy !== null}
+          className={primary}
+        >
+          {busy === "oauth" ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
+          {since ? "Sign in to HubSpot" : "Connect HubSpot"}
+        </button>
+      )}
       <form
-        className="mt-4 space-y-2 border-t border-border/70 pt-4"
+        className={cn("max-w-2xl space-y-3", oauth && "mt-4 border-t border-border/70 pt-4")}
         onSubmit={(event) => {
           event.preventDefault();
           if (!token.trim()) return;
@@ -286,24 +327,37 @@ export function HubspotConnectPanel({ since }: { since?: number }) {
           });
         }}
       >
-        <p className="text-xs text-muted-foreground">
-          Or connect with a HubSpot private-app token (CRM read scopes; for the full import, also sales-email-read and files):
+        <p className="text-sm text-muted-foreground">
+          {oauth ? "Or connect with a service key you make in HubSpot." : "Connect with a service key you make in HubSpot, once."} The sync only reads: nothing is written to HubSpot.
         </p>
+        {oauth ? (
+          <details>
+            <summary className="cursor-pointer text-sm">How to make one</summary>
+            <div className="mt-2"><HubspotKeySteps /></div>
+          </details>
+        ) : <HubspotKeySteps />}
         <div className="flex max-w-xl gap-2">
           <input
             type="password"
             autoComplete="off"
-            aria-label="HubSpot private-app token"
+            aria-label="HubSpot service key"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "hubspot-key-error" : undefined}
             value={token}
             onChange={(event) => setToken(event.target.value)}
-            placeholder="pat-na2-..."
-            className="h-10 flex-1 rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-primary"
+            placeholder="pat-na1-..."
+            className="h-10 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-primary"
           />
-          <button type="submit" disabled={busy !== null || !token.trim()} className={secondary}>
+          <button type="submit" disabled={busy !== null || !token.trim()} className={oauth ? secondary : primary}>
             {busy === "token" ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
             Connect
           </button>
         </div>
+        {error && <p id="hubspot-key-error" role="alert" className="text-sm text-destructive">{error}</p>}
+        <p className="text-xs text-muted-foreground">
+          A private app you already have works too: paste its access token. HubSpot no longer makes new ones. If its menus look different, see{" "}
+          <a className={outside} href="https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys" target="_blank" rel="noreferrer">HubSpot&apos;s guide to service keys</a>.
+        </p>
       </form>
     </Panel>
   );
@@ -348,7 +402,7 @@ export function SalesforceConnectPanel({ since }: { since?: number }) {
         </button>
       )}
       <form
-        className={cn("grid max-w-xl gap-2", oauthAvailable && "border-t border-border/70 pt-4")}
+        className={cn("grid max-w-xl grid-cols-1 gap-2", oauthAvailable && "border-t border-border/70 pt-4")}
         onSubmit={(event) => {
           event.preventDefault();
           if (!ready) return;
@@ -364,11 +418,11 @@ export function SalesforceConnectPanel({ since }: { since?: number }) {
             {oauthAvailable ? "Or connect with an app you make in Salesforce." : "Connect with an app you make in Salesforce."} You need a Salesforce admin, once. The import only reads: nothing is written to Salesforce.
           </p>
           <ol className="list-decimal space-y-1 pl-5">
-            <li>In Salesforce, open Setup, search for External Client App Manager and choose New External Client App. Name it Canon.</li>
-            <li>Under API, turn on OAuth. The callback address is not used here, so any https address works. Add the scope Manage user data via APIs (api).</li>
-            <li>Turn on Enable Client Credentials Flow, then save the app.</li>
-            <li>In the app&apos;s Policies tab, turn on Client Credentials Flow again and pick the user it runs as. That user needs the API Enabled permission, and Canon sees what they can see: accounts, contacts and opportunities.</li>
-            <li>In the app&apos;s OAuth settings, open Consumer Key and Secret and copy both here. Your My Domain URL is in Setup, under My Domain.</li>
+            <li>In Salesforce, open Setup, search for External Client App Manager and choose New External Client App. Name it Canon, enter your email and leave Distribution State on Local.</li>
+            <li>Under API, choose Enable OAuth. Salesforce asks for a callback address that is not used here, so any https address works. Add the scope Manage user data via APIs (api).</li>
+            <li>Under Flow Enablement, choose Enable Client Credentials Flow, then Create.</li>
+            <li>In the app&apos;s Policies tab, choose Edit, then Enable Client Credentials Flow again. Under Run As, enter the username it runs as, then save. That user needs the API Enabled permission, and Canon sees what they can see: accounts, contacts and opportunities.</li>
+            <li>In the app&apos;s Settings tab, under OAuth Settings, choose Consumer Key and Secret. Salesforce emails you a code first. Copy both here. Your My Domain URL is in Setup, under My Domain.</li>
           </ol>
         </div>
         <input
@@ -430,7 +484,7 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
               header: "Trigger",
               searchValue: (run) => run.trigger,
               sortValue: (run) => run.trigger,
-              render: (run) => <span className="capitalize">{run.trigger}</span>,
+              render: (run) => <span className="capitalize">{run.trigger === "oauth" ? "On connect" : run.trigger}</span>,
             },
             {
               key: "status",

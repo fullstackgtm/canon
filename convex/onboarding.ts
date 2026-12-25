@@ -28,7 +28,8 @@ function checklistIds(org: Doc<"organizations">, allowed: Record<StepId, boolean
   const ids = new Set<StepId>();
   // A claim saves its plan before any accounts have been imported.
   if (!org.onboardingCompletedAt && !org.onboardingDismissedAt) ids.add("add_records");
-  // The other way to start: the customers already in their inbox.
+  // The other ways to start: the customers in the CRM they use now, or already in their inbox.
+  ids.add("connect_crm");
   ids.add("link_mailbox");
   // Suggesting an ICP is the next step, and needs it.
   ids.add("connect_chatgpt");

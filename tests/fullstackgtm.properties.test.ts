@@ -21,6 +21,7 @@ import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import { follow, type KnownLink } from "../convex/lib/calendar/follow.ts";
 import { readCalendar, type ReadEvent } from "../convex/lib/calendar/ics.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
+import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
@@ -138,7 +139,7 @@ test("following a calendar pairs each meeting with one event, and the same calen
     for (let i = tc.draw(gs.integers({ minValue: 0, maxValue: 8 })); i > 0; i--) {
       const icalUid = uid(), single = !icalUid.startsWith("a") && icalUid !== "b", instanceStart = day();
       events.set(single ? icalUid : `${icalUid} ${instanceStart}`, {
-        icalUid, single, instanceStart, startAt: single ? instanceStart : day(), endAt: null, title: tc.draw(gs.sampledFrom(["Sync", "Review"])), allDay: false,
+        icalUid, single, instanceStart, startAt: single ? instanceStart : day(), endAt: null, title: tc.draw(gs.sampledFrom(["Sync", "Review"])), allDay: false, free: false,
         cancelled: tc.draw(gs.booleans()), visibility: "default", eventType: "default", attendees: [],
       });
     }
@@ -1530,6 +1531,35 @@ test("a LinkedIn message hidden as read twice belongs to one the same member sai
     // A reply that was read is never hidden; "they answered" is only when the same member's account read one since they last wrote.
     for (const { body: { event } } of echoes) assert.notEqual(event.direction, "in");
     assert.equal(linkedinEchoes([...lines].reverse()).size, echoes.size);
+  }, settings);
+});
+
+test("a call reads as the same words by the same people whichever tool exported it, and again when read back", () => {
+  hegel.test((tc) => {
+    const people = tc.draw(gs.sampledFrom([["Priya Shah", "Sam Lee"], ["José da Silva", "May Chen", "O'Neil"], ["Speaker 1", "Speaker 2"], ["王伟", "Anna"]]));
+    const word = gs.sampledFrom(["we", "budget:", "12:30", "yes.", "April", "3,000", "no", "Q1", "(maybe)", "sign", "the", "price?", "is", "-", "5"]);
+    const drawn = tc.draw(gs.arrays(gs.tuples(gs.integers({ minValue: 0, maxValue: people.length - 1 }), gs.arrays(word, { minSize: 1, maxSize: 8 })), { minSize: 2, maxSize: 12 }));
+    const turns = [[0, ["hello", "there"]], [1, ["good", "morning"]], ...drawn] as Array<[number, string[]]>;
+    const pad = (n: number) => String(n).padStart(2, "0"), clock = (i: number) => `00:${pad(Math.floor(i / 6))}:${pad((i % 6) * 10)}`;
+    // "so 12:30" on a line of its own, again and again, is written just as a speaker is: speech here ends in a word.
+    const said = turns.map(([who, words], i) => ({ name: people[who]!, words: `so ${words.join(" ")} then`, at: clock(i), next: clock(i + 1) }));
+    const write = tc.draw(gs.sampledFrom([
+      () => `WEBVTT\n\n${said.map((t, i) => `${i + 1}\n${t.at}.000 --> ${t.next}.000\n${t.name}: ${t.words}`).join("\n\n")}`,
+      () => `WEBVTT\n\n${said.map((t) => `${t.at}.000 --> ${t.next}.000\n<v ${t.name}>${t.words}</v>`).join("\n\n")}`,
+      () => said.map((t, i) => `${i + 1}\r\n${t.at},000 --> ${t.next},000\r\n${t.name}: ${t.words}`).join("\r\n\r\n"),
+      () => said.map((t) => `${t.name}  ${t.at}\n${t.words}`).join("\n\n"),
+      () => said.map((t) => `[${t.at}] ${t.name}: ${t.words}`).join("\n"),
+      () => said.map((t) => `[${t.name}] ${t.at}\n${t.words}`).join("\n\n"),
+      () => said.map((t) => `**${t.name}:** ${t.words}`).join("\n\n"),
+    ]));
+    const read = readPastedCall(write(), { now: Date.parse("2026-12-25T12:00:00Z") });
+    assert.ok(read.ok && read.call.kind === "transcript");
+    // One person's turns in a row are one.
+    const expected = said.reduce<string[]>((lines, t, i) => (i && said[i - 1]!.name === t.name ? [...lines.slice(0, -1), `${lines.at(-1)} ${t.words}`] : [...lines, `${t.name}: ${t.words}`]), []);
+    assert.equal(read.call.text, expected.join("\n"));
+    const again = readPastedCall(read.call.text, { now: 0 });
+    assert.ok(again.ok);
+    assert.equal(again.call.text, read.call.text);
   }, settings);
 });
 

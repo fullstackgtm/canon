@@ -152,7 +152,7 @@ export const settle = internalMutation({
     const account = send && await ctx.db.get(send.accountId);
     if (!send || account?.unipileAccountId !== args.accountId || (send.state !== "unknown" && send.state !== "sending")) return;
     // The text as it was written, where it was kept.
-    await endSend(ctx, send, { is: "went", providerId: args.messageId, body: send.onDeal?.body ?? args.body });
+    await endSend(ctx, send, { is: "went", providerId: args.messageId, body: send.onDeal?.body ?? send.invitation?.body ?? args.body });
   },
 });
 

@@ -12,6 +12,7 @@ import type { ConvexHttpClient } from "convex/browser";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
+import { offerLines, offerProblem, type Offer } from "../../../convex/lib/calendar/offers.ts";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
 import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Refusal } from "./_outcome.ts";
@@ -37,6 +38,14 @@ export const a = <F extends Ref>(ref: F, ...told: Told<F>): ConvexStep => write(
 export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "action", ref, args, risk: "read" });
 export const local = (run: LocalStep["run"], args = "{}"): LocalStep => ({ kind: "local", args, risk: "read", run });
 export const dangerous = (step: ConvexStep): ConvexStep => ({ ...step, risk: "dangerous" });
+
+/** The words of an offer, so that the times are found again in the email that carries them. */
+function offerText(args: Record<string, unknown>) {
+  const offer = z.object({ times: z.array(z.number()).min(1), minutes: z.number(), zone: z.string(), theirZone: z.string().optional(), location: z.string().optional() }).parse(args) satisfies Offer;
+  const problem = offerProblem(offer);
+  if (problem) throw new Error(problem);
+  return { text: offerLines(offer), offer };
+}
 
 async function call(convex: ToolClient, step: Step, args: Record<string, unknown>, request?: Request) {
   if (step.kind === "server") {
@@ -343,16 +352,19 @@ export const canonJobTools: CanonTool[] = [
       accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id. configured false: no mailbox can be linked here, so your person sends from their own mail program and you record_sent"),
       write_first: a(api.emailDraftActions.firstEmail, "{ contactId, dealId? (reads that deal's calls and next step too), about? (the id of a call or meeting to follow up on), channel?: \"linkedin\" (a note short enough for an invitation, with subject \"\"), timeZone? } -> { subject, body, kind, sources: { label, at, words }[], read, quote }: the message that fits what happened with them last, written on your ChatGPT plan (canon_home start says whether one is connected; without it, write the email yourself). kind says which: recap (after a call or meeting), again (your last email has no answer), enquiry (their website form), next, or first when nothing has happened. sources are the timeline entries it came from, quote the sentence on their site. Ask your person for what it leaves in [brackets]. Nothing is saved or sent.", ran),
       write_answer: a(api.emailDraftActions.answer, "{ contactId, theirs?, dealId?, timeZone? } -> { subject, body, sources }, or { needsTheirs } when Canon holds only the subject: ask your person what the reply says and pass it as theirs. An answer to their reply that waits for you, written on your ChatGPT plan from that conversation in your own mailbox. Ask your person for what it leaves in [brackets]. Nothing is saved or sent.", ran),
-      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after?, deal?: { id, cc?: string[] } } -> finish in your mailbox", ran),
-      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id), deal?: { id, cc?: up to 5 addresses } } -> { ok, threaded }: sends now, check contact timeline. With deal it is on that deal too; a PDF is attached by a person, on the deal's page. Your signature (accounts) isn't added, so end body with it. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
+      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after?, deal?: { id, cc?: string[] }, offer? (times to offer, their lines already in body: see offer_text) } -> finish in your mailbox", ran),
+      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id), deal?: { id, cc?: up to 5 addresses }, offer? (times to offer, their lines already in body: see offer_text) } -> { ok, threaded }: sends now, check contact timeline. With deal it is on that deal too; a PDF is attached by a person, on the deal's page. Your signature (accounts) isn't added, so end body with it. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
       last_note: readAction(api.emailHistory.lastNote, "{ contactId, dealId?, about? (a call's or meeting's id) } -> { note: { label, at, words } | null }: the latest call, meeting or note about them, or the deal, to write from without a plan"),
       last: readAction(api.unanswered.last, "{ contactId } -> { channel: email | linkedin, subject, body, to, sentAt, failed (that address doesn't work), returned (this email was turned away, the address may work), backOn, unread: { address, from, until } | null (mail Canon could not read, which may hold their answer), own, sent: { id, accountId } | null } | null: your person's latest email or LinkedIn message to them that has no reply seen, to write a second one after"),
-      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body, deal?: { id, cc? } }, or { contactId, channel: \"linkedin\", body } for a message or invitation note: your person says they sent this themselves, from their own mail program or on LinkedIn, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent, or one sent from a mailbox linked to Canon, which logs those itself", ran),
+      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body, deal?: { id, cc? }, offer? (times to offer, their lines already in body: see offer_text) }, or { contactId, channel: \"linkedin\", body } for a message or invitation note: your person says they sent this themselves, from their own mail program or on LinkedIn, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent, or one sent from a mailbox linked to Canon, which logs those itself", ran),
+      offer_text: local((args) => offerText(args), "{ times: [epoch ms], minutes: 15 | 30 | 45 | 60 | 90 | 120, zone: your person's IANA time zone, theirZone?: the buyer's, only when known, location? } -> { text, offer }: put text in body as it is and pass offer with the email. Then canon_activities offered_times has them when they answer. Times come from canon_activities free_times or from your person"),
+      invitation: readAction(api.meetingInvitations.look, "{ meetingId, zone: your person's IANA time zone, accountId? } -> { held (who has the meeting in their calendar, and whether they accepted), off (who was told it is canceled), unsettled (an email about it nobody confirmed: settle it first), steps: [{ kind: invite | update | cancel, to, name, subject, body, from, problem }] }: what the person a planned meeting is with should be told now, with exactly the email that would go. After a meeting moved or was canceled, its step changes the event they have"),
+      send_invitation: dangerous(a(api.meetingInvitations.send, "{ meetingId, zone, accountId (the step's from.accountId), to, subject, body } (one of invitation's steps, word for word): sends that email with the calendar invitation, change or cancellation, now, from the linked mailbox. Refused when the meeting changed since. Show your person the email first", ran)),
       set_signature: m(api.emailAccounts.setSignature, "{ accountId, signature } (your own mailbox; an empty one takes it off)"),
       for_deal: readAction(api.dealEmails.forDealScoped, "{ dealId } -> { log, answers }: the emails sent on a deal, to whom, who was in copy, their files (id, name), and whether each was answered or failed"),
       open_file: readAction(api.dealEmails.openFile, "{ fileId (from for_deal) } -> { url }: a download link, good for 15 minutes"),
       unconfirmed: q(api.dealEmails.unconfirmed, "{ dealId } -> your emails from this deal that the mailbox never confirmed: nothing more goes to that person from it until settle"),
-      settle: m(api.dealEmails.settle, "{ sendId, went }: what your person saw in their Sent folder. went: true puts it on the timeline; false returns { draft } to send again. Never answer without asking them", ran),
+      settle: m(api.dealEmails.settle, "{ sendId, went }: what your person saw in their Sent folder. went: true puts it on the timeline; false returns { draft } to send again, or went: true when the mailbox has it after all. Never answer without asking them", ran),
     },
   ),
   groupTool(

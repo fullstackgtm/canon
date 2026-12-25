@@ -11,7 +11,7 @@ import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { domainOfEmail } from "./granola.ts";
 import type { CompanyIdentity, Identity, NamedPerson } from "./whoIs.ts";
 
-export type SuggestionKind = "account" | "contact" | "deal";
+export type SuggestionKind = "account" | "contact" | "deal" | "update";
 
 export type SuggestionValues = {
   name?: string;
@@ -31,6 +31,8 @@ export type SuggestionValues = {
 export type PlannedSuggestion = {
   kind: SuggestionKind; key: string; values: SuggestionValues; evidence?: string;
   research?: { status: "found" | "not_found"; at: number; quote?: string; sourceUrl?: string };
+  /** An `update`: the record it changes (a deal's stream, a person's register id). */
+  matchId?: string;
 };
 
 /** A person from the other side of the call. */
@@ -80,6 +82,11 @@ export function planSuggestions(args: {
   /** The company and people the meeting named, as research placed them (convex/callFactActions.ts). */
   mentions?: { name: string; company: CompanyIdentity | null; evidence: string; people: Array<{ name: string; evidence: string; found?: NamedPerson | null }> } | null;
   researched?: ReadonlySet<string>;
+  /**
+   * People a brought-in call names with no address and no record, and the company they are taken to work at: the one it
+   * was with. Each is suggested once a call, whatever company a later read places them at.
+   */
+  speakers?: { home: { name?: string; domain?: string } | null; people: ReadonlyArray<{ name: string; evidence?: string; title?: string }> };
   now?: number;
 }): PlannedSuggestion[] {
   const out: PlannedSuggestion[] = [];
@@ -148,6 +155,14 @@ export function planSuggestions(args: {
       research: pp.found ? { status: "found", at: args.now ?? 0, quote: pp.found.quote, sourceUrl: pp.found.sourceUrl } : { status: "not_found", at: args.now ?? 0 },
     });
   }
+  for (const p of args.speakers?.people ?? []) {
+    const home = args.speakers!.home;
+    out.push({
+      kind: "contact", key: `call:${args.callKey}:${p.name.toLowerCase()}`,
+      values: { name: p.name, ...(home?.name ? { companyName: home.name } : {}), ...(home?.domain ? { domain: home.domain } : {}), ...(p.title ? { title: p.title } : {}) },
+      ...(p.evidence ? { evidence: p.evidence } : {}),
+    });
+  }
   // A deal: no open deal matched and the call quotes a real opportunity, at any age within the lookback (the
   // panel shows the meeting's date). Field updates stay limited to recent meetings; a suggestion is reviewed.
   const o = args.read.opportunity;
@@ -159,6 +174,14 @@ export function planSuggestions(args: {
     });
   }
   return out;
+}
+
+/** What a call someone brought in says of records Canon has: each value waits for that person, with its words. */
+export function planUpdates(callKey: string, facts: ReadonlyArray<{ recordId: string; recordName: string; attribute: "nextStep" | "closeDate" | "title"; value: string; evidence: string }>): PlannedSuggestion[] {
+  return facts.map((f) => ({
+    kind: "update", key: `call:${callKey}:${f.attribute}:${f.recordId}`, matchId: f.recordId,
+    values: { name: f.recordName, [f.attribute]: f.value }, evidence: f.evidence,
+  }));
 }
 
 /**

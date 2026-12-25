@@ -24,6 +24,8 @@ import type { MessageText } from "../../../convex/lib/conversations/store";
 import { GROWTH_KINDS, GROWTH_LABEL } from "../../../convex/lib/signals/growth";
 import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem } from "../../../convex/lib/timeline";
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
+import { MeetingCalls } from "./meeting-calls";
+import { OfferedTimes } from "./offer-times";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
 import { RecordConversations } from "./conversations";
 import type { Restored, StageMove } from "./deal-email";
@@ -222,7 +224,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
     case "call":
       return <ActivityLine item={item} title={item.subject ?? "Call"} detail={["call", item.outcome && optionLabel("call", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName}><CallNotes call={item} /></ActivityLine>;
     case "meeting":
-      return <ActivityLine item={item} title={item.title} detail={["meeting", new Date(item.startAt).toLocaleString(), item.outcome && optionLabel("meeting", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName} />;
+      return <ActivityLine item={item} title={item.title} detail={["meeting", new Date(item.startAt).toLocaleString(), item.outcome && optionLabel("meeting", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName}>{item.outcome === "completed" && <MeetingCalls id={item.id} title={item.title} />}</ActivityLine>;
     case "module":
       return <ActivityLine item={item} title={item.subject} detail={[item.activityKind, item.dueDate && `due ${item.dueDate}`, item.status].filter(Boolean).join(" · ")} userName={userName} />;
     default: {
@@ -424,6 +426,7 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
         composer={{ draftKey: `follow-up:${dealId}`, controls, due: tomorrow, onOpen: () => setOpened(true),
           before: writes && <button type="button" aria-expanded={Boolean(email?.open)} className={cn(btn, email?.open && "bg-muted")} data-testid="deal-email-open"
             onClick={() => setEmail((was) => (was ? { ...was, open: !was.open } : { open: true, n: 0 }))}><Mail className="h-3 w-3" /> Email</button> }} />
+      {writes && <OfferedTimes to={{ dealId }} />}
       {writes && <UnconfirmedEmails dealId={dealId} onAgain={(restored) => setEmail((was) => ({ open: true, n: (was?.n ?? 0) + 1, restored }))} />}
       {writes && email && <div ref={box} className="scroll-mt-20" hidden={!email.open}><DealEmail key={email.n} dealId={dealId} companyId={companyId} stages={stages} restored={email.restored} asked={email.asked} onWriting={onWriting} onClose={() => setEmail(null)} /></div>}
       {emails && <SentEmails emails={emails} />}

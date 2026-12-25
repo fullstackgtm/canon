@@ -1,9 +1,13 @@
-import { plannedUid } from "../../convex/lib/calendar/uid.ts";
+/**
+ * A planned meeting as calendars take it: the file a person downloads, the invitation Canon sends from their mailbox
+ * (convex/meetingInvitations.ts), and the links that open it in Google Calendar and Outlook. Pure: no Node-only imports.
+ */
+import { plannedUid } from "./uid.ts";
 
 /** A planned meeting as a calendar needs it. Nothing private goes in: the guest reads all of it. */
 export type CalendarMeeting = {
   id: string;
-  /** The record's version, so a calendar takes a moved meeting's file for the newer one. */
+  /** Its SEQUENCE: the record's version, or a higher one, so a calendar takes a moved meeting's file for the newer one. */
   version: number;
   title: string; startAt: number; endAt: number; location: string | null;
   guest: { name: string; email: string } | null;
@@ -11,7 +15,7 @@ export type CalendarMeeting = {
 
 const stamp = (at: number) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g, "");
 /** Text as RFC 5545 writes it. A line break left as it is would start a property of its own. */
-const escaped = (text: string) => text.replace(/[\\;,]/g, "\\$&").replace(/\r\n|[\r\n]/g, "\\n");
+const escaped = (text: string) => text.replace(/[\\;,]/g, "\\$&").replace(/\r\n|[\r\n]/g, "\\n").replace(/[\u0000-\u001f\u007f]/g, " ");
 /** A parameter's quoted value, which can hold neither quotes nor control characters. */
 const quoted = (text: string) => `"${text.replace(/["\u0000-\u001f\u007f]/g, " ").trim()}"`;
 const address = (email: string) => email.replace(/[\s\u0000-\u001f\u007f]/g, "");
@@ -29,13 +33,20 @@ function folded(line: string): string {
   return out;
 }
 
-/** The meeting as a calendar file, in UTC so every calendar shows its own time. */
-export function calendarFile(m: CalendarMeeting, organizer: { name: string; email: string }, now: number): string {
+/** What an emailed calendar message does (RFC 5546): invite or bring up to date, or call off. */
+export type CalendarMethod = "REQUEST" | "CANCEL";
+
+/**
+ * The meeting as a calendar file, in UTC so every calendar shows its own time. With a `method` it is the calendar part
+ * of an email: a REQUEST needs a guest, and the organizer is the mailbox that sends it.
+ */
+export function calendarFile(m: CalendarMeeting, organizer: { name: string; email: string }, now: number, method?: CalendarMethod): string {
   return [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Canon//Meetings//EN", "CALSCALE:GREGORIAN",
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Canon//Meetings//EN", "CALSCALE:GREGORIAN", ...(method ? [`METHOD:${method}`] : []),
     "BEGIN:VEVENT", `UID:${plannedUid(m.id)}`, `SEQUENCE:${m.version}`, `DTSTAMP:${stamp(now)}`,
     `DTSTART:${stamp(m.startAt)}`, `DTEND:${stamp(m.endAt)}`, `SUMMARY:${escaped(m.title)}`,
     ...(m.location ? [`LOCATION:${escaped(m.location)}`] : []),
+    ...(method ? [`STATUS:${method === "CANCEL" ? "CANCELLED" : "CONFIRMED"}`] : []),
     ...(m.guest ? [
       `ORGANIZER;CN=${quoted(organizer.name)}:mailto:${address(organizer.email)}`,
       `ATTENDEE;CN=${quoted(m.guest.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${address(m.guest.email)}`,

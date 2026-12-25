@@ -11,6 +11,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
 import { can } from "./lib/capabilities";
 import { connectRequired } from "./lib/connectRequired";
+import { readsHubspotFiles } from "../engine/src/connectors/hubspotScopes.ts";
 import { bringsHistory, crmConnection, crmProvider, HISTORY, planHistory, sameCrm, type CrmProvider } from "./lib/crmHistory";
 import type { ImportObject } from "./lib/hubspotImport";
 import { mayReview } from "./lib/overnight";
@@ -23,27 +24,35 @@ const NAME: Record<CrmProvider, string> = { hubspot: "HubSpot", salesforce: "Sal
 
 /** An import run of either CRM, as this module reads it. */
 type Read = {
+  startedBy?: Id<"users">;
   startedAt: number; finishedAt?: number; error?: string;
   /** Reads only what changed. */
   since?: number;
   state: "running" | "stopped" | "done";
   counts: Array<{ object: string; count: number }>;
   history: boolean;
+  /** Neither finished nor failed, whether or not anything still works on it. */
+  unfinished: boolean;
+  /** Carry it on from the page it reached. A step of it that is still going stops. */
   resume: (ctx: MutationCtx) => Promise<void>;
 };
 
 const readOfRun = (run: Doc<"crmImports">): Read => ({
+  startedBy: run.startedBy,
   startedAt: run.startedAt, finishedAt: run.finishedAt, error: run.error, since: run.since,
   state: run.status === "completed" ? "done" : run.status === "failed" || isStale(run) ? "stopped" : "running",
   counts: run.results.map((r) => ({ object: r.object, count: r.read })),
   history: bringsHistory("hubspot", run.objects),
+  unfinished: run.status === "running",
   resume: (ctx) => continueRun(ctx, run),
 });
 const readOfJob = (job: Doc<"sfImportJobs">): Read => ({
+  startedBy: job.startedBy,
   startedAt: job.startedAt, finishedAt: job.finishedAt, error: job.error, since: job.history?.since,
   state: job.status === "done" ? "done" : jobRunning(job) && !jobStale(job) ? "running" : "stopped",
   counts: job.objects.map((o) => ({ object: o.apiName, count: o.upserted })),
   history: bringsHistory("salesforce", job.requestedObjects),
+  unfinished: jobRunning(job),
   resume: (ctx) => continueJob(ctx, job),
 });
 
@@ -60,6 +69,22 @@ const stoppedRead = (reads: readonly Read[], connection: Doc<"integrations">) =>
   return last?.state === "stopped" && last.startedAt > (connection.historyRead?.finishedAt ?? 0) ? last : null;
 };
 
+/** Carry on, from the page it reached, each connected CRM's newest read if it began before `before` and has not ended (integrations.restartCutOffSyncs). */
+export const resumeCutOffReads = internalMutation({
+  args: { provider: crmProvider, before: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { provider, before }) => {
+    for (const connection of await ctx.db.query("integrations").withIndex("by_provider", (q) => q.eq("provider", provider)).take(100)) {
+      if (!connection.isActive) continue;
+      const [newest] = await readsOf(ctx, connection, provider);
+      if (!newest?.unfinished || newest.startedAt >= before) continue;
+      // Only for someone who could still run it. Otherwise the screen says it stopped, and who can carry it on.
+      if (newest.startedBy && await mayReview(ctx, connection.orgId, newest.startedBy)) await newest.resume(ctx);
+    }
+    return null;
+  },
+});
+
 /** A finished import from before reads were kept on the connection. What it missed is not known. */
 const olderRead = (reads: readonly Read[]) => {
   const done = reads.find((r) => r.history && r.since === undefined && r.state === "done");
@@ -74,7 +99,7 @@ async function begin(ctx: MutationCtx, connection: Doc<"integrations">, provider
   if (stopped) return stopped.resume(ctx);
   const { since, whole: skipped } = planHistory(connection.historyRead ?? olderRead(reads), Date.now());
   // Without files, attachments show by id. Reading every note again helps only once the connection may read files.
-  const whole = skipped.flatMap((s) => (s !== "files" ? [s] : connection.scopes?.includes("files") ? ["files", "notes"] : []));
+  const whole = skipped.flatMap((s) => (s !== "files" ? [s] : readsHubspotFiles(connection.scopes) ? ["files", "notes"] : []));
   if (provider === "hubspot") await beginRun(ctx, { orgId: connection.orgId, startedBy, objects: [...HISTORY.hubspot] as ImportObject[], ...(since === undefined ? {} : { since, whole }) });
   else await beginJob(ctx, { orgId: connection.orgId, startedBy, objects: [...HISTORY.salesforce], history: { ...(since === undefined ? {} : { since }), whole } });
 }

@@ -58,6 +58,7 @@ const stubs: Record<string, unknown> = {
   "@/components/shell/agent-onboarding": { AgentOnboardingOverlay: empty, useAgentGate: () => ({ locked: false, domain: null }) },
   "@/components/shell/ask-canon": { AskCanon: empty },
   "@/components/records/deal-closed": { DealClosed: empty },
+  "@/components/crm/bring-call": { BringCallProvider: childrenOnly },
   "@/components/shell/onboarding-checklist": { OnboardingChecklist: empty },
   "@/components/shell/notifications-bell": { NotificationsBell: empty },
   "@/components/shell/org-switcher": { DevOrgSwitcher: empty, OrgSwitcher: empty },

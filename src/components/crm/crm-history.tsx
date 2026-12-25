@@ -41,9 +41,9 @@ function countsText({ provider, counts }: History) {
 /** What the connection could not read, and what lets it. */
 function skippedText(provider: Provider, part: string) {
   if (provider === "salesforce") return `Left out: ${SALESFORCE_PART[part] ?? part}. The connected Salesforce user can't read ${part} records. Give that user access, and the next sync brings them in.`;
-  if (part === "files") return "Files attached to notes show only their HubSpot id, because the connection can't read files. Reconnect HubSpot and allow files to get their names and links.";
+  if (part === "files") return "Files attached to notes show only their HubSpot id, because the connection can't read files. Allow files in HubSpot (files.read and files.ui_hidden.read on a service key), then disconnect and connect again to get their names and links.";
   const what = part === "dealContacts" ? "the people on each deal" : part === "contactCompanies" ? "people's other companies" : part === "parents" ? "parent companies" : part;
-  return `Left out: ${what}. The HubSpot connection can't read them. Reconnect HubSpot and allow ${part === "emails" ? "sales-email-read" : "them"}, and they come in with the next sync.`;
+  return `Left out: ${what}. The HubSpot connection can't read them. Allow ${part === "emails" ? "sales-email-read" : "them"} in HubSpot (Edit on a service key), or connect again to be asked for it, and they come in with the next sync.`;
 }
 
 const at = (time: number) => new Date(time).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });

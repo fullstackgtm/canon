@@ -7,7 +7,7 @@ import { internal } from "./_generated/api";
 import { signInRefused, UNAUTHORIZED } from "./lib/signInRefused";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
-import { createHubspotConnector, hubspotTokenScopes, missingHubspotScopes } from "../engine/src/index.ts";
+import { checkHubspotKey, createHubspotConnector } from "../engine/src/index.ts";
 import type { HubspotOpenDealPage, HubspotSyncPage, HubspotWritableConnector } from "../engine/src/connectors/hubspot.ts";
 import type { CanonicalAccount, CanonicalContact, CanonicalDeal } from "../engine/src/types.ts";
 import { CRM_SYNC_STAGES, type ProgressEmitter } from "../engine/src/progress.ts";
@@ -59,7 +59,7 @@ const HS_SCOPES = [
  * lacks them. Calls, meetings, notes and tasks read under the contacts scope above. Each must also be added to the
  * HubSpot app's optional scopes, a step in HubSpot's developer portal.
  */
-export const HS_OPTIONAL_SCOPES = ["sales-email-read", "files"];
+const HS_OPTIONAL_SCOPES = ["sales-email-read", "files"];
 
 type SyncCounts = {
   owners: number;
@@ -124,7 +124,7 @@ function hubspotFallbackMetadata(integration?: {
   };
 }
 
-async function fetchHubSpotAccountInfo(accessToken: string): Promise<HubSpotAccountInfo | null> {
+export async function fetchHubSpotAccountInfo(accessToken: string): Promise<HubSpotAccountInfo | null> {
   try {
     const response = await (fixtureFetch(accessToken) ?? twinFetch)("https://api.hubapi.com/account-info/v3/details", {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -246,10 +246,10 @@ export const getAuthUrl = action({
 });
 
 /**
- * Connect HubSpot with a private-app token instead of OAuth. Private-app tokens
- * are long-lived bearer tokens with no refresh, so we validate the token against
- * the account, then store it with a far-future expiry so the OAuth refresh path
- * is never taken. `storeTokens` schedules the initial sync.
+ * Connect HubSpot with a key instead of OAuth: a service key, or the token of a private app made before HubSpot stopped
+ * offering them. Both are long-lived bearer tokens with no refresh, so the key is checked against the account
+ * (checkHubspotKey), then stored with a far-future expiry so the OAuth refresh path is never taken. `storeTokens`
+ * schedules the initial sync.
  */
 export const connectWithToken = action({
   args: { token: v.string() },
@@ -257,17 +257,12 @@ export const connectWithToken = action({
     const who = await ctx.runQuery(internal.hubspot.connector, {});
 
     const token = args.token.trim();
-    if (!token) throw new ConvexError("A private-app token is required");
+    if (!token) throw new ConvexError("Paste a HubSpot key first");
 
+    const checked = await checkHubspotKey(token, fixtureFetch(token) ?? twinFetch);
+    if (!checked.ok) throw new ConvexError(checked.reason);
+    // Only names the connection: a key that may not read the account's details still syncs.
     const info = await fetchHubSpotAccountInfo(token);
-    if (!info) {
-      throw new ConvexError(
-        "HubSpot rejected this token. Use a private-app token with CRM read scopes (companies, contacts, deals, owners).",
-      );
-    }
-    const scopes = await hubspotTokenScopes(token, fixtureFetch(token));
-    const missing = scopes && missingHubspotScopes(scopes);
-    if (missing) throw new ConvexError(missing);
 
     const FAR_FUTURE = Date.now() + 100 * 365 * 24 * 60 * 60 * 1000;
     await ctx.runMutation(internal.hubspot.storeTokens, {
@@ -276,11 +271,11 @@ export const connectWithToken = action({
       accessToken: token,
       refreshToken: "",
       tokenExpiresAt: FAR_FUTURE,
-      scopes: scopes ?? HS_SCOPES,
-      ...hubspotConnectionMetadata(info),
+      scopes: checked.scopes,
+      ...(info ? hubspotConnectionMetadata(info) : hubspotFallbackMetadata()),
     });
 
-    return { ok: true, portalId: info.portalId ?? 0 };
+    return { ok: true, portalId: info?.portalId ?? 0 };
   },
 });
 
@@ -1161,7 +1156,6 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   const counts = syncCounts(state);
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
-  await ctx.scheduler.runAfter(0, internal.crmHistory.afterSync, { orgId, provider: "hubspot", syncRunId });
   // Only a sync that wrote every record moves the mark, and only once its run says so: the next reads what changed
   // since this one started. A partial sync leaves it, so the next sync retries the same window.
   if (status === "success") {

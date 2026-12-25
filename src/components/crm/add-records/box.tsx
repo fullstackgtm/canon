@@ -139,6 +139,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
         {!rest.picker && entry.kind === "empty" && (
           <div className={pad}>
             {importable && <p className={`${quiet} mb-3`}>A file can be Excel or CSV. From Google Sheets, copy the cells and paste them above, or download the sheet as Excel.</p>}
+            {ctx.mayConnectCrm && <p className={`${quiet} mb-3`}>Use HubSpot or Salesforce now? <DialogClose asChild><Link href="/dashboard/integrations" className={textLink}>Connect it</Link></DialogClose> and Canon brings in what is there.</p>}
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
             {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
               : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.mayTurnOn ? <TurnOnSearch />

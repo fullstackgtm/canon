@@ -180,6 +180,19 @@ with an app password.
 
 Mail that a filter moves out of the inbox doesn't show as a reply.
 
+### A CRM you connect
+
+Nothing here runs until an admin [connects HubSpot or Salesforce](selfhost-integrations.md#bring-in-the-crm-you-use-now).
+
+- **Contacts:** `api.hubapi.com`, or your Salesforce org's own address.
+- **Reads:** companies, people, deals and their owners, then calls, meetings,
+  notes, tasks, and emails and files if the key allows them. Syncs repeat in
+  the background until you disconnect.
+- **Stores:** those records, and the key or token encrypted with
+  `token_encryption_key`. The key isn't shown again or put in a workspace
+  export. A HubSpot key with only the scopes in the guide can't change
+  anything there.
+
 ### Search for companies and buyers
 
 Search is off until an admin [saves a treg key](selfhost-integrations.md#turn-on-search-for-companies-and-buyers)

@@ -7,9 +7,11 @@ import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { meetingsOn } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
+import { BringCall } from "@/components/crm/bring-call";
 import { DealNext } from "@/components/crm/what-next";
 import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
 import { WriteTo } from "@/components/crm/write-to";
+import { MeetingInvitation } from "@/components/crm/meeting-invitation";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
@@ -88,7 +90,8 @@ export function useMeetings() {
     ahead: [...value?.ahead.filter(current) ?? [], ...answered.filter((m) => m.state !== "ask")].sort((a, b) => a.startAt - b.startAt),
   }, today, (at) => localDay(new Date(at)));
   return {
-    lists, failed, reload: () => load(), ready: value !== undefined || failed,
+    // One just called off here shows what to tell them in its own row.
+    lists, untold: value?.untold.filter((m) => !answers.get(m.id)?.open) ?? [], failed, reload: () => load(), ready: value !== undefined || failed,
     say: {
       busy: saving, mayAnswer, answerTo: (m: HomeMeeting) => { const a = answers.get(m.id); return a?.open ? a : undefined; },
       onAnswer: answer, onUndo: undo, onDone: (a: Answer) => set(a.meeting.id, { ...a, open: false }),
@@ -99,16 +102,17 @@ export function useMeetings() {
 export type SayHow = ReturnType<typeof useMeetings>["say"];
 
 /** The meetings after today, and the ones in their calendar that name nobody. Nothing shows while there are none. */
-export function NextMeetings({ meetings, say }: { meetings: readonly HomeMeeting[]; say: SayHow }) {
+export function NextMeetings({ meetings, untold, say }: { meetings: readonly HomeMeeting[]; untold: readonly HomeMeeting[]; say: SayHow }) {
   const { mine: { preview } } = useViewerSnapshot();
   const [all, setAll] = useState(false);
   const found = useOptionalQuery(api.calendarFeeds.mine, {})?.calendar?.unnamed ?? 0;
   const unnamed = preview ? 0 : found;
-  if (!meetings.length && !unnamed) return null;
+  if (!meetings.length && !unnamed && !untold.length) return null;
   const shown = all ? meetings : meetings.slice(0, FIRST);
   return (
     <section aria-label="Next meetings" className="min-w-0">
       <h2 className="mb-2 text-sm font-medium">Next meetings</h2>
+      {untold.length > 0 && <Untold meetings={untold} />}
       {shown.length > 0 && <ul className="divide-y divide-border border border-border">{shown.map((m) => <li key={m.id} className="px-3 py-3 text-sm"><MeetingBody meeting={m} say={say} /></li>)}</ul>}
       {meetings.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {meetings.length - shown.length} more</button>}
       {unnamed > 0 && <p className={cn("text-sm text-muted-foreground", shown.length > 0 && "mt-2")}>
@@ -116,6 +120,23 @@ export function NextMeetings({ meetings, say }: { meetings: readonly HomeMeeting
       </p>}
     </section>
   );
+}
+
+/** Telling whoever still has a meeting that was called off. Without an invitation from Canon there is nobody Canon can tell. */
+const CalledOff = ({ id, version, name }: { id: string; version: number; name: string }) => (
+  <MeetingInvitation key={version} meetingId={id} name={name} otherwise={<p className="text-muted-foreground">Canon has not told {name}. If it is in your calendar, cancel it there too.</p>}>
+    <p className="text-muted-foreground">If it is in your own calendar, take it out there too.</p>
+  </MeetingInvitation>
+);
+
+/** Meetings called off here that the other person still has: they come up until the cancellation went. */
+function Untold({ meetings }: { meetings: readonly HomeMeeting[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return <ul aria-label="Called off, and not told yet" className="mb-2 divide-y divide-border border border-border">{meetings.map((m) => <li key={m.id} className="grid gap-2 px-3 py-3 text-sm">
+    <p className="break-words">{m.told.unsure ? <>Your mailbox didn’t confirm the last email about {meetingTime(m.startAt)}.</> : <>You called off {meetingTime(m.startAt)}, and {m.person?.name ?? "the other person"} still has it in their calendar.</>}<span className="text-muted-foreground"> · </span><RecordLink object="meeting" id={m.id} className="hover:underline">{m.title}</RecordLink></p>
+    <div><button type="button" className="view-action" aria-expanded={open === m.id} onClick={() => setOpen(open === m.id ? null : m.id)}>{m.told.unsure ? "Say if it went" : `Tell ${m.person?.name ?? "them"}`}</button></div>
+    {open === m.id && <CalledOff id={m.id} version={m.version} name={m.person?.name ?? "anyone"} />}
+  </li>)}</ul>;
 }
 
 const webAddress = (location: string) => (/^https?:\/\/\S+$/i.test(location) ? location : null);
@@ -139,9 +160,10 @@ export function MeetingBody({ meeting, say, inRow = false, onBusy }: { meeting: 
 }
 
 function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; inRow: boolean; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
-  const { state, startAt, endAt, person, company, deal, lastSaid, notes, location, calendar: fromCalendar } = meeting;
+  const { state, startAt, endAt, person, company, deal, lastSaid, notes, location, told, calendar: fromCalendar } = meeting;
   const [calendar, setCalendar] = useState(false);
   const [moving, setMoving] = useState(false);
+  const tells = told.mayTell && told.due !== null && (told.due === "cancel" || Boolean(person));
   const url = location && webAddress(location);
   const history = person ? { object: "contact", id: person.id } : deal ? { object: "deal", id: deal.id } : company ? { object: "account", id: company.id } : null;
   // Before it starts, all there is to say is that it won't be then.
@@ -158,15 +180,18 @@ function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMee
         </p>
         {state !== "ask" && notes && <p className="line-clamp-3 whitespace-pre-line break-words">To know: {notes}</p>}
         {state !== "ask" && location && <p className="break-words text-muted-foreground">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
+        {state === "ahead" && person && (told.held || told.unsure) && <p className="break-words">{told.unsure ? `Your mailbox didn’t confirm the last email about this to ${person.name}.`
+          : told.due === "update" ? `${person.name} still has it as it was before it changed.` : told.accepted ? `${person.name} accepted the invitation.` : `${person.name} has the invitation.`}</p>}
         {state !== "ask" && history && <p className="break-words text-xs text-muted-foreground">
           {lastSaid && `Last: ${lastSaid.summary}, ${formatRelativeTime(lastSaid.at)}. `}<RecordLink {...history} className="underline hover:text-foreground">See what was said</RecordLink>
         </p>}
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        {state === "ahead" && !fromCalendar && <button type="button" className="view-action" aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> Add to calendar</button>}
+        {state === "ahead" && (!fromCalendar || told.due !== null || told.unsure) && <button type="button" className={cn("view-action", tells && "view-action-primary")} aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> {told.unsure ? "Say if it went" : !tells ? "Add to calendar" : told.due === "cancel" ? "Tell who had it before" : told.due === "update" ? `Tell ${person!.name} of the change` : `Invite ${person!.name}`}</button>}
         {mayAnswer && choices.map(({ value, label }) => value === "rescheduled"
           ? <button key={value} type="button" className="view-action" disabled={busy} aria-expanded={moving} aria-label={`${state === "ahead" ? "Move" : label}: ${named}`} onClick={() => { setMoving(!moving); setCalendar(false); }}>{state === "ahead" ? "Move" : label}</button>
           : <button key={value} type="button" className="view-action" disabled={busy} aria-label={`${state === "ahead" ? "Cancel" : label}: ${named}`} onClick={() => onAnswer(value)}>{state === "ahead" ? "Cancel meeting" : label}</button>)}
+        {state !== "ahead" && <BringCall about={{ object: "meeting", id: meeting.id }} named={named} />}
       </div>
       {state === "ahead" && fromCalendar && <p className="text-xs text-muted-foreground">From your calendar. Move or cancel it there.</p>}
       {calendar && <CalendarPanel meeting={meeting} onClose={() => setCalendar(false)} />}
@@ -213,9 +238,9 @@ function Answered({ answer: { meeting, went, version, movedTo }, busy, inRow, on
         </div>
       </div>
       {movedTo ? <CalendarPanel moved meeting={{ ...meeting, ...movedTo, version }} /> : <>
-        {went === "canceled" && <p className="text-muted-foreground">Canon has not told {person?.name ?? "anyone"}. If it is in your calendar, cancel it there too.</p>}
+        {(went === "canceled" || (went === "rescheduled" && meeting.state !== "ask")) && <CalledOff id={meeting.id} version={version} name={person?.name ?? "anyone"} />}
         {went === "completed" && <DealNext {...{ person, company, deal }} />}
-        {went === "completed" && person && <div><WriteTo person={person} dealId={deal?.id} about={meeting.id} /></div>}
+        {went === "completed" && <div className="flex flex-wrap gap-2">{person && <WriteTo person={person} dealId={deal?.id} about={meeting.id} />}<BringCall about={{ object: "meeting", id: meeting.id }} named={meeting.title} /></div>}
         <LogActivity onBusy={onBusy} targets={[...link("contact", person), ...link("account", company), ...link("deal", deal)]}
           composer={{ draftKey: `meeting:${meeting.id}`, controls: NEXT_STEPS, due: tomorrow }} />
       </>}

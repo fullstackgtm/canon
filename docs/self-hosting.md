@@ -55,7 +55,8 @@ Docker. In order, it:
    setup code.
 
 Open the address it prints, followed by `/sign-in`, enter the setup code, and
-create the owner. Then take a first backup with the command it prints.
+create the owner. Then take a first backup with the command it prints. If your
+team uses HubSpot or Salesforce, [connect it next](selfhost-integrations.md#bring-in-the-crm-you-use-now).
 
 To move to a newer release, run `sh scripts/selfhost/update.sh` in the install
 directory. It backs up first and goes back if the new version doesn't start

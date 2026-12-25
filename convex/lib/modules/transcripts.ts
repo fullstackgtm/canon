@@ -8,6 +8,7 @@ import { ConvexError } from "convex/values";
 import type { QueryCtx } from "../../_generated/server";
 import type { Doc, Id } from "../../_generated/dataModel";
 import { dealVisible } from "../../permissions";
+import { readableOnPlanOf } from "../calls/broughtIn";
 import { canSeeRecord, fieldLevel, permissionOf, type Access } from "../access";
 import { MAX_IN_VALUES, type CanonRead, type ModuleManifest } from "../../../modules/kernel/manifest.ts";
 
@@ -33,7 +34,7 @@ export function callVisible(access: Access, call: Doc<"callRecordings">, deal: D
  * Who reads calls: a workspace and a rule over each call (`scope.callSeen`), and, for a read plan's `calls.*`, the
  * call fields the caller's role hides (by the call record's field names), which read as left out.
  */
-export type Reader = { orgId: Id<"organizations">; callSeen: (call: Doc<"callRecordings">) => Promise<boolean>; hidden?: (apiName: string) => boolean };
+export type Reader = { orgId: Id<"organizations">; callSeen: (call: Doc<"callRecordings">) => Promise<boolean>; hidden?: (apiName: string) => boolean; /** Whose AI plan a read may run on. */ userId?: string | null };
 
 /** `callVisible` for one caller, each deal read once. */
 export function callReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Access): Reader {
@@ -41,7 +42,7 @@ export function callReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Ac
   const dealOf = (id: Id<"deals">) => { if (!deals.has(id)) deals.set(id, ctx.db.get(id)); return deals.get(id)!; };
   return {
     orgId, callSeen: async (call) => callVisible(access, call, call.dealId ? await dealOf(call.dealId) : null),
-    hidden: (apiName) => fieldLevel(access, "call", apiName) === "hidden",
+    hidden: (apiName) => fieldLevel(access, "call", apiName) === "hidden", userId: access.userId,
   };
 }
 
@@ -112,7 +113,8 @@ export async function callsRead(ctx: QueryCtx, reader: Reader, manifest: ModuleM
   if (read === "calls.transcript") {
     if (typeof args.call !== "string") return refuse("calls.transcript needs call, a call's id.");
     const call = await readable(ctx, reader, args.call);
-    if (!call) return [];
+    // What a read plan reads can go to the caller's AI plan.
+    if (!call || !readableOnPlanOf(call, reader.userId)) return [];
     const got = await linesOf(ctx, call);
     if ("over" in got) return refuse(`calls.transcript: ${call.title} has ${got.over}, more than one read takes.`);
     const insights = granted.includes("insights")

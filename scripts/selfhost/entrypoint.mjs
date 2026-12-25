@@ -382,8 +382,14 @@ async function main() {
   // The backend's scratch directory (run_backend.sh puts it in the volume) holds one unpacked
   // function runtime and socket per backend process, which it never removes. Nothing runs yet.
   await rm("/data/convex/tmp", { recursive: true, force: true });
+  // Before Convex: its scheduler goes on with the steps queued before the last stop as soon as it is up, and they write here.
+  // Convex names its public site URL as the ledger source in every nudge; this pins the address beside it.
+  daemon("Record service", process.execPath, ["--experimental-strip-types", "--no-warnings", "src/main.ts"],
+    recordServiceEnv(env, { backendSite: BACKEND_SITE }), "/app/services/record-service");
+  await waitFor(`${RECORDS}/healthz`);
   daemon("Convex", "/convex/run_backend.sh", ["--interface", "127.0.0.1"],
     backendEnv(env, { backend: BACKEND, backendSite: BACKEND_SITE }), "/convex");
+  const startedAt = Date.now();
   await waitFor(`${BACKEND}/version`);
   if (runtime.builtIn) await waitForRuntime(runtime.url);
   const names = await convexEnvNames("/app/convex");
@@ -416,10 +422,6 @@ async function main() {
       await rename(`${PUSHED}.tmp`, PUSHED);
     }
   } else console.log("Functions match the last push; not pushing them again");
-  // Convex names its public site URL as the ledger source in every nudge; this pins the address beside it.
-  daemon("Record service", process.execPath, ["--experimental-strip-types", "--no-warnings", "src/main.ts"],
-    recordServiceEnv(env, { backendSite: BACKEND_SITE }), "/app/services/record-service");
-  await waitFor(`${RECORDS}/healthz`);
   await finalizeStartup({
     dataDir: "/data",
     contract,
@@ -440,6 +442,10 @@ async function main() {
     },
   });
   console.log(`CanonCRM ready at ${site}. Recipe runtime: ${runtime.builtIn ? `built in, at ${runtime.url}` : "the one RECIPE_RUNTIME_URL names"}.`);
+  if (!epoch.fresh) {
+    await cli(["run", "integrations:restartCutOffSyncs", JSON.stringify({ before: startedAt })])
+      .catch(() => console.error("Could not check for a CRM sync the last stop cut off. Integrations has Stop sync and Sync now."));
+  }
   const pending = await cli(["run", "localAuth:setupPending"], true)
     .then((out) => out.trim() === "true", () => false);
   if (pending && ["local", "convex"].includes(env.CANON_AUTH)) {

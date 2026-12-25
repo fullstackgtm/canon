@@ -14,7 +14,8 @@ import { asListError } from "./objects";
 import { dialable } from "./contactHistory";
 import { hiddenFields, may } from "./lib/access";
 import { contactRules, waysToWrite, type WriteBy } from "./lib/contactRules";
-import { ASK_DAYS, meetingEnd, meetingState, type MeetingState } from "./lib/meetings";
+import { guestOf, invitationDue } from "./lib/calendar/invitations";
+import { ASK_DAYS, meetingEnd, meetingStands, meetingState, type MeetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
 import { touchesFromLog } from "./lib/plays/model";
@@ -45,12 +46,24 @@ export type HomeMeeting = {
   lastSaid: { at: number; summary: string } | null;
   /** It comes from the member's connected calendar, and is moved and canceled there. */
   calendar: boolean;
+  /** What the person was told of it from Canon (meetingInvitations.ts). */
+  told: ToldOf;
+};
+export type ToldOf = {
+  /** It is in their calendar, as far as Canon knows, and they accepted. */
+  held: boolean; accepted: boolean;
+  /** What they should be told next: the invitation, a change to it, or that it is off. `mayTell`: the caller has a mailbox to send that from. */
+  due: "invite" | "update" | "cancel" | null; mayTell: boolean;
+  /** An email about it that the mailbox never confirmed. */
+  unsure: boolean;
 };
 export type HomeMeetings = {
   /** Over, and nobody has said how they went; the latest first. */
   ask: HomeMeeting[];
   /** Under way or ahead, the soonest first. */
   ahead: HomeMeeting[];
+  /** Called off in Canon, while the person still has it in their calendar. */
+  untold: HomeMeeting[];
   projectedThrough: ProjectedThrough;
 };
 
@@ -92,7 +105,13 @@ export const forHome = action({
     const projectedThrough = Object.fromEntries([...new Set(pages.flatMap((p) => Object.keys(p.projectedThrough)))]
       .map((shard) => [shard, Math.min(...pages.map((p) => p.projectedThrough[shard] ?? 0))]));
 
-    const listed = [...ask, ...ahead];
+    const calledOff = [...started, ...coming].filter((r) => (r.values.outcome === "canceled" || r.values.outcome === "rescheduled") && meetingEnd(r.values.startAt as number, r.values.endAt) > now).slice(0, LISTED);
+    const writtenOf = [...ahead, ...calledOff];
+    const { sent, accounts } = writtenOf.length ? await ctx.runQuery(internal.meetingInvitations.told, { orgId, userId: access.userId as Id<"users">, meetingIds: writtenOf.map((r) => r.id) }) : { sent: [], accounts: [] };
+    const sentOf = new Map(writtenOf.map((r, i) => [r.id, sent[i]]));
+    const off = calledOff.filter((r) => sentOf.get(r.id)!.length > 0);
+
+    const listed = [...ask, ...ahead, ...off];
     const named = (field: string) => listed.flatMap((r) => text(r.values[field]) ?? []);
     const [people, deals] = await Promise.all([
       may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
@@ -116,6 +135,22 @@ export const forHome = action({
       if (at > (said.get(o.contactId)?.at ?? 0)) said.set(o.contactId, { at, summary });
     }
 
+    const toldOf = (row: ListRow, person: ListRow | undefined, fromCalendar: boolean): ToldOf => {
+      // One with somebody the role can't see looks like one with nobody: nothing is said of who was told.
+      if (text(row.values.contactId) && !person) return { held: false, accepted: false, due: null, mayTell: false, unsure: false };
+      const startAt = row.values.startAt as number, email = text(person?.values.email);
+      const mine = sentOf.get(row.id) ?? [];
+      const { held, unsettled, due } = invitationDue({ version: row.version, title: text(row.values.title) ?? "Meeting", startAt, endAt: meetingEnd(startAt, row.values.endAt), location: text(row.values.location), on: meetingStands(row, now) },
+        guestOf(text(row.values.contactId), person && { id: person.id, email }, fromCalendar && !mine.length), mine, now);
+      // The person it is with now comes first: another address may still have to hear it is off.
+      const to = email?.toLowerCase(), next = due.find((d) => d.to === to) ?? due[0], last = next?.last, has = held.find((s) => s.to === to);
+      return {
+        // A role that can't see all of what the invitation says can't tell whether it is out of date.
+        held: Boolean(has), accepted: has?.invitation.accepted === true, due: ["title", "endAt", "location"].some((f) => hidden.includes(f)) ? null : next?.kind ?? null, unsure: unsettled?.state === "unknown",
+        mayTell: accounts.some((a) => a.ok && (!last || a.address === last.from)) && (!last || last.userId === access.userId),
+      };
+    };
+
     // A meeting's own words can name whoever it is with, their company or the deal: one of them unseen, or a link the role can't read, withholds them.
     const unseen = !may(access, "contact", "read") || ["contactId", "accountId", "dealId"].some((f) => hidden.includes(f));
     const meetingOf = (row: ListRow): HomeMeeting => {
@@ -129,10 +164,12 @@ export const forHome = action({
         id: row.id, version: row.version, title: (!withheld && text(row.values.title)) || "Meeting", state: meetingState(row, now) as HomeMeeting["state"],
         startAt, endAt: meetingEnd(startAt, row.values.endAt), location: withheld ? null : text(row.values.location), notes: withheld ? null : text(row.values.notes),
         person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
+        told: toldOf(row, person, inCalendar.includes(row.id)),
         ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id),
       };
     };
-    return { ask: ask.map(meetingOf), ahead: ahead.map(meetingOf), projectedThrough };
+    const untold = off.map(meetingOf).filter((m) => m.told.due === "cancel" || m.told.unsure);
+    return { ask: ask.map(meetingOf), ahead: ahead.map(meetingOf), untold, projectedThrough };
   },
 });
 
@@ -147,31 +184,33 @@ export type MeetingAbout = {
 /** Who a meeting planned from this record can be with, their company, and the open deals it can be about. */
 export const about = action({
   args: { object: v.union(v.literal("contact"), v.literal("account"), v.literal("deal")), id: v.string() },
-  handler: async (ctx, { object, id }): Promise<MeetingAbout> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const { access } = caller;
-    if (!may(access, object, "read")) throw new ConvexError("Record not found");
-    const orgId = caller.orgId as Id<"organizations">;
-    const client = callerClient(ctx, caller);
-    const seesPeople = may(access, "contact", "read");
-    const deal = object === "deal" ? (await dealsById(client, orgId, [id])).get(id) : undefined;
-    const onDeal = deal && seesPeople ? (await dealMembers(ctx, orgId, caller.userId as Id<"users">, id, access)) : [];
-    const named = await rowsById(client, orgId, "contact", seesPeople ? (object === "contact" ? [id] : onDeal) : []);
-    const companyId = object === "account" ? id : object === "contact" ? named.get(id)?.accountId : text(deal?.values.companyId);
-    const company = companyId && may(access, "account", "read") ? (await rowsById(client, orgId, "account", [companyId])).get(companyId) : undefined;
-    const people = [...named.values()].map(personOf);
-    if (object !== "contact" && company && seesPeople && !hiddenFields(access, "contact").includes("accountId")) {
-      const { rows } = await client.listContacts(orgId, { filter: { accountIds: [company.id] }, limit: PEOPLE_MAX });
-      for (const c of rows) if (!named.has(c.id)) people.push({ id: c.id, name: c.fullName, title: text(c.title), email: text(c.email) });
-    }
-    const open = object === "deal" ? [] : (await openDealsOf(ctx, caller, object === "contact" && named.has(id) ? id : null, company)).deals.map((d) => d.id);
-    const deals = deal ? [deal] : [...(await dealsById(client, orgId, open)).values()];
-    return {
-      people: people.slice(0, PEOPLE_MAX), suggested: (named.size || people.length === 1 ? people[0]?.id : undefined) ?? null, company: company ? companyOf(company) : null,
-      deals: deals.map((d) => ({ id: d.id, name: d.title, stage: text(d.values.stage), version: d.version })),
-    };
-  },
+  handler: async (ctx, { object, id }): Promise<MeetingAbout> => aboutRecord(ctx, await requireCaller(ctx, { read: true }), object, id),
 });
+
+/** `about` for a caller already admitted: who a call or meeting with this record can have been with. */
+export async function aboutRecord(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, object: "contact" | "account" | "deal", id: string): Promise<MeetingAbout> {
+  const { access } = caller;
+  if (!may(access, object, "read")) throw new ConvexError("Record not found");
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  const seesPeople = may(access, "contact", "read");
+  const deal = object === "deal" ? (await dealsById(client, orgId, [id])).get(id) : undefined;
+  const onDeal = deal && seesPeople ? (await dealMembers(ctx, orgId, caller.userId as Id<"users">, id, access)) : [];
+  const named = await rowsById(client, orgId, "contact", seesPeople ? (object === "contact" ? [id] : onDeal) : []);
+  const companyId = object === "account" ? id : object === "contact" ? named.get(id)?.accountId : text(deal?.values.companyId);
+  const company = companyId && may(access, "account", "read") ? (await rowsById(client, orgId, "account", [companyId])).get(companyId) : undefined;
+  const people = [...named.values()].map(personOf);
+  if (object !== "contact" && company && seesPeople && !hiddenFields(access, "contact").includes("accountId")) {
+    const { rows } = await client.listContacts(orgId, { filter: { accountIds: [company.id] }, limit: PEOPLE_MAX });
+    for (const c of rows) if (!named.has(c.id)) people.push({ id: c.id, name: c.fullName, title: text(c.title), email: text(c.email) });
+  }
+  const open = object === "deal" ? [] : (await openDealsOf(ctx, caller, object === "contact" && named.has(id) ? id : null, company)).deals.map((d) => d.id);
+  const deals = deal ? [deal] : [...(await dealsById(client, orgId, open)).values()];
+  return {
+    people: people.slice(0, PEOPLE_MAX), suggested: (named.size || people.length === 1 ? people[0]?.id : undefined) ?? null, company: company ? companyOf(company) : null,
+    deals: deals.map((d) => ({ id: d.id, name: d.title, stage: text(d.values.stage), version: d.version })),
+  };
+}
 
 /** The people on a deal, by register id. */
 async function dealMembers(ctx: ActionCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, access: Awaited<ReturnType<typeof requireCaller>>["access"]): Promise<string[]> {

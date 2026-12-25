@@ -91,9 +91,9 @@ async function confirmedSite(identity: { companyName: string; companyDomain: str
 }
 
 /** An identifier on `llm` (the meeting owner's ChatGPT plan), for one workspace. */
-export function whoIsResearcher(ctx: ActionCtx, llm: LlmCallOptions, ws: string): WhoIs {
+export function whoIsResearcher(ctx: ActionCtx, llm: LlmCallOptions, ws: string, paid = true): WhoIs {
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
-  const gather = gatherer(ctx, llm, model, ws);
+  const gather = gatherer(ctx, llm, model, ws, paid);
   return (person, meeting) => underDeadline("who-is", async (signal) => {
     // The meeting first: what the person said there is a source, and the companies it ties them to steer the searches.
     const said = transcriptSource(person, meeting);
@@ -161,7 +161,7 @@ export const identify = action({
       await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId, id: args.id, company });
       return company ? { found: true, companyName: company.companyName } : { found: false };
     }
-    const identity = await whoIsResearcher(ctx, llm, caller.orgId)(target.person, target.meeting);
+    const identity = await whoIsResearcher(ctx, llm, caller.orgId, !target.broughtIn)(target.person, target.meeting);
     await ctx.runMutation(internal.callSuggestions.setIdentity, { orgId, id: args.id, identity });
     return identity ? { found: true, companyName: identity.companyName } : { found: false };
   },

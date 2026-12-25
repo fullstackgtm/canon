@@ -169,6 +169,11 @@ test("several threads with one company are reviewed together with one deal, and 
   // Accepting the deal alone brings the company and both people, though one came from the other thread.
   const picked = await mod.pendingOf!.handler(ctx, { orgId: "org", userId: "users:u", ids: [idOf("deal", "Acme with sam")] });
   assert.equal(picked.length, 4);
+  // A change to a record Canon has is made only when it was picked, and a reviewer who saw them all gets only their picks.
+  await db.insert("callSuggestions", { _id: "change", orgId: "org", userId: "users:u", conversationId: "conversations:sam", counterpart: "acme.example", kind: "update", key: "k", values: { title: "CFO" }, status: "pending" });
+  const pickedOf = async (alone?: boolean) => (await mod.pendingOf!.handler(ctx, { orgId: "org", userId: "users:u", ids: [idOf("deal", "Acme with sam")], alone })).map((x: { kind: string }) => x.kind);
+  assert.deepEqual([(await pickedOf()).includes("update"), [...await pickedOf(true)]], [false, ["deal"]]);
+  await db.delete("change");
   const done = await mod.finish!.handler(ctx, {
     orgId: "org", userId: "users:u", created: [{ id: idOf("contact", "dana"), recordId: "con_dana" }, { id: idOf("contact", "sam"), recordId: "con_sam" }],
     deal: { id: idOf("deal", "Acme with sam"), name: "Acme", closeDate: "2027-01-31", companyId: "acc_acme", contactIds: ["con_dana", "con_sam"] },
