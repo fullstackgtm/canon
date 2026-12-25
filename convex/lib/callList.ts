@@ -3,11 +3,11 @@
  * Pure. convex/callList.ts reads the facts, src/app/dashboard/home/call-list.tsx says them.
  *
  * The order is one a person can check by eye: a follow-up that is due, then a note that asks for a call, then the
- * largest value weighted by its stage. Deals already handled (contacted today or yesterday, or with a follow-up planned)
- * and numbers on the do-not-call list come last. Nothing is inferred: a deal with no facts says so.
+ * largest value weighted by its stage. After those come deals already handled (contacted today or yesterday, or with a
+ * follow-up planned), then rows with no number to call, in the same order, and numbers on the do-not-call list. Nothing is inferred: a deal with no facts says so.
  *
- * Contact on record never moves a row up, so a list is worked from people nobody has called to people called long ago,
- * and a reader that has the history of the first rows knows no other row belongs before them.
+ * What is read about a row never moves it up, so among equal rows the ones nobody has called come before those called
+ * long ago, and a reader that has read the first rows in full knows no other row belongs before them.
  */
 
 /** Why a deal is where it is. */
@@ -26,8 +26,10 @@ export type CallFacts = {
   task: { subject: string; dueDate: string | null } | null;
   /** The latest call, meeting, email or message with the buyer. */
   lastContactAt: number | null;
-  /** The latest call or meeting that reached nobody. */
+  /** The latest call that reached nobody. */
   triedAt: number | null;
+  /** Nobody on it, nor its company, has a number: known once the row is read in full. */
+  noNumber: boolean;
   doNotCall: boolean;
 };
 
@@ -84,7 +86,10 @@ export function rankCalls<T extends CallFacts>(deals: readonly T[], today: strin
   // A stage with no probability counts as the least likely.
   const value = (d: T) => (d.amount ?? 0) * Math.max(d.probability ?? 0, 0.01);
   // Having been contacted is something to show, not a reason to come before someone who never was.
-  const place = (d: RankedCall<T>) => ORDER[d.reason === "value" && !hasFacts(d) ? "none" : d.reason];
+  const place = (d: RankedCall<T>) => {
+    const at = ORDER[d.reason === "value" && !hasFacts(d) ? "none" : d.reason];
+    return d.noNumber && at < ORDER.blocked ? ORDER.handled + (at + 1) / 10 : at;
+  };
   const lastTry = (d: T) => Math.max(d.lastContactAt ?? 0, d.triedAt ?? 0);
   return deals.map((d) => ({ ...d, ...reasonOf(d, today, now) })).sort((a, b) =>
     place(a) - place(b)

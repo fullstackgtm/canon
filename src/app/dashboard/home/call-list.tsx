@@ -12,6 +12,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { tomorrow } from "@/components/crm/signals-ui";
 import { PhoneLink } from "@/components/records/fields";
+import { useObjectLabels } from "@/components/records/object-labels";
 import { waitForList } from "@/components/records/list-operations";
 import { isCurrentSave, RecordLink, useRecordsSaved } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -38,12 +39,13 @@ export function CallList({ deals, people }: { deals?: string; people?: string })
   const seesDeals = reads("deal", "isClosed");
   const href = (seesDeals && deals) || people;
   if (!href || (!seesDeals && !reads("contact", "phone"))) return null;
-  return <OpenCalls key={mine.scope} href={href} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} />;
+  return <OpenCalls key={mine.scope} href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} />;
 }
 
-function OpenCalls({ href, object, seesDeals }: { href: string; object: "deal" | "contact"; seesDeals: boolean }) {
+function OpenCalls({ href, people, object, seesDeals }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean }) {
   const session = useViewerSession();
   const today = useLocalDay();
+  const labels = useObjectLabels();
   const description = useQuery(api.objects.describe, { object, includeMethods: false });
   /** Undefined until the first answer; null when the caller may not see it. */
   const [list, setList] = useState<Calls | null>();
@@ -78,6 +80,7 @@ function OpenCalls({ href, object, seesDeals }: { href: string; object: "deal" |
 
   if (!description?.readable || list === null) return null;
   const plural = description.pluralLabel.toLowerCase();
+  const showsPeople = list?.of === "people" && object === "deal" && !!people;
   const stages = description.fields.find((f) => f.apiName === "stage");
   const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
   const shown = list?.rows.slice(0, all ? undefined : FIRST) ?? [];
@@ -85,8 +88,8 @@ function OpenCalls({ href, object, seesDeals }: { href: string; object: "deal" |
     <section aria-label="Who to call first" className="min-w-0">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-medium">Who to call first</h2>
-        <Link className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline" href={href}>
-          All {plural} <ArrowRight className="size-3.5" />
+        <Link className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline" href={showsPeople ? people! : href}>
+          All {showsPeople ? labels("contact")?.pluralLabel.toLowerCase() : plural} <ArrowRight className="size-3.5" />
         </Link>
       </div>
       {failed && (
@@ -100,8 +103,8 @@ function OpenCalls({ href, object, seesDeals }: { href: string; object: "deal" |
       ) : (
         <>
           <p className="mb-2 text-xs text-muted-foreground">
-            {list.of === "people" ? `${seesDeals && object === "deal" ? `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
-              : "Follow-ups due and notes that ask for a call come first, then the largest amount for its stage."}
+            {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
+              : "Follow-ups due and notes that ask for a call come first, then the largest amount for its stage. Ones with no number to call come after."}
             {list.whose === "everyone" && ` These are everyone’s you can see.`}
             {list.partial && ` Ranked from ${list.ranked} of them.`}
           </p>
@@ -129,9 +132,11 @@ function Row({ row, place, today, stage }: { row: CallRow; place: number; today:
   const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
   const due = row.task?.dueDate;
   const late = row.closeDate && row.closeDate < today;
+  const how = row.lastContact && [CHANNEL[row.lastContact.channel], row.lastContact.with ? `with ${row.lastContact.with}` : row.lastContact.onDeal && "on this deal"].filter(Boolean).join(" ");
   const facts = [
     amount, stage,
-    row.lastContact && `Last contact ${ago(row.lastContact.at, today)}${CHANNEL[row.lastContact.channel] ? ` (${CHANNEL[row.lastContact.channel]})` : ""}`,
+    row.lastContact && `Last contact ${ago(row.lastContact.at, today)} ${how ? ` (${how})` : ""}`,
+    row.tried && `${row.tried.onDeal ? "Call on this deal" : ["Called", row.tried.with].filter(Boolean).join(" ")} ${ago(row.tried.at, today)}, not reached`,
   ].filter(Boolean).join(" · ");
   const who = [row.person?.title, row.company?.name].filter(Boolean).join(", ");
   return (
@@ -147,7 +152,7 @@ function Row({ row, place, today, stage }: { row: CallRow; place: number; today:
         {row.reason === "handled" && due && <p className="text-muted-foreground">Follow-up planned for {dayOf(due)}: {row.task!.subject}</p>}
         {row.task && !due && <p className="text-muted-foreground">Open follow-up: {row.task.subject}</p>}
         {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
-        {row.reason === "none" && <p className="text-muted-foreground">{row.object === "deal" ? "No amount, note or contact" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
+        {row.reason === "none" && !row.tried && <p className="text-muted-foreground">{row.object === "deal" ? "No amount, note or contact" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
         {(row.object === "deal" || facts) && <p className="break-words text-xs text-muted-foreground">
             {row.object === "deal" && <RecordLink object="deal" id={row.id} className="underline hover:text-foreground">{row.title}</RecordLink>}
             {facts && (row.object === "deal" ? ` · ${facts}` : facts)}

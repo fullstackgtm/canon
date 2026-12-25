@@ -1,4 +1,4 @@
-import { splitExtension } from "../../convex/lib/dialer/telnyx.ts";
+import { phoneHref } from "../../convex/lib/dialer/telnyx.ts";
 
 /** The kinds of field whose values open as links: an email writes to, a phone calls, a web address opens. */
 export type ContactKind = "emails" | "phones" | "links";
@@ -13,12 +13,7 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 export function contactHref(kind: ContactKind, value: string): string | null {
   const v = value.trim();
   if (kind === "emails") return EMAIL.test(v) ? `mailto:${v}` : null;
-  if (kind === "phones") {
-    const { main, ext } = splitExtension(v);
-    const digits = (main.trim().startsWith("+") ? "+" : "") + main.replace(/\D/g, "");
-    if (digits.replace("+", "").length < 4) return null;
-    return `tel:${digits}${ext && /^\d{1,6}$/.test(ext) ? `;ext=${ext}` : ""}`;
-  }
+  if (kind === "phones") return phoneHref(v);
   try {
     const url = new URL(SCHEME.test(v) ? v : `https://${v}`);
     return (url.protocol === "https:" || url.protocol === "http:") && url.hostname.includes(".") ? url.href : null;
