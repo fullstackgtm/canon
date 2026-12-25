@@ -39,7 +39,7 @@ RUN mv src/lib/internalUrl.ts /tmp/internalUrl.ts && rm -rf src packages/sf-sim 
 FROM ubuntu:24.04 AS runtime
 RUN apt-get update --error-on=any \
   && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-  && apt-get install -y --no-install-recommends libclang1 ca-certificates curl openssl tini procps libatomic1 \
+  && apt-get install -y --no-install-recommends libclang1 ca-certificates curl openssh-client openssl tini procps libatomic1 \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 COPY --from=convex /convex/convex-local-backend /convex/generate_key /convex/run_backend.sh /convex/read_credentials.sh /convex/generate_admin_key.sh /convex/

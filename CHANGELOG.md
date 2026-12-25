@@ -8,11 +8,32 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- Update with one command, `sh scripts/selfhost/update.sh`. It backs up your
+  data first, and puts the old version and data back if the new one doesn't
+  start. `--go-back` undoes the last update.
+- Settings tells an admin of a self-hosted install when a newer release is out
+  and what it brings.
+- Home shows the follow-ups that are due and who to call first, with the reason
+  and the number.
+- Add accounts and Add people take a name, a website or a list in one box.
+- New deal can add the company and the buyer while you create the deal.
+- Follow up is on a deal's first screen, and a notice in Canon tells you on the
+  morning a task is due.
+- Once a week, go through your open deals and settle each one.
+- Search finds a deal or person by words in its notes, calls and meetings.
+- Bring in one ordinary spreadsheet with companies, people and deals in it,
+  without editing it first: import the same file for each of the three.
+- See who never answered an email, and write to them again.
+- Duplicate people are merged overnight, with Undo. An admin can turn this off.
+- Agents and the `canon` CLI can read and edit up to 25 records in one call.
 - Standard open-source community and legal files (`SECURITY.md`,
   `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, and `NOTICE`).
 - Self-hosted configuration variables in `.env.example`.
 
 ### Changed
+- Accounts, People and Opportunities open faster, and accounts are searched as
+  you type.
+- A deal that both HubSpot and Salesforce sync shows once.
 - Updated [docs/what-canon-runs.md](docs/what-canon-runs.md) to document the
   bundled loopback `workerd` recipe runtime (`127.0.0.1:8790`) and
   `/data/credentials/recipe_runtime_secret`.
