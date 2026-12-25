@@ -54,7 +54,7 @@ const READ_ACTIONS = new Set([
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",
   "dealPlays:get", "dealPlays:list", "duplicates:list", "githubRecipes:repositories", "hygiene:auditWorkspace",
   "icpTree:counts", "icpWinners:read", "icps:rankingGaps", "icps:stats", "linkedinCadences:segments",
-  "marketSources:read", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
+  "marketSources:read", "meetings:about", "meetings:forHome", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
   "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:job", "objects:list",
   "objects:read", "objects:search", "piRuntime:watch", "modules:report", "recordMerges:preview",
   "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",

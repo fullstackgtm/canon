@@ -18,8 +18,9 @@ import type { RecordClient } from "../recordClient.ts";
 import { MAX_IN_VALUES, SNAPSHOT_PAGE, type CanonRead } from "../../../modules/kernel/manifest.ts";
 import { FACTS_MAX_IDS, type FactObject, type FactsForRecordsRow } from "../../../modules/kernel/facts.ts";
 import { visibleIds } from "../scopedRecordClient.ts";
-import { customVariablesOf } from "./peopleExport.ts";
+import { customOf, customVariablesOf } from "./peopleExport.ts";
 import { AUDIENCE_MAX } from "../outbound/audience.ts";
+import { countable, countAudience } from "../outbound/count.ts";
 
 /** A planned record read: what the call's action asks the record service for. */
 export type RecordReadSpec = {
@@ -67,6 +68,8 @@ export type RecordReadPorts = {
   /** The recorded calls and meetings filed on deals (convex/moduleActivityContent.ts), when a read asks what was said. */
   recordingsOf?(dealIds: string[], since: number | null): Promise<RecordingMeta[] | { over: true }>;
   recordingContent?(id: string): Promise<RecordingContent | { over: true } | null>;
+  /** The custom contact fields in use that the reader sees, and whether they see emails: what counting people asks about. */
+  countedFields?(): Promise<{ customFields: string[]; seesEmail: boolean }>;
   /** The ids of the people added one at a time to an audience, or to a module doc's set, every one (paged inside). */
   addedTo(source: string | AddedSource): Promise<string[]>;
   /** People's observation logs (convex/observations.ts forPeople), cut to what a touch reads, in a time range. */
@@ -109,8 +112,10 @@ const text = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
 const num = (v: unknown) => (typeof v === "number" ? v : null);
 const pick = (all: Record<string, unknown>, fields: readonly string[]) => Object.fromEntries(fields.map((f) => [f, all[f] ?? null]));
 
+const tooManyPeople = (): never => refuse(`This audience has more than ${AUDIENCE_MAX.toLocaleString("en-US")} people. Narrow its filter.`);
+
 export async function resolvePeopleRows(client: RecordClient, ws: string, addedTo: RecordReadPorts["addedTo"], query: { filter: ListFilter[]; related?: RelatedCondition[]; added?: AddedSource }, legacyAudience?: string, crm?: CrmDealsPort): Promise<ListRow[]> {
-  const over = () => refuse(`This audience has more than ${AUDIENCE_MAX.toLocaleString("en-US")} people. Narrow its filter.`);
+  const over = tooManyPeople;
   await relatedPorts(client, ws, crm).check(query.related ?? []);
   const rows = await listAll((req) => client.listRegister(ws, "contact", req), query.filter, AUDIENCE_MAX, over);
   const matched = new Set(rows.map((r) => r.id));
@@ -128,6 +133,16 @@ export async function resolvePeopleRows(client: RecordClient, ws: string, addedT
  */
 async function snapshotOf(client: RecordClient, ws: string, ports: RecordReadPorts, spec: RecordReadSpec) {
   const a = spec.audience!;
+  if (spec.read === "people.count" && ports.countedFields && countable(a.filter, a.related)) {
+    const { total, ...counted } = await countAudience({
+      ...await ports.countedFields(),
+      lists: (requests) => client.listBatch(ws, requests.map((body) => ({ kind: "register" as const, object: "contact" as const, body }))),
+      added: async (ids) => (await registerByIds(client, ws, "contact", ids, AUDIENCE_MAX, tooManyPeople))
+        .map((r) => ({ email: text(r.values.email), customFields: Object.keys(r.values).filter((k) => Object.keys(customOf({ [k]: r.values[k] })).length) })),
+    }, a.filter, a.added ? await ports.addedTo(a.added) : []);
+    if (total > AUDIENCE_MAX) tooManyPeople();
+    return { source: spec.ids[0], count: total, ...counted, computedAt: Date.now() };
+  }
   const rows = await resolvePeopleRows(client, ws, ports.addedTo, a, spec.read === "audiences.snapshot" ? spec.ids[0] : undefined, ports.crmDeals);
   const ids = rows.map((r) => r.id);
   const withEmail = rows.filter((r) => text(r.values.email) !== null).length;

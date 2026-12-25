@@ -8,6 +8,7 @@ import { api } from "../../../../convex/_generated/api";
 import type { AccountsToStart, StartAccount } from "../../../../convex/accountHandovers";
 import { ANSWER_HASH } from "@/components/crm/buyer-replies";
 import { LogActivity } from "@/components/crm/log-activity";
+import { meetingTime } from "@/components/crm/meeting-plan";
 import { tomorrow } from "@/components/crm/signals-ui";
 import { saveProblem } from "@/components/records/board-move";
 import { PhoneLink } from "@/components/records/fields";
@@ -22,7 +23,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
 const MINE_HREF = "/dashboard/accounts?owner=me";
-const LOG = [{ kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
+const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
 
 export type YourAccountsState = { list: AccountsToStart | null | undefined; failed: boolean; reload: () => Promise<void> };
 
@@ -112,6 +113,7 @@ function Row({ row, place, reload }: { row: StartAccount; place: number; reload:
           {person ? <><RecordLink object="contact" id={person.id} className="hover:underline">{person.name}</RecordLink>{person.title && <span className="text-muted-foreground">, {person.title}</span>}</>
             : <span className="text-muted-foreground">Nobody here yet. Open it to add someone.</span>}
         </p>
+        {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
         <LogActivity
           targets={[...(person ? [{ object: "contact", id: person.id }] : []), { object: "account", id: row.id }]}
           composer={{ draftKey: `start:${row.id}`, controls: LOG, due: tomorrow }} />

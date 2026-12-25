@@ -288,7 +288,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     </details>
   ) : body;
   const context = { canEdit: writable, canDelete: canArchive, deleted };
-  const followUp = (stage: Inner["stage"]) => object === "deal" && active && <div className="mb-6 empty:hidden"><DealFollowUp key={id} dealId={id} companyId={dealCompanyId} sections={page.filter((s) => shows(s, stage ?? null))} context={context} /></div>;
+  const followUp = (stage: Inner["stage"]) => object === "deal" && active && <div className="mb-6 empty:hidden"><DealFollowUp key={id} dealId={id} companyId={dealCompanyId} sections={page.filter((s) => shows(s, stage ?? null))} page={page} context={context} /></div>;
   const recordSections: Omit<RecordRenderers, keyof typeof import("../../../recipes/blocks").RECORD_PROPS> = {
     ...dataRenderers({ id, values: record.values }, desc.fields, "deal", { canEdit: writable, deleted, stage: typeof record.values.stage === "string" ? record.values.stage : "in" }),
     // A deal's header offers the archive and restore its recipe lists, in its order.

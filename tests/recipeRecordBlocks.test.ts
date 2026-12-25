@@ -223,7 +223,7 @@ test("activity filters combine kind, owner and range before grouping", () => {
     { id: "call", kind: "call", subject: "Talked", at: at("2026-11-27"), ownerId: "me", outcome: null },
     { id: "task", kind: "task", subject: "Follow up", at: at("2026-11-25"), ownerId: "me", dueDate: "2026-11-26", status: "not_started" },
     { id: "done", kind: "task", subject: "Sent notes", at: at("2026-11-27"), ownerId: "me", dueDate: "2026-12-01", status: "completed" },
-    { id: "meeting", kind: "meeting", title: "Next meeting", at: at("2026-12-01"), ownerId: "them", startAt: at("2026-12-01") },
+    { id: "meeting", kind: "meeting", title: "Next meeting", at: at("2026-12-01"), ownerId: "them", startAt: at("2026-12-01"), outcome: "scheduled" },
   ];
   const summarize = (groups: ReturnType<typeof activityTimeline>) => groups.map(({ label, rows }) => [label, rows.map(({ item }) => "id" in item ? item.id : item.key)]);
   assert.deepEqual(summarize(activityTimeline(items, {}, "upcomingOverdue", now)), [

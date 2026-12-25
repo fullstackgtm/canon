@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
 import { decideEvent, type CalendarEvent } from "../convex/lib/calendar/events.ts";
+import { plannedUid } from "../convex/lib/calendar/uid.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const NOW = Date.UTC(2026, 10, 10, 12);
@@ -53,7 +54,9 @@ function harness() {
   const db = memoryDb({ users: [{ _id: "users:ada", orgId: "organizations:o", email: "ada@example.com", name: "Ada", role: "rep", isActive: true }] });
   const writes: Array<{ op: string; streamId: string; values: Record<string, unknown> }> = [];
   let made = 0;
-  const M = loadConvex(["calendarEvents.ts", "granola.ts", "callSuggestions.ts"], {
+  /** What the meetings on file say. */
+  const onFile: Record<string, Record<string, unknown>> = {};
+  const M = loadConvex(["calendarEvents.ts", "granola.ts", "callSuggestions.ts", "lib/calendar/links.ts"], {
     "objects.ts": (real) => ({
       ...real,
       saveAsCaller: async (_c: unknown, _u: unknown, object: string, cmd: { op: string; streamId?: string; values: Record<string, unknown> }) => {
@@ -61,6 +64,7 @@ function harness() {
         if (object === "meeting") writes.push({ op: cmd.op, streamId, values: cmd.values });
         return { status: "applied", streamId };
       },
+      view: async (_c: unknown, _o: unknown, id: string) => ({ values: onFile[id] ?? {} }),
     }),
     "activityTargets.ts": (real) => ({ ...real, attachTargets: async () => {} }),
     "permissions.ts": (real) => ({ ...real, accessFor: async () => ({ userId: "users:ada", role: "rep" }) }),
@@ -80,7 +84,7 @@ function harness() {
   };
   const log = (e: CalendarEvent) => M["calendarEvents.ts"].logEvent.handler(mctx, { orgId: "organizations:o", userId: "users:ada", event: e, contactIds: ["contact-grace"], companies: [{ id: "acc-example-org", domain: "example.org" }] });
   const ingest = (events: CalendarEvent[]) => M["calendarEvents.ts"].ingest.handler({ runQuery: run, runMutation: run, runAction: run }, { orgId: "organizations:o", userId: "users:ada", memberEmail: "ada@example.com", events });
-  return { db, M, mctx, writes, log, ingest };
+  return { db, M, mctx, writes, onFile, log, ingest };
 }
 
 test("an update moves the meeting's start and a cancellation cancels it; a cancellation Canon never logged stores nothing", async () => {
@@ -124,6 +128,40 @@ test("a calendar event and its Granola note are one meeting, whichever arrives f
   assert.equal((await notesFirst.log(event())).status, "linked");
   assert.deepEqual(plain(notesFirst.writes.map((w) => [w.op, w.streamId])), [["create", "meeting-1"]]);
   assert.deepEqual(plain(notesFirst.db.rows("calendarEventLinks").map((l) => l.meetingStreamId)), ["meeting-1"]);
+});
+
+test("a meeting planned in Canon is the one its Granola note and calendar event update, also after it moved", async () => {
+  const h = harness();
+  const { linkPlanned, syncPlanned } = h.M["lib/calendar/links.ts"] as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
+  await linkPlanned(h.mctx, "organizations:o", "users:ada", "planned-1", NOW, ["contact-grace"]);
+  await syncPlanned(h.mctx, "organizations:o", "planned-1", { deleted: false, startAt: NOW + DAY });
+  // The calendar still says the first time: it doesn't take the move made in Canon back.
+  const file = { icalUid: plannedUid("planned-1"), instanceStart: NOW };
+  assert.equal((await h.log(event({ ...file, startAt: NOW }))).status, "skipped");
+  // A calendar's own event for it, then the same event moved there.
+  assert.deepEqual(plain(await h.log(event())), { status: "linked", meetingStreamId: "planned-1" });
+  assert.equal((await h.log(event({ startAt: NOW + 2 * DAY, endAt: null }))).meetingStreamId, "planned-1");
+  // The event made from Canon's calendar file keeps its UID wherever it was moved.
+  assert.equal((await h.log(event({ icalUid: plannedUid("planned-1"), instanceStart: NOW + 5 * DAY, startAt: NOW + 5 * DAY }))).meetingStreamId, "planned-1");
+  assert.deepEqual(h.writes.map((w) => w.op), ["update", "update"]);
+
+  // Its note says how it went, and leaves the person, company and deal chosen for it.
+  const chosen = harness();
+  const meetingId = await chosen.db.insert("canonEntities", { orgId: "organizations:o", entityType: "meeting" });
+  await linkPlanned(chosen.mctx, "organizations:o", "users:ada", meetingId, NOW + DAY, ["contact-alan"]);
+  chosen.onFile[meetingId] = { contactId: "contact-alan", accountId: "acc-chosen", dealId: "deal-chosen", notes: "Ask about budget" };
+  const callId = await chosen.db.insert("callRecordings", { orgId: "organizations:o", provider: "granola", sourceMetadata: {}, createdAt: 0, updatedAt: 0 });
+  await chosen.M["granola.ts"].logMeeting.handler(chosen.mctx, {
+    orgId: "organizations:o", userId: "users:ada", callId, title: "Pilot review", startAt: NOW + DAY, notes: "Budget approved.",
+    contactIds: ["contact-grace", "contact-alan"], companies: [{ id: "acc-example-org", domain: "example.org" }],
+  });
+  assert.deepEqual(plain(chosen.writes), [{ op: "update", streamId: meetingId, values: { title: "Pilot review", startAt: NOW + DAY, outcome: "completed", notes: "Ask about budget\n\nBudget approved." } }]);
+
+  // Deleted, it no longer takes the note of a real meeting.
+  const gone = harness();
+  await linkPlanned(gone.mctx, "organizations:o", "users:ada", "planned-1", NOW + DAY, ["contact-grace"]);
+  await syncPlanned(gone.mctx, "organizations:o", "planned-1", { deleted: true });
+  assert.equal((await gone.log(event())).status, "logged");
 });
 
 test("an unknown colleague on a logged meeting is suggested, and an internal-only event stores nothing", async () => {

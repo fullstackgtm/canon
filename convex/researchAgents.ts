@@ -30,6 +30,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
+import type { FunctionReturnType } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, requireUser, memberInOrg } from "./lib";
@@ -46,7 +47,7 @@ import { PEOPLE_RESEARCH_MAX } from "./lib/plays/peopleResearch";
 import { enabledFor, enablementRow, orgRecipe, playsFor, recipeIn, requirePlays, type FoundRecipe } from "./lib/recipes";
 import { contributionsOf, type PeopleField, type Settings } from "../recipes/index.ts";
 import { resolveField, type RecipeField, type ResolvedField } from "../recipes/fields.ts";
-import { isFactualField, RUN_CAP, SAVE_BATCH_PAGES, SAVED_PAGE_CHARS, attributeFor, agentSlug, checkSpec, type AgentSpec } from "./lib/research/agentLoop";
+import { isFactualField, RESEARCH_PAGE, RUN_CAP, SAVE_BATCH_PAGES, SAVED_PAGE_CHARS, attributeFor, agentSlug, checkSpec, type AgentSpec } from "./lib/research/agentLoop";
 import { RECORD_CREDITS, RECORD_MICRO, REFRESH_CADENCES, cadenceMs, type RefreshCadence } from "./lib/research/runPlan";
 import { chargeLanded, creditState, spendableMicro } from "./credits";
 import { canonResearchLlm } from "./lib/canonModel";
@@ -849,6 +850,8 @@ const countsValidator = v.object({
   errors: v.number(), pagesRead: v.number(), llmCalls: v.number(),
 });
 
+const wholeCounts = v.object({ done: v.number(), answered: v.number(), inferred: v.number(), errors: v.number() });
+
 export const progressRun = internalMutation({
   args: {
     runId: v.id("researchRuns"),
@@ -870,6 +873,8 @@ export const progressRun = internalMutation({
     chargeRef: v.optional(v.string()),
     /** Records of this page that got an answer (a record without one costs nothing). */
     charged: v.optional(v.number()),
+    /** What the watch judges when saves land partway through a page: the counts of the pages wholly saved, or null for not now. */
+    whole: v.optional(v.union(wholeCounts, v.null())),
   },
   handler: async (ctx, args): Promise<"running" | "stopped"> => {
     const run = await ctx.db.get(args.runId);
@@ -902,8 +907,8 @@ export const progressRun = internalMutation({
     if (args.chargeRef) {
       await chargeLanded(ctx, run, { ref: args.chargeRef, amountMicro: (args.charged ?? 0) * RECORD_MICRO, unitMicro: RECORD_MICRO, note: `${(await ctx.db.get(run.agentId))?.label ?? "AI field"}: answers found` });
     }
-    if (!args.set.status && run.trigger !== "probe" && add) {
-      const counts = { done: run.done + add.done, answered: run.answered + add.answered, inferred: (run.inferred ?? 0) + (add.inferred ?? 0), errors: run.errors + add.errors };
+    if (!args.set.status && run.trigger !== "probe" && add && args.whole !== null) {
+      const counts = args.whole ?? { done: run.done + add.done, answered: run.answered + add.answered, inferred: (run.inferred ?? 0) + (add.inferred ?? 0), errors: run.errors + add.errors };
       const stop = watchRun(counts, [...traces].reverse().find((t) => t.status === "error")?.reason);
       if (stop) {
         await ctx.db.patch(args.runId, { status: "cancelled", watch: stop, updatedAt: at });
@@ -989,7 +994,8 @@ export const recordAttempts = internalMutation({
 export const submitAnswers = internalMutation({
   // `reads`: per fact, Jev's read of the record when the answer is Jev's inference (submitProposalBatch).
   // `admitted`: the record-service ids of the slice, read through the run's principals' scoped client.
-  args: { runId: v.id("researchRuns"), facts: v.array(proposedFactValidator), reads: v.optional(v.array(v.union(v.number(), v.null()))), admitted: v.array(v.string()) },
+  // `into`: the batch this run's last answers went to, which these join while it holds fewer than a page of them.
+  args: { runId: v.id("researchRuns"), facts: v.array(proposedFactValidator), reads: v.optional(v.array(v.union(v.number(), v.null()))), admitted: v.array(v.string()), into: v.optional(v.id("patchPlans")) },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     if (!run || run.status !== "running") return null;
@@ -1000,8 +1006,11 @@ export const submitAnswers = internalMutation({
       await stopRun(ctx, run, acting.message);
       return null;
     }
-    const n = args.facts.length;
+    const last = args.into ? await ctx.db.get(args.into) : null;
+    const into = last && (last.totalOperationCount ?? 0) + args.facts.length <= RESEARCH_PAGE ? last : undefined;
+    const n = args.facts.length + (into?.totalOperationCount ?? 0);
     return submitProposalBatch(ctx, {
+      ...(into ? { into } : {}),
       attribution: { kind: "agent", agent: acting.agent, triggeredBy: run.createdBy },
       sourceKind: "agent_run",
       title: `${field.label}: ${n} answer${n === 1 ? "" : "s"}`,
@@ -1010,6 +1019,67 @@ export const submitAnswers = internalMutation({
       admitted: args.admitted,
       ...(args.reads ? { reads: args.reads } : {}),
     });
+  },
+});
+
+/**
+ * Save the records a run just finished, in one transaction: their answers (submitAnswers), attempts and pages, then the
+ * run's counts, traces, charge and place (progressRun). Nothing is saved once the run is stopped, and a crash can't
+ * leave an answer without its trace or its charge.
+ */
+export const landRecords = internalMutation({
+  args: {
+    runId: v.id("researchRuns"),
+    records: v.array(v.object({
+      trace: v.optional(traceValidator),
+      /** The answer, and Jev's read of the record when the answer is its inference. */
+      fact: v.optional(proposedFactValidator),
+      read: v.optional(v.number()),
+      /** Later runs skip this record for now: it had no answer, or a refresh asked it. */
+      attempted: v.optional(v.id("canonEntities")),
+    })),
+    pages: v.array(v.object({ url: v.string(), text: v.string() })),
+    add: countsValidator,
+    /** The run's place, when this save finishes a page: its next cursor, or null when there is no page after it. */
+    place: v.optional(v.union(v.string(), v.null())),
+    /** With `place`: the counts of the run's pages up to it, for the watch. */
+    whole: v.optional(wholeCounts),
+    /** A run on credits: the charge this save's answers go on (credits.ts chargeLanded). */
+    chargeRef: v.optional(v.string()),
+    into: v.optional(v.id("patchPlans")),
+  },
+  handler: async (ctx, args): Promise<{ state: "running" | "stopped"; batch?: Id<"patchPlans"> }> => {
+    const run = await ctx.db.get(args.runId);
+    if (!run || run.status !== "running") return { state: "stopped" };
+    const answered = args.records.filter((r) => r.fact);
+    const refused = new Map<(typeof args.records)[number], string>();
+    let batch = args.into;
+    if (answered.length) {
+      const res: FunctionReturnType<typeof internal.researchAgents.submitAnswers> = await ctx.runMutation(internal.researchAgents.submitAnswers, {
+        runId: args.runId, facts: answered.map((r) => r.fact!), ...(args.into ? { into: args.into } : {}),
+        admitted: answered.flatMap((r) => (r.trace ? [r.trace.recordId] : [])),
+        ...(answered.some((r) => r.read !== undefined) ? { reads: answered.map((r) => r.read ?? null) } : {}),
+      });
+      if (!res) return { state: "stopped" };
+      batch = res.patchPlanId;
+      for (const r of res.rejected) refused.set(answered[r.index], r.reason);
+    }
+    const attempted = args.records.flatMap((r) => r.attempted ?? []);
+    if (attempted.length) await ctx.runMutation(internal.researchAgents.recordAttempts, { runId: args.runId, entityIds: attempted });
+    if (args.pages.length) await ctx.runMutation(internal.researchAgents.savePages, { orgId: run.orgId, pages: args.pages });
+    const ended = args.place === null;
+    const state: "running" | "stopped" = await ctx.runMutation(internal.researchAgents.progressRun, {
+      runId: args.runId,
+      set: { ...(args.place ? { cursor: args.place } : {}), ...(ended ? { status: "done" as const } : {}) },
+      ...(ended ? { listEnded: true } : {}),
+      add: args.add,
+      whole: args.whole ?? null,
+      // Only an answer costs a credit: a quoted one or Jev's inference, that the write gate took. Unknowns, errors and
+      // rejected answers are free (Ryan, 2026-10-13).
+      ...(args.chargeRef ? { chargeRef: args.chargeRef, charged: answered.length - refused.size } : {}),
+      traces: args.records.flatMap((r) => (!r.trace ? [] : refused.has(r) ? [{ ...r.trace, status: "rejected" as const, reason: refused.get(r)!.slice(0, 200) }] : [r.trace])),
+    });
+    return { state, ...(batch ? { batch } : {}) };
   },
 });
 
@@ -1024,8 +1094,10 @@ export const savedPage = internalQuery({
 });
 
 export const savePages = internalMutation({
-  args: { orgId: v.id("organizations"), pages: v.array(v.object({ url: v.string(), text: v.string() })) },
+  // `runId`: an AI field run's pages, which are not kept once it is stopped.
+  args: { orgId: v.id("organizations"), pages: v.array(v.object({ url: v.string(), text: v.string() })), runId: v.optional(v.id("researchRuns")) },
   handler: async (ctx, args) => {
+    if (args.runId && (await ctx.db.get(args.runId))?.status !== "running") return null;
     const now = Date.now();
     for (const p of args.pages.slice(0, SAVE_BATCH_PAGES)) {
       const url = p.url.slice(0, 2000);
@@ -1125,10 +1197,12 @@ export const holdRefresh = internalMutation({
 /**
  * The next accounts a refresh run should re-ask: the latest accepted answer
  * is older than the run's `staleBefore`, and no run has tried it since.
- * Scans the field's oldest answers first and resumes from the run's cursor.
+ * Scans the field's oldest answers first, from the caller's cursor: the run's own trails it, since it moves only
+ * past pages that are wholly saved.
  */
 export const staleBatch = internalQuery({
-  args: { runId: v.id("researchRuns"), numItems: v.number() },
+  // `cursor` is absent only from a run that started before this deploy: it reads from the run's own.
+  args: { runId: v.id("researchRuns"), numItems: v.number(), cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, args) => {
     const run = await ctx.db.get(args.runId);
     const field = run && await ctx.db.get(run.agentId);
@@ -1137,7 +1211,7 @@ export const staleBatch = internalQuery({
     const staleBefore = run.staleBefore;
     const page = await ctx.db.query("facts")
       .withIndex("by_orgId_attribute_observedAt", (q) => q.eq("orgId", run.orgId).eq("attribute", attribute).lt("observedAt", staleBefore))
-      .paginate({ numItems: args.numItems, cursor: run.cursor ?? null });
+      .paginate({ numItems: args.numItems, cursor: args.cursor === undefined ? run.cursor ?? null : args.cursor });
     const entities: Array<{ entityId: Id<"canonEntities">; recordId: string }> = [];
     for (const f of page.page) {
       if (f.status !== "accepted") continue;

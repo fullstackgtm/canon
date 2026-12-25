@@ -43,6 +43,7 @@ import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
 import { fold, type LedgerEntry } from "../convex/lib/objects/fold.ts";
+import { recordPool } from "../convex/lib/research/recordPool.ts";
 
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
 const label = gs.text({ alphabet: "abcdefghijklmnopqrstuvwxyz", minSize: 1, maxSize: 12 });
@@ -1225,14 +1226,77 @@ test("reading a row of the call list in full never moves it up", () => {
       id: `d${i}`, amount: tc.draw(gs.sampledFrom([null, 0, 100, 900])), currency: tc.draw(gs.sampledFrom([null, "USD", "EUR"])), probability: tc.draw(gs.sampledFrom([null, 0, 0.5])),
       notes: tc.draw(gs.sampledFrom([[], [{ text: "Sent pricing", at: null }], [{ text: "Wants call before Friday", at: null }]])),
       task: tc.draw(gs.sampledFrom([null, { subject: "Call", dueDate: null }, { subject: "Call", dueDate: "2026-12-20" }, { subject: "Call", dueDate: "2026-12-24" }, { subject: "Call", dueDate: "2026-12-30" }])),
-      lastContactAt: null, triedAt: null, noNumber: false, doNotCall: false,
+      lastContactAt: null, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
     }));
     const read = (c: CallFacts): CallFacts => ({
-      ...c, lastContactAt: tc.draw(ago), triedAt: tc.draw(ago), noNumber: tc.draw(gs.booleans()), doNotCall: tc.draw(gs.booleans()),
+      ...c, lastContactAt: tc.draw(ago), triedAt: tc.draw(ago), meetingAt: tc.draw(gs.sampledFrom([null, now + 86_400_000])), noNumber: tc.draw(gs.booleans()), doNotCall: tc.draw(gs.booleans()),
       notes: c.notes.map((n) => ({ ...n, at: tc.draw(ago) })),
     });
     const place = (rows: CallFacts[], id: string) => rankCalls(rows, "2026-12-24", now).findIndex((r) => r.id === id);
     const others = unread.slice(1).map((c) => (tc.draw(gs.booleans()) ? read(c) : c));
     assert.ok(place([read(unread[0]), ...others], "d0") >= place([unread[0], ...others], "d0"));
+  }, settings);
+});
+
+test("A research run saves each record once, and its place moves only past pages wholly saved", async () => {
+  await hegel.testAsync(async (tc) => {
+    const ticks = gs.integers({ minValue: 1, maxValue: 6 });
+    const pages = tc.draw(gs.arrays(gs.arrays(ticks, { maxSize: 5 }), { maxSize: 5 })).map((records, page) => records.map((wait, i) => ({ id: `${page}.${i}`, wait })));
+    const lanes = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const saveMax = tc.draw(gs.integers({ minValue: 1, maxValue: 4 }));
+    const saveWait = tc.draw(ticks);
+    // A save that stops the run, one that breaks, and a record that breaks: each may never come.
+    const quitAt = tc.draw(gs.integers({ minValue: 1, maxValue: 20 }));
+    const [stopAt, breakAt, badRecord] = [tc.draw(gs.integers({ minValue: 1, maxValue: 30 })), tc.draw(gs.integers({ minValue: 1, maxValue: 60 })), tc.draw(gs.integers({ minValue: 1, maxValue: 60 }))];
+    const wait = async (n: number) => { for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve)); };
+    const saved: string[] = [];
+    const worked: string[] = [];
+    let running = 0, saving = 0, saves = 0, read = 0, passed = 0, over = false, threw = false, crowded = false, late = false;
+    const run = recordPool<typeof pages[number], typeof pages[number][number], string>({
+      lanes, saveMax,
+      items: (page) => page,
+      next: async ({ saved: allSaved, unsaved }) => {
+        await wait(1);
+        if (read % 3 === 2) {
+          // As a run near its spending cap does: it takes no page until everything is saved.
+          while (unsaved()) if (!(await allSaved())) return null;
+        }
+        if (read === quitAt) return (over = true, false);
+        return pages[read++] ?? null;
+      },
+      work: async ({ id, wait: n }) => {
+        crowded ||= ++running > lanes;
+        late ||= threw || over;
+        worked.push(id);
+        const broken = worked.length === badRecord;
+        await wait(n);
+        running--;
+        if (broken) throw (threw = true, new Error("a record broke"));
+        return id;
+      },
+      save: async (records, finished) => {
+        assert.equal(++saving, 1);
+        assert.ok((!over || read === quitAt) && records.length <= saveMax && records.length + finished.length > 0);
+        await wait(saveWait);
+        saving--;
+        over ||= ++saves >= Math.min(stopAt, breakAt);
+        if (saves === breakAt) throw new Error("a save broke");
+        saved.push(...records);
+        for (const page of finished) {
+          assert.equal(page, pages[passed++]);
+          for (const { id } of page) assert.ok(saved.includes(id));
+        }
+        return saves !== stopAt;
+      },
+    });
+    const outcome = await run.then((ok) => (ok ? "done" : "stopped"), (error: Error) => error.message);
+    assert.deepEqual({ crowded, late }, { crowded: false, late: false });
+    assert.equal(new Set(worked).size, worked.length);
+    assert.equal(new Set(saved).size, saved.length);
+    if (outcome === "done") {
+      assert.deepEqual([...saved].sort(), pages.flat().map(({ id }) => id).sort());
+      assert.equal(passed, pages.length);
+    } else if (outcome === "a record broke" && !over) assert.equal(saved.length, worked.length - 1);
+    else assert.ok(over);
   }, settings);
 });

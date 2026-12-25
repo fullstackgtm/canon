@@ -5705,6 +5705,8 @@ export default defineSchema({
     createdBy: v.id("users"),
     shared: v.optional(v.boolean()),
     createdAt: v.number(),
+    /** When its filter or related conditions last changed; absent while they are the ones it was created with. */
+    definedAt: v.optional(v.number()),
     lastSentAt: v.optional(v.number()),
     summary: v.optional(v.object({
       total: v.number(),

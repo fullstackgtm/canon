@@ -219,7 +219,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
     case "call":
       return <ActivityLine item={item} title={item.subject ?? "Call"} detail={["call", item.outcome && optionLabel("call", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName} />;
     case "meeting":
-      return <ActivityLine item={item} title={item.title} detail={`meeting · ${new Date(item.startAt).toLocaleString()}`} userName={userName} />;
+      return <ActivityLine item={item} title={item.title} detail={["meeting", new Date(item.startAt).toLocaleString(), item.outcome && optionLabel("meeting", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName} />;
     case "module":
       return <ActivityLine item={item} title={item.subject} detail={[item.activityKind, item.dueDate && `due ${item.dueDate}`, item.status].filter(Boolean).join(" · ")} userName={userName} />;
     default: {
@@ -357,21 +357,26 @@ export function DealTimeline({ dealId, companyId, userName }: { dealId: string; 
 export const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
 
 /**
- * A task about the deal, from the top of its page: the timeline that also logs one can be screens below on a phone.
- * Offered when `sections`, the page's sections showing now, log tasks and the viewer can create one. Due tomorrow
- * unless changed, since Home shows a task only once it is due.
+ * A task or a meeting about the deal, from the top of its page: the timeline that also logs them can be screens below
+ * on a phone. A task is offered when `sections`, the page's sections showing now, log tasks, and is due tomorrow
+ * unless changed, since Home shows a task only once it is due. A meeting is offered at every stage of a page that logs
+ * them at one: a buyer can agree to meet while the stage's page still hides the log.
  */
-export function DealFollowUp({ dealId, companyId, sections, context }: { dealId: string; companyId?: string | null; sections: PageSpec; context: Context }) {
+export function DealFollowUp({ dealId, companyId, sections, page, context }: { dealId: string; companyId?: string | null; sections: PageSpec; page: PageSpec; context: Context }) {
   const { mine: permissions } = useViewerSnapshot();
   // Kept with the draft, so a quick view reopened on an open form still offers the people.
   const [opened, setOpened] = useRecordDraft(`follow-up:${dealId}-opened`, false);
   const people = useCompanyPeople(opened ? companyId : null);
-  const logsTasks = sections.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
-    (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === "task" && !offer.disabled)));
-  if (!logsTasks || permissions?.preview || !permissions?.objects.task?.create) return null;
+  const logs = (kind: "task" | "meeting", within: PageSpec) => Boolean(permissions?.objects[kind]?.create) && within.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
+    (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === kind && !offer.disabled)));
+  const controls = [
+    ...(logs("task", sections) ? [{ kind: "task" as const, label: "Follow up", disabled: false }] : []),
+    ...(logs("meeting", page) ? [{ kind: "meeting" as const, label: "Plan meeting", disabled: false }] : []),
+  ];
+  if (!controls.length || permissions?.preview) return null;
   return (
     <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people}
-      composer={{ draftKey: `follow-up:${dealId}`, controls: [{ kind: "task", label: "Follow up", disabled: false }], due: tomorrow, onOpen: () => setOpened(true) }} />
+      composer={{ draftKey: `follow-up:${dealId}`, controls, due: tomorrow, onOpen: () => setOpened(true) }} />
   );
 }
 

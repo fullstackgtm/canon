@@ -13,7 +13,9 @@ import { hiddenFields, may, type Access } from "./lib/access";
 import { finishReply, waitingNotices, waitingReplies } from "./lib/buyerReplies";
 import { splitExtension } from "./lib/dialer/telnyx";
 import type { ReplyClass } from "./lib/email/replies";
+import { nextMeetings } from "./lib/meetings";
 import { accessFor } from "./permissions";
+import type { ProjectedThrough, RegisterListRow } from "./lib/objects/listSpec";
 import type { RecordClient } from "./lib/recordClient";
 import { callerClient, requireCaller } from "./records";
 
@@ -34,7 +36,11 @@ export type HomeReply = WaitingReply & {
   phone: string | null;
   /** Open deals they are on, else their company's. */
   deals: Array<{ id: string; name: string }>;
+  /** When the next meeting planned with them starts. */
+  meetingAt: number | null;
 };
+/** `projectedThrough` is what `meetingAt` includes, null when no meeting was read. */
+export type HomeReplies = { rows: HomeReply[]; projectedThrough: ProjectedThrough | null };
 
 /** One entry per person, as their latest reply reads. In a "view as" preview, the member previewed's, like the bell. */
 async function waitingFor(ctx: QueryCtx, user: Doc<"users"> | null): Promise<WaitingReply[]> {
@@ -64,7 +70,7 @@ export const waiting = query({
 async function seenNow(client: RecordClient, access: Access, orgId: string, contactIds: string[]) {
   const contacts = await rowsById(client, orgId, "contact", contactIds);
   const companies = may(access, "account", "read")
-    ? await rowsById(client, orgId, "account", [...contacts.values()].flatMap((c) => c.accountId ?? [])) : new Map<string, never>();
+    ? await rowsById(client, orgId, "account", [...contacts.values()].flatMap((c) => c.accountId ?? [])) : new Map<string, RegisterListRow>();
   const companyOf = (contactId: string) => companies.get(contacts.get(contactId)?.accountId ?? "");
   return { contacts, companyOf };
 }
@@ -97,6 +103,20 @@ export const toldOf = internalQuery({
   },
 });
 
+/** The open deals the person is on that the caller sees (`own`), else their company's. */
+export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; access: Access }, contactId: string | null, company: RegisterListRow | undefined): Promise<{ own: boolean; deals: Array<{ id: string; name: string }> }> {
+  const none = { own: false, deals: [] };
+  if (!may(caller.access, "deal", "read")) return none;
+  const orgId = caller.orgId as Id<"organizations">;
+  const own = contactId ? (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId, access: caller.access })).filter((d) => d.outcome === "open") : [];
+  if (own.length) return { own: true, deals: own.map((d) => ({ id: d.streamId, name: d.name })) };
+  if (!company || hiddenFields(caller.access, "deal").includes("companyId")) return none;
+  const domain = company.values.domain;
+  return { own: false, deals: (await ctx.runQuery(internal.deals.forCompanyAdmitted, {
+    orgId, companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof domain === "string" && domain ? { domain } : {}), access: caller.access,
+  })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ id: d.streamId as string, name: d.name }])) };
+}
+
 export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => waitingFor(ctx, await getCurrentUser(ctx)) });
 
 /** What Home says of a person it lists, as the caller may see it. */
@@ -113,8 +133,6 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   const client = callerClient(ctx, caller);
   const { contacts, companyOf } = await seenNow(client, caller.access, orgId, contactIds);
   const seen = contactIds.filter((id) => contacts.has(id)).slice(0, PEOPLE_MAX);
-  const readsDeals = may(caller.access, "deal", "read");
-  const byCompany = readsDeals && !hiddenFields(caller.access, "deal").includes("companyId");
   const textOf = (contactId: string, field: string) => { const x = contacts.get(contactId)!.values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
   const phones = seen.map((id) => textOf(id, "phone"));
   // The same check as the rest of Home's call list (callList.forHome).
@@ -123,17 +141,13 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   });
   return new Map(await Promise.all(seen.map(async (contactId, i): Promise<[string, HomePerson]> => {
     const company = companyOf(contactId);
-    const own = readsDeals ? (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId, access: caller.access })).filter((d) => d.outcome === "open") : [];
-    const domain = company?.values.domain;
-    const theirs = own.length || !byCompany || !company ? [] : (await ctx.runQuery(internal.deals.forCompanyAdmitted, {
-      orgId, companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof domain === "string" && domain ? { domain } : {}), access: caller.access,
-    })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ streamId: d.streamId as string, name: d.name }]));
+    const { own, deals } = await openDealsOf(ctx, caller, contactId, company);
     return [contactId, {
       person: { name: contacts.get(contactId)!.title || "This person", title: textOf(contactId, "title") },
       company: company ? { id: company.id, name: company.title || company.id } : null,
       phone: phones[i] && !calls[i].voice.blocked ? phones[i] : null,
-      deals: [...own, ...theirs].slice(0, DEALS_MAX).map((d) => ({ id: d.streamId, name: d.name })),
-      onDeals: own.map((d) => d.streamId),
+      deals: deals.slice(0, DEALS_MAX),
+      onDeals: own ? deals.map((d) => d.id) : [],
       email: textOf(contactId, "email"),
     }];
   })));
@@ -142,14 +156,15 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
 export const forHome = action({
   /** One person's, for their page. */
   args: { contactId: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<HomeReply[]> => {
+  handler: async (ctx, args): Promise<HomeReplies> => {
     const caller = await requireCaller(ctx, { read: true });
     const rows = (await ctx.runQuery(internal.buyerReplies.waitingInFull, {})).filter((r: WaitingReply) => !args.contactId || r.contactId === args.contactId);
     const people = await homePeople(ctx, caller, rows.map((r) => r.contactId));
-    return rows.flatMap((r) => {
+    const { next: meetings, projectedThrough } = await nextMeetings(callerClient(ctx, caller), caller.access, caller.orgId, [...people.keys()], Date.now());
+    return { projectedThrough, rows: rows.flatMap((r) => {
       const p = people.get(r.contactId);
-      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, deals: p.deals }] : [];
-    });
+      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
+    }) };
   },
 });
 

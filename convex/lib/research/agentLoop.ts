@@ -73,7 +73,7 @@ export const MAX_TRACE_STEPS = 40;
 export const RUN_CAP = 100;
 /** Accounts researched at once, and the most one account may take (a run's time ceiling comes from these). */
 export const RESEARCH_CONCURRENCY = 4;
-/** Accounts per page of a run: pages run one after another. */
+/** Accounts per page of a run. The next page is read once a worker is free, so no page waits for the slowest record of the one before. */
 export const RESEARCH_PAGE = 10;
 export class PiEffectError extends Error {}
 

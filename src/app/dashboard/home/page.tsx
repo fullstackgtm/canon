@@ -17,6 +17,7 @@ import { MyTasks } from "@/components/tasks/my-tasks";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { CallList } from "./call-list";
 import { DailyBriefs } from "./daily-briefs";
+import { Meetings } from "./meetings";
 import { useYourAccounts } from "./your-accounts";
 
 /** `needs`: what a role must be able to do for the shortcut to lead anywhere. */
@@ -56,6 +57,7 @@ export default function HomePage() {
     <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
+          {home && <Meetings />}
           {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
           {home && <HomeFindings />}
           <DailyImports />

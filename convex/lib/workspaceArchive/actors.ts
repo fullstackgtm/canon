@@ -459,7 +459,6 @@ export const CENSUS: readonly Mechanism[] = [
  */
 export const QUIET: Readonly<Record<string, string>> = {
   "internal.canon.repairDealCreationDates": "rebuilds deal creation dates from stored CRM data without emitting record changes",
-  "internal.audiences.refreshSummaries": "recomputes audience counts",
   "internal.operatorDashboards.refreshEdits": "Canon's operator dashboard",
   "internal.marketSize.warm": "market sizes shared by every workspace",
   "internal.integrations.endStaleSyncs": "ends sync runs that outlived their action",

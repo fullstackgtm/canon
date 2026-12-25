@@ -27,6 +27,7 @@ import type { ListBatchItem } from "./lib/recordClient";
 import { lowestThrough } from "./lib/collections";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
+import { linkPlanned } from "./lib/calendar/links";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
 import { may, type Access } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
@@ -138,6 +139,13 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, a
     }
     const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
     if (result.status === "applied" || result.status === "proposed") await attachTargets(ctx, user, result.streamId, targets.map((t) => t.id));
+    const { startAt, outcome } = args.values;
+    const people = targets.filter((t) => t.object === "contact").map((t) => t.id);
+    // Planned, as meetingState has it: a role that can't set the outcome plans one too.
+    const planned = outcome === "scheduled" || (!outcome && typeof startAt === "number" && startAt > Date.now());
+    if (args.object === "meeting" && result.status === "applied" && planned && typeof startAt === "number" && people.length) {
+      await linkPlanned(ctx, user.orgId, user._id, result.streamId, startAt, people);
+    }
     return result;
   }
 }

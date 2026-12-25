@@ -13,6 +13,7 @@ import { settleAfterCommit } from "./associations";
 import { agentClientOf } from "./lib";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { phoneHref, splitExtension } from "./lib/dialer/telnyx";
+import { nextMeetings } from "./lib/meetings";
 import { noticeRecipient, writeNotice } from "./lib/notifications";
 import type { ContactRow } from "./lib/recordContract";
 import { partyOwnerOf, partyRegisterId } from "./objects";
@@ -96,6 +97,8 @@ export type StartAccount = {
   id: string; name: string; domain: string;
   /** Who to start with there: someone with a number that may be called, else someone who may be emailed, else anyone. */
   person: { id: string; name: string; title: string | null; phone: string | null; canEmail: boolean } | null;
+  /** When the next meeting planned with that person starts. */
+  meetingAt: number | null;
 };
 export type AccountsToStart = { rows: StartAccount[]; total: number };
 
@@ -118,24 +121,23 @@ export const toStart = action({
     const purpose = await agentClientOf(ctx) ? "automated_outreach" as const : "manual_action" as const;
     const check = (identifiers: Array<{ phone?: string; email?: string }>) =>
       ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose, identifiers });
-    return {
-      total,
-      rows: await Promise.all(rows.map(async (row, i) => {
-        const base = { id: row.id, name: row.name || row.domain, domain: row.domain };
-        const first = <K extends "phone" | "email">(k: K, ok: (value: string) => boolean) => people[i]!.filter((p) => p[k] && ok(p[k])).slice(0, 50);
-        const phones = first("phone", (n) => phoneHref(n) !== null);
-        const emails = first("email", () => true);
-        const [byPhone, byEmail] = await Promise.all([
-          phones.length ? check(phones.map((p) => ({ phone: splitExtension(p.phone!).main }))) : [],
-          emails.length ? check(emails.map((p) => ({ email: p.email! }))) : [],
-        ]);
-        const callable = new Set(phones.filter((_, j) => !byPhone[j]!.voice.blocked).map((p) => p.id));
-        const mailable = new Set(emails.filter((_, j) => !byEmail[j]!.email.blocked).map((p) => p.id));
-        const person = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]![0];
-        return { ...base, person: person ? {
-          id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.has(person.id) ? person.phone! : null, canEmail: mailable.has(person.id),
-        } : null };
-      })),
-    };
+    const listed = await Promise.all(rows.map(async (row, i) => {
+      const base = { id: row.id, name: row.name || row.domain, domain: row.domain };
+      const first = <K extends "phone" | "email">(k: K, ok: (value: string) => boolean) => people[i]!.filter((p) => p[k] && ok(p[k])).slice(0, 50);
+      const phones = first("phone", (n) => phoneHref(n) !== null);
+      const emails = first("email", () => true);
+      const [byPhone, byEmail] = await Promise.all([
+        phones.length ? check(phones.map((p) => ({ phone: splitExtension(p.phone!).main }))) : [],
+        emails.length ? check(emails.map((p) => ({ email: p.email! }))) : [],
+      ]);
+      const callable = new Set(phones.filter((_, j) => !byPhone[j]!.voice.blocked).map((p) => p.id));
+      const mailable = new Set(emails.filter((_, j) => !byEmail[j]!.email.blocked).map((p) => p.id));
+      const person = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]![0];
+      return { ...base, person: person ? {
+        id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.has(person.id) ? person.phone! : null, canEmail: mailable.has(person.id),
+      } : null };
+    }));
+    const { next } = await nextMeetings(client, caller.access, caller.orgId, listed.flatMap((row) => (row.person ? [row.person.id] : [])), Date.now());
+    return { total, rows: listed.map((row) => ({ ...row, meetingAt: (row.person && next.get(row.person.id)) ?? null })) };
   },
 });

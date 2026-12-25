@@ -2,12 +2,10 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "convex/react";
 import { Check, Phone } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { HomeReply } from "../../../convex/buyerReplies";
 import { REPLY_CLASS_LABEL } from "../../../convex/lib/email/replies";
-import { DealCreateDialog, type DealCreated } from "@/components/records/deal-create";
 import { PhoneLink } from "@/components/records/fields";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { RecordLink } from "@/components/records/record-context";
@@ -21,10 +19,13 @@ import type { ViewerClient } from "@/lib/viewer-session";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LogActivity } from "./log-activity";
+import { meetingTime } from "./meeting-plan";
+import { NewDeal } from "./new-deal";
 import { tomorrow } from "./signals-ui";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
-export const LOG = [{ kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
+/** What a listed buyer's row logs. */
+export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
 
 /** Where Answer, and Email on Home, land on the person's page: the message box, open, on the reply if one waits (compose-email.tsx). */
 export const ANSWER_HASH = "#answer";
@@ -70,20 +71,9 @@ export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () =>
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const names = useObjectLabels();
-  const description = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
-  const [creating, setCreating] = useState(false);
   const { person, company, deals } = row;
   const deal = (names("deal")?.label ?? "Deal").toLowerCase();
   const optedOut = row.class === "unsubscribe";
-  const mayCreate = Boolean(description?.canCreate && description.writable && !mine.preview);
-
-  const setsCompany = Boolean(description?.fields.some((f) => f.apiName === "companyId") && !description.readOnlyFields.includes("companyId"));
-
-  function created({ streamId }: DealCreated) {
-    setCreating(false);
-    void viewerToast(session).success(`Created the ${deal}`, { description: <Link className="underline" href={recordHref("deal", streamId)}>Open</Link> });
-    void reload();
-  }
 
   return (
     <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
@@ -100,17 +90,16 @@ export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () =>
         <p className="break-words text-xs text-muted-foreground">
           In {row.inbox}{deals.length > 0 && <> · <OpenDeals deals={deals} /></>}
         </p>
+        {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
         {!optedOut && <div className="flex flex-wrap items-start gap-2 pt-1">
           <Link className="view-action" href={recordHref("contact", row.contactId) + ANSWER_HASH}>Answer</Link>
           {deals.length > 0
             ? <Link className="view-action" href={recordHref("deal", deals[0].id)}>Open {deal}</Link>
-            : mayCreate && <button type="button" className="view-action" onClick={() => setCreating(true)}>New {deal}</button>}
+            : <NewDeal person={{ id: row.contactId, name: person.name }} company={company} onCreated={() => void reload()} />}
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
             composer={{ draftKey: `reply:${row.contactId}`, controls: LOG, due: tomorrow }} />
         </div>}
-        {creating && description && <DealCreateDialog desc={description} open company={company && setsCompany ? { id: company.id, title: company.name } : undefined}
-          buyer={{ id: row.contactId, title: person.name }} onClose={() => setCreating(false)} onCreated={created} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
         {row.phone && !optedOut && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">

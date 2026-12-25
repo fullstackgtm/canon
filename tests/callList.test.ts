@@ -10,7 +10,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const NOW = Date.UTC(2026, 11, 24, 18);
 const DAY = 86_400_000;
 const TODAY = "2026-12-24";
-const deal = (id: string, extra: Partial<CallFacts> = {}): CallFacts => ({ id, amount: null, currency: "USD", probability: 0.5, notes: [], task: null, lastContactAt: null, triedAt: null, noNumber: false, doNotCall: false, ...extra });
+const deal = (id: string, extra: Partial<CallFacts> = {}): CallFacts => ({ id, amount: null, currency: "USD", probability: 0.5, notes: [], task: null, lastContactAt: null, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false, ...extra });
 
 test("a note asks for a call only in its own words, and never when it says not to", () => {
   for (const note of ["Wants call before Friday", "Met at the show. Asked for a quick call.", "Please call Dana", "Call back", "Decision by Friday"]) assert.ok(asksForCall(note), note);
@@ -23,6 +23,7 @@ test("calls come due follow-ups first, then notes that ask, then value for the s
     deal("blocked", { amount: 9e6, doNotCall: true }),
     deal("planned", { amount: 8e6, task: { subject: "Call", dueDate: "2026-12-29" } }),
     deal("spoke-today", { amount: 7e6, lastContactAt: NOW }),
+    deal("meeting-ahead", { amount: 6e6, notes: [{ text: "Wants call before Friday", at: NOW - 1000 }], meetingAt: NOW + DAY }),
     deal("bare"),
     deal("due-no-number", { noNumber: true, task: { subject: "Call", dueDate: TODAY } }),
     deal("no-number", { amount: 9e6, noNumber: true }),
@@ -35,7 +36,7 @@ test("calls come due follow-ups first, then notes that ask, then value for the s
   ], TODAY, NOW);
   assert.deepEqual(ranked.map((r) => [r.id, r.reason]), [
     ["due", "due"], ["asked-again", "asked"], ["asked", "asked"], ["likely", "value"], ["large", "value"], ["answered", "value"], ["bare", "none"],
-    ["planned", "handled"], ["spoke-today", "handled"], ["due-no-number", "due"], ["no-number", "value"], ["blocked", "blocked"],
+    ["planned", "handled"], ["spoke-today", "handled"], ["meeting-ahead", "handled"], ["due-no-number", "due"], ["no-number", "value"], ["blocked", "blocked"],
   ]);
   assert.equal(ranked.find((r) => r.id === "bare")!.quote, null);
 });
@@ -57,8 +58,8 @@ async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
   const { M, runQuery } = await load(options);
   return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
 }
-async function load({ rules = [], doNotCall = [], calls = [], deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
+async function load({ rules = [], doNotCall = [], calls = [], meetings = [], deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -69,11 +70,13 @@ async function load({ rules = [], doNotCall = [], calls = [], deals = [{ id: "sm
   const rows: Record<string, Array<{ id: string; values: Values }>> = {
     deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", values: { isClosed: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
     call: calls.map((values, i) => ({ id: `call${i}`, title: "", status: "active", values })),
+    meeting: meetings.map((values, i) => ({ id: `meeting${i}`, title: "", status: "active", createdAt: 1, values })),
   };
   // One link field answers, as the service's filter does.
   const page = (object: string, filter: ReadonlyArray<{ field: string; op: string; value?: unknown }> = []) => {
     const link = filter.find((f) => f.op === "in");
-    const kept = (rows[object] ?? []).filter((r) => !link || (link.value as unknown[]).includes(r.values[link.field]));
+    const start = object === "meeting" && filter.find((f) => f.field === "startAt");
+    const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(r.values[link.field])));
     return { rows: kept, total: kept.length, nextCursor: null, projectedThrough: {} };
   };
   const fake = createFakeRecordClient({ store });
@@ -140,6 +143,19 @@ test("accounts to start are the member's own alone, with no number or address th
 test("a call nobody answered is not a contact", async () => {
   const reason = async (outcome: string) => (await home({ calls: [{ dealId: "big", callAt: Date.now(), outcome }] })).rows.find((r) => r.id === "big")!.reason;
   assert.deepEqual([await reason("no_answer"), await reason("left_voicemail"), await reason("scheduled"), await reason("connected")], ["value", "value", "value", "handled"]);
+});
+
+test("a planned meeting is not contact until someone says it happened, and one ahead takes the buyer off the calls", async () => {
+  const big = async (startAt: number, outcome: string | null) => {
+    const row = (await home({ meetings: [{ dealId: "big", startAt, outcome }] })).rows.find((r) => r.id === "big")! as Home["rows"][number] & { meeting: { at: number } | null };
+    return [row.reason, row.lastContact !== null, row.meeting !== null];
+  };
+  const [past, ahead] = [Date.now() - DAY, Date.now() + DAY];
+  for (const outcome of ["scheduled", "no_show", "rescheduled", "canceled"]) assert.deepEqual(await big(past, outcome), ["value", false, false], String(outcome));
+  // A CRM often gives a past meeting no outcome.
+  for (const outcome of ["completed", null]) assert.deepEqual(await big(past, outcome), ["handled", true, false], String(outcome));
+  assert.deepEqual(await big(ahead, "scheduled"), ["handled", false, true]);
+  assert.deepEqual(await big(ahead, "canceled"), ["value", false, false]);
 });
 
 test("deals already handled don't hide the one still waiting", async () => {

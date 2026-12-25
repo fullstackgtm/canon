@@ -10,6 +10,7 @@ import { hiringSalesFinding } from "./lib/signals/hiring";
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v } from "convex/values";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -23,6 +24,8 @@ import { promoteContacts } from "./lib/recordPromotion";
 import type { Access } from "./lib/access";
 import { filterValidator, runScopeOf, type ContactScope } from "./lib/scopeValidators";
 import { runtimeExtractor, factualModel } from "./lib/research/factualExtraction";
+import { recordPool, type PoolState } from "./lib/research/recordPool";
+import { watchRun } from "./lib/research/watch";
 import { estimateRun, recordsAffordable, type RunEstimate } from "./lib/research/runPlan";
 import { MICRO } from "./lib/creditPacks";
 import { JEV_INFER_MIN, PROBE_SIZE, inferredEvidence, inferredValue, jevGrounded, jevQuestionFor, jevReadOf, jevStateFor, pickSample, type JevRead, type ProbeStatus, type ProbeVerdict } from "./lib/research/probe";
@@ -62,13 +65,14 @@ const POOL_PAGE = 50;
 const POOL_PAGES = 20;
 /** Most a Google search through treg may cost; above it treg refuses rather than reach a pricier provider. */
 export const GOOGLE_MAX_USD = 0.002;
-/** Jev requests a probe page makes at once. */
-const JEV_CONCURRENCY = 8;
 const CONCURRENCY = RESEARCH_CONCURRENCY;
-/** Reschedule well inside the 10-minute action limit. */
-const SLICE_MS = 4 * 60_000;
-// ACCOUNT_MS (agentLoop.ts) caps one account's research. With PAGE accounts over CONCURRENCY workers
-// (3 waves), a page started just before SLICE_MS still ends well inside Convex's 10-minute action limit.
+/**
+ * A slice takes another page only if its records, and those still going, would be done by now at the latest, each at its
+ * ACCOUNT_MS cap: well inside Convex's 10-minute action limit. Then the next slice goes on.
+ */
+const SLICE_END_MS = 8.5 * 60_000;
+/** A rate-limited Jev read can hold a record past its cap; by now every record is cut off, so the slice can still save. */
+const SLICE_CUT_MS = 9 * 60_000;
 
 const direct = (url: string) =>
   publicHttpGet(url, {
@@ -118,18 +122,24 @@ function isHomepage(url: string): boolean {
  * Run `work` with an abort signal that fires after `ms`, and reject then. The
  * signal cancels in-flight model requests and stops further rounds, so
  * abandoned research doesn't keep spending. The account counts as an error
- * and a later run retries it.
+ * and a later run retries it. `stopped` ends it early the same way.
  */
-export function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>, stopped?: AbortSignal): Promise<T> {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let end: (error: unknown) => void;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+    end = (error) => {
       controller.abort();
-      reject(new Error(`Timed out after ${ms / 1000}s`));
-    }, ms);
+      reject(error);
+    };
   });
-  return Promise.race([work(controller.signal), deadline]).finally(() => clearTimeout(timer));
+  const timer = setTimeout(() => end(new Error(`Timed out after ${ms / 1000}s`)), ms);
+  const stop = () => end(stopped!.reason);
+  stopped?.addEventListener("abort", stop, { once: true });
+  return Promise.race([work(controller.signal), deadline]).finally(() => {
+    clearTimeout(timer);
+    stopped?.removeEventListener("abort", stop);
+  });
 }
 
 /** Google results through treg for workspace `ws`, or undefined where paid calls are off or treg isn't configured. */
@@ -140,18 +150,6 @@ export function googleSearch(ws: string): ((q: string) => Promise<SerpRow[]>) | 
     token: tregToken, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "research_search" },
     maxCostUsd: GOOGLE_MAX_USD, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 20_000,
   })).body);
-}
-
-async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  }));
-  return out;
 }
 
 export const runSlice = internalAction({
@@ -177,6 +175,12 @@ async function stoppedForStanding(ctx: ActionCtx, loaded: { run: { _id: Id<"rese
 
 /** One record a run researches: an account, or a contact with the company they work at. */
 type Target = { id: string; label: string; subject: Subject; profileUrl?: string };
+
+/** What researching one record came to (its trace and, for a probe, its sample row). */
+type Outcome = { status: ProbeStatus; value?: string | number | boolean; quote?: string; sourceUrl?: string; reason?: string; jev?: JevRead; inferred?: boolean };
+/** What a save adds to a run's counts. */
+type Counts = Required<FunctionArgs<typeof internal.researchAgents.landRecords>["add"]>;
+type JobRows = FunctionReturnType<typeof internal.signals.jobsFor>[number];
 
 type Batch = {
   todo: Target[];
@@ -217,8 +221,8 @@ async function scopeBatch(
 }
 
 /** The next accounts a scheduled refresh re-asks: the field's oldest accepted answers (researchAgents.staleBatch), read back from the record service. */
-async function staleBatch(ctx: ActionCtx, client: Client, orgId: Id<"organizations">, runId: Id<"researchRuns">, remaining: number): Promise<Batch> {
-  const found = await ctx.runQuery(internal.researchAgents.staleBatch, { runId, numItems: Math.min(PAGE, remaining) });
+async function staleBatch(ctx: ActionCtx, client: Client, orgId: Id<"organizations">, runId: Id<"researchRuns">, remaining: number, cursor: string | undefined): Promise<Batch> {
+  const found = await ctx.runQuery(internal.researchAgents.staleBatch, { runId, numItems: Math.min(PAGE, remaining), cursor: cursor ?? null });
   const todo: Target[] = [];
   const entityOf = new Map<string, Id<"canonEntities">>();
   for (const e of found.entities) {
@@ -293,8 +297,8 @@ export async function contactScopeBatch(ctx: ActionCtx, client: Client, a: Scope
   return contactBatch(ctx, client, { ...a, ids: page.rows.map((r) => r.id), nextCursor: page.nextCursor });
 }
 
-async function contactStaleBatch(ctx: ActionCtx, client: Client, a: Scoped & { runId: Id<"researchRuns"> }): Promise<Batch> {
-  const found = await ctx.runQuery(internal.researchAgents.staleBatch, { runId: a.runId, numItems: Math.min(PAGE, a.remaining) });
+async function contactStaleBatch(ctx: ActionCtx, client: Client, a: Scoped & { runId: Id<"researchRuns">; cursor: string | undefined }): Promise<Batch> {
+  const found = await ctx.runQuery(internal.researchAgents.staleBatch, { runId: a.runId, numItems: Math.min(PAGE, a.remaining), cursor: a.cursor ?? null });
   const batch = await contactBatch(ctx, client, {
     ...a, ids: found.entities.map((e) => e.recordId), nextCursor: found.nextCursor, entityOf: new Map(found.entities.map((e) => [e.recordId, e.entityId])),
   });
@@ -418,171 +422,185 @@ async function slice(ctx: ActionCtx, runId: Id<"researchRuns">): Promise<null> {
     }
   }
 
+  const jevQuestion = jevQuestionFor(spec);
+  const jevKey = !fromJobs && integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
+  const traced = isFactualField(spec) ? { model: factualModel(model), promptVersion: factualPromptVersion() } : { model, promptVersion: PROMPT_VERSION };
+
+  type Page = Batch & { jobs: Map<string, JobRows> | null; adds: Array<Partial<Counts>> };
+  /** One finished record, as landRecords takes it, with the pages it read and what it adds to the run's counts. */
+  type Finished = { record: FunctionArgs<typeof internal.researchAgents.landRecords>["records"][number]; pages: FetchedPage[]; add: Partial<Counts> };
+
+  /** What one record's research, or its Jev read, may take. */
+  const allowed = () => Math.max(0, Math.min(ACCOUNT_MS, started + SLICE_CUT_MS - Date.now()));
+  const research = async (row: Target, page: Page, stopped: AbortSignal): Promise<Finished> => {
+    const entityId = page.entityOf.get(row.id)!;
+    // Collected outside the record's deadline, so one that times out keeps how far it got.
+    const steps: TraceStep[] = [];
+    let calls = 0;
+    const counted = () => { calls++; };
+    const onStep = (s: TraceStep) => { if (steps.length < MAX_TRACE_STEPS) steps.push(s.kind === "read" ? { ...s, url: s.url.slice(0, 500) } : s); };
+    const t0 = Date.now();
+    let ms = 0;
+    const trace = (o: Outcome) => ({ ...o, recordId: row.id, label: row.label.slice(0, 300), steps, ms, calls, ...traced });
+    let r: Awaited<ReturnType<typeof researchCompany>>;
+    if (page.jobs) {
+      const j = page.jobs.get(row.subject.domain);
+      r = { finding: hiringSalesFinding(j?.board ?? null, j?.rows ?? [], Date.now()), pages: [], calls: 0, searches: [] };
+    } else {
+      try {
+        r = await withDeadline(allowed(), async (signal) =>
+          researchCompany(spec, row.subject, { fetchPage, call: callWith(signal, counted), ...(isFactualField(spec) ? { extract: runtimeExtractor({ signal, chargeBeforeDispatch: counted }) } : {}), search: searchWith(signal, counted), signal, seedPages: await profilePages(ctx, run.orgId, row.profileUrl), onStep }), stopped);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.warn(`research: ${row.label} failed: ${reason}`);
+        ms = Date.now() - t0;
+        return { record: { trace: trace({ status: "error", reason: reason.slice(0, 200) }) }, pages: [], add: { errors: 1 } };
+      }
+      ms = Date.now() - t0;
+    }
+    const add: Partial<Counts> = { done: 1, pagesRead: r.pages.length, llmCalls: r.calls };
+    const f: Finding = r.finding;
+    const answer = (value: string | number | boolean, evidence: string, confidence: number) => ({ entityType: agent.entityType, entityId, attribute, value, evidence, confidence });
+    // Later runs skip for now a record that had no answer and, in a refresh, every one asked (an unchanged answer adds no fact).
+    if (f.status === "answered" && f.value === null) return { record: refresh ? { attempted: entityId } : {}, pages: r.pages, add: { ...add, unknown: 1 } }; // never: an answer has a value
+    const outcome: Outcome = f.status === "answered"
+      ? { status: "answered", value: f.value!, quote: f.quote.slice(0, 300), sourceUrl: f.sourceUrl.slice(0, 500) }
+      : { status: f.status, reason: f.reason.slice(0, 200) };
+
+    // A classify or yes/no field asks Jev for its read of a record no page answered, from what was read
+    // (a probe asks for every record, for the distribution). A confident read is proposed as the answer
+    // with what Jev read as its evidence; the write gate still decides, as for a quoted answer.
+    if (jevQuestion && jevKey && (probe || f.status !== "answered") && jevGrounded(row.subject, r.pages)) {
+      try {
+        const res = await withDeadline(allowed(), () => jevSystemOne(jevKey, jevStateFor(row.subject, r.pages), { field: jevQuestion }), stopped);
+        if (res.answers.field) outcome.jev = jevReadOf(res.answers.field);
+      } catch (error) {
+        console.warn(`research: jev read of ${row.label} failed: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    if (f.status === "answered") {
+      return { record: { trace: trace(outcome), fact: answer(f.value!, evidenceText(f), f.confidence), ...(refresh ? { attempted: entityId } : {}) }, pages: r.pages, add: { ...add, answered: 1 } };
+    }
+    const inferred = outcome.jev && outcome.jev.confidence >= JEV_INFER_MIN ? inferredValue(spec, outcome.jev.choice) : null;
+    if (outcome.jev && inferred !== null) {
+      outcome.inferred = true;
+      return {
+        record: { trace: trace(outcome), fact: answer(inferred, inferredEvidence(row.subject, r.pages, outcome.jev), outcome.jev.confidence), read: outcome.jev.confidence, attempted: entityId },
+        pages: r.pages, add: { ...add, inferred: 1 },
+      };
+    }
+    return { record: { trace: trace(outcome), attempted: entityId }, pages: r.pages, add: { ...add, ...(f.status === "unknown" ? { unknown: 1 } : { noEvidence: 1 }) } };
+  };
+
+  const work = async (row: Target, page: Page, stopped: AbortSignal) => {
+    const result = await research(row, page, stopped);
+    page.adds.push(result.add);
+    return result;
+  };
+
+  // What the run reads from: a page at a time, from its cursor. The run's own cursor moves only past pages wholly saved.
   let cursor = run.cursor;
-  for (;;) {
-    const current = await ctx.runQuery(internal.researchAgents.getRun, { runId });
-    if (!current || current.run.status !== "running" || await stoppedForStanding(ctx, current)) return null;
-    const remaining = current.run.planned - current.run.done - current.run.errors;
-    if (remaining <= 0) break;
-    // A page researches only the records both what is left of the run's cap (a refresh has none) and the
-    // workspace's balance pay for; the hold below re-checks the balance against concurrent spending.
-    const byCap = !billed || current.run.capMicro === undefined ? remaining : recordsAffordable(current.run.capMicro, current.run.spentMicro ?? 0);
-    const byBalance = billed ? recordsAffordable((await ctx.runQuery(internal.credits.balanceOf, { orgId: run.orgId })).spendableMicro, 0) : remaining;
-    if (byCap <= 0 || byBalance <= 0) {
-      await ctx.runMutation(internal.researchAgents.stopForCredits, { runId, reason: byCap <= 0 ? "cap" : "credits" });
-      return null;
+  let listEnded = false;
+  let taken = run.done + run.errors;
+  /** Why no page follows, when it isn't the end of the list: this run is over, or the next slice goes on. */
+  let after: "over" | "next slice" | "planned" | undefined;
+  const nextPage = async (pool: PoolState): Promise<Page | null | false> => {
+    if (listEnded) return null;
+    for (;;) {
+      if (Date.now() - started + Math.ceil((pool.running + PAGE) / CONCURRENCY) * ACCOUNT_MS > SLICE_END_MS) return (after = "next slice", null);
+      const unsaved = pool.unsaved();
+      const current = await ctx.runQuery(internal.researchAgents.getRun, { runId });
+      if (!current || current.run.status !== "running" || await stoppedForStanding(ctx, current)) return (after = "over", false);
+      // A run its watch would stop takes no more until the pages before are whole, and the watch has judged them.
+      if (unsaved && !probe && watchRun({ ...current.run, inferred: current.run.inferred ?? 0 })) {
+        if (!(await pool.saved())) return null;
+        continue;
+      }
+      const remaining = current.run.planned - taken;
+      if (remaining <= 0) return (after = "planned", null);
+      // A page researches only the records both what is left of the run's cap (a refresh has none) and the
+      // workspace's balance pay for; landRecords charges against both again as it saves.
+      let affordable = remaining;
+      if (billed) {
+        const byCap = current.run.capMicro === undefined ? remaining : recordsAffordable(current.run.capMicro, current.run.spentMicro ?? 0);
+        const byBalance = recordsAffordable((await ctx.runQuery(internal.credits.balanceOf, { orgId: run.orgId })).spendableMicro, 0);
+        affordable = Math.min(byCap, byBalance);
+        // Close to the end of either: what the records still going cost decides how many more fit.
+        if (unsaved && affordable < unsaved + PAGE) {
+          if (!(await pool.saved())) return null;
+          continue;
+        }
+        if (affordable <= 0) {
+          await ctx.runMutation(internal.researchAgents.stopForCredits, { runId, reason: byCap <= 0 ? "cap" : "credits" });
+          return (after = "over", null);
+        }
+      }
+      const scoped = { orgId: run.orgId, agentId: agent._id, attribute, remaining: Math.min(remaining, affordable), ...(refresh && run.staleBefore !== undefined ? { staleBefore: run.staleBefore } : {}) };
+      const batch = probe
+        ? await sampleBatch(client, ws, contacts, current.run.sample ?? [], cursor, scoped.remaining)
+        : !scope
+        ? (contacts ? await contactStaleBatch(ctx, client, { ...scoped, runId, cursor }) : await staleBatch(ctx, client, run.orgId, runId, scoped.remaining, cursor))
+        : (scope.entity === "contact"
+          ? await contactScopeBatch(ctx, client, { ...scoped, scope: scope.scope, cursor })
+          : await scopeBatch(ctx, client, { ...scoped, filter: scope.filter, cursor }));
+      cursor = batch.nextCursor ?? undefined;
+      listEnded = !batch.nextCursor;
+      taken += batch.todo.length;
+      const jobs = fromJobs ? new Map((await ctx.runQuery(internal.signals.jobsFor, { orgId: run.orgId, domains: batch.todo.map((t) => t.subject.domain) })).map((j) => [j.domain, j])) : null;
+      return { ...batch, jobs, adds: [] };
     }
-    const affordable = Math.min(byCap, byBalance);
-    const scoped = { orgId: run.orgId, agentId: agent._id, attribute, remaining: Math.min(remaining, affordable), ...(refresh && run.staleBefore !== undefined ? { staleBefore: run.staleBefore } : {}) };
-    const { todo, entityOf, skipped, nextCursor } = probe
-      ? await sampleBatch(client, ws, contacts, current.run.sample ?? [], cursor, scoped.remaining)
-      : !scope
-      ? (contacts ? await contactStaleBatch(ctx, client, { ...scoped, runId }) : await staleBatch(ctx, client, run.orgId, runId, scoped.remaining))
-      : (scope.entity === "contact"
-        ? await contactScopeBatch(ctx, client, { ...scoped, scope: scope.scope, cursor })
-        : await scopeBatch(ctx, client, { ...scoped, filter: scope.filter, cursor }));
+  };
 
-    // Nothing is held: progressRun charges the page's answers as it records them, so research that finds nothing,
-    // or a page that is stopped or crashes, never touches the balance.
-    const ref = `research:${runId}:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      // A record's steps are collected outside its deadline, so one that times out keeps how far it got.
-      const steps = todo.map((): TraceStep[] => []);
-      const ms = todo.map(() => 0);
-      const calls = todo.map(() => 0);
-      const jobs = fromJobs ? new Map((await ctx.runQuery(internal.signals.jobsFor, { orgId: run.orgId, domains: todo.map((t) => t.subject.domain) })).map((j) => [j.domain, j])) : null;
-      const results = await pool(todo.map((row, i) => ({ row, i })), CONCURRENCY, async ({ row, i }) => {
-        if (jobs) {
-          const j = jobs.get(row.subject.domain);
-          const answered: Awaited<ReturnType<typeof researchCompany>> = { finding: hiringSalesFinding(j?.board ?? null, j?.rows ?? [], Date.now()), pages: [], calls: 0, searches: [] };
-          return answered;
-        }
-        const t0 = Date.now();
-        const counted = () => { calls[i]++; };
-        const onStep = (s: TraceStep) => { if (steps[i].length < MAX_TRACE_STEPS) steps[i].push(s.kind === "read" ? { ...s, url: s.url.slice(0, 500) } : s); };
-        try {
-          return await withDeadline(ACCOUNT_MS, async (signal) =>
-            researchCompany(spec, row.subject, { fetchPage, call: callWith(signal, counted), ...(isFactualField(spec) ? { extract: runtimeExtractor({ signal, chargeBeforeDispatch: counted }) } : {}), search: searchWith(signal, counted), signal, seedPages: await profilePages(ctx, run.orgId, row.profileUrl), onStep }));
-        } catch (error) {
-          console.warn(`research: ${row.label} failed: ${error instanceof Error ? error.message : error}`);
-          return { error: error instanceof Error ? error.message : String(error) };
-        } finally {
-          ms[i] = Date.now() - t0;
-        }
-      });
+  let batchId: Id<"patchPlans"> | undefined;
+  // Saves add to one charge a day until a page finishes. Then it is reported, and the next save starts another, so a
+  // charge never grows while it is being reported.
+  let charge = "";
+  let charges = new Set<string>();
+  const chargeRef = () => {
+    charge ||= Math.random().toString(36).slice(2, 10);
+    const ref = `research:${runId}:${Math.floor(Date.now() / 86_400_000)}-${charge}`;
+    charges.add(ref);
+    return ref;
+  };
+  // Scheduled, so the slice never waits for Metronome; meterRun tries again itself.
+  const meter = async () => {
+    if (!charges.size) return;
+    const refs = [...charges];
+    charge = "";
+    charges = new Set();
+    await ctx.scheduler.runAfter(0, internal.credits.meterRun, { spender: { researchRunId: runId }, provider: "research", refs });
+  };
+  // The counts of the pages wholly saved, which the watch judges: records of a later page wait for theirs.
+  const whole = { done: run.done, answered: run.answered, inferred: run.inferred ?? 0, errors: run.errors };
+  const save = async (results: Finished[], finished: Page[]): Promise<boolean> => {
+    const add: Counts = { done: 0, skipped: finished.reduce((n, p) => n + p.skipped, 0), answered: 0, unknown: 0, noEvidence: 0, inferred: 0, errors: 0, pagesRead: 0, llmCalls: 0 };
+    for (const r of results) for (const [k, n] of Object.entries(r.add)) add[k as keyof Counts] += n;
+    for (const n of finished.flatMap((p) => p.adds)) for (const k of Object.keys(whole) as Array<keyof typeof whole>) whole[k] += n[k] ?? 0;
+    // A few pages of text fit in the save itself; more go ahead of it.
+    const batches = saveBatches(results.flatMap((r) => r.pages));
+    const pages = batches.pop() ?? [];
+    for (const batch of batches) await ctx.runMutation(internal.researchAgents.savePages, { orgId: run.orgId, pages: batch, runId });
+    // Nothing was held: the save charges its answers as it records them, so research that finds nothing, or is
+    // stopped or crashes, never touches the balance.
+    const landed = await ctx.runMutation(internal.researchAgents.landRecords, {
+      runId, records: results.map((r) => r.record), pages, add,
+      ...(finished.length ? { place: finished.at(-1)!.nextCursor, whole } : {}),
+      ...(billed && results.length ? { chargeRef: chargeRef() } : {}),
+      ...(batchId ? { into: batchId } : {}),
+    });
+    batchId = landed.batch ?? batchId;
+    if (finished.length) await meter();
+    return landed.state === "running";
+  };
 
-      const add = { done: 0, skipped, answered: 0, unknown: 0, noEvidence: 0, inferred: 0, errors: 0, pagesRead: 0, llmCalls: 0 };
-      const pages: FetchedPage[] = [];
-      // Accounts later runs skip for now: those answered with nothing and, in a refresh, every account asked (an unchanged answer adds no fact).
-      const unanswered: Array<Id<"canonEntities">> = [];
-      const facts: Array<{ entityType: "account" | "contact"; entityId: string; attribute: string; value: string | number | boolean; evidence: string; confidence: number }> = [];
-      // Per fact: Jev's read when the answer is its inference, null for a quoted answer.
-      const reads: Array<number | null> = [];
-      // Every record's outcome: its trace, and for a probe its sample row (lib/research/probe.ts).
-      const outcomes: Array<{ recordId: string; status: ProbeStatus; value?: string | number | boolean; quote?: string; sourceUrl?: string; reason?: string; jev?: JevRead; inferred?: boolean }> = [];
-      todo.forEach((row, i) => {
-        const r = results[i];
-        if ("error" in r) {
-          add.errors++;
-          outcomes.push({ recordId: row.id, status: "error", reason: r.error.slice(0, 200) });
-          return;
-        }
-        add.done++;
-        if (refresh) unanswered.push(entityOf.get(row.id)!);
-        add.pagesRead += r.pages.length;
-        add.llmCalls += r.calls;
-        pages.push(...r.pages);
-        const f: Finding = r.finding;
-        if (f.status === "answered") {
-          if (f.value === null) return void add.unknown++; // never: an answer has a value
-          add.answered++;
-          facts.push({ entityType: agent.entityType, entityId: entityOf.get(row.id)!, attribute, value: f.value, evidence: evidenceText(f), confidence: f.confidence });
-          reads.push(null);
-          outcomes.push({ recordId: row.id, status: "answered", value: f.value, quote: f.quote.slice(0, 300), sourceUrl: f.sourceUrl.slice(0, 500) });
-        } else {
-          if (f.status === "unknown") add.unknown++;
-          else add.noEvidence++;
-          if (!refresh) unanswered.push(entityOf.get(row.id)!);
-          outcomes.push({ recordId: row.id, status: f.status, reason: f.reason.slice(0, 200) });
-        }
-      });
-
-      // A classify or yes/no field asks Jev for its read of a record no page answered, from what was read
-      // (a probe asks for every record, for the distribution). A confident read is proposed as the answer
-      // with what Jev read as its evidence; the write gate still decides, as for a quoted answer.
-      const jevQuestion = jevQuestionFor(spec);
-      const jevKey = !fromJobs && integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
-      if (jevQuestion && jevKey) {
-        await pool(todo.map((row, i) => ({ row, r: results[i] })), JEV_CONCURRENCY, async ({ row, r }) => {
-          const o = outcomes.find((x) => x.recordId === row.id);
-          if ("error" in r || !o || (!probe && o.status === "answered") || !jevGrounded(row.subject, r.pages)) return;
-          try {
-            const res = await jevSystemOne(jevKey, jevStateFor(row.subject, r.pages), { field: jevQuestion });
-            if (res.answers.field) o.jev = jevReadOf(res.answers.field);
-          } catch (error) {
-            console.warn(`research: jev read of ${row.label} failed: ${error instanceof Error ? error.message : error}`);
-          }
-        });
-        todo.forEach((row, i) => {
-          const r = results[i];
-          const o = outcomes.find((x) => x.recordId === row.id);
-          if ("error" in r || !o?.jev || (o.status !== "unknown" && o.status !== "no_evidence") || o.jev.confidence < JEV_INFER_MIN) return;
-          const value = inferredValue(spec, o.jev.choice);
-          if (value === null) return;
-          facts.push({ entityType: agent.entityType, entityId: entityOf.get(row.id)!, attribute, value, evidence: inferredEvidence(row.subject, r.pages, o.jev), confidence: o.jev.confidence });
-          reads.push(o.jev.confidence);
-          if (o.status === "unknown") add.unknown--;
-          else add.noEvidence--;
-          add.inferred++;
-          o.inferred = true;
-        });
-      }
-
-      for (const batch of saveBatches(pages)) {
-        await ctx.runMutation(internal.researchAgents.savePages, { orgId: run.orgId, pages: batch });
-      }
-      if (unanswered.length) await ctx.runMutation(internal.researchAgents.recordAttempts, { runId, entityIds: unanswered });
-      if (facts.length) {
-        const res = await ctx.runMutation(internal.researchAgents.submitAnswers, { runId, facts, admitted: todo.map((t) => t.id), ...(reads.some((r) => r !== null) ? { reads } : {}) });
-        if (!res) return null; // stopped or deleted while researching: nothing lands
-        for (const rej of res.rejected) {
-          const row = todo.find((t) => entityOf.get(t.id) === facts[rej.index]?.entityId);
-          const o = row && outcomes.find((x) => x.recordId === row.id);
-          if (o) Object.assign(o, { status: "rejected", reason: rej.reason.slice(0, 200) });
-        }
-      }
-
-      cursor = nextCursor ?? undefined;
-      const finished = !nextCursor;
-      const state = await ctx.runMutation(internal.researchAgents.progressRun, {
-        runId,
-        set: { ...(cursor ? { cursor } : {}), ...(finished ? { status: "done" as const } : {}) },
-        ...(finished ? { listEnded: true } : {}),
-        add,
-        // Only an answer costs a credit: a quoted one or Jev's inference, that the write gate took. Unknowns,
-        // errors and rejected answers are free (Ryan, 2026-10-13).
-        ...(billed && todo.length ? { chargeRef: ref, charged: outcomes.filter((o) => o.status !== "rejected" && (o.status === "answered" || o.inferred)).length } : {}),
-        traces: todo.flatMap((row, i) => {
-          const o = outcomes.find((x) => x.recordId === row.id);
-          return o ? [{ ...o, label: row.label.slice(0, 300), steps: steps[i], ms: ms[i], calls: calls[i], model: isFactualField(spec) ? factualModel(model) : model, promptVersion: isFactualField(spec) ? factualPromptVersion() : PROMPT_VERSION }] : [];
-        }),
-      });
-      if (state === "stopped") return null;
-    } finally {
-      if (billed && todo.length) {
-        await ctx.runAction(internal.credits.meterRun, { spender: { researchRunId: runId }, provider: "research" })
-          .catch(async (error) => {
-            console.warn(`research: Metronome report failed, retried in a minute: ${error instanceof Error ? error.message.slice(0, 160) : error}`);
-            await ctx.scheduler.runAfter(60_000, internal.credits.meterRun, { spender: { researchRunId: runId }, provider: "research" });
-          });
-      }
-    }
-    if (Date.now() - started > SLICE_MS) {
-      await ctx.scheduler.runAfter(0, internal.researchAgentActions.runSlice, { runId });
-      return null;
-    }
+  try {
+    if (!(await recordPool<Page, Target, Finished>({ lanes: CONCURRENCY, saveMax: PAGE, next: nextPage, items: (p) => p.todo, work, save }))) return null;
+  } finally {
+    // What was charged since the last whole page.
+    await meter();
   }
-  await ctx.runMutation(internal.researchAgents.progressRun, { runId, set: { status: "done" } });
+  if (after === "next slice") await ctx.scheduler.runAfter(0, internal.researchAgentActions.runSlice, { runId });
+  else if (after === "planned") await ctx.runMutation(internal.researchAgents.progressRun, { runId, set: { status: "done" } });
   return null;
 }
 

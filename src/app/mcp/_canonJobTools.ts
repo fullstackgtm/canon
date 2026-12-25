@@ -311,7 +311,7 @@ export const canonJobTools: CanonTool[] = [
       used_in: q(api.audiences.usedIn, "{ audienceId }: in-force uses and bounded history"),
       remove: dangerous(m(api.audiences.remove, "{ audienceId }: permanently delete an audience and hand-added membership; refuses in-force uses; keeps history")),
       campaigns: readAction(api.audienceActions.campaigns, "{ provider? }"),
-      preview: readAction(api.audienceActions.preview, "{ audienceId, campaignId?, provider? }"),
+      preview: readAction(api.audienceActions.preview, "{ audienceId, campaignId?, provider? } -> { total, withEmail, customVariables, computedAt, push (with a campaignId) }: counted now, as you see it"),
       push: dangerous(a(api.audienceActions.push, "{ audienceId, campaignId, expectToSend: number (the preview's count), provider? }", ({ sent, rejected, unconfirmed }) =>
         unconfirmed ? `the campaign took ${unconfirmed} contacts without saying which, so none of that batch is recorded as sent; look at the campaign before pushing again` : !sent && rejected ? `the campaign rejected all ${rejected} contacts` : null)),
       export_csv: a(api.audienceActions.exportCsv, "{ audienceId }", ran),

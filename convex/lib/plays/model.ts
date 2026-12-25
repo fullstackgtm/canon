@@ -73,6 +73,10 @@ export function touchesFromLog(contactId: string | null, log: readonly Observati
   return out;
 }
 
+/** The outcomes that say a meeting did not take place, so nobody spoke. */
+const DID_NOT_HAPPEN = new Set(["no_show", "canceled", "rescheduled"]);
+export const didNotHappen = (outcome: string | null | undefined) => typeof outcome === "string" && DID_NOT_HAPPEN.has(outcome);
+
 /** The parts of an activity a touch reads (lib/activities.ts). */
 export type ActivityLike = { kind: string; at: number; subject?: string | null; title?: string; outcome?: string | null; targets?: ReadonlyArray<{ object: string; id: string }> };
 
@@ -85,6 +89,8 @@ export function touchesFromActivities(activities: readonly ActivityLike[], membe
   for (const a of activities) {
     // A meeting scheduled ahead hasn't happened yet.
     if ((a.kind !== "call" && a.kind !== "meeting") || a.at > now) continue;
+    // Nor has one the buyer missed, or that was moved or called off.
+    if (a.kind === "meeting" && didNotHappen(a.outcome)) continue;
     const who = (a.targets ?? []).filter((t) => t.object === "contact" && memberIds.has(t.id)).map((t) => t.id);
     const summary = a.kind === "call" ? `Call${a.subject ? `: ${a.subject}` : ""}${a.outcome ? ` (${a.outcome})` : ""}` : `Meeting${a.title ? `: ${a.title}` : ""}`;
     const touch = { channel: a.kind as Channel, direction: (a.kind === "meeting" ? "both" : "out") as Touch["direction"], at: a.at, summary };
