@@ -4,7 +4,7 @@
  */
 import type { AccountsFilter, MarketDimension, MarketFacetsResponse, MarketFilter } from "./recordContract.ts";
 import { parseQuery } from "../../modules/kernel/icpQuery.ts";
-import { icpGeosToCountries } from "./researchPipeline.ts";
+import { icpGeosToCountries } from "../../modules/kernel/icpGeography.ts";
 import { industryFilterKeys } from "../../modules/kernel/industries.ts";
 
 export const MARKET_DIMENSIONS: readonly MarketDimension[] = ["industry", "country", "region", "sizeBand"];

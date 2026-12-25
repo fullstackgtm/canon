@@ -1,4 +1,4 @@
-import { normalizeDomain } from "./researchPipeline.ts";
+import { normalizeDomain } from "./publicDomain.ts";
 
 /**
  * The workspace's own company domain: what suggested ICPs and audiences start

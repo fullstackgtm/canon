@@ -9,6 +9,7 @@ import { SuggestedPrompt, useDealRecordId, usePromptSuggestions } from "./sugges
 import { useCustomizeMode } from "./customize-mode";
 import { getErrorMessage } from "@/lib/utils";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage";
+import { parseRecipe } from "../../../recipes/md/parse";
 import { useReferenceImages } from "./use-reference-images";
 import { SCOPE_TIERS, scopeTierAvailable, scopeTierLabel, scopedAskQuestion, suggestScopeTier, type ScopeRecord, type ScopeTier } from "./scope-tier";
 import { openAskCanon } from "@/lib/open-ask-canon";
@@ -60,7 +61,7 @@ export function WorkflowTray() {
       ...(dealId ? { dealId } : {}),
       ...(images.length ? { images, ...(target ? { currentTarget: target } : {}) } : {}),
     }), (plan) => {
-      ctx.setWorkflow(plan);
+      ctx.setWorkflow(plan, plan.targets.flatMap((t) => (parseRecipe(t.markdown).recipe.workspacePages ?? []).filter((p) => p.slug === t.target)));
       attachments.clear();
     }, failed);
   }

@@ -42,6 +42,7 @@ export type RecipeId = (typeof RECIPE_IDS)[number];
 
 export { PAGE_OBJECTS, PLAY_COMPONENTS, RECORD_COMPONENTS, PARTY_COMPONENTS, PAGE_COMPONENTS, COMPONENTS, PARTS } from "./blocks.ts";
 export type { PageObject, PlayComponent, RecordComponent, PartyComponent, PageComponent, ComponentOf } from "./blocks.ts";
+export { shows } from "./catalog.ts";
 import { componentsOf, pageKind, type PageObject, type PageComponent } from "./blocks.ts";
 export const isComponentOf = (object: string, component: string): component is PageComponent => (componentsOf(pageKind(object)) as readonly string[]).includes(component);
 /**
@@ -83,14 +84,6 @@ export const PAGE_KEYS = { deal: "dealPage", account: "accountPage", contact: "c
 /** A recipe's page for `object`, empty when it lays out none. */
 export type WorkspacePage = { slug: string; title: string; icon?: string; nav: "main" | "hidden"; sections: PageSpec };
 export const pageOf = (recipe: Partial<Pick<RecipeDefinition, (typeof PAGE_KEYS)[PageObject] | "workspacePages">>, object: string): PageSpec => !Object.hasOwn(PAGE_KEYS, object) ? recipe.workspacePages?.find((p) => p.slug === object)?.sections ?? [] : recipe[PAGE_KEYS[object as PageObject]] ?? [];
-
-/** Whether a section shows at `stage`. Before the stage is known (or with no plays), only `stage` lists hide it. */
-export function shows(section: Pick<PageSection, "when">, stage: DealStage | null): boolean {
-  const w = section.when;
-  if (!w) return true;
-  if (w.stage && !(stage !== null && w.stage.includes(stage))) return false;
-  return !(w.notStage && stage !== null && w.notStage.includes(stage));
-}
 
 export const isFieldsSection = (s: PageSection): s is FieldsSection => s.component === "fields";
 

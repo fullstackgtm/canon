@@ -1,4 +1,3 @@
-import type { ListPage, PageKind } from "./blocks.ts";
 /**
  * The actions a deal, account or contact page can offer (docs/recipes.md, "Actions"). A recipe's ```action block names
  * one of these by its `runs:` id and gives it a label, a place in its section and the conditions it shows and runs
@@ -8,12 +7,12 @@ import type { ListPage, PageKind } from "./blocks.ts";
  * the same table.
  */
 import { DEAL_STAGES, ITEM_KINDS, PLAY_CHANNELS, type DealStage } from "../convex/lib/plays/model.ts";
-import { shows, type PageComponent, type PageSpec } from "./kernel.ts";
-import { isListPage, KERNEL_ACTIONS, PANELS } from "./blocks.ts";
+import type { PageComponent, PageSpec } from "./kernel.ts";
+import { isListPage, KERNEL_ACTIONS, PANELS, shows, type ListPage, type PageKind } from "./catalog.ts";
 import { holds, parseCondition, type Condition, type Context, type Scope, type VarType } from "./conditions.ts";
 
 /** A part of a section with actions of its own, and the section it sits in. */
-export { PANELS } from "./blocks.ts";
+export { PANELS } from "./catalog.ts";
 export type Panel = keyof typeof PANELS;
 /** Where an action sits on a page: a section's component, or a panel. The draft panel also opens from a person's row in fanOut. */
 export type Host = PageComponent | Panel;
@@ -108,7 +107,7 @@ export type KernelAction = {
   after?: string;
 };
 
-export { KERNEL_ACTIONS } from "./blocks.ts";
+export { KERNEL_ACTIONS } from "./catalog.ts";
 
 export type ActionId = keyof typeof KERNEL_ACTIONS;
 export const ACTION_IDS = Object.keys(KERNEL_ACTIONS) as ActionId[];

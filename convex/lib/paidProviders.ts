@@ -10,7 +10,7 @@
  * at ~25x its catalog price) are deliberately absent.
  */
 import { icpToQuickEnrich } from "./quickenrich.ts";
-import { icpGeosToCountries } from "./researchPipeline.ts";
+import { icpGeosToCountries } from "../../modules/kernel/icpGeography.ts";
 import { normDomain } from "./peopleSources.ts";
 import { specToIcp, type Market, type Persona } from "./addRecords.ts";
 

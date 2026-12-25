@@ -9,7 +9,8 @@
  */
 import { canonDepartments, specToIcp } from "./addRecords.ts";
 import type { IcpGate } from "./recordContract.ts";
-import { icpGeosToCountries, icpIndustryTerms, icpToWeights } from "./researchPipeline.ts";
+import { icpGeosToCountries } from "../../modules/kernel/icpGeography.ts";
+import { icpIndustryTerms, icpToWeights } from "./icpWeights.ts";
 import type { IcpExclude, IcpSpec } from "../../modules/kernel/icpSpec.ts";
 import { DEPARTMENT, SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import type { FitModel } from "../../recipes/models.ts";

@@ -2,12 +2,13 @@
 
 import { api } from "../../../convex/_generated/api";
 import { useOptionalQuery } from "@/lib/use-optional-query";
+import { HANDOVER_NOTICES } from "./nav";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 
 /** The viewer's unread notice that a teammate gave them accounts (convex/accountHandovers.ts). Undefined while it loads. */
 export function useHandover() {
-  const feed = useOptionalQuery(api.notifications.list, { module: "core:account-handover", limit: 20 });
+  const feed = useOptionalQuery(api.notifications.list, HANDOVER_NOTICES);
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
   if (feed === undefined) return undefined;

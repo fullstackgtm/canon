@@ -5,14 +5,15 @@ import type { ViewerSession } from "@/lib/viewer-session";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import dynamic from "next/dynamic";
+import { lazyPart, PartFailed } from "@/lib/lazy-part";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { inspectionHref, inspectionTarget, type RecordTarget } from "./record-target";
 import { announceRecordsSaved, RecordDraftContext, RecordInspectionContext } from "./record-context";
 
 // The dialog pulls in the whole record page (deal plays, module pages, the
 // generated recipes). Load it only when a record is inspected, so the
 // dashboard shell that mounts this provider on every route stays small.
-const RecordDialog = dynamic(() => import("./record-page").then((m) => m.RecordDialog), { ssr: false });
+const recordPart = lazyPart(() => import("./record-page"));
 
 type DraftOwner = { identity: ViewerSession; generation: number; store: Map<string, Map<string, unknown>> };
 
@@ -52,11 +53,15 @@ export function RecordInspection({ children }: { children: ReactNode }) {
   const recordKey = target ? JSON.stringify([target.object, target.id]) : "";
   let drafts = owner.store.get(recordKey);
   if (!drafts) owner.store.set(recordKey, drafts = new Map());
+  const { part: record, failed } = recordPart.usePart(target !== null);
   const context = useMemo(() => ({ target, open }), [target, open]);
   return <RecordInspectionContext.Provider value={context}>
     {children}
-    {target && <RecordDraftContext.Provider value={drafts}>
-      <RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves, objects, edits, provisional, moved) => announceRecordsSaved(session, saves, objects, edits, provisional, moved)} />
+    {target && record && <RecordDraftContext.Provider value={drafts}>
+      <record.RecordDialog key={`${owner.generation}:${recordKey}`} {...target} onClose={close} onSaved={(saves, objects, edits, provisional, moved) => announceRecordsSaved(session, saves, objects, edits, provisional, moved)} />
     </RecordDraftContext.Provider>}
+    {target && !record && failed && <Dialog open onOpenChange={(on) => { if (!on) close(); }}>
+      <DialogContent aria-describedby={undefined} className="rounded-none"><DialogTitle className="sr-only">Record</DialogTitle><PartFailed name="This record" /></DialogContent>
+    </Dialog>}
   </RecordInspectionContext.Provider>;
 }

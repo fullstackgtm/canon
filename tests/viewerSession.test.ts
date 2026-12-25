@@ -90,7 +90,7 @@ test("dashboard operations cannot import a raw Convex dispatcher or send a notic
     check(tree);
   }
   assert.deepEqual(imports.sort(), [
-    "components/shell/command-palette.tsx useConvex",
+    "components/shell/command-palette-results.tsx useConvex",
     "components/shell/viewer-gate.tsx useConvex",
     "components/shell/viewer-toaster.tsx sonner",
   ]);

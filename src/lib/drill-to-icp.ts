@@ -7,7 +7,7 @@
  * segments, Jev segments) are reported back.
  */
 import { canonIndustry, industryLabel } from "../../modules/kernel/industries.ts";
-import { icpGeosToIso } from "../../convex/lib/researchPipeline.ts";
+import { icpGeosToIso } from "../../modules/kernel/icpGeography.ts";
 import { emptySpec } from "../../convex/lib/icps.ts";
 import type { IcpSpec } from "../../modules/kernel/icpSpec.ts";
 import { NONE, REGION_OF_COUNTRY, SIZE_BANDS } from "../../modules/kernel/dimensions.ts";

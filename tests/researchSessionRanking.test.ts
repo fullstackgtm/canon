@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createFakeRecordClient, createMemoryRecordStore, fitUnderWeights } from "../convex/lib/recordClient.ts";
+import { fitUnderWeights } from "../convex/lib/fitWeights.ts";
+import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import { icpToWeights, runResearchPipeline } from "../convex/lib/researchPipeline.ts";
 import type { AccountInput, IcpWeights } from "../convex/lib/recordContract.ts";
 import type { Icp } from "../engine/src/icp.ts";

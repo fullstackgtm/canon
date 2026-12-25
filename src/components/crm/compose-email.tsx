@@ -24,7 +24,8 @@ import { ANSWER_HASH } from "./buyer-replies";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
 import { sentOn } from "./unanswered";
-import { offered, type Context, type PageAction } from "../../../recipes";
+import type { Context } from "../../../recipes";
+import { offered, type PageAction } from "../../../recipes/actions";
 
 const btn = "inline-flex items-center gap-1 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";

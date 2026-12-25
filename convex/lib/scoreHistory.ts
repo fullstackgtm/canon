@@ -8,7 +8,7 @@ import { v, type Infer } from "convex/values";
 import { heatScore, type HeatSignal } from "./signals/heat.ts";
 import type { HeatModel } from "../../recipes/models.ts";
 import type { LoggedObservation } from "./signals/observations";
-import { fitUnderWeights } from "./recordClient.ts";
+import { fitUnderWeights } from "./fitWeights.ts";
 import { gatedFit } from "./icpGates.ts";
 import type { IcpGate } from "./recordContract.ts";
 import type { FieldChange } from "./timeline";

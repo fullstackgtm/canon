@@ -1,9 +1,10 @@
 import { dashboardScriptTrial } from "./lib/nextSecurityConfig.ts";
 import { smokeBypassAllowed } from "./lib/smokeBypass.ts";
-import { runtimeAuthMode } from "./lib/authMode";
+import { runtimeAuthMode } from "./lib/authMode.ts";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { visitHeaders, visitFileHeaders } from "./lib/visitHeaders.ts";
+import { landOn } from "./lib/landOn.ts";
 import { isClerkContextOnlyPath, isPublicPath } from "./publicPaths.ts";
 
 const DEV_MODE = process.env.NODE_ENV !== "production" &&
@@ -46,21 +47,33 @@ export async function proxy(request: NextRequest) {
 
   if (runtimeAuthMode() === "convex") {
     const { convexAuthNextjsMiddleware, nextjsMiddlewareRedirect } = await import("@convex-dev/auth/nextjs/server");
+    let answer: NextResponse | null = null;
     const handler = convexAuthNextjsMiddleware(async (req, { convexAuth }) => {
       const path = req.nextUrl.pathname;
       if (isPublicPath(path) || isClerkContextOnlyPath(path)) return NextResponse.next();
-      if (await convexAuth.isAuthenticated()) return NextResponse.next();
-      if (path.startsWith("/api/")) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-      return nextjsMiddlewareRedirect(req, "/sign-in");
+      if (await convexAuth.isAuthenticated()) answer = await landOn(req, () => convexAuth.getToken());
+      else if (path.startsWith("/api/")) answer = NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+      else answer = nextjsMiddlewareRedirect(req, "/sign-in");
+      return NextResponse.next();
     }, { shouldHandleCode: (req) => req.nextUrl.pathname.startsWith("/sign-in") || req.nextUrl.pathname.startsWith("/sign-up") });
-    return handler(request, {} as any);
+    const response = await handler(request, {} as any);
+    // When it renews the session, or fails to, the library rebuilds the handler's answer as "carry on": a redirect shows
+    // a blank page and a 401 lets the request through. So they are sent from here, with the cookies it set or cleared.
+    for (const cookie of answer ? response?.headers.getSetCookie() ?? [] : []) answer!.headers.append("Set-Cookie", cookie);
+    return answer ?? response;
   }
 
   if (runtimeAuthMode() === "local") {
-    const [{ localAuthGate }, { sessionForToken }] = await Promise.all([import("./lib/localAuthGate.ts"), import("./lib/localAuth.ts")]);
-    return (await localAuthGate(request, sessionForToken)) ?? NextResponse.next();
+    const [{ localAuthGate }, { sessionForToken, mintLocalToken }] = await Promise.all([import("./lib/localAuthGate.ts"), import("./lib/localAuth.ts")]);
+    let session: Awaited<ReturnType<typeof sessionForToken>> = null;
+    const stopped = await localAuthGate(request, async (token) => (session = await sessionForToken(token)));
+    return stopped ?? (await landOn(request, async () => session && mintLocalToken(session))) ?? NextResponse.next();
   }
 
+  if (DEV_MODE && !isSmokeBypass) {
+    const landing = await landOn(request, "anonymous");
+    if (landing) return landing;
+  }
   if (DEV_MODE || isSmokeBypass || isPublicPath(request.nextUrl.pathname)) {
     return continueApp(request);
   }
@@ -74,7 +87,8 @@ export async function proxy(request: NextRequest) {
     // clients with the RFC 9728 401 + resource_metadata discovery hint.
     if (isClerkContextOnlyPath(req.nextUrl.pathname)) return;
     await auth.protect();
-    return continueApp(req);
+    const landing = await landOn(req, async () => (await import("./lib/serverSession.ts")).clerkWorkspaceToken(await auth()));
+    return landing ?? continueApp(req);
   });
 
   try {

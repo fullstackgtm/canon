@@ -73,6 +73,7 @@ export function OnboardingChecklist({
   collapsed?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
+  const [showPermissions, setShowPermissions] = useState(false);
   const session = useViewerSession();
   const toast = viewerToast(session);
 
@@ -199,9 +200,9 @@ export function OnboardingChecklist({
             </div>
           ))}
           {steps.some((step) => step.id === "connect_agent" && !step.done) && (
-            <details className="px-2 py-1 text-xs">
+            <details className="px-2 py-1 text-xs" onToggle={(e) => setShowPermissions(e.currentTarget.open)}>
               <summary className="cursor-pointer">What can my agent do?</summary>
-              <AgentPermissions />
+              {showPermissions && <AgentPermissions />}
             </details>
           )}
         </div>

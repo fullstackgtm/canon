@@ -23,7 +23,8 @@ import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem }
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
 import { RecordConversations } from "./conversations";
-import { offered, type Context, type PageAction, type PageSpec } from "../../../recipes";
+import type { Context, PageSpec } from "../../../recipes";
+import { offered, type PageAction } from "../../../recipes/actions";
 import { activityComposerOffers } from "../../../recipes/recordActivity";
 import { localDay } from "@/lib/my-tasks";
 import { Button } from "@/components/ui/button";
