@@ -47,7 +47,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         mark: "HS",
         summary: "Companies, contacts, deals and owners",
         description:
-          "Sync companies, contacts, deals and owners from HubSpot, or import the whole portal once. Canon only reads from HubSpot.",
+          "Sync companies, contacts, deals and owners from HubSpot, or import the whole portal once. Nothing is written to HubSpot unless someone approves it.",
         href: "/dashboard/integrations/hubspot",
       },
       {
@@ -55,9 +55,9 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         name: "Salesforce",
         logo: "/integrations/salesforce.svg",
         mark: "SF",
-        summary: "Accounts, contacts and opportunities, read-only",
+        summary: "Accounts, contacts and opportunities",
         description:
-          "Import Salesforce and keep CanonCRM in sync with it. The sync never writes to Salesforce; Canon fields manage what is written back.",
+          "Import Salesforce and keep CanonCRM in sync with it. Nothing is written to Salesforce unless someone approves it.",
         href: "/dashboard/integrations/salesforce",
       },
     ],

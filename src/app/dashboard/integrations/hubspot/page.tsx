@@ -1,6 +1,7 @@
 "use client";
 
 import { LoadingRows } from "@/components/dashboard";
+import { CrmBothWays } from "@/components/crm/crm-both-ways";
 import { CrmSyncPanel, CrmSyncRunsPanel, HubspotConnectPanel, useCrm, useStopped } from "../crm-panels";
 
 export default function HubspotPage() {
@@ -11,6 +12,7 @@ export default function HubspotPage() {
   return (
     <div>
       {stop && <HubspotConnectPanel since={stop.since} />}
+      <CrmBothWays provider="hubspot" />
       <CrmSyncPanel provider="hubspot" canDisconnect />
       <CrmSyncRunsPanel provider="hubspot" />
     </div>

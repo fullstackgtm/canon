@@ -6,6 +6,7 @@ import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { sfSync } from "@/components/salesforce-sync/data";
 import { Panel, formatTime } from "@/components/salesforce-sync/ui";
+import { CrmBothWays } from "@/components/crm/crm-both-ways";
 import { CrmSyncPanel, CrmSyncRunsPanel, SalesforceConnectPanel, useStopped } from "../crm-panels";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
@@ -67,6 +68,7 @@ export default function SalesforceConnectionPage() {
       </Panel>
       {connection !== undefined && (stop || !connection?.isActive) && <SalesforceConnectPanel since={connection?.isActive ? stop?.since : undefined} />}
 
+      {connection?.isActive && <CrmBothWays provider="salesforce" />}
       <CrmSyncPanel provider="salesforce" />
       <CrmSyncRunsPanel provider="salesforce" />
     </div>
