@@ -28,6 +28,7 @@ test("every contact reference has an automatic merge check or an explicit exclus
     "dealPlays", // Research batch. Actual play links are in dealPlayPeople and dealPlaySteps.
     "nightlyEmailAttempts", // Automated lookup, not a sent email.
     "companyPeopleRuns", // Automated fill output.
+    "notifications", // A waiting reply is read under its person's survivor (lib/buyerReplies.ts).
   ]);
   assert.deepEqual(tables.filter(t => !checked.has(t) && !excluded.has(t)), []);
 });

@@ -62,6 +62,8 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     "@/lib/viewer-toast": { viewerToast: () => ({}) },
     "@/components/dashboard": { ViewFrame: childrenOnly, LoadingRows: () => "Loading" },
     "./catalog": {},
+    "../../../convex/lib/email/replies": { REPLY_CLASS_LABEL: {} },
+    "@/components/records/record-target": {},
     "./suppressions-section": { SuppressionsSection: () => null },
     "./workspace-form": { fiscalYearLabel: () => "FY26", fiscalQuarterLabel: () => "Q4" },
     "@/components/reports/pacing-chart": {},

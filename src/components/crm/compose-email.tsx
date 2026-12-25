@@ -8,13 +8,16 @@ import { useQuery } from "convex/react";
 import { Copy, FileText, Loader2, Mail, Send, Sparkles } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import type { HomeReply } from "../../../convex/buyerReplies";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
+import { answerSubject } from "../../../convex/lib/email/replies";
 import { copyText } from "@/lib/clipboard";
 import { contactHref } from "@/lib/contact-href";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
+import { ANSWER_HASH } from "./buyer-replies";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailboxButtons } from "./link-mailbox";
 import { offered, type Context, type PageAction } from "../../../recipes";
@@ -25,12 +28,19 @@ const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";
 /** The hosted mailbox sign-in returns to this page with `?gmail=connected` or `failed` (emailActions.startConnect). */
 const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
 
+/** Home's Answer opens the person at this box, which sits below the details on a phone. */
+function arrive(box: HTMLElement | null) {
+  if (box && window.location.hash === ANSWER_HASH) box.scrollIntoView({ block: "center" });
+}
+
 /**
  * Write one email to the contact and send it from one of the user's linked Gmail accounts (emailActions.sendToContact), or
  * save it to that Gmail's drafts to finish there (emailActions.draftToContact), as the page offers each. A sent email
  * shows on the timeline. While the person has no address, or the user no mailbox, it says what to do about that here.
  */
-function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email" }: {
+function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting }: {
+  /** Their reply that waits for an answer. */
+  reply?: HomeReply;
   contactId: string; name: string; accountId: string | null; email: string | null;
   /** Whether the viewer may write the person's address, by a lookup or by hand. */
   mayFillEmail: boolean;
@@ -42,9 +52,13 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
   const [returned] = useState(returnedFromLink);
-  const [open, setOpen] = useState(returned !== null);
+  // Their reply waits for an answer: the message box is open on it, until the person closes the box or it is sent.
+  const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
+  const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
+  const open = opened ?? Boolean(reply);
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
-  const [subject, setSubject] = useState("");
+  const [typed, setSubject] = useState<string | null>(null);
+  const subject = typed ?? (reply ? answerSubject(reply.subject) : "");
   const [body, setBody] = useState("");
 
   useEffect(() => {
@@ -72,7 +86,7 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
     );
   }
   const accounts = mine.accounts.filter((a) => a.status === "ok");
-  const sender = accounts.find((a) => a._id === from) ?? accounts[0];
+  const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts[0];
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
   if (!offers.length) return null;
   // A mailbox that needs a new sign-in, or that stopped, can't send until it is linked again.
@@ -95,15 +109,15 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
     void run((client) => asDraft
       ? client.action(api.emailActions.draftToContact, args)
       : client.action(api.emailActions.sendToContact, args), () => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}. Their reply will show on this person's timeline.`);
-      setSubject("");
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}. When they reply, Canon tells you on Home.`);
+      setSubject(null);
       setBody("");
       setOpen(false);
     });
   }
 
   return (
-    <section className="border border-border bg-card p-4" data-testid="compose-email">
+    <section ref={arrive} id={ANSWER_HASH.slice(1)} className="border border-border bg-card p-4" data-testid="compose-email">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       {!sender ? (
         <div className="space-y-3 text-sm text-muted-foreground">

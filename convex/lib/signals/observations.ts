@@ -41,6 +41,9 @@ export const linkedinEventValidator = v.union(
   v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")) }),
 );
 
+/** A reply's class (lib/email/replies.ts ReplyClass). */
+export const replyClassValidator = v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"));
+
 export const emailEventValidator = v.union(
   v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
   // An email a CRM logged (a HubSpot import, CP12): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
@@ -56,7 +59,7 @@ export const emailEventValidator = v.union(
   v.object({
     kind: v.literal("received"), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
     reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
-    class: v.optional(v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"))),
+    class: v.optional(replyClassValidator),
     returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), inReplyTo: v.optional(v.string()),
   }),
   // An email conversation intake read (CI2), keyed `email:msg:<Message-ID>`: who and what, never the text, which stays

@@ -170,7 +170,7 @@ export const dealsOfContact = internalQuery({
       .take(EDGES_PER_RECORD_MAX);
     const rows = await Promise.all(edges.filter((e) => e.active).map(async (e) => {
       const deal = await dealOfStream(ctx, args.orgId, e.fromId);
-      return deal && sees(args.access, deal) ? [{ streamId: e.fromId, name: deal.name, stage: deal.stage ?? null, outcome: outcomeOf(deal), role: e.label as DealRole }] : [];
+      return deal && deal.archivedAt === undefined && sees(args.access, deal) ? [{ streamId: e.fromId, name: deal.name, stage: deal.stage ?? null, outcome: outcomeOf(deal), role: e.label as DealRole }] : [];
     }));
     return rows.flat();
   },

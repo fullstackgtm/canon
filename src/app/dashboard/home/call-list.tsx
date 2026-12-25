@@ -9,6 +9,7 @@ import type { CallList as Calls, CallRow } from "../../../../convex/callList";
 import { projectedPast } from "../../../../convex/lib/objects/views";
 import { LoadingRows } from "@/components/dashboard";
 import { IntegrationGate } from "@/components/integration-gate";
+import { BuyerReplies, LEAVES, RepliesFailed, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { tomorrow } from "@/components/crm/signals-ui";
 import { PhoneLink } from "@/components/records/fields";
@@ -32,14 +33,19 @@ const CATCH_UP_POLL_MS = 1_000;
 const LOG = [{ kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
 const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
 
-/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts). It needs no AI plan. */
+/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the buyers who replied (convex/buyerReplies.ts). It needs no AI plan. */
 export function CallList({ deals, people }: { deals?: string; people?: string }) {
   const { mine } = useViewerSnapshot();
   const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
   const seesDeals = reads("deal", "isClosed");
   const href = (seesDeals && deals) || people;
-  if (!href || (!seesDeals && !reads("contact", "phone"))) return null;
+  if (!href || (!seesDeals && !reads("contact", "phone"))) return <OnlyReplies key={mine.scope} />;
   return <OpenCalls key={mine.scope} href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} />;
+}
+
+/** Home for someone with no call list still says who replied. */
+function OnlyReplies() {
+  return <BuyerReplies replies={useReplies()} heading="They replied" />;
 }
 
 function OpenCalls({ href, people, object, seesDeals }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean }) {
@@ -78,12 +84,15 @@ function OpenCalls({ href, people, object, seesDeals }: { href: string; people?:
     return () => window.removeEventListener(TASKS_CHANGED, onTask);
   }, [session, load]);
 
-  if (!description?.readable || list === null) return null;
+  const replies = useReplies();
+  if (!description?.readable || list === null) return <BuyerReplies replies={replies} heading="They replied" />;
   const plural = description.pluralLabel.toLowerCase();
   const showsPeople = list?.of === "people" && object === "deal" && !!people;
   const stages = description.fields.find((f) => f.apiName === "stage");
   const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
-  const shown = list?.rows.slice(0, all ? undefined : FIRST) ?? [];
+  // Someone who replied is listed once, by their reply.
+  const calls = list?.rows.filter((row) => !replies.rows.some((r) => r.contactId === row.person?.id)) ?? [];
+  const shown = calls.slice(0, all ? undefined : FIRST);
   return (
     <section aria-label="Who to call first" className="min-w-0">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -98,21 +107,27 @@ function OpenCalls({ href, people, object, seesDeals }: { href: string; people?:
           <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
         </div>
       )}
-      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length ? (
-        <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
-      ) : (
+      <RepliesFailed replies={replies} />
+      {(replies.rows.length > 0 || calls.length > 0) && (
         <>
           <p className="mb-2 text-xs text-muted-foreground">
-            {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
-              : "Follow-ups due and notes that ask for a call come first, then the largest amount for its stage. Ones with no number to call come after."}
-            {list.whose === "everyone" && ` These are everyone’s you can see.`}
-            {list.partial && ` Ranked from ${list.ranked} of them.`}
+            {replies.rows.length > 0 && `Buyers who replied come first, and stay ${LEAVES}. `}
+            {list && calls.length > 0 && <>
+              {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
+                : `${replies.rows.length ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${replies.rows.length ? "" : " come first"}, then the largest amount for its stage. Ones with no number to call come after.`}
+              {list.whose === "everyone" && ` These are everyone’s you can see.`}
+              {list.partial && ` Ranked from ${list.ranked} of them.`}
+            </>}
           </p>
           <ol className="divide-y divide-border border border-border">
-            {shown.map((row, i) => <Row key={row.id} row={row} place={i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
+            {replies.rows.map((row, i) => <ReplyRow key={row.contactId} row={row} place={i + 1} reload={replies.reload} />)}
+            {shown.map((row, i) => <Row key={row.id} row={row} place={replies.rows.length + i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
           </ol>
-          {list.rows.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {list.rows.length - shown.length} more</button>}
+          {calls.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {calls.length - shown.length} more</button>}
         </>
+      )}
+      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !replies.rows.length && (
+        <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
       )}
     </section>
   );

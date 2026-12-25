@@ -14,6 +14,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Activity, ActivityObject } from "../../../convex/lib/activities";
 import { projectedPast } from "../../../convex/lib/objects/views";
+import { REPLY_CLASS_LABEL, type ReplyClass } from "../../../convex/lib/email/replies";
 import type { LinkedinEvent } from "../../../convex/lib/signals/observations";
 import type { MessageText } from "../../../convex/lib/conversations/store";
 import { GROWTH_KINDS, GROWTH_LABEL, type GrowthKind } from "../../../convex/lib/signals/growth";
@@ -31,6 +32,13 @@ import { useScopedQuery } from "@/lib/use-scoped-query";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { safeInternalPath } from "@/lib/safeUrl";
+
+/** What a received email turned out to be, when Canon could tell: a bounce, an out of office, or a reply's class. */
+export function receivedAs(got: { reply?: string; class?: ReplyClass; hardBounce?: boolean; bounceStatus?: string; returnOn?: string }): string | null {
+  if (got.reply === "bounce") return `${got.hardBounce === false ? "Delivery delayed" : "Bounced"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`;
+  if (got.reply === "auto_reply") return `Out of office${got.returnOn ? ` until ${day(Date.parse(`${got.returnOn}T12:00:00Z`))}` : ""}`;
+  return got.class ? REPLY_CLASS_LABEL[got.class] : null;
+}
 
 const TONE: Record<string, string> = { burning: "text-orange-600", warm: "text-amber-600", cool: "text-muted-foreground" };
 const LABEL: Record<string, string> = { burning: "Burning", warm: "Warm", cool: "Cool" };
@@ -182,9 +190,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       const got = item.event.kind === "received" ? item.event : null;
       const via = item.event.kind === "sent" && item.event.via;
       const member = item.event.userId && userName(item.event.userId);
-      const what = got?.reply === "bounce" ? `${got.hardBounce === false ? "Delivery delayed" : "Bounced"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`
-        : got?.reply === "auto_reply" ? `Out of office${got.returnOn ? ` until ${day(Date.parse(`${got.returnOn}T12:00:00Z`))}` : ""}`
-        : got?.class ? REPLY_CLASS_LABEL[got.class] : null;
+      const what = got && receivedAs(got);
       return (
         <>
           <span className="font-medium">{item.event.kind === "received" || (item.event.kind === "logged" && item.event.direction === "inbound") || (item.event.kind === "message" && item.event.direction === "in") ? "Email received" : "Email sent"}: {item.event.subject || "(no subject)"}</span>
@@ -222,9 +228,6 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
     }
   }
 }
-
-/** A reply's class as the timeline names it (lib/email/replies.ts). */
-const REPLY_CLASS_LABEL: Record<string, string> = { interested: "Interested", not_now: "Not now", not_interested: "Not interested", unsubscribe: "Asked to unsubscribe" };
 
 /** The record whose timeline is shown, so an activity can name the other records it was about. */
 const TimelineRecord = createContext("");

@@ -20,6 +20,8 @@ import { appendObservations } from "./observations";
 import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
+import { answerReplies, tellReply } from "./lib/buyerReplies";
+import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
 
@@ -210,6 +212,7 @@ export const finishSend = internalMutation({
     }
     await ctx.db.patch(send._id, { state: "sent", ...(args.providerId ? { providerId: args.providerId } : {}) });
     await markOnboardingStep(ctx, send.orgId, "send_email");
+    await answerReplies(ctx, send);
     const account = await ctx.db.get(send.accountId);
     await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
       observedAt: Date.now(),
@@ -236,18 +239,20 @@ export const byUnipileId = internalQuery({
  * class), an auto-reply (with the day they're back) or a bounce notice for their address. An interested reply is a
  * hot lead too; only a real reply wakes the contact's deal plays. No text is kept here (CI2): conversation intake
  * keeps it for an inbox whose owner turned it on, behind the owner's permission check. An email intake already put
- * on the timeline (`email:msg:<id>`) is not logged again; its reply still wakes the plays.
+ * on the timeline (`email:msg:<id>`) is not logged again; its reply still wakes the plays. The inbox's owner is told of
+ * a reply once (lib/buyerReplies.ts), also when a teammate's inbox logged the same message first.
  */
 export const logReceived = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"), contactId: v.string(), from: v.string(), to: v.string(), subject: v.string(), messageId: v.string(), at: v.number(),
     body: v.optional(v.string()), reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
-    class: v.optional(v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"))),
+    class: v.optional(replyClassValidator),
     returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), inReplyTo: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
       .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", args.orgId).eq("subject.contactId", args.contactId).eq("body.key", key)).first();
+    if ((args.reply ?? "reply") === "reply") await tellReply(ctx, args);
     const key = emailReceivedKey(args.messageId);
     if (await logged(key)) return false;
     const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, ...detail } = args;

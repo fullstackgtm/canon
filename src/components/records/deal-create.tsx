@@ -27,28 +27,29 @@ const firstStage = (pipelines: Pipelines | undefined, index: number) => pipeline
 const scalar = (value: CellValue | undefined) => (Array.isArray(value) ? null : value ?? null);
 const text = (value: CellValue | undefined) => (typeof value === "string" ? value : undefined);
 
-/** New deal: its required fields, a pipeline, one of that pipeline's stages, and optionally its company (`company` prefills it). */
-export function DealCreateDialog({ desc, open, company: prefill, onClose, onCreated }: {
+/** New deal: its required fields, a pipeline, one of that pipeline's stages, and optionally its company and buyer (`company` and `buyer` prefill them). */
+export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPrefill, onClose, onCreated }: {
   desc: ObjectDescription;
   open: boolean;
   company?: PickedRecord;
+  buyer?: PickedRecord;
   onClose: () => void;
   onCreated: (created: DealCreated) => void;
 }) {
   const formId = useId();
   const [company, setCompany] = useState<PickedRecord | null>(prefill ?? null);
-  const [buyer, setBuyer] = useState<PickedRecord | null>(null);
+  const [buyer, setBuyer] = useState<PickedRecord | null>(buyerPrefill ?? null);
   const [companySearch, setCompanySearch] = useState("");
   const [buyerSearch, setBuyerSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const source = open ? JSON.stringify([prefill?.id, prefill?.title, prefill?.domain]) : null;
+  const source = open ? JSON.stringify([prefill?.id, prefill?.title, prefill?.domain, buyerPrefill?.id, buyerPrefill?.title]) : null;
   const [lastSource, setLastSource] = useState(source);
   if (source !== lastSource) {
     setLastSource(source);
     if (open) {
       setError(null);
       setCompany(prefill ?? null);
-      setBuyer(null);
+      setBuyer(buyerPrefill ?? null);
       setCompanySearch("");
       setBuyerSearch("");
     }

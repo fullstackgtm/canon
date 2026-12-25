@@ -16,7 +16,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const M = loadConvex(["conversations.ts", "emailAccounts.ts", "conversationExtract.ts", "observations.ts"]);
 /** The same modules with the signed-in member taken from `ctx.user`. */
-const signedIn = loadConvex(["conversations.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }) });
+const signedIn = loadConvex(["conversations.ts", "buyerReplies.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }) });
 const jobFiles = loadConvex(["lib/runs.ts", "lib/jobPhases.ts"]);
 const { isFillJob, jobEntry, jobShownTo } = { ...jobFiles["lib/runs.ts"], ...jobFiles["lib/jobPhases.ts"] } as unknown as {
   isFillJob: (job: unknown) => boolean; jobEntry: (job: unknown, now: number) => { status: string }; jobShownTo: (job: unknown, userId: string) => boolean;
@@ -203,6 +203,74 @@ test("email intake logs each email once without text, and leaves Canon's sends a
   assert.deepEqual(keys(), ["email:msg:m1", "email:msg:m5", "email:received:m2", "email:received:m6", "gmail:m6"]);
   assert.doesNotMatch(JSON.stringify(db.rows("observations")), /secret/);
   assert.equal(scheduled.filter((f) => f === "internal.dealPlayKeeper.onReply").length, 2);
+});
+
+test("a buyer's reply is told once to the inbox's owner, and waits on Home until they answer or mark it done", async () => {
+  const db = memoryDb({
+    users: members("owner", "mate").map((u) => ({ ...u, name: u._id, role: "admin" })),
+    emailAccounts: [{ _id: "emailAccounts:g", orgId: "organizations:o", userId: "users:owner", unipileAccountId: "u-g", address: "ada@acme.com", status: "ok" }],
+    // Conversation intake logged m1 before the reply path saw it.
+    observations: [{ orgId: "organizations:o", subject: { object: "contact", contactId: "contact-grace" }, body: { type: "email", key: "email:msg:m1", event: { kind: "received" } } }],
+  });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const receive = (messageId: string, extra: Record<string, unknown> = {}) => M["emailAccounts.ts"].logReceived.handler(ctx, {
+    orgId: "organizations:o", userId: "users:owner", contactId: "contact-grace", from: "grace@hopper.io", to: "ada@acme.com",
+    subject: "Re: Pricing", messageId, at: Date.now(), body: "secret reply", reply: "reply", ...extra,
+  });
+  const told = () => db.rows("notifications").map((n) => [n.userId, n.subject, n.badge, (n.reply as { messageId: string }).messageId]);
+  const waiting = async (user: string) => plain(await signedIn["buyerReplies.ts"].waitingInFull.handler({ ...ctx, user: db.rows("users").find((u) => u._id === user) }, {})) as Array<{ ids: string[]; contactId: string; class: string | null }>;
+  const done = (user: string, ids: string[]) => signedIn["buyerReplies.ts"].done.handler({ ...ctx, user: db.rows("users").find((u) => u._id === user) }, { ids });
+
+  await receive("m1", { class: "interested" });
+  await receive("m1", { class: "interested" });
+  await receive("m2");
+  // Redelivered after a merge gave the person another id.
+  await receive("m2", { contactId: "contact-survivor" });
+  assert.deepEqual(told(), [["users:owner", "A buyer replied", "Reply", "m1"], ["users:owner", "A buyer replied", "Reply", "m2"]]);
+  // Not a buyer's reply: out of office, a bounce, a teammate, and mail that answers nothing from someone never written to.
+  await receive("m3", { reply: "auto_reply" });
+  await receive("m4", { reply: "bounce" });
+  await receive("m5", { from: "mate@acme.com" });
+  await receive("m6", { subject: "Our newsletter" });
+  assert.equal(told().length, 2);
+  assert.doesNotMatch(JSON.stringify(db.rows("notifications")), /secret|Grace|Hopper"/);
+
+  // One entry for the person, the owner's alone to see and to finish.
+  const [entry] = await waiting("users:owner");
+  assert.deepEqual([entry.contactId, entry.class, entry.ids.length], ["contact-grace", null, 2]);
+  // What a page watches names nobody: the owner may have lost sight of the person since.
+  assert.deepEqual(plain(await signedIn["buyerReplies.ts"].waiting.handler({ ...ctx, user: db.rows("users")[0] }, {})), entry.ids);
+  // The bell reads the names when it opens, from the people its viewer sees at that moment.
+  const named = async (user: string, sees: string[]) => {
+    const as = { ...ctx, user: db.rows("users").find((u) => u._id === user) };
+    const rows: Record<string, unknown> = { "contact-grace": { id: "contact-grace", title: "Grace Hopper", accountId: "hopper", values: {} }, hopper: { id: "hopper", title: "Hopper", values: {} } };
+    const records = { requireCaller: async () => ({ orgId: "organizations:o", access: accessOf({ userId: user, role: "admin" }) }), callerClient: () => ({
+      listRegister: async (_org: string, _object: string, q: { filter: Array<{ value: string[] }> }) => ({ rows: q.filter[0].value.filter((id) => sees.includes(id)).map((id) => rows[id]) }),
+    }) };
+    const bell = loadConvex(["buyerReplies.ts"], { "lib.ts": (real) => ({ ...real, getCurrentUser: async (c: { user: unknown }) => c.user }), "records.ts": (real) => ({ ...real, ...records }) })["buyerReplies.ts"];
+    return plain(await bell.named.handler({ runQuery: (_fn: unknown, args: unknown) => bell.toldOf.handler(as, args) }, { ids: entry.ids })) as Array<Record<string, unknown>>;
+  };
+  assert.deepEqual((await named("users:owner", ["contact-grace", "hopper"])).map((n) => [n.name, n.company]), [["Grace Hopper", "Hopper"], ["Grace Hopper", "Hopper"]]);
+  assert.deepEqual([(await named("users:owner", ["contact-grace"]))[0].company, await named("users:owner", ["hopper"]), await named("users:mate", ["contact-grace", "hopper"])], [null, [], []]);
+  assert.deepEqual([await waiting("users:mate"), await done("users:mate", entry.ids)], [[], 0]);
+  assert.equal((await waiting("users:owner")).length, 1);
+  assert.equal(await done("users:owner", entry.ids), 2);
+  assert.deepEqual(await waiting("users:owner"), []);
+
+  // An email from Canon answers what had arrived when it was sent, not a reply that lands while it goes out. After it,
+  // a message that starts a new thread is a reply too.
+  await receive("m7");
+  const sendId = await db.insert("emailSends", { orgId: "organizations:o", userId: "users:owner", accountId: "emailAccounts:g", contactId: "contact-grace", to: "grace@hopper.io", subject: "Re: Pricing", state: "sending", at: Date.now() });
+  await receive("m8", { subject: "One more thing", inReplyTo: "sent-1" });
+  const late = db.rows("notifications").find((n) => (n.reply as { messageId: string }).messageId === "m8")!;
+  await db.patch(late._id, { at: Date.now() + 1000 });
+  await M["emailAccounts.ts"].finishSend.handler(ctx, { sendId, ok: true, body: "Tuesday?" });
+  assert.deepEqual((await waiting("users:owner")).map((r) => r.ids), [[late._id]]);
+  await receive("m9", { subject: "Our newsletter" });
+  assert.equal((await waiting("users:owner"))[0].ids.length, 2);
+
+  await M["observations.ts"].eraseContact.handler(ctx, { orgId: "organizations:o", contactId: "contact-grace" });
+  assert.deepEqual(db.rows("notifications"), []);
 });
 
 test("two teammates' inboxes keep their own copy of one email, and a live email logs every contact but the sender's", async () => {
