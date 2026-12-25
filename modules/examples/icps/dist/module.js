@@ -720,6 +720,11 @@ var COUNTRY_SET = new Set(COUNTRIES.map((c) => c.value));
 var BAND_SET = new Set(EMPLOYEE_BANDS);
 var REGION_KEYS = new Set(REGIONS.map((r) => r.key).filter((k) => k !== "other"));
 var REVENUE = /^(\d+(?:\.\d+)?)([kmb]?)(?:-(\d+(?:\.\d+)?)([kmb]?)|\+)$/;
+function industriesLike(raw) {
+  const words = (name) => normIndustry(name).split(" ").map((w) => w.replace(/s$/, "")).filter((w) => w.length > 3 && w !== "service");
+  const asked = new Set(words(raw));
+  return INDUSTRIES.flatMap(({ key }) => words(key).some((w) => asked.has(w)) ? [slugOf(key)] : []).slice(0, 8);
+}
 function canonValue(key, raw) {
   const v = raw.trim();
   if (!v) return null;
@@ -839,8 +844,10 @@ function parseClause(token, errors) {
   const values = [];
   for (const raw of splitValues(rest)) {
     const v = canonValue(key, raw);
-    if (v === null) errors.push(`${key}: no value "${raw}"`);
-    else if (!values.includes(v)) values.push(v);
+    if (v === null) {
+      const near = key === "industry" ? industriesLike(raw) : [];
+      errors.push(`${key}: no value "${raw}"${near.length ? `. Close to it: ${near.join(", ")}` : ""}`);
+    } else if (!values.includes(v)) values.push(v);
   }
   if (!values.length) {
     if (!errors.length) errors.push(`${key} needs a value`);

@@ -186,8 +186,8 @@ test("self-hosted agent docs and onboarding use paired credentials in both auth 
       }
       const clients = agentClients("https://crm.test", true);
       assert.ok(clients.flatMap((client) => client.steps).some((step) => step.code?.includes("mcp-config")));
-      assert.doesNotMatch(starterPrompt("https://crm.test", null, true), /OAuth|mcp login/);
-      assert.match(starterPrompt("https://crm.test", null, true), /canon_data_model/);
+      assert.doesNotMatch(starterPrompt("https://crm.test", true), /OAuth|mcp login/);
+      assert.match(starterPrompt("https://crm.test", true), /crm\.test\/auth\.md[\s\S]*canon_home/);
     }
   } finally { delete process.env.CANON_AUTH; }
 });

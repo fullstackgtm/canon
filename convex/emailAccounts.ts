@@ -13,6 +13,7 @@ import { internalMutation, internalQuery, mutation, query, type QueryCtx } from 
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentAttribution, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
+import { sentByCanon } from "./lib/email/canonSends";
 import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
@@ -20,6 +21,7 @@ import { appendObservations } from "./observations";
 import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
+import { messageIdForms } from "./lib/email/messageIds";
 import { answerReplies, tellReply } from "./lib/buyerReplies";
 import { addressFailed, awaitAnswer, threadOf } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
@@ -229,12 +231,12 @@ export const finishSend = internalMutation({
   },
 });
 
-/** The linked inbox a received email landed in, for the inbound webhook (DP4). */
+/** The linked inbox an email landed in or went out from, for the mail webhook. */
 export const byUnipileId = internalQuery({
   args: { unipileAccountId: v.string() },
   handler: async (ctx, args) => {
     const row = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", args.unipileAccountId)).first();
-    return row && row.status !== "disconnected" ? { orgId: row.orgId, userId: row.userId, address: row.address } : null;
+    return row && row.status !== "disconnected" ? { accountId: row._id, orgId: row.orgId, userId: row.userId, address: row.address } : null;
   },
 });
 
@@ -270,5 +272,39 @@ export const logReceived = internalMutation({
     }
     if ((args.reply ?? "reply") === "reply") await ctx.scheduler.runAfter(0, internal.dealPlayKeeper.onReply, { orgId, contactId });
     return true;
+  },
+});
+
+/**
+ * An email that went out from a user's linked mailbox itself, for each person in Canon it was to (emailActions.sent):
+ * who, the subject and when, never the text. It goes on their timeline under conversation intake's key, so whichever of
+ * the two is first logs it and the other finds it there. It answers their waiting replies, and when it was to one
+ * person alone (`awaits`) it waits for theirs, as an email sent from Canon does. Someone only copied gets the line.
+ */
+export const logSent = internalMutation({
+  args: {
+    accountId: v.id("emailAccounts"), subject: v.string(), messageId: v.string(), inReplyTo: v.optional(v.string()), at: v.number(),
+    to: v.array(v.string()), providerIds: v.array(v.string()),
+    people: v.array(v.object({ contactId: v.string(), address: v.string(), addressed: v.boolean() })), awaits: v.boolean(),
+  },
+  handler: async (ctx, args): Promise<void> => {
+    const account = await ctx.db.get(args.accountId);
+    if (!account || account.status === "disconnected" || await sentByCanon(ctx, account, args)) return;
+    const { orgId, userId } = account;
+    const now = Date.now();
+    const at = Math.min(args.at, now);
+    for (const { contactId, address, addressed } of args.people) {
+      const lines = await Promise.all(messageIdForms(args.messageId).map((id) => ctx.db.query("observations")
+        .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", orgId).eq("subject.contactId", contactId).eq("body.key", emailMessageKey(id))).first()));
+      const key = lines.find((l) => l)?.body.key ?? emailMessageKey(args.messageId);
+      if (!lines.some((l) => l)) {
+        await appendObservations(ctx, orgId, { object: "contact", contactId }, { kind: "pipeline", ref: "email" }, [
+          { observedAt: now, occurredAt: at, body: { type: "email", key, event: { kind: "message", direction: "out", userId, from: account.address, to: address, subject: args.subject, ...(addressed ? { addressed } : {}) } } },
+        ]);
+      }
+      if (!addressed) continue;
+      await answerReplies(ctx, { orgId, userId, contactId, at }, { inReplyTo: args.inReplyTo });
+      if (args.awaits) await awaitAnswer(ctx, { orgId, userId, contactId, key, at });
+    }
   },
 });

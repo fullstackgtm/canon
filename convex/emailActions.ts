@@ -20,6 +20,9 @@ import { createUnipileClient, inThread, UnipileError, type UnipileClient } from 
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
 import { twinFetch, twinsE2eMode } from "./lib/twins";
+import { contactsByEmail, teamOfOrg } from "./conversationActions";
+import { isOurSide } from "./lib/calls/suggestions";
+import { BULK_RECIPIENTS } from "./lib/conversations/email";
 import { callerClient, principalClient, requireCaller } from "./records";
 
 function clientOrThrow(): { client: UnipileClient; apiKey: string } {
@@ -158,7 +161,7 @@ export const sendToContact = action({
 
 /**
  * Save one email to the contact as a draft in the user's linked Gmail, to finish and send from Gmail. Nothing is
- * sent and nothing goes on the timeline: Canon sees the email only if it's sent from Canon.
+ * sent and nothing goes on the timeline until they send it there (`sent` below).
  */
 export const draftToContact = action({
   args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after },
@@ -228,6 +231,33 @@ export const receive = internalAction({
       ...(cls ? { class: cls } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
       ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
       ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
+    });
+  },
+});
+
+/**
+ * An email that went out from a linked mailbox (Unipile webhook `mail_sent`), whether its owner wrote it in Gmail or
+ * Outlook, sent a draft Canon saved there, or sent it from Canon, which emailAccounts.logSent leaves out. It is logged,
+ * without its text, on each person it was to whom the mailbox's owner can see in Canon, as a received one is. Mail to
+ * the team, to more people than a conversation has, and to anyone not in Canon leaves nothing here.
+ */
+export const sent = internalAction({
+  args: {
+    accountId: v.string(), messageId: v.string(), inReplyTo: v.union(v.string(), v.null()), subject: v.string(), at: v.number(),
+    to: v.array(v.string()), cc: v.array(v.string()), providerIds: v.array(v.string()),
+  },
+  handler: async (ctx, { accountId, inReplyTo, to, cc, ...mail }): Promise<void> => {
+    const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: accountId });
+    if (!inbox) return;
+    const team = await teamOfOrg(ctx, inbox.orgId);
+    const outside = (list: string[]) => list.filter((email) => email !== inbox.address.toLowerCase() && !isOurSide(team, email));
+    const [addressed, copied] = [outside(to), outside(cc)];
+    if (addressed.length + copied.length > BULK_RECIPIENTS) return;
+    const contacts = await contactsByEmail(ctx, inbox, [...addressed, ...copied]);
+    const people = [...contacts].map(([address, contactId]) => ({ address, contactId, addressed: addressed.includes(address) }));
+    if (!people.length) return;
+    await ctx.runMutation(internal.emailAccounts.logSent, {
+      ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(inReplyTo ? { inReplyTo } : {}),
     });
   },
 });

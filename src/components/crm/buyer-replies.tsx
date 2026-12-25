@@ -31,7 +31,7 @@ export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false },
 export const ANSWER_HASH = "#answer";
 
 /** What takes a reply off Home, as every page says it. */
-export const LEAVES = "until you email them from Canon or press Done";
+export const LEAVES = "until you email them, from Canon or your linked mailbox, or press Done";
 
 export type Replies = WaitingRows<HomeReply>;
 const idsOf = (row: HomeReply) => row.ids;

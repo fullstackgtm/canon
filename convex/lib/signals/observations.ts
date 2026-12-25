@@ -65,7 +65,8 @@ export const emailEventValidator = v.union(
   }),
   // An email conversation intake read (CI2), keyed `email:msg:<Message-ID>`: who and what, never the text, which stays
   // in conversationMessages behind the owner's permission check.
-  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string() }),
+  // `addressed`: the owner sent it to this person, not only a copy, so it answers their replies (lib/buyerReplies.ts).
+  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), addressed: v.optional(v.boolean()) }),
 );
 
 export const observationBodyValidator = v.union(

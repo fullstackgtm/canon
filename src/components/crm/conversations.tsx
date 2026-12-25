@@ -59,7 +59,7 @@ export function RecordConversations({ object, id, activities, userName }: {
     <section className="border border-border bg-card p-4" aria-label="Conversations" data-testid="record-conversations">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">Conversations</h2>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{loaded ? "No conversations yet. Emails sent from Canon, and replies to them, show on the timeline below." : "Loading…"}</p>
+        <p className="text-sm text-muted-foreground">{loaded ? "No conversations yet. Emails you send them, and their replies, show on the timeline below." : "Loading…"}</p>
       ) : (
         <ul className="text-sm">
           {rows.slice(0, limit).map((row) => {

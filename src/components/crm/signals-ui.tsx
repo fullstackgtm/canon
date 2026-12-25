@@ -125,13 +125,13 @@ function LineText({ itemKey, text, userName, missing }: { itemKey: string; text:
   );
 }
 
-/** Why a logged reply shows no text. The inbox's owner gets the way to the setting that keeps it (docs/conversation-intake.md). */
-function ReplyTextNote({ to }: { to: string }) {
-  const inbox = useQuery(api.emailAccounts.mine)?.accounts.find((a) => a.address === to);
+/** Why a logged email shows no text. The inbox's owner gets the way to the setting that keeps it (docs/conversation-intake.md). */
+function NoTextNote({ address }: { address: string }) {
+  const inbox = useQuery(api.emailAccounts.mine)?.accounts.find((a) => a.address === address);
   return (
     <div className="text-xs text-muted-foreground">
       Canon doesn&apos;t have the text of this email; it is in the mailbox.
-      {inbox && !inbox.intake.on && <> To see replies here, turn on <Link href="/dashboard/integrations/gmail" className="underline">Read my messages</Link>.</>}
+      {inbox && !inbox.intake.on && <> To see what was written here, turn on <Link href="/dashboard/integrations/gmail" className="underline">Read my messages</Link>.</>}
     </div>
   );
 }
@@ -193,6 +193,8 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       const via = item.event.kind === "sent" && item.event.via;
       const member = item.event.userId && userName(item.event.userId);
       const what = got && receivedAs(got);
+      // The member's side of an email Canon keeps no text of.
+      const inbox = got ? got.reply !== "bounce" && got.to : item.event.kind === "message" && (item.event.direction === "out" ? item.event.from : item.event.to);
       return (
         <>
           <span className="font-medium">{item.event.kind === "received" || (item.event.kind === "logged" && item.event.direction === "inbound") || (item.event.kind === "message" && item.event.direction === "in") ? "Email received" : "Email sent"}: {item.event.subject || "(no subject)"}</span>
@@ -200,7 +202,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <span className="ml-2 text-xs text-muted-foreground">
             {[via ? `${member || "A teammate"}, through ${via.name}` : member, item.event.kind === "sent" && item.event.own ? "sent from their own mail program" : `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && `logged in ${item.event.provider === "hubspot" ? "HubSpot" : "Salesforce"}`].filter(Boolean).join(" · ")}
           </span>
-          <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} missing={got && got.reply !== "bounce" ? <ReplyTextNote to={got.to} /> : null} />
+          <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} missing={inbox ? <NoTextNote address={inbox} /> : null} />
         </>
       );
     }

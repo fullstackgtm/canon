@@ -8,10 +8,10 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { currentContact } from "./dealCommittee";
-import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { finishReply, waitingNotices, waitingReplies } from "./lib/buyerReplies";
-import { splitExtension } from "./lib/dialer/telnyx";
+import { contactRules } from "./lib/contactRules";
 import type { ReplyClass } from "./lib/email/replies";
 import { nextMeetings } from "./lib/meetings";
 import { accessFor } from "./permissions";
@@ -34,6 +34,8 @@ export type HomeReply = WaitingReply & {
   company: { id: string; name: string } | null;
   /** Their number, unless the workspace may not call it. */
   phone: string | null;
+  /** The caller is an agent and only its person may call their number, which is on Home. */
+  personMayCall?: true;
   /** Open deals they are on, else their company's. */
   deals: Array<{ id: string; name: string }>;
   /** When the next meeting planned with them starts. */
@@ -124,7 +126,7 @@ export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; acces
 export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => waitingFor(ctx, await getCurrentUser(ctx)) });
 
 /** What Home says of a person it lists, as the caller may see it. */
-export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "deals"> & {
+export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "personMayCall" | "deals"> & {
   /** Open deals they are on themselves. */
   onDeals: string[];
   /** Their company, for another read of its deals. */
@@ -142,16 +144,15 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   const textOf = (contactId: string, field: string) => { const x = contacts.get(contactId)!.values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
   const phones = seen.map((id) => textOf(id, "phone"));
   // The same check as the rest of Home's call list (callList.forHome).
-  const calls = await ctx.runQuery(internal.suppressions.checkIdentifiers, {
-    orgId, purpose: await agentClientOf(ctx) ? "automated_outreach" : "manual_action", identifiers: phones.map((p) => (p ? { phone: splitExtension(p).main } : {})),
-  });
+  const rules = await contactRules(ctx, orgId, "phone", phones);
   return new Map(await Promise.all(seen.map(async (contactId, i): Promise<[string, HomePerson]> => {
     const company = companyOf(contactId);
     const { own, deals } = await openDealsOf(ctx, caller, contactId, company);
     return [contactId, {
       person: { name: contacts.get(contactId)!.title || "This person", title: textOf(contactId, "title") },
       company: company ? { id: company.id, name: company.title || company.id } : null,
-      phone: phones[i] && !calls[i].voice.blocked ? phones[i] : null,
+      phone: rules[i] === "open" ? phones[i] : null,
+      ...(phones[i] && rules[i] === "person" ? { personMayCall: true } : {}),
       deals: deals.slice(0, DEALS_MAX),
       onDeals: own ? deals.map((d) => d.id) : [],
       companyRef: company ? companyRef(company) : null,
@@ -170,7 +171,7 @@ export const forHome = action({
     const { next: meetings, projectedThrough } = await nextMeetings(callerClient(ctx, caller), caller.access, caller.orgId, [...people.keys()], Date.now());
     return { projectedThrough, rows: rows.flatMap((r) => {
       const p = people.get(r.contactId);
-      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
+      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
     }) };
   },
 });

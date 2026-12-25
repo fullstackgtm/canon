@@ -17,7 +17,7 @@ const UNGATED_PREFIXES = ["/dashboard/cli-auth", "/dashboard/settings/approvals"
  * NEXT_PUBLIC_AGENT_GATE is on, while loading, and on deployments where /mcp is off (MCP_REMOTE_ENABLED): an
  * agent could never connect there, so the gate would never lift.
  */
-export function useAgentGate(pathname: string): { locked: boolean; domain: string | null } {
+export function useAgentGate(pathname: string): { locked: boolean } {
   const session = useViewerSession();
   const agent = useOptionalQuery(api.agentConnections.mine, {});
   const [mcpLive, setMcpLive] = useState(false);
@@ -31,7 +31,7 @@ export function useAgentGate(pathname: string): { locked: boolean; domain: strin
     );
   }, [session]);
   const ungated = UNGATED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
-  return { locked: mcpLive && agent?.connected === false && !ungated, domain: agent?.domain ?? null };
+  return { locked: mcpLive && agent?.connected === false && !ungated };
 }
 
 export function useOrigin(): string {
@@ -46,8 +46,8 @@ export function useOrigin(): string {
 const overlayPart = lazyPart(() => import("./agent-onboarding-overlay"));
 
 /** The dialog over a locked dashboard, downloaded only when the dashboard is locked. */
-export function AgentOnboardingOverlay({ domain }: { domain: string | null }) {
+export function AgentOnboardingOverlay() {
   const { part, failed } = overlayPart.usePart(true);
-  if (part) return <part.OverlayPanel domain={domain} />;
+  if (part) return <part.OverlayPanel />;
   return failed ? <div className="fixed inset-0 z-50 flex items-center justify-center p-4"><div className="max-w-md border border-border bg-card"><PartFailed name="Agent setup" /></div></div> : null;
 }

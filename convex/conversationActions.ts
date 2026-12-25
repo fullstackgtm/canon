@@ -150,7 +150,7 @@ export const backfillLinkedin = internalAction({
 
 // ───────────────────────────── Email (CI2) ─────────────────────────────
 
-async function teamOfOrg(ctx: ActionCtx, orgId: Id<"organizations">): Promise<Team> {
+export async function teamOfOrg(ctx: ActionCtx, orgId: Id<"organizations">): Promise<Team> {
   const { memberEmails, ourTeam } = await ctx.runQuery(internal.conversations.emailTeam, { orgId });
   return teamOf(memberEmails, ourTeam);
 }
@@ -208,6 +208,7 @@ export async function ingestMails(ctx: ActionCtx, account: EmailIntakeAccount, t
       messages: kept.map(({ mail }) => ({
         messageId: mail.messageId, ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}), ...(mail.references.length ? { references: mail.references } : {}), direction: mail.direction, at: mail.at,
         from: mail.from.email, to: addresses(mail.recipients), subject: mail.subject, text: mail.text, viaCanon: mail.viaCanon,
+        direct: mail.to, providerIds: mail.providerIds,
       })),
     });
   }

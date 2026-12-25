@@ -48,12 +48,15 @@ test("Home brings up only the member's own emails that nobody answered, and nobo
   // Conversation intake reads the member's own copy, which is the same email, and a colleague's follow-up, which is not.
   for (const [contactId, userId] of [["silent", "users:ada"], ["inbox", "users:bob"]])
     await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: Date.now(), occurredAt: Date.now() - 4 * DAY + 600_000, body: { type: "email", key: `email:msg:${userId}`, event: { kind: "message", direction: "out", userId, from: "", to: "", subject: "Pricing" } } });
+  // One sent from the mailbox itself, which Canon has no text of.
+  await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId: "gmail" }, observedAt: Date.now() - 4 * DAY, body: { type: "email", key: "email:msg:g1", event: { kind: "message", direction: "out", userId: "users:ada", from: "ada@acme.example", to: "gmail@buyer.example", subject: "Hello" } } });
+  await w.db.insert("unansweredEmails", { orgId: w.orgId, userId: "users:ada", contactId: "gmail", key: "email:msg:g1", at: Date.now() - 4 * DAY, showAt: Date.now() - DAY, state: "waiting" });
   // Both said not now before the last email to them; conversation intake logged one of them first, without its class.
   await w.receive("later", "m5", { class: "not_now", at: Date.now() - 6 * DAY });
   await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId: "intake" }, observedAt: 1, occurredAt: Date.now() - 6 * DAY, body: { type: "email", key: "email:msg:m6", event: { kind: "message", direction: "in", userId: "users:ada", from: "", to: "", subject: "" } } });
   await w.receive("intake", "m6", { class: "not_now", at: Date.now() - 6 * DAY });
 
-  assert.deepEqual(await w.who(), ["back", "bounced", "silent"]);
+  assert.deepEqual(await w.who(), ["back", "bounced", "gmail", "silent"]);
   assert.deepEqual((await w.listed()).filter((r) => r.failed).map((r) => r.contactId), ["bounced"]);
   assert.deepEqual(await w.who("bob"), []);
   // An address that fails is said at once, not after the wait, also when its mail server dates the notice a moment before the email.
@@ -120,6 +123,14 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   const { rows } = plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {}));
   assert.deepEqual(rows.map((r: { contactId: string; phone: string | null }) => [r.contactId, r.phone]), [["free", null]]);
   assert.doesNotMatch(JSON.stringify(rows), /415/);
+  // Asked before an email is written, also for one that goes out of their own mail program.
+  await db.insert("suppressions", { orgId: "org", kind: "email", value: "barred@buyer.example", source: "dnc", state: "active", updatedAt: 1 });
+  const mayContact = async (contactId: string) => plain(await H["suppressions.ts"].mayContact.handler({ runQuery }, { contactId }));
+  // Their role hides phone numbers.
+  const phone = { to: null, may: "none" };
+  assert.deepEqual([await mayContact("free"), await mayContact("barred")], [{ email: { to: "free@buyer.example", may: "open" }, phone }, { email: { to: null, may: "barred", why: ["dnc"] }, phone }]);
+  await db.insert("suppressions", { orgId: "org", kind: "email", value: "free@buyer.example", source: "unsubscribe", state: "active", updatedAt: 1 });
+  assert.deepEqual((await mayContact("free")).email, { to: "free@buyer.example", may: "person", why: ["unsubscribe"] });
   due = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   assert.deepEqual(plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {})).rows, []);
 });

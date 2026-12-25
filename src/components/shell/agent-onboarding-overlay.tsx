@@ -43,12 +43,12 @@ function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) 
  * from the user's own agent, so the app stays inert until an agent has signed
  * in to /mcp as this user (api.agentConnections.mine flips live when it does).
  */
-export function OverlayPanel({ domain }: { domain: string | null }) {
+export function OverlayPanel() {
   const origin = useOrigin();
   const clients = agentClients(origin);
   const [clientId, setClientId] = useState(clients[0].id);
   const client = clients.find((c) => c.id === clientId) ?? clients[0];
-  const prompt = starterPrompt(origin, domain);
+  const prompt = starterPrompt(origin);
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-background/40 p-4 backdrop-blur-[2px] md:items-center">
@@ -77,8 +77,8 @@ export function OverlayPanel({ domain }: { domain: string | null }) {
             1 · Paste this into your agent
           </h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            It connects Canon, confirms your ICP with you, picks sample accounts and starts account
-            and contact research.
+            It connects Canon, brings in the companies and people you have or helps you find some, and
+            gets you to a first email or call.
           </p>
           <div className="relative mt-2">
             <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-muted/40 p-3 pr-24 font-mono text-[11px] leading-relaxed">

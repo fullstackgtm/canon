@@ -53,15 +53,15 @@ test("contact on record never moves a row up, so a list goes on to people nobody
 });
 
 type Values = Record<string, unknown>;
-type Home = { startFrom?: string; of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
+type Home = { startFrom?: string; of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; personMayCall?: boolean; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
 
 /** `forHome` as one member, over their open deals, a company of theirs with 30 people and another rep's company. */
 async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
   const { M, runQuery } = await load(options);
   return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
 }
-async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
+async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -91,10 +91,10 @@ async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tas
     listBatch: async (_ws, queries) => queries.map((q) => page(q.object, q.body.filter)) as never,
   }, [access], async () => null);
   const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts"], {
-    "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
+    "lib.ts": (real) => ({ ...real, agentClientOf: async () => (agent ? "claude" : null) }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client }),
   });
-  const db = memoryDb({ dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })) });
+  const db = memoryDb({ suppressions: unsubscribed.map((value, i) => ({ _id: `suppressions:${i}`, orgId: "org", kind: "phone", value, source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })) });
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
@@ -127,6 +127,18 @@ test("a number on the do-not-call list is never offered, with or without an exte
   for (const phone of ["+1 415 555 0129", "(415) 555-0129 x123"]) {
     const { rows } = await home({ phone, doNotCall: ["+14155550129", "+14155550100"] });
     assert.deepEqual(rows.map((r) => [r.id, r.reason, r.phone?.of ?? null]), [["big", "value", "company"], ["small", "blocked", null]], phone);
+  }
+});
+
+test("an agent reads the list its person sees, in the same order, without a number only the person may call", async () => {
+  for (const options of [{}, { deals: [] }]) {
+    const unsubscribed = ["+14155550129"];
+    const [person, agent] = [await home({ ...options, unsubscribed }), await home({ ...options, unsubscribed, agent: true })];
+    const order = (list: Home) => [list.of, list.rows.map((r) => [r.id, r.reason, r.person?.id ?? null])];
+    assert.deepEqual(order(agent), order(person));
+    const p29 = (list: Home) => { const r = list.rows.find((row) => row.person?.id === "p29")!; return [r.phone?.number ?? null, r.personMayCall ?? false]; };
+    assert.deepEqual([p29(person), p29(agent)], [["+1 415 555 0129", false], [null, true]]);
+    assert.doesNotMatch(JSON.stringify(agent), /555 0129/);
   }
 });
 

@@ -5,6 +5,7 @@ import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
 import { admitMethod, ruleMethodName, type DescribedMethod, type MethodDecl } from "../convex/lib/objects/methods.ts";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
+import { fromStored } from "../convex/lib/objects/validators.ts";
 import { METHOD_COVERS, methodCoverGaps } from "../src/app/mcp/_canonCallTool.ts";
 import type { ModuleScope } from "../convex/lib/modules/scope.ts";
 import { ROLES } from "../modules/kernel/manifest.ts";
@@ -57,6 +58,21 @@ test("logActivity admits a person its field values name, as logScoped does", asy
   w.as(OWNER);
   const answer = await w.callScoped({ object: "deal", id: DEAL, method: "logActivity", args: { kind: "task", values: { subject: "Send the order form", contactId: "con_1" } } });
   assert.equal(answer.status, "applied");
+});
+
+test("a logged call is its author's and was just made, unless the call says otherwise", async () => {
+  const w = world([]);
+  w.as(OWNER);
+  const saved = async (values: Record<string, unknown>) => {
+    const { created } = await w.callScoped({ object: "deal", id: DEAL, method: "logActivity", args: { kind: "call", values: { outcome: "connected", ...values } } });
+    const row = w.db.rows("recordRows").find((r) => r.streamId === created.id)!;
+    return fromStored<Record<string, unknown>>(row.values as Record<string, unknown>);
+  };
+  const from = Date.now();
+  const plain = await saved({});
+  assert.deepEqual([plain.ownerId, Number(plain.callAt) >= from], [OWNER, true]);
+  const past = await saved({ callAt: 1000, ownerId: null });
+  assert.deepEqual([past.ownerId ?? null, past.callAt], [null, 1000]);
 });
 
 test("logActivity saves one note about the deal, its company and its person, and names the note", async () => {

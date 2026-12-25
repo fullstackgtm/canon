@@ -7,6 +7,7 @@
 // - Send email (sendToContact) & save draft (draftToContact) -> stateful Unipile twin records both,
 //   visible in GET /api/v1/emails and GET /api/v1/drafts.
 //   The send marks the "Send your first email" setup step.
+// - mail_sent for that send and for an answer written in Gmail itself -> only the answer is new, and Home lets go of the reply.
 // - Inbound email reply webhook -> Unipile twin delivers mail_received -> the reply is on the person's timeline.
 // - LinkedIn hosted connect (linkedinActions.startConnect -> /linkedin/unipile/notify -> bound account).
 import { test } from "node:test";
@@ -126,6 +127,26 @@ test("a company with nobody to a first email and its reply, then LinkedIn, throu
     async () => JSON.stringify(await canon.client.query(api.observations.forContact, { contactId })).includes(`Re: ${subject}`),
     30_000,
   );
+
+  // Another reply waits on Home. Unipile then tells of Canon's own send, and of the answer written in Gmail itself. Under
+  // ids of this run: the twin counts its own from 1 again after a reset, and Canon tells of one message once.
+  const waiting = async () => (await canon.client.action(api.buyerReplies.forHome, { contactId })).rows.length;
+  const hook = (await canon.twins.state("unipile")).webhooks.find((w: { source: string }) => w.source === "email")!;
+  const mail = async (event: "mail_received" | "mail_sent", messageId: string, mailSubject: string, quoted = "") => {
+    const [us, them] = [{ identifier: senderEmail }, { identifier: contactEmail }];
+    const res = await fetch(hook.url ?? hook.request_url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      event, account_id: gmailCallback.accountId, email_id: messageId, message_id: `<${messageId}@mail.example>`, subject: mailSubject, date: new Date().toISOString(), cc_attendees: [], origin: "external", body: `Thursday works.${quoted}`,
+      ...(event === "mail_sent" ? { from_attendee: us, to_attendees: [them], role: "sent", folders: ["SENT"] } : { from_attendee: them, to_attendees: [us], role: "inbox", folders: ["INBOX"] }),
+    }) });
+    assert.equal(res.status, 200);
+  };
+  await mail("mail_received", `reply-${id}`, `Re: ${subject}`);
+  await canon.eventually("the reply waiting on Home", async () => (await waiting()) === 1, 30_000);
+  await mail("mail_sent", `echo-${id}`, subject);
+  await mail("mail_sent", `answer-${id}`, `Re: ${subject}`, "x".repeat(100_000));
+  await canon.eventually("the answer from Gmail takes the reply off Home", async () => (await waiting()) === 0, 30_000);
+  const lines = (await canon.client.query(api.observations.forContact, { contactId }))!.log.flatMap((o) => (o.body.type === "email" && o.body.event.kind !== "received" ? [o.body.key] : []));
+  assert.ok(lines.length === 2 && lines.includes(`email:msg:answer-${id}@mail.example`), `Canon's send and the answer, once each: ${lines}`);
 
   // 5. LinkedIn hosted connect -> complete callback -> Canon binds LinkedIn account.
   const liLink = await canon.linkedin.startConnect({

@@ -48,8 +48,8 @@ export function useYourAccounts(): YourAccountsState {
   return { list, failed, reload };
 }
 
-/** Home's first thing to do for someone with accounts: who to call or email at each. Someone with none to start sees only what a teammate just gave them. `listed` are the people Home already lists for an email, so their accounts wait. */
-export function YourAccounts({ accounts: { list, failed, reload }, listed }: { accounts: YourAccountsState; listed: readonly string[] }) {
+/** Home's first thing to do for someone with accounts: who to call or email at each. Someone with none to start sees only what a teammate just gave them. `rows` leaves out accounts whose person Home already lists for an email (lib/homeOrder.ts). */
+export function YourAccounts({ accounts: { list, failed, reload }, rows }: { accounts: YourAccountsState; rows: readonly StartAccount[] }) {
   const labels = useObjectLabels();
   const handover = useHandover();
   if (failed) {
@@ -60,7 +60,6 @@ export function YourAccounts({ accounts: { list, failed, reload }, listed }: { a
       </div>
     );
   }
-  const rows = list?.rows.filter((row) => !row.person || !listed.includes(row.person.id)) ?? [];
   if (!rows.length && !handover) return null;
   const plural = labels("account")!.pluralLabel.toLowerCase();
   const start = list && rows.length ? { rows, total: list.total - list.rows.length + rows.length } : null;

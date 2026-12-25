@@ -53,7 +53,7 @@ function EarlierEmail({ last, children, onUse }: { last: LastEmail; children: st
       <p>{last.failed ? <span className="text-destructive">Your email of {sentOn(last.sentAt)} was not delivered{last.to && ` to ${last.to}`}: the address failed.</span>
         : <>You wrote on {sentOn(last.sentAt)}. No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</p>
       <blockquote className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-xs text-muted-foreground">
-        <span className="font-medium">{last.subject || "(No subject)"}</span>{`\n${last.body}`}
+        <span className="font-medium">{last.subject || "(No subject)"}</span>{last.body && `\n${last.body}`}
       </blockquote>
       <p className="text-xs text-muted-foreground">{children}</p>
       {onUse && <button type="button" className={btn} onClick={onUse}>Use this message again</button>}
@@ -142,7 +142,7 @@ function ComposeEmailEnabled(props: {
     void run(async (client) => asDraft
       ? { ...await client.action(api.emailActions.draftToContact, args), threaded: sameThread }
       : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}.` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}, and it goes on the timeline here.` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
       setSubject(null);
       setBody("");
       setOpen(false);
@@ -176,9 +176,9 @@ function ComposeEmailEnabled(props: {
             <span className="text-muted-foreground">To</span>
             <span className="break-words">{email}</span>
           </div>
-          {last && <EarlierEmail last={last} onUse={last.failed ? () => setBody(last.body) : undefined}>
+          {last && <EarlierEmail last={last} onUse={last.failed && last.body ? () => setBody(last.body) : undefined}>
             {last.failed ? last.to === email.trim().toLowerCase() ? "Their record still has that address. Put a working one in Details before you write again." : `This one goes to ${email}.`
-              : sameThread ? "What you write now goes out in the same email thread." : "What you write now goes out as a new email, not in the same thread. The same thread needs the same mailbox, address and subject."}
+              : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
           </EarlierEmail>}
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
