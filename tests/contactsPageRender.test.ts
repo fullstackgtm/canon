@@ -58,6 +58,7 @@ const stubs: Record<string, unknown> = {
   "@/components/crm/add-records-dialog": { AddRecordsDialog: empty, useFillTick: () => 0 },
   "@/components/records/csv-import": { CsvImport: empty },
   "@/components/crm/call-suggestions": { CallSuggestions: empty },
+  "@/components/records/fields": { PhoneLink: empty },
   "@/components/records/record-context": { RecordLink: empty, RecordQuickView: empty, useRecordsSaved: empty },
   "@/components/records/universe-chart": { UniverseChart: empty },
   "../../../../convex/lib/committee": { countsByRank: () => ({}) },

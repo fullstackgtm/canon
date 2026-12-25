@@ -53,6 +53,12 @@ export function decodeLegState(raw: unknown): LegState | null {
   }
 }
 
+/** A stored phone number and its extension: "(415) 555-0129 x123" dials the first and then the second. */
+export function splitExtension(raw: string): { main: string; ext: string | undefined } {
+  const [main, ext] = raw.trim().split(/\s*(?:x|ext\.?)\s*/i);
+  return { main, ext };
+}
+
 /** A phone number in E.164, or null. Ten digits are taken as North American. */
 export function toE164(raw: string | null | undefined): string | null {
   const text = (raw ?? "").trim();

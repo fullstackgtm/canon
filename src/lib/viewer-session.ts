@@ -12,6 +12,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "associations:relatedBatch",
   "audienceActions:exportViewCsv",
   "audienceActions:previewDefinition",
+  "callList:forHome",
   "companyPeople:read",
   "companySystems:cachedForAccount",
   "companyWebFacts:cachedForAccount",

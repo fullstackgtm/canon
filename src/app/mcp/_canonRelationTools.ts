@@ -194,10 +194,11 @@ const relationTools: CanonTool[] = [
   customizationTool,
   groupTool(
     "canon_activities",
-    "Log a note, task, call or meeting about one or more records, and read a record's timeline.",
+    "Log a note, task, call or meeting about one or more records, read a record's timeline, and see who to call first.",
     {
       log: a(api.activityTargets.logScoped, "{ object: \"note\" | \"task\" | \"call\" | \"meeting\", values: { <field apiName>: value }, targets: [{ object: \"account\" | \"contact\" | \"deal\", id }], idempotencyKey? } -> the write's result; the same idempotencyKey and args return the first result", saved),
       for_record: readAction(api.activityTargets.forRecord, "{ object: \"account\" | \"contact\" | \"deal\", id } -> { activities, projectedThrough }"),
+      who_to_call: readAction(api.callList.forHome, "{ today: \"YYYY-MM-DD\" (your calendar day) } -> { rows, of, whose, ranked, partial }: Home's Who to call first. Up to 10 open deals in the order to call them (of is people when there is no open deal), each with reason (due, asked, value, none, handled or blocked), the note's own words in quote, the person, a phone number that may be called, the next task and the last contact"),
       history: readAction(api.objects.historyScoped, "{ streamId, paginationOpts: { numItems, cursor: string | null } } -> a record's change history, newest first"),
     },
   ),

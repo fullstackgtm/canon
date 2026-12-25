@@ -73,6 +73,12 @@ export function linkedinLink(field: Pick<FieldDescription, "apiName">, value: Ce
   }
 }
 
+/** A phone number as a link that dials it; one that can't be dialed stays text. */
+export function PhoneLink({ number, className }: { number: string; className?: string }) {
+  const href = contactHref("phones", number);
+  return href ? <a href={href} className={cn("underline", className)}>{number}</a> : <span className={className}>{number}</span>;
+}
+
 /** An email, phone or web address field's values as links (mailto, tel, a new tab); a value unsafe to open stays text. Null for other fields. */
 export function contactLinks(field: FieldDescription, value: CellValue | undefined): React.ReactNode | null {
   if (field.type !== "emails" && field.type !== "phones" && field.type !== "links") return null;

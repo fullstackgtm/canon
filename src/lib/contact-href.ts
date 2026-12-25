@@ -1,3 +1,5 @@
+import { splitExtension } from "../../convex/lib/dialer/telnyx.ts";
+
 /** The kinds of field whose values open as links: an email writes to, a phone calls, a web address opens. */
 export type ContactKind = "emails" | "phones" | "links";
 
@@ -12,7 +14,7 @@ export function contactHref(kind: ContactKind, value: string): string | null {
   const v = value.trim();
   if (kind === "emails") return EMAIL.test(v) ? `mailto:${v}` : null;
   if (kind === "phones") {
-    const [main, ext] = v.split(/\s*(?:x|ext\.?)\s*/i);
+    const { main, ext } = splitExtension(v);
     const digits = (main.trim().startsWith("+") ? "+" : "") + main.replace(/\D/g, "");
     if (digits.replace("+", "").length < 4) return null;
     return `tel:${digits}${ext && /^\d{1,6}$/.test(ext) ? `;ext=${ext}` : ""}`;

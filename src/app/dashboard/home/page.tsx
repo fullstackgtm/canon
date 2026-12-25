@@ -11,7 +11,8 @@ import { useNav } from "@/components/shell/use-nav-sections";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
-import { DailyBriefs, Pipeline } from "./pipeline";
+import { CallList } from "./call-list";
+import { DailyBriefs } from "./daily-briefs";
 
 const goals = [
   { id: "accounts", label: "Find customers", icon: Search },
@@ -30,7 +31,7 @@ export default function HomePage() {
   const next = steps.find((step) => !step.done && !step.optional && step.href &&
     items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
   const runs = items.find((item) => item.id === "runs");
-  const deals = items.find((item) => item.id === "deals");
+  const hrefOf = (id: string) => items.find((item) => item.id === id)?.href;
   const { active, recent } = partitionBackgroundActivity(activity ?? []);
   const failed = recent.filter((entry) => entry.status === "failed");
   const destinations = goals.flatMap((goal) => {
@@ -49,7 +50,7 @@ export default function HomePage() {
           {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
           <DailyImports />
           <DailyBriefs />
-          {home && deals && <Pipeline href={deals.href} />}
+          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
             {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
               <div className="border border-border p-5">
