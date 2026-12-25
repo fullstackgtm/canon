@@ -8,11 +8,14 @@ import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 
-/** Whether this workspace has data search at all, and whether the viewer may run it and add what it finds. Neither while it loads. */
-export function useBuyerSearch(): { on: boolean; mayRun: boolean } {
+/** Whether this workspace has data search at all, whether the viewer may run it and add what it finds, and whether they may add a person themselves. None of them while it loads. */
+export function useBuyerSearch(): { on: boolean; mayRun: boolean; mayAdd: boolean } {
   const context = useOptionalQuery(api.addRecords.context);
-  return { on: Boolean(context?.configured), mayRun: Boolean(context?.configured && context.canChoose) };
+  return { on: Boolean(context?.configured), mayRun: Boolean(context?.configured && context.canChoose), mayAdd: Boolean(context?.canAddPerson) };
 }
+
+/** Accounts, asking which companies to find buyers at. */
+export const FIND_BUYERS_HREF = "/dashboard/accounts?find=buyers";
 
 /** The search of one ICP, opened on Accounts. */
 export const buyerSearchHref = (icpKey: string) => `/dashboard/accounts?fill=${encodeURIComponent(icpKey)}`;

@@ -22,6 +22,8 @@ import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";
 import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { LandedBanner } from "@/components/imports/landed-banner";
 import { RankingGaps } from "@/components/icps/ranking-gaps";
+import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
@@ -74,8 +76,10 @@ const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
   { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
 ];
 
-const DEFAULTS = { segment: "", status: "", owner: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
+const DEFAULTS = { segment: "", status: "", owner: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "", find: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
+/** Companies "Tick the first" picks: enough for a first round of outreach. */
+const FIRST_PICK = 10;
 /** The row owner picker uses a nonempty value for its Unassigned option. */
 const ANY = "any";
 /** The Owner filter's values that name no member. `me` keeps a link to "your accounts" the same for everyone. */
@@ -119,7 +123,7 @@ function AccountsView() {
   const params = useSearchParams();
   // After a review: only the companies it added, on filters of their own, so remembered ones can't hide them.
   const importJob = params.get("import");
-  const kept = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
+  const kept = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill", "find"] });
   const visit = useVisitFilters(importJob, DEFAULTS);
   const [state, setState] = importJob ? visit : kept;
   const q = useTypedFilter(state.q);
@@ -461,7 +465,8 @@ function AccountsView() {
   const selectedRows = (shownRows ?? rows ?? []).filter((row) => selected.has(row.id));
   const selectedCount = selectedRows.length;
   const assign = useAssignOwner({ selected: selectedRows, onDone: (left) => { setSelected(new Set(left)); setAdded((n) => n + 1); } });
-  const selectable = canArchive || assign.canAssign;
+  const search = useBuyerSearch();
+  const selectable = canArchive || assign.canAssign || search.mayRun || search.mayAdd;
   // The table scrolls sideways on a narrow screen: a pinned name column's edge once scrolled, a fade while more is right.
   const scroller = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -495,7 +500,6 @@ function AccountsView() {
   const importing = importStatus === "pending" || importStatus === "running";
   // Nothing here yet: the way to first companies is saying who they are, or searching for who fits.
   const fresh = !importing && !hasFilters && !importJob;
-  const search = useBuyerSearch();
   const first = icps.find((i) => i.active);
   const ownerName = (id?: string) => team?.find((u) => u._id === id)?.name;
 
@@ -569,6 +573,16 @@ function AccountsView() {
         </div>
       )}
 
+      {state.find === "buyers" && (
+        <section aria-label="Find buyers" className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 border border-border bg-card px-4 py-3 text-sm">
+          <p className="min-w-0 flex-1 basis-64">{search.mayRun ? "Tick the companies you most want to reach, then find their buyers. Nobody is added until you choose them."
+            : search.on ? WHO_CAN_SEARCH : "Data search is off here, so Canon can't look for buyers. Add the people you know at these companies by hand or from a file."}</p>
+          {search.mayRun && rows && rows.length > 0 && selectedCount === 0 && <button type="button" className="view-action" onClick={() => setSelected(new Set(rows.slice(0, FIRST_PICK).map((r) => r.id)))}>Tick the first {Math.min(FIRST_PICK, rows.length)}</button>}
+          {(search.mayRun ? selectedCount > 0 : !search.on) && <BuyersAtAccounts ids={selectedRows.map((r) => r.id)} className="view-action view-action-primary" />}
+          <button type="button" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setState({ find: "" })}>Not now</button>
+        </section>
+      )}
+
       {/* Counts the whole workspace: after the first rows, and again only when the workspace changes, never for a filter. */}
       {!importing && !importJob && rows && <RankingGaps tick={`${chartTick}:${added}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
 
@@ -621,6 +635,7 @@ function AccountsView() {
               </button>
             )}
             {selectedCount > 0 && <span className="font-medium tabular-nums">{selectedCount} selected</span>}
+            {selectedCount > 0 && <BuyersAtAccounts ids={selectedRows.map((r) => r.id)} className="inline-flex items-center gap-1 border border-border px-2 py-0.5 font-medium text-foreground hover:bg-muted" />}
             {assign.control}
             <ArchiveSelected
               object="account"

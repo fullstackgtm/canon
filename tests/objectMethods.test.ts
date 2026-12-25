@@ -124,11 +124,11 @@ test("describe lists each object's methods, allowed by the caller's role", async
   assert.deepEqual(await allowed("contact"), {
     setAutomaticMerges: true, logActivity: true, related: true, duplicates: true, previewMerge: true, dismissDuplicates: true, linkAccount: true, unlinkAccount: true, makePrimaryAccount: true, merge: true, undoMerge: true, activities: true, findEmail: true, findPhone: true,
   });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: true, findPeopleStatus: true, findBuyersCheck: true, findBuyers: true, related: true, dealRoles: true, duplicates: true, previewMerge: true, dismissDuplicates: true, setParent: true, merge: true, undoMerge: true, activities: true });
   assert.deepEqual(await allowed("lead"), { logActivity: true, activities: true });
   w.as("users:viewer");
   assert.deepEqual(await allowed("deal"), { setRole: false, removeRole: false, logActivity: true, regenerateState: false, roles: true, replaceLineItems: false, applyLineItemsAmount: false, activities: true });
-  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, findPeopleStatus: true, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
+  assert.deepEqual(await allowed("account"), { logActivity: true, findPeople: false, findPeopleStatus: true, findBuyersCheck: false, findBuyers: false, related: true, dealRoles: true, duplicates: true, previewMerge: false, dismissDuplicates: false, setParent: true, merge: false, undoMerge: false, activities: true });
 });
 
 const MANUAL_RULE = {
@@ -669,4 +669,38 @@ test("admitMethod agrees with module admission on capabilities and agent modes",
     const core = admitMethod({ access: accessOf({ userId: m.id, role: m.role }), member: m, agent }, { object: "deal", of: "deal", name: "act", key: "deal.setRole", decl });
     assert.equal(core === null, scope.admission({ roles: ROLES, capability: "deals.write", agent: mode, label: "Act", ...(decl.reason ? { reason: decl.reason } : {}) }) === null, `${m.id} ${agent} ${mode}`);
   }
+});
+
+test("buyers are searched at the companies picked, but not at one on the do-not-contact list, and only by a role that can add them", async () => {
+  const w = world([
+    { id: "users:admin", role: "admin" },
+    { id: "users:own", role: "manager", rules: [{ object: "contact", visibility: "own" }] },
+    { id: "users:hides", role: "admin", hides: ["acc_3"] },
+    { id: "users:rep", role: "rep" },
+  ]);
+  w.as("users:admin");
+  await w.fn("suppressions.add", { kind: "domain", value: "babbage.example", source: "manual" });
+  const ids = ["acc_1", "acc_3"];
+  const check = await w.callScoped({ object: "account", ids, method: "findBuyersCheck" });
+  assert.deepEqual(plain(check.value), { gone: 0, accounts: [
+    { id: "acc_1", name: "Atlas", domain: "atlas.example", people: 2, skip: null },
+    { id: "acc_3", name: "Babbage Engines", domain: "babbage.example", people: 1, skip: "do_not_contact" },
+  ] });
+  assert.deepEqual(w.db.rows("stagedRuns"), []);
+  assert.equal((await w.callScoped({ object: "account", ids, method: "findBuyers", args: { levels: ["vp"], icpId: "x" } })).status, "invalid");
+  const started = await w.callScoped({ object: "account", ids, method: "findBuyers", args: { levels: ["vp"], departments: ["Sales"] } });
+  assert.equal(started.status, "applied");
+  assert.equal(started.value.searched, 1);
+  const [run] = w.db.rows("stagedRuns");
+  assert.deepEqual(plain(run!.companies), [{ id: "acc_1", domain: "atlas.example", name: "Atlas" }]);
+
+  for (const [id, why] of [["users:own", /sees only some records/], ["users:hides", /Record not found/]] as const) {
+    w.as(id);
+    for (const method of ["findBuyersCheck", "findBuyers"]) await assert.rejects(w.callScoped({ object: "account", ids, method }), why);
+  }
+  w.as("users:own");
+  await assert.rejects(w.fn("addRecords.chosenAccounts", { accountIds: ids }), /sees only some records/);
+  w.as("users:rep");
+  await assert.rejects(w.fn("addRecords.chosenAccounts", { accountIds: ids }), /Only admins and managers/);
+  assert.equal(w.db.rows("stagedRuns").length, 1);
 });

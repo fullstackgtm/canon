@@ -1,13 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { localSignInDestination } from "@/lib/cliPairing";
+import { linkInHash } from "@/lib/localLinks";
+import { askLocalAuth, ResetPasswordForm } from "./local-password-forms";
 
-export function LocalAuthForm({ setup, invite }: { setup: boolean; invite?: string }) {
+const onHashChange = (changed: () => void) => {
+  window.addEventListener("hashchange", changed);
+  return () => window.removeEventListener("hashchange", changed);
+};
+
+/** `sentInvite` is from an invitation link made before the secret moved behind the #. Those last seven days. */
+export function LocalAuthForm({ setup, invite: sentInvite }: { setup: boolean; invite?: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { reset, invite = sentInvite } = linkInHash(useSyncExternalStore(onHashChange, () => window.location.hash, () => ""));
   const registering = setup || Boolean(invite);
+  if (reset && !registering) return <main className="flex min-h-screen items-center justify-center bg-background px-6"><ResetPasswordForm key={reset} link={reset} /></main>;
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-6">
       <form className="grid w-full max-w-sm gap-4 border border-border p-6" onSubmit={async (event) => {
@@ -15,17 +25,11 @@ export function LocalAuthForm({ setup, invite }: { setup: boolean; invite?: stri
         const form = new FormData(event.currentTarget);
         setBusy(true);
         setError("");
-        try {
-          const response = await fetch("/api/local-auth", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kind: registering ? "register" : "sign-in", email: form.get("email"), password: form.get("password"),
-              ...(registering ? { name: form.get("name") } : {}), ...(setup && !invite ? { workspaceName: form.get("workspaceName"), setupCode: form.get("setupCode") } : {}), ...(invite ? { invite } : {}) }),
-          });
-          const result = await response.json();
-          if (!response.ok) { setError(result.error || "Sign-in failed"); return; }
-          window.location.assign(registering ? "/dashboard" : localSignInDestination(new URL(window.location.href)));
-        } catch { setError("Could not reach Canon. Try again."); }
-        finally { setBusy(false); }
+        const answer = await askLocalAuth({ kind: registering ? "register" : "sign-in", email: form.get("email"), password: form.get("password"),
+          ...(registering ? { name: form.get("name") } : {}), ...(setup && !invite ? { workspaceName: form.get("workspaceName"), setupCode: form.get("setupCode") } : {}), ...(invite ? { invite } : {}) });
+        setBusy(false);
+        if (!answer.ok) { setError(answer.error); return; }
+        window.location.assign(registering ? "/dashboard" : localSignInDestination(new URL(window.location.href)));
       }}>
         <h1 className="font-display text-2xl">{setup ? "Set up your workspace" : invite ? "Accept your invitation" : "Sign in to CanonCRM"}</h1>
         {setup && <p className="text-sm text-muted-foreground">Create the owner account for this install.</p>}
@@ -38,6 +42,13 @@ export function LocalAuthForm({ setup, invite }: { setup: boolean; invite?: stri
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" disabled={busy}>{busy ? "Please wait..." : setup ? "Create owner account" : invite ? "Create account" : "Sign in"}</Button>
         {!registering && <p className="text-xs text-muted-foreground">Need an account? Ask your workspace admin for an invitation link.</p>}
+        {!registering && <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Forgot your password?</summary>
+          <p className="mt-2">Ask a workspace admin for a new password link. They make one under Settings, Team and access, with Reset password.</p>
+          <p className="mt-2">If you run this install, make the link yourself on the machine it runs on. In the install&apos;s folder, run:</p>
+          <code className="mt-1 block border border-border bg-muted p-2 font-mono [overflow-wrap:anywhere]">docker compose exec canoncrm node scripts/selfhost/reset-password.mjs</code>
+          <p className="mt-2">On Render or Railway, open the service&apos;s shell and run the part from <code className="font-mono">node</code> on.</p>
+        </details>}
       </form>
     </main>
   );

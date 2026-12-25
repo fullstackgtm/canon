@@ -44,7 +44,7 @@ import { batchKey, nameFromDomain, normDomain, peopleToRecords, type Person } fr
 import { icpGeosToCountries, segmentFor } from "./lib/researchPipeline";
 import { TregRefusal } from "./lib/treg";
 import { CALLS_PER_MIN, NO_FREE_ALLOWANCE, nextPause, nextSlot } from "./lib/pacing";
-import { askedValidator, stagedAccount, stagedContact, type Asked } from "./lib/stagingValidators";
+import { askedValidator, searchedCompanies, stagedAccount, stagedContact, type Asked, type SearchedCompanies } from "./lib/stagingValidators";
 import { phasesOf } from "./lib/jobPhases";
 import { acceptable, paidProvider, type PaidProvider } from "./lib/paidProviders";
 import { CREDIT_USD, MICRO, creditsPerRecord } from "./lib/creditPacks";
@@ -354,7 +354,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         if (staged) {
           // Held for review: nothing reaches the CRM until a selection is approved (staging.ts).
           const guessed = new Set(recs.derivedNames);
-          const kept = await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts, args.fillAttempt ?? 0, !!staged.newRows);
+          const kept = await stagePage(ctx, ws, args.jobId, provider, accounts.map((a) => ({ ...a, nameGuessed: guessed.has(a.domain) })), recs.contacts, args.fillAttempt ?? 0, { newOnly: !!staged.newRows, byName: !!staged.companies });
           recs.accounts = kept;
           recs.derivedNames = kept.filter(a => a.nameGuessed).map(a => a.domain);
         } else {
@@ -1589,7 +1589,7 @@ async function initLegacyJob(ctx: MutationCtx, args: { jobId: Id<"backgroundJobs
 }
 
 type FillOptions = Pick<NonNullable<Doc<"backgroundJobs">["fillPlan"]>, "starter" | "icpKey" | "ruleId" | "actsAs" | "strategy"> & {
-  stage?: boolean; capMicro?: number; asked?: Asked;
+  stage?: boolean; capMicro?: number; asked?: Asked; companies?: SearchedCompanies;
 };
 
 export const beginFill = internalMutation({
@@ -1597,7 +1597,7 @@ export const beginFill = internalMutation({
     orgId: v.id("organizations"), sessionId: v.optional(v.id("researchSessions")), roots: v.array(v.any()),
     title: v.string(), detail: v.string(), stage: v.optional(v.boolean()),
     icpKey: v.optional(v.string()), ruleId: v.optional(v.id("automationRules")), actsAs: v.optional(v.id("users")), strategy: v.optional(v.boolean()),
-    starter: v.optional(v.id("users")), capMicro: v.optional(v.number()), asked: v.optional(askedValidator),
+    starter: v.optional(v.id("users")), capMicro: v.optional(v.number()), asked: v.optional(askedValidator), companies: v.optional(searchedCompanies),
   },
   handler: initPopulationJob,
 });
@@ -1626,7 +1626,7 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
     status: "processing", startedAt: now, updatedAt: now,
   });
   if (stage) await createStagedRun(ctx, {
-    jobId, orgId, icpKey: args.icpKey, title: from ? `Matches for ${from.name}` : title, ...(args.asked ? { asked: args.asked } : {}),
+    jobId, orgId, icpKey: args.icpKey, title: from ? `Matches for ${from.name}` : title, ...(args.asked ? { asked: args.asked } : {}), ...(args.companies ? { companies: args.companies } : {}),
     ...(args.ruleId ? { newRows: { accounts: 0, contacts: 0 } } : {}),
   });
   if (capMicro === undefined && freeRoots(roots)) {

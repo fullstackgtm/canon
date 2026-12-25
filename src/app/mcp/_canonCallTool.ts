@@ -43,6 +43,8 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "contact.dismissDuplicates": api.duplicates.dismiss,
   "account.findPeople": api.companyPeople.start,
   "account.findPeopleStatus": api.companyPeople.read,
+  "account.findBuyersCheck": api.addRecords.chosenAccounts,
+  "account.findBuyers": api.addRecords.startBuyers,
   "deal.regenerateState": api.dealStateActions.regenerate,
   "contact.findEmail": api.records.findEmail,
   "contact.findPhone": api.records.findPhone,

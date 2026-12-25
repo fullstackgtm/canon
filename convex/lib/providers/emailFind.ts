@@ -18,7 +18,8 @@ import { meter, resolveFor } from "./meter";
 /** getleadsio lookups per UTC day across all workspaces: at $0.009 a person found, $1.80 a day at most. */
 export const GETLEADS_LOOKUPS_PER_DAY = 200;
 
-export type BackgroundEmail = (step: EmailStep, email?: string) => Promise<PaidLookupReservationId | null>;
+/** Clears one step of a background lookup. "spent" answers the paid step when background work has used its share of the month's hits. */
+export type BackgroundEmail = (step: EmailStep, email?: string) => Promise<PaidLookupReservationId | "spent" | null>;
 
 /** What a lookup found. `call` is the receipt that carries the answer, when the provider filed one; `paid` marks a Hunter hit. */
 export type FoundEmail = { email: string | null; emailStatus?: VerifiedEmail["emailStatus"]; provider: EmailResult["provider"]; paid: boolean; call: Id<"providerCalls"> | null };
@@ -80,18 +81,24 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
   const knownPattern = await ctx.runQuery(internal.emailPatterns.read, { domain: a.domain });
   const { background } = a;
   let paidReservation: PaidLookupReservationId | null = null;
-  let paidHit = false;
+  let paidHit = false, spent = false;
   // Until the paid finder answers without a charge, or refuses the call, it may have billed.
   let mayHaveCharged = true;
   try {
-    return await findVerifiedWorkEmail({ ...a, token, meta: { customer: a.orgId, feature: "find_email" }, baseUrl: process.env.TREG_BASE_URL, knownPattern: knownPattern ?? undefined,
+    const result = await findVerifiedWorkEmail({ ...a, token, meta: { customer: a.orgId, feature: "find_email" }, baseUrl: process.env.TREG_BASE_URL, knownPattern: knownPattern ?? undefined,
       beforeCall: background && (async (step, email) => {
-        paidReservation = await background(step, email);
+        // allowPaidFinder has just cleared the paid step.
+        if (step !== "paid") await background(step, email);
       }),
       learn: async (pattern) => { await ctx.runMutation(internal.emailPatterns.learn, { domain: a.domain, pattern }); },
       allowFreeFinder: () => ctx.runMutation(internal.populateActions.takeDaily, { provider: "getleadsio", cap: a.background ? GETLEADS_LOOKUPS_PER_DAY / 2 : GETLEADS_LOOKUPS_PER_DAY }),
       allowPaidFinder: async () => {
-        if (a.background) return true;
+        if (background) {
+          const cleared = await background("paid");
+          spent = cleared === "spent";
+          if (cleared !== "spent") paidReservation = cleared;
+          return !spent;
+        }
         const reserved: PaidLookupReservation = await ctx.runMutation(internal.records.reservePaidEmailLookup, { orgId: a.orgId });
         if ("limit" in reserved) throw new EmailLookupLimit(reserved.limit);
         paidReservation = reserved.reservationId;
@@ -106,6 +113,8 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
         await meter(ctx, { orgId: a.orgId, provider: "treg", capability: "email.find", endpoint, callId: r.callId, costMicro: r.costMicro ?? 0, outcome: hit ? "hit" : "miss" });
       },
     });
+    // Hunter was never asked, so this is no miss: the person is due again sooner.
+    return spent && result.emailStatus !== "valid" ? { ...result, emailStatus: "not_checked" } : result;
   } catch (error) {
     if (error instanceof TregRefusal && !paidHit) mayHaveCharged = false;
     throw error;

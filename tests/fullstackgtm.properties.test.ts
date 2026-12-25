@@ -930,7 +930,7 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
       const admitted: string[] = [];
       let reservation: import("../convex/lib/spendLimits.ts").PaidLookupReservationId | undefined;
       let checked = false;
-      const result = await findVerifiedWorkEmail({ token: "t", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: known === "none" ? undefined : known, fetchImpl,
+      const answer = await findVerifiedWorkEmail({ token: "t", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: known === "none" ? undefined : known, fetchImpl,
         learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => free, allowPaidFinder: async () => paid,
         beforeCall: async (step, email) => {
           const slot = await limits.reserveBackgroundStep(ctx, "org", step, !admitted.length, checked);
@@ -945,7 +945,9 @@ test("an email lookup verifies at most three addresses, never one twice, and gue
             await limits.settlePaidLookupSpend(ctx, reservation, Boolean(hit || receipt.costMicro));
             await limits.settlePaidLookupSpend(ctx, reservation, true);
           }
-        } });
+        } }).catch(() => null);
+      assert.equal(answer === null, !paid && getleads === "down" && admitted.includes("free"), "only an outage with no other finder to ask is an error");
+      const result = answer ?? { email: null, emailStatus: "not_checked" as const, provider: "treg:getleadsio" as const, paid: undefined };
       assert.deepEqual(admitted, calls.map(c => c.email || (c.endpoint.startsWith("hunter") ? "paid" : "free")));
       const hit = admitted.includes("paid") && hunter !== "miss" && hunterStatus !== "invalid";
       const used = (prefix: string) => db.rows("moduleRateLimits").find(r => String(r.key).startsWith(prefix))?.count ?? 0;

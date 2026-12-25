@@ -34,7 +34,7 @@ import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
 import { icpSpecValidator } from "../modules/kernel/icpSpec";
-import { askedValidator, selectionValidator } from "./lib/stagingValidators";
+import { askedValidator, searchedCompanies, selectionValidator } from "./lib/stagingValidators";
 import { targetPlanFields } from "./lib/reports/validators";
 import { FORECAST_CATEGORIES } from "./lib/pipelines";
 import * as automation from "../modules/kernel/automation";
@@ -960,7 +960,7 @@ export default defineSchema({
     email: v.string(),
     userId: v.id("users"),
     passwordHash: v.string(),
-  }).index("by_email", ["email"]),
+  }).index("by_email", ["email"]).index("by_userId", ["userId"]),
 
   localSessions: defineTable({
     tokenHash: v.string(),
@@ -968,6 +968,7 @@ export default defineSchema({
     expiresAt: v.number(),
   }).index("by_tokenHash", ["tokenHash"]).index("by_userId", ["userId"]).index("by_expiresAt", ["expiresAt"]),
 
+  // One link per member to choose a password: an invitation for a record nobody signs in as yet, else a new password.
   localInvites: defineTable({
     tokenHash: v.string(),
     userId: v.id("users"),
@@ -6777,6 +6778,8 @@ export default defineSchema({
     expiresAt: v.number(),
     /** What a person searched for, to show why a record fits. A search from an ICP names it, so the people left out of its approval are passed on for that ICP's daily imports. */
     asked: v.optional(askedValidator),
+    /** The accounts the search was for, when a person picked them: the review goes through them one by one. */
+    companies: v.optional(searchedCompanies),
     /** The groups and keywords the review was left on (lib/staging.ts Selection). */
     selection: v.optional(selectionValidator),
     /** Counts every change to a single record's tick and every new search on this run, so an approval can tell that the numbers it was shown are old. */

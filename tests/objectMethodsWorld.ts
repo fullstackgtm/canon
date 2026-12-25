@@ -16,6 +16,9 @@ export const OWNER = "users:owner";
  */
 export type Member = { id: string; role: string; capabilities?: string[]; rules?: ObjectRule[]; hides?: string[] };
 
+// Data search is on, with a key no call uses: a started search is only queued.
+process.env.TREG_TOKEN ??= "fixture";
+
 let signedIn: { user: Record<string, unknown> | null; agent: string | null; hides: readonly string[] } = { user: null, agent: null, hides: [] };
 /**
  * The register: the companies and people the record service holds, unowned. A member sees those their role's rules
@@ -85,7 +88,7 @@ function withListBatch<C extends SingleLists>(client: C) {
   return { ...client, listBatch: (ws: string, queries: ListBatchQuery[]) => Promise.all(queries.map((q) => q.kind === "register" ? client.listRegister(ws, q.object, q.body) : client.listObjects(ws, q.object, q.body))) };
 }
 
-const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "moduleActivities.ts"], {
+const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "moduleActivities.ts", "addRecords.ts", "suppressions.ts", "populateActions.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => signedIn.user?.orgId === orgId ? signedIn.user : null, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
@@ -93,7 +96,10 @@ const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommitt
       listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => read("listRegister", {
         rows: req.deleted ? [] : [req.filter[0]!.value].flat().filter((id) => id.startsWith(object === "account" ? "acc_" : "con_") && sees(caller.access, id)).map(registerRow),
       }),
-      listContacts: async (_ws: string, req: { filter: { accountId?: string } }) => read("listContacts", { rows: CONTACTS.filter((c) => c.accountId === req.filter.accountId && sees(caller.access, c.id)), nextCursor: null }),
+      listContacts: async (_ws: string, req: { filter: { accountId?: string; accountIds?: string[] } }) => {
+        const rows = CONTACTS.filter((c) => (req.filter.accountIds ?? [req.filter.accountId]).includes(c.accountId) && sees(caller.access, c.id));
+        return read("listContacts", { rows, nextCursor: null, total: rows.length });
+      },
       listDuplicates: async (_ws: string, object: string, limit: number) => {
         serviceReads.push("listDuplicates");
         const rows = object === "account"

@@ -28,10 +28,12 @@ import { linkedinKey } from "./lib/objects/duplicates";
 import { companyRootDomain } from "./lib/tam/siteExtract";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
-  LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, totalsOf,
+  LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, seniorityOf, totalsOf,
   type Cell, type Choice, type Dims, type Selection, type StagedKind,
 } from "./lib/staging";
-import { selectionValidator, stagedAccount, stagedContact, type Asked } from "./lib/stagingValidators";
+import { selectionValidator, stagedAccount, stagedContact, type Asked, type SearchedCompanies } from "./lib/stagingValidators";
+import { fitChecker, whyBuyer } from "./lib/stagedFit";
+import { LEVELS } from "../modules/kernel/icpVocabulary";
 import { readIcps } from "./lib/icpsInterface";
 
 /** How long an unapproved run is kept. */
@@ -50,6 +52,10 @@ const KEYWORD_PAGE = 4000;
 /** Records one page of the review's list shows, and how many it may read past to find them. */
 const ROWS_MAX = 100;
 const ROWS_SCAN = 2000;
+/** Companies one page of a review by company shows, the people it reads at each, and how many of those it lists. */
+const COMPANIES_PAGE = 20;
+const COMPANY_PEOPLE_READ = 200;
+const COMPANY_PEOPLE_MAX = 50;
 /** Records one click may tick, a company's people included. */
 const CHOOSE_MAX = 4000;
 /** Longer than one page can take: an approval that noted nothing for this long lost its action (an action runs once, and may die with its machine). */
@@ -90,7 +96,7 @@ async function readCells(ctx: QueryCtx | MutationCtx, jobId: Id<"backgroundJobs"
  * Whether the viewer may see which staged records the CRM already has (CP14).
  * A record is marked `existing` against the whole register, so it tells that
  * a company or person exists: only a viewer who sees all of them is told.
- * Other viewers see ordinary runs without that flag and cannot read new-only runs.
+ * Other viewers see ordinary runs without that flag and cannot read new-only runs or searches at picked accounts.
  */
 export function knowsExisting(access: Access): boolean {
   return seesEveryRecord(access, "account") && seesEveryRecord(access, "contact");
@@ -110,6 +116,9 @@ function blindCells(cells: Cell[]): Cell[] {
 
 /** A selection as such a viewer may make it: "new only" or "only those" would split on what they are not told. */
 const blindSelection = <S extends { existing?: "new" | "existing" }>(s: S, knows: boolean): S => (knows ? s : { ...s, existing: undefined });
+
+/** A selection as the run takes it: a search at picked accounts only ever adds people who are new, so nobody is added twice. */
+const selectionOf = (run: Doc<"stagedRuns">, s: Selection): Selection => (run.companies ? { ...s, existing: "new" } : s);
 
 // ───────────────────────────── Collecting ─────────────────────────────
 
@@ -151,7 +160,7 @@ export async function heldImportBlock(ctx: MutationCtx, orgId: Id<"organizations
 }
 
 export async function createStagedRun(ctx: MutationCtx, a: {
-  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; asked?: Asked; newRows?: { accounts: number; contacts: number };
+  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; asked?: Asked; companies?: SearchedCompanies; newRows?: { accounts: number; contacts: number };
 }) {
   const now = Date.now();
   await ctx.db.insert("stagedRuns", { ...a, icpKey: a.icpKey ?? null, state: "collecting", createdAt: now, expiresAt: now + STAGED_TTL_MS });
@@ -166,20 +175,44 @@ export const runFor = internalQuery({
 
 type StageAccount = AccountInput & { nameGuessed?: boolean; discoverySources?: CandidateSource[] };
 
-/** Which of these records the CRM already has: accounts by domain, contacts by email or LinkedIn. */
-async function existingKeys(client: RecordClient, ws: string, accounts: StageAccount[], contacts: ContactInput[]) {
+/**
+ * Which of these records the CRM already has: accounts by domain, contacts by email or LinkedIn. `byName` also takes
+ * someone of the same name at the same company, whom a CRM often holds without either.
+ */
+async function existingRecords(client: RecordClient, ws: string, accounts: StageAccount[], contacts: ContactInput[], byName: boolean) {
   const found = new Set<string>();
+  /** Two accounts can share a domain, so this goes from the account to it. */
+  const domainOf = new Map<string, string>();
   const look = async (object: "account" | "contact", field: string, values: string[], keyOf: (v: string) => string) => {
     for (let i = 0; i < values.length; i += LOOKUP_BATCH) {
       const page = await client.listRegister(ws, object, { filter: [{ field, op: "in", value: values.slice(i, i + LOOKUP_BATCH) }], limit: 200 });
-      for (const r of page.rows) if (typeof r.values[field] === "string") found.add(keyOf(r.values[field] as string));
+      for (const r of page.rows) if (typeof r.values[field] === "string") {
+        found.add(keyOf(r.values[field] as string));
+        if (object === "account") domainOf.set(r.id, normDomain(r.values[field] as string));
+      }
     }
   };
   const uniq = (xs: Array<string | undefined>) => [...new Set(xs.filter((x): x is string => Boolean(x)))];
   await look("account", "domain", uniq(accounts.map((a) => normDomain(a.domain))), (d) => `a:${normDomain(d)}`);
   await look("contact", "email", uniq(contacts.map((c) => c.email?.toLowerCase())), (e) => contactKey({ fullName: "", email: e }));
   await look("contact", "linkedinUrl", uniq(contacts.map((c) => c.linkedinUrl)), (l) => contactKey({ fullName: "", linkedinUrl: l }));
-  return found;
+  const nameKey = (domain: string | undefined, name: string) =>
+    `p:${domain}:${name.normalize("NFKD").replace(/\p{M}/gu, "").trim().replace(/\s+/g, " ").toLowerCase()}`;
+  // Everyone at the companies of those not found yet, rather than a lookup of the names: a list matches a name only as it is spelled.
+  const unfound = new Set(byName ? contacts.filter((c) => !found.has(contactKey(c))).map((c) => normDomain(c.accountDomain ?? "")) : []);
+  const companyIds = [...domainOf].flatMap(([id, domain]) => (unfound.has(domain) ? [id] : []));
+  for (let i = 0; i < companyIds.length; i += LOOKUP_BATCH) {
+    let cursor: string | undefined;
+    do {
+      const page = await client.listContacts(ws, { filter: { accountIds: companyIds.slice(i, i + LOOKUP_BATCH) }, limit: 200, ...(cursor ? { cursor } : {}) });
+      for (const c of page.rows) found.add(nameKey(c.accountId ? domainOf.get(c.accountId) : undefined, c.fullName));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+  }
+  return {
+    hasAccount: (domain: string) => found.has(`a:${domain}`),
+    hasContact: (c: ContactInput) => found.has(contactKey(c)) || (byName && found.has(nameKey(normDomain(c.accountDomain ?? ""), c.fullName))),
+  };
 }
 
 export async function preparePaidPage(ctx: ActionCtx, ws: string, accounts: StageAccount[], contacts: ContactInput[]) {
@@ -233,7 +266,7 @@ export async function dropUnbilled(ctx: MutationCtx, jobId: Id<"backgroundJobs">
   }
 }
 
-function stagedCompany(ctx: MutationCtx, jobId: Id<"backgroundJobs">, domain: string) {
+function stagedCompany(ctx: QueryCtx, jobId: Id<"backgroundJobs">, domain: string) {
   return ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => q.eq("jobId", jobId).eq("kind", "account").eq("key", domain)).unique();
 }
 
@@ -261,11 +294,11 @@ export async function keepBilled(ctx: MutationCtx, a: { jobId: Id<"backgroundJob
  * Stage one page of a fill: mark what the CRM already has, then add the page
  * to the run. Accounts first, as contacts take their company's dimensions.
  */
-export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number, newOnly = false) {
-  const found = await existingKeys(clientFor(ctx), ws, accounts, contacts);
+export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number, { newOnly = false, byName = false } = {}) {
+  const found = await existingRecords(clientFor(ctx), ws, accounts, contacts, byName);
   const rows = {
-    accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.has(`a:${normDomain(a.domain)}`) })),
-    contacts: contacts.map((c) => ({ ...c, existing: found.has(contactKey(c)) })),
+    accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.hasAccount(normDomain(a.domain)) })),
+    contacts: contacts.map((c) => ({ ...c, existing: found.hasContact(c) })),
   };
   const kept = new Set<string>();
   // Keep each daily slice with its parents so the mutation can drop a company with its last person.
@@ -504,7 +537,8 @@ async function viewerRun(ctx: QueryCtx, jobId: Id<"backgroundJobs">) {
   if (!run || run.orgId !== user.orgId || (run.icpKey && run.state === "ready" && run.expiresAt <= Date.now())) return null;
   const access = await accessFor(ctx, user);
   const knows = knowsExisting(access);
-  return run.newRows && !knows ? null : { run, user, knows, access };
+  // A search at picked accounts names those accounts, so it too is only for someone who sees every record.
+  return (run.newRows || run.companies) && !knows ? null : { run, user, knows, access };
 }
 
 /** A staged run for its review page: state, the fill's progress, and every cell. */
@@ -528,21 +562,25 @@ export const run = query({
       state: run.state,
       createdAt: run.createdAt,
       expiresAt: run.expiresAt,
-      canDiscard: isManager(user) && !access.preview && (!run.newRows || !narrowsReads(access)),
+      canDiscard: isManager(user) && !access.preview && (!(run.newRows || run.companies) || !narrowsReads(access)),
       canApprove: isManager(user) && !access.preview && !narrowsReads(access),
       knowsExisting: knows,
       newOnly: knows && !!run.newRows,
       passedOver: run.passedOver,
       emptySummary: knows && run.newRows && !run.newRows.accounts && !run.newRows.contacts ? run.summary : undefined,
+      /** Why some of a search at picked accounts never ran, or null: a company with nobody listed may then still have someone. */
+      unfinished: run.companies ? Object.values(job?.fillErrors ?? {})[0]?.message ?? null : null,
       fill: job ? { ...fillStatus(job), detail: run.summary ?? job.detail ?? null, phases: job.phases } : null,
       approval: run.approval
         ? { jobId: run.approval.jobId, added, refused, planned: { accounts: run.approval.accounts, contacts: run.approval.contacts }, status: approvalJob?.status ?? null, detail, phases: approvalJob?.phases ?? [] }
         : null,
       cells,
       truncated,
-      selection: run.selection ? blindSelection(run.selection as Selection, knows) : null,
+      selection: run.selection || run.companies ? blindSelection(selectionOf(run, (run.selection ?? {}) as Selection), knows) : null,
       choices: run.choices ?? 0,
       icp: icp ? { key: icp.key, name: icp.name } : null,
+      /** The accounts it searched, when a person picked them (byCompany lists what was found at each). */
+      companies: run.companies ?? null,
       // A daily import, and a map of an ICP's market, search for the ICP itself.
       asked: run.asked ? { market: run.asked.market, persona: run.asked.persona } : icp ? { market: icp.spec.market, persona: icp.spec.persona } : null,
     };
@@ -566,7 +604,7 @@ export const rows = query({
     if (!viewer) return { rows: [], next: null };
     const { knows } = viewer;
     const limit = Math.max(1, Math.min(Math.floor(a.limit ?? 50), ROWS_MAX));
-    const selection = blindSelection(a.selection as Selection, knows);
+    const selection = blindSelection(selectionOf(viewer.run, a.selection as Selection), knows);
     const last = a.cursor && await ctx.db.get(a.cursor);
     if (a.cursor && last?.jobId !== a.jobId) return { rows: [], next: null };
     const fromCell = last ? last.cell : undefined;
@@ -617,6 +655,36 @@ export const rows = query({
     return { rows: out, next: null };
   },
 });
+
+/** One page of a search at picked accounts, company by company: who was found at each, the ones who fit best first, also where nobody was. */
+export const byCompany = query({
+  args: { jobId: v.id("backgroundJobs"), selection: selectionValidator, from: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const viewer = await viewerRun(ctx, a.jobId);
+    if (!viewer?.run.companies) return null;
+    const { run, knows } = viewer;
+    const selection = blindSelection(selectionOf(run, a.selection as Selection), knows);
+    const fit = fitChecker(run.asked ?? null);
+    const from = Math.max(0, Math.floor(a.from ?? 0));
+    const companies = await Promise.all(run.companies!.slice(from, from + COMPANIES_PAGE).map(async ({ id, domain, name }) => {
+      const company = await stagedCompany(ctx, a.jobId, normDomain(domain));
+      const found = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", normDomain(domain))).take(COMPANY_PEOPLE_READ);
+      const people = found.map((r) => {
+        const passes = selects("contact", { ...dimsOf(r), existing: knows && r.existing }, selection) && keywordsPass("contact", r, company ?? undefined, selection.keywords);
+        const row = reviewRow(r, company, knows);
+        return { ...row, passes, fits: fit(row).title === "match", kept: passes && choiceKeeps(r.choice, selection), why: run.asked ? whyBuyer(row.title, run.asked.persona) : null };
+      // The groups hide who they rule out, but not who is already here: that says why they are not offered.
+      }).filter((p) => p.passes || p.existing)
+        .sort((x, y) => Number(x.existing) - Number(y.existing) || Number(y.fits) - Number(x.fits) || rankOf(x.title) - rankOf(y.title));
+      return { id, domain, name, found: found.length, people: people.slice(0, COMPANY_PEOPLE_MAX), more: people.length > COMPANY_PEOPLE_MAX || found.length === COMPANY_PEOPLE_READ };
+    }));
+    return { companies, next: from + COMPANIES_PAGE < run.companies!.length ? from + COMPANIES_PAGE : null };
+  },
+});
+
+const LEVEL_ORDER = LEVELS.map((l) => l.value);
+/** Most senior first; a title that names no level last. */
+const rankOf = (title: string | null) => { const at = LEVEL_ORDER.indexOf(seniorityOf(title ?? undefined)); return at < 0 ? LEVEL_ORDER.length : at; };
 
 /** A staged record as the review lists it, with its company's facts; `knows`: whether the viewer is told it is already in the CRM (knowsExisting). */
 const reviewRow = (r: Row, company: Row | null, knows: boolean) => ({
@@ -731,7 +799,7 @@ export const choose = mutation({
   handler: async (ctx, a): Promise<{ choices: number }> => {
     if (!a.ids.length || a.ids.length > ROWS_MAX) throw new ConvexError(`Choose between 1 and ${ROWS_MAX} records at a time.`);
     const { run } = await reviewedRun(ctx, a.jobId);
-    const selection = a.selection as Selection;
+    const selection = selectionOf(run, a.selection as Selection);
     const choice = choiceFor(a.keep, selection);
     const done = new Set<string>();
     const cells = new Map<string, Required<Pick<CellChange, "out" | "in">>>();
@@ -750,9 +818,12 @@ export const choose = mutation({
     for (const id of new Set(a.ids)) {
       const r = await ctx.db.get(id);
       if (!r || r.jobId !== a.jobId) throw new ConvexError("One of these records has left the results. Look at the list again.");
+      if (run.companies && r.existing && r.kind === "contact") continue;
       await tick(r);
       if (r.kind === "contact") {
         const company = a.keep ? await stagedCompany(ctx, a.jobId, r.accountDomain!) : null;
+        // Where only ticked records are added, a company the CRM already has carries its people without being one of them.
+        if (company?.existing && selection.only === "picked") continue;
         if (company) await tick(company);
         continue;
       }
@@ -780,7 +851,7 @@ export const approve = mutation({
   handler: async (ctx, a): Promise<{ approvalJobId: Id<"backgroundJobs"> }> => {
     const { user, run, access } = await reviewedRun(ctx, a.jobId);
     if ((a.choices ?? 0) !== (run.choices ?? 0)) throw new ConvexError("Someone changed which records are kept. Check the new numbers, then add them.");
-    const selection = a.selection;
+    const selection = selectionOf(run, a.selection as Selection);
     const { cells, truncated } = await readCells(ctx, a.jobId);
     const totals = totalsOf(cells, selection as Selection);
     await checkSelection(ctx, access, a.jobId, selection, truncated || totals.contacts > 0);
@@ -792,7 +863,7 @@ export const approve = mutation({
     if (!totals.accounts && !totals.contacts) throw new ConvexError("Nothing is chosen. Keep at least one company or person.");
     const now = Date.now();
     const approvalJobId = await ctx.db.insert("backgroundJobs", {
-      orgId: run.orgId, kind: "contact_sweep", title: run.newRows ? "Add approved matches" : `Add ${plural(totals.accounts, "company", "companies")} and ${plural(totals.contacts, "person", "people")}`,
+      orgId: run.orgId, kind: "contact_sweep", title: run.newRows ? "Add approved matches" : `Add ${run.companies ? "" : `${plural(totals.accounts, "company", "companies")} and `}${plural(totals.contacts, "person", "people")}`,
       detail: "Adding the records you approved…", href: landingHref(a.jobId, totals), status: "processing", startedAt: now, updatedAt: now,
       phases: [{ key: "add", label: "Adding records", status: "processing", ...(!run.newRows && { count: 0, done: 0, total: totals.accounts + totals.contacts }) }],
     });
@@ -811,7 +882,7 @@ export const discard = mutation({
   args: { jobId: v.id("backgroundJobs") },
   handler: async (ctx, a) => {
     const { user, run } = await managedRun(ctx, a.jobId);
-    if (run.newRows) await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
+    if (run.newRows || run.companies) await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
     if (run.state !== "ready" && run.state !== "collecting") throw new ConvexError("This run was already approved or discarded.");
     // A fill still running stops; its tasks see the stop and settle.
     const job = await ctx.db.get(a.jobId);

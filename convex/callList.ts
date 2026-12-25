@@ -54,6 +54,8 @@ export type CallRow = {
 };
 export type CallList = {
   rows: CallRow[];
+  /** Only with nobody to list, what the caller can go on from: people without a number, or companies with no people yet. */
+  startFrom?: "people" | "companies";
   /** What is listed: open deals, or people with a number when no open deal the caller sees has one. */
   of: "deals" | "people";
   /** Whose they are: the caller's and unowned ones, or everyone's the caller sees when none are theirs. */
@@ -247,7 +249,11 @@ export const forHome = action({
       const everyones = await peopleOf(true);
       if (everyones.rows.some((r) => r.phone)) ofPeople = everyones;
     }
-    if (!ofDeals?.rows.length) return ofPeople;
+    if (!ofDeals?.rows.length) {
+      if (ofPeople.rows.length || !may(caller.access, "account", "read")) return ofPeople;
+      const [people, companies] = await Promise.all([client.listContacts(orgId, { filter: {}, limit: 1 }), client.list(orgId, { limit: 1 })]);
+      return { ...ofPeople, ...(people.total ? { startFrom: "people" as const } : companies.total ? { startFrom: "companies" as const } : {}) };
+    }
     // The answer rests on both reads.
     const projectedThrough = lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]);
     return ofPeople.rows.some((r) => r.phone) ? { ...ofPeople, deals: ofDeals.ranked, projectedThrough } : { ...ofDeals, projectedThrough };

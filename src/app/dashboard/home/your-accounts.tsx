@@ -6,6 +6,7 @@ import { ArrowRight, Check, Mail, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { AccountsToStart, StartAccount } from "../../../../convex/accountHandovers";
+import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { ANSWER_HASH } from "@/components/crm/buyer-replies";
 import { LogActivity } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
@@ -73,6 +74,7 @@ export function YourAccounts({ accounts: { list, failed, reload }, listed }: { a
       </div>
       {handover && <p className="mb-2 border-l-2 border-primary pl-2 text-sm">{handover.from}</p>}
       {start ? <>
+        {start.rows.some((row) => !row.person) && <div className="mb-2"><BuyersAtAccounts ids={start.rows.filter((row) => !row.person).map((row) => row.id)} /></div>}
         <p className="mb-2 text-xs text-muted-foreground">Best fit first. Call or email someone at the first one, then mark it working to take it off this list.</p>
         <ol className="divide-y divide-border border border-border">
           {start.rows.map((row, i) => <Row key={row.id} row={row} place={i + 1} reload={reload} />)}

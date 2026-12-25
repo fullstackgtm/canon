@@ -199,9 +199,12 @@ test("a staged fill tells only a reviewer who sees every record which companies 
   assert.deepEqual(await review(true), [false, [[3, false]], [false]]);
   assert.deepEqual(await review(false), [true, [[1, true], [2, false]], [true]]);
   const db = fill(true);
-  await db.patch("stagedRuns:r", { newRows: { accounts: 2, contacts: 0 } });
   const { ctx } = await as(db, "users:morgan");
   const args = { jobId: "backgroundJobs:j", selection: {} };
+  // A search at picked accounts names them, so a manager who may not see them gets nothing of it.
+  await db.patch("stagedRuns:r", { companies: [{ id: "acc_1", domain: "northstar.example", name: "Northstar Data" }] });
+  assert.deepEqual([await fn("staging.run").handler(ctx, args), await fn("staging.byCompany").handler(ctx, args)], [null, null]);
+  await db.patch("stagedRuns:r", { companies: undefined, newRows: { accounts: 2, contacts: 0 } });
   assert.equal(await fn("staging.run").handler(ctx, args), null);
   assert.deepEqual(await fn("staging.rows").handler(ctx, { ...args, kind: "account" }), { rows: [], next: null });
   assert.deepEqual(await fn("staging.countSelection").handler(ctx, args), { cells: [] });

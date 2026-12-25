@@ -12,6 +12,7 @@ import { REFRESH_FIELDS } from "../offerings.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
 import { GROUP_IDS_MAX } from "./duplicates.ts";
+import { DEPARTMENTS, LEVELS, MAX_CHOSEN_ACCOUNTS } from "../addRecords.ts";
 import { LINE_EDIT_FIELDS, MAX_DEAL_LINES } from "./lineItems.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
 import { jsonSchema, type FieldSpec, type ObjectValidator, type ValidatorJSON } from "../../../modules/kernel/schema.ts";
@@ -21,6 +22,8 @@ export type MethodDecl = {
   label: string;
   description: string;
   target: "record" | "records" | "object";
+  /** How many records one call of a method on several names (default: 2 to GROUP_IDS_MAX, a merge's). */
+  ids?: { min: number; max: number };
   kind: "read" | "write";
   latency: "sync" | "job";
   access: {
@@ -231,6 +234,28 @@ const findPeopleStatus: MethodDecl = {
   description: "Whether your role may find people at the company (canFind), the credits a run reserves (estimateCredits, which findPeople takes as maxCredits once the person agrees), the most people one run keeps (limit), whether paid sources run here (paid), the company's latest run, and the people its runs kept that you see (contacts).",
 };
 
+/** Finding buyers at several companies at once (addRecords.chosenAccounts, startBuyers): the CRM's own free search and its review. */
+const buyersAtMany = {
+  target: "records", ids: { min: 1, max: MAX_CHOSEN_ACCOUNTS }, latency: "sync", capability: "imports.run", agent: "allowed", stability: "preview", since: "2026-12-25",
+  // Approving a person also writes their company, so a role that may not edit companies is told before it searches.
+  access: { may: "edit", row: "visible", unrestricted: "reads", writes: { object: "contact", may: ["create", "edit"] } },
+} as const;
+const findBuyersCheck: MethodDecl = {
+  ...buyersAtMany, kind: "read", risk: "read",
+  label: "Check companies before finding buyers",
+  description: `Before findBuyers, for 1 to ${MAX_CHOSEN_ACCOUNTS} companies named in ids: the people already in the CRM at each (people), and why one can't be searched (skip: no_website or do_not_contact). Starts nothing.`,
+};
+const findBuyers: MethodDecl = {
+  ...buyersAtMany, kind: "write", risk: "dangerous",
+  label: "Find buyers at companies",
+  description: `Search the free sources for the people in the roles you name at 1 to ${MAX_CHOSEN_ACCOUNTS} companies named in ids, and hold them for review; nobody is added until the review is approved. Name levels, departments or titles, or an icpId for that ICP's buyers; with neither, the first active ICP's. Answers value: jobId, how many companies are searched, and the ones skipped with why. Read the job with canon_tam fill_status, the people at each company and why each fits with fill_by_company, keep or leave out single people with choose_fill, and add them with approve_fill, or send the person to /dashboard/imports/<jobId>.`,
+  cost: "Free: searches free sources only and spends no credits.",
+  args: { type: "object", value: {
+    levels: field({ type: "array", value: choice(LEVELS.map((level) => level.value)) }, "Seniority levels", true), departments: field({ type: "array", value: choice(DEPARTMENTS) }, "Departments", true),
+    titles: field({ type: "array", value: { type: "string" } }, "Words in the title", true), icpId: field({ type: "string" }, "ICP whose buyers to find", true),
+  } },
+};
+
 const regenerateState = {
   ...job, access: { may: "edit", row: "owner", unrestricted: "rules" }, capability: "deals.write",
   label: "Regenerate deal state",
@@ -258,7 +283,7 @@ const refreshFromWebsite = {
 
 /** The core registry: each object's methods by name. */
 export const CORE_METHODS = {
-  account: { logActivity, findPeople, findPeopleStatus, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
+  account: { logActivity, findPeople, findPeopleStatus, findBuyersCheck, findBuyers, related, dealRoles, duplicates, previewMerge, dismissDuplicates, setParent, merge: mergeInto("account", companies), undoMerge, activities },
   contact: {
     setAutomaticMerges: {
       ...writeOne, target: "object", risk: "dangerous", capability: "automations.manage", access: { may: "read", row: "visible" },
@@ -411,7 +436,10 @@ export function admitMethod(caller: MethodCaller, { object, decl }: Pick<Method,
  */
 export function listProblems(method: NonNullable<ReturnType<typeof callableMethodOf>>, call: { id?: string; ids?: string[]; args?: Record<string, unknown> }): Extract<MethodResult, { status: "invalid" }> | null {
   const lists: Array<[field: string, ids: unknown, min: number, max: number]> = [];
-  if (method.decl.target === "records") lists.push(["ids", call.ids, 2, GROUP_IDS_MAX]);
+  if (method.decl.target === "records") {
+    const { min, max } = method.decl.ids ?? { min: 2, max: GROUP_IDS_MAX };
+    lists.push(["ids", call.ids, min, max]);
+  }
   if (method.name === "merge") lists.push(["loserIds", call.args?.loserIds, 1, GROUP_IDS_MAX - 1]);
   for (const [field, ids, min, max] of lists) {
     if (!Array.isArray(ids)) continue;

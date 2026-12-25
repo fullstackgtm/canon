@@ -110,8 +110,9 @@ test("local sign-in keeps account budgets separate when the ingress has no IP", 
   runInNewContext(source, {
     exports, process: { env: { CANON_AUTH: "local" } }, Response,
     require: (id: string) => {
-      if (id.endsWith("_generated/api")) return { api: { localAuth: { credential: "credential", signIn: "signIn" } } };
+      if (id.endsWith("_generated/api")) return { api: { localAuth: { credential: "credential", signIn: "signIn", ownCredential: "ownCredential" } } };
       if (id === "../cli/_lib") return lib;
+      if (id === "next/headers") return { cookies: async () => ({ get: () => ({ value: "s".repeat(43) }) }) };
       if (id.endsWith("httpOrigin") || id.endsWith("httpOrigin.ts")) return httpOrigin;
       if (id === "@/lib/authMode") return { LOCAL_SESSION_COOKIE: "session" };
       if (id === "@/lib/localAuthOrigin") return { isLocalAuthOriginAllowed: () => true, localAuthCookieSecure: () => false };
@@ -120,7 +121,7 @@ test("local sign-in keeps account budgets separate when the ingress has no IP", 
         hashLocalSecret: (s: string) => createHash("sha256").update(s).digest("hex"),
         newLocalSecret: () => "session-secret", SESSION_SECONDS: 100,
         verifyPassword: async (p: string) => p === "right-password",
-        localAuthBroker: () => ({ query: async () => ({ _id: "credential", passwordHash: "hash" }), mutation: async () => { signIns++; } }),
+        localAuthBroker: () => ({ query: async () => ({ _id: "credential", email: "flood@example.test", passwordHash: "hash" }), mutation: async () => { signIns++; } }),
       };
       return require(id);
     },
@@ -128,6 +129,8 @@ test("local sign-in keeps account budgets separate when the ingress has no IP", 
   const attempt = (email: string, password = "bad") => exports.POST(new Request("http://localhost/api/local-auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "sign-in", email, password }) }));
   for (let i = 0; i < 15; i++) assert.equal((await attempt("flood@example.test")).status, 401);
   assert.equal((await attempt(" FLOOD@example.test ")).status, 429);
+  const change = await exports.POST(new Request("http://localhost/api/local-auth", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "change-password", currentPassword: "bad", password: "a long new password", disconnect: false }) }));
+  assert.equal(change.status, 429, "a session can't guess its member's password past the sign-in form's limit");
   assert.equal((await attempt("other@example.test", "right-password")).status, 200);
   assert.equal(signIns, 1);
 });

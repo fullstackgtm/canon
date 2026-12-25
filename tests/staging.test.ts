@@ -63,7 +63,8 @@ function review() {
     return M[`${file}.ts`]![name]!.handler(ctx, args);
   };
   const ctx = { db, scheduler: { runAfter: later, runAt: later }, runQuery: call, runMutation: call };
-  return { db, store, call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
+  const stagePage = (accounts: unknown[], contacts: unknown[]) => (M["staging.ts"] as unknown as { stagePage: (...args: unknown[]) => Promise<unknown> }).stagePage(ctx, ORG, JOB, "quickenrich", accounts, contacts, undefined, { byName: true });
+  return { db, store, stagePage, call: (name: string, args: Record<string, unknown> = {}) => call(`internal.staging.${name}`, { jobId: JOB, ...args }), drain: async () => { while (queue.length) { const next = queue.shift()!; await call(next.ref, next.args); } } };
 }
 
 test("a review adds exactly who was kept one by one, lists just them, and passes on the rest", async () => {
@@ -108,6 +109,26 @@ test("a review adds exactly who was kept one by one, lists just them, and passes
   assert.equal((await client.listContacts(ORG, { filter: {}, limit: 10 })).total, 2);
   assert.deepEqual([...new Set(w.db.rows("reviewedPeople").map((r) => r.icpKey))], ["icps:one"]);
   assert.ok(w.db.rows("reviewedPeople").some((r) => String(r.key).endsWith("/ed")));
+});
+
+test("a search at picked accounts lists who is already in the CRM, even without a shared link, and never adds them", async () => {
+  const w = review();
+  const client = createFakeRecordClient({ store: w.store });
+  await client.upsertAccounts(ORG, { source: "csv", records: [{ domain: "one.test", name: "One" }, { domain: "two.test", name: "Two" }], idempotencyKey: "a" } as never);
+  await client.upsertContacts(ORG, { source: "csv", records: [{ accountDomain: "one.test", fullName: "Ann Lee" }], idempotencyKey: "c" } as never);
+  await w.db.patch("stagedRuns:one", { companies: [{ id: "acc_1", domain: "one.test", name: "One" }, { id: "acc_2", domain: "two.test", name: "Two" }] });
+  const person = (fullName: string, accountDomain: string) => ({ accountDomain, fullName, title: "Owner", linkedinUrl: `https://linkedin.com/in/${fullName.replace(/\W/g, "")}` });
+  await w.stagePage([{ domain: "one.test", name: "One" }], [person("ann  lee", "one.test"), person("Bo Roe", "one.test")]);
+  await w.db.patch("stagedRuns:one", { state: "ready" });
+  const listed = async () => JSON.parse(JSON.stringify(await w.call("byCompany", { selection: {} }))).companies.map((c: { name: string; people: Array<{ fullName: string; existing: boolean; kept: boolean }> }) => [c.name, c.people.map((p) => [p.fullName, p.existing, p.kept]).sort()]);
+  assert.deepEqual(await listed(), [["One", [["Bo Roe", false, true], ["ann  lee", true, false]]], ["Two", []]]);
+  // Neither ticking them nor asking for everyone brings them back in.
+  const ann = (await w.call("byCompany", { selection: {} })).companies[0].people.find((p: { existing: boolean }) => p.existing).id;
+  await w.call("choose", { ids: [ann], keep: true, selection: { existing: "existing" } }).catch(() => null);
+  const seen = await w.call("run");
+  await w.call("approve", { selection: { existing: "existing" }, choices: seen.choices });
+  await w.drain();
+  assert.deepEqual((await client.listContacts(ORG, { filter: {}, limit: 10 })).rows.map((r) => r.fullName).sort(), ["Ann Lee", "Bo Roe"]);
 });
 
 test("a company that only comes along with a person isn't counted, and an approval whose action died is handed back to finish", async () => {

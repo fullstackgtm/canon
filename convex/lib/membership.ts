@@ -80,6 +80,19 @@ export async function revokePairing(ctx: MutationCtx, id: Id<"cliTokens">) {
   await ctx.scheduler.runAfter(0, internal.approvalNotices.closePairing, { id });
 }
 
+/** Revoke a member's paired agents and CLI devices, in one workspace or in all of them when `orgId` is null. */
+export async function revokePairings(ctx: MutationCtx, userId: Id<"users">, orgId: Id<"organizations"> | null) {
+  for (const token of await ctx.db.query("cliTokens").withIndex("by_userId", (q) => q.eq("userId", userId)).collect()) {
+    if (token.revokedAt === undefined && (orgId === null || token.orgId === orgId)) await revokePairing(ctx, token._id);
+  }
+}
+
+/** End every self-hosted session of a member, and any link that would let someone choose their password. */
+export async function endLocalAccess(ctx: MutationCtx, userId: Id<"users">) {
+  for (const session of await ctx.db.query("localSessions").withIndex("by_userId", (q) => q.eq("userId", userId)).collect()) await ctx.db.delete(session._id);
+  for (const link of await ctx.db.query("localInvites").withIndex("by_userId", (q) => q.eq("userId", userId)).collect()) await ctx.db.delete(link._id);
+}
+
 /**
  * End what Canon issued a member for `orgId`, or for every workspace when it is null, in the transaction that turns
  * them off: their paired CLI tokens and logging addresses there are revoked (Settings lists them as revoked), and their
@@ -89,9 +102,7 @@ export async function revokePairing(ctx: MutationCtx, id: Id<"cliTokens">) {
 export async function revokeMemberCredentials(ctx: MutationCtx, user: Doc<"users">, orgId: Id<"organizations"> | null) {
   const now = Date.now();
   const inScope = (row: { orgId: Id<"organizations"> }) => orgId === null || row.orgId === orgId;
-  for (const token of await ctx.db.query("cliTokens").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) {
-    if (token.revokedAt === undefined && inScope(token)) await revokePairing(ctx, token._id);
-  }
+  await revokePairings(ctx, user._id, orgId);
   for (const address of await ctx.db.query("emailLogAddresses").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) {
     if (address.revokedAt === undefined && inScope(address)) await ctx.db.patch(address._id, { revokedAt: now });
   }
@@ -102,10 +113,7 @@ export async function revokeMemberCredentials(ctx: MutationCtx, user: Doc<"users
     await ctx.scheduler.runAfter(0, internal.dialerActions.deleteCredential, { telnyxCredentialId: phone.telnyxCredentialId });
   }
   // A self-hosted session and invitation only ever sign in to the member's home workspace.
-  if (orgId === null || orgId === user.orgId) {
-    for (const session of await ctx.db.query("localSessions").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) await ctx.db.delete(session._id);
-    for (const invite of await ctx.db.query("localInvites").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()) await ctx.db.delete(invite._id);
-  }
+  if (orgId === null || orgId === user.orgId) await endLocalAccess(ctx, user._id);
   const orgs = orgId !== null ? [orgId]
     : [...new Set([user.orgId, ...(await ctx.db.query("orgMemberships").withIndex("by_userId", (q) => q.eq("userId", user._id)).collect()).map((m) => m.orgId)])];
   for (const org of orgs) {

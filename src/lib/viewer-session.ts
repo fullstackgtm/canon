@@ -6,6 +6,7 @@ import { closeActionCache, invalidateActionCache } from "./action-cache.ts";
 const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "accountHandovers:toStart",
   "activityTargets:forRecord",
+  "addRecords:chosenAccounts",
   "addRecords:lookup",
   "addRecords:marketSizes",
   "addRecords:previewMarket",

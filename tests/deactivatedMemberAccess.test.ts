@@ -50,8 +50,8 @@ function workspace() {
 
 type Db = ReturnType<typeof workspace>;
 /** A Convex ctx signed in as `who` (a Clerk user id and optional active org), or signed out. */
-function ctxOf(db: Db, who?: { subject: string; org?: string; issuer?: string }) {
-  const identity = who ? { subject: who.subject, tokenIdentifier: `${who.issuer ?? "clerk"}|${who.subject}`, issuer: who.issuer ?? "clerk", ...(who.org ? { org_id: who.org } : {}) } : null;
+function ctxOf(db: Db, who?: { subject: string; org?: string; issuer?: string; canon_session?: string; azp?: string }) {
+  const identity = who ? { subject: who.subject, tokenIdentifier: `${who.issuer ?? "clerk"}|${who.subject}`, issuer: who.issuer ?? "clerk", ...(who.org ? { org_id: who.org } : {}), ...(who.canon_session ? { canon_session: who.canon_session } : {}), ...(who.azp ? { azp: who.azp } : {}) } : null;
   const ctx: any = { db, scheduler: { runAfter: async () => {} }, auth: { getUserIdentity: async () => identity } };
   const real = new Set(["cliAuth", "agentIdentityData", "permissions"]);
   const dispatch = (kind: string) => async (ref: unknown, args: unknown) => {
@@ -249,7 +249,7 @@ test("self-hosted: turning a member off ends their sessions, and turning them ba
     });
     const broker = { subject: "local_auth_server", issuer: "canon-local" };
     const session = (tokenHash: string) => call(db, broker, "localAuth.session", { tokenHash });
-    const admin = { subject: "local_00000000-0000-0000-0000-00000000000a", issuer: "canon-local" };
+    const admin = { subject: "local_00000000-0000-0000-0000-00000000000a", issuer: "canon-local", canon_session: "local" };
     assert.equal((await session("bo-cookie"))?.user._id, "bo");
     await call(db, admin, "users.update", { userId: "bo", isActive: false });
     assert.equal(await session("bo-cookie"), null);
@@ -264,6 +264,84 @@ test("self-hosted: turning a member off ends their sessions, and turning them ba
     process.env.CANON_SERVICE_JWT_ISSUER = prior.issuer;
     if (prior.auth === undefined) delete process.env.CANON_AUTH;
     if (prior.issuer === undefined) delete process.env.CANON_SERVICE_JWT_ISSUER;
+  }
+});
+
+test("self-hosted: a new password keeps the member, ends their other sessions, and takes one live link or the current password", async () => {
+  const prior = { auth: process.env.CANON_AUTH, issuer: process.env.CANON_SERVICE_JWT_ISSUER };
+  process.env.CANON_AUTH = "local";
+  process.env.CANON_SERVICE_JWT_ISSUER = "canon-local";
+  try {
+    const subject = (n: string) => `local_00000000-0000-0000-0000-00000000000${n}`;
+    const later = Date.now() + 86_400_000;
+    const db = memoryDb({
+      organizations: [{ _id: "home", name: "Home", clerkOrgId: "local" }, { _id: "demo", name: "Demo", clerkOrgId: "demo" }],
+      users: [
+        { _id: "ada", orgId: "home", clerkUserId: subject("a"), email: "ada@home.test", name: "Ada", role: "admin", isActive: true },
+        { _id: "bo", orgId: "home", clerkUserId: subject("b"), email: "bo@home.test", name: "Bo", role: "rep", isActive: true },
+        { _id: "di", orgId: "home", clerkUserId: "member:home:di@home.test", email: "di@home.test", name: "Di", role: "admin", isActive: true },
+        { _id: "demo-admin", orgId: "demo", clerkUserId: "demo-admin", email: "demo@demo.test", name: "Demo", role: "admin", isActive: true },
+      ],
+      localCredentials: [{ _id: "c-ada", email: "ada@home.test", userId: "ada", passwordHash: "ada-old" }, { _id: "c-bo", email: "bo@home.test", userId: "bo", passwordHash: "bo-old" }],
+      localSessions: [{ _id: "s-ada", tokenHash: "ada-cookie", userId: "ada", expiresAt: later }, { _id: "s-bo", tokenHash: "bo-cookie", userId: "bo", expiresAt: later }],
+      cliTokens: [{ _id: "t-bo", orgId: "home", userId: "bo", tokenHash: "bo-cli" }],
+    });
+    const broker = { subject: "local_auth_server", issuer: "canon-local" };
+    const as = (n: string) => ({ subject: subject(n), issuer: "canon-local", canon_session: "local" });
+    const session = async (tokenHash: string) => (await call(db, broker, "localAuth.session", { tokenHash }))?.user._id ?? null;
+    const link = (who: { subject: string; issuer: string; canon_session?: string; azp?: string }, userId: string, tokenHash: string) => call(db, who, "localAuth.passwordLink", { userId, tokenHash });
+    const redeem = (linkHash: string, tokenHash: string, disconnect = false) => call(db, broker, "localAuth.resetPassword", { linkHash, passwordHash: `${tokenHash}-pw`, tokenHash, expiresAt: later, disconnect });
+    const hashOf = (id: string) => db.rows("localCredentials").find((row) => row._id === id)!.passwordHash;
+
+    await assert.rejects(link(as("b"), "ada", "x"), /Your role can't/);
+    await assert.rejects(link({ subject: subject("a"), issuer: "canon-local", azp: "agent" }, "bo", "x"), /Only a person/);
+    await assert.rejects(link(as("a"), "ada", "x"), /Change your own password/);
+    for (const other of ["di", "demo-admin"]) await assert.rejects(link(as("a"), other, "x"), /no active login/);
+    await assert.rejects(call(db, as("b"), "localAuth.resetPassword", { linkHash: "x", passwordHash: "x", tokenHash: "x", expiresAt: later, disconnect: false }), /Local auth server required/);
+
+    const before = { ...db.rows("users").find((row) => row._id === "bo")! };
+    await link(as("a"), "bo", "first");
+    await link(as("a"), "bo", "second");
+    assert.equal(await session("bo-cookie"), "bo", "making a link changes nothing");
+    await assert.rejects(redeem("first", "n0"), /no longer works/, "replaced");
+    assert.equal((await call(db, broker, "localAuth.linkedMember", { linkHash: "second" })).email, "bo@home.test");
+    await redeem("second", "n1");
+    await assert.rejects(redeem("second", "n2"), /no longer works/, "used");
+    assert.deepEqual([await session("bo-cookie"), await session("n1"), await session("ada-cookie"), hashOf("c-bo"), hashOf("c-ada")], [null, "bo", "ada", "n1-pw", "ada-old"]);
+    const after = db.rows("users").find((row) => row._id === "bo")!;
+    assert.deepEqual({ ...after, lastLoginAt: undefined }, { ...before, lastLoginAt: undefined });
+    assert.equal(db.rows("cliTokens")[0].revokedAt, undefined, "pairings stay unless they ask");
+
+    await link(as("a"), "bo", "expired");
+    await db.patch(db.rows("localInvites")[0]._id, { expiresAt: 1 });
+    await assert.rejects(redeem("expired", "n3"), /no longer works/);
+    await link(as("a"), "bo", "off");
+    await db.patch("bo", { isActive: false });
+    await assert.rejects(redeem("off", "n3"), /no longer works/, "a member turned off since");
+    await db.patch("bo", { isActive: true });
+
+    // An invitation and a new password link share a table; neither opens the other's door.
+    await call(db, as("a"), "localAuth.invite", { userId: "di", tokenHash: "di-invite" });
+    await assert.rejects(redeem("di-invite", "n3"), /no longer works/);
+
+    const change = (sessionHash: string, currentHash: string, tokenHash: string) => call(db, broker, "localAuth.changePassword", { sessionHash, currentHash, passwordHash: `${tokenHash}-pw`, tokenHash, expiresAt: later, disconnect: true });
+    await assert.rejects(change("n1", "bo-old", "n4"), /Sign in again/, "checked against a password since replaced");
+    await assert.rejects(change("bo-cookie", "n1-pw", "n4"), /Sign in again/, "an ended session");
+    await change("n1", "n1-pw", "n4");
+    assert.deepEqual([await session("n1"), await session("n4"), hashOf("c-bo")], [null, "bo", "n4-pw"]);
+    assert.ok(db.rows("cliTokens")[0].revokedAt);
+    await assert.rejects(redeem("off", "n5"), /no longer works/, "a changed password ends an unused link");
+
+    // Whoever runs the install: the one admin who signs in here, never the demo workspace's.
+    assert.equal((await call(db, undefined, "localAuth.recover", { tokenHash: "r1" })).email, "ada@home.test");
+    await redeem("r1", "n6");
+    assert.equal(await session("ada-cookie"), null);
+    assert.equal((await call(db, undefined, "localAuth.recover", { email: "nobody@home.test", tokenHash: "r2" })).admins.map((admin: { email: string }) => admin.email).join(), "ada@home.test,di@home.test");
+    assert.equal((await call(db, undefined, "localAuth.recover", { email: "DI@home.test", tokenHash: "r3" })).link, "invitation", "the only admin left may never have signed in");
+  } finally {
+    for (const [name, value] of [["CANON_AUTH", prior.auth], ["CANON_SERVICE_JWT_ISSUER", prior.issuer]] as const) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
   }
 });
 

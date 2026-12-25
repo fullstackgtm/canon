@@ -7,6 +7,8 @@ import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls, CallRow } from "../../../../convex/callList";
 import { LoadingRows } from "@/components/dashboard";
+import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { IntegrationGate } from "@/components/integration-gate";
 import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
@@ -139,10 +141,28 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
           {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
       )}
-      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !before && (
+      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !before && (list.startFrom ? <NobodyToCall from={list.startFrom} /> : (
         <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
-      )}
+      ))}
     </section>
+  );
+}
+
+/** Nobody to call, but records to go on from: people to write to, or companies whose people come next. */
+function NobodyToCall({ from }: { from: NonNullable<Calls["startFrom"]> }) {
+  const search = useBuyerSearch();
+  if (from === "people") return (
+    <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
+      <p className="min-w-0 flex-1 basis-64">None of your people has a phone number yet. Write to them instead, or add their numbers.</p>
+      <Link className="view-action view-action-primary" href="/dashboard/contacts">Open people</Link>
+    </div>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
+      <p className="min-w-0 flex-1 basis-64">You have companies, but nobody there yet. {search.mayRun ? "Pick the ones you most want to reach, and Canon looks for the people to contact there."
+        : search.on ? WHO_CAN_SEARCH : "Add the people you know there, with their phone numbers or emails."}</p>
+      {(search.mayRun || (!search.on && search.mayAdd)) && <Link className="view-action view-action-primary" href={FIND_BUYERS_HREF}>{search.mayRun ? "Find their buyers" : "Add their people"}</Link>}
+    </div>
   );
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Loader2 } from "lucide-react";
@@ -8,10 +8,9 @@ import { api } from "../../../convex/_generated/api";
 import type { PickedRecord } from "../records/lookup-field";
 import { AddBox, type AddContext, type Details, type Search } from "@/components/crm/add-records/box";
 import { MarketView } from "@/components/crm/add-records/market";
-import { Head, pad, useKeyboardInset } from "@/components/crm/add-records/shell";
+import { focusScreen, Head, pad, ScreenDialog } from "@/components/crm/add-records/shell";
 import { CsvImportDialog, type CsvStart } from "@/components/records/csv-import";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Dialog, DialogContent, DialogDescription } from "@/components/ui/dialog";
 import { resolveFillPrefill } from "@/lib/fill-prefill";
 
 /** Changes as the workspace's latest fill makes progress: a dependency for reloading a record list. */
@@ -25,13 +24,6 @@ const PURPOSE: Record<AddObject, string> = {
   account: "Add companies by name or website.",
   contact: "Add people by name, email or LinkedIn URL.",
 };
-/** The box takes focus where there is a mouse. A touch screen's keyboard would cover half the dialog, so there the title does. */
-function focusScreen() {
-  const dialog = document.querySelector<HTMLElement>("[data-add-screen]");
-  const box = window.matchMedia("(pointer: fine)").matches ? dialog?.querySelector<HTMLElement>("[data-add-box]") : null;
-  (box ?? dialog?.querySelector<HTMLElement>("[data-slot=dialog-title]"))?.focus();
-}
-
 /**
  * Add accounts or people. One company or person is added at once and only fills what a record is missing; a list goes
  * through a review, and so does everything a search finds. Searches need an admin or manager.
@@ -54,7 +46,6 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
   const entry = text.trim();
   const clear = () => { setText(""); setForm({ text: "", details: {} }); };
   const [file, setFile] = useState<CsvStart | null>(null);
-  const inset = useKeyboardInset();
   const explicit = icpId !== undefined;
   const queries = useMemo<RequestForQueries>(() => open ? {
     context: { query: api.addRecords.context, args: {} },
@@ -70,12 +61,7 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
   const close = () => onOpenChange(false);
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent showCloseButton={false} data-add-screen
-          style={{ "--keyboard": `${inset}px` } as CSSProperties}
-          onOpenAutoFocus={(event) => { focusScreen(); event.preventDefault(); }}
-          className="top-0 left-0 flex h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden border-0 p-0 pb-(--keyboard) sm:top-[10vh] sm:left-[50%] sm:h-auto sm:max-h-[80vh] sm:max-w-xl sm:translate-x-[-50%] sm:border sm:pb-0">
-          <DialogDescription className="sr-only">{PURPOSE[object]}</DialogDescription>
+      <ScreenDialog open={open} onOpenChange={onOpenChange} purpose={PURPOSE[object]}>
           {open && (prefill.status === "refused" ? (
             <><Head title={title} /><p role="alert" className={`${pad} text-sm text-destructive`}>{prefill.reason}</p></>
           ) : ctx instanceof Error || ctx === null ? (
@@ -89,8 +75,7 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
               picker={picker} onAdded={onAdded} onClear={clear} onDone={close}
               onImport={(picked, review) => { setFile({ file: picked, review }); close(); }} />
           ))}
-        </DialogContent>
-      </Dialog>
+      </ScreenDialog>
       {file && <CsvImportDialog object={object} label={nouns[object]} start={file} onStarted={clear} onClose={() => setFile(null)} />}
     </>
   );

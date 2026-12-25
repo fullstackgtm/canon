@@ -15,8 +15,39 @@ import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 
+/** Save ticks as they are made, showing them at once in every list of the review. */
+export function useTicks(jobId: Id<"backgroundJobs">, selection: Selection, onBusy: (busy: boolean) => void) {
+  const [saving, setSaving] = useState(false);
+  const choose = useMutation(api.staging.choose);
+  async function tick(changed: ReadonlyArray<{ id: Id<"stagedRecords">; kept: boolean }>, keep: boolean) {
+    const ids = changed.filter((row) => row.kept !== keep).map((row) => row.id);
+    if (!ids.length) return;
+    setSaving(true);
+    onBusy(true);
+    try {
+      for (let i = 0; i < ids.length; i += CHOOSE) {
+        const some = new Set(ids.slice(i, i + CHOOSE));
+        const shown = <T extends { id: Id<"stagedRecords">; kept: boolean }>(rows: T[]) => rows.map((row) => (some.has(row.id) ? { ...row, kept: keep } : row));
+        await choose.withOptimisticUpdate((store) => {
+          for (const { args, value } of store.getAllQueries(api.staging.rows)) {
+            if (value && args.jobId === jobId) store.setQuery(api.staging.rows, args, { ...value, rows: shown(value.rows) });
+          }
+          for (const { args, value } of store.getAllQueries(api.staging.byCompany)) {
+            if (value && args.jobId === jobId) store.setQuery(api.staging.byCompany, args, { ...value, companies: value.companies.map((c) => ({ ...c, people: shown(c.people) })) });
+          }
+        })({ jobId, ids: [...some], keep, selection });
+      }
+    } catch (cause) {
+      toast.error(getErrorMessage(cause));
+    } finally {
+      setSaving(false);
+      onBusy(false);
+    }
+  }
+  return { saving, tick };
+}
+
 type Page = FunctionReturnType<typeof api.staging.rows>;
-type ReviewRow = Page["rows"][number];
 const PAGE = 50;
 const CHOOSE = 100;
 /** A row's columns on a wide screen. */
@@ -68,32 +99,8 @@ export function ReviewList({ jobId, kind, selection, show, fitOf, canChoose, onB
   empty: string;
 }) {
   const { rows, error, loading, more, showMore } = useRows(jobId, kind, selection, show);
-  const [saving, setSaving] = useState(false);
-  const choose = useMutation(api.staging.choose);
+  const { saving, tick } = useTicks(jobId, selection, onBusy);
   const kept = rows.filter((row) => row.kept).length;
-
-  async function tick(changed: readonly ReviewRow[], keep: boolean) {
-    const ids = changed.filter((row) => row.kept !== keep).map((row) => row.id);
-    if (!ids.length) return;
-    setSaving(true);
-    onBusy(true);
-    try {
-      for (let i = 0; i < ids.length; i += CHOOSE) {
-        const some = new Set(ids.slice(i, i + CHOOSE));
-        await choose.withOptimisticUpdate((store) => {
-          for (const { args, value } of store.getAllQueries(api.staging.rows)) {
-            if (!value || args.jobId !== jobId) continue;
-            store.setQuery(api.staging.rows, args, { ...value, rows: value.rows.map((row) => some.has(row.id) ? { ...row, kept: keep } : row) });
-          }
-        })({ jobId, ids: [...some], keep, selection });
-      }
-    } catch (cause) {
-      toast.error(getErrorMessage(cause));
-    } finally {
-      setSaving(false);
-      onBusy(false);
-    }
-  }
 
   if (error) return <p role="alert" className="text-sm text-destructive">The list didn&apos;t load: {getErrorMessage(error)}</p>;
   if (loading && !rows.length) return <LoadingRows />;

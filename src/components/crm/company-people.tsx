@@ -16,6 +16,10 @@ import { CREDIT_RATES } from "../../../convex/lib/creditPacks";
 
 /** Where Find people is on a company's page, for the empty People list to lead to. */
 export const FIND_PEOPLE_ID = "find-people";
+/** It draws after its own read, long after the browser looked for the link's target. At the top of the view, since blocks above it are still loading and push it down. */
+function arrive(block: HTMLElement | null) {
+  if (block && window.location.hash === `#${FIND_PEOPLE_ID}`) block.scrollIntoView({ block: "start" });
+}
 const byHand = <>add someone you know from <Link href="/dashboard/contacts" className="underline">People</Link></>;
 const roleLabel = { decision_maker: "Decision maker", champion: "Champion", other: "Other" };
 function CompanyPeopleEnabled({ accountId, websiteReading, onAdded, onAccess }: {
@@ -54,11 +58,11 @@ function CompanyPeopleEnabled({ accountId, websiteReading, onAdded, onAccess }: 
     return () => clearInterval(timer);
   }, [active, load]);
   if (!state) return error ? <p role="alert" className="mt-4 text-sm">{error}</p> : null;
-  if (!state.canFind) return <div id={FIND_PEOPLE_ID} className="mt-4 border-t border-border pt-4">
+  if (!state.canFind) return <div ref={arrive} id={FIND_PEOPLE_ID} className="mt-4 scroll-mt-32 border-t border-border pt-4">
     <h3 className="text-sm font-medium">Find people to contact</h3>
     <p className="mt-1 text-sm text-muted-foreground">Your role can&apos;t run Find people. Ask an admin or manager to run it here{mayAdd && <>, or {byHand}</>}.</p>
   </div>;
-  return <div id={FIND_PEOPLE_ID} tabIndex={-1} className="mt-4 scroll-mt-4 border-t border-border pt-4" aria-label="Find people">
+  return <div ref={arrive} id={FIND_PEOPLE_ID} tabIndex={-1} className="mt-4 scroll-mt-32 border-t border-border pt-4" aria-label="Find people">
     <h3 className="text-sm font-medium">Find people to contact</h3>
     <p className="mt-1 text-sm text-muted-foreground">Up to {state.limit} people. {CREDIT_RATES.contact} credit per contact added{state.paid ? `, plus ${CREDIT_RATES.verifiedEmail} per valid email found` : ""}. Maximum {state.estimateCredits} credits. Duplicates and misses are free.</p>
     {!state.paid && <p className="mt-1 text-xs text-muted-foreground">Paid review replies, owner answers and email verification are skipped here. Free searches run normally.</p>}

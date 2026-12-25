@@ -184,7 +184,7 @@ test("the retired tools are gone, and each of their actions maps to methods cano
   }
   // Every dangerous method that did a retired action is held by that action's old key (mcpApprovals.test.ts).
   assert.deepEqual(allMethods().filter((m) => m.decl.risk === "dangerous" && !m.decl.heldAs).map((m) => m.key).sort(),
-    ["account.merge", "account.undoMerge", "contact.merge", "contact.setAutomaticMerges", "contact.undoMerge", "contact.unlinkAccount", "deal.removeRole"]);
+    ["account.findBuyers", "account.merge", "account.undoMerge", "contact.merge", "contact.setAutomaticMerges", "contact.undoMerge", "contact.unlinkAccount", "deal.removeRole"]);
   assert.deepEqual(allMethods().filter((m) => m.decl.heldAs).map((m) => [m.key, m.decl.heldAs]), [["deal.replaceLineItems", "canon_delete_record"]]);
 });
 

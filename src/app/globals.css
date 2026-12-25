@@ -277,6 +277,8 @@
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
+/* A page whose content keeps a bar of its own in sight lets its title scroll away: both would stick to the same edge. */
+.view-frame:has([data-stays-in-sight]) > .view-frame-header { position: static; }
 .view-frame-title-row {
   display: flex;
   align-items: flex-start;

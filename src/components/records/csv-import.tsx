@@ -4,6 +4,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Check, CircleAlert, FileText, Upload } from "lucide-react";
@@ -14,6 +15,8 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import type { ValueMap } from "../../../convex/lib/objects/csvImport.ts";
+import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
 import { announceRecordsSaved } from "./record-context";
 
@@ -94,6 +97,8 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
 }) {
   const permissions = useQuery(api.csvImports.permissions, { object });
   const session = useViewerSession();
+  const router = useRouter();
+  const search = useBuyerSearch();
   const names = useObjectLabels();
   const plural = (o: string) => (names(o)?.pluralLabel ?? o).toLowerCase();
   // Once started, the dialog follows the import to its end and says what it did.
@@ -268,6 +273,8 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   };
   const problems = result ? result.problems.filter((p) => !(unknownOwners === "add" && p.kind === "warn" && ownerWarning(p.message)) && !p.unmapped) : [];
   const done = job?.status === "completed";
+  /** A file of companies alone leaves nobody to write to: the next step is their people. */
+  const toBuyers = done && object === "account" && !after;
   const pct = job?.total ? Math.min(100, Math.round(((job.done ?? 0) / job.total) * 100)) : null;
 
   if (permissions === null && !jobId) return null;
@@ -536,6 +543,8 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
               </div>
             )}
             {done && result && <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />}
+            {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
+              : search.on ? `Next: the people to contact at these companies. ${WHO_CAN_SEARCH}` : "Next: add the people you know at these companies, by hand or from a file."}</p>}
             {done && after && <p>Next in this file: {plural(after.object)} ({columnNames(after.columns)}).</p>}
           </div>
         )}
@@ -547,6 +556,9 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 <button type="button" disabled={busy} className={btn} onClick={() => void review(true)}>Review and retry</button>
               )}
               <button type="button" onClick={close} className={btn}>{done ? "Done" : "Close"}</button>
+              {toBuyers && (search.mayRun || (!search.on && search.mayAdd)) && (
+                <button type="button" onClick={() => { close(); router.push(FIND_BUYERS_HREF); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>{search.mayRun ? "Find their buyers" : "Add their people"}</button>
+              )}
               {done && after && (
                 <button type="button" onClick={() => go(after.object)} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>Next: {plural(after.object)}</button>
               )}

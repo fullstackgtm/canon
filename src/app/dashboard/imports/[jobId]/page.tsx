@@ -18,7 +18,10 @@ import { JobPhaseBars } from "@/components/job-phase-bars";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { buyersPhrase, countryNames, oneOf, plural, sizesPhrase } from "@/components/crm/add-records/phrases";
+import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
+import { ReviewCompanies } from "@/components/imports/review-companies";
 import { ReviewList } from "@/components/imports/review-list";
+import { emptySpec } from "../../../../../convex/lib/icps";
 import { industryLabel } from "../../../../../modules/kernel/industries";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -58,6 +61,12 @@ function askedLine({ market, persona }: NonNullable<Run["asked"]>): string {
     market.countries.length ? oneOf(countryNames(market.countries), "") : "",
     buyersPhrase(persona),
   ].filter(Boolean).join(" · ");
+}
+
+/** The accounts a person picked and who they looked for there, to look for someone else at all of them. */
+function OtherRoles({ run, label = "Look for other roles" }: { run: Run; label?: string }) {
+  if (!run.companies || !run.asked) return null;
+  return <BuyersAtAccounts ids={run.companies.map((c) => c.id)} label={label} spec={{ ...emptySpec(), persona: run.asked.persona }} />;
 }
 
 /** Where to search again: the ICP's own search when the results came from one. */
@@ -102,7 +111,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
   const [selection, setSelection] = useState<Selection>(() => (run.selection as Selection | null) ?? (run.newOnly ? { existing: "new" } : {}));
   const [busy, setBusy] = useState(false);
   const [ticking, setTicking] = useState(false);
-  const [view, setView] = useState<StagedKind | null>(null);
+  const [view, setView] = useState<StagedKind | "byCompany" | null>(null);
   const [show, setShow] = useState(false);
   const approve = useMutation(api.staging.approve);
   const saveSelection = useMutation(api.staging.saveSelection);
@@ -166,13 +175,16 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
     if (adding && run.state === "approved" && landing) router.replace(landing);
   }, [adding, landing, router, run.state]);
 
-  const kind = view ?? (all.accounts && !all.contacts ? "account" : "contact");
+  const listing = view ?? (run.companies ? "byCompany" : all.accounts && !all.contacts ? "account" : "contact");
+  const kind = listing === "byCompany" ? "contact" : listing;
+  /** What adding this choice adds, or what the search found. Picked accounts are already in the CRM, so only people count. */
+  const say = (n: { accounts: number; contacts: number }) => (run.companies ? plural(n.contacts, "person", "people") : recordsOf(n.accounts, n.contacts));
   const toggle = (dim: FacetDim, key: string) => setSelection((s) => {
     const cur = new Set(s[dim] ?? []);
     if (!cur.delete(key)) cur.add(key);
     return { ...s, [dim]: cur.size ? [...cur] : undefined };
   });
-  const narrowed = FACETS.some((f) => selection[f.dim]?.length) || Boolean(selection.existing) || hasKeywords(selection.keywords) || Boolean(selection.accountsWithContacts);
+  const narrowed = FACETS.some((f) => selection[f.dim]?.length) || (!run.companies && Boolean(selection.existing)) || hasKeywords(selection.keywords) || Boolean(selection.accountsWithContacts);
   const [narrowing] = useState(narrowed);
   const setTerms = (field: keyof Keywords, side: keyof Terms, values: string[]) => setSelection((s) => ({
     ...s, keywords: { ...s.keywords, [field]: { ...s.keywords?.[field], [side]: values } },
@@ -207,11 +219,13 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
   }
 
   const empty = run.state === "ready" && !all.accounts && !all.contacts;
+  /** A search at picked accounts with no one to choose: only the companies and what to do at each are left to show. */
+  const nobody = Boolean(run.companies) && !all.contacts;
   const reviewable = !empty && (run.state === "ready" || run.state === "collecting");
   const card = "mb-4 space-y-2 border border-border bg-card px-4 py-3 text-sm";
   const listed = show && picking ? { only: "picked" as const } : selection;
   return (
-    <ViewFrame title={run.title} description={reviewable && run.asked ? `Searched for: ${askedLine(run.asked)}` : undefined}>
+    <ViewFrame title={run.title} description={reviewable && run.asked ? `Searched for: ${run.companies ? buyersPhrase(run.asked.persona) : askedLine(run.asked)}` : undefined}>
       {confirmDialog}
       {run.state === "collecting" && (
         <div className={card} role="status">
@@ -220,7 +234,13 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
           {run.fill && <JobPhaseBars phases={run.fill.phases} />}
         </div>
       )}
-      {run.state === "ready" && (empty || run.fill?.detail) && (
+      {run.state === "ready" && run.companies && (
+        <div role="status" className={cn(card, "flex flex-wrap items-center justify-between gap-3 space-y-0")}>
+          <p>{run.unfinished ? `This search didn't finish, so people may be missing. ${run.unfinished} Nothing was charged.` : all.contacts ? "Not who you want? Look for other roles at the same companies." : "Nobody was found in these roles. Try others, or open a company to search its website."}</p>
+          {run.canApprove && <OtherRoles run={run} label={run.unfinished ? "Search again" : undefined} />}
+        </div>
+      )}
+      {run.state === "ready" && !run.companies && (empty || run.fill?.detail) && (
         <div role="status" className={card}>
           <p>{run.fill?.status === "failed" && <strong>The search failed. </strong>}{empty && run.fill?.status !== "failed" ? "No companies or people matched this search. Try a wider one: more industries, sizes, places or job titles." : run.fill?.detail}</p>
           {!!run.passedOver && <p>{plural(run.passedOver, "person", "people")} left out because you passed on them before.</p>}
@@ -233,7 +253,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
         <div className={card} role="status">
           <p className="flex items-center gap-2">
             {run.state === "approving" && <Loader2 className="size-4 shrink-0 animate-spin" />}
-            {run.state === "approving" ? `Adding ${recordsOf(run.approval.planned.accounts, run.approval.planned.contacts)}…` : run.approval.detail ?? "Added."}
+            {run.state === "approving" ? `Adding ${say(run.approval.planned)}…` : run.approval.detail ?? "Added."}
           </p>
           {run.state === "approving" && <p className="text-muted-foreground">{adding ? "You go to them as soon as they are in." : "They open here once they are in."}</p>}
           {run.state === "ready" && <p>Try again below. What was already added is not added twice, and stays in your CRM even if you leave it out now.</p>}
@@ -243,17 +263,17 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
       {(run.state === "discarding" || run.state === "discarded") && (
         <div className={cn(card, "text-muted-foreground")}>
           <p>{run.fill?.status === "failed" ? run.fill.detail : run.emptySummary ?? "These results were discarded. Records already in your CRM stay."}</p>
-          {run.fill && <SearchAgain fill={run.fill} icp={run.icp} label="Search again" />}
+          {run.companies ? run.canApprove && <OtherRoles run={run} /> : run.fill && <SearchAgain fill={run.fill} icp={run.icp} label="Search again" />}
         </div>
       )}
       {reviewable && (all.accounts > 0 || all.contacts > 0) && (
         <>
           {/* What will be added stays in sight while the list scrolls. */}
-          <div className="sticky top-0 z-10 mb-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-card px-4 py-3">
+          <div data-stays-in-sight className="sticky top-0 z-10 mb-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-card px-4 py-3">
             <div className="min-w-0 text-sm" role="status">
               <div className="font-medium">
                 {counting || ticking ? <span className="flex items-center gap-2"><Loader2 className="size-3 animate-spin" />Counting what you keep…</span>
-                  : <>{recordsOf(kept.accounts, kept.contacts)} chosen<span className="font-normal text-muted-foreground"> of {recordsOf(all.accounts, all.contacts)} found</span></>}
+                  : nobody ? `${run.state === "collecting" ? "Nobody yet" : "Nobody found"} at ${plural(run.companies?.length ?? 0, "company", "companies")}` : <>{say(kept)} chosen<span className="font-normal text-muted-foreground"> of {say(all)} found{run.companies && ` at ${plural(run.companies.length, "company", "companies")}`}{run.companies && all.existingContacts > 0 && `, ${fmt(all.existingContacts)} already in your CRM`}</span></>}
               </div>
               {countError && <div className="text-xs text-destructive">Couldn&apos;t count what you chose: {countError}</div>}
               {run.knowsExisting && kept.existingAccounts + kept.existingContacts > 0 && !counting && (
@@ -263,9 +283,9 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {run.canDiscard && <button className={button} disabled={busy} onClick={() => void onDiscard()}>Discard</button>}
-              {run.canApprove && (
+              {run.canApprove && !nobody && (
                 <button className={primary} disabled={busy || counting || ticking || Boolean(countError) || run.state !== "ready" || (!kept.accounts && !kept.contacts)} onClick={() => void onApprove()}>
-                  {busy && <Loader2 className="size-3 animate-spin" />}{kept.accounts || kept.contacts ? `Add ${recordsOf(kept.accounts, kept.contacts)}` : "Choose who to add"}
+                  {busy && <Loader2 className="size-3 animate-spin" />}{kept.accounts || kept.contacts ? `Add ${say(kept)}` : "Choose who to add"}
                 </button>
               )}
             </div>
@@ -274,7 +294,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
           {run.canDiscard && !run.canApprove && <p className="mb-4 text-xs text-muted-foreground">These can match companies and people you can&apos;t see. Ask someone who sees every record to choose and add them.</p>}
           {run.truncated && <p className="mb-4 text-xs text-muted-foreground">There are more combinations here than the groups can show, so the numbers are partial.</p>}
 
-          <fieldset className="mb-4 grid gap-2 text-sm" disabled={!canChoose}>
+          {!nobody && <><fieldset className="mb-4 grid gap-2 text-sm" disabled={!canChoose}>
             <legend className="sr-only">Which to add</legend>
             {([[undefined, "Add everything listed, except what I leave out"], ["picked", "Add only the ones I tick"]] as const).map(([only, text]) => (
               <label key={text} className="flex w-fit cursor-pointer items-center gap-2">
@@ -282,7 +302,7 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
               </label>
             ))}
             <p className="text-xs text-muted-foreground">
-              Leaving out a company leaves out its people too, and keeping it again brings back those the groups below let through. Keeping a person keeps their company.
+              {run.companies ? "People already in your CRM are listed but never added again." : "Leaving out a company leaves out its people too, and keeping it again brings back those the groups below let through. Keeping a person keeps their company."}
               {run.icp && ` Once you add your choice, daily imports for ${run.icp.name} skip everyone you left out for 90 days.`}
             </p>
           </fieldset>
@@ -292,21 +312,21 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
             <div className="grid gap-4 border-t border-border p-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 {/* What the CRM already has is matched against every record, so only a viewer who sees them all is told (CP14). */}
-                {run.knowsExisting && <>
+                {run.knowsExisting && !run.companies && <>
                   <span className="text-xs font-medium text-muted-foreground">Already in your CRM</span>
                   {([[undefined, "Include"], ["new", "New only"], ["existing", "Only those"]] as const).map(([value, label]) => (
                     <button key={label} aria-pressed={selection.existing === value} onClick={() => setSelection((s) => ({ ...s, existing: value }))}
                       className={cn(button, selection.existing === value && "bg-muted text-foreground")}>{label}</button>
                   ))}
                 </>}
-                {!picking && (
+                {!picking && !run.companies && (
                   <label className="flex cursor-pointer items-center gap-2 md:ml-4">
                     <input type="checkbox" className="accent-primary" checked={Boolean(selection.accountsWithContacts)}
                       onChange={(e) => setSelection((s) => ({ ...s, accountsWithContacts: e.target.checked || undefined }))} />
                     Only companies with a person you keep
                   </label>
                 )}
-                {narrowed && <button className={cn(button, "ml-auto")} onClick={() => setSelection((s) => (s.only ? { only: s.only } : {}))}>Clear groups and keywords</button>}
+                {narrowed && <button className={cn(button, "ml-auto")} onClick={() => setSelection((s) => ({ ...(s.only && { only: s.only }), ...(run.companies && { existing: "new" as const }) }))}>Clear groups and keywords</button>}
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {([["title", "Title", "people"], ["company", "Company name or domain", "companies and their people"]] as const).map(([field, name, of]) => (
@@ -329,20 +349,21 @@ function Review({ jobId, run }: { jobId: Id<"backgroundJobs">; run: Run }) {
                 ))}
               </div>
             </div>
-          </details>
+          </details></>}
 
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            {([["contact", "People", all.contacts], ["account", "Companies", all.accounts]] as const).map(([k, label, n]) => (
-              <button key={k} aria-pressed={kind === k} onClick={() => setView(k)} className={cn(button, kind === k && "bg-muted text-foreground")}>{label} <span className="tabular-nums">{fmt(n)}</span></button>
+            {run.companies && <button aria-pressed={listing === "byCompany"} onClick={() => setView("byCompany")} className={cn(button, listing === "byCompany" && "bg-muted text-foreground")}>By company <span className="tabular-nums">{fmt(run.companies.length)}</span></button>}
+            {([["contact", "People", all.contacts], ["account", "Companies", all.accounts]] as const).filter(([k]) => !run.companies || k === "contact").map(([k, label, n]) => (
+              <button key={k} aria-pressed={listing === k} onClick={() => setView(k)} className={cn(button, listing === k && "bg-muted text-foreground")}>{label} <span className="tabular-nums">{fmt(n)}</span></button>
             ))}
-            <label className="ml-auto flex cursor-pointer items-center gap-2 text-sm">
+            {listing !== "byCompany" && <label className="ml-auto flex cursor-pointer items-center gap-2 text-sm">
               <input type="checkbox" className="accent-primary" checked={show} onChange={(e) => setShow(e.target.checked)} />
               {picking ? "Show only the ones I ticked" : "Show only the ones I left out"}{!counting && ` (${fmt(ticked[kind])})`}
-            </label>
+            </label>}
           </div>
-          <ReviewList key={JSON.stringify([kind, listed, show])} jobId={jobId} kind={kind} selection={listed} show={show ? (picking ? "in" : "out") : undefined}
+          {listing === "byCompany" ? <ReviewCompanies jobId={jobId} selection={selection} searching={run.state === "collecting"} unfinished={Boolean(run.unfinished)} canChoose={canChoose} onBusy={setTicking} /> : <ReviewList key={JSON.stringify([kind, listed, show])} jobId={jobId} kind={kind} selection={listed} show={show ? (picking ? "in" : "out") : undefined}
             fitOf={fitOf} canChoose={canChoose} onBusy={setTicking}
-            empty={show ? (picking ? "You haven't ticked any yet." : "You haven't left any out.") : narrowed ? "None match these groups and keywords. Clear some to see more." : `The search found no ${kind === "contact" ? "people" : "companies"}.`} />
+            empty={show ? (picking ? "You haven't ticked any yet." : "You haven't left any out.") : narrowed ? "None match these groups and keywords. Clear some to see more." : `The search found no ${kind === "contact" ? "people" : "companies"}.`} />}
         </>
       )}
     </ViewFrame>

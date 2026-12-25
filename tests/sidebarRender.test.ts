@@ -27,7 +27,7 @@ const stubs: Record<string, unknown> = {
   "@/components/integration-gate": { IntegrationGate: childrenOnly },
   "@/lib/authMode": { LOCAL_AUTH: false, CONVEX_AUTH: false },
   "@/components/convex-sign-in": { ConvexUserButton: empty },
-  "@/components/local-auth-controls": { LocalInviteDialog: empty, LocalOrgSwitcher: empty, LocalUserButton: empty },
+  "@/components/local-auth-controls": { LocalLinkDialog: empty, LocalOrgSwitcher: empty, LocalUserButton: empty },
   "next/link": { default: ({ children, ...props }: { children?: ReactNode }) => createElement("a", props, children) },
   "next/navigation": { usePathname: () => "/dashboard/integrations" },
   "@clerk/nextjs": {},
@@ -122,6 +122,9 @@ test("self-hosted recovery can render sign out without subscribing to a closed c
     "../../convex/_generated/api": { api },
     "@convex-dev/auth/react": { useAuthActions: () => ({ signOut: empty }) },
     "@/components/ui/dialog": {},
+    "@/components/ui/dropdown-menu": Object.fromEntries(["", "Trigger", "Content", "Item"].map((part) => [`DropdownMenu${part}`, ({ children }: { children?: unknown }) => children])),
+    "@/lib/localLinks": {},
+    "./local-password-forms": {},
     "./ui/button": {},
     "../lib/convexAuthError": {},
   };

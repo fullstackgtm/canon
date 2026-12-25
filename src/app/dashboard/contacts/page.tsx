@@ -172,6 +172,7 @@ function ContactsView() {
     ...controls, sort: sort ? "" : controls.sort, field: field ? "" : controls.field,
   });
   const selectedRows = visibleRows.filter((row) => selected.has(row.id));
+  const noEmail = visibleRows.filter((row) => !row.email && !lookedUp(row));
   const selectionKey = JSON.stringify([searchKey, controls.field, controls.query, controls.missing]);
   const [selectedFor, setSelectedFor] = useState(selectionKey);
   if (selectedFor !== selectionKey) {
@@ -356,7 +357,7 @@ function ContactsView() {
         </>,
       })
     )}>
-      {importJob ? <LandedBanner jobId={importJob} object="contact" first={visibleRows[0]} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
+      {importJob ? <LandedBanner jobId={importJob} object="contact" first={visibleRows[0]} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
       <AddRecordsDialog open={adding} onOpenChange={setAdding} object="contact" onAdded={() => setAdded((n) => n + 1)} />
 
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}

@@ -53,7 +53,7 @@ test("contact on record never moves a row up, so a list goes on to people nobody
 });
 
 type Values = Record<string, unknown>;
-type Home = { of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
+type Home = { startFrom?: string; of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
 
 /** `forHome` as one member, over their open deals, a company of theirs with 30 people and another rep's company. */
 async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
@@ -68,7 +68,7 @@ async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tas
     ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1 }) as AccountRow));
   // Many colleagues with no number don't hide the one who has one.
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
-    ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(-people));
+    ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people));
   const rows: Record<string, Array<{ id: string; values: Values }>> = {
     deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", createdAt: 1, values: { isClosed: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
     call: calls.map((values, i) => ({ id: `call${i}`, title: "", status: "active", values })),
@@ -200,6 +200,12 @@ test("deals nobody can call neither fill the list nor hide the people who can be
   assert.equal((await home({ deals: [{ id: "small", companyId: "birch" }], office: "N/A", phone: "N/A" })).rows[0].phone, null);
   const none = await home({ deals: numberless });
   assert.deepEqual([none.of, none.rows.map((r) => r.id)], ["people", ["p29"]]);
+});
+
+test("with nobody to call, a companies-only workspace is led to its companies' people, and one with people to them", async () => {
+  const from = async (options: Parameters<typeof load>[0]) => (await home({ deals: [], ...options })).startFrom;
+  assert.deepEqual([await from({ people: 0 }), await from({ people: 5, phone: "" }), await from({})], ["companies", "people", undefined]);
+  assert.equal(await from({ people: 0, rules: [{ object: "account", read: false }] }), undefined);
 });
 
 test("a call to a colleague is not said to be with the person shown", async () => {

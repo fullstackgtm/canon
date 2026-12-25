@@ -10,7 +10,6 @@ import { emptySpec } from "../convex/lib/icps.ts";
 import { resolveFillPrefill } from "../src/lib/fill-prefill.ts";
 
 const require = createRequire(import.meta.url);
-const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 const selected = { key: "icps:chosen", name: "Chosen", active: true, isDefault: false, updatedAt: 2, spec: {
   ...emptySpec(), market: { industries: ["retail"], countries: ["ca"], employeeBands: ["51-200"] },
   persona: { ...emptySpec().persona, titles: ["Operations"], countries: ["us"] },
@@ -33,16 +32,15 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
     "@/lib/fill-prefill": { resolveFillPrefill },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ pluralLabel: "Accounts" }) },
     "@/components/records/csv-import": { CsvImportDialog: () => null },
-    "@/components/crm/add-records/shell": { Head: ({ title }: { title: string }) => title, pad: "", useKeyboardInset: () => 0 },
-    "@/components/crm/add-records/box": { AddBox: () => { shown = { screen: "box" }; return null; } },
-    "@/components/crm/add-records/market": { MarketView: ({ start }: { start: unknown }) => { shown = { screen: "search", start }; return null; } },
-    "@/components/ui/dialog": {
-      Dialog: childrenOnly, DialogDescription: childrenOnly,
-      DialogContent: ({ children }: { children: ReactNode[] }) => {
-        for (const child of children) if (isValidElement(child) && child.key !== null) formKey = child.key;
+    "@/components/crm/add-records/shell": {
+      Head: ({ title }: { title: string }) => title, pad: "",
+      ScreenDialog: ({ children }: { children: ReactNode }) => {
+        for (const child of [children].flat()) if (isValidElement(child) && child.key !== null) formKey = child.key;
         return children;
       },
     },
+    "@/components/crm/add-records/box": { AddBox: () => { shown = { screen: "box" }; return null; } },
+    "@/components/crm/add-records/market": { MarketView: ({ start }: { start: unknown }) => { shown = { screen: "search", start }; return null; } },
   };
   const exports: { AddRecordsDialog?: ComponentType<{ open: boolean; icpId?: string; onOpenChange: () => void }> } = {};
   runInNewContext(transpiled, { exports, Error, require: (id: string) => {

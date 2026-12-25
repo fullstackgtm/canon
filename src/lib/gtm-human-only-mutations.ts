@@ -96,6 +96,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.users.createMember": "adding a member decides who can own deals and who an invite signs in as; an admin's call, never an agent's",
   "api.users.invite": "it sends an invite email from Clerk to a person; an agent never invites people",
   "api.localAuth.invite": "it creates a login link that lets a person into the workspace; an admin decides who joins, never an agent",
+  "api.localAuth.passwordLink": "whoever holds the link chooses a member's password and signs in as them; an admin makes it, never an agent",
   "api.sampleData.load": "loading sample data adds members who never sign in and hundreds of records to a test workspace; an admin's call, made in the app on dev and local stacks only",
   "api.users.importReportingLines":"reporting lines decide what every manager's team-scoped role sees; a person's call, from a file they chose",
   // CP14: permissions decide what every member, token and agent sees; an agent never widens its own access.

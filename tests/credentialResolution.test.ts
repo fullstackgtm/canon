@@ -22,7 +22,8 @@ const GATES = [
   "convex/lib.ts#scopeUserToActiveOrg", // a session's identity: Clerk, /mcp and the canon CLI's service JWT, a self-hosted JWT
   "convex/cliAuth.ts#getTokenByHash", // a paired CLI token, on every path that takes one
   "convex/agentIdentityData.ts#clerkIdentity", // a paired CLI token turned into a service JWT for /mcp and /api/v1
-  "convex/localAuth.ts#session", // a self-hosted session cookie
+  "convex/localAuth.ts#sessionMember", // a self-hosted session cookie
+  "convex/localAuth.ts#localLogin", // a self-hosted new password link, and a member's own login
   "convex/localAuth.ts#signIn", // a self-hosted password
   "convex/workspaceTransfer.ts#memberIn", // an export key's admin
   "convex/workspaceImport.ts#importCaller", // an import key's admin
@@ -30,18 +31,18 @@ const GATES = [
 ] as const;
 
 /** Calls that reach a member only through a gate. A declaration making one is judged checked. */
-const THROUGH_A_GATE = ["credentialMember(", "scopeUserToActiveOrg(", "getTokenByHash", "getCurrentUser(", "requireUser(", "requireCap(", "getUserByClerkId", "memberIn(", "loggingMember(", "exportCaller(", "importCaller("];
+const THROUGH_A_GATE = ["credentialMember(", "scopeUserToActiveOrg(", "getTokenByHash", "getCurrentUser(", "requireUser(", "requireCap(", "getUserByClerkId", "memberIn(", "loggingMember(", "sessionMember(", "localLogin(", "exportCaller(", "importCaller("];
 
 /** Each table holding a credential: the gate that resolves it, or why it names no member who could act. */
 const CREDENTIAL_TABLES: Record<string, string> = {
   cliTokens: "convex/cliAuth.ts#getTokenByHash",
   claudeAuth: "an outbound provider credential. getOwnConnection reads it for an already authenticated member",
-  localSessions: "convex/localAuth.ts#session",
+  localSessions: "convex/localAuth.ts#sessionMember",
   localCredentials: "convex/localAuth.ts#signIn",
   workspaceExportKeys: "convex/workspaceTransfer.ts#memberIn",
   workspaceImportKeys: "convex/workspaceImport.ts#importCaller",
   emailLogAddresses: "convex/emailLog.ts#loggingMember",
-  localInvites: "not a member yet: it takes over a record nobody signs in as, once, and only while that record is on (localAuth.register)",
+  localInvites: "convex/localAuth.ts#localLogin", // a new password; an invitation instead takes over a record nobody signs in as (localAuth.register)
   cliAuthRequests: "a pending pairing: it becomes a token only when a signed-in member approves it (cliAuth.approve)",
   agentRegistrations: "a self-registered agent reads only public endpoints and belongs to no workspace; claiming one grants nothing (agentAuth.ts)",
   researchSessions: "a public research link; saving one into a workspace takes a signed-in member (researchSessions.ts)",
