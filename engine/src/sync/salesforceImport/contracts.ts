@@ -8,7 +8,7 @@
  * Pure types: no runtime imports.
  */
 import type { DealImport, DealRoles, SalesProcess, StagePlacement } from "./deals.ts";
-import type { ActivityImport } from "./activities.ts";
+import type { ActivityImport, EmailImport } from "./activities.ts";
 import type { CustomFieldPlacement, CustomFieldSpec } from "./history.ts";
 
 // ---------- Salesforce client (A: engine/src/connectors/salesforce/) ----------
@@ -98,6 +98,8 @@ export interface CanonSink {
   setDealRoles(deals: DealRoles[]): Promise<{ applied: number; rejected: Array<{ sfId: string; reason: string }> }>;
   /** Tasks, calls, meetings and notes by Salesforce id, each with an `activity_target` edge to every record it names that Canon has. */
   upsertActivities(rows: ActivityImport[]): Promise<{ created: number; updated: number; rejected: Array<{ index: number; reason: string }> }>;
+  /** Emails Salesforce logged as completed tasks, on the timelines of the people they were with. One with nobody in Canon is refused. */
+  logEmails(rows: EmailImport[]): Promise<{ logged: number; rejected: Array<{ index: number; reason: string }> }>;
   /** Each account's Salesforce parent as its `account_parent` edge; `rejected` names the links Canon refused (a cycle, a self-parent). */
   setAccountParents(links: AccountParentLink[]): Promise<{ applied: number; rejected: Array<{ sfId: string; reason: string }> }>;
 }
@@ -124,6 +126,8 @@ export type ObjectImportState = {
   chunksDone?: number;
   /** B extension: source rows read so far (upserted + rejected == seen). */
   seen?: number;
+  /** Read only rows changed since this time (epoch ms): a refresh after an earlier read of the whole object. */
+  since?: number;
   error?: string;
 };
 

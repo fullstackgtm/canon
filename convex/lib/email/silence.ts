@@ -9,7 +9,7 @@ import type { Observation } from "../signals/observations.ts";
 /** Days without a reply before Home brings a person up, and how long putting them off lasts. */
 export const SILENT_DAYS = 3;
 /** The same email, logged again by a CRM or an inbox Canon reads, is dated about when it was sent. */
-const SAME_EMAIL_MS = 3_600_000;
+export const SAME_EMAIL_MS = 3_600_000;
 
 /** Mail is dated by its sender's clock, often to the whole second, so an answer can be dated just before the email. */
 const CLOCK_SLACK_MS = 60_000;

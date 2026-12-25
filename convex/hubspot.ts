@@ -21,6 +21,7 @@ import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { NOT_WRITTEN, SYNC_STAMP_MS } from "./lib/syncUnchanged";
 import { holdWakes } from "./lib/heldWakes";
 import { unseenDeal } from "./lib/hubspotImport";
+import { connectHistory } from "./lib/crmHistory";
 import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -283,6 +284,7 @@ export const storeTokens = internalMutation({
       isActive: true,
       connectedBy: args.userId,
       connectedAt: args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing.connectedAt ?? now : now,
+      ...connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing : null),
       updatedAt: now,
     };
 
@@ -362,6 +364,8 @@ export const connectFromCli = internalMutation({
         ...(!args.externalOrgId || args.externalOrgId !== existing.externalOrgId ? { syncCursors: undefined } : {}),
         externalOrgId: args.externalOrgId,
         connectedAt: args.externalOrgId && args.externalOrgId === existing.externalOrgId ? existing.connectedAt ?? now : now,
+        // A paired CLI refreshing its token is not someone connecting.
+        ...(existing.isActive && args.externalOrgId && args.externalOrgId === existing.externalOrgId ? {} : connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing.externalOrgId ? existing : null)),
       });
       // Re-sync on reactivation or to retry a previously failed sync; otherwise
       // a healthy connection isn't re-synced on every paired audit.
@@ -378,6 +382,7 @@ export const connectFromCli = internalMutation({
       orgId: args.orgId,
       provider: PROVIDER,
       ...fields,
+      ...connectHistory(args.userId, null),
       externalOrgId: args.externalOrgId,
       syncConfig: { schedule: "daily" },
       connectedAt: now,

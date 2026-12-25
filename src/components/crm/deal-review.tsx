@@ -24,6 +24,7 @@ import { localDay } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LOG } from "./buyer-replies";
+import { MissingHistory, useMissingHistory } from "./crm-history";
 import { useDealStages } from "./deal-stages";
 import { LogActivity, type Logged, type Save } from "./log-activity";
 import { tomorrow } from "./signals-ui";
@@ -98,6 +99,7 @@ export function DealReviewList() {
   const { busy, run, session } = useViewerTask();
   const names = useDealNames();
   const team = useQuery(api.users.list, {});
+  const missing = useMissingHistory();
   const { may } = useDealStages(null);
   const held = useHeld<ReviewRow>();
   // What a save here left of a deal's reasons, until the list is read again: the next read is what counts.
@@ -199,6 +201,7 @@ export function DealReviewList() {
         Couldn’t load the review. <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
       </div>}
       {value === undefined ? !failed && <LoadingRows count={4} /> : <>
+        {missing && value.activity !== "none" && <MissingHistory missing={missing} />}
         {rows.length > 0 && <p className="text-sm">
           <span className="font-medium">{counted && `${rows.length} of `}{many(counted ? value.open : rows.length, names)} {rows.length === 1 ? "needs" : "need"} a decision.</span>{" "}
           <span className="text-muted-foreground">{may("closeDate") || may("stage") ? "Give each a next step or a new date, or close it."

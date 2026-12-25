@@ -15,7 +15,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { Board } from "./dashboard-view";
 import { usePacingMoney } from "./pacing-chart";
 import { fiscalYearName } from "../../../modules/kernel/pacing";
-import { PacingView } from "./pacing-view";
+import { PACING_FIELDS, PacingView } from "./pacing-view";
 
 /** The year's targets live in Settings (docs/module-plans/reports.md, "Targets stay platform data"). */
 const TARGETS_HREF = "/dashboard/settings/targets";
@@ -35,8 +35,9 @@ export function ReportsHome() {
   const money = usePacingMoney();
   const [url, setUrl] = useUrlState({ d: "", view: "" });
   const router = useRouter();
-  const current = useQuery(api.targets.get, {});
-  const previous = useQuery(api.targets.get, current ? { year: current.year - 1 } : "skip");
+  const current = useQuery(api.targets.get, { withPrevious: true });
+  // The pacing chart below waits for the deal's fields before it reads: ask for them now, not once the targets are in.
+  useQuery(PACING_FIELDS.query, url.d ? "skip" : PACING_FIELDS.args);
   const { me } = useViewerSnapshot();
   const dashboards = useQuery(api.dashboards.list);
   const session = useViewerSession();
@@ -58,7 +59,7 @@ export function ReportsHome() {
 
   const back = { id: "reports-back", label: "Reports", icon: <ArrowLeft className="size-3.5" />, onClick: () => setUrl({ d: "" }) };
   const allReports = <AllReports dashboards={dashboards ?? []} onOpen={(d) => setUrl({ d })} />;
-  if (current === undefined || previous === undefined || !me) return <ViewFrame title="Reports"><LoadingRows count={4} /></ViewFrame>;
+  if (current === undefined || !me) return <ViewFrame title="Reports"><LoadingRows count={4} /></ViewFrame>;
   const { year, fyStart } = current;
   const yearName = fiscalYearName(year, fyStart);
   const board = url.d ? dashboards?.find((d) => d._id === url.d) : null;
@@ -82,7 +83,7 @@ export function ReportsHome() {
         <span className="text-muted-foreground">{current.plan ? `${yearName} target ${money(current.plan.total)}` : `No targets for ${yearName}`}</span>
       </div>}
     >
-      <PacingView plans={{ [year]: current.plan, [year - 1]: previous.plan }} roster={current.roster} meId={me._id} meRole={me.role} />
+      <PacingView plans={{ [year]: current.plan, [year - 1]: current.previousPlan ?? null }} roster={current.roster} meId={me._id} meRole={me.role} />
     </ViewFrame>
   );
 }

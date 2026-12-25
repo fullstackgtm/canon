@@ -22,9 +22,17 @@ export type ActivityImport = {
   modifiedAt?: number;
 };
 
+/** An email Salesforce logged as a task, with what its EmailMessage says when the org keeps one and the user can read it. */
+export type EmailImport = {
+  sfId: string; direction: "inbound" | "outbound"; from: string; to: string; subject: string; body: string; at: number;
+  /** Salesforce holds the message itself, so who sent it and when are known rather than taken from the task. */
+  message: boolean;
+  memberId?: string; ownerSfId?: string; targetSfIds: string[];
+};
+
 export const TASK_FIELDS = [
   "Id", "WhoId", "WhatId", "Subject", "ActivityDate", "Status", "Priority", "TaskSubtype", "CallType", "CallDurationInSeconds", "CallDisposition",
-  "Description", "OwnerId", "CreatedDate", "SystemModstamp",
+  "Description", "IsClosed", "OwnerId", "CreatedDate", "SystemModstamp",
 ] as const;
 export const EVENT_FIELDS = ["Id", "WhoId", "WhatId", "Subject", "StartDateTime", "EndDateTime", "Location", "Description", "OwnerId", "CreatedDate", "SystemModstamp"] as const;
 export const NOTE_FIELDS = ["Id", "ParentId", "Title", "Body", "OwnerId", "CreatedDate", "SystemModstamp"] as const;
@@ -46,6 +54,14 @@ const text = (v: string | undefined, max = 32_000) => {
   const s = (v ?? "").trim();
   return s ? s.slice(0, max) : null;
 };
+const HOUR = 3_600_000;
+/** When a task that has only a day happened: when it was logged, if that was about then, else noon, so it shows as that day in any time zone. */
+function dayTime(day: string | undefined, loggedAt: number | undefined) {
+  const at = time(day);
+  if (at === undefined) return loggedAt;
+  const noon = at + 12 * HOUR;
+  return loggedAt !== undefined && Math.abs(loggedAt - noon) <= 24 * HOUR ? loggedAt : noon;
+}
 const lower = (v: string | undefined) => (v ?? "").trim().toLowerCase();
 
 function base(row: Record<string, string>, owners: ReadonlyMap<string, SfOwner>, targets: Array<string | undefined>) {
@@ -62,12 +78,36 @@ function base(row: Record<string, string>, owners: ReadonlyMap<string, SfOwner>,
   };
 }
 
-/** A Task: a call when Salesforce logged it as one (TaskSubtype Call), else a task. */
+/** Whether a task is still to do. A "Log a Call" task is closed when it is logged; an open one is a call someone plans to make. */
+const isOpen = (row: Record<string, string>) => row.IsClosed === "false";
+
+/** The rows of a page Salesforce logged as emails: they become emails on their person's timeline, not tasks. */
+export const isEmailTask = (row: Record<string, string>) => lower(row.TaskSubtype) === "email" && !isOpen(row);
+
+/** An email task, with its EmailMessage row when there is one. Without one, Salesforce does not say which way it went; what it logs from a mail program is mostly sent. */
+export function mapEmailTask(row: Record<string, string>, owners: ReadonlyMap<string, SfOwner>, message?: Record<string, unknown>): Mapped<EmailImport> {
+  const sfId = normalizeSfId(row.Id);
+  if (!sfId) return { reject: "invalid Salesforce Id" };
+  const { owner, meta } = base(row, owners, [row.WhoId, row.WhatId]);
+  const said = (field: string, max?: number) => text(typeof message?.[field] === "string" ? message[field] as string : undefined, max);
+  const at = time(said("MessageDate") ?? undefined) ?? dayTime(row.ActivityDate, meta.createdAt);
+  if (at === undefined) return { reject: "Email has no date" };
+  return {
+    ok: {
+      sfId, at, message: message !== undefined, direction: message?.Incoming === true || message?.Incoming === "true" ? "inbound" : "outbound",
+      from: said("FromAddress", 320) ?? "", to: said("ToAddress", 2_000) ?? "",
+      subject: said("Subject", 500) ?? (text(row.Subject, 500) ?? "").replace(/^email:\s*/i, ""), body: said("TextBody") ?? text(row.Description) ?? "",
+      ...(typeof owner.ownerId === "string" ? { memberId: owner.ownerId } : {}), ...(meta.ownerSfId ? { ownerSfId: meta.ownerSfId } : {}), targetSfIds: meta.targetSfIds,
+    },
+  };
+}
+
+/** A Task: a call when Salesforce logged it as one (TaskSubtype Call) and it is done, else a task. */
 export function mapTask(row: Record<string, string>, owners: ReadonlyMap<string, SfOwner>): Mapped<ActivityImport> {
   const sfId = normalizeSfId(row.Id);
   if (!sfId) return { reject: "invalid Salesforce Id" };
   const { owner, meta } = base(row, owners, [row.WhoId, row.WhatId]);
-  if (lower(row.TaskSubtype) === "call") {
+  if (lower(row.TaskSubtype) === "call" && !isOpen(row)) {
     const disposition = text(row.CallDisposition, 200);
     const notes = [text(row.Description), disposition && !CALL_OUTCOME[lower(disposition)] ? `Call result: ${disposition}` : null].filter(Boolean).join("\n\n");
     const direction = lower(row.CallType);
@@ -76,7 +116,7 @@ export function mapTask(row: Record<string, string>, owners: ReadonlyMap<string,
         sfId, object: "call", ...meta,
         values: {
           subject: text(row.Subject, 500), direction: direction === "inbound" || direction === "outbound" ? direction : null,
-          outcome: CALL_OUTCOME[lower(disposition ?? "")] ?? null, callAt: time(row.ActivityDate) ?? meta.createdAt ?? null,
+          outcome: CALL_OUTCOME[lower(disposition ?? "")] ?? null, callAt: dayTime(row.ActivityDate, meta.createdAt) ?? null,
           durationSeconds: row.CallDurationInSeconds ? Number(row.CallDurationInSeconds) : null, notes: notes || null, ...owner,
         },
       },
@@ -86,7 +126,7 @@ export function mapTask(row: Record<string, string>, owners: ReadonlyMap<string,
     ok: {
       sfId, object: "task", ...meta,
       values: {
-        subject: text(row.Subject, 500) ?? "Task", status: TASK_STATUS[lower(row.Status)] ?? null, priority: ["high", "normal", "low"].includes(lower(row.Priority)) ? lower(row.Priority) : null,
+        subject: text(row.Subject, 500) ?? "Task", status: row.IsClosed === "true" ? "completed" : TASK_STATUS[lower(row.Status)] ?? null, priority: ["high", "normal", "low"].includes(lower(row.Priority)) ? lower(row.Priority) : null,
         dueDate: /^\d{4}-\d{2}-\d{2}/.test(row.ActivityDate ?? "") ? row.ActivityDate.slice(0, 10) : null, description: text(row.Description), ...owner,
       },
     },

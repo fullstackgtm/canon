@@ -69,13 +69,15 @@ export const callerRoster = internalQuery({
  * fiscal year today is in.
  */
 export const get = query({
-  args: { year: v.optional(v.number()) },
+  /** `withPrevious` adds the plan of the year before, which pacing compares with. */
+  args: { year: v.optional(v.number()), withPrevious: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     const fyStart = await fyStartOf(ctx, user.orgId);
     const year = args.year ?? fiscalMonth(new Date().toISOString().slice(0, 10), fyStart).fy;
-    const plan = await ctx.db.query("targetPlans").withIndex("by_orgId_and_year", (q) => q.eq("orgId", user.orgId).eq("year", year)).unique();
-    return { year, fyStart, plan, roster: await rosterOf(ctx, user.orgId), canEdit: can(user, "targets.set") };
+    const planFor = (y: number) => ctx.db.query("targetPlans").withIndex("by_orgId_and_year", (q) => q.eq("orgId", user.orgId).eq("year", y)).unique();
+    const [plan, previousPlan, roster] = await Promise.all([planFor(year), args.withPrevious ? planFor(year - 1) : undefined, rosterOf(ctx, user.orgId)]);
+    return { year, fyStart, plan, ...(previousPlan === undefined ? {} : { previousPlan }), roster, canEdit: can(user, "targets.set") };
   },
 });
 

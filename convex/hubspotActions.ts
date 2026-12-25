@@ -1080,6 +1080,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   const counts = syncCounts(state);
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
+  await ctx.scheduler.runAfter(0, internal.crmHistory.afterSync, { orgId, provider: "hubspot", syncRunId });
   // Only a sync that wrote every record moves the mark, and only once its run says so: the next reads what changed
   // since this one started. A partial sync leaves it, so the next sync retries the same window.
   if (status === "success") {

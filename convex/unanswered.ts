@@ -12,6 +12,7 @@ import { agentAttribution, getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, type Access } from "./lib/access";
 import { ACTIVITY_OBJECTS, linkedActivityPages, type LedgerActivity } from "./lib/activities";
 import { answerReplies } from "./lib/buyerReplies";
+import { overdueFrom } from "./lib/callList";
 import { splitExtension } from "./lib/dialer/telnyx";
 import { BODY_MAX, SUBJECT_MAX } from "./lib/email/compose";
 import { SILENT_DAYS } from "./lib/email/silence";
@@ -138,9 +139,10 @@ async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requ
   const named: Record<string, string[]> = Object.assign({}, ...pages.map((p) => p.lookups));
   const linked = await ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: activities.map((a) => a.id) });
   const about = new Map(activities.map((a) => [a.id, new Set([...(named[a.id] ?? []), ...(linked[a.id] ?? [])])]));
+  const planned = overdueFrom(Date.now());
   const follows = (a: LedgerActivity, sentAt: number) => a.kind === "call" ? a.at >= sentAt
     : a.kind === "meeting" ? a.startAt >= sentAt && !didNotHappen(a.outcome)
-      : a.kind === "task" && a.status !== "completed" && a.dueDate !== null;
+      : a.kind === "task" && a.status !== "completed" && a.dueDate !== null && a.dueDate >= planned;
   const ids = new Set(emails.filter(({ contactId, sentAt }) => activities.some((a) => {
     if (!follows(a, sentAt)) return false;
     const on = about.get(a.id)!;

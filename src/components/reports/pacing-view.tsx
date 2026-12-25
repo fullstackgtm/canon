@@ -92,6 +92,8 @@ const CANON_PACING: readonly ExplorerSource[] = [
   { id: "booked", label: "Bookings", collection: "canon.deals", object: "deal", date: "closeDate", amount: "amount", filter: [{ field: "isWon", op: "eq", value: true }] },
   { id: "created", label: "Pipeline created", collection: "canon.deals", object: "deal", date: "createdAt", amount: "amount", coverage: true },
 ];
+/** The read `PacingView` starts from, for a page that knows it will show one. */
+export const PACING_FIELDS = { query: api.objects.describe, args: { object: "deal", includeMethods: false } } as const;
 export function PacingView(props: ExplorerProps) {
   return <PacingExplorer {...props} sources={CANON_PACING} run={(client, args) => client.action(api.reportPacing.run, { ...args, measure: args.measure === "created" ? "created" : "booked" })} />;
 }
@@ -134,17 +136,23 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   }), [measure, grain, url.c, breakdown, owners, extraFilters, teams, hasOwner]);
   const [answer, setAnswer] = useState<{ key: string; result?: Pacing; error?: string }>({ key: "" });
   const key = JSON.stringify(args);
+  // The object's fields decide the split and the owner filter: until they are in, `args` would ask for another chart.
+  // The first chart is asked for at once. Later changes wait a moment: a date typed or a row picked changes `args` more than once.
+  const described = description !== undefined;
+  const asked = useRef(false);
   useEffect(() => {
+    if (!described) return;
     let live = true;
     const t = setTimeout(() => {
+      asked.current = true;
       void session.run(
         (client) => run(client, args),
         (result) => { if (live) setAnswer({ key, result }); },
         (cause) => { if (live) setAnswer((a) => ({ key, result: a.result, error: getErrorMessage(cause) })); },
       );
-    }, 200);
+    }, asked.current ? 200 : 0);
     return () => { live = false; clearTimeout(t); };
-  }, [key, session]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, session, described]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = answer.result;
   const loading = answer.key !== key;
 

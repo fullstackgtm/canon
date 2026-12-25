@@ -112,6 +112,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   // CP12: the HubSpot portal import runs on the workspace's HubSpot connection, which only an admin or manager makes.
   "api.hubspotImport.start": "a whole-portal CRM import writes every company, person and deal in the workspace from the admin's own CRM connection; an admin starts it",
   "api.hubspotImport.resume": "a whole-portal CRM import writes every company, person and deal in the workspace from the admin's own CRM connection; an admin starts it",
+  "api.crmHistory.bring": "reads every activity of the connected CRM into the workspace from the admin's own CRM connection; an admin starts it, and each sync carries it on",
   "api.hubspotImportActions.spotCheck": "re-reads the connected HubSpot portal to check an admin's import; it runs with the admin's CRM connection",
   "api.recordWebhooks.create": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",
   "api.recordWebhooks.update": "outbound webhook endpoints send record data out and hold a signing secret; an admin's call",

@@ -38,6 +38,8 @@ export type CallFacts = {
 export type RankedCall<T> = T & { reason: CallReason; /** The words that decided it, as written, else the newest note. */ quote: string | null };
 
 const DAY = 86_400_000;
+/** The first due day (YYYY-MM-DD) that still counts: a task due longer ago was left, not planned, as a CRM's are by the hundred. */
+export const overdueFrom = (now: number) => new Date(now - 90 * DAY).toISOString().slice(0, 10);
 
 const WEEKDAY = "(?:mon|tues|wednes|thurs|fri|satur|sun)day";
 /** Words that ask for a call or put a time on one. */

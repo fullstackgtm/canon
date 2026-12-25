@@ -42,25 +42,32 @@ import {
   type ParentAccount,
 } from "./mapping.ts";
 import { BulkQuerySliceExpired, bulkQueryPage, countRecords, createBulkQueryJob, describeGlobal, describeSObject, restGet, restGetText, soql, waitBulkQueryJob } from "./sfClient.ts";
-import { DOCUMENT_FIELDS, EVENT_FIELDS, NOTE_FIELDS, TASK_FIELDS, mapDocument, mapEvent, mapLegacyNote, mapTask } from "./activities.ts";
+import { DOCUMENT_FIELDS, EVENT_FIELDS, NOTE_FIELDS, TASK_FIELDS, isEmailTask, mapDocument, mapEmailTask, mapEvent, mapLegacyNote, mapTask } from "./activities.ts";
+import { ACTIVITY_SOURCES, CONTACT_ROLE, DEAL_HISTORY, DEFAULT_STANDARD_OBJECTS } from "./objects.ts";
 import { customFieldSpecs, customValue, historyPoints, type CustomFieldPlacement } from "./history.ts";
 
 export const SOURCE = "salesforce";
 export const CHUNK_SIZE = 5000;
 /** Rows per chunk of an object written into Canon: its mutations are smaller than a record-service batch. */
 export const CANON_CHUNK_SIZE = 1000;
-export const CONTACT_ROLE = "OpportunityContactRole";
-/** Stage and field history (OpportunityHistory and OpportunityFieldHistory), read with their opportunities like contact roles. */
-export const DEAL_HISTORY = "OpportunityHistory";
+export { CONTACT_ROLE, DEAL_HISTORY, DEFAULT_STANDARD_OBJECTS };
 const FIELD_HISTORY = "OpportunityFieldHistory";
-/** Activities and documents, after the records they are about. */
-const ACTIVITY_SOURCES = ["Task", "Event", "Note", "ContentDocument"] as const;
-export const DEFAULT_STANDARD_OBJECTS = ["Account", "Contact", "Lead", "Opportunity", CONTACT_ROLE, DEAL_HISTORY, ...ACTIVITY_SOURCES] as const;
-const ORDER: string[] = ["Account", "Contact", "Lead", "Opportunity", CONTACT_ROLE, DEAL_HISTORY, ...ACTIVITY_SOURCES];
+const ORDER: string[] = [...DEFAULT_STANDARD_OBJECTS];
 /** Objects read with each opportunity chunk rather than on their own. */
 const WITH_OPPORTUNITIES = [CONTACT_ROLE, DEAL_HISTORY];
 /** Objects written into Canon itself, in smaller chunks than the record service takes. */
-const CANON_OBJECTS = new Set<string>(["Opportunity", ...ACTIVITY_SOURCES]);
+const CANON_OBJECTS = new Set<string>(["Opportunity", CONTACT_ROLE, ...ACTIVITY_SOURCES]);
+/** Salesforce archives tasks and events after a year. Only queryAll returns those, along with deleted ones. */
+const ARCHIVES = new Set<string>(["Task", "Event"]);
+
+/** Which of an object's rows a run reads. */
+function whereFor(obj: { apiName: string; since?: number }): string {
+  const parts = [
+    ...(ARCHIVES.has(obj.apiName) ? ["IsDeleted = false"] : []),
+    ...(obj.since === undefined ? [] : [`SystemModstamp >= ${new Date(obj.since).toISOString().replace(/\.\d+Z$/, "Z")}`]),
+  ];
+  return parts.length ? ` WHERE ${parts.join(" AND ")}` : "";
+}
 
 export function idempotencyKeyFor(orgId: string, object: string, bulkJobId: string, chunkIndex: number): string {
   return `sf-import:${orgId}:${object}:${bulkJobId}:${chunkIndex}`;
@@ -70,17 +77,21 @@ export function idempotencyKeyFor(orgId: string, object: string, bulkJobId: stri
  * Objects to import, in dependency order (Account before Contact/Lead), each
  * with its Salesforce COUNT(). Default: Account, Contact, Lead, Opportunity
  * plus every queryable custom object (`__c`).
+ *
+ * `history` plans the read that follows a sync: an object the connected user
+ * cannot read is done with a reason rather than an error, and `since` limits
+ * each object to what changed, except those in `whole`.
  */
-export async function planObjects(conn: SfConn, requested?: string[]): Promise<ObjectImportState[]> {
+export async function planObjects(conn: SfConn, requested?: string[], history?: { since?: number; whole: readonly string[] }): Promise<ObjectImportState[]> {
   const global = await describeGlobal(conn);
   const queryable = new Map(global.filter((o) => o.queryable && !o.deprecatedAndHidden).map((o) => [o.name, o]));
   let names: string[];
   if (requested?.length) {
     const unknown = requested.filter((n) => !queryable.has(n));
-    if (unknown.length) throw new Error(`Not queryable in this org: ${unknown.join(", ")}`);
+    if (unknown.length && !history) throw new Error(`Not queryable in this org: ${unknown.join(", ")}`);
     names = [...new Set(requested)];
     for (const dependent of WITH_OPPORTUNITIES) {
-      if (names.includes(dependent) && !names.includes("Opportunity")) throw new Error(`${dependent} is imported with its opportunities: pick Opportunity too`);
+      if (dependent !== CONTACT_ROLE && names.includes(dependent) && !names.includes("Opportunity")) throw new Error(`${dependent} is imported with its opportunities: pick Opportunity too`);
       if (names.includes("Opportunity") && !names.includes(dependent) && queryable.has(dependent)) names.push(dependent);
     }
   } else {
@@ -93,8 +104,18 @@ export async function planObjects(conn: SfConn, requested?: string[]): Promise<O
   const out: ObjectImportState[] = [];
   for (const apiName of names) {
     // Deal history counts both history tables: OpportunityFieldHistory is read alongside OpportunityHistory.
-    const sfTotal = await countRecords(conn, apiName) + (apiName === DEAL_HISTORY && queryable.has(FIELD_HISTORY) ? await countRecords(conn, FIELD_HISTORY) : 0);
-    out.push({ apiName, sfTotal, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0, state: "pending" });
+    const empty = { apiName, sfTotal: 0, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0 };
+    if (!queryable.has(apiName)) {
+      out.push({ ...empty, state: "done", error: `The connected Salesforce user can't read ${apiName}` });
+      continue;
+    }
+    const since = history?.since !== undefined && !history.whole.includes(apiName) ? { since: history.since } : {};
+    const counted = countRecords(conn, apiName, whereFor({ apiName, ...since }), ARCHIVES.has(apiName));
+    // Counting every archived activity of a large org can time out, which is no reason not to read them.
+    const known = history ? await counted.catch(() => null) : await counted;
+    const sfTotal = (known ?? 0) + (apiName === DEAL_HISTORY && queryable.has(FIELD_HISTORY) ? await countRecords(conn, FIELD_HISTORY) : 0);
+    // A refresh of an object nothing changed in needs no bulk job.
+    out.push({ ...empty, ...since, sfTotal, state: history && known === 0 ? "done" : "pending" });
   }
   return out;
 }
@@ -145,14 +166,15 @@ export async function runImport(opts: RunOptions): Promise<{ done: boolean }> {
   const roles = opts.objects.find((o) => o.apiName === CONTACT_ROLE);
   const history = opts.objects.find((o) => o.apiName === DEAL_HISTORY);
   caches.withHistory = history !== undefined;
-  const dependents = [roles, history].filter((o): o is ObjectImportState => o !== undefined);
+  // Without Opportunity, contact roles are read on their own.
+  const dependents = opts.objects.some((o) => o.apiName === "Opportunity") ? [roles, history].filter((o): o is ObjectImportState => o !== undefined) : [];
   for (const obj of opts.objects) {
     if (obj.state === "done" || obj.state === "failed" || dependents.includes(obj)) continue;
     const chunkSize = Math.min(opts.chunkSize ?? CHUNK_SIZE, CANON_OBJECTS.has(obj.apiName) ? CANON_CHUNK_SIZE : CHUNK_SIZE);
     try {
       if (!obj.bulkJobId) {
         const fields = await fieldsFor(opts, obj.apiName, caches);
-        obj.bulkJobId = await createBulkQueryJob(opts.conn, `SELECT ${fields.join(", ")} FROM ${obj.apiName}`);
+        obj.bulkJobId = await createBulkQueryJob(opts.conn, `SELECT ${fields.join(", ")} FROM ${obj.apiName}${whereFor(obj)}`, ARCHIVES.has(obj.apiName));
         obj.bulkWaitStartedAt = now();
         obj.state = "running";
         obj.chunksDone = 0;
@@ -236,6 +258,7 @@ async function fieldsFor(opts: RunOptions, apiName: string, caches: Caches): Pro
   if (apiName === "Contact") return [...CONTACT_FIELDS];
   if (apiName === "Lead") return [...LEAD_FIELDS];
   if (apiName === "Opportunity") return (await opportunitySetup(opts, caches)).fields;
+  if (apiName === CONTACT_ROLE) return ["Id", "OpportunityId"];
   if (apiName in ACTIVITY_FIELDS) {
     const has = new Set((await describeSObject(opts.conn, apiName)).fields.map((f) => f.name));
     return ACTIVITY_FIELDS[apiName as keyof typeof ACTIVITY_FIELDS].filter((f) => has.has(f));
@@ -444,6 +467,11 @@ async function importChunk(opts: RunOptions, caches: Caches, object: string, row
   }
 
   if (object === "Opportunity") return importOpportunities(opts, caches, rows);
+  if (object === CONTACT_ROLE) {
+    const ids = [...new Set(rows.map((r) => normalizeSfId(r.OpportunityId)).filter((id): id is string => id !== undefined))];
+    const { rejected } = await importRoles(opts, ids);
+    return { upserted: rows.length - Math.min(rows.length, rejected.length), merged: 0, rejected: rejected.slice(0, rows.length) };
+  }
   if (object in ACTIVITY_FIELDS) return importActivities(opts, caches, object, rows);
 
   const def = caches.defs.get(object);
@@ -473,16 +501,26 @@ async function importOpportunities(opts: RunOptions, caches: Caches, rows: Recor
   const refs = new Map<string, number>();
   for (const d of landed) countOwner(refs, d.ownerSfId);
 
+  return {
+    upserted: res.created + res.updated, merged: res.updated, rejected: p.rejected, owners: refs,
+    // Every landed opportunity is sent, with no roles when it has none, so roles deleted in Salesforce leave the deal.
+    roles: await importRoles(opts, landed.map((d) => d.sfId)),
+    ...(caches.withHistory ? { history: { seen: historyRead, upserted: landed.reduce((n, d) => n + (d.history?.length ?? 0), 0) } } : {}),
+  };
+}
+
+/** The contact roles of these opportunities, read again so each deal's people are decided as a set. */
+async function importRoles(opts: RunOptions, opportunities: readonly string[]): Promise<NonNullable<ChunkResult["roles"]>> {
+  const canon = canonOf(opts);
   const roleRows: Record<string, string>[] = [];
-  for (let i = 0; i < landed.length; i += 200) {
-    const ids = landed.slice(i, i + 200).map((d) => `'${d.sfId}'`).join(",");
+  for (let i = 0; i < opportunities.length; i += 200) {
+    const ids = opportunities.slice(i, i + 200).map((id) => `'${id}'`).join(",");
     const res = await soql<Record<string, unknown>>(opts.conn, `SELECT ${CONTACT_ROLE_FIELDS.join(", ")} FROM ${CONTACT_ROLE} WHERE OpportunityId IN (${ids})`);
     for (const r of res.records) roleRows.push(Object.fromEntries(CONTACT_ROLE_FIELDS.map((f) => [f, r[f] === null || r[f] === undefined ? "" : String(r[f])])));
   }
   const plan = planDealRoles(roleRows);
-  // Every landed opportunity is sent, with no roles when it has none, so roles deleted in Salesforce leave the deal.
   const planned = new Set(plan.deals.map((d) => d.opportunitySfId));
-  for (const d of landed) if (!planned.has(d.sfId)) plan.deals.push({ opportunitySfId: d.sfId, roles: [] });
+  for (const id of opportunities) if (!planned.has(id)) plan.deals.push({ opportunitySfId: id, roles: [] });
   const rolesRejected: RejectedRow[] = plan.rejected.map((r) => ({ object: CONTACT_ROLE, sfId: r.sfId, reason: r.reason }));
   let applied = 0;
   for (let i = 0; i < plan.deals.length; i += 50) {
@@ -490,11 +528,7 @@ async function importOpportunities(opts: RunOptions, caches: Caches, rows: Recor
     applied += out.applied;
     for (const r of out.rejected) rolesRejected.push({ object: CONTACT_ROLE, sfId: r.sfId, reason: r.reason });
   }
-  return {
-    upserted: res.created + res.updated, merged: res.updated, rejected: p.rejected, owners: refs,
-    roles: { seen: roleRows.length, upserted: applied, rejected: rolesRejected },
-    ...(caches.withHistory ? { history: { seen: historyRead, upserted: landed.reduce((n, d) => n + (d.history?.length ?? 0), 0) } } : {}),
-  };
+  return { seen: roleRows.length, upserted: applied, rejected: rolesRejected };
 }
 
 const STAGE_HISTORY_FIELDS = ["Id", "OpportunityId", "StageName", "Amount", "CloseDate", "Probability", "ForecastCategory", "CreatedDate"];
@@ -528,6 +562,14 @@ async function importActivities(opts: RunOptions, caches: Caches, object: string
   const canon = canonOf(opts);
   const owners = (await ownersOf(opts, caches))!;
   let p;
+  let emailed = 0;
+  const refs = new Map<string, number>();
+  if (object === "Task" && rows.some(isEmailTask)) {
+    // One with nobody in Canon to log it on stays a completed task, on whatever else it is about.
+    const logged = await importEmails(opts, owners, rows.filter(isEmailTask), refs);
+    emailed = logged.size;
+    rows = rows.filter((r) => !logged.has(r.Id));
+  }
   if (object === "ContentDocument") {
     const ids = rows.map((r) => normalizeSfId(r.Id)).filter((id): id is string => id !== undefined);
     const links = new Map<string, string[]>();
@@ -550,13 +592,36 @@ async function importActivities(opts: RunOptions, caches: Caches, object: string
     const map = object === "Task" ? mapTask : object === "Event" ? mapEvent : mapLegacyNote;
     p = partition(object, rows, (r) => map(r, owners));
   }
-  if (!p.ok.length) return { upserted: 0, merged: 0, rejected: p.rejected };
+  if (!p.ok.length) return { upserted: emailed, merged: 0, rejected: p.rejected, owners: refs };
   const res = await canon.upsertActivities(p.ok);
   const refused = new Set(res.rejected.map((r) => r.index));
   for (const r of res.rejected) p.rejected.push({ object, sfId: p.ok[r.index].sfId, reason: r.reason });
-  const refs = new Map<string, number>();
   p.ok.forEach((a, i) => { if (!refused.has(i)) countOwner(refs, a.ownerSfId); });
-  return { upserted: res.created + res.updated, merged: res.updated, rejected: p.rejected, owners: refs };
+  return { upserted: res.created + res.updated + emailed, merged: res.updated, rejected: p.rejected, owners: refs };
+}
+
+const MESSAGE_FIELDS = ["ActivityId", "Incoming", "FromAddress", "ToAddress", "Subject", "TextBody", "MessageDate"];
+
+/** Log these email tasks on their people. Returns the ids (as the rows carry them) of the ones that landed. */
+async function importEmails(opts: RunOptions, owners: Map<string, SfOwner>, rows: Record<string, string>[], refs: Map<string, number>): Promise<Set<string>> {
+  const messages = new Map<string, Record<string, unknown>>();
+  try {
+    for (let i = 0; i < rows.length; i += 200) {
+      const res = await soql<Record<string, unknown>>(opts.conn, `SELECT ${MESSAGE_FIELDS.join(", ")} FROM EmailMessage WHERE ActivityId IN (${rows.slice(i, i + 200).map((r) => `'${r.Id}'`).join(",")})`);
+      for (const m of res.records) messages.set(normalizeSfId(String(m.ActivityId)) ?? "", m);
+    }
+  } catch (error) {
+    // An org that keeps no EmailMessage, or a user who can't read it, says so as an invalid type or field. The task still tells what was logged.
+    if (!/INVALID_TYPE|INVALID_FIELD|INSUFFICIENT_ACCESS/.test(error instanceof Error ? error.message : "")) throw error;
+  }
+  const p = partition("Task", rows, (r) => mapEmailTask(r, owners, messages.get(normalizeSfId(r.Id) ?? "")));
+  if (!p.ok.length) return new Set();
+  const refused = new Set((await canonOf(opts).logEmails(p.ok)).rejected.map((r) => r.index));
+  return new Set(p.okRows.flatMap((r, i) => {
+    if (refused.has(i)) return [];
+    countOwner(refs, p.ok[i].ownerSfId);
+    return [r.Id];
+  }));
 }
 
 async function upsertContactsChunk(

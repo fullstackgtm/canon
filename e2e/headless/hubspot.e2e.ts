@@ -134,6 +134,85 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   assert.deepEqual(writes, [], "sync sends zero writes to HubSpot");
 });
 
+test("Connecting HubSpot brings in who was already spoken to, once, and each sync what changed", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const [company, buyer, other, sale] = [`71${id}`, `72${id}`, `73${id}`, `74${id}`];
+  const spoke = "2026-11-02T15:30:00.000Z";
+  await canon.twins.reset({
+    hubspot: {
+      // A portal of its own, so that the first read is of everything.
+      portalId: Number(id.slice(-9)),
+      companies: [{ id: company, properties: { name: `History Co ${id}`, domain: `history-${id}.example` } }],
+      contacts: [
+        { id: buyer, properties: { firstname: "Hana", lastname: `History${id}`, email: `hana@history-${id}.example`, phone: "+14155550177" } },
+        { id: other, properties: { firstname: "Omar", lastname: `History${id}`, email: `omar@history-${id}.example` } },
+      ],
+      deals: [{ id: sale, properties: { dealname: `History Deal ${id}`, amount: "987654999", pipeline: "default", dealstage: "qualifiedtobuy", hubspot_owner_id: "101" } }],
+      calls: [{ id: `81${id}`, properties: { hs_timestamp: spoke, hubspot_owner_id: "101", hs_call_title: "Pricing call", hs_call_direction: "OUTBOUND", hs_call_disposition: "f240bbac-87c9-4f6e-bf70-924b57d47db7" } }],
+      meetings: [{ id: `82${id}`, properties: { hs_timestamp: "2026-10-01T15:00:00.000Z", hs_meeting_title: "Kickoff", hs_meeting_start_time: "2026-10-01T15:00:00.000Z", hs_meeting_outcome: "COMPLETED" } }],
+      notes: [{ id: `83${id}`, properties: { hs_timestamp: "2026-10-02T09:00:00.000Z", hs_note_body: "<p>Wants SSO</p>" } }],
+      tasks: [{ id: `84${id}`, properties: { hs_timestamp: "2024-01-05T09:00:00.000Z", hs_task_subject: "Ancient follow-up", hs_task_status: "NOT_STARTED" } }],
+      emails: [{ id: `85${id}`, properties: { hs_timestamp: "2026-10-20T10:00:00.000Z", hs_email_subject: "Quote", hs_email_text: "Here it is", hs_email_direction: "EMAIL", hs_email_from_email: "morgan@fullstackgtm.demo", hs_email_to_email: `hana@history-${id}.example` } }],
+      associations: {
+        "contacts/companies": { [buyer]: [company], [other]: [company] }, "deals/companies": { [sale]: [company] }, "deals/contacts": { [sale]: [buyer] },
+        ...Object.fromEntries([["calls", "81"], ["meetings", "82"], ["notes", "83"], ["tasks", "84"], ["emails", "85"]].map(([object, n]) => [`${object}/contacts`, { [`${n}${id}`]: [buyer] }])),
+        "calls/deals": { [`81${id}`]: [sale] }, "tasks/deals": { [`84${id}`]: [sale] },
+      },
+    },
+  });
+  // The token may not read emails at first.
+  await canon.twins.injectFault({ service: "hubspot", path: "/crm/v3/objects/emails*", status: 403, body: { category: "MISSING_SCOPES" } });
+  const connectedAt = Date.now();
+  await canon.hubspot.connectWithToken(`twin:${id}`);
+  const first = await canon.historyIn("hubspot", connectedAt);
+  assert.deepEqual([first.skipped, first.keeps, first.error], [["emails"], true, undefined], "it says emails were left out");
+  assert.equal(first.counts.find((c: { object: string }) => c.object === "calls")?.count, 1);
+
+  const hana = await canon.eventually("Hana", async () => (await canon.crm.findContacts(`History${id}`)).find((p) => p.fullName === `Hana History${id}`));
+  const shown = () => canon.eventually("Hana's calls, meetings, notes and tasks", async () => {
+    const rows = await canon.crm.timeline("contact", hana.id);
+    return rows.length >= 4 && rows;
+  });
+  const before = await shown();
+  assert.deepEqual(before.map((a) => a.kind).sort(), ["call", "meeting", "note", "task"]);
+  const call = await canon.client.query(api.objects.get, { streamId: before.find((a) => a.kind === "call")!.id });
+  assert.equal(call.values.callAt, Date.parse(spoke), "the call keeps its date");
+  assert.ok(call.values.ownerId, "and its owner");
+  const deal = await canon.eventually("the deal's person", async () => {
+    const found = await canon.crm.dealWithPeople(`History Deal ${id}`);
+    return found?.people.length ? found : undefined;
+  });
+  assert.deepEqual(deal.people, [hana.id]);
+  assert.deepEqual((await canon.crm.timeline("deal", deal.id)).map((a) => a.kind).sort(), ["call", "task"]);
+  // Home counts the call as contact, and a follow-up nobody did in 2024 is not due today.
+  const row = await canon.eventually("Home's row", async () => {
+    const list = await canon.client.action(api.callList.forHome, { today: new Date().toISOString().slice(0, 10) });
+    const found = list?.rows.find((r: { id: string }) => r.id === deal.id);
+    return found?.lastContact && found;
+  }, 90_000);
+  assert.deepEqual([row.lastContact.at, row.lastContact.channel, row.reason, row.task], [Date.parse(spoke), "call", "value", null]);
+
+  // Once allowed, the next sync brings the emails, with a call logged since and a new title on the old one.
+  await canon.twins.clearFaults();
+  const later = "2026-12-01T10:00:00.000Z";
+  await canon.twins.hubspotUpsert("calls", [{ id: `81${id}`, properties: { hs_call_title: "Pricing call, signed" } }, { id: `86${id}`, properties: { hs_timestamp: later, hs_call_title: "About nobody" } }]);
+  for (const round of [1, 2]) {
+    const since = Date.now();
+    await canon.hubspot.syncAll();
+    const again = await canon.historyIn("hubspot", since);
+    assert.deepEqual([again.skipped, again.error], [[], undefined], `sync ${round}`);
+    const now = await canon.eventually("the call's new title", async () => {
+      const rows = await canon.crm.timeline("contact", hana.id);
+      return rows.some((a) => a.subject === "Pricing call, signed") && rows;
+    });
+    assert.deepEqual(now.map((a) => a.id).sort(), before.map((a) => a.id).sort(), "nothing is added twice");
+    assert.deepEqual(await canon.crm.emails(hana.id), [{ at: Date.parse("2026-10-20T10:00:00.000Z"), direction: "outbound", subject: "Quote" }]);
+  }
+  const writes = (await canon.twins.calls("hubspot")).filter((c) => c.method !== "GET" && !/\/search$|\/batch\/read$|access-token-info$/.test(c.path));
+  assert.deepEqual(writes, [], "nothing is written to HubSpot");
+});
+
 test("HubSpot OAuth 2.0 connect flow exchanges code against twin and rejects reused state/code", { timeout: 120_000 }, async () => {
   const canon = createDriver();
   const id = runId();

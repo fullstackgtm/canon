@@ -15,6 +15,7 @@ import { accessTokenForOrg } from "./hubspotActions";
 import { fixtureFetch } from "./lib/hubspotFixture";
 import { clientFor } from "./records";
 import { chunk } from "./lib/collections";
+import { CRM_CHANGED } from "./lib/crmHistory";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import {
   CONTACT_IMPORT_PROPERTIES, CUSTOM_OBJECTS, ENGAGEMENTS, HISTORY_FIELDS, customSpecs, customValues, historyFacts, ENGAGEMENT_PROPERTIES, PHASE_RESULT, attachmentIds, attachmentText, engagementOf, SPOT_POOL, SPOT_SAMPLE, compareRecord, companiesOf, contactExtras, dealRoleOf, lanesFor, matchOwners, nextPhase, sampleOf, stageOf, stageOutcomeOf,
@@ -36,7 +37,7 @@ type Failure = { object: string; id: string; message: string };
 type Notice = { object: string; message: string };
 type OwnerRecords = Array<{ crmOwnerId: string; records: number }>;
 /** What writing one page (or a one-shot phase's whole read) did. */
-type Progress = { results: Result[]; failures: Failure[]; notices: Notice[]; ownerRecords?: OwnerRecords; owners?: OwnerMatch[]; customFields?: CustomField[] };
+type Progress = { results: Result[]; failures: Failure[]; notices: Notice[]; ownerRecords?: OwnerRecords; owners?: OwnerMatch[]; customFields?: CustomField[]; missed?: number; skipped?: Array<Phase | "files"> };
 
 /**
  * A phase as a lane runs it: `read` fetches one page from HubSpot and nothing else, so the next page's read runs
@@ -51,6 +52,8 @@ type StepCtx = {
   write: <T>(fn: () => Promise<T>) => Promise<T>;
   held: <T>(fn: () => Promise<T>) => Promise<T>;
   pipelines: () => Promise<HsPipeline[]>;
+  /** What of an object a phase reads: everything, or what changed since the run's `since`. */
+  changed: (phase: Phase) => { since?: number };
   /** Stage ids this step already read one by one (labelUnlistedStages). */
   lookedUpStages: Set<string>;
 };
@@ -316,6 +319,7 @@ type Link = FunctionArgs<typeof internal.hubspotImport.writeLinks>["links"][numb
 
 /** A link phase's write: its edges in batches, and a failure for each record whose edges were refused or whose records are missing. */
 async function writeLinkPage(sc: StepCtx, object: string, links: Link[], failures: Failure[]): Promise<Progress> {
+  const missed = failures.length;
   let written = 0;
   const miss = (id: string, message: string) => failures.push({ object, id, message });
   await writeInBatches(links, {
@@ -326,12 +330,12 @@ async function writeLinkPage(sc: StepCtx, object: string, links: Link[], failure
       for (const f of out.failed) miss(f.ref, f.message);
     },
   });
-  return { results: [{ object, read: links.length, written, failed: failures.length }], failures, notices: [] };
+  return { results: [{ object, read: links.length, written, failed: failures.length }], failures, notices: [], missed };
 }
 
 const parentsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
   read: async (after) => {
-    const page = await sc.client.page("companies", { after, properties: hubspotProperties("accounts", sc.mappings).split(",") });
+    const page = await sc.client.page("companies", { after, properties: hubspotProperties("accounts", sc.mappings).split(","), ...sc.changed("parents") });
     return { page: page.results, after: page.after };
   },
   async write(records) {
@@ -351,7 +355,7 @@ const parentsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
 
 const contactCompaniesRunner = (sc: StepCtx): PhaseRunner<Map<string, HsAssociation[]>> => ({
   read: async (after) => {
-    const page = await sc.client.page("contacts", { after, properties: ["email"] });
+    const page = await sc.client.page("contacts", { after, properties: ["email"], ...sc.changed("contactCompanies") });
     return { page: await sc.client.associations("contacts", "companies", page.results.map((r) => r.id)), after: page.after };
   },
   async write(assocs) {
@@ -377,7 +381,7 @@ const contactCompaniesRunner = (sc: StepCtx): PhaseRunner<Map<string, HsAssociat
 
 const dealContactsRunner = (sc: StepCtx): PhaseRunner<Map<string, HsAssociation[]>> => ({
   read: async (after) => {
-    const page = await sc.client.page("deals", { after, properties: ["dealname"] });
+    const page = await sc.client.page("deals", { after, properties: ["dealname"], ...sc.changed("dealContacts") });
     return { page: await sc.client.associations("deals", "contacts", page.results.map((r) => r.id)), after: page.after };
   },
   async write(assocs) {
@@ -409,6 +413,8 @@ type EngagementPage = {
   assocs: Record<"companies" | "contacts" | "deals", Map<string, HsAssociation[]>>;
   files: Map<string, { name: string; url: string | null }>;
   notices: Notice[];
+  /** The note attachments' names could not be read. */
+  noFiles: boolean;
 };
 
 /** Engagements' companies, people and deals in HubSpot, by engagement id. */
@@ -441,9 +447,10 @@ async function engagementTargets(ctx: ActionCtx, rc: RecordClient, orgId: Id<"or
 /** One page of calls, meetings, notes, tasks or emails, as activities (or logged emails) on the timelines of the records they are about. */
 const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<EngagementPage> => ({
   async read(after) {
-    const page = await sc.client.page(object, { after, properties: ENGAGEMENT_PROPERTIES[object] });
+    const page = await sc.client.page(object, { after, properties: ENGAGEMENT_PROPERTIES[object], ...sc.changed(object) });
     const ids = page.results.map((r) => r.id);
     const notices: Notice[] = [];
+    let noFiles = false;
     const fileIds = object === "notes" ? [...new Set(page.results.flatMap((r) => attachmentIds(r.properties)))] : [];
     const readFiles = async () => {
       if (!fileIds.length) return new Map<string, { name: string; url: string | null }>();
@@ -451,12 +458,13 @@ const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<Engagem
         return await sc.client.files(fileIds);
       } catch (error) {
         if (!(error instanceof HubspotScopeError)) throw error;
+        noFiles = true;
         notices.push({ object, message: "The HubSpot connection cannot read files, so notes list their attachments by HubSpot file id. Reconnect HubSpot with the files scope for names and links." });
         return new Map<string, { name: string; url: string | null }>();
       }
     };
     const [assocs, files] = await Promise.all([engagementAssocs(sc.client, object, ids), readFiles()]);
-    return { page: { records: page.results, assocs, files, notices }, after: page.after };
+    return { page: { records: page.results, assocs, files, notices, noFiles }, after: page.after };
   },
   async write(page) {
     const { ctx, run } = sc;
@@ -465,15 +473,17 @@ const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<Engagem
     const failures: Failure[] = [];
     const mapped = page.records.map((r) => ({ id: r.id, m: engagementOf(object, r, attachmentText(attachmentIds(r.properties), page.files) ?? ""), t: targets.get(r.id)! }));
     let written = 0;
+    let missed = 0;
     if (object === "emails") {
       const rows = mapped.flatMap(({ id, m, t }) => {
         if (m.kind !== "email") return [];
         if (!t.people.length) {
           failures.push({ object, id, message: "This email has no person in Canon to log it on" });
+          if (page.assocs.contacts.get(id)?.length) missed++;
           return [];
         }
         const userId = m.ownerCrmId ? ownerMap[m.ownerCrmId] : undefined;
-        return [{ hubspotId: id, contactIds: t.people, occurredAt: m.email.at, direction: m.email.direction, from: m.email.from, to: m.email.to, subject: m.email.subject, body: m.email.body, ...(userId ? { userId } : {}) }];
+        return [{ id, contactIds: t.people, occurredAt: m.email.at, direction: m.email.direction, from: m.email.from, to: m.email.to, subject: m.email.subject, body: m.email.body, ...(userId ? { userId } : {}) }];
       });
       await writeInBatches(rows, {
         size: LINK_BATCH, concurrency: WRITE_CONCURRENCY,
@@ -487,6 +497,7 @@ const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<Engagem
         const ownerId = m.ownerCrmId ? ownerMap[m.ownerCrmId] : undefined;
         const links = { ...(t.companies[0] ? { accountId: t.companies[0] } : {}), ...(t.people[0] ? { contactId: t.people[0] } : {}), ...(t.deals[0] ? { dealId: t.deals[0] } : {}) };
         const all = [...t.companies, ...t.people, ...t.deals];
+        missed += t.missing - all.length;
         if (all.length < t.missing) failures.push({ object, id, message: `${t.missing - all.length} of the records it is about are not in Canon` });
         return [{ hubspotId: id, object: m.object, createdAt: m.createdAt, targets: all, values: { ...m.values, ...links, ...(ownerId ? { ownerId } : {}) } }];
       });
@@ -500,7 +511,7 @@ const engagementsRunner = (sc: StepCtx, object: Engagement): PhaseRunner<Engagem
       });
     }
     return {
-      results: [{ object, read: page.records.length, written, failed: failures.length }], failures, notices: page.notices,
+      results: [{ object, read: page.records.length, written, failed: failures.length }], failures, notices: page.notices, missed, ...(page.noFiles ? { skipped: ["files" as const] } : {}),
       ownerRecords: unmatchedRecords(run, page.records.map((r) => r.properties.hubspot_owner_id ?? undefined)),
     };
   },
@@ -538,7 +549,7 @@ type LaneOut = { progress: Progress[]; cursor: string | null; done: boolean; err
 async function runLane(sc: StepCtx, phase: Phase, cursor: string | null, deadline: number): Promise<LaneOut> {
   const runner = runnerFor(sc, phase);
   const out: LaneOut = { progress: [], cursor, done: false };
-  const fail = (error: unknown): LaneOut => (error instanceof HubspotScopeError ? { ...out, done: true, cursor: null, progress: [...out.progress, progress([], { notices: [scopeNotice(phase, error)] })] } : { ...out, error });
+  const fail = (error: unknown): LaneOut => (error instanceof HubspotScopeError ? { ...out, done: true, cursor: null, progress: [...out.progress, progress([], { notices: [scopeNotice(phase, error)], skipped: [phase] })] } : { ...out, error });
   const reading = (c: string | null) => {
     const p = runner.read(c);
     p.catch(() => undefined); // read ahead: a page nobody awaits (the step ended) must not reject unhandled
@@ -575,7 +586,7 @@ function sumProgress(all: Progress[]) {
     for (const n of p.notices) if (!notices.some((x) => x.object === n.object && x.message === n.message)) notices.push(n);
     for (const f of p.failures) if (failures.length < STEP_FAILURES_MAX) failures.push(f);
   }
-  return { results: all.flatMap((p) => p.results), failures, notices, ownerRecords: [...ownerRecords].map(([crmOwnerId, records]) => ({ crmOwnerId, records })) };
+  return { missed: all.reduce((n, p) => n + (p.missed ?? 0), 0), skipped: [...new Set(all.flatMap((p) => p.skipped ?? []))], results: all.flatMap((p) => p.results), failures, notices, ownerRecords: [...ownerRecords].map(([crmOwnerId, records]) => ({ crmOwnerId, records })) };
 }
 
 /**
@@ -611,11 +622,13 @@ export const step = internalAction({
       }
     };
     try {
+      if (!(await ctx.runQuery(internal.crmHistory.stillConnected, { orgId: run.orgId, provider: "hubspot", startedAt: run.startedAt }))) throw new Error(CRM_CHANGED);
       const { client, mappings } = await importClient(ctx, run.orgId);
       let pipelines: Promise<HsPipeline[]> | undefined;
       const sc: StepCtx = {
         ctx, run, client, mappings, rc: clientFor(ctx), write, held,
         pipelines: () => (pipelines ??= client.dealPipelines()),
+        changed: (phase) => (run.since === undefined || run.whole?.includes(phase) ? {} : { since: run.since }),
         lookedUpStages: new Set(),
       };
       const absorb = (lane: LaneOut) => {

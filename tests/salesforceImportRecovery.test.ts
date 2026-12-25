@@ -31,11 +31,11 @@ test("createJob replaces silent imports but refuses recent queued or heartbeatin
   const m = loadConvex(["salesforceImport.ts"])["salesforceImport.ts"];
   for (const status of ["queued", "running"]) {
     const db = memoryDb({ sfImportJobs: [{ _id: "old", orgId: "org", status, objects: [], rejectedSample: [], startedAt: Date.now() - 60 * 60_000, heartbeatAt: Date.now() }] });
-    await assert.rejects(m.createJob.handler({ db }, { orgId: "org" }));
+    await assert.rejects(m.createJob.handler({ db, scheduler: { runAfter: async () => undefined } }, { orgId: "org" }));
     await db.patch("old", { heartbeatAt: Date.now() - 60 * 60_000 });
-    await m.createJob.handler({ db }, { orgId: "org" });
+    await m.createJob.handler({ db, scheduler: { runAfter: async () => undefined } }, { orgId: "org" });
     assert.equal((await db.get("old"))!.status, "failed");
-    await assert.rejects(m.createJob.handler({ db }, { orgId: "org" }));
+    await assert.rejects(m.createJob.handler({ db, scheduler: { runAfter: async () => undefined } }, { orgId: "org" }));
   }
 });
 

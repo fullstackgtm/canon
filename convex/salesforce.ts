@@ -19,6 +19,7 @@ import { clearCrmCompany } from "./crmCompanies";
 import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { crmCreatedAt } from "./lib/crmCreatedAt";
+import { connectHistory } from "./lib/crmHistory";
 import { NOT_WRITTEN, SYNC_STAMP_MS, syncFingerprint, unchangedRow } from "./lib/syncUnchanged";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -176,6 +177,7 @@ export const storeTokens = internalMutation({
       isActive: true,
       connectedBy: args.userId,
       connectedAt: args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing.connectedAt ?? now : now,
+      ...connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing : null),
       updatedAt: now,
     };
 
