@@ -14,18 +14,20 @@ import { activeRoleIn } from "./lib/membership";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
 
-export const STEP_IDS = ["add_records", "connect_chatgpt", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
+export const STEP_IDS = ["add_records", "link_mailbox", "connect_chatgpt", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
 type StepId = typeof STEP_IDS[number];
 type Member = Awaited<ReturnType<typeof requireUser>>;
 /** Steps that joined the checklist late, and when. A workspace from before them that had finished setup doesn't get setup back. */
-const LATE_STEP_IDS: readonly StepId[] = ["connect_chatgpt", "send_email"];
+const LATE_STEP_IDS: readonly StepId[] = ["link_mailbox", "connect_chatgpt", "send_email"];
 const LATE_STEPS_SINCE = Date.UTC(2026, 11, 24);
-export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["connect_chatgpt", "send_email", "research_accounts", "connect_agent", "connect_crm", "invite_team"];
+export const SKIPPABLE_STEP_IDS: readonly StepId[] = ["link_mailbox", "connect_chatgpt", "send_email", "research_accounts", "connect_agent", "connect_crm", "invite_team"];
 
 function checklistIds(org: Doc<"organizations">, allowed: Record<StepId, boolean>) {
   const ids = new Set<StepId>();
   // A claim saves its plan before any accounts have been imported.
   if (!org.onboardingCompletedAt && !org.onboardingDismissedAt) ids.add("add_records");
+  // The other way to start: the customers already in their inbox.
+  ids.add("link_mailbox");
   // Suggesting an ICP is the next step, and needs it.
   ids.add("connect_chatgpt");
   const entryCount = ids.size;
@@ -89,6 +91,8 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const paired = process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
+    // Where a mailbox can be linked and a plan can look through it, for those who may add what it finds.
+    link_mailbox: integrationEnabled("unipile") && integrationEnabled("chatgpt") && manual && permissionOf(access, "contact").create,
     // Only where the deployment has no model of its own, so it is what the steps after it run on.
     connect_chatgpt: strategy && integrationEnabled("chatgpt") && !integrationEnabled("openrouter"),
     review_icp: strategy,

@@ -605,7 +605,7 @@ export async function candidateDeals(ctx: QueryCtx, orgId: Id<"organizations">, 
     for (const e of edges) {
       if (!e.active) continue;
       const deal = await dealOfStream(ctx, orgId, e.fromId);
-      if (deal) add(e.fromId, deal, "contact");
+      if (deal && deal.archivedAt === undefined) add(e.fromId, deal, "contact");
     }
   }
   for (const company of companies) {

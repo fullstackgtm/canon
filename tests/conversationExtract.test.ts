@@ -68,6 +68,101 @@ test("only conversations quiet past their due time start, once each, and a pass 
   assert.deepEqual([s.row("conversations:due").extractDueAt, s.row("conversations:due").extractedAt, s.row("conversations:due").extractSkipped], [undefined, 42, "no ChatGPT plan connected"]);
 });
 
+test("threads read without a plan, or whose model call failed, are looked through later in spaced batches", async () => {
+  const s = setup({}, { TOKEN_ENCRYPTION_KEY: "test-encryption-key" });
+  const id = "conversations:due";
+  const pass = async () => {
+    s.row(id).extractDueAt = Date.now() - 1;
+    s.started.length = 0;
+    await s.call("startDue");
+    return plain(s.started).find((x: { conversationId?: string }) => x.conversationId === id)?.lease as number | undefined;
+  };
+  // Skipped for want of a plan; connecting one puts it back (chatgptAuth.saveConnected), spaced from the next.
+  await s.call("finish", { conversationId: id, lease: await pass(), skipped: "no ChatGPT plan connected" });
+  s.row("conversations:idle").extractSkipped = "no ChatGPT plan connected";
+  // The backlog past one batch (25) waits its turn; the first batch starts right away.
+  const { _id: _, ...idle } = s.row("conversations:idle");
+  for (let i = 0; i < 24; i++) await s.db.insert("conversations", { ...idle });
+  assert.equal(await s.call("resume", { userId: "users:owner" }), 0);
+  await s.db.insert("chatgptAuth", { userId: "users:owner", status: "connected", connectedAt: 1 });
+  assert.equal(await s.call("resume", { userId: "users:owner" }), 26);
+  const due = s.db.rows("conversations").map((c) => c.extractDueAt as number).sort((a, b) => a - b);
+  assert.deepEqual([due[24]! - due[0]!, due[25]! - due[0]!, s.row(id).extractSkipped], [0, 300_000, undefined]);
+  for (const c of s.db.rows("conversations")) if (c._id !== id && c._id !== "conversations:idle") c.extractDueAt = undefined;
+
+  // A failed call waits longer each time, then stops until its owner or a new message asks again.
+  const waits: Array<number | null> = [];
+  for (let i = 0; i < 6; i++) {
+    await s.call("failed", { conversationId: id, lease: await pass(), limited: false });
+    const at = s.row(id).extractDueAt as number | undefined;
+    waits.push(at === undefined ? null : Math.round((at - Date.now()) / 60_000));
+  }
+  assert.deepEqual(waits, [15, 60, 240, 1440, 4320, null]);
+  assert.equal(await s.call("resume", { userId: "users:owner" }), 1);
+  assert.equal(s.row(id).extractAttempts, undefined);
+
+  // The plan's limit holds every thread of its owner; only the one that hit it spends a try.
+  await s.call("failed", { conversationId: id, lease: await pass(), limited: true });
+  const until = s.db.rows("chatgptAuth")[0]!.limitedUntil as number;
+  assert.equal(s.row(id).extractDueAt, until);
+  s.row("conversations:idle").extractDueAt = Date.now() - 1;
+  assert.equal(await s.call("startDue"), 0);
+  assert.ok((s.row("conversations:idle").extractDueAt as number) > until);
+  assert.equal(s.row("conversations:idle").extractAttempts, undefined);
+
+  // Once the limit has passed, one thread tries the plan and the rest wait, though all are due; its answer lets them go on.
+  const auth = s.db.rows("chatgptAuth")[0]!;
+  const both = () => { for (const c of [id, "conversations:idle"]) s.row(c).extractDueAt = Date.now() - 1; };
+  auth.limitedUntil = Date.now() - 1;
+  both();
+  s.started.length = 0;
+  assert.equal(await s.call("startDue"), 1);
+  const probe = plain(s.started)[0] as { conversationId: string; lease: number };
+  // Still no answer when the next tick comes, and the other thread is due again: it goes on waiting.
+  const other = probe.conversationId === id ? "conversations:idle" : id;
+  s.row(other).extractDueAt = Date.now() - 1;
+  assert.equal(await s.call("startDue"), 0);
+  // A pass that saw the old limit and never called the model spends no try and sets no new limit.
+  await s.call("failed", { ...probe, limited: true, held: true });
+  assert.deepEqual([auth.limitedUntil! as number <= Date.now(), s.row(probe.conversationId).extractSkipped], [true, undefined]);
+  await s.call("finish", { ...probe, readAt: 1 });
+  assert.equal(auth.limitedUntil, undefined);
+  both();
+  assert.equal(await s.call("startDue"), 2);
+  // Asking again leaves the threads in hand alone.
+  assert.equal(await s.call("resume", { userId: "users:owner" }), 0);
+});
+
+test("asking again and again puts a long backlog back once, 25 every five minutes", async () => {
+  const s = setup({ due: 0 }, { TOKEN_ENCRYPTION_KEY: "test-encryption-key" });
+  await s.db.insert("chatgptAuth", { userId: "users:owner", status: "connected", connectedAt: 1 });
+  const { _id: _, ...idle } = s.row("conversations:idle");
+  for (let i = 0; i < 250; i++) await s.db.insert("conversations", { ...idle, extractSkipped: "the model call failed" });
+  for (let i = 0; i < 5; i++) await s.call("resume", { userId: "users:owner" });
+  const perBatch = new Map<number, number>();
+  for (const c of s.db.rows("conversations").slice(3)) {
+    const slot = Math.round(((c.extractDueAt as number) - Date.now()) / 300_000);
+    perBatch.set(slot, (perBatch.get(slot) ?? 0) + 1);
+  }
+  assert.deepEqual([...perBatch].sort((a, b) => a[0] - b[0]), Array.from({ length: 10 }, (_x, i) => [i, 25]));
+});
+
+test("a read that stopped short says so rather than that it is still running", async () => {
+  const s = setup({}, { TOKEN_ENCRYPTION_KEY: "test-encryption-key" });
+  const account = s.db.rows("linkedinAccounts")[0]!;
+  const M2 = loadConvex(["conversationExtract.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => ({ ...s.db.rows("users")[0]!, role: "admin" }) }),
+    "permissions.ts": (real) => ({ ...real, accessFor: async () => accessOf({ userId: "users:owner", role: "admin" }) }),
+  }, { process: configuration })["conversationExtract.ts"]!;
+  const state = async () => { const f = await M2.findings!.handler({ db: s.db }, {}); return [f.reading, f.stopped]; };
+  account.ingestLeaseUntil = Date.now() + 60_000;
+  assert.deepEqual(await state(), [true, false]);
+  account.ingestLeaseUntil = undefined;
+  assert.deepEqual(await state(), [false, true]);
+  account.ingestBackfilledAt = 1;
+  assert.deepEqual(await state(), [false, false]);
+});
+
 test("a pass reads nothing when intake is off, the account is gone, or nothing is new", async () => {
   const read = async (o: Parameters<typeof setup>[0]) => plain(await setup(o).call("context", { conversationId: "conversations:due" }));
   assert.deepEqual(await read({ ingest: false }), { skip: "intake is off" });
@@ -137,6 +232,7 @@ test("an email counterpart not in the CRM suggests them and their company; a kno
 test("a counterpart found only at extraction is read with the open deal they are on, and matches the conversation from now on", async () => {
   const calls: Array<[string, Record<string, any>]> = [];
   let prompt = "";
+  let closed: string | null = null;
   const grace = { id: "con_grace", accountId: "acc_acme", fullName: "Grace Hopper", linkedinUrl: "https://www.linkedin.com/in/grace-h", status: "active", updatedAt: 0 };
   const mod = loadConvex(["conversationExtractActions.ts"], {
     "lib/llmResolver.ts": (real) => ({ ...real, resolveLlm: async () => ({ provider: "openai", model: "m" }) }),
@@ -162,7 +258,7 @@ test("a counterpart found only at extraction is read with the open deal they are
   const ctx = {
     runQuery: async (ref: unknown, args: Record<string, any>) => {
       calls.push([String(ref), args]);
-      return String(ref).endsWith(".context") ? context : { deal: { id: "deals:d", name: "Acme", stage: "discovery", nextStep: null, closeDate: null }, customer: false };
+      return String(ref).endsWith(".context") ? context : String(ref).endsWith(".closed") ? closed : { deal: { id: "deals:d", name: "Acme", stage: "discovery", nextStep: null, closeDate: null }, customer: false };
     },
     runMutation: async (ref: unknown, args: Record<string, any>) => (calls.push([String(ref), args]), { proposed: 1, patchPlanId: "patchPlans:p" }),
   };
@@ -175,6 +271,12 @@ test("a counterpart found only at extraction is read with the open deal they are
   assert.deepEqual(plain(of("callFacts.submitConversation")).facts.map((f: { attribute: string }) => f.attribute), ["nextStep"]);
   assert.equal(of("callFacts.submitConversation")!.dealId, "deals:d");
   assert.deepEqual(plain(of("conversationExtract.finish")), { conversationId: "conversations:due", lease: 1, readAt: 42, patchPlanId: "patchPlans:p", contactId: "con_grace" });
+
+  // Reading was turned off while the model was answering: nothing it quoted is kept.
+  calls.length = 0;
+  closed = "intake is off";
+  await mod.extract!.handler(ctx, { conversationId: "conversations:due", lease: 2 });
+  assert.deepEqual([of("callFacts.submitConversation"), of("callSuggestions.record"), of("stageSuggestions.record"), of("conversationExtract.finish")?.skipped], [undefined, undefined, undefined, "intake is off"]);
 
   // `finish` matches the conversation and brings its messages so far onto the contact's timeline, once.
   const s = setup();
@@ -193,7 +295,7 @@ test("adding a conversation's deal puts its counterpart and their company on it,
       clientFor: () => ({ mode: "fake", listRegister: async () => ({ rows: [] }) }),
       // The caller sees Grace and her company, not the hidden contact.
       callerClient: () => ({
-        get: async (_o: string, id: string) => (id === "acc_acme" ? { id } : null),
+        get: async (_o: string, id: string) => (id === "acc_acme" ? { account: { id, domain: "acme.example" } } : null),
         getContact: async (_o: string, id: string) => (id === "con_grace" ? { id, accountId: "acc_acme" } : null),
       }),
     }),
@@ -206,7 +308,7 @@ test("adding a conversation's deal puts its counterpart and their company on it,
     runMutation: async (_ref: unknown, args: Record<string, any>) => ((finished = args), { dealStreamId: "stream_d" }),
   };
   await mod.create!.handler(ctx, { ids: ["s1"] });
-  assert.deepEqual(plain(finished!.deal), { id: "s1", name: "Acme pilot", closeDate: "2026-11-19", companyId: "acc_acme", contactIds: ["con_grace"] });
+  assert.deepEqual(plain(finished!.deal), { id: "s1", name: "Acme pilot", closeDate: "2026-11-19", companyId: "acc_acme", companyDomain: "acme.example", contactIds: ["con_grace"] });
 });
 
 test("reread clears the read mark and makes the thread due, so the next tick reads it from the start", async () => {

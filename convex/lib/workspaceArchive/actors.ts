@@ -445,7 +445,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "intake", does: "read connected mail, LinkedIn chats, meetings and lead feeds into records",
-    gate: "convex/conversationExtract.ts:36 (conversations due), connector links and integrations (this deployment's)",
+    gate: "convex/conversationExtract.ts:56 (conversations due), connector links and integrations (this deployment's)",
     arrives: "conversations arrive with extraction off; mailboxes, LinkedIn senders, connector links and integrations never move",
     imported: [{ table: "conversations", index: "by_orgId", open: (r) => r.extractDueAt !== undefined, checklist: { history: "reading a thread for facts starts again with its next message" } }],
     here: [any("connectorLinks", "by_orgId_and_connector_and_userId")],

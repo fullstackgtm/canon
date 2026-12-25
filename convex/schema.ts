@@ -1813,6 +1813,12 @@ export default defineSchema({
     email: v.optional(v.string()),
     planType: v.optional(v.string()),
     connectedAt: v.optional(v.number()),
+    /** The plan's usage limit was reached: background reading waits until then (conversationExtract.ts). */
+    limitedUntil: v.optional(v.number()),
+    /** That limit has passed and the pass with this lease is finding out whether the plan answers; the rest wait for it. */
+    probeLease: v.optional(v.number()),
+    /** The batches of skipped threads put back so far run until then; more go after them (conversationExtract.resume). */
+    resumedUntil: v.optional(v.number()),
     error: v.optional(v.string()),
     updatedAt: v.number(),
   }).index("by_userId", ["userId"]),
@@ -2903,6 +2909,8 @@ export default defineSchema({
     callId: v.optional(v.id("callRecordings")),
     /** The email or LinkedIn conversation that suggested it (docs/conversation-intake.md, convex/conversationExtract.ts). */
     conversationId: v.optional(v.id("conversations")),
+    /** Who that conversation was with: a company's domain, else a person's address. Several threads with one company are reviewed and accepted together. */
+    counterpart: v.optional(v.string()),
     /** The meeting a calendar event logged that suggested it (convex/calendarEvents.ts): its `meeting` stream. */
     meetingStreamId: v.optional(v.string()),
     /** The person whose meeting it was: they review it. */
@@ -5954,6 +5962,8 @@ export default defineSchema({
     patchPlanId: v.optional(v.id("patchPlans")),
     /** Why the last pass read nothing (intake off, no ChatGPT plan, ...); cleared by a pass that read. */
     extractSkipped: v.optional(v.string()),
+    /** Model calls that failed since the thread was last read or got a message; past a few, no more are made on a timer. */
+    extractAttempts: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
@@ -5961,6 +5971,11 @@ export default defineSchema({
     // An account's conversations, most recently active first (convex/conversationsApi.ts list).
     .index("by_accountRef_and_lastMessageAt", ["accountRef", "lastMessageAt"])
     .index("by_extractDueAt", ["extractDueAt"])
+    // What still has to be read in an account, and what was skipped and why (conversationExtract.ts findings, resume).
+    .index("by_accountRef_and_extractDueAt", ["accountRef", "extractDueAt"])
+    .index("by_accountRef_and_extractSkipped", ["accountRef", "extractSkipped"])
+    // Everything with one person, to match once they are added (conversations.ts matchPerson).
+    .index("by_ownerUserId_and_counterpart_email", ["ownerUserId", "counterpart.email"])
     // A workspace's conversations, for its archive (lib/workspaceArchive/tables.ts).
     .index("by_orgId", ["orgId"]),
 
@@ -6463,7 +6478,8 @@ export default defineSchema({
     orgId: v.id("organizations"),
     jobId: v.id("backgroundJobs"),
     page: v.number(),
-    failures: v.array(v.object({ row: v.number(), message: v.string() })),
+    // `name`: who or what the row is, as the file names it.
+    failures: v.array(v.object({ row: v.number(), message: v.string(), name: v.optional(v.string()) })),
   }).index("by_jobId_page", ["jobId", "page"]),
 
   // Which workspace uploaded a CSV for import (csvImports.ts): a file is read only by its own org.

@@ -37,9 +37,9 @@ import { referenceErrors } from "./lib/recordReferences";
 import { mergedAwayMessage } from "./lib/mergedAway";
 import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
-  autoMap, cellDomain, classify, classifyDeals, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
-  importRowIdentity, memberNamed, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
-  type CompanyInstruction, type CompanyLink, type ReadRow, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
+  autoMap, cellDomain, classify, classifyDeals, columnsFor, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
+  importRowIdentity, IMPORT_OBJECTS, memberNamed, nameAt, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
+  type CompanyInstruction, type CompanyLink, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
 import {
@@ -343,7 +343,7 @@ const FAILURE_PAGE_SIZE = 100;
 export const saveFailures = internalMutation({
   args: {
     orgId: v.id("organizations"), jobId: v.id("backgroundJobs"), page: v.number(),
-    failures: v.array(v.object({ row: v.number(), message: v.string() })),
+    failures: v.array(v.object({ row: v.number(), message: v.string(), name: v.optional(v.string()) })),
   },
   handler: async (ctx, args) => {
     const existing = await ctx.db.query("csvFailurePages")
@@ -537,6 +537,22 @@ async function lookupPeople(client: RecordClient, ws: string, emails: readonly s
   };
 }
 
+/** People with these full names, by name and company (nameAt): how one with no email is found. A name two people share at a company is in `at`, not `ids`. */
+async function lookupNamed(client: RecordClient, ws: string, names: readonly string[]) {
+  const found = new Map<string, string | null>();
+  const streams = new Map<string, string>();
+  const distinct = [...new Set(names)];
+  for (let i = 0; i < distinct.length; i += LOOKUP_BATCH) {
+    for (const r of await matchingRows(client, ws, "contact", "fullName", distinct.slice(i, i + LOOKUP_BATCH))) {
+      if (!r.accountId) continue;
+      if (r.stream) streams.set(r.id, r.stream);
+      const key = nameAt(String(r.values.fullName ?? ""), r.accountId);
+      found.set(key, found.has(key) && found.get(key) !== r.id ? null : r.id);
+    }
+  }
+  return { ids: new Map([...found].flatMap(([key, id]) => (id ? [[key, id] as const] : []))), at: new Set(found.keys()), streams };
+}
+
 /** Completion checks use the same file and original field even after the other field was remapped. */
 async function lookupClaims(ctx: ActionCtx, orgId: Id<"organizations">, provider: string, keys: string[], perCompany = false) {
   const out = new Map<string, string | null>();
@@ -653,7 +669,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
   }
 }
 
-type PlanBase = { encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
+type PlanBase = { nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
@@ -668,8 +684,12 @@ type PlanArgs = {
   /** Skip a deal row whose Owner cell names no member (else the importer owns it). */
   skipUnknownOwners?: boolean;
   addOwners?: string[];
-  /** A deal Stage cell (lower-cased) to the stage it imports as: a stage no pipeline has, mapped in the review step. */
+  /** What the review step chose for cells that are no option of their picklist, or a stage no pipeline has. */
+  valueMap?: ValueMap;
+  /** The older form of a stage's valueMap, which can't hold a stage with an accent: jobs and pages from before valueMap send it. */
   stageMap?: Record<string, string>;
+  /** The close date and stage of new deals whose row has none. */
+  defaults?: DealDefaults;
 };
 
 const defOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string) => {
@@ -708,6 +728,17 @@ export const rememberList = internalMutation({
   },
 });
 
+/** Who or what each row is, as the file names it: a person or record by name, else by email or company. */
+function rowNames(mapping: ImportMapping, records: readonly string[][]) {
+  const columns = [["fullName"], ["name"], ["firstName", "lastName"], ["subject"], ["email"], ["person"], ["company"], ["companies"]]
+    .map(group => mapping.flatMap((m, col) => m && group.includes(m) ? [col] : [])).filter(cols => cols.length);
+  return (row: number): string | undefined => {
+    const cells = records[row - 1] ?? [];
+    const text = (cols: number[]) => cols.map(col => (cells[col] ?? "").trim()).filter(Boolean).join(" ");
+    return (columns.map(text).find(Boolean) ?? cells.map(c => c.trim()).find(Boolean))?.slice(0, 200);
+  };
+}
+
 /** Read the uploaded file and decide what every row does, as the job will. */
 async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): Promise<Plan> {
   const target = targetOf(a.object);
@@ -721,6 +752,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const header = records[0].map((h) => h.trim());
   const importId = importIdOf(a.object, text);
   const client = clientFor(ctx);
+  const valueMap = [...Object.entries(a.stageMap ?? {}).map(([from, to]) => ({ field: "stage", from, to })), ...(a.valueMap ?? [])];
   const fit = (columns: readonly Column[], mapping: ImportMapping) => {
     const allowed = new Set(columns.map((f) => f.apiName));
     if (mapping.length !== header.length || mapping.some((m) => m !== null && !allowed.has(m))) throw new ConvexError("The column mapping does not fit this file");
@@ -736,7 +768,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const columns = recordColumns(target.object, defs, a.kind);
     const mapping = a.mapping ?? autoMapRecord(target.object, columns, header);
     fit(columns, mapping);
-    const read = readRecordRows(target.object, defs, mapping, records, { kind: a.kind });
+    const read = readRecordRows(target.object, defs, mapping, records, { kind: a.kind, valueMap });
     const keys = recordKeys(read);
     const [members, companyRows, people, dealRefs] = await Promise.all([
       keys.owners.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs: keys.owners }) : { matches: [] },
@@ -754,7 +786,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const outcomes = classifyRecords(read, defs, {
       members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies: matchCompanies(keys.companies, companyRows, false), people: people.ids, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
-    return { encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
+    return { nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
   }
 
   const def = await defOf(ctx, a.orgId, a.object);
@@ -762,7 +794,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const mapping = a.mapping ?? autoMap(target.kind === "deal" ? "deal" : target.object, def, header);
   fit(columns, mapping);
   const pipelines = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.pipelinesOf, { orgId: a.orgId }) : [];
-  let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, a.stageMap);
+  let read = readRows(target.kind === "deal" ? "deal" : target.object, def, mapping, records, pipelines, valueMap);
   const contact = target.kind === "party" && target.object === "contact";
   const providers = contact && read.some(r => r.kind === "read" && r.links?.some(l => l.op === "promote"))
     ? await ctx.runQuery(internal.csvImports.priorLinkProviders, { orgId: a.orgId, importId }) : [];
@@ -782,11 +814,13 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     }
   }
   if (contact) read = await unfinishedLinks(ctx, a.orgId, importId, mapping, read);
-  const pending = contact ? read.flatMap(r => r.kind === "read" && r.key && r.links?.some(l => l.field === "company") ? [r] : []) : [];
+  const singles = contact ? read.flatMap(r => r.kind === "read" && r.links?.some(l => l.field === "company") ? [r] : []) : [];
+  // Before 2026-12-24 a person with no email could not be linked, so there is no earlier link of theirs to look for.
+  const pending = singles.filter(r => r.key);
   // A concurrent run may remember a list column even if every row fails.
   // Carry only cell presence so the link transaction can check newly remembered columns.
   const populated = new Map<number, string>();
-  for (const { row, links } of pending) {
+  for (const { row, links } of singles) {
     if (links?.some(l => l.op === "promote")) {
       populated.set(row, records[row - 1].map(cell => splitList(cell).length ? "1" : "0").join(""));
     }
@@ -874,14 +908,38 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       }
     }
   }
-  const base = { encoding, columns, header, mapping, importId, def, companyStreams };
+  if (contact) {
+    // Nothing but the file row identifies a person with no email, so an edited copy of the file would add them again.
+    const unkeyed = read.flatMap(r => {
+      if (r.kind !== "read" || r.key || again.has(r.row) || typeof r.values.fullName !== "string") return [];
+      const at = r.links?.flatMap(l => l.targets.flatMap(cell => {
+        const company = companies.get(cell);
+        return company?.kind === "linked" ? [company.companyId] : [];
+      })) ?? [];
+      return at.length ? [{ row: r.row, name: r.values.fullName, at }] : [];
+    });
+    const known = unkeyed.length ? (await lookupNamed(client, a.orgId, unkeyed.map(r => r.name))).at : new Set<string>();
+    const repeats = new Set(unkeyed.flatMap(r => r.at.some(id => known.has(nameAt(r.name, id))) ? [r.row] : []));
+    if (repeats.size) read = read.map((r): ReadRow => repeats.has(r.row)
+      ? { kind: "skip", row: r.row, reason: "Already at this company. Add an email to update them from a file." } : r);
+  }
+  if (target.kind === "party" && target.object === "account") {
+    // The same for a company with no website: its name is all an edited copy of the file has to find it by.
+    const unkeyed = new Map(read.flatMap(r => r.kind === "read" && !r.key && !r.identityError && !again.has(r.row) && typeof r.values.name === "string" ? [[r.row, r.values.name.trim()] as const] : []));
+    const known = new Set(unkeyed.size ? (await lookupCompanies(client, a.orgId, [...new Set(unkeyed.values())])).map(c => c.name) : []);
+    read = read.map((r): ReadRow => known.has(unkeyed.get(r.row) ?? "")
+      ? { kind: "skip", row: r.row, reason: "Already in Canon. Add its website to update it from a file." } : r);
+  }
+  const base = { nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
-    const [deals, people, owners] = await Promise.all([
-      lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)),
+    const names = read.flatMap(r => r.kind === "read" && r.person?.name ? [r.person.name] : []);
+    const [deals, people, named, owners] = await Promise.all([
+      lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)), lookupNamed(client, a.orgId, names),
       refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : { matches: [], unavailable: [] },
     ]);
-    return { ...base, object: "deal", contactStreams: people.streams, pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def, people.ids, new Map(owners.matches.map((o) => [o.ref, o.userId])), a.skipUnknownOwners ?? false) };
+    return { ...base, object: "deal", contactStreams: new Map([...named.streams, ...people.streams]), pipelines, invitations: new Map(), unavailable: owners.unavailable, outcomes: classifyDeals(read, deals, companies, pipelines, mapping.includes("company"), def,
+      { people: people.ids, named: named.ids, owners: new Map(owners.matches.map((o) => [o.ref, o.userId])) }, { skipUnknownOwners: a.skipUnknownOwners, defaults: a.defaults }) };
   }
   return { ...base, object: target.object, legacyContacts, history, populated, outcomes: classify(target.object, def, read, matches, companies, again) };
 }
@@ -1000,25 +1058,45 @@ function newOwnerEmails(plan: Plan): string[] {
   return [...plan.invitations.keys()];
 }
 
+/** The other imports this file has columns for, and which: a list of prospects holds companies, people and deals. */
+async function alsoIn(ctx: ActionCtx, plan: Plan): Promise<Array<{ object: ImportObject; columns: number[] }>> {
+  if (plan.object === "records") return [];
+  const others = IMPORT_OBJECTS.filter(object => object !== plan.object);
+  const held = await Promise.all(others.map(async object => {
+    const { orgId } = await ctx.runQuery(internal.csvImports.importer, { object }).catch(() => ({ orgId: null }));
+    return { object, columns: orgId ? columnsFor(object, await defOf(ctx, orgId, object), plan.header) : [] };
+  }));
+  return held.filter(o => o.columns.length);
+}
+
+const reviewArgs = {
+  /** `to` is an option's value or label; empty leaves the cell out (a deal with that stage is not imported). */
+  valueMap: v.optional(v.array(v.object({ field: v.string(), from: v.string(), to: v.string() }))),
+  stageMap: v.optional(v.record(v.string(), v.string())),
+  defaults: v.optional(v.object({ closeDate: v.optional(v.string()), stage: v.optional(v.string()) })),
+};
+
 /** The file's columns, their mapping (auto-matched when none is given), and what the import would do. Nothing is written. */
 export const preview = action({
   args: {
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
-    kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), stageMap: v.optional(v.record(v.string(), v.string())),
+    kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<ImportPreview & { encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; also: Array<{ object: ImportObject; columns: number[] }>; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them."
       : undefined;
-    return { ...summarize(plan.outcomes), encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
+    const summary = summarize(plan.outcomes);
+    const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
+    return { ...summary, problems, also: await alsoIn(ctx, plan), encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
   },
 });
 
 const startArgs = {
   object: objectArg, storageId: v.id("_storage"), mapping: mappingArg, createCompanies: v.optional(v.boolean()),
   kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()),
-  stageMap: v.optional(v.record(v.string(), v.string())), addOwners: v.optional(v.array(v.string())),
+  ...reviewArgs, addOwners: v.optional(v.array(v.string())),
 };
 
 export const start = action({
@@ -1421,9 +1499,9 @@ async function verifySeeds<T extends { row: number; contactId: string; seed?: st
   return checked.filter(r => r !== null);
 }
 
-type PendingLink = SavedParty & { email: string; recordId?: string; original: PlannedParty };
+type PendingLink = SavedParty & { email: string | null; name: string; recordId?: string; original: PlannedParty };
 
-/** An email locates candidates. Only the stream the party writer accepted can receive the links. */
+/** An email, or the name of someone with none, locates candidates. Only the stream the party writer accepted can receive the links. */
 async function linkCompanies(
   ctx: ActionCtx, client: RecordClient, a: ImportScope, plan: PartyPlan,
   rows: PendingLink[], companies: Awaited<ReturnType<typeof createCompanies>> | null, fail: (row: number, message: string) => void,
@@ -1434,7 +1512,10 @@ async function linkCompanies(
     await settle(ctx, client, a.orgId);
     for (let i = 0; i < pending.length; i += LOOKUP_BATCH) {
       const batch = pending.slice(i, i + LOOKUP_BATCH);
-      const rows = await matchingRows(client, a.orgId, "contact", "email", batch.map(r => r.email));
+      const emails = batch.flatMap(r => r.email ?? []);
+      const names = [...new Set(batch.flatMap(r => r.email ? [] : [r.name]))];
+      const rows = emails.length ? await matchingRows(client, a.orgId, "contact", "email", emails) : [];
+      const namesakes = names.length ? await matchingRows(client, a.orgId, "contact", "fullName", names) : [];
       const candidates = new Map<string, RegisterListRow[]>();
       for (const p of rows) for (const email of allValuesOf(p.values.email, p.values.additionalEmails)) {
         const key = normalizeEmail(email);
@@ -1443,7 +1524,7 @@ async function linkCompanies(
         else candidates.set(key, [p]);
       }
       for (const r of batch) {
-        const matches = (candidates.get(r.email) ?? []).filter(p => (!r.recordId || p.id === r.recordId)
+        const matches = (r.email ? candidates.get(r.email) ?? [] : namesakes).filter(p => (!r.recordId || p.id === r.recordId)
           && (p.stream === r.streamId || (p.stream === null && p.id === r.recordId)));
         if (matches.length === 1) people.set(r.row, matches[0]);
       }
@@ -1454,7 +1535,7 @@ async function linkCompanies(
   const live = rows.flatMap(r => {
     const person = people.get(r.row);
     if (!person) {
-      fail(r.row, `${r.email} is not in the register yet, so its companies were not linked`);
+      fail(r.row, `${r.email ?? r.name} is not in the register yet, so its companies were not linked`);
       return [];
     }
     const links = r.original.links!.filter(l => l.field !== "company" || (!plan.legacyContacts.has(person.id) && !plan.legacyContacts.has(r.streamId)));
@@ -1463,9 +1544,10 @@ async function linkCompanies(
   });
   const { ids: created, failures, completed } = companies ?? await createCompanies(ctx, client, a, {
     ...plan,
-    outcomes: live.map(({ original, email, person, streamId, links }): PlannedParty => ({
+    // With no email, the file row still finds the person this import saved.
+    outcomes: live.map(({ original, email, person, streamId, links }): PlannedParty => email === null ? { ...original, links } : {
       ...original, kind: "update", key: email, links, match: { recordId: person.id, stream: streamId, snapshot: snapshotOf("contact", person) },
-    })),
+    }),
   });
   const linkable = live.flatMap(r => {
     const remaining = r.links.filter(l => !completed[l.field].has(r.row));
@@ -1521,7 +1603,7 @@ export const run = internalAction({
   handler: async (ctx, a) => {
     // Leave 30 seconds of the action's ten minutes to record the outcome and release the upload.
     const syncDeadline = Date.now() + 9.5 * 60_000;
-    const failuresByRow: { row: number; message: string }[] = [];
+    const failuresByRow: { row: number; message: string; name?: string }[] = [];
     let saved: { summary: string; total: number } | null = null;
     let added = 0;
     const described = (detail: string) => (added ? `Added ${added} ${added === 1 ? "member" : "members"} without login · ` : "") + detail;
@@ -1576,7 +1658,7 @@ export const run = internalAction({
       const fail = (row: number, message: string, showInTray = true) => {
         t.failed++;
         if (showInTray && firstFailures.length < 5) firstFailures.push(`row ${row}: ${message.slice(0, 500)}`);
-        failuresByRow.push({ row, message: message.slice(0, 500) });
+        failuresByRow.push({ row, message: message.slice(0, 500), name: plan.nameOf(row) });
       };
       const tally = (out: Tally) => {
         t.created += out.created;
@@ -1680,8 +1762,8 @@ export const run = internalAction({
             tally(out);
             for (const saved of out.streams) {
               const accepted = originals.get(saved.row);
-              if (accepted?.key) pending.push({
-                ...saved, email: accepted.key, original: accepted,
+              if (accepted) pending.push({
+                ...saved, email: accepted.key, name: String(accepted.values.fullName ?? ""), original: accepted,
                 ...(accepted.kind === "update" ? { recordId: accepted.match.recordId } : {}),
               });
             }
@@ -1870,7 +1952,7 @@ export const writeBatch = internalMutation({
         for (const field of fields) {
           for (const cell of field.create) denied ??= autoError(rights, cell);
           denied ??= await unavailableParty(ctx, a.orgId, "account", [...field.targets, ...field.streams]);
-          if (a.object !== "contact" || !row.key || field.targets.some(id => !id.startsWith("acc_"))) denied ??= "Invalid company link";
+          if (a.object !== "contact" || (!row.key && !row.values.fullName) || field.targets.some(id => !id.startsWith("acc_"))) denied ??= "Invalid company link";
         }
       }
       if (denied) failed.push({ row: row.row, message: denied });
@@ -1955,7 +2037,7 @@ export const writeDeals = internalMutation({
 export const writeDealMembers = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"),
-    rows: v.array(v.object({ row: v.number(), streamId: v.string(), members: v.array(v.object({ contactId: v.string(), contactStream: v.optional(v.string()), role: v.string() })) })),
+    rows: v.array(v.object({ row: v.number(), streamId: v.string(), members: v.array(v.object({ contactId: v.string(), contactStream: v.optional(v.string()), role: v.string(), keep: v.optional(v.literal(true)) })) })),
   },
   handler: async (ctx, a) => {
     const { access } = await requireImporter(ctx, "deal", a);
@@ -1969,7 +2051,7 @@ export const writeDealMembers = internalMutation({
         failed.push({ row: r.row, message: problem });
         continue;
       }
-      const res = await setDealRoles(ctx, a.orgId, a.userId, r.streamId, r.members as Array<{ contactId: string; role: DealRole }>);
+      const res = await setDealRoles(ctx, a.orgId, a.userId, r.streamId, r.members as Array<{ contactId: string; role: DealRole; keep?: true }>);
       if (res.error) failed.push({ row: r.row, message: res.error });
     }
     return { failed };

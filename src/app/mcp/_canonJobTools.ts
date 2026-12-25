@@ -89,7 +89,7 @@ const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId
 
 const STAGED = "jobId, then fill_status. Use approve_fill or review /dashboard/imports/<jobId> within 14 days.";
 const MARKET = "market: { industries, employeeBands, countries }, persona: { levels, departments, titles, countries? } (all string arrays)";
-const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, stageMap?: { <CSV stage>: stage }";
+const CSV = "object, storageId, mapping?: (field name|null)[] in column order, createCompanies?, kind?, allowUntargeted?, skipUnknownOwners?, valueMap?: [{ field, from: <cell>, to: option value or label, or \"\" to leave it out }], defaults?: { closeDate?, stage? } for new deals";
 
 export const canonJobTools: CanonTool[] = [
   groupTool("canon_prospect", "Read audience highlight settings, preview workspace ICP fit without providers, start company-only prospect research, and read its progress.", {
@@ -323,9 +323,9 @@ export const canonJobTools: CanonTool[] = [
     {
       generate_url: m(api.csvImports.generateUploadUrl, "{} -> upload URL"),
       claim: m(api.csvImports.claimUpload, "{ storageId, sha256 } -> preview"),
-      preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start`),
+      preview: readAction(api.csvImports.preview, `{ ${CSV} } -> review mapping, counts and problems before start. unknownValues need a valueMap entry; also lists the other objects this file has columns for: import account, then contact, then deal`),
       start: a(api.csvImports.start, "{ preview args with mapping required, addOwners?: newOwners emails for deals } -> jobId, then status. Retry with the same storageId while running.", ran),
-      status: q(api.csvImports.job, "{ jobId, storageId? (detect interruptions), page?: 0 or nextPage } -> progress and failures [{ row, message }]. Follow nextPage until null after completion. failuresWithheld means access denied. If failuresIncomplete, the list is still saving or was cut short. Read status again shortly."),
+      status: q(api.csvImports.job, "{ jobId, storageId? (detect interruptions), page?: 0 or nextPage } -> progress and failures [{ row, name, message }]. Follow nextPage until null after completion. failuresWithheld means access denied. If failuresIncomplete, the list is still saving or was cut short. Read status again shortly."),
     },
   ),
   groupTool(

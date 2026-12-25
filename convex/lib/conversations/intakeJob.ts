@@ -89,7 +89,7 @@ export async function finishIntakeJob(ctx: MutationCtx, found: IntakeFound, now:
   const soFar = progress === "Starting…" ? "" : ` ${progress}.`;
   const close = { updatedAt: now, completedAt: now };
   if ("done" in outcome) {
-    await ctx.db.patch(job._id, { status: "completed", detail: `Done.${soFar || " Nothing to read."} New messages are read as they arrive.`, ...close });
+    await ctx.db.patch(job._id, { status: "completed", detail: `Done.${soFar || " Nothing to read."} Home shows what it suggests. New messages are read as they arrive.`, ...close });
   } else if ("off" in outcome) {
     await ctx.db.patch(job._id, { status: "completed", detail: `Stopped: reading was turned off.${soFar}`, ...close });
   } else {

@@ -2,7 +2,7 @@
 
 import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import { Copy, FileText, Loader2, Mail, Send, Sparkles } from "lucide-react";
@@ -19,14 +19,11 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { SelectField } from "@/components/ui/select";
 import { ANSWER_HASH } from "./buyer-replies";
 import { FindContactInfo } from "./find-contact-info";
-import { LinkMailboxButtons } from "./link-mailbox";
+import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
 import { offered, type Context, type PageAction } from "../../../recipes";
 
 const btn = "inline-flex items-center gap-1 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";
-
-/** The hosted mailbox sign-in returns to this page with `?gmail=connected` or `failed` (emailActions.startConnect). */
-const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
 
 /** Home's Answer opens the person at this box, which sits below the details on a phone. */
 function arrive(box: HTMLElement | null) {
@@ -51,7 +48,7 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
   const canLookUp = useIntegrationAvailable("treg");
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
-  const [returned] = useState(returnedFromLink);
+  const returned = useMailboxReturn();
   // Their reply waits for an answer: the message box is open on it, until the person closes the box or it is sent.
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
@@ -60,14 +57,6 @@ function ComposeEmailEnabled({ contactId, name, accountId, email, mayFillEmail, 
   const [typed, setSubject] = useState<string | null>(null);
   const subject = typed ?? (reply ? answerSubject(reply.subject) : "");
   const [body, setBody] = useState("");
-
-  useEffect(() => {
-    if (!returnedFromLink()) return;
-    const url = new URL(window.location.href);
-    url.searchParams.delete("gmail");
-    window.history.replaceState(null, "", url);
-    if (returned === "failed") void viewerToast(session).error("The mailbox wasn't linked. Try again.");
-  }, [returned, session]);
 
   if (!mine?.configured || !actions.some((a) => a.runs === "kernel.sendEmail" || a.runs === "kernel.saveGmailDraft")) return null;
   if (!email) {

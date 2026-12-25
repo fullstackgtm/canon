@@ -47,14 +47,14 @@ const S = modules["stageSuggestions.ts"]!;
 
 async function setup(channel: "email" | "linkedin" = "email") {
   const { orgId, _id: userId } = seller;
-  const db = memoryDb({ organizations: [{ _id: orgId }], users: [seller] });
+  const db = memoryDb({ organizations: [{ _id: orgId }], users: [seller], emailAccounts: [{ _id: "emailAccounts:inbox", orgId, userId, status: "ok", ingest: true }] });
   const ctx = { db, user: seller, scheduler: { runAfter: async () => {} } };
   await modules["deals.ts"]!.create!.handler(ctx, { name: "Moon garden lantern rental", stage: "prospecting", closeDate: "2099-05-20" });
   const deal = db.rows("deals")[0]!;
   const streamId = db.rows("canonEntities").find((e) => e.projectionId === deal._id)!._id;
   const conversationId = await db.insert("conversations", {
     orgId, ownerUserId: userId, channel, contactIds: [], lastMessageAt: 100, counterpart: {},
-    accountRef: "test-inbox", externalThreadId: "lantern-rental", createdAt: 100, updatedAt: 100,
+    accountRef: "emailAccounts:inbox", externalThreadId: "lantern-rental", createdAt: 100, updatedAt: 100,
   });
   let latest = 100;
   const message = async (at: number, text: string, direction: "in" | "out" = "in") => {

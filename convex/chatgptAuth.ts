@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 
@@ -133,6 +134,8 @@ export const saveConnected = internalMutation({
     if (!row || row.status !== "pending" || row.userCode !== expectedUserCode) return false;
     const now = Date.now();
     await ctx.db.replace(row._id, { userId, status: "connected", ...fields, connectedAt: now, updatedAt: now });
+    // What was read from their messages while there was no plan to look through it.
+    await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId });
     return true;
   },
 });

@@ -28,7 +28,10 @@ import {
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
 import { isCustomField, REGISTER_COLUMNS } from "./listSpec.ts";
-import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError, type DealRole, type FieldDef, type ResolvedObjectDef } from "./registry.ts";
+import { coerce, DEAL_ROLES, isMultiValueType, type CoerceError as FieldError, type DealRole, type FieldDef, type ResolvedObjectDef } from "./registry.ts";
+
+/** `unmapped`: a cell that is no option of its picklist, as written; the reader can choose what it becomes. */
+export type CoerceError = FieldError & { unmapped?: string };
 
 export type ImportObject = PartyObject | "deal";
 export const IMPORT_OBJECTS: readonly ImportObject[] = ["account", "contact", "deal"];
@@ -49,8 +52,15 @@ export type CompanyMatch = CompanyLink | CompanyMiss | { kind: "displaced" };
 
 /** A person on a deal's Contacts cell: an email and a role (`email:role`, `involved` when none is given). */
 export type DealPerson = { email: string; role: DealRole };
-/** A deal's person as the preview resolved them: the register's id for the email. */
-export type DealMember = { contactId: string; role: DealRole };
+/** The one person a prospect list's row names (its Contact name and Contact email): found by email, else by name at the deal's company. */
+export type RowPerson = { email?: string; name?: string };
+/** A deal's person as the preview resolved them. `keep`: only put them on the deal; a role they have, or their removal, stands. */
+export type DealMember = { contactId: string; role: DealRole; keep?: true };
+
+/** What the review step decided for a cell no option matches: import it as `to` (an option's value or label), or leave it out when `to` is empty. */
+export type ValueMap = ReadonlyArray<{ field: string; from: string; to: string }>;
+/** What new deals get where the file has nothing. A matched deal keeps its own. */
+export type DealDefaults = { closeDate?: string; stage?: string };
 
 /** The original operation survives matching, deduplication and completion of the other cell. */
 export type CompanyInstruction<T> = Readonly<
@@ -86,7 +96,7 @@ export type DealOutcome = RowOutcome<DealMatch>;
 
 /** A typed row before deduplication. Deals have a Company and Contacts, people carry ordered instructions. */
 export type ReadRow =
-  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; owner?: string; columns?: DealColumns }
+  | { kind: "read"; row: number; identityError?: string; key: string | null; values: PartyValues; company: string | null; links?: readonly CompanyInstruction<string>[]; people?: DealPerson[]; person?: RowPerson; pipeline?: string; owner?: string; columns?: DealColumns; joins?: true }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[] };
 
@@ -184,6 +194,7 @@ const IMPORT_COLUMNS: Readonly<Record<ImportObject, ReadonlyArray<{ apiName: str
   deal: [
     { apiName: "company", label: "Company" }, { apiName: "pipeline", label: "Pipeline" },
     { apiName: "contacts", label: "Contacts (email:role, separated by ;)" },
+    { apiName: "contactName", label: "Contact name" }, { apiName: "contactEmail", label: "Contact email" },
     { apiName: "owner", label: "Owner (a member's email or name)" },
     { apiName: "revenueType", label: "Revenue type (one time or recurring)" },
     { apiName: "contractLength", label: "Contract length (months)" },
@@ -191,9 +202,14 @@ const IMPORT_COLUMNS: Readonly<Record<ImportObject, ReadonlyArray<{ apiName: str
   ],
 };
 
+export type PickOption = { value: string; label: string };
+/** A picklist's options a cell may be mapped onto. A deal's stages are its pipelines', not the field's. */
+export const pickOptions = (f: FieldDef): { options?: PickOption[] } =>
+  (f.type === "picklist" || f.type === "multipicklist" ? { options: f.options.filter((o) => o.active).map(({ value, label }) => ({ value, label })) } : {});
+
 /** Everything a column may map to, as the wizard lists it. */
-export const importColumns = (object: ImportObject, def: ResolvedObjectDef) =>
-  [...importableFields(object, def).map((f) => ({ apiName: f.apiName, label: IMPORT_LABELS[object][f.apiName] ?? f.label })), ...IMPORT_COLUMNS[object]];
+export const importColumns = (object: ImportObject, def: ResolvedObjectDef): Array<{ apiName: string; label: string; options?: PickOption[] }> =>
+  [...importableFields(object, def).map((f) => ({ apiName: f.apiName, label: IMPORT_LABELS[object][f.apiName] ?? f.label, ...pickOptions(f) })), ...IMPORT_COLUMNS[object]];
 
 export const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -202,9 +218,10 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
   account: {
     company: "name", companyname: "name", account: "name", accountname: "name", organization: "name", website: "domain", url: "domain", companydomain: "domain",
     companywebsite: "domain", numberofemployees: "employees", employeecount: "employees", headcount: "employees", revenue: "annualRevenue", linkedin: "linkedinUrl",
+    companyphone: "phone", companylinkedin: "linkedinUrl",
   },
   contact: {
-    name: "fullName", firstname: "fullName", lastname: "fullName", emailaddress: "email", workemail: "email", jobtitle: "title", position: "title",
+    name: "fullName", firstname: "fullName", lastname: "fullName", contact: "fullName", contactname: "fullName", contactperson: "fullName", primarycontact: "fullName", contactemail: "email", emailaddress: "email", workemail: "email", jobtitle: "title", position: "title",
     phonenumber: "phone", mobile: "phone", linkedin: "linkedinUrl", stage: "lifecycleStage", lifecycle: "lifecycleStage",
     companyname: "company", account: "company", accountname: "company", organization: "company", employer: "company", companydomain: "company", companywebsite: "company",
     associatedcompanies: "companies", othercompanies: "companies",
@@ -212,7 +229,9 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
   },
   deal: {
     deal: "name", dealname: "name", opportunity: "name", opportunityname: "name", value: "amount", dealvalue: "amount", dealamount: "amount", dealstage: "stage",
-    expectedclosedate: "closeDate", companyname: "company", account: "company", accountname: "company", organization: "company",
+    estvalue: "amount", estimatedvalue: "amount", potentialvalue: "amount", opportunityvalue: "amount", dealsize: "amount", status: "stage",
+    expectedclosedate: "closeDate", estclosedate: "closeDate", estimatedclosedate: "closeDate", targetclosedate: "closeDate", expectedclose: "closeDate",
+    contact: "contactName", firstname: "contactName", lastname: "contactName", contactperson: "contactName", primarycontact: "contactName", fullname: "contactName", email: "contactEmail", emailaddress: "contactEmail", workemail: "contactEmail", companyname: "company", account: "company", accountname: "company", organization: "company",
     companydomain: "company", type: "dealType", associatedcontacts: "contacts", people: "contacts", buyingcommittee: "contacts",
     dealowner: "owner", owneremail: "owner", opportunityowner: "owner", rep: "owner", repemail: "owner", salesrep: "owner", assignedto: "owner",
     revenue: "revenueType", contractlength: "contractLength", contractmonths: "contractLength", term: "contractLength", termmonths: "contractLength",
@@ -221,7 +240,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
 };
 
 /** Columns that may share one field: their cells are joined with a space (a first and a last name). */
-const JOINED = new Set(["fullName"]);
+const JOINED = new Set(["fullName", "contactName"]);
 
 /** Match a header by apiName, label or a common synonym, independently of other columns. */
 function headerField(object: ImportObject, def: ResolvedObjectDef) {
@@ -230,16 +249,67 @@ function headerField(object: ImportObject, def: ResolvedObjectDef) {
   return (h: string) => byKey.get(norm(h)) ?? SYNONYMS[object][norm(h)] ?? null;
 }
 
-/** A field takes one column unless it joins them. */
+/** On a row that also names a person, these are the person's unless the header says company. */
+const PERSONAL = new Set(["phone", "linkedinUrl"]);
+const COMPANY_HEADERS = new Set(["company", "companyname", "account", "accountname", "organization", "employer"]);
+const OF_A_PERSON = new Set(["email", "phone", "title"]);
+
+/**
+ * The columns that name each row's person, or none when the file names nobody. Every import of the file reads this one
+ * answer, so they agree on whose a column is. First and last name go together, else it is one column with the whole
+ * name. A bare Name is the person's only beside a company column and a person's own details: alone it may be a
+ * company's or a deal's.
+ */
+function personNames(header: readonly string[]): number[] {
+  const at = (is: (key: string) => boolean) => header.flatMap((h, i) => (is(norm(h)) ? [i] : []));
+  const first = at((k) => k === "firstname");
+  const last = at((k) => k === "lastname");
+  if (first.length && last.length) return [...first, ...last];
+  const whole = at((k) => k === "fullname" || (!["name", "firstname", "lastname"].includes(k) && SYNONYMS.contact[k] === "fullName"));
+  if (whole.length) return whole.slice(0, 1);
+  const bare = at((k) => k === "name");
+  const ofPerson = at((k) => COMPANY_HEADERS.has(k)).length > 0 && at((k) => OF_A_PERSON.has(SYNONYMS.contact[k] ?? k)).length > 0;
+  return [...(bare.length && ofPerson ? bare : []), ...first, ...last];
+}
+
+/** What a person's name fills in each import. */
+const PERSON_NAME: Partial<Record<ImportObject, string>> = { contact: "fullName", deal: "contactName" };
+
+/** A field takes one column unless it joins them. A file's own Stage column fills the stage before its Status does. */
 export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): ImportMapping {
   const field = headerField(object, def);
   const taken = new Set<string>();
-  return header.map((h) => {
-    const apiName = field(h);
+  const people = personNames(header);
+  // In an import of people, a bare Name can only be theirs.
+  const names = people.length || object !== "contact" ? people : header.flatMap((h, i) => (norm(h) === "name" ? [i] : []));
+  // Beside a Company column, a bare Name is not the company's.
+  const bareName = object === "account" && header.some((h) => norm(h) !== "name" && field(h) === "name");
+  const staged = object === "deal" && header.some((h) => norm(h) !== "status" && field(h) === "stage");
+  return header.map((h, i) => {
+    const apiName = names.includes(i) ? PERSON_NAME[object] : field(h);
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
+    if (JOINED.has(apiName) && !names.includes(i)) return null;
+    if (bareName && norm(h) === "name") return null;
+    if (object === "account" && people.length && PERSONAL.has(apiName) && !norm(h).startsWith("company")) return null;
+    if (staged && norm(h) === "status") return null;
     taken.add(apiName);
     return apiName;
   });
+}
+
+/**
+ * The columns of a file that bring in another object, or none when the file does not hold it: one spreadsheet often
+ * lists companies, the people there and what each is worth, and each is an import of its own. It is an offer the person
+ * can pass over, so a file with anything of a company's own beside its name holds companies.
+ */
+export function columnsFor(object: ImportObject, def: ResolvedObjectDef, header: readonly string[]): number[] {
+  const mapping = autoMap(object, def, header);
+  const columns = mapping.flatMap((apiName, i) => (apiName ? [i] : []));
+  const has = (apiName: string) => mapping.includes(apiName);
+  const held = object === "account" ? has("name") && columns.length > 1
+    : object === "contact" ? personNames(header).length > 0
+    : (has("name") || has("company")) && (has("amount") || has("closeDate"));
+  return held ? columns : [];
 }
 
 /** A figure written short, "7.5k", "1.2m" or "2b" (any case), as its number's text; another text stays as it is. */
@@ -333,6 +403,27 @@ export function cleanCell(object: string, field: FieldDef, raw: string, opts: { 
   return cell;
 }
 
+/** The review step's choice for a cell, by field and by the cell's text in any case. */
+export function valueChoices(map: ValueMap): (field: string, cell: string) => string | undefined {
+  const by = new Map(map.map((m) => [`${m.field}\u0000${m.from.trim().toLowerCase()}`, m.to]));
+  return (field, cell) => by.get(`${field}\u0000${cell.trim().toLowerCase()}`);
+}
+
+/** A picklist cell with the review step's choices applied, and an error for each item that is still not an option. */
+export function chooseOptions(column: string, field: FieldDef, raw: string, choice: ReturnType<typeof valueChoices>): { cell: string; errors: CoerceError[] } {
+  if (field.type !== "picklist" && field.type !== "multipicklist") return { cell: raw, errors: [] };
+  const items = field.type === "picklist" ? [unguarded(raw).trim()] : unguarded(raw).split(";").map((s) => s.trim()).filter(Boolean);
+  const errors: CoerceError[] = [];
+  const cell = items.flatMap((item) => {
+    const to = choice(column, item) ?? item;
+    if (to && !field.options.some((o) => o.active && (same(o.value, to) || same(o.label, to)))) {
+      errors.push({ field: column, message: `${field.label}: ${JSON.stringify(item)} is not an option`, unmapped: item });
+    }
+    return to ? [to] : [];
+  }).join(";");
+  return { cell, errors };
+}
+
 /** The dedupe key: a company's domain, a person's email, a deal's name. */
 function keyOf(object: ImportObject, values: PartyValues): string | null {
   if (object === "account") return typeof values.domain === "string" && values.domain ? normalizeDomain(values.domain) : null;
@@ -341,9 +432,6 @@ function keyOf(object: ImportObject, values: PartyValues): string | null {
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
-/** The start of the error a deal row gets when no pipeline has its stage; the preview counts those stages from it. */
-export const NO_STAGE = "No stage named ";
 
 /** A deal's stage by value or label, in the pipeline the row names (by name or id), else in any pipeline. */
 function dealStage(pipelines: readonly Pipeline[], stage: string, pipelineCell: string | undefined): { ok: true; value: string } | { ok: false; error: CoerceError } {
@@ -354,19 +442,19 @@ function dealStage(pipelines: readonly Pipeline[], stage: string, pipelineCell: 
   if (found) return { ok: true, value: found.value };
   const elsewhere = chosen ? pipelines.find((p) => p !== chosen && find(p)) : undefined;
   if (chosen && elsewhere) return { ok: false, error: { field: "stage", message: `${find(elsewhere)!.label} is a stage of ${elsewhere.name}, not ${chosen.name}` } };
-  return { ok: false, error: { field: "stage", message: `${NO_STAGE}${stage}` } };
+  return { ok: false, error: { field: "stage", message: `No stage named ${stage}`, unmapped: stage } };
 }
 
 /**
  * Type every data row through the registry. Empty cells are left out: an
  * import fills and updates, it never clears. A deal's stage is checked against
- * `pipelines` and the row's Pipeline column first.
+ * `pipelines` and the row's Pipeline column first. `valueMap` holds what the
+ * review step chose for cells that are no option of theirs; a deal whose stage
+ * is left out is not imported.
  */
-/**
- * `stageMap` renames a deal's Stage cells before they are checked (lower-cased cell to a stage's value or label): the
- * review step maps a stage no pipeline has onto one that it does.
- */
-export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: ImportMapping, records: readonly string[][], pipelines: readonly Pipeline[] = [], stageMap: Readonly<Record<string, string>> = {}): ReadRow[] {
+export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: ImportMapping, records: readonly string[][], pipelines: readonly Pipeline[] = [], valueMap: ValueMap = []): ReadRow[] {
+  const choice = valueChoices(valueMap);
+  const named = mapping.includes("name");
   const unique = object === "contact" ? ["company", "companies", "email"] : object === "deal" ? ["company"] : [];
   for (const field of unique) {
     if (mapping.indexOf(field) !== mapping.lastIndexOf(field)) throw new ConvexError(`Map only one column to ${field}`);
@@ -385,37 +473,54 @@ export function readRows(object: ImportObject, def: ResolvedObjectDef, mapping: 
     const row = i + 2;
     const input: Record<string, string> = {};
     const extra: Record<string, string> = {};
+    const unmapped: CoerceError[] = [];
     mapping.forEach((apiName, col) => {
       const field = apiName ? def.byApiName.get(apiName) : undefined;
       const cell = (cells[col] ?? "").trim();
       if (!cell || !apiName) return;
-      if (!field) extra[apiName] = cell;
+      if (!field) extra[apiName] = JOINED.has(apiName) && extra[apiName] ? `${extra[apiName]} ${cell}` : cell;
       else if (object === "deal" && apiName === "stage") input.stage = cell;
       else {
-        const clean = cleanCell(object, field, cell, { dayFirst: dayFirst.has(col) });
+        const chosen = chooseOptions(apiName, field, cell, choice);
+        unmapped.push(...chosen.errors);
+        if (chosen.errors.length || !chosen.cell) return;
+        const clean = cleanCell(object, field, chosen.cell, { dayFirst: dayFirst.has(col) });
         input[field.apiName] = input[field.apiName] ? `${input[field.apiName]} ${clean}` : clean;
       }
     });
-    if (!Object.keys(input).length) return { kind: "skip", row, reason: "Empty row" };
+    // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes.
+    const joins = object === "deal" && !named && !Object.keys(input).length && !unmapped.length && !!extra.company;
+    if (!Object.keys(input).length && !unmapped.length && !joins) return { kind: "skip", row, reason: "Empty row" };
+    // A list of prospects has no deal names: each deal is named after its company.
+    if (object === "deal" && !named && extra.company) input.name = extra.company.includes("/") ? cellDomain(extra.company) ?? extra.company : extra.company;
     if (input.stage !== undefined && object === "deal") {
-      const stage = dealStage(pipelines, stageMap[input.stage.toLowerCase()] ?? input.stage, extra.pipeline);
-      if (!stage.ok) return { kind: "error", row, errors: [stage.error] };
-      input.stage = stage.value;
+      const chosen = choice("stage", input.stage);
+      if (chosen === "") return { kind: "skip", row, reason: `Left out: ${input.stage}` };
+      const stage = dealStage(pipelines, chosen ?? input.stage, extra.pipeline);
+      if (stage.ok) input.stage = stage.value;
+      else {
+        unmapped.push(stage.error);
+        delete input.stage;
+      }
     }
     const coerced = coerce(def, input, { mode: "update" });
-    if (!coerced.ok) return { kind: "error", row, errors: coerced.errors };
+    if (!coerced.ok || unmapped.length) return { kind: "error", row, errors: [...unmapped, ...(coerced.ok ? [] : coerced.errors)] };
     const values: PartyValues = Object.fromEntries(coerced.values.map((c) => [def.byFieldId.get(c.fieldId)!.apiName, c.value]));
     const omittedList = omittedLists.some(col => splitList(cells[col]).length > 0);
     const links = object === "contact" ? companyInstructions(extra.company, splitList(extra.companies), omittedList) : [];
     const people = parseDealPeople(extra.contacts);
     if (!people.ok) return { kind: "error", row, errors: [{ field: "contacts", message: people.message }] };
     const owner = extra.owner;
+    // An address that is not one ("n/a") leaves the name to find the person by.
+    const email = extra.contactEmail && EMAIL.test(normalizeEmail(extra.contactEmail)) ? normalizeEmail(extra.contactEmail) : undefined;
+    const person: RowPerson = { ...(email ? { email } : {}), ...(extra.contactName ? { name: extra.contactName } : {}) };
     const columns = dealColumnsOf(extra);
     if (!columns.ok) return { kind: "error", row, errors: [columns.error] };
     return {
       kind: "read", row, key: keyOf(object, values), values, company: object === "deal" ? extra.company ?? null : null,
       ...(links.length ? { links } : {}), ...(people.people.length ? { people: people.people } : {}), ...(owner ? { owner } : {}),
-      ...(Object.keys(columns.columns).length ? { columns: columns.columns } : {}),
+      ...(email || person.name ? { person } : {}), ...(extra.pipeline && input.stage === undefined ? { pipeline: extra.pipeline } : {}),
+      ...(Object.keys(columns.columns).length ? { columns: columns.columns } : {}), ...(joins ? { joins } : {}),
     };
   });
 }
@@ -495,14 +600,20 @@ export function memberNamed(cell: string, members: readonly CsvMember[]): { ok: 
   return { ok: false, message: found.length ? `${found.length} members are named ${cell}; use an email` : `No active member is ${cell}` };
 }
 
-/** The emails of the people the Contacts cells name. */
-export const personEmails = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" ? (r.people ?? []).map((p) => p.email) : [])))];
+/** The emails of the people the Contacts and Contact email cells name. */
+export const personEmails = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" ? [...(r.people ?? []).map((p) => p.email), ...(r.person?.email ? [r.person.email] : [])] : [])))];
+
+/** A person's name at a company: how someone with no email is found. */
+export const nameAt = (name: string, companyId: string) => `${name.trim().toLowerCase()}\u0000${companyId}`;
 
 /** A Company cell read as a domain (`acme.com`, `https://www.acme.com/`), or null for a name. */
 export function cellDomain(cell: string): string | null {
   const d = normalizeDomain(cell);
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) ? d : null;
 }
+
+/** What makes two Company cells one company within a file: the domain, else the name. */
+const companyKeyOf = (cell: string) => cellDomain(cell) ?? cell;
 
 /** A register company as the matcher reads it. */
 export type RegisterCompany = { id: string; name: string; domain: string; stream?: string | null };
@@ -584,15 +695,31 @@ export function classify(
 ): RowOutcome[] {
   const seen = new Map<string, number>();
   const keyName = object === "account" ? "domain" : "email";
+  // A row with no domain or email is the earlier row's company or person when it has their name (and company).
+  const nameOf = (r: Read) => {
+    const name = r.values[object === "account" ? "name" : "fullName"];
+    if (typeof name !== "string") return null;
+    if (object === "account") return name.trim();
+    const at = r.links?.flatMap((l) => l.targets.map(companyKeyOf)).sort().join(";");
+    return at ? nameAt(name, at) : null;
+  };
+  const holder = new Map<string, Read>();
+  for (const r of rows) {
+    const name = r.kind === "read" && !r.identityError ? nameOf(r) : null;
+    if (r.kind !== "read" || !name) continue;
+    const held = holder.get(name);
+    if (!held || (r.key && !held.key)) holder.set(name, r);
+  }
   return rows.map((r): RowOutcome => {
     if (r.kind !== "read") return r;
     if (r.key && seen.has(r.key)) return { kind: "skip", row: r.row, reason: `Same ${keyName} as row ${seen.get(r.key)}` };
     if (r.key) seen.set(r.key, r.row);
     if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
+    const held = r.key ? undefined : holder.get(nameOf(r) ?? "");
+    if (held && held !== r) return { kind: "skip", row: r.row, reason: `Same ${object === "account" ? "company" : "person"} as row ${held.row}` };
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
     const links = extra.links.length ? { links: extra.links } : {};
-    if (extra.links.length && !r.key) return { kind: "error", row: r.row, errors: [{ field: "company", message: "Add an email to link this person to a company" }] };
     const match = r.key ? matches.get(r.key) : undefined;
     if (match && r.key) return { kind: "update", row: r.row, key: r.key, values: r.values, match, company: null, ...links };
     const missing = again.has(r.row) ? [] : missingRequired(def, r.values);
@@ -613,21 +740,44 @@ export function dealCreateInput(values: PartyValues, columns?: DealColumns): Dea
   };
 }
 
+/** What a deals file's cells found: people by email, and by name at a company (nameAt); members by their Owner cell. */
+export type DealLookups = { people?: ReadonlyMap<string, string>; named?: ReadonlyMap<string, string>; owners?: ReadonlyMap<string, string> };
+/** `skipUnknownOwners`: skip a row whose Owner cell names no member, rather than import it owned by the importer. */
+export type DealOptions = { skipUnknownOwners?: boolean; defaults?: DealDefaults };
+
 /**
  * What each deal row will do. A deal is the same as another with its name and
  * company (its name alone when no Company column is mapped): a repeat of an
- * earlier row is skipped, a Canon deal is updated, else the row creates one,
- * which needs what deals.create needs (planDealCreate).
+ * earlier row adds its person and what that row left blank, and is skipped; a
+ * Canon deal is updated, else the row creates one, which needs what
+ * deals.create needs (planDealCreate).
  */
 export function classifyDeals(
   rows: readonly ReadRow[], deals: ReadonlyMap<string, readonly DealMatch[]>, companies: ReadonlyMap<string, CompanyMatch>,
-  pipelines: readonly Pipeline[], byCompany: boolean, def?: ResolvedObjectDef, people: ReadonlyMap<string, string> = new Map(),
-  owners: ReadonlyMap<string, string> = new Map(),
-  /** Skip a row whose Owner cell names no member, rather than import it owned by the importer. */
-  skipUnknownOwners = false,
+  pipelines: readonly Pipeline[], byCompany: boolean, def?: ResolvedObjectDef, { people = new Map(), named: byName = new Map(), owners = new Map() }: DealLookups = {},
+  { skipUnknownOwners = false, defaults = {} }: DealOptions = {},
 ): DealOutcome[] {
-  const seen = new Map<string, number>();
-  return rows.map((r): DealOutcome => {
+  type Planned = Extract<DealOutcome, { kind: "create" | "update" }>;
+  const first = new Map<string, Planned>();
+  const labelOf = (apiName: string) => IMPORT_LABELS.deal[apiName] ?? def?.byApiName.get(apiName)?.label ?? apiName;
+  /** The people a row names who are in the register join the deal; the others are listed and the deal still imports. */
+  const peopleOf = (r: Read, link: CompanyLink | null) => {
+    const members: DealMember[] = (r.people ?? []).flatMap((p) => (people.has(p.email) ? [{ contactId: people.get(p.email)!, role: p.role }] : []));
+    const warnings = (r.people ?? []).filter((p) => !people.has(p.email)).map((p) => `No person has the email ${p.email}; not added to the deal`);
+    if (r.person) {
+      const { email, name } = r.person;
+      const contactId = (email && people.get(email)) ?? (name && link?.kind === "linked" ? byName.get(nameAt(name, link.companyId)) : undefined);
+      if (!contactId) warnings.push(`${name ?? email} is not in Canon yet; not added to the deal`);
+      else if (!members.some((m) => m.contactId === contactId)) members.push({ contactId, role: "involved", keep: true });
+    }
+    return { members, warnings };
+  };
+  // A row that names its pipeline picks its own stage there: the default is a stage of the default pipeline.
+  const pipelined = new Set(rows.flatMap((r) => (r.kind === "read" && r.pipeline ? [r.row] : [])));
+  const withDefaults = (row: number, values: PartyValues): PartyValues => ({
+    ...(defaults.closeDate ? { closeDate: defaults.closeDate } : {}), ...(defaults.stage && !pipelined.has(row) ? { stage: defaults.stage } : {}), ...values,
+  });
+  const plan = (r: ReadRow): DealOutcome => {
     if (r.kind !== "read") return r;
     const company = companyOf(r, companies);
     if (!company.ok) return company.outcome;
@@ -635,8 +785,23 @@ export function classifyDeals(
     const link = company.link;
     const companyKey = !link ? "" : link.kind === "linked" ? link.companyId : `new:${cellDomain(link.cell) ?? link.cell}`;
     const dedupe = `${r.key}\u0000${byCompany ? companyKey : ""}`;
-    if (seen.has(dedupe)) return { kind: "skip", row: r.row, reason: `Same deal as row ${seen.get(dedupe)}` };
-    seen.set(dedupe, r.row);
+    const { members, warnings } = peopleOf(r, link);
+    const same = first.get(dedupe);
+    if (same) {
+      const lost = Object.keys(r.values).filter((k) => JSON.stringify(same.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
+      const merged = { ...r.values, ...same.values };
+      const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, merged), same.columns));
+      if (fits && !fits.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: fits.error }] };
+      same.values = merged;
+      const added = members.filter((m) => !same.members?.some((x) => x.contactId === m.contactId));
+      if (added.length) same.members = [...(same.members ?? []), ...added];
+      return { kind: "skip", row: r.row, reason: [`Same deal as row ${same.row}`, ...(added.length ? ["its person is added to that deal"] : []), ...warnings, ...(lost.length ? [`not imported: its ${lost.join(", ")}`] : [])].join("; ") };
+    }
+    if (r.joins) return { kind: "skip", row: r.row, reason: "Nothing else to import in this row" };
+    const planned = <T extends Planned>(o: T): T => {
+      first.set(dedupe, o);
+      return o;
+    };
     const sameName = deals.get(r.key) ?? [];
     const named = sameName.filter((d) => !byCompany || (d.companyId ?? "") === companyKey);
     // A CRM deal's company is its CRM account's, which the import cannot compare: neither duplicate it nor guess.
@@ -644,24 +809,27 @@ export function classifyDeals(
       return { kind: "error", row: r.row, errors: [{ field: "name", message: `A CRM deal is named ${r.key}; link it to a company first` }] };
     }
     if (named.length > 1) return { kind: "error", row: r.row, errors: [{ field: "name", message: `${named.length} deals are named ${r.key}; map a Company column` }] };
-    // The people on the Contacts cell who are in the register join the deal; the others are listed and the deal still imports.
-    const members = (r.people ?? []).flatMap((p) => (people.has(p.email) ? [{ contactId: people.get(p.email)!, role: p.role }] : []));
-    const unknown = (r.people ?? []).filter((p) => !people.has(p.email)).map((p) => `No person has the email ${p.email}; not added to the deal`);
     // The Owner cell's member owns the deal; an email no member has is listed, and the deal imports without that owner.
     const ownerId = r.owner ? owners.get(r.owner) : undefined;
     if (r.owner && !ownerId && skipUnknownOwners) return { kind: "skip", row: r.row, reason: `No active member is ${r.owner}` };
-    if (r.owner && !ownerId) unknown.push(`No active member is ${r.owner}; ${named.length === 1 ? "the deal keeps its owner" : "you will own the deal"}`);
+    if (r.owner && !ownerId) warnings.push(`No active member is ${r.owner}; ${named.length === 1 ? "the deal keeps its owner" : "you will own the deal"}`);
     const extra = {
-      ...(members.length ? { members } : {}), ...(unknown.length ? { warnings: unknown } : {}),
+      ...(members.length ? { members } : {}), ...(warnings.length ? { warnings } : {}),
       ...(ownerId ? { ownerId } : {}), ...(r.owner && !ownerId ? { ownerMiss: r.owner } : {}), ...(r.columns ? { columns: r.columns } : {}),
     };
-    if (named.length === 1) return { kind: "update", row: r.row, key: r.key, values: r.values, match: named[0], company: link, ...extra };
-    const plan = planDealCreate(pipelines, dealCreateInput(r.values, r.columns));
-    if (!plan.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: plan.error }] };
-    const missing = def ? missingRequired(def, r.values).filter((e) => e.field.startsWith("custom.")) : [];
+    if (named.length === 1) return planned({ kind: "update", row: r.row, key: r.key, values: r.values, match: named[0], company: link, ...extra });
+    const values = withDefaults(r.row, r.values);
+    const checked = planDealCreate(pipelines, dealCreateInput(values, r.columns));
+    if (!checked.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: checked.error }] };
+    const missing = def ? missingRequired(def, values).filter((e) => e.field.startsWith("custom.")) : [];
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
-    return { kind: "create", row: r.row, key: r.key, values: r.values, company: link, ...extra };
-  });
+    return planned({ kind: "create", row: r.row, key: r.key, values: r.values, company: link, ...extra });
+  };
+  // A row that makes no deal itself (nothing but a contact, or no close date) joins the one another row made, wherever that is. Defaults fill what no row had.
+  const joins = (r: ReadRow) => r.kind === "read" && !!r.joins;
+  const early = rows.map((r) => (joins(r) ? null : plan(r)));
+  const outcomes = early.map((o, i) => (o && o.kind !== "error" ? o : plan(rows[i])));
+  return outcomes.map((o) => (o.kind === "create" ? { ...o, values: withDefaults(o.row, o.values) } : o));
 }
 
 /** Problems a preview lists, at most this many. */
@@ -675,10 +843,10 @@ export type ImportPreview = {
   targets: { matched: number; unmatched: number };
   /** A deal's Owner cells: rows whose email is a member's, and the emails no member has. */
   owners: { matched: number; unknown: string[] };
-  /** A `warn` row still imports, without the link it names. */
-  problems: Array<{ row: number; kind: "skip" | "error" | "warn"; message: string }>;
-  /** Deal Stage cells no pipeline has, each with the rows it fails: the review step maps them or adds them to the pipeline. */
-  unknownStages: Array<{ value: string; rows: number }>;
+  /** A `warn` row still imports, without the link it names. `unmapped`: all that stops the row is in `unknownValues`. */
+  problems: Array<{ row: number; kind: "skip" | "error" | "warn"; message: string; unmapped?: true }>;
+  /** Cells that are no option of their picklist, or a stage no pipeline has, each with the rows it fails: the review step maps them (ValueMap). */
+  unknownValues: Array<{ field: string; value: string; rows: number }>;
 };
 
 /** What `summarize` reads of an outcome: every importer's outcome fits it. */
@@ -704,7 +872,7 @@ export function summarize(outcomes: readonly Summarizable[]): ImportPreview {
   const targets = { matched: 0, unmatched: 0 };
   const owners = { matched: 0, unknown: new Set<string>() };
   const problems: ImportPreview["problems"] = [];
-  const stages = new Map<string, { value: string; rows: number }>();
+  const unknown = new Map<string, { field: string; value: string; rows: number }>();
   for (const o of outcomes) {
     counts[o.kind === "create" && o.again ? "update" : o.kind]++;
     if (o.company) companies[o.company.kind]++;
@@ -713,18 +881,19 @@ export function summarize(outcomes: readonly Summarizable[]): ImportPreview {
     targets.unmatched += o.misses?.length ?? 0;
     if (o.ownerId) owners.matched++;
     if (o.ownerMiss) owners.unknown.add(o.ownerMiss);
-    for (const e of o.kind === "error" ? o.errors ?? [] : []) {
-      if (e.field !== "stage" || !e.message.startsWith(NO_STAGE)) continue;
-      const value = e.message.slice(NO_STAGE.length);
-      const at = stages.get(value.toLowerCase()) ?? { value, rows: 0 };
-      stages.set(value.toLowerCase(), { value: at.value, rows: at.rows + 1 });
+    const errors = o.kind === "error" ? o.errors ?? [] : [];
+    for (const { field, unmapped: value } of errors) {
+      if (value === undefined) continue;
+      const key = `${field}\u0000${value.toLowerCase()}`;
+      const at = unknown.get(key) ?? { field, value, rows: 0 };
+      unknown.set(key, { ...at, rows: at.rows + 1 });
     }
     if (problems.length >= PREVIEW_PROBLEMS_MAX) continue;
     if (o.kind === "skip") problems.push({ row: o.row, kind: "skip", message: o.reason ?? "" });
-    if (o.kind === "error") problems.push({ row: o.row, kind: "error", message: (o.errors ?? []).map((e) => e.message).join("; ") });
+    if (o.kind === "error") problems.push({ row: o.row, kind: "error", message: errors.map((e) => e.message).join("; "), ...(errors.every((e) => e.unmapped !== undefined) ? { unmapped: true as const } : {}) });
     for (const message of o.warnings ?? []) if (problems.length < PREVIEW_PROBLEMS_MAX) problems.push({ row: o.row, kind: "warn", message });
   }
-  return { counts, companies, targets, owners: { matched: owners.matched, unknown: [...owners.unknown].slice(0, PREVIEW_PROBLEMS_MAX) }, problems, unknownStages: [...stages.values()].sort((a, b) => b.rows - a.rows).slice(0, PREVIEW_PROBLEMS_MAX) };
+  return { counts, companies, targets, owners: { matched: owners.matched, unknown: [...owners.unknown].slice(0, PREVIEW_PROBLEMS_MAX) }, problems, unknownValues: [...unknown.values()].sort((a, b) => b.rows - a.rows).slice(0, PREVIEW_PROBLEMS_MAX) };
 }
 
 /** A stable digest of a file (FNV-1a, two seeds): the same file is the same import. */

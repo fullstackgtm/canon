@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoMap, classify, classifyDeals, cleanCell, companyCells, dayFirstColumn, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { autoMap, classify, classifyDeals, cleanCell, columnsFor, companyCells, dayFirstColumn, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 
@@ -71,11 +71,11 @@ test("a Company cell links by domain first, then by exact name; several names ar
   const outcomes = classify("contact", contact, rows, new Map(), matchCompanies(companyCells(rows), COMPANIES, true));
   assert.deepEqual(outcomes.map((o) => [o.row, o.kind, o.kind === "create" ? o.links?.[0].targets[0] : o.kind === "error" ? o.errors[0].field : null]), [
     [2, "create", { kind: "linked", companyId: "acc_acme" }],
-    [3, "error", "company"],
+    [3, "create", { kind: "linked", companyId: "acc_globex" }],
     [4, "error", "company"],
     [5, "create", { kind: "created", cell: "Umbrella" }],
   ]);
-  assert.deepEqual(summarize(outcomes).companies, { linked: 1, created: 1, unmatched: 0, ambiguous: 1 });
+  assert.deepEqual(summarize(outcomes).companies, { linked: 2, created: 1, unmatched: 0, ambiguous: 1 });
 });
 
 test("only a singular Company selects a primary, even when the mixed cells match the same company", () => {
@@ -138,7 +138,7 @@ test("a deal's Owner column names a member by email or name, as the export write
   const mapping = autoMap("deal", deal, csv[0]);
   assert.equal(mapping[3], "owner");
   const owners = new Map([["Rep@Co.com", "user_rep"], ["Rita Rep", "user_rita"]]);
-  const outcomes = classifyDeals(readRows("deal", deal, mapping, csv, pipelines), new Map(), new Map(), pipelines, false, deal, new Map(), owners);
+  const outcomes = classifyDeals(readRows("deal", deal, mapping, csv, pipelines), new Map(), new Map(), pipelines, false, deal, { owners });
   assert.deepEqual(outcomes.map((o) => [o.kind, "ownerId" in o ? o.ownerId : null]), [["create", "user_rep"], ["create", null], ["create", "user_rita"]]);
   assert.deepEqual(summarize(outcomes).owners, { matched: 2, unknown: ["nobody@co.com"] });
 });
@@ -149,7 +149,7 @@ test("a deal file's revenue type, contract length and products are typed for the
   const csv = parseCsv(["Deal name,Close date,Stage,Owner,Revenue type,Contract length,Products", "A,2026-12-01,Proposal,rep@co.com,One time,12 months,Core; Seats", "B,2026-12-01,Proposal,nobody@co.com,recurring,24,", "C,2026-12-01,Proposal,rep@co.com,weekly,,"].join("\n"));
   const mapping = autoMap("deal", deal, csv[0]);
   assert.deepEqual(mapping.slice(4), ["revenueType", "contractLength", "products"]);
-  const outcomes = classifyDeals(readRows("deal", deal, mapping, csv, pipelines), new Map(), new Map(), pipelines, false, deal, new Map(), new Map([["rep@co.com", "user_rep"]]), true);
+  const outcomes = classifyDeals(readRows("deal", deal, mapping, csv, pipelines), new Map(), new Map(), pipelines, false, deal, { owners: new Map([["rep@co.com", "user_rep"]]) }, { skipUnknownOwners: true });
   assert.deepEqual(outcomes.map((o) => [o.kind, "columns" in o ? o.columns : null]), [
     ["create", { revenueType: "one_time", contractLengthMonths: 12, products: ["Core", "Seats"] }], ["skip", null], ["error", null],
   ]);
@@ -163,10 +163,10 @@ test("a stage no pipeline has fails its rows and is counted once; a stage map im
   const before = summarize(classifyDeals(readRows("deal", deal, mapping, csv, pipelines), new Map(), new Map(), pipelines, false, deal));
   assert.equal(before.counts.error, 3);
   // Cells differing only in case are one stage, with all of its rows.
-  assert.deepEqual(before.unknownStages, [{ value: "Discovery", rows: 2 }, { value: "Demo", rows: 1 }]);
-  const after = summarize(classifyDeals(readRows("deal", deal, mapping, csv, pipelines, { discovery: "Proposal" }), new Map(), new Map(), pipelines, false, deal));
+  assert.deepEqual(before.unknownValues, [{ field: "stage", value: "Discovery", rows: 2 }, { field: "stage", value: "Demo", rows: 1 }]);
+  const after = summarize(classifyDeals(readRows("deal", deal, mapping, csv, pipelines, [{ field: "stage", from: "discovery", to: "Proposal" }]), new Map(), new Map(), pipelines, false, deal));
   assert.deepEqual(after.counts, { create: 3, update: 0, skip: 0, error: 1 });
-  assert.deepEqual(after.unknownStages, [{ value: "Demo", rows: 1 }]);
+  assert.deepEqual(after.unknownValues, [{ field: "stage", value: "Demo", rows: 1 }]);
 });
 
 test("date cells read in the shapes spreadsheets save them", () => {
@@ -206,4 +206,35 @@ test("a deal's close date imports from an Excel-saved file, and a day-first colu
 test("a CSV fills a person's email but never their email status, which a lookup sets", () => {
   const columns = importColumns("contact", resolveObjectDef(STANDARD_OBJECTS.contact)).map((c) => c.apiName);
   assert.ok(columns.includes("email") && !columns.includes("emailStatus"), columns.join(", "));
+});
+
+test("a sheet with a row per contact and no website is one company, one person each and one deal with what any of its rows says", () => {
+  const records = parseCsv([
+    "Company,First Name,Last Name,Email,Phone,Status,Est. Value,Close date",
+    "Initech,Ana,Duarte,,555-0101,Working,,",
+    "Initech,Bo,Lin,bo@initech.test,,,,",
+    'Initech,Ana,Duarte,,555-0101,Working,"$60,000",2026-12-15',
+  ].join("\n"));
+  const read = (object: "account" | "contact" | "deal", def: typeof account) => readRows(object, def, autoMap(object, def, records[0]), records);
+  const kinds = (rows: { kind: string }[]) => rows.map((o) => o.kind);
+  assert.deepEqual(columnsFor("account", account, records[0]), [0, 5]);
+  assert.deepEqual(kinds(classify("account", account, read("account", account), new Map())), ["create", "skip", "skip"]);
+  // A bare Name is the person's beside their phone or email, and the deal's in a plain list of deals.
+  const bare = ["Company", "Name", "Phone", "Status", "Value"];
+  assert.deepEqual([columnsFor("account", account, bare), columnsFor("contact", contact, bare)], [[0, 3], [0, 1, 2]]);
+  assert.deepEqual(autoMap("deal", deal, bare), ["company", "contactName", null, "stage", "amount"]);
+  assert.deepEqual(autoMap("deal", deal, ["Name", "Company", "Amount"]), ["name", "company", "amount"]);
+  const linked = matchCompanies(["Initech"], [{ id: "acc_initech", name: "Initech", domain: "" }], false);
+  assert.deepEqual(kinds(classify("contact", contact, read("contact", contact), new Map(), linked)), ["create", "create", "skip"]);
+
+  const deals = readRows("deal", deal, autoMap("deal", deal, records[0]).map((f) => (f === "stage" ? null : f)), records);
+  const people = { people: new Map([["bo@initech.test", "con_bo"]]), named: new Map([["ana duarte\u0000acc_initech", "con_ana"]]), owners: new Map() };
+  const stage = deal.byApiName.get("stage")!;
+  const pipelines = resolvePipelines("options" in stage ? stage.options : [], []);
+  // With no default close date, the first row cannot make the deal itself and joins the last one's.
+  const undated = readRows("deal", deal, autoMap("deal", deal, records[0]), records.map((r) => r.map((c) => (c === "Working" ? "Proposal" : c))), pipelines);
+  assert.deepEqual(kinds(classifyDeals(undated, new Map(), linked, pipelines, true, deal, people)), ["skip", "skip", "create"]);
+  const outcomes = classifyDeals(deals, new Map(), linked, pipelines, true, deal, people, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
+  assert.deepEqual(outcomes.map((o) => (o.kind === "create" ? [o.values.amount, o.values.closeDate, o.members?.map((m) => m.contactId)] : o.kind)),
+    ["skip", "skip", [6_000_000, "2026-12-15", ["con_ana", "con_bo"]]]);
 });

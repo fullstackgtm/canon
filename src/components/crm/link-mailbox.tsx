@@ -1,12 +1,15 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { Loader2, Mail } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { viewerToast } from "@/lib/viewer-toast";
 
 export type MailboxProvider = "google" | "microsoft";
 
-/** Open the hosted Google or Microsoft sign-in. With `contactId`, it returns to that person's page, else to Integrations. */
+/** Open the hosted Google or Microsoft sign-in. With `contactId`, it returns to that person's page, else to the Gmail and Outlook page. */
 export function useLinkMailbox(contactId?: string) {
   const { busy, run } = useViewerTask();
   const link = (provider: MailboxProvider) => void run(
@@ -14,6 +17,23 @@ export function useLinkMailbox(contactId?: string) {
     ({ url }) => { if (url) window.location.assign(url); },
   );
   return { busy, link };
+}
+
+/** The hosted sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect). */
+const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
+
+/** How the sign-in the person just came back from ended, or null. Use it only in what is drawn after hydration. */
+export function useMailboxReturn(): string | null {
+  const session = useViewerSession();
+  const [returned] = useState(returnedFromLink);
+  useEffect(() => {
+    if (!returnedFromLink()) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("gmail");
+    window.history.replaceState(null, "", url);
+    if (returned === "failed") void viewerToast(session).error("The mailbox wasn't linked. Try again.");
+  }, [returned, session]);
+  return returned;
 }
 
 export function LinkMailboxButtons({ contactId, disabled }: { contactId?: string; disabled?: boolean }) {

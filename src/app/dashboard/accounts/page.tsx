@@ -115,6 +115,7 @@ function AccountsView() {
   const icps = (icpResult instanceof Error ? null : icpResult)?.icps ?? [];
   const icpName = (id: string) => icps.find((i) => i.key === id)?.name ?? "an ICP";
   const team = useQuery(api.users.list);
+  const mailbox = useOptionalQuery(api.onboarding.getSteps, {})?.some((step) => step.id === "link_mailbox" && !step.done);
   // Priority needs gates: fit is the gate, so a workspace scored on older weights has no tiers.
   const strong = useOptionalQuery(api.shell.strongSignals);
   const tierOf = (row: AccountRow): PriorityTier | null =>
@@ -522,7 +523,8 @@ function AccountsView() {
         <EmptyState
           icon={Building2}
           title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website to get started."}
+          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
+          action={!importing && !hasFilters && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
       ) : (
         <>

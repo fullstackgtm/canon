@@ -11,6 +11,15 @@ import { planSuggestions, type PlannedSuggestion, type ReadForSuggestions } from
 import { publicIdentifierOf } from "../linkedin/cadence.ts";
 import { CONVERSATION_TEXT_MAX, threadText, type ThreadMessage } from "./facts.ts";
 
+/** Why a pass read nothing, kept on the conversation: the ones a person can do something about (conversationExtract.ts). */
+export const SKIP = { noPlan: "no ChatGPT plan connected", modelFailed: "the model call failed", off: "intake is off" } as const;
+
+/** The waits after each failed model call; past the last one the thread waits for its owner, or for a new message. */
+export const RETRY_AFTER_MS = [15, 60, 4 * 60, 24 * 60, 72 * 60].map((minutes) => minutes * 60_000);
+
+/** The ChatGPT plan said it is used up for now, rather than that this call went wrong (engine/src/llm.ts chatgptApiError). */
+export const isUsageLimit = (cause: unknown) => /\bAPI error 429\b|usage limit/i.test(cause instanceof Error ? cause.message : String(cause));
+
 /** A pass reads at most this many of a conversation's latest messages. */
 export const THREAD_READ_MAX = 200;
 /** Messages before the new ones a re-extraction reads again, so a reply is read with what it answers. */

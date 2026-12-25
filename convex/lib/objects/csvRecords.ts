@@ -17,9 +17,9 @@
  * Pure: the caller looks cells up and passes the results. No Node-only imports.
  */
 import { ACTIVITY_OBJECTS, type ActivityObject } from "../activities.ts";
-import { cleanCell, missingRequired, norm, type CompanyMatch, type ReadRow } from "./csvImport.ts";
+import { chooseOptions, cleanCell, missingRequired, norm, pickOptions, valueChoices, type CompanyMatch, type PickOption, type ReadRow, type ValueMap, type CoerceError } from "./csvImport.ts";
 import { isCustomField } from "./listSpec.ts";
-import { coerce, STANDARD_OBJECTS, type CoerceError, type FieldDef, type ResolvedObjectDef, type StandardObjectName } from "./registry.ts";
+import { coerce, STANDARD_OBJECTS, type FieldDef, type ResolvedObjectDef, type StandardObjectName } from "./registry.ts";
 
 /** The pseudo-object a file of activities of several types is imported as. */
 export const ACTIVITY = "activity";
@@ -27,7 +27,7 @@ export const ACTIVITY = "activity";
 /** Each importable object's resolved definition, by apiName (an activity file needs all four activity objects). */
 export type RecordDefs = Readonly<Record<string, ResolvedObjectDef>>;
 
-export type Column = { apiName: string; label: string };
+export type Column = { apiName: string; label: string; options?: PickOption[] };
 export type RecordValues = Record<string, string | number | boolean | null | readonly string[]>;
 
 /** Fields a conversion or the system sets: never a CSV value. */
@@ -91,10 +91,18 @@ export const isRecordObject = (object: string) =>
 export function recordColumns(object: string, defs: RecordDefs, kind?: string): Column[] {
   if (object === ACTIVITY) {
     const custom = kind && defs[kind] ? defs[kind].fields.filter((f) => importable(f) && isCustomField(f)) : [];
-    return [...ACTIVITY_COLUMNS, ...custom.map((f) => ({ apiName: f.apiName, label: f.label }))];
+    // A column several types share (an outcome) offers what any of them takes.
+    const shared = ({ apiName }: Column) => {
+      const options = ACTIVITY_OBJECTS.flatMap((k) => {
+        const field = defs[k]?.byApiName.get(ACTIVITY_FIELD[k][apiName] ?? "");
+        return field ? pickOptions(field).options ?? [] : [];
+      });
+      return options.length ? { options: [...new Map(options.map((o) => [o.value, o])).values()] } : {};
+    };
+    return [...ACTIVITY_COLUMNS.map((c) => ({ ...c, ...shared(c) })), ...custom.map((f) => ({ apiName: f.apiName, label: f.label, ...pickOptions(f) }))];
   }
   const def = defs[object];
-  return [...def.fields.filter(importable).map((f) => ({ apiName: f.apiName, label: f.label })), DATE, ...(hasOwner(def) ? [OWNER] : [])];
+  return [...def.fields.filter(importable).map((f) => ({ apiName: f.apiName, label: f.label, ...pickOptions(f) })), DATE, ...(hasOwner(def) ? [OWNER] : [])];
 }
 
 const COMMON_SYNONYMS: Readonly<Record<string, string>> = {
@@ -191,8 +199,9 @@ export type RecordRead =
  * object its values are typed against, and its shared columns map onto that type's fields.
  */
 export function readRecordRows(
-  object: string, defs: RecordDefs, mapping: readonly (string | null)[], records: readonly string[][], opts: { kind?: string } = {},
+  object: string, defs: RecordDefs, mapping: readonly (string | null)[], records: readonly string[][], opts: { kind?: string; valueMap?: ValueMap } = {},
 ): RecordRead[] {
+  const choice = valueChoices(opts.valueMap ?? []);
   return records.slice(1).map((cells, i): RecordRead => {
     const row = i + 2;
     const cell = new Map<string, string>();
@@ -207,6 +216,7 @@ export function readRecordRows(
     const kind = typed.kind;
     const def = defs[kind];
     const input: Record<string, string | number> = {};
+    const unmapped: CoerceError[] = [];
     for (const [apiName, text] of cell) {
       if (apiName === "type" || apiName === "date" || apiName === "owner" || (isActivity && TARGETS.some((t) => t.apiName === apiName))) continue;
       const fieldName = isActivity && !isCustomField({ apiName }) ? ACTIVITY_FIELD[kind as ActivityObject][apiName] : apiName;
@@ -214,7 +224,10 @@ export function readRecordRows(
       if (!fieldName) continue;
       const field = def.byApiName.get(fieldName);
       if (!field) return { kind: "error", row, errors: [{ field: apiName, message: `${apiName} is not a field of ${kind}` }] };
-      const clean = cleanCell(kind, field, text);
+      const chosen = chooseOptions(apiName, field, text, choice);
+      unmapped.push(...chosen.errors);
+      if (chosen.errors.length || !chosen.cell) continue;
+      const clean = cleanCell(kind, field, chosen.cell);
       // A meeting's end and a task's due date read as the Date column does (a time without a zone is UTC); the registry's own parsers are stricter.
       const when = field.type === "datetime" || field.type === "date" ? parseDateCell(clean) : null;
       if (when !== null) {
@@ -232,9 +245,9 @@ export function readRecordRows(
       const dateField = isActivity ? ACTIVITY_DATE_FIELD[kind as ActivityObject] : undefined;
       if (dateField && !(dateField in input)) input[dateField] = createdAt;
     }
-    if (!Object.keys(input).length && createdAt === null && !cell.has("company") && !cell.has("person") && !cell.has("deal")) return { kind: "skip", row, reason: "Empty row" };
+    if (!Object.keys(input).length && !unmapped.length && createdAt === null && !cell.has("company") && !cell.has("person") && !cell.has("deal")) return { kind: "skip", row, reason: "Empty row" };
     const coerced = coerce(def, input, { mode: "update" });
-    if (!coerced.ok) return { kind: "error", row, errors: coerced.errors };
+    if (!coerced.ok || unmapped.length) return { kind: "error", row, errors: [...unmapped, ...(coerced.ok ? [] : coerced.errors)] };
     const values: RecordValues = {};
     for (const c of coerced.values) {
       const field = def.byFieldId.get(c.fieldId)!.apiName;

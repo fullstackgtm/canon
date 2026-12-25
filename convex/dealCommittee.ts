@@ -255,7 +255,7 @@ export async function changeDealPeople(
  * still on legacy rows is converted first. Returns the people it changed; a refusal comes back as `error`.
  */
 export async function setDealRoles(
-  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, members: ReadonlyArray<{ contactId: string; role: DealRole }>,
+  ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, streamId: string, members: ReadonlyArray<{ contactId: string; role: DealRole; keep?: true }>,
 ): Promise<{ changed: number; error: string | null }> {
   const user = await memberInOrg(ctx, userId, orgId);
   const deal = user ? await dealOfStream(ctx, orgId, streamId) : null;
@@ -267,8 +267,11 @@ export async function setDealRoles(
   const store = edgeStore(ctx);
   await seedDealRoles(store, orgId, streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
   const edgeCtx = { orgId, source: { kind: "user" as const, ref: `user:${userId}` }, actor: { kind: "user" as const, id: userId }, now: Date.now() };
+  // A spreadsheet row that only names a person never undoes a role someone set, or a removal.
+  const linked = members.some((m) => m.keep) ? new Set((await store.edgesFrom(orgId, "deal_contact", streamId, EDGES_PER_RECORD_MAX)).map((e) => e.toId)) : new Set<string>();
   let changed = 0;
   for (const m of members) {
+    if (m.keep && linked.has(m.contactId)) continue;
     const result = await applyEdgeCommand(store, edgeCtx, { op: "setRole", dealId: streamId, contactId: m.contactId, role: m.role });
     if (result.status === "invalid") return { changed, error: result.message };
     if (result.status === "applied") changed++;

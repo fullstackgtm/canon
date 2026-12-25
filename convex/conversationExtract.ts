@@ -4,21 +4,28 @@
  * (`startDue`); convex/conversationExtractActions.ts reads it as its owner, on their ChatGPT plan, and proposes
  * through the facts ledger; `finish` records the pass. A pass reads only messages stored since the last one, with
  * a few before them for context (lib/conversations/extract.ts).
+ *
+ * Nothing read is lost to a missing plan or a failed call: connecting ChatGPT puts the skipped threads back
+ * (`resume`), a failed call is tried again a few times (`failed`), and `findings` tells the owner what came of it all.
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
-import { v } from "convex/values";
-import { internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { chatgptConnected } from "./chatgptAuth";
+import { can } from "./lib/capabilities";
+import { may } from "./lib/access";
 import { accessFor } from "./permissions";
 import { candidateDeals } from "./granola";
 import { pickDeal } from "./lib/calls/granola";
 import { installedAndEnabled, modelSettings } from "./lib/recipes";
 import type { CallsModel } from "../recipes/models.ts";
-import { messagesToRead, THREAD_READ_MAX } from "./lib/conversations/extract";
+import { messagesToRead, RETRY_AFTER_MS, SKIP, THREAD_READ_MAX } from "./lib/conversations/extract";
 import { ownerThread } from "./lib/conversations/store";
-import { accountOf, intakeClosed, matchLate } from "./conversations";
+import { conversationClosed, matchLate } from "./conversations";
 
 /** Conversations one cron tick starts. The rest wait for the next tick. */
 const BATCH = 25;
@@ -26,28 +33,65 @@ const BATCH = 25;
 const LEASE_MS = 15 * 60_000;
 /** One tick's passes start spread over this long, so a burst does not hit one ChatGPT plan at once. */
 const SPREAD_MS = 60_000;
+/** Due conversations one tick looks at: those whose owner's plan is used up are put off without taking a place in the batch. */
+const SCAN = 200;
+/** A used-up ChatGPT plan is left alone at least this long. */
+const LIMIT_MS = 60 * 60_000;
+/** Then one thread goes first, alone, until a call answers (`finish` clears the limit); the rest wait this much longer. */
+const PROBE_MS = 5 * 60_000;
+/** Conversations one `resume` step puts back, and the time between two batches of them: no faster than the cron starts them. */
+const RESUME_BATCH = 100;
+const RESUME_EVERY_MS = 5 * 60_000;
+/** Accounts of one channel a member has linked, at most. */
+const ACCOUNTS_MAX = 20;
 
-/** Claim the conversations whose quiet period is over and start a pass for each. */
+const authOf = (ctx: QueryCtx, userId: Id<"users">) => ctx.db.query("chatgptAuth").withIndex("by_userId", (q) => q.eq("userId", userId)).unique();
+/** Until when the member's ChatGPT plan is left alone, or null. */
+async function heldUntil(ctx: QueryCtx, userId: Id<"users">, now: number): Promise<number | null> {
+  const until = (await authOf(ctx, userId))?.limitedUntil;
+  return until !== undefined && until > now ? until : null;
+}
+
+/** Claim the conversations whose quiet period is over and start a pass for each: one only for an owner whose plan's limit has just passed. */
 export const startDue = internalMutation({
   args: {},
   handler: async (ctx): Promise<number> => {
     if (!integrationEnabled("chatgpt")) return 0;
     const now = Date.now();
-    const due = await ctx.db.query("conversations").withIndex("by_extractDueAt", (q) => q.gt("extractDueAt", 0).lte("extractDueAt", now)).take(BATCH);
-    for (const [i, c] of due.entries()) {
+    const due = await ctx.db.query("conversations").withIndex("by_extractDueAt", (q) => q.gt("extractDueAt", 0).lte("extractDueAt", now)).take(SCAN);
+    const auths = new Map<Id<"users">, Doc<"chatgptAuth"> | null>();
+    /** Owners whose limit has passed, with one thread finding out what their plan says now. */
+    const probing = new Set<Id<"users">>();
+    let started = 0;
+    for (const c of due) {
+      if (started >= BATCH) break;
+      if (!auths.has(c.ownerUserId)) auths.set(c.ownerUserId, await authOf(ctx, c.ownerUserId));
+      const auth = auths.get(c.ownerUserId);
+      const limit = auth?.limitedUntil;
+      const waits = limit !== undefined && (limit > now ? limit : probing.has(c.ownerUserId) || (auth?.probeLease ?? 0) > now ? now : null);
+      if (typeof waits === "number") {
+        await ctx.db.patch(c._id, { extractDueAt: waits + PROBE_MS });
+        continue;
+      }
       const lease = now + LEASE_MS;
-      await ctx.db.patch(c._id, { extractDueAt: lease });
-      await ctx.scheduler.runAfter(Math.floor((i * SPREAD_MS) / BATCH), internal.conversationExtractActions.extract, { conversationId: c._id, lease });
+      if (auth && limit !== undefined) {
+        probing.add(c.ownerUserId);
+        await ctx.db.patch(auth._id, { probeLease: lease });
+      }
+      // No longer skipped while it runs: `resume` leaves a thread in hand alone.
+      await ctx.db.patch(c._id, { extractDueAt: lease, extractSkipped: undefined });
+      await ctx.scheduler.runAfter(Math.floor((started * SPREAD_MS) / BATCH), internal.conversationExtractActions.extract, { conversationId: c._id, lease });
+      started++;
     }
-    return due.length;
+    return started;
   },
 });
 
-/** Why a conversation's account no longer lets it be read (conversations.ts intakeClosed), or null when it does. Logged mail has no account, so is never read. */
-async function accountClosed(ctx: QueryCtx, c: Doc<"conversations">): Promise<string | null> {
-  const found = await accountOf(ctx, c.accountRef);
-  return found && found.row.orgId !== c.orgId ? "account is gone" : intakeClosed(ctx, found);
-}
+/** Asked again before a pass writes, so a thread closed meanwhile is skipped rather than marked read. */
+export const closed = internalQuery({
+  args: { conversationId: v.id("conversations") },
+  handler: (ctx, args): Promise<string | null> => conversationClosed(ctx, args.conversationId),
+});
 
 export type ExtractContext =
   | { skip: string }
@@ -59,6 +103,8 @@ export type ExtractContext =
     title: string; day: string; messages: ReturnType<typeof messagesToRead>; readAt: number;
     /** No earlier pass: `messages` is the whole thread, not a window of it. */
     firstPass: boolean;
+    /** The owner's ChatGPT plan is used up for now: nothing is asked of it. */
+    held: boolean;
     deal: { id: Id<"deals">; companyId: string | null; name: string; stage: string | null; nextStep: string | null; closeDate: string | null } | null;
     define: CallsModel["define"];
   };
@@ -87,7 +133,7 @@ export const context = internalQuery({
   handler: async (ctx, args): Promise<ExtractContext> => {
     const c = await ctx.db.get(args.conversationId);
     if (!c) return { skip: "conversation is gone" };
-    const closed = await accountClosed(ctx, c);
+    const closed = await conversationClosed(ctx, c._id);
     if (closed) return { skip: closed };
     const user = await ctx.db.get(c.ownerUserId);
     if (!user || user.orgId !== c.orgId || !user.isActive) return { skip: "owner is no longer a member" };
@@ -103,7 +149,7 @@ export const context = internalQuery({
       title: them, day: new Date(messages[messages.length - 1]!.at).toISOString().slice(0, 10),
       // Stored senders are provider ids; the prompt reads names.
       messages: messages.map((m) => ({ ...m, from: m.direction === "us" ? user.name : them })),
-      readAt, firstPass: c.extractedAt === undefined,
+      readAt, firstPass: c.extractedAt === undefined, held: (await heldUntil(ctx, user._id, readAt)) !== null,
       deal: (await openDeal(ctx, c.orgId, access, c.contactIds)).deal,
       define: (await modelSettings(ctx, c.orgId, "calls.model")).define,
     };
@@ -149,13 +195,158 @@ export const finish = internalMutation({
         }
       }
     }
+    // The plan was connected while this pass was finding none: `resume` ran too early to see this thread.
+    const auth = await authOf(ctx, c.ownerUserId);
+    // The plan answered after its limit passed: its owner's other threads may go on.
+    if (args.readAt !== undefined && auth?.limitedUntil !== undefined && auth.limitedUntil <= Date.now()) await ctx.db.patch(auth._id, { limitedUntil: undefined });
+    if (auth?.probeLease === args.lease) await ctx.db.patch(auth._id, { probeLease: undefined });
+    const justConnected = args.skipped === SKIP.noPlan && auth?.status === "connected" && (auth.connectedAt ?? 0) > args.lease - LEASE_MS;
     await ctx.db.patch(c._id, {
-      ...(c.extractDueAt === args.lease ? { extractDueAt: undefined } : {}),
+      ...(c.extractDueAt === args.lease ? { extractDueAt: justConnected ? Date.now() : undefined } : {}),
+      extractAttempts: undefined,
       ...(args.readAt !== undefined ? { extractedAt: args.readAt } : {}),
       ...(args.patchPlanId ? { patchPlanId: args.patchPlanId } : {}),
       extractSkipped: args.skipped,
       updatedAt: Date.now(),
     });
+  },
+});
+
+/**
+ * A pass whose model call failed: it is tried again after RETRY_AFTER_MS, then waits for its owner (`retry`) or the
+ * next message. When the plan's usage limit did it (`limited`), every thread of its owner waits with this one, and
+ * only this one, which goes first afterwards, spends a try. A pass that never called the model because of that limit
+ * (`held`) waits too. The read mark stays: the next pass reads what this did not.
+ */
+export const failed = internalMutation({
+  args: { conversationId: v.id("conversations"), lease: v.number(), limited: v.boolean(), held: v.optional(v.boolean()), contactId: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const c = await ctx.db.get(args.conversationId);
+    if (!c) return;
+    const now = Date.now();
+    if (args.contactId) await matchLate(ctx, c, args.contactId, now);
+    // A new message set its own due time meanwhile.
+    const ours = c.extractDueAt === args.lease;
+    const auth = await authOf(ctx, c.ownerUserId);
+    if (auth?.probeLease === args.lease) await ctx.db.patch(auth._id, { probeLease: undefined });
+    const held = args.limited ? await heldUntil(ctx, c.ownerUserId, now) : null;
+    if (held || args.held) {
+      if (ours) await ctx.db.patch(c._id, { extractDueAt: (held ?? now) + PROBE_MS, updatedAt: now });
+      return;
+    }
+    const attempts = (c.extractAttempts ?? 0) + 1;
+    const wait = RETRY_AFTER_MS[attempts - 1];
+    const again = wait === undefined ? undefined : now + (args.limited ? Math.max(wait, LIMIT_MS) : wait);
+    if (args.limited && auth) await ctx.db.patch(auth._id, { limitedUntil: again ?? now + LIMIT_MS });
+    await ctx.db.patch(c._id, { ...(ours ? { extractDueAt: again } : {}), extractAttempts: attempts, extractSkipped: SKIP.modelFailed, updatedAt: now });
+  },
+});
+
+/** The member's linked accounts in the workspace that Canon may read. */
+async function readAccounts(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organizations">) {
+  const email = await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", userId)).take(ACCOUNTS_MAX);
+  const linkedin = await ctx.db.query("linkedinAccounts").withIndex("by_userId", (q) => q.eq("userId", userId)).take(ACCOUNTS_MAX);
+  return [...email, ...linkedin].filter((a) => a.orgId === orgId && a.ingest === true && a.status !== "disconnected");
+}
+
+/**
+ * Put back the threads a member's plan never looked through: read before they connected ChatGPT, while reading was
+ * off, or after too many failed calls. RESUME_BATCH a step, a cron batch of them due every RESUME_EVERY_MS after the
+ * batches already put back (`resumedUntil`), however often it is asked for: a long backlog neither floods the plan nor
+ * holds up everyone else's.
+ */
+export const resume = internalMutation({
+  args: { userId: v.id("users") },
+  handler: async (ctx, args): Promise<number> => {
+    const user = await ctx.db.get(args.userId);
+    const auth = user ? await authOf(ctx, user._id) : null;
+    if (!user || !auth || !(await chatgptConnected(ctx, user._id))) return 0;
+    const now = Date.now();
+    const from = Math.max(auth.resumedUntil ?? 0, now);
+    let put = 0;
+    for (const account of await readAccounts(ctx, user._id, user.orgId)) {
+      for (const reason of [SKIP.noPlan, SKIP.modelFailed, SKIP.off]) {
+        if (put >= RESUME_BATCH) break;
+        const rows = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped", (q) => q.eq("accountRef", account._id).eq("extractSkipped", reason)).order("desc").take(RESUME_BATCH - put);
+        for (const c of rows) {
+          await ctx.db.patch(c._id, { extractDueAt: from + Math.floor(put / BATCH) * RESUME_EVERY_MS, extractSkipped: undefined, extractAttempts: undefined, updatedAt: Date.now() });
+          put++;
+        }
+      }
+    }
+    // A batch with room left takes the next ones: only full ones move the time on.
+    await ctx.db.patch(auth._id, { resumedUntil: from + Math.floor(put / BATCH) * RESUME_EVERY_MS });
+    if (put >= RESUME_BATCH) await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId: user._id });
+    // The person just connected or asked, and is watching: the first batch does not wait for the next scheduled pass.
+    if (put > 0 && from === now) await ctx.scheduler.runAfter(0, internal.conversationExtract.startDue, {});
+    return put;
+  },
+});
+
+/** "Try again": the caller's threads Canon could not look through, now rather than at the next wait. */
+export const retry = mutation({
+  args: {},
+  handler: async (ctx) => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can start this on their ChatGPT plan here.");
+    const user = await requireUser(ctx);
+    const auth = await authOf(ctx, user._id);
+    if (auth?.status !== "connected") throw new ConvexError("Connect your ChatGPT plan first");
+    // The limit is over as far as they know: one thread finds out before the rest follow (startDue).
+    if (auth.limitedUntil !== undefined) await ctx.db.patch(auth._id, { limitedUntil: Date.now() });
+    await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId: user._id });
+  },
+});
+
+/** Counts stop here; the screen then says "200+". */
+const COUNT_MAX = 200;
+const RECENT_MS = 7 * 86_400_000;
+/** Pending suggestions counted, at most (as callSuggestions.mine lists). */
+const PENDING_MAX = 500;
+
+/**
+ * What came of reading the caller's messages, for Home, the conversations page and the "Read my messages" panels:
+ * whether the 90 days are still being read or stopped short, how many threads are still to be looked through and why any are not, and
+ * what waits for them to accept. Null when they let Canon read nothing.
+ */
+export const findings = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !integrationEnabled("chatgpt")) return null;
+    const accounts = await readAccounts(ctx, user._id, user.orgId);
+    if (!accounts.length) return null;
+    const now = Date.now();
+    const counts = { conversations: 0, queued: 0, noPlan: 0, failed: 0, gaveUp: 0 };
+    for (const { _id: ref } of accounts) {
+      const skipped = (reason: string) => ctx.db.query("conversations").withIndex("by_accountRef_and_extractSkipped", (q) => q.eq("accountRef", ref).eq("extractSkipped", reason)).take(COUNT_MAX + 1);
+      const failed = await skipped(SKIP.modelFailed);
+      const due = await ctx.db.query("conversations").withIndex("by_accountRef_and_extractDueAt", (q) => q.eq("accountRef", ref).gt("extractDueAt", 0)).take(COUNT_MAX + 1);
+      counts.conversations += (await ctx.db.query("conversations").withIndex("by_accountRef_and_externalThreadId", (q) => q.eq("accountRef", ref)).take(COUNT_MAX + 1)).length;
+      counts.queued += due.filter((c) => c.extractSkipped !== SKIP.modelFailed).length;
+      counts.noPlan += (await skipped(SKIP.noPlan)).filter((c) => c.extractDueAt === undefined).length;
+      counts.failed += failed.length;
+      counts.gaveUp += failed.filter((c) => c.extractDueAt === undefined).length;
+    }
+    const mine = (status: "pending" | "created" | "dismissed", max: number) => ctx.db.query("callSuggestions")
+      .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", status)).order("desc").take(max);
+    const pending = (await mine("pending", PENDING_MAX)).filter((s) => s.conversationId && !s.dealId);
+    const access = await accessFor(ctx, user);
+    const of = (kind: string) => pending.filter((s) => s.kind === kind).length;
+    const backfilled = accounts.map((a) => a.ingestBackfilledAt);
+    // A read holds a lease from one page to the next; one that stopped has none until the daily pass takes it up.
+    const unfinished = accounts.filter((a) => a.ingestBackfilledAt === undefined).map((a) => (a.ingestLeaseUntil ?? 0) > now);
+    return {
+      reading: unfinished.includes(true), stopped: unfinished.includes(false),
+      /** The first read runs, or ended in the last week. */
+      recent: backfilled.some((at) => at === undefined || now - at < RECENT_MS),
+      ...counts, countMax: COUNT_MAX,
+      connected: await chatgptConnected(ctx, user._id),
+      limitedUntil: await heldUntil(ctx, user._id, now),
+      found: { companies: of("account"), people: of("contact"), deals: of("deal") },
+      canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"),
+      // Something was suggested and decided before: with nothing waiting now, that is not "found nothing".
+      reviewed: [...await mine("created", 50), ...await mine("dismissed", 50)].some((s) => s.conversationId),
+    };
   },
 });
 

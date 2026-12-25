@@ -14,6 +14,7 @@ import type { Id } from "./_generated/dataModel";
 import { accessFor, dealVisible } from "./permissions";
 import { submitProposalBatch } from "./canonGate";
 import { candidateDeals } from "./granola";
+import { conversationClosed } from "./conversations";
 import { declaredLabel } from "./lib/agents/attribution";
 import { CALL_FACTS_MAX_AGE_MS } from "./lib/calls/granola";
 import { isOurSide, teamAddresses, teamOf } from "./lib/calls/suggestions";
@@ -138,11 +139,12 @@ export const submitConversation = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"),
     kind: v.union(v.literal("email"), v.literal("linkedin")),
-    title: v.string(), dealId: v.optional(v.id("deals")), facts: v.array(fact), model: v.string(),
+    /** The inbox thread the facts quote; a local fixture has no inbox behind it. */
+    conversationId: v.optional(v.id("conversations")), title: v.string(), dealId: v.optional(v.id("deals")), facts: v.array(fact), model: v.string(),
   },
   handler: async (ctx, args): Promise<{ patchPlanId: Id<"patchPlans"> | null; proposed: number; rejected: number } | null> => {
     const user = await memberInOrg(ctx, args.userId, args.orgId);
-    if (!user) return null;
+    if (!user || (args.conversationId && await conversationClosed(ctx, args.conversationId))) return null;
     const result = await proposeConversationFacts(ctx, args);
     return { patchPlanId: result.patchPlanId, proposed: result.proposed, rejected: result.rejected.length };
   },
