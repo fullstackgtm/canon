@@ -21,6 +21,7 @@ import { orgPipelines } from "./pipelines";
 import { stageOf, type Pipeline, type PipelineStage } from "./lib/pipelines";
 import { dealOfStream } from "./dealCommittee";
 import { canDecide } from "./callSuggestions";
+import { conversationClosed } from "./conversations";
 import { requireWritable, saveDealAsCaller } from "./objects";
 
 const EVIDENCE_MAX = 600;
@@ -45,6 +46,7 @@ export const record = internalMutation({
     dealId: v.id("deals"), outcome: v.union(v.literal("won"), v.literal("lost")), evidence: v.string(),
   },
   handler: async (ctx, args): Promise<number> => {
+    if (await conversationClosed(ctx, args.conversationId)) return 0;
     const deal = await ctx.db.get(args.dealId);
     if (!deal || deal.orgId !== args.orgId || deal.isClosed || deal.archivedAt !== undefined) return 0;
     const target = closedStageFor(await orgPipelines(ctx, args.orgId), deal.stage ?? null, args.outcome);

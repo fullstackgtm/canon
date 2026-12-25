@@ -76,11 +76,17 @@ const chunks = <T,>(items: T[], size: number) => Array.from({ length: Math.ceil(
  * summary bar that opens the list; nothing when there are none. Filter by source and kind, tick rows (or every row
  * the filter shows) and accept or dismiss them together. A page opens on its own kind: people on People, and so on.
  */
-function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind; className?: string }) {
+function CallSuggestionsEnabled({ kind: initialKind, className, defaultOpen = false, onAccepted }: {
+  kind?: Kind; className?: string;
+  /** The page is about these: the list starts open. */
+  defaultOpen?: boolean;
+  /** What an accept added, for the page to say what comes next. */
+  onAccepted?: (added: { companies: number; people: number; deals: number }) => void;
+}) {
   const data = useQuery(api.callSuggestions.mine);
   const session = useViewerSession();
   const toast = viewerToast(session);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [kind, setKind] = useState<Kind | "all">(initialKind ?? "all");
   const [source, setSource] = useState<Source | "all">("all");
   const [shown, setShown] = useState(PAGE);
@@ -157,7 +163,9 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
     const failed: string[] = [];
     const want = new Set<string>(ids.filter((id) => !stageIds.has(id) && (canCreateDeals || !all.some((g) => g.suggestions.some((s) => s.id === id && s.kind === "deal")))));
     const work = all.map((g) => ({ g, ids: g.suggestions.filter((s) => want.has(s.id)).map((s) => s.id) })).filter((w) => w.ids.length);
+    if (!work.length && !stageIds.size) return void toast.error("Only admins and managers create deals. Ask one to add it, or dismiss it.");
     const totals = { companies: 0, people: 0, deals: 0 };
+    let joined = 0;
     const skipped: string[] = [];
     function next(index: number): undefined {
       if (index >= work.length) {
@@ -182,7 +190,8 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
           });
           totals.companies += r.companies;
           totals.people += r.people;
-          if (r.deal) totals.deals++;
+          if (r.joined) joined++;
+          else if (r.deal) totals.deals++;
           skipped.push(...r.skipped);
         }
       }, () => next(index + 1), (cause) => {
@@ -199,6 +208,8 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
       ].filter(Boolean);
       if (moved.length) void toast.success(moved.length === 1 ? `Moved the deal to ${moved[0]}` : `Moved ${moved.length} deals to their new stage`);
       if (work.length && (!failed.length || parts.length)) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
+      if (joined) void toast.success(joined === 1 ? "One deal was open already: its people were added to it" : `${joined} deals were open already: their people were added to them`);
+      if (parts.length) onAccepted?.(totals);
       if (skipped.length) void toast.error(`Not added: ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}. A person needs a company: give the company's website, find who they are, or dismiss.`);
       if (failed.length) void toast.error(`${failed.length} ${failed.length === 1 ? "conversation" : "conversations"} not added. ${failed[0]}`);
     }
@@ -416,7 +427,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                 ? <ProposalEvidence via={s.via} evidence={s.evidence ? `“${s.evidence}”` : null} link={s.link} />
                 : group.dealStreamId
                 ? <ProposalEvidence via={s.via} evidence={`${s.existing ? "Link from your CRM. " : "New record. "}${s.evidence ?? ""}`} link={s.link} />
-                : (s.evidence ?? s.research?.quote) && <p className="mt-1 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">“{s.evidence ?? s.research?.quote}”</p>}
+                : (s.evidence ?? s.research?.quote) && <p className="mt-1 border-l-2 border-border pl-2 text-xs italic text-muted-foreground">“{s.evidence ?? s.research?.quote}”{s.link?.href && <> <Link href={s.link.href} className="not-italic text-primary hover:underline">Open that thread</Link></>}</p>}
             </div>
           </li>
         ))}

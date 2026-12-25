@@ -6,7 +6,7 @@ import { api } from "../../../../../convex/_generated/api";
 import { Panel } from "@/components/salesforce-sync/ui";
 import { IntegrationPage } from "../integration-ui";
 import { AccountSettings, IntakeSettings, LinkedinControls } from "../linkedin-card";
-import { UnlinkedReads } from "../intake-settings";
+import { ReadingResults, UnlinkedReads } from "../intake-settings";
 
 export default function LinkedinIntegrationPage() {
   const mine = useQuery(api.linkedin.mine);
@@ -16,6 +16,7 @@ export default function LinkedinIntegrationPage() {
       <Panel title="Account">
         <LinkedinControls />
       </Panel>
+      {account && <ReadingResults />}
       {account && <IntakeSettings account={account} />}
       {account && (
         <Panel title="Limits and sending hours">

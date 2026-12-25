@@ -15,6 +15,7 @@ import { api } from "../../convex/_generated/api";
 type Steps = FunctionReturnType<typeof api.onboarding.getSteps>;
 const LABELS: Record<Steps[number]["id"], string> = {
   add_records: "Add your first account",
+  link_mailbox: "Start from your mailbox",
   connect_chatgpt: "Connect your ChatGPT plan",
   review_icp: "Review your ideal customers",
   triage_tam: "Choose your first accounts",
@@ -27,12 +28,13 @@ const LABELS: Record<Steps[number]["id"], string> = {
 };
 
 const HINTS: Partial<Record<Steps[number]["id"], string>> = {
+  link_mailbox: "Canon reads your Gmail or Outlook and suggests the companies, people and deals in it.",
   connect_chatgpt: "Canon's AI runs on it: it suggests who to sell to, reads company websites and drafts emails.",
   triage_tam: "Give the ones you'll go after an owner or a status.",
   send_email: "Open an account, find a person there, then email them from their page.",
 };
 const HANDOFF = { label: "Write your first email", hint: "Open an account, open or add a person there, then draft the email on their page and send it from your own mail program." };
-const entryHint = ({ manual }: { manual: boolean }) => (manual ? "Choose Add, then type its name or website." : "Choose Add, then choose a CSV.");
+const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a CSV." : csv ? "Choose Add, then type its name or website, or choose a CSV of the companies, people and deals you have." : "Choose Add, then type its name or website.");
 
 function connectionPrompt(origin: string) {
   if (LOCAL_AUTH || CONVEX_AUTH) return selfHostedStarterPrompt(origin);
@@ -80,6 +82,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
   const accounts = visible("/dashboard/accounts");
   const links = {
     add_records: accounts && "/dashboard/accounts",
+    link_mailbox: visible("/dashboard/integrations") && "/dashboard/integrations/gmail",
     connect_chatgpt: visible("/dashboard/integrations") && "/dashboard/integrations/chatgpt",
     review_icp: items.find((item) => item.id === "icps")?.href,
     triage_tam: accounts && "/dashboard/accounts",

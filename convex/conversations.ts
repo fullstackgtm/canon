@@ -21,6 +21,7 @@ import { advanceIntakeJob, finishIntakeJob, startIntakeJob } from "./lib/convers
 import { accountCopy, eraseConversation, firstCopy, linkContacts, storedInOrg } from "./lib/conversations/store";
 import { emailThreadKey, messageIdForms } from "./lib/email/messageIds";
 import { loggingMember } from "./emailLog";
+import { markOnboardingStep } from "./onboarding";
 import { MESSAGE_TEXT_MAX } from "./lib/linkedin/inbound";
 import { nextGapMs } from "./lib/linkedin/limits";
 import type { PlannedObservation } from "./lib/signals/observations";
@@ -107,6 +108,9 @@ export const setIntake = mutation({
     await startIntakeJob(ctx, found, now);
     // A chain still running picks up the reset since and cursor at its next step.
     if (!leased) await scheduleBackfill(ctx, 0, found);
+    // Threads kept from before reading was turned off, or before a plan was connected.
+    await ctx.scheduler.runAfter(0, internal.conversationExtract.resume, { userId: row.userId });
+    if (found.channel === "email") await markOnboardingStep(ctx, row.orgId, "link_mailbox");
   },
 });
 
@@ -195,6 +199,19 @@ export async function intakeClosed(ctx: QueryCtx, found: Found | null): Promise<
   if (!found.row.ingest) return "intake is off";
   const owner = await ctx.db.get(found.row.userId);
   return owner && await userBelongsToOrg(ctx, owner, found.row.orgId) ? null : "owner is no longer a member";
+}
+
+/**
+ * Why nothing more may be read or kept from a conversation, or null. Asked when a pass reads it and again inside each
+ * mutation that keeps a quote from it: its owner may turn reading off, or delete it, while a model answers. Logged
+ * mail has no account, so is never read.
+ */
+export async function conversationClosed(ctx: QueryCtx, id: string): Promise<string | null> {
+  const conversationId = ctx.db.normalizeId("conversations", id);
+  const c = conversationId ? await ctx.db.get(conversationId) : null;
+  if (!c) return "conversation is gone";
+  const found = await accountOf(ctx, c.accountRef);
+  return found && found.row.orgId !== c.orgId ? "account is gone" : intakeClosed(ctx, found);
 }
 
 const intakeOf = async (ctx: QueryCtx, row: Doc<"linkedinAccounts"> | null): Promise<IntakeAccount | null> =>
@@ -297,7 +314,7 @@ async function storeThread(
     ...(thread.subject && !found?.subject ? { subject: thread.subject } : {}),
     ...(thread.participants ? { participants: mergedPeople(found?.participants ?? [], thread.participants) } : {}),
     // CI3 extracts once the thread has been quiet this long.
-    ...(fresh.length && extract ? { extractDueAt: latest + EXTRACT_QUIET_MS } : {}), updatedAt: now,
+    ...(fresh.length && extract ? { extractDueAt: latest + EXTRACT_QUIET_MS, extractAttempts: undefined, extractSkipped: undefined } : {}), updatedAt: now,
   });
   await linkContacts(ctx, orgId, conversationId, added);
   return fresh.length;
@@ -350,6 +367,23 @@ export async function matchLate(ctx: MutationCtx, conversation: Doc<"conversatio
   const timeline = conversation.channel === "linkedin" ? linkedinTimeline : emailTimeline(conversation.ownerUserId, false);
   await logOnTimeline(ctx, conversation.orgId, conversation.channel, contactId, earlier, (m) => timeline(m, false, contactId), now);
 }
+
+/**
+ * A person was added from one conversation: the owner's other threads with them are matched too, one a step (each
+ * logs up to ATTACH_MAX messages), so all of it shows on their record.
+ */
+export const matchPerson = internalMutation({
+  args: { ownerUserId: v.id("users"), orgId: v.id("organizations"), email: v.string(), contactId: v.string() },
+  handler: async (ctx, args) => {
+    const rows = ctx.db.query("conversations").withIndex("by_ownerUserId_and_counterpart_email", (q) => q.eq("ownerUserId", args.ownerUserId).eq("counterpart.email", args.email));
+    for await (const c of rows) {
+      if (c.orgId !== args.orgId || c.contactIds.length) continue;
+      await matchLate(ctx, c, args.contactId, Date.now());
+      await ctx.scheduler.runAfter(0, internal.conversations.matchPerson, args);
+      return;
+    }
+  },
+});
 
 const mergedPeople = (a: NonNullable<Doc<"conversations">["participants"]>, b: NonNullable<Doc<"conversations">["participants"]>) =>
   [...new Map([...b, ...a].map((p) => [p.email, p])).values()].slice(0, 20);

@@ -21,6 +21,7 @@ import { intakeMailOf, mailVerdict, type IntakeMail, type MailPerson } from "./l
 import { contactBySlug, slugOf } from "./lib/conversations/intake";
 import { MESSAGE_TEXT_MAX } from "./lib/linkedin/inbound";
 import { createUnipileClient, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
+import { twinFetch } from "./lib/twins";
 
 const CHATS_PER_STEP = 5;
 /** Pages of 100 messages read per chat in one step; a longer chat is read on at the next step. */
@@ -221,7 +222,7 @@ export const ingestEmail = internalAction({
     const env = unipileEnv();
     if (!account || !env || account.unipileAccountId.startsWith("local-")) return 0;
     try {
-      const raw = await createUnipileClient(env).getEmail(account.unipileAccountId, args.emailId);
+      const raw = await createUnipileClient({ ...env, fetchImpl: twinFetch }).getEmail(account.unipileAccountId, args.emailId);
       const mail = raw ? intakeMailOf(raw, account.address) : null;
       return mail ? await ingestMails(ctx, account, await teamOfOrg(ctx, account.orgId), [mail], true) : 0;
     } catch (cause) {
@@ -245,7 +246,7 @@ export const backfillEmail = internalAction({
     }
     const step = { accountId: args.accountId, since: state.since };
     try {
-      const page = await createUnipileClient(env).listEmails(state.unipileAccountId, { afterMs: state.since, limit: MAILS_PER_STEP, ...(state.cursor ? { cursor: state.cursor } : {}) });
+      const page = await createUnipileClient({ ...env, fetchImpl: twinFetch }).listEmails(state.unipileAccountId, { afterMs: state.since, limit: MAILS_PER_STEP, ...(state.cursor ? { cursor: state.cursor } : {}) });
       const mails = page.items.flatMap((raw) => intakeMailOf(raw, state.account.address) ?? []);
       const read = await ingestMails(ctx, state.account, await teamOfOrg(ctx, state.account.orgId), mails, false);
       const reachedAt = mails.length ? Math.min(...mails.map((m) => m.at)) : undefined;

@@ -137,3 +137,101 @@ test("dismissing a bulk selection of 200 takes them in one call, and only the ca
   assert.equal(patched.length, 198);
   assert.ok(!patched.includes("s0") && !patched.includes("s1"));
 });
+
+test("several threads with one company are reviewed together with one deal, and an open deal is joined rather than doubled", async () => {
+  const user = { _id: "users:u", orgId: "org", role: "admin", isActive: true };
+  const thread = (id: string, at: number) => ({ _id: `conversations:${id}`, orgId: "org", ownerUserId: "users:u", channel: "email", lastMessageAt: at, contactIds: [], counterpart: { name: id, email: `${id}@acme.example`, domain: "acme.example" } });
+  const db = memoryDb({ users: [user], conversations: [thread("dana", 1), thread("sam", 2)] });
+  const made: string[] = [];
+  const scheduled: Array<Record<string, unknown>> = [];
+  const mod = loadConvex(["callSuggestions.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, currentMemberInOrg: async () => user }),
+    "permissions.ts": (real) => ({ ...real, accessFor: async () => accessOf({ userId: "users:u", role: "admin" }), requireWriteAccess: async () => accessOf({ userId: "users:u", role: "admin" }) }),
+    "granola.ts": (real) => ({ ...real, candidateDeals: async () => [{ streamId: "canonEntities:open", dealId: "deals:open", isClosed: false, updatedAt: 1, matchedContacts: 0, companyMatch: true }] }),
+    "deals.ts": (real) => ({ ...real, createDealAsUser: async () => (made.push("deal"), { streamId: "stream:new", dealId: "deals:new" }) }),
+  })["callSuggestions.ts"]!;
+  await db.insert("deals", { _id: "deals:open", orgId: "org", primaryRepId: "users:u", isClosed: false });
+  await db.insert("canonEntities", { _id: "canonEntities:open", orgId: "org", entityType: "deal", projectionTable: "deals", projectionId: "deals:open" });
+  // People from before edges, which the first edge would hide: they and their roles stay on the deal.
+  for (const [contactId, slot] of [["con_dana", "champion"], ["con_boss", "executive"]]) await db.insert("dealContacts", { orgId: "org", dealId: "deals:open", contactId, slot, contactName: contactId, setBy: "users:u", updatedAt: 1 });
+  const ctx = { db, scheduler: { runAfter: async (_ms: number, _fn: unknown, args: Record<string, unknown>) => void scheduled.push(args) } };
+  const record = (id: string) => mod.record!.handler(ctx, { orgId: "org", userId: "users:u", conversationId: `conversations:${id}`, reason: "suggested", suggestions: [
+    { kind: "account", key: "acme.example", values: { name: "Acme", domain: "acme.example" } },
+    { kind: "contact", key: `${id}@acme.example`, values: { name: id, email: `${id}@acme.example`, domain: "acme.example" } },
+    { kind: "deal", key: `conversation:conversations:${id}`, values: { name: `Acme with ${id}` } },
+  ] });
+  await record("dana");
+  await record("sam");
+  const { groups } = JSON.parse(JSON.stringify(await mod.mine!.handler(ctx, {})));
+  assert.deepEqual(groups.map((g: { conversationId: string; suggestions: Array<{ values: { name: string } }> }) => [g.conversationId, g.suggestions.map((s) => s.values.name)]), [["conversations:sam", ["Acme", "dana", "sam", "Acme with sam"]]]);
+
+  const idOf = (kind: string, name: string) => db.rows("callSuggestions").find((s) => s.kind === kind && s.status === "pending" && (s.values as { name: string }).name === name)!._id;
+  // Accepting the deal alone brings the company and both people, though one came from the other thread.
+  const picked = await mod.pendingOf!.handler(ctx, { orgId: "org", userId: "users:u", ids: [idOf("deal", "Acme with sam")] });
+  assert.equal(picked.length, 4);
+  const done = await mod.finish!.handler(ctx, {
+    orgId: "org", userId: "users:u", created: [{ id: idOf("contact", "dana"), recordId: "con_dana" }, { id: idOf("contact", "sam"), recordId: "con_sam" }],
+    deal: { id: idOf("deal", "Acme with sam"), name: "Acme", closeDate: "2027-01-31", companyId: "acc_acme", contactIds: ["con_dana", "con_sam"] },
+  });
+  assert.deepEqual([{ ...done }, made], [{ dealStreamId: "canonEntities:open", joined: true }, []]);
+  assert.deepEqual(db.rows("associations").filter((e) => e.association === "deal_contact").map((e) => [e.toId, e.label]).sort(), [["con_boss", "executive"], ["con_dana", "champion"], ["con_sam", "involved"]]);
+  // Their other threads are matched to the people just added.
+  assert.deepEqual(scheduled.map((a) => [a.email, a.contactId]), [["dana@acme.example", "con_dana"], ["sam@acme.example", "con_sam"]]);
+});
+
+test("two members with threads at one company each get its company and person with their deal, and one accept settles both", async () => {
+  const user = { _id: "users:b", orgId: "org", role: "admin", isActive: true };
+  const thread = (id: string, owner: string) => ({ _id: `conversations:${id}`, orgId: "org", ownerUserId: owner, channel: "email", lastMessageAt: 1, contactIds: [], counterpart: { name: "Dana", email: "dana@acme.example", domain: "acme.example" } });
+  const db = memoryDb({ users: [user], emailAccounts: [{ _id: "emailAccounts:b", orgId: "org", userId: "users:b", status: "ok", ingest: true }], conversations: [thread("a", "users:a"), { ...thread("b", "users:b"), accountRef: "emailAccounts:b" }] });
+  const access = accessOf({ userId: "users:b", role: "admin" });
+  const mod = loadConvex(["callSuggestions.ts"], {
+    "lib.ts": (real) => ({ ...real, getCurrentUser: async () => user, currentMemberInOrg: async () => user }),
+    "permissions.ts": (real) => ({ ...real, accessFor: async () => access, requireWriteAccess: async () => access }),
+  })["callSuggestions.ts"]!;
+  const ctx = { db, scheduler: { runAfter: async () => undefined } };
+  const record = (id: string, userId: string, withDeal = true) => mod.record!.handler(ctx, { orgId: "org", userId, conversationId: `conversations:${id}`, reason: "suggested", suggestions: [
+    { kind: "account", key: "acme.example", values: { name: "Acme", domain: "acme.example" } },
+    { kind: "contact", key: "dana@acme.example", values: { name: "Dana", email: "dana@acme.example", domain: "acme.example" } },
+    ...(withDeal ? [{ kind: "deal", key: `conversation:conversations:${id}`, values: { name: "Acme" } }] : []),
+  ] });
+  assert.equal(await record("a", "users:a"), 3);
+  // Without a deal, a teammate's waiting suggestion is enough; with one, it comes with its company and person, once.
+  assert.equal(await record("b", "users:b", false), 0);
+  assert.equal(await record("b", "users:b"), 3);
+  assert.equal(await record("b", "users:b"), 0);
+  // A thread erased while it was being read suggests nothing.
+  assert.equal(await record("gone", "users:b"), 0);
+  // Nor does one whose owner turned reading off meanwhile.
+  const inbox = db.rows("emailAccounts")[0]!;
+  const late = (key: string) => mod.record!.handler(ctx, { orgId: "org", userId: "users:b", conversationId: "conversations:b", fromInbox: true, reason: "suggested", suggestions: [{ kind: "account", key, values: { name: key, domain: key } }] });
+  assert.equal(await late("early.example"), 1);
+  inbox.ingest = false;
+  assert.equal(await late("late.example"), 0);
+
+  const mine = db.rows("callSuggestions").filter((s) => s.userId === "users:b" && s.kind !== "deal" && s.key !== "early.example");
+  await mod.finish!.handler(ctx, { orgId: "org", userId: "users:b", created: mine.map((s) => ({ id: s._id, recordId: `rec_${s.kind}` })) });
+  assert.deepEqual(db.rows("callSuggestions").filter((s) => s.userId === "users:a").map((s) => [s.kind, s.status, s.recordId ?? null]), [["account", "created", "rec_account"], ["contact", "created", "rec_contact"], ["deal", "pending", null]]);
+});
+
+test("a conversation's deal is never made alone: the company behind its address comes along, and with none it waits", async () => {
+  const access = accessOf({ userId: "u", role: "admin" });
+  const mod = loadConvex(["callSuggestions.ts"], {
+    "records.ts": (real) => ({
+      ...real,
+      requireCaller: async () => ({ orgId: "org", userId: "u", role: "admin", access }),
+      clientFor: () => ({ mode: "fake", listRegister: async () => ({ rows: [] }), upsertAccounts: async () => ({ ids: ["acc_new"], created: 1 }) }),
+      callerClient: () => ({ get: async () => null, getContact: async () => null }),
+    }),
+  })["callSuggestions.ts"]!;
+  const accept = async (counterpart: string) => {
+    const deal = { _id: "s1", orgId: "org", userId: "u", conversationId: "conversations:c", counterpart, kind: "deal", key: "k", status: "pending", values: { name: "Pilot", closeDate: "2027-01-31" } };
+    let finished: Record<string, any> = {};
+    const done = await mod.create!.handler({
+      runQuery: async (ref: unknown) => String(ref) === "internal.callSuggestions.pendingOf" ? [deal] : { contactIds: [], email: null, domain: null, day: "2026-12-20", defaultCloseDays: 30 },
+      runMutation: async (_ref: unknown, args: Record<string, any>) => ((finished = args), { dealStreamId: args.deal ? "stream" : null, joined: false }),
+    }, { ids: ["s1"] });
+    return JSON.parse(JSON.stringify([finished.deal ?? null, done.companies, done.skipped]));
+  };
+  assert.deepEqual(await accept("acme.example"), [{ id: "s1", name: "Pilot", closeDate: "2027-01-31", companyId: "acc_new", companyDomain: "acme.example", contactIds: [] }, 1, []]);
+  assert.deepEqual(await accept("dana@gmail.com"), [null, 0, ["Pilot"]]);
+});

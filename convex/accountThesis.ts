@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { conversationClosed } from "./conversations";
 import { personScope, systemScope } from "./lib/modules/scope";
 import { foldText, quoteFound } from "../modules/kernel/evidence";
 
@@ -21,6 +22,8 @@ export const suggest = internalMutation({
   },
   handler: async (ctx, args) => {
     if (args.evidence.length > 2000 || !quoteFound(args.evidence, foldText(args.buyerText))) return;
+    // A meeting's grade has no inbox behind it; a thread's is kept only while its owner lets Canon read it.
+    if (args.sourceKind !== "call" && await conversationClosed(ctx, args.sourceId)) return;
     const person = await personScope(ctx, args.orgId, args.userId, moduleId);
     const doc = await person?.peek("theses", args.companyId);
     if (!doc || doc.data.version !== args.thesisVersion || doc.data.status === "disproved") return;

@@ -1589,3 +1589,33 @@ test("a failed CSV import also records its outcome before publishing row failure
   assert.equal(job?.csvFailuresIncomplete, false);
   assert.equal(db.rows("csvUploads").length, 1);
 });
+
+test("one row per contact makes one deal with every contact on it, including one with no email, and a second run adds nothing", async () => {
+  const { db, register, preview, run } = workspace([], [
+    "Company,Contact Name,Email,Status,Est. Value,Close date",
+    'North,Lee,lee@north.test,Proposal,"$42,000",2026-12-15',
+    'North,Dana,dana@north.test,Proposal,"$42,000",2026-12-15',
+    'South,Ana,,Proposal,"$60,000",2026-12-15',
+  ].join("\n"));
+  const named = (id: string, fullName: string, accountId: string, email?: string): Row =>
+    ({ id, values: { fullName, ...(email ? { email } : {}) }, stream: null, updatedAt: 1, accountId });
+  register.contact = [named("con_lee", "Lee", company.id, "lee@north.test"), named("con_dana", "Dana", company.id, "dana@north.test"), named("con_ana", "Ana", prior.id)];
+  const plan = await preview("deal");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.match(String((await run("deal", plan.mapping))?.detail), /0 failed/);
+    const deals = db.rows("deals");
+    assert.deepEqual(deals.map(d => [d.name, d.companyId, d.amount]), [["North", company.id, 4_200_000], ["South", prior.id, 6_000_000]]);
+    const onDeal = new Map<unknown, string[]>();
+    for (const e of db.rows("associations").filter(e => e.association === "deal_contact")) onDeal.set(e.fromId, [...(onDeal.get(e.fromId) ?? []), String(e.toId)].sort());
+    assert.deepEqual([...onDeal.values()], [["con_dana", "con_lee"], ["con_ana"]]);
+  }
+});
+
+test("a deal cannot take on an archived contact found by name", async () => {
+  const { db, register, preview, run } = workspace([], "Company,Contact Name,Stage,Amount,Close date\nNorth,Ana,Proposal,200,2026-12-15");
+  const streamId = await db.insert("canonEntities", { orgId: "org", entityType: "contact", projectionId: "csv:old:2" });
+  await db.insert("recordRows", { orgId: "org", object: "contact", streamId, lifecycle: { status: "deleted" } });
+  register.contact = [{ id: "con_ana", values: { fullName: "Ana" }, stream: streamId, updatedAt: 1, accountId: company.id }];
+  await run("deal", (await preview("deal")).mapping);
+  assert.deepEqual(db.rows("associations").filter(e => e.association === "deal_contact"), []);
+});

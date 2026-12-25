@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ChartColumn, Combine, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
+import { ArrowRight, ChartColumn, Combine, Mail, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { ActivityRow } from "@/components/background-activity-tray";
@@ -11,6 +11,7 @@ import { useNav } from "@/components/shell/use-nav-sections";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
+import { HomeFindings } from "@/components/crm/conversation-findings";
 import { CallList } from "./call-list";
 import { DailyBriefs } from "./daily-briefs";
 
@@ -38,6 +39,7 @@ export default function HomePage() {
     const item = items.find((entry) => entry.id === goal.id);
     return item ? [{ ...goal, item }] : [];
   });
+  const mailbox = steps.find((step) => step.id === "link_mailbox" && !step.done)?.href;
   const groups = [
     { title: "Needs attention", entries: failed },
     { title: "In progress", entries: active },
@@ -48,6 +50,7 @@ export default function HomePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
+          {home && <HomeFindings />}
           <DailyImports />
           <DailyBriefs />
           {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} />}
@@ -79,6 +82,9 @@ export default function HomePage() {
           )}
           {destinations.length > 0 && <h2 className="text-sm font-medium">What would you like to do?</h2>}
           {!home ? <LoadingRows count={3} /> : <div className="divide-y divide-border">
+            {mailbox && <Link href={mailbox} className="flex items-center gap-3 py-3 text-sm hover:underline">
+              <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">Gmail or Outlook</span>
+            </Link>}
             {destinations.map(({ id, label, icon: Icon, item }) => (
               <Link key={id} href={item.href} className="flex items-center gap-3 py-3 text-sm hover:underline">
                 <Icon className="size-4" />{label}<span className="ml-auto text-xs text-muted-foreground">{item.label}</span>

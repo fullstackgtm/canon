@@ -18,9 +18,10 @@ import { clientFor, principalClient } from "./records";
 import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedOutcome, groundedThesisGrade, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
 import { contactBySlug } from "./lib/conversations/intake";
 import { mentionResearcher } from "./callSuggestionActions";
-import { conversationSuggestions, personKey, slugOfCounterpart, unknownCounterpart } from "./lib/conversations/extract";
+import { conversationSuggestions, isUsageLimit, personKey, SKIP, slugOfCounterpart, unknownCounterpart } from "./lib/conversations/extract";
 import type { ContactRow } from "./lib/recordContract";
 import { classifyConversation, gateSuggestions, jevClassifier } from "./lib/conversations/classify";
+import { twinFetch } from "./lib/twins";
 
 type Outcome = { proposed: number; suggested: number; skipped?: string };
 
@@ -35,8 +36,23 @@ export const extract = internalAction({
     };
     const c = await ctx.runQuery(internal.conversationExtract.context, { conversationId: args.conversationId });
     if ("skip" in c) return skip(c.skip);
-    const llm = await resolveLlm(ctx, c.ownerUserId);
-    if (!llm) return skip("no ChatGPT plan connected");
+    // The plan's limit was reached by another thread since this one was claimed.
+    if (c.held) {
+      await ctx.runMutation(internal.conversationExtract.failed, { ...args, limited: true, held: true });
+      return { proposed: 0, suggested: 0, skipped: SKIP.modelFailed };
+    }
+    const failed = async (cause: unknown): Promise<Outcome> => {
+      console.error("conversation extraction failed", args.conversationId, cause);
+      await ctx.runMutation(internal.conversationExtract.failed, { ...args, limited: isUsageLimit(cause), ...(matched ? { contactId: matched } : {}) });
+      return { proposed: 0, suggested: 0, skipped: SKIP.modelFailed };
+    };
+    let llm: Awaited<ReturnType<typeof resolveLlm>>;
+    try {
+      llm = await resolveLlm(ctx, c.ownerUserId);
+    } catch (cause) {
+      return failed(cause); // the plan's session could not be refreshed just now
+    }
+    if (!llm) return skip(SKIP.noPlan);
 
     // The people the conversation was matched to, as its owner sees them (CP14).
     const client = principalClient(ctx, c.orgId, [c.access]);
@@ -103,11 +119,9 @@ export const extract = internalAction({
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     let raw: unknown;
     try {
-      raw = await forcedToolCall(conversationFactsPrompt(context, c.define), "crm_updates", CONVERSATION_FACTS_SCHEMA, model, llm);
+      raw = await forcedToolCall(conversationFactsPrompt(context, c.define), "crm_updates", CONVERSATION_FACTS_SCHEMA, model, { ...llm, fetchImpl: twinFetch });
     } catch (cause) {
-      // Not retried on a timer: the next message on the thread starts another pass, which reads this one's messages too.
-      console.error("conversation extraction failed", args.conversationId, cause);
-      return skip("the model call failed");
+      return failed(cause);
     }
 
     // Only a sales conversation suggests a deal; vendors, newsletters and cold outreach to us suggest nothing.
@@ -117,28 +131,31 @@ export const extract = internalAction({
       // Only the whole thread shows nobody answered; a later pass reads a window that may leave our replies out.
       ...(c.firstPass ? { fromUs: c.messages.filter((m) => m.direction === "us").length, fromThem: c.messages.filter((m) => m.direction === "them").length } : {}),
       customer: related.customer, openDeal: Boolean(deal),
-    }, jevKey ? jevClassifier(jevKey) : null);
+    }, jevKey ? jevClassifier(jevKey, { fetch: twinFetch }) : null);
     const grade = groundedThesisGrade(raw, context);
-    if (grade && thesis) await ctx.runMutation(internal.accountThesis.suggest, { orgId: c.orgId, userId: c.ownerUserId, companyId: thesis.companyId, thesisVersion: thesis.version, sourceId: args.conversationId, sourceKind: c.channel, day: c.day, ...grade, buyerText: context.theirText ?? "" });
     const read = groundedSuggestionRead(raw, context);
     // A LinkedIn person has no work address: the company they say they work at, placed through public sources, is
-    // their company, so accepting them needs nothing more.
+    // their company, so accepting them needs nothing more. On their plan only: reading messages never pays for a search.
     const named = context.askEmployer ? read.mentioned?.company : null;
-    const company = named ? await mentionResearcher(llm, c.orgId).company(named.name, named.searchHint, named.evidence) : null;
+    const company = named ? await mentionResearcher(llm, c.orgId, false).company(named.name, named.searchHint, named.evidence) : null;
     const planned = gateSuggestions(classification, conversationSuggestions({
       conversationId: args.conversationId, channel: c.channel, unknown,
       email: c.channel === "email" ? c.counterpart.email?.toLowerCase() ?? null : null,
       domainKnown, hasDeal: Boolean(deal), read,
       employer: company ? { ...company, at: Date.now() } : null,
     }));
+    // The model and the research are done: nothing quoted is kept from a thread whose owner has since said no.
+    const closed = await ctx.runQuery(internal.conversationExtract.closed, { conversationId: args.conversationId });
+    if (closed) return skip(closed);
+    if (grade && thesis) await ctx.runMutation(internal.accountThesis.suggest, { orgId: c.orgId, userId: c.ownerUserId, companyId: thesis.companyId, thesisVersion: thesis.version, sourceId: args.conversationId, sourceKind: c.channel, day: c.day, ...grade, buyerText: context.theirText ?? "" });
     const suggested = planned.length ? await ctx.runMutation(internal.callSuggestions.record, {
-      orgId: c.orgId, userId: c.ownerUserId, conversationId: args.conversationId, suggestions: planned, reason: "suggested",
+      orgId: c.orgId, userId: c.ownerUserId, conversationId: args.conversationId, suggestions: planned, reason: "suggested", fromInbox: true,
     }) : 0;
 
     const facts = groundedFacts(raw, context).map((f) =>
       f.entityType === "opportunity" ? f : { entityType: f.entityType, contactId: byKey.get(f.email.toLowerCase())!.id, attribute: f.attribute, value: f.value, evidence: f.evidence });
     const result = facts.length ? await ctx.runMutation(internal.callFacts.submitConversation, {
-      orgId: c.orgId, userId: c.ownerUserId, kind: c.channel, title: c.title, facts, model: `${llm.provider}:${model}`,
+      orgId: c.orgId, userId: c.ownerUserId, kind: c.channel, conversationId: args.conversationId, title: c.title, facts, model: `${llm.provider}:${model}`,
       ...(deal ? { dealId: deal.id } : {}),
     }) : null;
     // The other company said the deal is won or lost: proposed to the deal's editors, never applied by Canon.

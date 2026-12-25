@@ -82,7 +82,7 @@ test("association columns: a person's Companies (first primary, repeats once), a
   const pipelines = resolvePipelines("options" in stage ? stage.options : [], []);
   const csv = parseCsv("Deal name,Close date,Stage,Contacts\nBig deal,2026-12-01,Proposal,jane@x.com:N-1; bob@x.com:champion; zed@x.com\nBad role,2026-12-01,Proposal,jane@x.com:boss");
   const dealRows = readRows("deal", deal, autoMap("deal", deal, csv[0]), csv, pipelines);
-  const out = classifyDeals(dealRows, new Map(), new Map(), pipelines, false, deal, new Map([["jane@x.com", "con_jane"], ["bob@x.com", "con_bob"]]));
+  const out = classifyDeals(dealRows, new Map(), new Map(), pipelines, false, deal, { people: new Map([["jane@x.com", "con_jane"], ["bob@x.com", "con_bob"]]) });
   assert.deepEqual(out[0].kind === "create" ? [out[0].members, out[0].warnings] : null, [
     [{ contactId: "con_jane", role: "n1" }, { contactId: "con_bob", role: "champion" }],
     ["No person has the email zed@x.com; not added to the deal"],

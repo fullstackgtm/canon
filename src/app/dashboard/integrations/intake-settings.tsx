@@ -13,6 +13,8 @@ import { formatRelativeTime } from "./call-provider-card";
 import { granolaReadState, readStateOf, StatusDot, statusTextClass, type ReadState, type Tone } from "./integration-ui";
 import { useGranolaDisconnect } from "./granola-card";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { FindingsText, useFindings } from "@/components/crm/conversation-findings";
+import { ChatgptConnect } from "./chatgpt-card";
 
 type Channel = keyof typeof INTAKE_CONSENT;
 type AccountId = Id<"linkedinAccounts"> | Id<"emailAccounts">;
@@ -95,6 +97,30 @@ function useRun() {
     }
   }
   return { busy, run };
+}
+
+/**
+ * Above the "Read my messages" switches: that suggestions need the person's ChatGPT plan, with the sign-in, until
+ * they connect it; and what reading has found so far, with the link to it.
+ */
+export function ReadingResults() {
+  const chatgpt = useQuery(api.chatgptAuth.status);
+  const available = useQuery(api.integrationsAvailable.status)?.chatgpt;
+  const findings = useFindings();
+  if (!chatgpt || !available) return null;
+  const connect = chatgpt.status !== "connected" && <ChatgptConnect />;
+  if (!findings && !connect) return null;
+  return (
+    <section data-testid="reading-results" aria-label="Suggestions from your messages" className="mb-6 border border-border bg-card p-5">
+      <h3 className="mb-3 text-sm font-medium">Suggestions from your messages</h3>
+      {findings ? <FindingsText findings={findings}>{connect}</FindingsText> : (
+        <div className="space-y-3 text-sm">
+          <p>Your ChatGPT plan looks through what Canon reads and suggests companies, people and deals. You can turn reading on first; Canon catches up once the plan is connected.</p>
+          {connect}
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** "Read my messages": conversation intake for one linked account (docs/conversation-intake.md), off until its owner agrees. */

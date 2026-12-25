@@ -365,7 +365,7 @@ test("an unlinked account's reads can still be deleted, and a long chat's backfi
   const ctx = { db, auth: { getUserIdentity: async () => null }, user: { _id: "users:owner", orgId: "organizations:o", role: "rep" }, scheduler: { runAfter: async (_ms: number, fn: unknown) => { scheduled.push(String(fn)); } } };
   const call = (fn: string, args: Record<string, unknown>) => signedIn["conversations.ts"][fn].handler(ctx, args);
   assert.deepEqual(plain(await call("unlinkedReads", { channel: "linkedin" })), [{ _id: "linkedinAccounts:gone", label: "Ada", on: true }]);
-  await assert.rejects(call("setIntake", { accountId: "linkedinAccounts:gone", on: true, textVersion: "2026-10-24" }));
+  await assert.rejects(call("setIntake", { accountId: "linkedinAccounts:gone", on: true, textVersion: "2026-12-24" }));
   await call("deleteRead", { accountId: "linkedinAccounts:gone" });
   assert.equal((await db.get("linkedinAccounts:gone"))?.ingest, false);
   assert.deepEqual(scheduled, ["internal.conversations.eraseRead"]);
@@ -416,7 +416,7 @@ test("an inbox's 90-day read is a tray job its owner alone sees, also when it be
   assert.equal(db.rows("backgroundJobs").length, 1);
 
   // Turning reading off and on starts a fresh job; turning it off closes it; a step that fails says why.
-  await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: "2026-10-24-email" });
+  await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: "2026-12-24-email" });
   assert.deepEqual(plain([db.rows("backgroundJobs").length, (await job()).status]), [2, "processing"]);
   await call("backfillAdvance", { accountId: "emailAccounts:a", since: (await db.get("emailAccounts:a"))?.ingestSince, cursor: null, stop: true, error: "Reading this inbox stopped: Unipile said no." });
   assert.deepEqual(plain([(await job()).status, (await job()).error]), ["failed", "Reading this inbox stopped: Unipile said no."]);

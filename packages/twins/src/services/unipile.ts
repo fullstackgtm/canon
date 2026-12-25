@@ -136,7 +136,7 @@ export class UnipileTwin {
         folders: [e.folder ?? "INBOX"],
         message_id: e.messageId ?? `<${id}@twin.example>`,
         ...(e.inReplyTo ? { in_reply_to: e.inReplyTo } : {}),
-        headers: [],
+        headers: e.inReplyTo ? [{ name: "In-Reply-To", value: e.inReplyTo }] : [],
       });
     }
   }

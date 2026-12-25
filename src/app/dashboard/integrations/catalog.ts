@@ -108,7 +108,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         mark: "GM",
         summary: "Send email to contacts from your own address",
         description:
-          "Send email to your contacts from your own Gmail or Outlook address. Each email you send shows on the contact's timeline.",
+          "Let Canon read your sales conversations and suggest the companies, people and deals in them. Send email from your own address, and see it on the contact's timeline.",
         href: "/dashboard/integrations/gmail",
       },
       {
