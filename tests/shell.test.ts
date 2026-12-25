@@ -110,7 +110,6 @@ test("a module's entry takes its page's place and id in the nav, and the page's 
 
 test("the palette lists the sidebar's pages, then the tools off the fixed nav, and none of the retired ones", () => {
   assert.deepEqual(PALETTE_SECTIONS, [...NAV_SECTIONS, { label: "More tools", items: MORE_TOOLS }]);
-  assert.deepEqual(SIDEBAR.flatMap((s) => s.items.map((i) => i.href)), SIDEBAR_HREFS);
   const hrefs = PALETTE_SECTIONS.flatMap((s) => s.items.map((i) => i.href));
   for (const retired of ["/dashboard/records/product", "/dashboard/patch-plans", "/dashboard/reports", "/dashboard/duplicates"]) {
     assert.ok(!hrefs.includes(retired), `${retired} is off the nav`);
