@@ -29,6 +29,7 @@ import { twinFetch, twinsE2eMode } from "./lib/twins";
 import { contactsByEmail, teamOfOrg } from "./conversationActions";
 import { isOurSide } from "./lib/calls/suggestions";
 import { BULK_RECIPIENTS } from "./lib/conversations/email";
+import { addressBounced } from "./failedEmails";
 import { callerClient, principalClient, requireCaller } from "./records";
 
 function clientOrThrow(): { client: UnipileClient; apiKey: string } {
@@ -263,19 +264,24 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
   const address = read.kind === "bounce" ? read.bounce.recipient : args.from;
   if (!address) return false;
   // Read as the inbox's owner (CP14): mail about someone they can't see stays unlogged.
+  const at = args.at ?? Date.now();
   const rows = (await principalClient(ctx, inbox.orgId, [owner.access]).listRegister(inbox.orgId, "contact", {
     filter: [{ field: "email", op: "eq", value: address }], limit: 2,
   })).rows;
+  // The same mail delivered again marks nothing a person has cleared since.
+  if (rows.length === 1 && await ctx.runQuery(internal.emailAccounts.alreadyReceived, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, messageId: args.messageId })) return false;
+  if (read.kind === "bounce" && read.bounce.hard) {
+    await addressBounced(ctx, { ...inbox, access: owner.access }, { address, status: read.bounce.status, at, contactIds: rows.map((r) => r.id) });
+  }
   if (rows.length !== 1) return false;
-  if (await ctx.runQuery(internal.emailAccounts.alreadyReceived, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, messageId: args.messageId })) return false;
   const cls = read.kind !== "reply" ? null
     : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
   return ctx.runMutation(internal.emailAccounts.logReceived, {
     orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
-    subject: args.subject, messageId: args.messageId, at: args.at ?? Date.now(),
+    subject: args.subject, messageId: args.messageId, at,
     reply: read.kind,
     ...(cls ? { class: cls } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
-    ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
+    ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, bounced: address, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
     ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
   });
 }

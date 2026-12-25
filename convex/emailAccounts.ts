@@ -28,7 +28,7 @@ import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
 import { answerReplies, tellReply, waitingReplies } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
-import { addressFailed, awaitAnswer, threadOf } from "./lib/unanswered";
+import { awaitAnswer, notDelivered, threadOf } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
@@ -425,7 +425,7 @@ export const logReceived = internalMutation({
     orgId: v.id("organizations"), userId: v.id("users"), contactId: v.string(), from: v.string(), to: v.string(), subject: v.string(), messageId: v.string(), at: v.number(),
     body: v.optional(v.string()), reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
     class: v.optional(replyClassValidator),
-    returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), inReplyTo: v.optional(v.string()),
+    returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
@@ -436,7 +436,7 @@ export const logReceived = internalMutation({
     const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     if (!(await logged(emailMessageKey(args.messageId)))) {
-      if (args.hardBounce) await addressFailed(ctx, orgId, userId, contactId);
+      if (args.hardBounce || args.bounceStatus?.startsWith("5")) await notDelivered(ctx, orgId, userId, contactId, args.bounced);
       await appendObservations(ctx, orgId, { object: "contact", contactId }, { kind: "pipeline", ref: "email" }, [
         { observedAt: Date.now(), occurredAt, body: { type: "email", key, event: { kind: "received", userId, from, to, subject, body: "", ...detail } } },
         ...(args.class === "interested" ? [{ observedAt: Date.now(), occurredAt, body: { type: "hot_lead" as const, key: `gmail:${args.messageId}`, provider: "gmail" as const, userId, reply: "" } }] : []),

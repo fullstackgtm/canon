@@ -1149,6 +1149,8 @@ function requireLookupBudget(maxCredits: number | undefined, required: number) {
  * client); the result is written back as email + emailStatus in one entry, enrichment under its providerCalls row,
  * accepted by the rep (writeLookup). A contact nobody has worked keeps a miss's status in the register only (writeLookup).
  * Refused before anything is spent when the record service's projector does not own emailStatus yet (handoverRefusal).
+ * An address an email already failed at (convex/failedEmails.ts) counts as none: the lookup looks for another one, never
+ * answers a failed one, and changes nothing when it finds none.
  *
  * The lookup itself runs through the provider registry (lib/providers/emailFind.ts): the workspace's own Deepline
  * account first when it connected one, which bills the workspace and so spends neither the daily reservation nor the
@@ -1184,7 +1186,9 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
   // The person as the ledger has them now, before any spend: a second click right after a first finds its answer.
   const live = await lookupPreflight(ctx, contact, ["email", "emailStatus"], principal);
   const email = live.resolved.includes("email") ? live.values.email ?? null : contact.email ?? null;
-  if (email) return { status: "already_has_email", email, version: live.version };
+  // One an email already failed at is replaced when a person asks. A rule or the nightly run leaves that to them.
+  const dead = email && !automation && await ctx.runQuery(internal.failedEmails.failed, { orgId: caller.orgId as Id<"organizations">, email }) ? email : null;
+  if (email && !dead) return { status: "already_has_email", email, version: live.version };
   refuseDenied(live);
   requireLookupBudget(automation?.maxCredits, EMAIL_LOOKUP_CREDIT_CAP);
   if (nightly && (contact.email || contact.emailStatus || live.values.emailStatus)) throw new ConvexError("Contact already checked.");
@@ -1201,12 +1205,26 @@ export async function findEmailAs(ctx: ActionCtx, caller: ActionCaller, args: { 
     if (error instanceof ProviderUnavailable) throw new ConvexError(error.message);
     throw error instanceof TregRefusal ? new ConvexError(`Email lookup unavailable: ${error.message}`) : error;
   }
+  // Nothing found: the failed address stays, with its mark.
+  if (dead && !found.email) return { status: "not_found", email: null, paid: found.paid };
   if (nightly && (!found.email || found.emailStatus !== "valid")) return { status: "not_found", email: null, emailStatus: found.emailStatus };
   // A provider that filed no receipt of its own answer (treg's waterfall files one per step) is cited by one here.
   const call = found.call ?? await meter(ctx, { orgId: caller.orgId, provider: "treg", capability: "email.find", endpoint: "guess_and_verify", costMicro: 0, outcome: found.email ? "hit" : "miss" });
   // A found email is enrichment from the call, accepted by the rep who ran it: it fills an empty email and loses to
   // a CRM's, and an email another contact holds is refused in the ledger and the record service alike.
   const edit = foundEmailEdit(contact.id, new Date().toISOString().slice(0, 10), found.email, { provider: found.provider, callId: call }, found.emailStatus);
+  if (dead) {
+    // The old address may be a CRM's or a person's, which a lookup's never replaces: this is the asker's own edit, and says where it came from.
+    const by = `Found by an email lookup (${found.provider.split(":").at(-1)}) after an email to ${dead} was not delivered`;
+    try {
+      const { version } = await editRecord(ctx, caller, { object: "contact", id: contact.id, patch: edit.patch, idempotencyKey: `${edit.idempotencyKey}:${call}`, expect: { email: dead }, evidence: by }, "edit", { settle: true });
+      return { status: "found", email: found.email, paid: found.paid, version, emailStatus: String(edit.patch.emailStatus) };
+    } catch (cause) {
+      const why = cause instanceof EditConflictError ? "this person changed during the lookup. Reload to see their current values."
+        : cause instanceof ConvexError ? typeof cause.data === "string" ? cause.data : String((cause.data as { message?: unknown })?.message ?? "refused") : cause instanceof Error ? cause.message : String(cause);
+      throw new ConvexError(`Found ${found.email}, but it was not saved: ${why}`);
+    }
+  }
   const latest = nightly ? await read() : { account, contact };
   if (nightly && (latest.account.domain !== account.domain || latest.contact.fullName !== contact.fullName || latest.contact.email || latest.contact.emailStatus)) throw new ConvexError("Contact changed.");
   const version = await writeLookup(ctx, caller, latest.contact, edit, found.email ? (principal ? "Found work email" : `Found ${found.email}`) : (principal ? "No work email found" : `No work email found for ${contact.fullName}`), automation, nightly && target(latest.account, latest.contact));

@@ -55,26 +55,31 @@ export class EmailLookupLimit extends Error {
  */
 export async function findWorkEmail(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; sources?: readonly KeySource[]; background?: BackgroundEmail }): Promise<FoundEmail> {
   const resolution = await resolveFor(ctx, a.orgId, "email.find", { sources: a.background ? ["deployment"] : a.sources });
+  // An address an email from this workspace already failed at is no answer, whichever provider gives it.
+  const failed = (email: string): Promise<boolean> => ctx.runQuery(internal.failedEmails.failed, { orgId: a.orgId as Id<"organizations">, email });
   return runChain<FoundEmail>(resolution, async ({ provider }, last) => {
-    if (provider === "deepline") return deeplineLookup(ctx, a, last);
-    const r = await hostedLookup(ctx, a);
+    if (provider === "deepline") return deeplineLookup(ctx, { ...a, failed }, last);
+    const r = await hostedLookup(ctx, { ...a, failed });
     return { email: r.email, emailStatus: r.emailStatus, provider: r.provider, paid: Boolean(r.paid), call: null };
   }, (r, error) => console.warn(`${r.provider} email lookup failed: ${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}`));
 }
 
-async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string }, last: boolean): Promise<FoundEmail | null> {
+type NotTo = { failed: (email: string) => Promise<boolean> };
+
+async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string } & NotTo, last: boolean): Promise<FoundEmail | null> {
   const sealed: string | null = await ctx.runQuery(internal.deepline.apiKey, { orgId: a.orgId as Id<"organizations"> });
   if (!sealed) return last ? { email: null, provider: "deepline", paid: false, call: null } : null;
   let r;
   try { r = await createDeeplineClient({ apiKey: await decryptFromStorage(sealed), fetchImpl: fetch }).findWorkEmail({ fullName: a.fullName, domain: a.domain }); }
   catch (error) { throw error instanceof DeeplineError && last ? new ConvexError(error.message) : error; }
   const call = await meter(ctx, { orgId: a.orgId, provider: "deepline", capability: "email.find", endpoint: DEEPLINE_EMAIL_ENDPOINT, callId: r.runId, costMicro: 0, outcome: r.email ? "hit" : "miss" });
-  if (!r.email && !last) return null;
-  return { email: r.email, provider: "deepline", paid: false, call };
+  const email = r.email && !await a.failed(r.email) ? r.email : null;
+  if (!email && !last) return null;
+  return { email, provider: "deepline", paid: false, call };
 }
 
 /** Canon's hosted waterfall on treg: a learned pattern's one guess verified, then the free and the paid finders, within the allowances. */
-async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; background?: BackgroundEmail }): Promise<VerifiedEmail> {
+async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; background?: BackgroundEmail } & NotTo): Promise<VerifiedEmail> {
   const token = await tregKey(ctx, a.orgId, "email.find");
   if (!token) throw new ConvexError("Email lookup is not set up here.");
   const refused: PaidLookupLimit | null = a.background ? null : await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId });

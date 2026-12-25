@@ -3,7 +3,7 @@
  * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
  */
 import { touchesFromLog } from "../plays/model.ts";
-import type { ReplyClass } from "./replies.ts";
+import { deadByStatus, type ReplyClass } from "./replies.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
 
@@ -24,8 +24,10 @@ export type Silence = {
   touched: boolean;
   /** Their last reply Canon could read asked not to be written to, or not now. */
   refused: boolean;
-  /** The address the email went to failed. */
+  /** The address the email went to failed: it can't receive mail. */
   failed: boolean;
+  /** Their mail system turned this one email away, for a full mailbox or a policy, say, or nothing proved that its address is dead. */
+  returned: boolean;
   /** The day (YYYY-MM-DD) their auto-reply says they are back. */
   backOn: string | null;
 };
@@ -34,8 +36,8 @@ export type Silence = {
  * What a person's log says about one email to them. `told` is the class of each reply a teammate or the member was told
  * of, which the log lacks when conversation intake logged that reply first. Pure.
  */
-export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
-  const out: Silence = { answered: false, touched: false, refused: false, failed: false, backOn: null };
+export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string; /** "" where it isn't known. */ to?: string }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
+  const out: Silence = { answered: false, touched: false, refused: false, failed: false, returned: false, backOn: null };
   const said = [...told];
   // A colleague's inbox holds only their own email.
   const same = (event: Extract<Observation, { type: "email" }>["event"] | null, at: number) => event !== null && event.kind !== "sent" &&
@@ -51,8 +53,13 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       if (kind === "reply") {
         if (event.class) said.push({ at, class: event.class });
         if (since) out.answered = true;
-      } else if (since && kind === "bounce" && event.hardBounce) out.failed = true;
-      else if (since && kind === "auto_reply" && event.returnOn && event.returnOn > (out.backOn ?? "")) out.backOn = event.returnOn;
+      } else if (since && kind === "bounce") {
+        // A late notice about an address they had before says nothing about this email.
+        if (event.bounced && email.to && event.bounced.toLowerCase() !== email.to.toLowerCase()) continue;
+        // Until 2026-12-25 every 5.x.x was logged as hard, a full mailbox too: its status still tells them apart.
+        if (event.hardBounce && deadByStatus(event.bounceStatus) !== false) out.failed = true;
+        else if (event.hardBounce || event.bounceStatus?.startsWith("5")) out.returned = true;
+      } else if (since && kind === "auto_reply" && event.returnOn && event.returnOn > (out.backOn ?? "")) out.backOn = event.returnOn;
       continue;
     }
     if (at < email.at || body.key === email.key || echoed.has(body)) continue;

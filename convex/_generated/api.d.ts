@@ -150,6 +150,7 @@ import type * as enrichFreeFillRuns from "../enrichFreeFillRuns.js";
 import type * as enrichmentMatches from "../enrichmentMatches.js";
 import type * as explee from "../explee.js";
 import type * as expleeActions from "../expleeActions.js";
+import type * as failedEmails from "../failedEmails.js";
 import type * as fieldClaims from "../fieldClaims.js";
 import type * as fieldConsolidationActions from "../fieldConsolidationActions.js";
 import type * as fieldConsolidations from "../fieldConsolidations.js";
@@ -1010,6 +1011,7 @@ declare const fullApi: ApiFromModules<{
   enrichmentMatches: typeof enrichmentMatches;
   explee: typeof explee;
   expleeActions: typeof expleeActions;
+  failedEmails: typeof failedEmails;
   fieldClaims: typeof fieldClaims;
   fieldConsolidationActions: typeof fieldConsolidationActions;
   fieldConsolidations: typeof fieldConsolidations;

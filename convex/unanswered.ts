@@ -6,7 +6,7 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { currentContact } from "./dealCommittee";
 import { homePeople, type HomePerson } from "./buyerReplies";
@@ -26,7 +26,9 @@ import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { didNotHappen } from "./lib/plays/model";
 import { unreadMail, type Unread } from "./lib/connectionStops";
-import { awaitAnswer, ownLinkedinKey, rowOf, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
+import { normalizeSuppression } from "./lib/suppressions/domain";
+import { suppressionRow } from "./lib/suppressions/store";
+import { awaitAnswer, ownLinkedinKey, rowOf, sentEmail, unansweredBy, waitingRows, type SentEmail } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { markOnboardingStep } from "./onboarding";
 import { appendObservations } from "./observations";
@@ -47,8 +49,10 @@ type Email = {
   id: Id<"unansweredEmails">; /** A LinkedIn message has no subject. */ channel: "email" | "linkedin"; contactId: string; subject: string; sentAt: number;
   /** Sent from the caller's own mail program or on LinkedIn, as they recorded: Canon sees no reply to it. */
   own: boolean;
-  /** The address it went to failed. */
+  /** The address it went to failed, and nobody has said since that it works. */
   failed: boolean;
+  /** This one email was turned away, for a full mailbox or a policy, say, or nothing proved that its address is dead. */
+  returned: boolean;
   /** Their auto-reply said they are back on this day (YYYY-MM-DD). */
   backOn: string | null;
   /** The mailbox it went out of has mail Canon has not read, so an answer may be there: since when, and until when (null: still). */
@@ -57,6 +61,8 @@ type Email = {
 export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "phone" | "personMayCall" | "deals"> & {
   /** They have an address other than the one that failed. */
   newAddress: boolean;
+  /** The address they have now is one an email failed at, whoever sent it: Canon won't write there (convex/failedEmails.ts). */
+  addressFailed: boolean;
 };
 export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedThrough };
 /** The caller's latest email or LinkedIn message to one person, while they have not answered. */
@@ -94,9 +100,21 @@ export const everSent = query({
 });
 
 const emailV = v.object({
-  id: v.id("unansweredEmails"), channel: v.union(v.literal("email"), v.literal("linkedin")), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
+  id: v.id("unansweredEmails"), channel: v.union(v.literal("email"), v.literal("linkedin")), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), returned: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
   unread: v.union(v.null(), v.object({ address: v.string(), from: v.number(), until: v.union(v.number(), v.null()) })),
 });
+
+/**
+ * What came of an email's delivery. It failed for good only while its address is marked (failedEmails.ts): a hard bounce
+ * without a mark is one Canon can't tie to that address, or one from before it kept marks, or a person said the address
+ * works. Whoever sent it can still say that it came back.
+ */
+async function delivery(ctx: QueryCtx, orgId: Id<"organizations">, { silence, to }: SentEmail): Promise<{ failed: boolean; returned: boolean }> {
+  const value = silence.failed && to ? normalizeSuppression("email", to) : null;
+  const mark = value ? await suppressionRow(ctx, orgId, "email", value, "bounce") : null;
+  const failed = mark?.state === "active";
+  return { failed, returned: !failed && (silence.failed || silence.returned) };
+}
 
 export const unanswered = internalQuery({
   // The caller's clock, so an answer kept from an earlier moment is not used again.
@@ -106,11 +124,12 @@ export const unanswered = internalQuery({
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
-    return (await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map((e) => ({
-      id: e.row._id, channel: e.channel, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to, unread: e.unread,
-    }));
+    return Promise.all((await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map(async (e) => ({
+      id: e.row._id, channel: e.channel, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, ...await delivery(ctx, user.orgId, e), backOn: e.silence.backOn, to: e.to, unread: e.unread,
+    })));
   },
 });
+
 
 /** Everyone the caller should hear is silent, minus those called or met since, or with a follow-up planned. */
 export const forHome = action({
@@ -143,7 +162,8 @@ export const forHome = action({
         const { person, company, phone, personMayCall, deals, email } = people.get(e.contactId)!;
         // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
         const barred = leftAlone(held[2 * i]) || leftAlone(held[2 * i + 1]);
-        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()) }];
+        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()),
+          addressFailed: e.channel === "email" && held[2 * i]!.email.reasons.some((r) => r.code === "suppression.bounce") }];
       }),
     };
   },
@@ -196,7 +216,7 @@ export const lastOf = internalQuery({
     // The text of one sent from the mailbox itself is there only when conversation intake read it.
     const read = email.body ? undefined : (await readableTexts(ctx, access, user.orgId, [row.key]))[row.key];
     return {
-      id: row._id, channel: email.channel, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
+      id: row._id, channel: email.channel, contactId, subject: email.subject, sentAt: row.at, own: email.own, ...await delivery(ctx, user.orgId, email), backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
       sent: send ? { id: send._id, accountId: send.accountId } : null,
     };
   },
@@ -207,13 +227,14 @@ export const last = action({
   args: { contactId: v.string() },
   handler: async (ctx, args): Promise<LastEmail | null> => {
     const caller = await requireCaller(ctx, { read: true });
-    return (await sees(ctx, caller, args.contactId)) ? ctx.runQuery(internal.unanswered.lastOf, args) : null;
+    return (await sees(ctx, caller, args.contactId)) ? await ctx.runQuery(internal.unanswered.lastOf, args) : null;
   },
 });
 
 const sees = async (ctx: ActionCtx, caller: { orgId: string; access: Access }, contactId: string) => (await rowsById(callerClient(ctx, caller), caller.orgId, "contact", [contactId])).has(contactId);
 
-async function ownRow(ctx: Parameters<typeof requireUser>[0], id: Id<"unansweredEmails">): Promise<Doc<"unansweredEmails">> {
+/** One of the caller's own emails that wait for an answer. */
+export async function ownRow(ctx: Parameters<typeof requireUser>[0], id: Id<"unansweredEmails">): Promise<Doc<"unansweredEmails">> {
   const user = await requireUser(ctx);
   const row = await ctx.db.get(id);
   if (!row || row.orgId !== user.orgId || row.userId !== user._id) throw new ConvexError("That email isn't on your list.");

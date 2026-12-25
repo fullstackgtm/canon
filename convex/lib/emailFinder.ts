@@ -92,6 +92,8 @@ export async function findVerifiedWorkEmail(opts: {
   token: string; fullName: string; domain: string; meta: TregMeta; knownPattern?: string;
   learn: (pattern: EmailPattern) => Promise<void>;
   beforeCall?: (step: EmailStep, email?: string) => Promise<void>;
+  /** An address an email already failed at: never checked, so nothing is paid for it, and never the answer. */
+  failed?: (email: string) => Promise<boolean>;
   allowFreeFinder: () => Promise<boolean>; allowPaidFinder: () => Promise<boolean>;
   receipt: (endpoint: string, receipt: TregReceipt, hit?: boolean) => Promise<void>;
   baseUrl?: string; fetchImpl?: typeof fetch;
@@ -112,6 +114,11 @@ export async function findVerifiedWorkEmail(opts: {
   const check = async (email: string, knownCatchAll = false): Promise<VerifiedEmail> => {
     const prior = verdicts.get(email);
     if (prior && !(knownCatchAll && undecided(prior))) return prior;
+    if (await opts.failed?.(email)) {
+      const dead: VerifiedEmail = { email: null, emailStatus: "invalid", provider: "treg:millionverifier" };
+      verdicts.set(email, dead);
+      return dead;
+    }
     let result: VerifiedEmail = knownCatchAll ? { email: null, emailStatus: "catch_all", provider: "treg:hunter" } : await verifyAddress({ ...opts, timeoutMs: timeout() }, email, false);
     if (result.emailStatus === "catch_all") {
       catchAll = true;
@@ -170,7 +177,7 @@ export async function findVerifiedWorkEmail(opts: {
     if (found.email) {
       // A live verdict from this lookup outranks Hunter's stored one: an address just rejected is never returned as valid.
       const live = verdicts.get(found.email);
-      const result: VerifiedEmail = (undecided(live) ? undefined : live) ?? (found.verdict === "valid"
+      const result: VerifiedEmail = (undecided(live) ? undefined : live) ?? (found.verdict === "valid" && !await opts.failed?.(found.email)
         ? { email: found.email, emailStatus: "valid", provider: "treg:hunter", ...(found.callId ? { callId: found.callId } : {}) }
         : await check(found.email, found.verdict === "catch_all"));
       if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email, provider: "treg:hunter", paid: true }; }

@@ -11,6 +11,12 @@ export async function callerOutreachPurpose(ctx: ReadCtx): Promise<SuppressionPu
   return await agentClientOf(ctx) ? "automated_outreach" : "manual_action";
 }
 
+/** Whether an email to exactly this address was not delivered and nobody has said since that it works. */
+export const addressFailed = async (ctx: ReadCtx, orgId: Id<"organizations">, email: string): Promise<boolean> => {
+  const value = normalizeSuppression("email", email);
+  return value !== null && (await suppressionRow(ctx, orgId, "email", value, "bounce"))?.state === "active";
+};
+
 export const suppressionRow = (ctx: ReadCtx, orgId: Id<"organizations">, kind: SuppressionKind, value: string, source: SuppressionSource) =>
   ctx.db.query("suppressions").withIndex("by_orgId_and_kind_and_value_and_source", (q) => q.eq("orgId", orgId).eq("kind", kind).eq("value", value).eq("source", source)).unique();
 
@@ -36,12 +42,17 @@ type SuppressionChange = {
 } | {
   orgId: Id<"organizations">; kind: "email"; value: string; source: "unsubscribe"; state: "active";
   actor: { kind: "recipient"; proof: RecipientUnsubscribeProof }; reason?: never; contactId?: never;
+} | {
+  /** A mailbox's own bounce notice (convex/failedEmails.ts), which no person said. It names no contact: the address failed, not whoever has it. */
+  orgId: Id<"organizations">; kind: "email"; value: string; source: "bounce"; state: "active";
+  actor: { kind: "bounce" }; reason: string; contactId?: never;
 };
 
 export async function setSuppression(ctx: MutationCtx, a: SuppressionChange) {
   const actorId = typeof a.actor === "string" ? a.actor : undefined;
   const proof = typeof a.actor === "object" && a.actor?.kind === "recipient" ? a.actor.proof : undefined;
-  if (!actorId && (!proof || proof.kind !== "rfc8058" || !/^[a-f0-9]{64}$/.test(proof.tokenDigest)
+  const bounced = typeof a.actor === "object" && a.actor?.kind === "bounce" && a.kind === "email" && a.source === "bounce" && a.state === "active";
+  if (!actorId && !bounced && (!proof || proof.kind !== "rfc8058" || !/^[a-f0-9]{64}$/.test(proof.tokenDigest)
     || !Number.isSafeInteger(proof.issuedAt) || !Number.isSafeInteger(proof.expiresAt)
     || a.kind !== "email" || a.source !== "unsubscribe" || a.state !== "active" || a.reason !== undefined || a.contactId !== undefined)) {
     throw new ConvexError("Invalid recipient suppression change.");
@@ -65,7 +76,7 @@ export async function setSuppression(ctx: MutationCtx, a: SuppressionChange) {
   });
   if (existing) await ctx.db.patch(id, { state: a.state, updatedAt: now, ...(proof ? { recipientProof: proof } : {}),
     ...(a.state === "lifted" ? { liftedBy: actorId, liftedAt: now } : { liftedBy: undefined, liftedAt: undefined }) });
-  await ctx.db.insert("suppressionEvents", { orgId: a.orgId, suppressionId: id, ...(actorId ? { actor: actorId } : { recipientProof: proof }),
+  await ctx.db.insert("suppressionEvents", { orgId: a.orgId, suppressionId: id, ...(actorId ? { actor: actorId } : proof ? { recipientProof: proof } : {}),
     state: a.state, at: now, ...(a.reason ? { reason: a.reason.slice(0, 200) } : {}) });
   return id;
 }

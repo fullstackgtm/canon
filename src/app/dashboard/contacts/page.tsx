@@ -16,6 +16,7 @@ import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@
 import { useSearchParams } from "next/navigation";
 import { useDebouncedFilter, useListFilters, useVisitFilters } from "@/lib/list-filters";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { EmailOnFile } from "@/components/crm/find-contact-info";
 import { useLookupLimitToast } from "@/components/crm/lookup-limit";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -437,7 +438,7 @@ function ContactsView() {
                     </td>
                     <td className="px-3 py-2">
                       {c.email ? (
-                        c.email
+                        <EmailOnFile email={c.email} status={c.emailStatus} />
                       ) : lookedUp(c) ? (
                         <span className="text-muted-foreground">{emailLookupLabel(c.emailStatus)}</span>
                       ) : (

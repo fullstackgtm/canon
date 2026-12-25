@@ -70,7 +70,7 @@ export const emailEventValidator = v.union(
     kind: v.literal("received"), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
     reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
     class: v.optional(replyClassValidator),
-    returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), inReplyTo: v.optional(v.string()),
+    returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), /** The address the notice is about; lines before 2026-12-25 lack it. */ bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
   }),
   // An email conversation intake read (CI2), keyed `email:msg:<Message-ID>`: who and what, never the text, which stays
   // in conversationMessages behind the owner's permission check.

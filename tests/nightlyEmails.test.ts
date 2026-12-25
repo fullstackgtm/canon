@@ -23,7 +23,7 @@ const errors: unknown[][] = [];
 let atFreeFinder: (() => unknown) | undefined;
 let freeEmail: string | undefined;
 let freeStatus = 200, verdict = "invalid";
-const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentChecks.ts", "nightlyEmails.ts", "credits.ts", "records.ts", "objects.ts", "emailPatterns.ts", "populateActions.ts", "hubspot.ts", "salesforce.ts", "canonEntities.ts", "associations.ts"], {
+const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentChecks.ts", "nightlyEmails.ts", "failedEmails.ts", "credits.ts", "records.ts", "objects.ts", "emailPatterns.ts", "populateActions.ts", "hubspot.ts", "salesforce.ts", "canonEntities.ts", "associations.ts"], {
   "lib.ts": r => ({ ...r, agentClientOf: async () => agent ? "cli" : null, getCurrentUser: async () => viewer, requireUser: async () => viewer }),
   "lib/recordClient.ts": r => ({ ...r, recordClient: () => records }),
   "lib/icpsInterface.ts": r => ({ ...r, readIcps: async () => [{ key: "buyers", active: true, spec: {

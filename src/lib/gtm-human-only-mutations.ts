@@ -18,6 +18,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.users.update": "roles, reporting lines and active status decide what a member can see and do",
   "api.onboarding.completePlanTask": "only the person following the setup plan can attest they finished a step",
   "api.onboarding.emailHandedOff": "marks that the person took an email to their own mail program, which only their click shows",
+  "api.failedEmails.works": "only a person can say that an address an email failed at works after all",
   "api.connectionStops.dismissMissed": "marks that the mailbox owner has seen which days of their mail are missing, which only their click shows",
   "api.onboarding.skipStep": "the person following the checklist decides which prompts to dismiss",
   "api.agentSlack.connect": "an admin supplies the Slack webhook that allows posting to a channel",
