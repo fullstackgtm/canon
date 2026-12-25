@@ -20,6 +20,9 @@ export function localDay(now: Date = new Date()): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+/** The day after today, the viewer's: when a follow-up is due unless they say otherwise. */
+export const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
+
 /** Open tasks split into Overdue, Today, Upcoming and No due date; each group by due date, then subject. */
 export function groupTasks(tasks: readonly TaskRow[], today: string): TaskGroups {
   const groups: TaskGroups = { overdue: [], today: [], upcoming: [], none: [] };

@@ -38,7 +38,7 @@ export type Activity =
   | ModuleActivity
   | (Common & { kind: "note"; body: string })
   | (Common & { kind: "task"; subject: string; dueDate: string | null; status: string | null; version?: number })
-  | (Common & { kind: "call"; subject: string | null; outcome: string | null })
+  | (Common & { kind: "call"; subject: string | null; outcome: string | null; notes?: string })
   | (Common & { kind: "meeting"; title: string; startAt: number; outcome?: string; version?: number });
 export type LedgerActivity = Exclude<Activity, ModuleActivity>;
 
@@ -53,8 +53,10 @@ export function activityOf(object: ActivityObject, row: ListRow): LedgerActivity
       return { ...common, kind: "note", at: row.createdAt, body: text(v.body) ?? row.title };
     case "task":
       return { ...common, kind: "task", at: row.createdAt, subject: text(v.subject) ?? row.title, dueDate: text(v.dueDate), status: text(v.status), version: row.version };
-    case "call":
-      return { ...common, kind: "call", at: time(v.callAt) ?? row.createdAt, subject: text(v.subject), outcome: text(v.outcome) };
+    case "call": {
+      const notes = text(v.notes);
+      return { ...common, kind: "call", at: time(v.callAt) ?? row.createdAt, subject: text(v.subject), outcome: text(v.outcome), ...(notes ? { notes } : {}) };
+    }
     case "meeting": {
       const startAt = time(v.startAt) ?? row.createdAt;
       const outcome = text(v.outcome);
@@ -72,7 +74,7 @@ export type LookupTargets = Record<string, string[]>;
 const activityFields: Record<ActivityObject, string[]> = {
   note: ["body"],
   task: ["subject", "dueDate", "status"],
-  call: ["callAt", "subject", "outcome"],
+  call: ["callAt", "subject", "outcome", "notes"],
   meeting: ["startAt", "title", "outcome"],
 };
 

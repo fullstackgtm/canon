@@ -205,6 +205,7 @@ export const updateCrmCounts = internalMutation({
       openDeals: v.number(),
       openPipeline: v.number(), // cents
       wonRevenue: v.number(), // cents
+      currency: v.string(), // of the two above
       unownedDeals: v.optional(v.number()),
     }),
   },

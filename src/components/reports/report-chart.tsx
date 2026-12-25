@@ -357,7 +357,7 @@ function Pie({ p, onPick }: { p: Presented; onPick?: ChartPick }) {
  * The series a column, line or area chart draws: with one key and several values, one series per value (each on its
  * axis, a column chart's value as bars or a line); else the first value split by the second key, as `shapeOf`.
  */
-function cartesianShape(p: Presented, kind: "column" | "line" | "area", display: ChartDisplay | undefined, colors: readonly string[] = SERIES): Shape {
+function cartesianShape(p: Presented, kind: "column" | "line" | "area", display: ChartDisplay | undefined, stacked: boolean, colors: readonly string[] = SERIES): Shape {
   const own = kind === "area" ? "area" : kind === "line" ? "line" : "bar";
   if (p.keyLabels.length < 2 && p.measureLabels.length > 1) {
     return {
@@ -368,7 +368,7 @@ function cartesianShape(p: Presented, kind: "column" | "line" | "area", display:
       })),
     };
   }
-  const base = shapeOf(p, SERIES_MAX, display?.stacked === true, colors);
+  const base = shapeOf(p, SERIES_MAX, stacked, colors);
   return { ...base, series: base.series.map((x) => ({ ...x, measure: 0, axis: "left" as const, type: own })) };
 }
 
@@ -568,13 +568,17 @@ const pickable = (s: Series) => s.label !== "Other" || s.key !== undefined;
  * itself; `seriesStyle` colors and orders a split's series; `maxBarWidth` caps a column's width; `tightAxis` ends the
  * value axis at the first nice tick above the data.
  */
-export function ReportChart({ p, kind, onPick, display, tone, height, caption = true, seriesStyle, maxBarWidth, tightAxis }: {
+export function ReportChart({ p, kind: asked, onPick, display, tone, height, caption = true, seriesStyle, maxBarWidth, tightAxis }: {
   p: Presented; kind: ChartKind; onPick?: ChartPick; display?: ChartDisplay; tone?: Tone; height?: number; caption?: boolean; seriesStyle?: SeriesStyle; maxBarWidth?: number; tightAxis?: boolean;
 }) {
   const colors = PALETTES[display?.palette ?? "canon"];
+  // Marks that hold several currencies are never put on top of each other: one key draws every measure, two the first's split.
+  const apart = p.mixed !== undefined && p.mixed.key !== 0 && (p.keyLabels.length < 2 ? p.mixed.measures.some(Boolean) : p.mixed.measures[0]);
+  const kind = asked === "bar" && p.keyLabels.length > 1 && apart ? "column" : asked;
+  const stacked = display?.stacked === true && !apart;
   const look: Look = { colors, labels: display?.labels, legend: display?.legend ?? "top", grid: display?.grid !== false, tone, height, maxBar: maxBarWidth, tight: tightAxis };
   const shape = useMemo(() => styled(toned(shapeOf(p, SERIES_MAX, kind === "bar", colors), tone), seriesStyle), [p, kind, colors, tone, seriesStyle]);
-  const cartesian = useMemo(() => (kind === "column" || kind === "area" || (kind === "line" && (p.measureLabels.length > 1 || display?.axes?.includes("right"))) ? styled(toned(cartesianShape(p, kind, display, colors), kind === "column" ? tone : undefined), seriesStyle) : null), [p, kind, display, colors, tone, seriesStyle]);
+  const cartesian = useMemo(() => (kind === "column" || kind === "area" || (kind === "line" && (p.measureLabels.length > 1 || display?.axes?.includes("right"))) ? styled(toned(cartesianShape(p, kind, display, stacked, colors), kind === "column" ? tone : undefined), seriesStyle) : null), [p, kind, display, stacked, colors, tone, seriesStyle]);
   let body: ReactNode = null;
   if (p.rows === 0 && kind !== "number") {
     body = <p className="text-sm text-muted-foreground">No records match this report yet.</p>;
@@ -584,20 +588,22 @@ export function ReportChart({ p, kind, onPick, display, tone, height, caption = 
         <div className="text-xs text-muted-foreground">{p.measureLabels[0]}</div>
         <div className="mt-1 text-5xl font-semibold text-foreground" style={{ fontVariantNumeric: "proportional-nums" }}>{p.format(0, p.total[0])}</div>
         <div className="mt-1 text-xs text-muted-foreground">{p.rows.toLocaleString("en-US")} records</div>
+        {p.note && <div className="mt-1 text-xs text-muted-foreground">{p.note}</div>}
       </div>
     );
   } else if (kind !== "table" && !p.keyLabels.length) {
     body = <p className="text-sm text-muted-foreground">Group by a field to draw a chart.</p>;
-  } else if (cartesian) body = <Cartesian p={p} shape={cartesian} stacked={display?.stacked === true && kind !== "line"} onPick={onPick} />;
+  } else if (cartesian) body = <Cartesian p={p} shape={cartesian} stacked={stacked && kind !== "line"} onPick={onPick} />;
   else if (kind === "bar") body = <Bars p={p} shape={shape} onPick={onPick} />;
   else if (kind === "line") body = <Lines p={p} shape={shape} onPick={onPick} />;
-  else if (kind === "pie") body = p.additive ? <Pie p={p} onPick={onPick} /> : <p className="text-sm text-muted-foreground">A pie shows parts of a whole: measure a count or a sum to draw one.</p>;
+  else if (kind === "pie") body = p.additive ? <Pie p={p} onPick={onPick} /> : <p className="text-sm text-muted-foreground">{p.mixed?.measures[0] ? "Amounts in different currencies are not parts of one whole: measure a count to draw a pie." : "A pie shows parts of a whole: measure a count or a sum to draw one."}</p>;
   if (kind === "number" || kind === "table" || !p.keyLabels.length) return body;
   return (
     <LookCtx.Provider value={look}>
       <figure>
         {caption && <figcaption className="mb-3 text-xs text-muted-foreground">{cartesian && cartesian.series.length > 1 && p.keyLabels.length < 2 ? p.measureLabels.join(", ") : p.measureLabels[0]} by {p.keyLabels.join(" and ")}</figcaption>}
         {body}
+        {p.note && <p className="mt-2 text-xs text-muted-foreground">{p.note}</p>}
       </figure>
     </LookCtx.Provider>
   );

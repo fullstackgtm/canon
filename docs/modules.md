@@ -1006,7 +1006,8 @@ reclamation. This change does not add an orphan cleanup sweep.
   reads nothing (an empty list, or null) rather than refusing.
 - **Report reads**: `{ "report": { "collection", "rows"?, "columns"?, "values"?, "filter"? } }` is an aggregate over
   every doc of a reported collection the caller reads (see "Reports and charts"), from the record service: its
-  `groups` (`keys`, `values`), `total`, `rows`, `behind` and `truncated`, never the docs.
+  `groups` (`keys`, `values`), `total`, `rows`, `behind` and `truncated`, never the docs. A report over deal money
+  also has `money`: the currency it is in and the deals in other currencies it leaves out.
   `truncated: true` means the group limit cut the result short; refuse the calculation or show it as incomplete. So a wide status count needs no 5,000-doc
   read. Its `filter` is `[{ field, op, value? }]` over the doc's own dimensions (`eq`, `neq`, `in`, `gt`, `gte`, `lt`,
   `lte`, `empty`, `notEmpty`), its values from the call (constants, arguments, the caller, date conversions). It runs as

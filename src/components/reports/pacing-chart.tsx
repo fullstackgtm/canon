@@ -20,9 +20,10 @@ export function money(cents: number, currency: string): string {
     + (millions ? "M" : thousands ? "k" : "");
 }
 
-export function usePacingMoney() {
+/** `code`: what the pacing answer is in, when a source keeps one currency; else the workspace's. */
+export function usePacingMoney(code?: string | null) {
   const { currency } = useWorkspaceMoney();
-  return (cents: number) => money(cents, currency);
+  return (cents: number) => money(cents, code ?? currency);
 }
 
 export type ChartSeries = { id: string; label: string; color: string; period: Period; line: (number | null)[]; target: number | null; current: boolean };
@@ -50,10 +51,10 @@ function labelsAt(series: ChartSeries[], x: (d: number) => number, y: (v: number
  * Running totals by day of the period, one line per series, each target dashed: the current period's in muted ink,
  * or one per series in its colour when `perSeries` (up to four; past that the breakdown below carries them).
  */
-export function PacingChart({ series, shape, curve, perSeries, grain, today }: {
-  series: ChartSeries[]; shape: TargetShape; curve: (f: number) => number; perSeries: boolean; grain: Grain; today: number;
+export function PacingChart({ series, shape, curve, perSeries, grain, today, currency }: {
+  series: ChartSeries[]; shape: TargetShape; curve: (f: number) => number; perSeries: boolean; grain: Grain; today: number; currency?: string | null;
 }) {
-  const money = usePacingMoney();
+  const money = usePacingMoney(currency);
   const box = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(900);
   const [hover, setHover] = useState<number | null>(null);

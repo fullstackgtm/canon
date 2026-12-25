@@ -30,8 +30,9 @@ import { allowedValues, coerce, resolveObjectDef, STANDARD_OBJECTS } from "./lib
 import { dealCreateArgs } from "./lib/objects/createArgs";
 import { orgPipelines } from "./pipelines";
 import { currentPeriod } from "./targets";
-import { planDealCreate, withStageOutcome } from "./lib/pipelines";
-import { workspaceCurrency } from "./lib/workspaceCurrency";
+import { moneyIn, planDealCreate, withStageOutcome } from "./lib/pipelines";
+import { syncedPipeline, workspaceCurrency } from "./lib/workspaceCurrency";
+import { currencyCode } from "../modules/kernel/text";
 import { closeDeal, type Closing } from "./lib/dealClosing";
 import { localTime, zoneOf } from "./lib/timeZone";
 import type { AutomationMark } from "./lib/automations";
@@ -234,9 +235,9 @@ export const forCompanyScoped = action({
   },
 });
 
-function dealReadinessFromRows(deals: any[], callInsights: any[]) {
+function dealReadinessFromRows(deals: any[], callInsights: any[], currency: string) {
   const openDeals = deals.filter((deal) => !deal.isClosed);
-  const openPipeline = openDeals.reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
+  const openPipeline = moneyIn(currency, openDeals);
   const missingNextStep = openDeals.filter((deal) => !deal.nextStep).length;
   return {
     noun: "deal",
@@ -312,7 +313,7 @@ export const readiness = query({
       signals: {
         dealCount,
         openDealCount,
-        openPipeline: crmCounts?.openPipeline ?? openRecent.reduce((sum, deal) => sum + (deal.amount ?? 0), 0),
+        openPipeline: syncedPipeline(org) ?? moneyIn(currencyCode(org?.defaultCurrency), openRecent),
         // Sampled over the 100 most recent deals — a hygiene signal, not a census.
         missingNextStep,
         callInsightCount: callInsights.length,
@@ -338,7 +339,7 @@ export const context = query({
       ctx.db.query("callInsights").withIndex("by_orgId", (q) => q.eq("orgId", user.orgId)).take(1000),
     ]);
     return {
-      readiness: dealReadinessFromRows(deals, callInsights),
+      readiness: dealReadinessFromRows(deals, callInsights, await workspaceCurrency(ctx, user.orgId)),
       forecast: await modelSettings(ctx, user.orgId, "forecast.model"),
       quarter: await currentPeriod(ctx, user.orgId, "quarter"),
       deals: await withCommissions(ctx, access, deals),

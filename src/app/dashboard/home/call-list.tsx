@@ -14,9 +14,9 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { useClickPlan } from "@/lib/use-click-plan";
 import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
+import { useKeptCall } from "@/components/crm/call-form";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
-import { tomorrow } from "@/components/crm/signals-ui";
 import { Unanswered, UnansweredRow, useUnanswered, whoIsSilent } from "@/components/crm/unanswered";
 import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { PhoneLink } from "@/components/records/fields";
@@ -29,6 +29,7 @@ import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 import { ago, dayOf } from "@/lib/day-words";
 import { formatDealAmount } from "@/lib/deal-money";
+import { tomorrow } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
 import { YourAccounts, type YourAccountsState } from "./your-accounts";
 
@@ -77,7 +78,8 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enq
   const today = useLocalDay();
   const labels = useObjectLabels();
   const description = useQuery(api.objects.describe, { object, includeMethods: false });
-  const [all, setAll] = useState(false);
+  // A call half written up on a row further down is in sight again on coming back.
+  const [all, setAll] = useState(useKeptCall("call-list:", "unanswered:"));
   const held = useHeld<CallRow>();
   const { value: list, failed, load } = useProjectedRead<Calls>(useCallback((client) => client.action(api.callList.forHome, { today }), [today]));
   // A task finished or moved in My work above.
@@ -139,8 +141,8 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { enq
           </p>
           <ol className="divide-y divide-border border border-border">
             {replies.rows.map((row, i) => <ReplyRow key={row.contactId} row={row} place={i + 1} reload={replies.reload} />)}
-            {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} onCalendar={unanswered.hold(row, i)} />)}
-            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} noHistory={Boolean(notIn)} stage={row.stage && stageOf(row.stage)} onCalendar={held.hold(row, i)} />)}
+            {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} onBusy={unanswered.hold(row, i)} />)}
+            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} noHistory={Boolean(notIn)} stage={row.stage && stageOf(row.stage)} onBusy={held.hold(row, i)} />)}
           </ol>
           {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
@@ -170,7 +172,7 @@ function NobodyToCall({ from }: { from: NonNullable<Calls["startFrom"]> }) {
   );
 }
 
-function Row({ row, place, today, noHistory, stage, onCalendar }: { row: CallRow; place: number; today: string; noHistory: boolean; stage: string | null; onCalendar: (open: boolean) => void }) {
+function Row({ row, place, today, noHistory, stage, onBusy }: { row: CallRow; place: number; today: string; noHistory: boolean; stage: string | null; onBusy: (open: boolean) => void }) {
   const session = useViewerSession();
   const { plan } = useClickPlan();
   const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
@@ -204,7 +206,7 @@ function Row({ row, place, today, noHistory, stage, onCalendar }: { row: CallRow
             {late && <> · <span className="text-destructive">Close date passed {dayOf(row.closeDate!)}</span></>}
           </p>}
         <LogActivity targets={[{ object: row.object, id: row.id }, ...(row.company ? [{ object: "account", id: row.company.id }] : [])]}
-          onCalendar={onCalendar}
+          onBusy={onBusy}
           contacts={row.person && row.object === "deal" ? [{ id: row.person.id, fullName: row.person.name }] : []}
           composer={{ draftKey: `call-list:${row.id}`, controls: LOG, due: tomorrow, contactId: row.object === "deal" ? row.person?.id : undefined }} />
       </div>

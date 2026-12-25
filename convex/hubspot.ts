@@ -17,6 +17,7 @@ import { clearCrmCompany } from "./crmCompanies";
 import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
 import { workspaceCurrency } from "./lib/workspaceCurrency";
+import { moneyIn } from "./lib/pipelines";
 
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { NOT_WRITTEN, SYNC_STAMP_MS } from "./lib/syncUnchanged";
@@ -184,9 +185,10 @@ export const accountsByCrmIds = internalQuery({
  * With `sync`, also the deals that look gone from HubSpot (`gone`).
  */
 export const dealTotalsPage = internalQuery({
-  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), sync: v.optional(v.object({ fullSyncAt: v.number(), connectedAt: v.number() })) },
+  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), currency: v.optional(v.string()), sync: v.optional(v.object({ fullSyncAt: v.number(), connectedAt: v.number() })) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
+    const currency = args.currency ?? await workspaceCurrency(ctx, args.orgId);
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
     const gone: string[] = [];
     for (const deal of page.page) {
@@ -197,12 +199,12 @@ export const dealTotalsPage = internalQuery({
       totals.deals++;
       if (!said.isClosed) {
         totals.openDeals++;
-        totals.openPipeline += said.amount ?? 0;
+        totals.openPipeline += moneyIn(currency, [{ amount: said.amount, currency: deal.currency }]);
       }
-      if (said.isWon) totals.wonRevenue += said.amount ?? 0;
+      if (said.isWon) totals.wonRevenue += moneyIn(currency, [{ amount: said.amount, currency: deal.currency }]);
       if (!said.owned) totals.unownedDeals++;
     }
-    return { totals, gone, cursor: page.isDone ? null : page.continueCursor };
+    return { totals, currency, gone, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

@@ -80,7 +80,8 @@ import { callerClient, clientFor, requireCaller } from "./records";
 import { accountNamesFor, type RecordClient } from "./lib/recordClient";
 import { visibleIds } from "./lib/scopedRecordClient";
 import { readRecord, type RecordReadPorts } from "./lib/modules/recordReads";
-import { checkSpec, cleanName, REPORTS_MAX } from "./reports";
+import { checkSpec, cleanName, moneyClient, REPORTS_MAX } from "./reports";
+import { joinScopes, type MoneyResponse } from "./lib/reports/oneCurrency";
 import { scopeOwners } from "./lib/reportScope";
 import { checkTiles, cleanDashboardName, DASHBOARDS_MAX, tile as dashboardTile } from "./lib/dashboardRules";
 import { can } from "./lib/capabilities";
@@ -96,7 +97,7 @@ import { canonReportRequest, type CanonReportRequest } from "./lib/modules/recor
 import { everyRecordSource } from "./lib/modules/recordSources";
 import { listedDef } from "./savedViews";
 import { reportsBehind, retryFailed, REPORT_JOB } from "./lib/modules/jobs";
-import { rosterOf, fyStartOf, inWorkspaceCurrency } from "./targets";
+import { rosterOf, fyStartOf } from "./targets";
 import { fiscalMonth, PACING_COMPARE_MAX } from "../modules/kernel/pacing";
 import { runPacing, type PacingResult, type PacingPlan, type PacingSource as RunPacingSource } from "./lib/reports/runPacing";
 import { pickCalls, transcriptOf, type Transcript } from "./lib/modules/transcripts";
@@ -817,7 +818,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   const reads = structuredClone(snap.reads);
   for (const [name, spec] of Object.entries(snap.reports ?? {})) {
     const run = await runReport(ctx, { module: a.module, spec });
-    reads[name] = { groups: run.groups.map((g) => ({ keys: g.keys, values: g.values })), total: run.total, rows: run.rows, behind: run.behind, truncated: run.truncated } satisfies ReportReadValue;
+    reads[name] = { groups: run.groups.map((g) => ({ keys: g.keys, values: g.values })), total: run.total, rows: run.rows, behind: run.behind, truncated: run.truncated, ...(run.money ? { money: run.money } : {}) } satisfies ReportReadValue;
   }
   for (const [name, spec] of Object.entries(snap.aggregates ?? {})) reads[name] = await runAggregate(ctx, { module: a.module, call: a.call, read: name, spec }, system);
   await readRecordsOf(ctx, snap, reads, system, who);
@@ -1898,9 +1899,10 @@ function checkReport(spec: ReportSpec, fields: ReportField[]) {
 /**
  * Groups keyed by a ref regrouped by the field of what each ref names (`deal` → its stage): each group's key at a
  * joined position replaced by that value (null when the caller can't see what it names), and groups that now share
- * their keys merged, their counts and sums added, their mins and maxes kept. Subtotals come again from the groups.
+ * their keys merged, their counts and sums added, their mins and maxes kept. Subtotals come again from the groups,
+ * but for money the groups hold in different currencies.
  */
-export function regroup(res: AggregateResponse, measures: ReportSpec["measures"], positions: readonly number[], valueOf: (at: number, id: string) => string | number | boolean | null): AggregateResponse {
+export function regroup(res: MoneyResponse, measures: ReportSpec["measures"], positions: readonly number[], valueOf: (at: number, id: string) => string | number | boolean | null): MoneyResponse {
   const merge = (groups: AggregateResponse["groups"], width: number, remap: boolean) => {
     const out = new Map<string, { keys: (string | number | boolean | null)[]; values: (number | null)[] }>();
     for (const g of groups) {
@@ -1929,7 +1931,10 @@ export function regroup(res: AggregateResponse, measures: ReportSpec["measures"]
     return 0;
   };
   const groups = merge(res.groups, res.groups[0]?.keys.length ?? 0, true).sort(order);
-  return { ...res, groups, subtotals: res.subtotals.length ? merge(groups, (groups[0]?.keys.length ?? 1) - 1, false).sort(order) : [] };
+  const width = (groups[0]?.keys.length ?? 1) - 1;
+  const spans = res.money?.key === width;
+  const subtotals = (res.subtotals.length ? merge(groups, width, false).sort(order) : []).map((g) => (spans ? { ...g, values: g.values.map((v, i) => (res.total[i] === null ? null : v)) } : g));
+  return { ...res, groups, subtotals };
 }
 
 /** A saved report of the module the caller may read: theirs, or one shared with the workspace. */
@@ -2010,11 +2015,11 @@ async function checkRecordReport(ctx: QueryCtx, orgId: Id<"organizations">, obje
  * A report over Canon's records: Canon's own report (convex/reports.ts run), through the caller's record client, so it
  * counts only the records their role sees (CP14) and refuses a field it hides.
  */
-async function canonAggregate(ctx: ActionCtx, orgId: string, object: string, title: string, request: CanonReportRequest): Promise<AggregateResponse> {
+async function canonAggregate(ctx: ActionCtx, orgId: string, object: string, title: string, request: CanonReportRequest): Promise<MoneyResponse> {
   const caller = await requireCaller(ctx, { read: true });
   if (caller.orgId !== orgId) throw new ConvexError("You can't read that.");
   try {
-    return await callerClient(ctx, caller).aggregate(orgId, object, request);
+    return await (await moneyClient(ctx, caller)).aggregate(orgId, object, request);
   } catch (e) {
     if (e instanceof ListRequestError) throw new ConvexError(`That report doesn't fit ${title}: ${e.message}.`);
     throw e;
@@ -2134,7 +2139,7 @@ async function recordValues(ctx: ActionCtx, to: RecordRefTo, ids: readonly strin
 }
 
 /** A report answered: its spec, its fields (a ref's keys with the labels the caller may read), and whether docs are still on their way. */
-export type ReportRun = AggregateResponse & { spec: ReportSpec; fields: ReportField[]; behind: boolean; ms: number };
+export type ReportRun = MoneyResponse & { spec: ReportSpec; fields: ReportField[]; behind: boolean; ms: number };
 
 /**
  * Run a report as the caller: the one way a module report reads (tests/moduleSurfaces.test.ts). Its scope comes
@@ -2156,7 +2161,7 @@ async function runReport(ctx: ActionCtx, a: { module: string; spec?: ReportSpec;
   // A joined dimension is asked for by its ref, then regrouped by what each ref names.
   const base = baseOf(spec, fields);
   const empty: AggregateResponse = { groups: [], subtotals: [], total: spec.measures.map((m) => (m.fn === "count" ? 0 : null)), rows: 0, truncated: false, projectedThrough: {} };
-  let res = plan.none ? empty
+  let res: MoneyResponse = plan.none ? empty
     : plan.canon ? await canonAggregate(ctx, plan.orgId, plan.canon.object, plan.canon.title, plan.canon.request)
     : spec.object === "canon.deals" ? await canonAggregate(ctx, plan.orgId, "deal", "Deals", dealsRequest(base.spec))
     : spec.object === "canon.stageHistory" ? await stageHistoryAggregate(ctx, plan.orgId, base.spec, fields)
@@ -2260,11 +2265,8 @@ export const pacing = action({
     const source = context.sources.find((s) => s.id === a.source);
     if (!source) throw new ConvexError("This pacing source is not available to you.");
     const caller = await requireCaller(ctx, { read: true });
-    const own = source.filter ?? [];
-    // As core Reports does (reportPacing.ts), unless the source or the caller chooses the currency.
-    const unit = source.object === "deal" && source.amount === "amount" ? await inWorkspaceCurrency(ctx, caller, { split: a.split, filter: [...own, ...a.filter] }) : [];
-    const spec: RunPacingSource = { object: source.object, date: source.date, dateType: source.dateType, amount: source.amount, filter: [...unit, ...own] };
-    return runPacing(callerClient(ctx, caller), caller.orgId, spec, a, context.fyStart, context.roster);
+    const spec: RunPacingSource = { object: source.object, date: source.date, dateType: source.dateType, amount: source.amount, filter: [...(source.filter ?? [])] };
+    return runPacing(await moneyClient(ctx, caller), caller.orgId, spec, a, context.fyStart, context.roster);
   },
 });
 
@@ -2306,7 +2308,8 @@ async function runMetrics(ctx: ActionCtx, a: { module: string; spec?: ReportSpec
   if (!spec || !needsSplit(spec)) return runReport(ctx, a);
   const { parts, refs } = partsOf(spec);
   const runs = await Promise.all(parts.map((p) => runReport(ctx, { module: a.module, spec: p })));
-  return { ...joinParts(spec, refs, runs), spec, fields: runs[0].fields, behind: runs.some((r) => r.behind), ms: Math.max(...runs.map((r) => r.ms)) };
+  const money = joinScopes(runs.map((r) => r.money));
+  return { ...joinParts(spec, refs, runs), ...(money ? { money } : {}), spec, fields: runs[0].fields, behind: runs.some((r) => r.behind), ms: Math.max(...runs.map((r) => r.ms)) };
 }
 
 /** The saved versions of a report component: the caller's, and the ones shared with the workspace, by name. */

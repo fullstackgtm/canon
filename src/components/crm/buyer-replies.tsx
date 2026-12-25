@@ -16,12 +16,12 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { ViewerClient } from "@/lib/viewer-session";
+import { tomorrow } from "@/lib/my-tasks";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
-import { tomorrow } from "./signals-ui";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
 /** What a listed buyer's row logs. */

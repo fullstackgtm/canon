@@ -8,8 +8,8 @@
 import { ConvexError, v } from "convex/values";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { callerClient, requireCaller } from "./records";
-import { inWorkspaceCurrency } from "./targets";
+import { requireCaller } from "./records";
+import { moneyClient } from "./reports";
 import { listFilter } from "../modules/kernel/reportValidators";
 import type { Id } from "./_generated/dataModel";
 
@@ -30,15 +30,14 @@ export const run = action({
   handler: async (ctx, args): Promise<PacingResult> => {
     const caller = await requireCaller(ctx, { read: true });
     if (args.filter.some((f) => ["closeDate", "createdAt", "isWon"].includes(f.field))) throw new ConvexError("Pacing sets the dates and won deals itself; filter on other fields");
-    const [fyStart, roster, unit] = await Promise.all([
+    const [fyStart, roster] = await Promise.all([
       ctx.runQuery(internal.targets.fyStart, { orgId: caller.orgId as Id<"organizations"> }),
       ctx.runQuery(internal.targets.callerRoster, {}),
-      inWorkspaceCurrency(ctx, caller, args),
     ]);
-    return runPacing(callerClient(ctx, caller), caller.orgId, {
+    return runPacing(await moneyClient(ctx, caller), caller.orgId, {
       object: "deal", date: args.measure === "booked" ? "closeDate" : "createdAt",
       dateType: args.measure === "booked" ? "date" : "datetime", amount: "amount",
-      filter: [...unit, ...(args.measure === "booked" ? [{ field: "isWon", op: "eq" as const, value: true }] : [])],
+      filter: args.measure === "booked" ? [{ field: "isWon", op: "eq", value: true }] : [],
     }, args, fyStart, roster);
   },
 });

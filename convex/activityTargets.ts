@@ -103,18 +103,16 @@ export async function logAsCaller(ctx: MutationCtx, user: Doc<"users">, { idempo
   return createOnce(ctx, { orgId: user.orgId, userId: user._id }, idempotencyKey, { op: "activities.log", ...args }, () => logAsUser(ctx, user, args, admitted, scope), createdOrProposed);
 }
 
-/** What the log form always sends and an agent leaves out: an activity is its author's, and a call without a time was just made. */
-function withDefaults(user: Doc<"users">, access: Access, { object, values }: LogInput): Record<string, unknown> {
-  const defaults: Record<string, unknown> = { ownerId: user._id, ...(object === "call" ? { callAt: Date.now() } : {}) };
-  return { ...Object.fromEntries(Object.entries(defaults).filter(([field]) => fieldLevel(access, object, field) === "editable")), ...values };
-}
+/** A call without a time was just made. */
+const withDefaults = (access: Access, { object, values }: LogInput): Record<string, unknown> =>
+  (object === "call" && fieldLevel(access, object, "callAt") === "editable" ? { callAt: Date.now(), ...values } : values);
 
 async function logAsUser(ctx: MutationCtx, user: Doc<"users">, input: LogInput, admitted: ReadonlySet<string>, scope?: RuleScope) {
   {
     // Every record the activity is about must be one the caller sees; a hidden one reads as missing (CP14).
     const access = scope?.access ?? await accessFor(ctx, user);
     // A rule logs for no one in particular.
-    const args = scope?.automation ? input : { ...input, values: withDefaults(user, access, input) };
+    const args = scope?.automation ? input : { ...input, values: withDefaults(access, input) };
     await requireWritable(ctx, user, access, args.object, "create", undefined, args.values);
     const judge = sightJudge(ctx, [access], admitted);
     if (args.targets.some((t) => !isStandardTarget(t.object) && !isCustomObjectName(t.object))) throw new ConvexError("Unsupported activity target");
@@ -143,9 +141,12 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, input: LogInput, 
     const lookups: Record<string, string> = {};
     for (const t of [...targets].reverse()) {
       const lookup = isStandardTarget(t.object) && lookupOf[t.object];
-      if (lookup) lookups[lookup] = t.id;
+      // One the role can't set stays empty; the edge says what the activity is about.
+      if (lookup && fieldLevel(access, args.object, lookup) === "editable") lookups[lookup] = t.id;
     }
-    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
+    // An activity is its author's unless they say otherwise, also for a role that can't pick an owner: it would be nobody's, and out of their own sight.
+    const owned = scope?.automation ? {} : { ownerId: user._id };
+    const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...owned, ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
     if (result.status === "applied" || result.status === "proposed") await attachTargets(ctx, user, result.streamId, targets.map((t) => t.id));
     const { startAt, outcome } = args.values;
     const people = targets.filter((t) => t.object === "contact").map((t) => t.id);
@@ -231,7 +232,7 @@ const activityCommon = {
 const activity = v.union(
   v.object({ ...activityCommon, kind: v.literal("note"), body: v.string() }),
   v.object({ ...activityCommon, kind: v.literal("task"), subject: v.string(), dueDate: nullableString, status: nullableString, version: v.optional(v.number()) }),
-  v.object({ ...activityCommon, kind: v.literal("call"), subject: nullableString, outcome: nullableString }),
+  v.object({ ...activityCommon, kind: v.literal("call"), subject: nullableString, outcome: nullableString, notes: v.optional(v.string()) }),
   v.object({ ...activityCommon, kind: v.literal("meeting"), title: v.string(), startAt: v.number(), outcome: v.optional(v.string()), version: v.optional(v.number()) }),
   v.object({ ...activityCommon, kind: v.literal("module"), activityKind: v.string(), subject: v.string(), status: nullableString, dueDate: nullableString, date: v.optional(v.string()),
     source: v.object({ moduleId: v.string(), collection: v.string(), key: v.string(), href: v.string() }) }),

@@ -8,17 +8,19 @@
 import { legacyReportSpec, moduleReportSpec, reportsLegacyState, REPORTS_MODULE } from "./lib/reports/legacy";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { action, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { callerClient } from "./records";
 import type { RecordClient } from "./lib/recordClient";
-import type { Access } from "./lib/access";
+import { CURRENCY_FIELD, oneCurrency, type MoneyClient, type MoneyResponse } from "./lib/reports/oneCurrency";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
+import { hiddenFields, type Access } from "./lib/access";
 import { accessFor } from "./permissions";
 import { asListError } from "./objects";
 import { listedDef } from "./savedViews";
-import { activityReportDef, compileAggregateRequest, relationsOf, type AggregateResponse } from "./lib/objects/reportSpec";
+import { activityReportDef, compileAggregateRequest, relationsOf } from "./lib/objects/reportSpec";
 import { ACTIVITY_OBJECT } from "../modules/kernel/reportLanguage";
 import { ListRequestError } from "./lib/objects/listSpec";
 import { plainMeasures, plainSpec } from "./lib/objects/metricSplit";
@@ -153,6 +155,24 @@ async function specFor(ctx: QueryCtx, user: Doc<"users">, item: { spec?: ReportS
 /** A report counts only the records the caller's role sees (CP14), whoever saved it. */
 const callerOf = async (ctx: QueryCtx, user: Doc<"users">) => ({ orgId: user.orgId as string, access: await accessFor(ctx, user) });
 
+/** How the workspace's deal money is measured (lib/reports/oneCurrency.ts), but for what the caller's role hides. */
+export const dealMoney = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }) => {
+    const def = await listedDef(ctx, orgId, "deal");
+    return {
+      currency: await workspaceCurrency(ctx, orgId),
+      fields: def.fields.filter((f) => f.type === "currency" || (f.type === "formula" && f.returns === "currency")).map((f) => f.apiName),
+    };
+  },
+});
+
+/** The caller's record client, its deal money in one currency: every total of deals a report or a target reads. */
+export async function moneyClient(ctx: ActionCtx, caller: { orgId: string; access: Access }): Promise<MoneyClient> {
+  const { currency, fields }: { currency: string; fields: string[] } = await ctx.runQuery(internal.reports.dealMoney, { orgId: caller.orgId as Id<"organizations"> });
+  return oneCurrency(callerClient(ctx, caller), { currency, isMoney: (f) => fields.includes(f), hidden: hiddenFields(caller.access, "deal").includes(CURRENCY_FIELD) });
+}
+
 /** The caller's org and the spec to run: the one given, checked, or a saved report the caller can see. */
 export const runContext = internalQuery({
   args: { spec: v.optional(reportSpec), reportId: v.optional(v.id("reports")) },
@@ -172,9 +192,10 @@ export const runContext = internalQuery({
  */
 export const run = action({
   args: { spec: v.optional(reportSpec), reportId: v.optional(v.id("reports")) },
-  handler: async (ctx, args): Promise<AggregateResponse & { spec: ReportSpec }> => {
+  handler: async (ctx, args): Promise<MoneyResponse & { spec: ReportSpec }> => {
     const { caller, spec } = await ctx.runQuery(internal.reports.runContext, args);
-    const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, spec.object, { filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) }));
+    const client = await moneyClient(ctx, caller);
+    const res = await asListError(() => client.aggregate(caller.orgId, spec.object, { filter: spec.filter, groupBy: spec.groupBy, measures: plainMeasures(spec.measures) }));
     return { ...res, spec };
   },
 });
@@ -186,7 +207,7 @@ const AGGREGATE_BATCH_MAX = 20;
 const batchItem = v.object({ reportId: v.optional(v.id("reports")), spec: v.optional(reportSpec) });
 
 export type BatchSpec = { ok: true; spec: ReportSpec } | { ok: false; error: string };
-export type BatchResult = { ok: true; result: AggregateResponse & { spec: ReportSpec } } | { ok: false; error: string };
+export type BatchResult = { ok: true; result: MoneyResponse & { spec: ReportSpec } } | { ok: false; error: string };
 
 /** The message a person reads for a report that cannot run; anything else is a failure of the whole batch. */
 function tileError(e: unknown): string | null {
@@ -270,6 +291,6 @@ export const runBatch = action({
     if (args.items.length > RUN_BATCH_MAX) throw new ConvexError(`At most ${RUN_BATCH_MAX} reports in one batch`);
     if (!args.items.length) return [];
     const { caller, specs }: { caller: { orgId: string; access: Access }; specs: BatchSpec[] } = await ctx.runQuery(internal.reports.runBatchContext, args);
-    return runBatchSpecs(callerClient(ctx, caller), caller.orgId, specs);
+    return runBatchSpecs(await moneyClient(ctx, caller), caller.orgId, specs);
   },
 });

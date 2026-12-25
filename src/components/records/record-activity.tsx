@@ -15,7 +15,7 @@ import type { Context } from "../../../recipes/conditions";
 import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, activityTimeline, type ActivityItem } from "../../../recipes/recordActivity";
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";
 import { EmailExtras, useDealEmails } from "@/components/crm/email-extras";
-import { receivedAs, useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
+import { CallNotes, receivedAs, useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -73,7 +73,7 @@ function ActivityEntry({ item, outcome }: { item: ActivityItem; outcome?: DealEm
   if (item.kind === "module") return <Link href={item.source.href} className="record-link font-medium hover:underline">{item.subject}</Link>;
   const label = ACTIVITY_LABELS[item.kind];
   const title = item.kind === "note" ? entry === item.id ? label : item.body : item.kind === "meeting" ? item.title : item.subject;
-  return <FoundActivity id={item.id} kind={item.kind}><RecordLink object={item.kind} id={item.id} className="line-clamp-3 record-link font-medium hover:underline">{title || label}</RecordLink></FoundActivity>;
+  return <FoundActivity id={item.id} kind={item.kind}><RecordLink object={item.kind} id={item.id} className="line-clamp-3 record-link font-medium hover:underline">{title || label}</RecordLink>{item.kind === "call" && <CallNotes call={item} />}</FoundActivity>;
 }
 
 function activityDetail(item: ActivityItem): string | null {

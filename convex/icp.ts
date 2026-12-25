@@ -13,6 +13,8 @@ import { internal } from "./_generated/api";
 import { requireCap } from "./lib";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { unrestrictedUser } from "./permissions";
+import { companyMoney, type DealFields } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import type { Doc, Id } from "./_generated/dataModel";
 
 function icpReadinessFromRows(profiles: any[], scores: any[], accounts: any[]) {
@@ -590,7 +592,7 @@ export const requireStrategyEditor = internalQuery({
     const user = await unrestrictedUser(ctx);
     if (!user) throw new ConvexError("Not authenticated");
     if (!can(user, "strategy.edit")) throw new ConvexError(refusal("strategy.edit"));
-    return { userId: user._id, orgId: user.orgId };
+    return { userId: user._id, orgId: user.orgId, currency: await workspaceCurrency(ctx, user.orgId) };
   },
 });
 
@@ -710,6 +712,7 @@ export const dealPageInternal = internalQuery({
         accountId: deal.accountId ?? null,
         amount: deal.amount ?? 0,
         arr: deal.arr ?? null,
+        currency: deal.currency,
         isWon: deal.isWon,
         isClosed: deal.isClosed,
       })),
@@ -810,7 +813,7 @@ export const generateFromCrm = action({
     scored: number;
     totalScored: number;
   }> => {
-    const auth: { userId: Id<"users">; orgId: Id<"organizations"> } =
+    const auth: { userId: Id<"users">; orgId: Id<"organizations">; currency: string } =
       await ctx.runQuery(internal.icp.requireStrategyEditor, {});
     const profile: Doc<"icpProfiles"> = await ctx.runMutation(
       internal.icp.ensureDefaultProfileInternal,
@@ -852,10 +855,7 @@ export const generateFromCrm = action({
       }
     }
 
-    const dealMetricsByAccount = new Map<
-      Id<"crmAccounts">,
-      Omit<AccountMetrics, "contactCount">
-    >();
+    const dealsByAccount = new Map<Id<"crmAccounts">, { won: DealFields[]; open: DealFields[] }>();
     {
       let cursor: string | null = null;
       for (;;) {
@@ -864,6 +864,7 @@ export const generateFromCrm = action({
             accountId: Id<"crmAccounts"> | null;
             amount: number;
             arr: number | null;
+            currency: string;
             isWon: boolean;
             isClosed: boolean;
           }[];
@@ -875,24 +876,18 @@ export const generateFromCrm = action({
         });
         for (const deal of result.page) {
           if (!deal.accountId) continue;
-          const current = dealMetricsByAccount.get(deal.accountId) ?? {
-            openPipeline: 0,
-            wonRevenue: 0,
-            openDeals: 0,
-          };
-          if (deal.isWon) {
-            current.wonRevenue += deal.arr ?? deal.amount ?? 0;
-          }
-          if (!deal.isClosed) {
-            current.openPipeline += deal.amount ?? 0;
-            current.openDeals += 1;
-          }
-          dealMetricsByAccount.set(deal.accountId, current);
+          const current = dealsByAccount.get(deal.accountId) ?? { won: [], open: [] };
+          if (deal.isWon) current.won.push({ amount: deal.arr ?? deal.amount, currency: deal.currency });
+          if (!deal.isClosed) current.open.push({ amount: deal.amount, currency: deal.currency });
+          dealsByAccount.set(deal.accountId, current);
         }
         if (result.isDone) break;
         cursor = result.continueCursor;
       }
     }
+
+    const dealMetricsByAccount = new Map([...dealsByAccount].map(([id, { won, open }]): [Id<"crmAccounts">, Omit<AccountMetrics, "contactCount">] =>
+      [id, { openPipeline: companyMoney(open, auth.currency), wonRevenue: companyMoney(won, auth.currency), openDeals: open.length }]));
 
     // Phase B: page through ALL accounts and score each page in its own
     // bounded mutation.

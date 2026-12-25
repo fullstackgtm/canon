@@ -123,7 +123,7 @@ function shared(p: Presented, shares: readonly boolean[] | undefined): Presented
 function leadPaired(p: Presented): Presented {
   if (p.keyLabels.length !== 3) return p;
   const pair = (g: Presented["groups"][number]) => ({ keys: [JSON.stringify(g.keys.slice(0, 2)), ...g.keys.slice(2)], labels: [g.labels.slice(0, 2).join(" · "), ...g.labels.slice(2)], values: g.values });
-  return { ...p, keyLabels: [p.keyLabels.slice(0, 2).join(" · "), p.keyLabels[2]], groups: p.groups.map(pair), subtotals: p.subtotals.map(pair) };
+  return { ...p, ...(p.mixed ? { mixed: { ...p.mixed, key: p.mixed.key > 0 ? p.mixed.key - 1 : p.mixed.key } } : {}), keyLabels: [p.keyLabels.slice(0, 2).join(" · "), p.keyLabels[2]], groups: p.groups.map(pair), subtotals: p.subtotals.map(pair) };
 }
 
 /** Run a report whenever its spec changes. A failed or initializing projection has no displayed counts. */
@@ -194,9 +194,9 @@ function PivotTable({ p: shown, fns, rowNumbers, heatmap }: { p: Presented; fns:
   for (const g of p.groups) { const k = JSON.stringify(g.keys[1]); if (!cols.some((c) => c.k === k)) cols.push({ k, label: g.labels[1] }); }
   const cell = (values: readonly (number | null)[] | undefined) => (values ? values.map((v, i) => <div key={i} className={i ? "text-xs text-muted-foreground" : ""}>{p.format(i, v)}</div>) : <span className="text-muted-foreground">-</span>);
   const tint = (values: readonly (number | null)[] | undefined) => (span && values ? { background: `rgb(46 130 89 / ${heat(values[0], span.min, span.max)})` } : undefined);
-  // A column's total adds up only a count or a sum; an average, min or max of groups isn't the column's, so none shows.
+  // A column's total adds up only a count or a sum in one currency; an average, min or max of groups isn't the column's, so none shows.
   const columnTotal = (k: string) => p.measureFns.map((fn, i) => {
-    if (fn !== "count" && fn !== "sum") return null;
+    if ((fn !== "count" && fn !== "sum") || (p.mixed?.measures[i] && p.mixed.key !== 1)) return null;
     return p.groups.filter((g) => JSON.stringify(g.keys[1]) === k).map((g) => g.values[i]).reduce<number | null>((s, v) => (v === null ? s : (s ?? 0) + v), null);
   });
   const at = (k0: string, k: string) => p.groups.find((g) => JSON.stringify(g.keys[0]) === k0 && JSON.stringify(g.keys[1]) === k)?.values;
@@ -247,6 +247,7 @@ function PivotTable({ p: shown, fns, rowNumbers, heatmap }: { p: Presented; fns:
         </tbody>
       </table>
       <p className="px-3 pt-2 text-xs text-muted-foreground">{p.measureLabels.join(" · ")}{p.truncated ? " (showing top groups). The totals count every doc." : ""}</p>
+      {p.note && <p className="px-3 pt-2 text-xs text-muted-foreground">{p.note}</p>}
     </div>
   );
 }
@@ -597,7 +598,7 @@ export function ModuleReport({ n, env }: { n: Of<"report">; env: ReportEnv }) {
                   })}
                 </div>
               )}
-              {spec.chart !== "table" && chartP && !fit.why[spec.chart] && <div className="rounded-lg border border-border/70 bg-background p-4"><ReportChart p={chartP} kind={spec.chart} display={spec.display} onPick={drillPick} tone={tone} /></div>}
+              {spec.chart !== "table" && chartP && !fit.why[spec.chart] && <div className="rounded-lg border border-border/70 bg-background p-4"><ReportChart p={{ ...chartP, note: undefined }} kind={spec.chart} display={spec.display} onPick={drillPick} tone={tone} /></div>}
               <div className="rounded-lg border border-border/70 bg-background">
                 {p.keyLabels.length === 2 ? <PivotTable p={sorted} fns={(result?.spec ?? spec).measures.map((m) => m.fn)} rowNumbers={display.rowNumbers} heatmap={display.heatmap} />
                   : <ReportTable p={sorted} sort={sort} onSort={(col) => setSort((s) => nextSort(s, col, col < p.keyLabels.length ? "asc" : "desc"))} rowNumbers={display.rowNumbers} heatmap={display.heatmap} />}

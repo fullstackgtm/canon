@@ -1,32 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useQuery } from "convex/react";
 import { CalendarPlus, Check, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
-import type { HomeMeeting, HomeMeetings, MeetingDeal } from "../../../../convex/meetings";
-import { useDealStages } from "@/components/crm/deal-stages";
-import { LogActivity } from "@/components/crm/log-activity";
+import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
+import { DealNext } from "@/components/crm/what-next";
+import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
-import { NewDeal } from "@/components/crm/new-deal";
-import { tomorrow } from "@/components/crm/signals-ui";
-import { announceDealStage, announceRecordsSaved, RecordLink } from "@/components/records/record-context";
+import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 import { useTaskWrite } from "@/components/tasks/use-task-write";
-import { SelectField } from "@/components/ui/select";
 import { formatRelativeTime } from "@/lib/background-activity";
-import { localDay } from "@/lib/my-tasks";
+import { localDay, tomorrow } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import type { ViewerClient } from "@/lib/viewer-session";
 
 /** Meetings shown ahead before "Show more"; today's all show. */
 const FIRST = 3;
-const NEXT = [{ kind: "task", label: "Follow up", disabled: false }, { kind: "meeting", label: "Plan next meeting", disabled: false }, { kind: "note", label: "Add note", disabled: false }] as const;
 
 const read = (client: ViewerClient): Promise<HomeMeetings | null> => client.action(api.meetings.forHome, {});
 
@@ -203,56 +198,10 @@ function Answered({ answer: { meeting, went, version, movedTo }, busy, onUndo, o
       </div>
       {movedTo ? <CalendarPanel moved meeting={{ ...meeting, ...movedTo, version }} /> : <>
         {went === "canceled" && <p className="text-muted-foreground">Canon has not told {person?.name ?? "anyone"}. If it is in your calendar, cancel it there too.</p>}
-        {went === "completed" && <DealNext meeting={meeting} />}
+        {went === "completed" && <DealNext {...{ person, company, deal }} />}
         <LogActivity targets={[...link("contact", person), ...link("account", company), ...link("deal", deal)]}
-          composer={{ draftKey: `meeting:${meeting.id}`, controls: NEXT, due: tomorrow }} />
+          composer={{ draftKey: `meeting:${meeting.id}`, controls: NEXT_STEPS, due: tomorrow }} />
       </>}
     </li>
-  );
-}
-
-/** The open deals the meeting can move on, else a new one. */
-function DealNext({ meeting: { person, company, deal } }: { meeting: HomeMeeting }) {
-  const [asked, setAsked] = useState(0);
-  const session = useViewerSession();
-  const [deals, setDeals] = useState<readonly MeetingDeal[] | null>(null);
-  const [object, id] = deal ? ["deal" as const, deal.id] : person ? ["contact" as const, person.id] : company ? ["account" as const, company.id] : [null, null];
-  useEffect(() => {
-    if (!object || !id) return;
-    let live = true;
-    void session.run((client) => client.action(api.meetings.about, { object, id }), (r) => { if (live) setDeals(r.deals); }, () => undefined);
-    return () => { live = false; };
-  }, [session, object, id, asked]);
-  if (object && !deals) return null;
-  return deals?.length ? <div className="grid gap-2">{deals.slice(0, 3).map((d) => <DealStage key={d.id} deal={d} />)}</div>
-    : <div><NewDeal person={person} company={company} onCreated={() => setAsked(asked + 1)} /></div>;
-}
-
-function DealStage({ deal }: { deal: MeetingDeal }) {
-  const session = useViewerSession();
-  const write = useTaskWrite();
-  // Read live: closing the deal here asks about it, and that can save it again or undo it (deal-closed.tsx).
-  const live = useQuery(api.objects.get, { streamId: deal.id as Id<"canonEntities"> });
-  const now = live ? { stage: typeof live.values.stage === "string" ? live.values.stage : null, version: live.version } : deal;
-  const [saving, setSaving] = useState(false);
-  const { options, labelOf, may } = useDealStages(now.stage);
-  const inStage = Boolean(now.stage) && options.length > 0;
-  function move(stage: string) {
-    setSaving(true);
-    void write({ object: "deal", streamId: deal.id as Id<"canonEntities">, expectedVersion: now.version, values: { stage } }, (r) => {
-      setSaving(false);
-      if (r.status === "invalid") void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
-      else if (r.status === "applied") {
-        announceRecordsSaved(session, [{ shard: r.shard, seq: r.seq }]);
-        announceDealStage(session, deal.id, r.version);
-        void viewerToast(session).success(`Moved ${deal.name} to ${labelOf(stage)}`);
-      } else void viewerToast(session).error(`${deal.name} changed elsewhere. Open it to move its stage.`);
-    }, (cause) => { setSaving(false); void viewerToast(session).error(getErrorMessage(cause)); });
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="min-w-0 break-words"><RecordLink object="deal" id={deal.id} className="underline">{deal.name}</RecordLink>{inStage && " is in"}</span>
-      {inStage && now.stage && <SelectField aria-label={`Stage of ${deal.name}`} value={now.stage} disabled={!may("stage") || saving} onValueChange={move} options={options} />}
-    </div>
   );
 }

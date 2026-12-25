@@ -1120,9 +1120,12 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   const sync = fullSyncAt !== undefined && baseline.connectedAt !== null ? { fullSyncAt, connectedAt: baseline.connectedAt } : undefined;
   const gone: string[] = [];
   let cursor: string | null = null;
+  // One currency for every page, whatever the workspace's becomes meanwhile.
+  let currency: string | undefined;
   do {
-    const page: { totals: typeof deals; gone: string[]; cursor: string | null } = await ctx.runQuery(internal.hubspot.dealTotalsPage, { orgId, cursor, ...(sync ? { sync } : {}) });
+    const page: { totals: typeof deals; currency: string; gone: string[]; cursor: string | null } = await ctx.runQuery(internal.hubspot.dealTotalsPage, { orgId, cursor, currency, ...(sync ? { sync } : {}) });
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
+    currency = page.currency;
     gone.push(...page.gone);
     cursor = page.cursor;
   } while (cursor);
@@ -1138,6 +1141,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
       accounts: state.base ? state.base.accounts + totals.accountsCreated : totals.accounts,
       contacts: state.base ? state.base.contacts + totals.contactsCreated : totals.contacts,
       ...deals,
+      currency: currency!,
     },
   });
   // A hygiene reading over the freshly synced rows builds the Home page's health trend. Scheduled (not awaited): a

@@ -24,6 +24,6 @@ export function ReportView() {
       <tbody>{result.rows.map((r, i) => <tr key={i}>{r.map((cell, j) => <td className="border-b p-2" key={j}>{cell}</td>)}</tr>)}</tbody>
       <tfoot><tr>{result.headers.length > result.total.length && <td className="p-2" colSpan={result.headers.length - result.total.length}>Total</td>}{result.total.map((cell, i) => <td className="p-2" key={i}>{cell}</td>)}</tr></tfoot>
     </table></div>
-    <p className="text-xs text-muted-foreground">Snapshot from publication or refresh.{result.truncated ? " Showing top groups; totals include all visible records." : ""}</p>
+    <p className="text-xs text-muted-foreground">Snapshot from publication or refresh.{result.truncated ? " Showing top groups; totals include all visible records." : ""}{result.note ? ` ${result.note}` : ""}</p>
   </main>;
 }

@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { syncedPipeline } from "./lib/workspaceCurrency";
 import { writtenRows } from "./lib/syncUnchanged";
 import { action, internalAction, internalMutation, mutation, query } from "./_generated/server";
 import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
@@ -1148,7 +1149,7 @@ async function aggregateReadiness(ctx: QueryCtx, args: OperationArgs = {}) {
     organization: () => ctx.runQuery(api.organizations.readiness, {}),
     user: () => ctx.runQuery(api.users.readiness, {}),
     integration: () => ctx.runQuery(api.integrations.readiness, {}),
-    account: () => derivedAccountReadiness(ctx, orgId, crmAccountCount, crmCounts),
+    account: () => derivedAccountReadiness(ctx, orgId, crmAccountCount, crmCounts, syncedPipeline(org)),
     deal: () => ctx.runQuery(api.deals.readiness, {}),
     call: () => ctx.runQuery(api.callIntelligence.readiness, {}),
     abm: () => derivedAbmReadiness(ctx, orgId, crmAccountCount),
@@ -1197,6 +1198,7 @@ async function derivedAccountReadiness(
   orgId: OrgIdArg,
   accountCount: number,
   crmCounts: CrmCountsArg,
+  openPipeline: number | null,
 ) {
   if (!orgId) {
     return {
@@ -1224,7 +1226,7 @@ async function derivedAccountReadiness(
       crmConnected: connected,
       accountCount,
       contactCount: crmCounts?.contacts ?? 0,
-      openPipeline: crmCounts?.openPipeline ?? 0,
+      openPipeline,
       sampled: true,
     },
     nextActions: accountCount > 0

@@ -14,6 +14,8 @@ import type { RecordClient } from "../recordClient";
 import { permissionOf, type Access } from "../access";
 import { dealVisible, roleIn, sightJudge } from "../../permissions";
 import { moduleDealTarget } from "./dealTarget";
+import { formatMoney } from "../../../modules/kernel/text.ts";
+import { workspaceCurrency } from "../workspaceCurrency";
 import { canonicalJson } from "../../../modules/kernel/integrity.ts";
 import { storedAgentName, userRowBelongsToOrg } from "../../lib";
 import { markDirty } from "./jobs";
@@ -137,7 +139,9 @@ export async function insertRecordProposal(
   }
   if (proposedRows.some((r) => r.kind === "meeting.create")) return refuse("A create row cannot change an existing field");
   const rows = proposedRows as readonly ProposalSetRow[];
-  if (proposal.operation === "targets.set") return insertPlan(db, who, module, proposal, rows, (r) => `${r.name}: ${r.before === null ? "none" : usd(Number(r.before))} to ${usd(Number(r.after))}${(proposal.args as Partial<TargetsSetArgs>).months ? ", with a new monthly split" : ""}`, `${rows[0].name} to ${usd(Number(rows[0].after))}`);
+  const currency = await workspaceCurrency({ db }, who.orgId);
+  const money = (cents: number) => formatMoney(cents, currency, 0);
+  if (proposal.operation === "targets.set") return insertPlan(db, who, module, proposal, rows, (r) => `${r.name}: ${r.before === null ? "none" : money(Number(r.before))} to ${money(Number(r.after))}${(proposal.args as Partial<TargetsSetArgs>).months ? ", with a new monthly split" : ""}`, `${rows[0].name} to ${money(Number(rows[0].after))}`);
   const names = new Map<string | null, string>([[null, "no owner"]]);
   // Every member a row moves a company to must be one of the workspace's; a current owner who left reads by name or as someone else.
   const reassign = proposal.operation === "accounts.reassign" ? (proposal.args as ReassignArgs) : null;
@@ -148,8 +152,6 @@ export async function insertRecordProposal(
   const label = (id: string | null) => names.get(id) ?? "someone else";
   return insertPlan(db, who, module, proposal, rows, (r) => `${r.name}: ${label(r.before)} to ${label(r.after)}`, moveSummary(rows, label));
 }
-
-const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
 /** The plan, its operation rows (each a record and its value then, with the version Apply checks), its request and audit. */
 async function insertPlan<R extends ProposalRow>(

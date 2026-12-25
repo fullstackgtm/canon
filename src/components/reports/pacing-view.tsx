@@ -14,6 +14,7 @@ import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/regi
 import { dayColumnsOf, expandDayFilters } from "../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { PACING_COMPARE_MAX, dayOf, fiscalMonth, fiscalYearName, historicalShape, targetLine, type Grain, type Period, type TargetShape } from "../../../modules/kernel/pacing";
+import { moneyScopeText } from "../../../modules/kernel/text";
 import { parseAmount, savedPlan, targetFor } from "../../../modules/kernel/targets";
 import { LoadingRows } from "@/components/dashboard";
 import { useUrlState } from "@/lib/url-state";
@@ -94,13 +95,12 @@ export function PacingView(props: ExplorerProps & { changes: number }) {
 
 /** `below`: it follows the quarter's answer on its page, so its own line is smaller. `changes`: a new count reads the chart again. */
 export function PacingExplorer({ plans, roster, meId, meRole, sources, run, below, changes = 0 }: ExplorerProps & { below?: boolean; changes?: number; sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
-  const money = usePacingMoney();
   const { currency } = useWorkspaceMoney();
   const session = useViewerSession();
   const [url, setUrl] = useUrlState({ m: "booked", g: "quarter", c: "3", s: "", tm: "plan", ts: "historical", pc: "" });
   const source = sources.find((s) => s.id === url.m) ?? sources[0];
   const measure = source.id;
-  const ownFields = useMemo(() => new Set(sources.flatMap((s) => [s.date, ...(s.filter ?? []).map((f) => f.field)])), [sources]);
+  const ownFields = useMemo(() => new Set(sources.flatMap((s) => [s.date, /* Targets and pace are in the workspace's currency. */ "currency", ...(s.filter ?? []).map((f) => f.field)])), [sources]);
   const grain = (["month", "quarter", "year"].includes(url.g) ? url.g : "quarter") as Grain;
   const shape = (["historical", "linear", "flat"].includes(url.ts) ? url.ts : "historical") as TargetShape;
   // A rep opens on their own numbers; anyone can widen it.
@@ -149,6 +149,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run, belo
     return () => { live = false; clearTimeout(t); };
   }, [key, session, described, changes]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = answer.result;
+  const money = usePacingMoney(res?.money?.currency);
   const loading = answer.key !== key;
 
   if (!res) return answer.error ? <p className="text-sm text-destructive">{answer.error}</p> : <LoadingRows count={4} />;
@@ -226,6 +227,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run, belo
   // Early in a period a projection is noise: wait for a quarter of it, for past periods to have moved and for something to project.
   const landing = got > 0 && paced > 0 && frac >= 0.25 && curve(frac) > 0.05 ? got / curve(frac) : null;
   const what = source.label.toLowerCase();
+  const moneyNote = res.money && moneyScopeText(res.money);
 
   const pick = (k: string) => {
     if (breakdown === "team") setTeams([k]);
@@ -247,6 +249,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run, belo
           {landing !== null && <> If {what} keep the pace of {paced} earlier {paced === 1 ? grain : `${grain}s`}, this {grain} lands near {money(landing)}{target ? <> ({Math.round((landing / target) * 100)}% of target)</> : null}.</>}
           {url.tm === "plan" && !planFor(now) && <> No targets for {fiscalYearName(fiscalMonth(now.start, res.fyStart).fy, res.fyStart)} yet.</>}
           {estimated && url.tm === "plan" && " The target is estimated: the plan sets targets by team and rep, so other filters get their share of the last twelve months."}
+          {moneyNote && ` ${moneyNote}`}
           {res.approximate && " Some of this is read by week, not by day."}
         </p>
         {answer.error && <p className="text-sm text-destructive">{answer.error}</p>}
@@ -284,10 +287,10 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run, belo
       </div>
 
       <section className="operator-panel p-4">
-        <PacingChart series={series} shape={shape} curve={curve} perSeries={perSeries} grain={grain} today={todayIdx} />
+        <PacingChart series={series} shape={shape} curve={curve} perSeries={perSeries} grain={grain} today={todayIdx} currency={res.money?.currency} />
       </section>
 
-      <Breakdown
+      <Breakdown currency={res.money?.currency}
         title={`${now.label} by ${breakdown === "team" ? "team" : breakdown === "ownerId" ? "owner" : (field?.label ?? breakdown).toLowerCase()}`}
         rows={splitRows.map((s) => {
           const k = s.key!;
@@ -304,8 +307,8 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run, belo
 }
 
 /** The current period broken down, each row against its own target and pace; picking one narrows the page to it. */
-function Breakdown({ title, rows, onPick }: { title: string; rows: { id: string; name: string; got: number; target: number | null; pace: number | null }[]; onPick: (id: string) => void }) {
-  const money = usePacingMoney();
+function Breakdown({ title, rows, onPick, currency }: { currency?: string | null; title: string; rows: { id: string; name: string; got: number; target: number | null; pace: number | null }[]; onPick: (id: string) => void }) {
+  const money = usePacingMoney(currency);
   if (!rows.length) return null;
   const scale = Math.max(1, ...rows.map((r) => Math.max(r.got, r.target ?? 0)));
   return (

@@ -18,7 +18,7 @@ const answer = (object: string, req: { groupBy?: { field: string }[] }, access: 
 
 const modules = loadConvex(["reports.ts", "lib/objects/listSpec.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }),
-  "permissions.ts": (real) => ({ ...real, accessFor: async (_ctx: unknown, user: { _id: string; role: string }) => ({ role: user.role, userId: user._id }) }),
+  "permissions.ts": (real) => ({ ...real, accessFor: async (_ctx: unknown, user: { _id: string; role: string }) => ({ role: user.role, userId: user._id, teamOwners: [], rules: {} }) }),
   "savedViews.ts": (real) => ({
     ...real,
     listedDef: async (_ctx: unknown, _org: string, object: keyof typeof STANDARD_OBJECTS) => listViewDef(object, resolveObjectDef(STANDARD_OBJECTS[object])),
@@ -108,11 +108,19 @@ test("runBatch reads as the caller's role, exactly as run does", async () => {
     const single = await as(user).run({ reportId: "shared" });
     const [batched] = await as(user).batch([{ reportId: "shared" }]);
     assert.deepEqual(plain(batched), plain({ ok: true, result: single }));
-    assert.deepEqual(calls.map((c) => c.access), [{ role: user.role, userId: user._id }, { role: user.role, userId: user._id }]);
+    assert.deepEqual(plain(calls.map((c) => (c.access as { role: string }).role)), [user.role, user.role]);
   }
   // Someone else's private report is as invisible to a batch as to run.
   await assert.rejects(as(rep).run({ reportId: "private" }), /Report not found/);
   assert.deepEqual(plain(await as(rep).batch([{ reportId: "private" }])), [{ ok: false, error: "Report not found" }]);
   assert.equal((await as(admin).batch([{ reportId: "private" }]))[0].ok, true);
   await assert.rejects(world()(null as unknown as typeof admin).batch([{ reportId: "shared" }]), /Not authenticated/);
+});
+
+test("money the groups hold in different currencies stays unadded when an owner's groups become their team's", () => {
+  const { regroup } = loadConvex(["modules.ts"], {})["modules.ts"] as unknown as typeof import("../convex/modules.ts");
+  const groups = [["ann", "EUR"], ["bo", "EUR"], ["bo", "USD"]].map((keys) => ({ keys, values: [100, 1] }));
+  const res = { groups, subtotals: [{ keys: ["ann"], values: [null, 1] }], total: [null, 3], rows: 3, truncated: false, projectedThrough: {}, money: { currency: null, left: [], key: 1 } };
+  const out = plain(regroup(res, [{ fn: "sum", field: "amount" }, { fn: "count" }], [0], () => "sales"));
+  assert.deepEqual([out.groups, out.subtotals, out.money], [[{ keys: ["sales", "EUR"], values: [200, 2] }, { keys: ["sales", "USD"], values: [100, 1] }], [{ keys: ["sales"], values: [null, 3] }], res.money]);
 });

@@ -191,7 +191,7 @@ export function ReportBuilder() {
         {error && <p className="text-sm text-destructive">{error}</p>}
         {presented ? (
           <div className={cn("space-y-4 transition-opacity", loading && "opacity-60")}>
-            {spec.chart !== "table" && <section className="operator-panel p-4"><ReportChart p={presented} kind={result!.spec.chart} onPick={pickHandler(result!.spec, presented, fieldOf, setPick)} /></section>}
+            {spec.chart !== "table" && <section className="operator-panel p-4"><ReportChart p={{ ...presented, note: undefined }} kind={result!.spec.chart} onPick={pickHandler(result!.spec, presented, fieldOf, setPick)} /></section>}
             <section className="operator-panel py-2"><ReportTable p={presented} /></section>
           </div>
         ) : !error && <LoadingRows count={3} />}

@@ -37,6 +37,14 @@ export function totalDealMoney(deals: readonly DealFields[]): DealMoney | null {
   return total;
 }
 
+/** A total over a workspace's deals: only those in its currency add up, since nothing is converted. */
+export function moneyIn(currency: string, deals: readonly DealFields[]): number {
+  return deals.reduce((sum, deal) => { const price = dealMoney(deal); return price?.currency === currency ? sum + price.cents : sum; }, 0);
+}
+
+/** What one company's deals come to: their total when they share a currency, else only what is in the workspace's. */
+export const companyMoney = (deals: readonly DealFields[], currency: string): number => totalDealMoney(deals)?.cents ?? moneyIn(currency, deals);
+
 export const FORECAST_CATEGORIES = ["omit", "pipeline", "best_case", "commit", "closed_won", "closed_lost"] as const;
 export type ForecastCategory = (typeof FORECAST_CATEGORIES)[number];
 export type StageConfig = { value: string; probability: number; forecastCategory: ForecastCategory };

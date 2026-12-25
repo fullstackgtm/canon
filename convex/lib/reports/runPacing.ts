@@ -1,6 +1,8 @@
 import { ConvexError } from "convex/values";
 import { asListError } from "../../objects";
-import { atLeastVersion, type RecordClient } from "../recordClient";
+import { atLeastVersion } from "../recordClient";
+import { CURRENCY_FIELD, joinScopes, type MoneyClient } from "./oneCurrency";
+import type { MoneyScope } from "../../../modules/kernel/text";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import type { ListFilter } from "../objects/listSpec";
 import type { AggregateRequest, AggregateResponse } from "../objects/reportSpec";
@@ -31,9 +33,11 @@ export type PacingResult = {
    */
   share: number | null;
   splitShare: Record<string, number> | null;
+  /** The currency the amounts are in, and the deals they leave out. */
+  money?: MoneyScope;
 };
 
-export async function runPacing(client: RecordClient, orgId: string, source: PacingSource, args: PacingArgs, fyStart: number, roster: Roster, today = new Date().toISOString().slice(0, 10)): Promise<PacingResult> {
+export async function runPacing(client: MoneyClient, orgId: string, source: PacingSource, args: PacingArgs, fyStart: number, roster: Roster, today = new Date().toISOString().slice(0, 10)): Promise<PacingResult> {
   if (typeof args.compare === "number" && (!Number.isInteger(args.compare) || args.compare < 0 || args.compare > PACING_COMPARE_MAX)) throw new ConvexError(`Compare with 0 to ${PACING_COMPARE_MAX} periods`);
   if (args.filter.some((f) => f.field === source.date || source.filter.some((own) => own.field === f.field))) throw new ConvexError("Pacing sets its dates and source filters itself");
   const grain: Grain = args.grain;
@@ -104,11 +108,18 @@ export async function runPacing(client: RecordClient, orgId: string, source: Pac
     }
     for (const [key, daily] of folded) series.push({ period: now.key, key: key ?? "", daily });
   }
+  // The deals left out of the current period; when there are none, of the periods it is compared with.
+  const current = results[periods.findIndex((p) => p.key === now.key)].money;
+  const money = current?.left.length ? current : joinScopes(results.map((r) => r.money));
+  // The target is in the workspace's currency: a source, filter or split in another one has no part of it.
+  const inPlanCurrency = (at: number) => { const code = results[at].money?.currency; return code === undefined || code === client.currency; };
+  const partOf = (amount: number, inPlan: boolean) => (base?.total && inPlan ? amount / base.total : 0);
   return {
+    ...(money ? { money } : {}),
     today, fyStart, periods, shown: shown.map((p) => p.key), series, approximate,
     teamNames: Object.fromEntries((roster?.teams ?? []).map((t) => [t.id, t.name])),
-    share: base && kept ? (base.total ? kept.total / base.total : 0) : null,
-    splitShare: base && bySplit ? Object.fromEntries([...bySplit.by].map(([k, v]) => [k, base.total ? v / base.total : 0])) : null,
+    share: base && kept ? partOf(kept.total, inPlanCurrency(keptIndex!)) : inPlanCurrency(0) ? null : 0,
+    splitShare: base && bySplit ? Object.fromEntries([...bySplit.by].map(([k, v]) => [k, partOf(v, splitField === CURRENCY_FIELD && source.object === "deal" ? k.toUpperCase() === client.currency : inPlanCurrency(splitIndex!))])) : null,
   };
 }
 

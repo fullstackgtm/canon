@@ -374,7 +374,7 @@ export const hangupCall = mutation({
 /** The rep's outcome and notes for a finished call; they update its `call` activity. */
 export const setOutcome = mutation({
   args: { callId: v.id("dialerCalls"), outcome: outcomeValidator, notes: v.optional(v.string()), doNotCall: v.optional(v.boolean()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ shard: number; seq: number } | null> => {
     const user = await requireUser(ctx);
     const call = await ctx.db.get(args.callId);
     if (!call || call.orgId !== user.orgId || call.userId !== user._id) throw new ConvexError("Call not found");
@@ -384,12 +384,12 @@ export const setOutcome = mutation({
     const notes = args.notes?.trim().slice(0, NOTES_MAX);
     await ctx.db.patch(call._id, { outcome: args.outcome, notes: notes || undefined, confirmed: true });
     if (call.activityStreamId) {
-      await saveAsCaller(ctx, user, "call", {
+      const saved = await saveAsCaller(ctx, user, "call", {
         op: "update", streamId: call.activityStreamId, values: { outcome: args.outcome, notes: notes ?? "" },
       });
-    } else {
-      await logActivity(ctx, call, args.outcome, call.durationSeconds ?? 0, notes);
+      return saved.status === "applied" ? { shard: saved.shard, seq: saved.seq } : null;
     }
+    return logActivity(ctx, call, args.outcome, call.durationSeconds ?? 0, notes);
   },
 });
 
@@ -513,9 +513,9 @@ export const storeRecording = internalMutation({
 });
 
 /** The finished call as a `call` activity on the contact, written as the rep. */
-async function logActivity(ctx: MutationCtx, call: Doc<"dialerCalls">, outcome: Outcome, durationSeconds: number, notes?: string) {
+async function logActivity(ctx: MutationCtx, call: Doc<"dialerCalls">, outcome: Outcome, durationSeconds: number, notes?: string): Promise<{ shard: number; seq: number } | null> {
   const user = await ctx.db.get(call.userId);
-  if (!user) return;
+  if (!user) return null;
   const result = await saveAsCaller(ctx, { ...user, orgId: call.orgId }, "call", {
     op: "create",
     values: {
@@ -534,6 +534,7 @@ async function logActivity(ctx: MutationCtx, call: Doc<"dialerCalls">, outcome: 
     await ctx.db.patch(call._id, { activityStreamId: result.streamId as Id<"canonEntities"> });
     await attachTargets(ctx, { ...user, orgId: call.orgId }, result.streamId, [call.contactId, ...(call.accountId ? [call.accountId] : [])]);
   }
+  return result.status === "applied" ? { shard: result.shard, seq: result.seq } : null;
 }
 
 /** Hand the transcript to call intelligence, which extracts insights and refines them with the LLM pass. */

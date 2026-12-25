@@ -5,20 +5,20 @@
  * saved with the choices that made it). Everyone in the workspace reads the
  * plan; admins and managers set it.
  */
-import { fieldLevel } from "./lib/access";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap, requireUser } from "./lib";
-import { callerClient, requireCaller, type ActionCaller } from "./records";
+import { requireCaller, type ActionCaller } from "./records";
+import { moneyClient } from "./reports";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
+import { formatMoney, type MoneyScope } from "../modules/kernel/text";
 import { asListError } from "./objects";
-import type { ListFilter } from "./lib/objects/listSpec";
 import { targetPlanChoices, targetPlanFields } from "./lib/reports/validators";
 import { buildPlan, planInput } from "../modules/kernel/targets";
 import { fiscalMonth, lastDay, monthStart, periodOf, type Grain } from "../modules/kernel/pacing";
-import { currencyCode } from "../modules/kernel/text";
 
 /** The team a rep's target counts toward when they are on no team. */
 export const NO_TEAM = "none";
@@ -57,21 +57,11 @@ export const fyStart = internalQuery({
   handler: (ctx, { orgId }) => fyStartOf(ctx, orgId),
 });
 
-export const workspaceCurrency = internalQuery({
+/** The currency a workspace's targets are in: its own. */
+export const currency = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: async (ctx, { orgId }) => currencyCode((await ctx.db.get(orgId))?.defaultCurrency),
+  handler: (ctx, { orgId }) => workspaceCurrency(ctx, orgId),
 });
-
-/**
- * Targets and bookings are in the workspace's currency, so only deals in it are added up. A role that can't see
- * currencies can't be told which those are, and gets every deal. So does one who filters or splits by currency.
- */
-export async function inWorkspaceCurrency(ctx: ActionCtx, caller: ActionCaller, asked: { split?: string; filter?: readonly { field: string }[] } = {}): Promise<ListFilter[]> {
-  if (asked.split === "currency" || asked.filter?.some((f) => f.field === "currency")) return [];
-  if (fieldLevel(caller.access, "deal", "currency") === "hidden") return [];
-  const unit = await ctx.runQuery(internal.targets.workspaceCurrency, { orgId: caller.orgId as Id<"organizations"> });
-  return unit ? [{ field: "currency", op: "eq", value: unit }] : [];
-}
 
 /** The signed-in caller's roster, for actions (pacing splits and filters by team). */
 export const callerRoster = internalQuery({
@@ -103,9 +93,9 @@ export const get = query({
 /** What the caller can see booked in fiscal `year`: by month (12) and by owner, in cents. */
 async function bookedIn(ctx: ActionCtx, caller: ActionCaller, year: number, fyStart: number) {
   const first = monthStart(year, 0, fyStart);
-  const unit = await inWorkspaceCurrency(ctx, caller);
-  const res = await asListError(() => callerClient(ctx, caller).aggregate(caller.orgId, "deal", {
-    filter: [...unit, { field: "isWon", op: "eq", value: true }, { field: "closeDate", op: "gte", value: first }, { field: "closeDate", op: "lte", value: lastDay(periodOf(first, "year", fyStart)) }],
+  const client = await moneyClient(ctx, caller);
+  const res = await asListError(() => client.aggregate(caller.orgId, "deal", {
+    filter: [{ field: "isWon", op: "eq", value: true }, { field: "closeDate", op: "gte", value: first }, { field: "closeDate", op: "lte", value: lastDay(periodOf(first, "year", fyStart)) }],
     groupBy: [{ field: "closeDate", bucket: "month" }, { field: "ownerId" }],
     measures: [{ fn: "sum", field: "amount" }],
   }));
@@ -116,13 +106,13 @@ async function bookedIn(ctx: ActionCtx, caller: ActionCaller, year: number, fySt
     months[fiscalMonth(String(g.keys[0]), fyStart).m] += amount;
     if (g.keys[1] !== null) reps[String(g.keys[1])] = (reps[String(g.keys[1])] ?? 0) + amount;
   }
-  return { months, reps, truncated: res.truncated };
+  return { months, reps, truncated: res.truncated, ...(res.money ? { money: res.money } : {}) };
 }
 
 /** What the workspace booked in `year`, by month and owner: the "like last year" splits read the year before a plan's. */
 export const history = action({
   args: { year: v.number() },
-  handler: async (ctx, { year }): Promise<{ months: number[]; reps: Record<string, number>; truncated: boolean }> => {
+  handler: async (ctx, { year }): Promise<{ months: number[]; reps: Record<string, number>; truncated: boolean; money?: MoneyScope }> => {
     const caller = await requireCaller(ctx, { read: true });
     return await bookedIn(ctx, caller, year, await ctx.runQuery(internal.targets.fyStart, { orgId: caller.orgId as Id<"organizations"> }));
   },
@@ -154,8 +144,9 @@ export const set = action({
     const fyStart: number = await ctx.runQuery(internal.targets.fyStart, { orgId: caller.orgId as Id<"organizations"> });
     const plan = buildPlan(planInput(choices, roster, await bookedIn(ctx, caller, choices.year - 1, fyStart), fyStart));
     if (plan.misfits.length) {
-      const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
-      const where = plan.misfits.map((o) => `${o.level === "teams" ? "the teams" : roster.teams.find((t) => t.id === o.level)?.name ?? o.level} ${o.by > 0 ? `exceed their total by ${usd(o.by)}` : `leave ${usd(-o.by)} unplaced`}`);
+      const currency: string = await ctx.runQuery(internal.targets.currency, { orgId: caller.orgId as Id<"organizations"> });
+      const money = (cents: number) => formatMoney(cents, currency, 0);
+      const where = plan.misfits.map((o) => `${o.level === "teams" ? "the teams" : roster.teams.find((t) => t.id === o.level)?.name ?? o.level} ${o.by > 0 ? `exceed their total by ${money(o.by)}` : `leave ${money(-o.by)} unplaced`}`);
       throw new ConvexError(`Locked amounts do not fit: ${where.join("; ")}. Unlock one or change the total.`);
     }
     await ctx.runMutation(internal.targets.store, {
