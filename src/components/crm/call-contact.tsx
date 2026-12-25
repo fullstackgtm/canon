@@ -51,7 +51,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
   const overview = useQuery(api.dialer.overview);
   // A role that sees only some people reads the calls through the action twin, again whenever the live call changes (CP14).
   const calls = useScopedQuery(api.dialer.contactCalls, api.dialer.contactCallsScoped, { contactId }, JSON.stringify(overview?.currentCall ?? null));
-  const status = useQuery(api.dialer.numberStatus, phone ? { phone } : "skip");
+  const status = useQuery(api.dialer.numberStatus, phone ? { phone, contactId } : "skip");
   const [agentPhone, setAgentPhone] = useState<string | null>(null);
   const { busy, run } = useViewerTask();
   // The outcome just logged, until the person is done with what comes next.

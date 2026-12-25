@@ -12,7 +12,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
-import { readReceived } from "./lib/email/replies";
+import { comeBackOn, readReceived } from "./lib/email/replies";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
@@ -276,11 +276,12 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
   if (rows.length !== 1) return false;
   const cls = read.kind !== "reply" ? null
     : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
+  const backOn = cls === "not_now" && read.kind === "reply" ? comeBackOn(read.body, args.at ?? Date.now()) : null;
   return ctx.runMutation(internal.emailAccounts.logReceived, {
     orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
     subject: args.subject, messageId: args.messageId, at,
     reply: read.kind,
-    ...(cls ? { class: cls } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
+    ...(cls ? { class: cls } : {}), ...(backOn ? { backOn } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
     ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, bounced: address, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
     ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
   });

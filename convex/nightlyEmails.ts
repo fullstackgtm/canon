@@ -189,7 +189,7 @@ export async function blocked(ctx: QueryCtx, orgId: Org["_id"], id: string, a: P
     if (rows.length > 5 || rows.some(r => r.state === "active")) return true;
   }
   const { linkedinUrl, phones } = a;
-  if (new Set(phones).size > 50 || Object.values(await suppressionFor(ctx, orgId, { email, linkedinUrl }, "automated_outreach")).some(v => v.blocked)) return true;
+  if (new Set(phones).size > 50 || Object.values(await suppressionFor(ctx, orgId, { email, linkedinUrl, contactId: id }, "automated_outreach")).some(v => v.blocked)) return true;
   for (const phone of new Set(phones)) if ((await suppressionFor(ctx, orgId, { phone }, "automated_outreach")).voice.blocked) return true;
   return false;
 }

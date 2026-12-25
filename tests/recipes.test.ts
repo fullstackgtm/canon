@@ -40,7 +40,7 @@ const stubs: Record<string, unknown> = {
   "./permissions": { dealVisible: () => true },
   "./dealCommittee": { dealOfStream: async () => ({ _id: "deal", name: "Northstar" }), mayEdit: () => true },
   "./associations": {}, "./activityTargets": {}, "./lib/linkedin/cadence": {}, "./lib/icpGates": {}, "./lib/plays/prospectSelection": {},
-  "./lib/segments/jev": {}, "./lib/orgPlays": {},
+  "./lib/segments/jev": {}, "./lib/orgPlays": {}, "./lib/contactRules": { barredChannels: async () => new Map() }, "./lib/suppressions/domain": { SUPPRESSION_CHANNELS: ["email", "voice", "linkedin"] },
   "./lib/plays/model": model, "./lib/plays/validators": validators, "./lib/plays/peopleResearch": peopleResearch, "./lib/plays/runs": runs, "./lib/plays/state": playState, "./lib/conversations/intake": intake, "./lib/recipes": recipes, "./lib/recipeRuntime": recipeRuntime,
 };
 const { outputText } = ts.transpileModule(readFileSync(new URL("../convex/dealPlays.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } });

@@ -186,7 +186,7 @@ async function peopleOf(rows: ListRow[], ports: RecordReadPorts, spec: RecordRea
   if (!ports.suppressionCheck) return refuse("Suppression status requires a caller-scoped read.");
   const out: Array<Record<string, unknown>> = [];
   for (const batch of chunks(rows, 100)) {
-    const verdicts = await ports.suppressionCheck(batch.map((r) => ({
+    const verdicts = await ports.suppressionCheck(batch.map((r) => ({ contactId: r.id,
       ...(text(r.values.email) ? { email: text(r.values.email)! } : {}),
       ...(text(r.values.phone) ? { phone: text(r.values.phone)! } : {}),
       ...(text(r.values.linkedinUrl) ? { linkedinUrl: text(r.values.linkedinUrl)! } : {}),

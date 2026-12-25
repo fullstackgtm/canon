@@ -1,4 +1,6 @@
 var MANUAL_STEPS = ["manual_email", "linkedin_task", "call", "task"];
+var stepChannels = (kinds) => [...new Set(kinds.flatMap((k) => k === "auto_email" || k === "manual_email" ? ["email"] : k === "call" ? ["voice"] : k === "task" ? [] : ["linkedin"]))];
+var notToBeContacted = (verdicts, channels) => channels.some((c) => verdicts?.[c]?.reasons.some((r) => r.code !== "suppression.bounce"));
 var DAY_MS = 864e5;
 var parts = (ms, timeZone) => {
   const p = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(ms));
@@ -138,10 +140,10 @@ var FINISH_LABEL = {
 };
 var BUYER_KIND = { reply: "reply", auto_reply: "auto_reply", bounce: "bounce", unsubscribe: "unsubscribe", deal: "opportunity" };
 var NOT_MEETING = ["canceled", "no_show", "rescheduled"];
-var outcomeKey = (o) => [o.kind, o.at, ...o.returnOn ? [o.returnOn] : []].join("~");
+var outcomeKey = (o) => [o.kind, o.at, ...o.returnOn ?? o.channel ? [o.returnOn ?? o.channel] : []].join("~");
 var outcomeOf = (text) => {
-  const [kind, at, returnOn] = text.split("~");
-  return { kind, at: Number(at), ...returnOn ? { returnOn } : {} };
+  const [kind, at, more] = text.split("~");
+  return { kind, at: Number(at), ...!more ? {} : kind === "unsubscribe" ? { channel: more } : { returnOn: more } };
 };
 var count = (n) => n === 1 ? "1 person" : `${n} people`;
 var usable = (sequence) => {
@@ -151,15 +153,15 @@ var usable = (sequence) => {
 };
 function screen(sequence, reads, now) {
   const people = [...new Map(reads.person.map((p) => [p.id, p])).values()];
-  const existing = reads.existing;
+  const existing = reads.existing, steps = stepsOf(reads.steps), channels = stepChannels(steps.map((s) => s.kind));
   const { enroll, skipped } = skipReasons(people.map((p) => ({ id: p.id, email: p.email, linkedinUrl: p.linkedinUrl, fields: fieldsOf(p) })), {
-    suppressed: /* @__PURE__ */ new Map(),
+    suppressed: new Map(people.filter((p) => notToBeContacted(p.suppression, channels)).map((p) => [p.id, SKIP_LABEL.suppressed])),
     activeElsewhere: new Set(existing.filter((e) => ACTIVE.includes(String(e.data.state))).map((e) => String(e.data.contact))),
     enrolledBefore: new Set(existing.filter((e) => e.data.sequence === sequence.key).map((e) => String(e.data.contact))),
     addPolicy: "once",
     lastContactedAt: /* @__PURE__ */ new Map(),
     contactLatencyDays: 0,
-    steps: stepsOf(reads.steps),
+    steps,
     now,
     checkable: CHECKABLE
   });
@@ -238,7 +240,7 @@ var calls = {
         continue;
       }
       const kind = BUYER_KIND[String(after.kind)];
-      if (kind) dirty("answered", `${after.person}|${outcomeKey({ kind, at: after.at, ...typeof after.returnOn === "string" ? { returnOn: after.returnOn } : {} })}`);
+      if (kind) dirty("answered", `${after.person}|${outcomeKey({ kind, at: after.at, ...typeof after.returnOn === "string" ? { returnOn: after.returnOn } : {}, ...kind === "unsubscribe" && typeof after.channel === "string" ? { channel: after.channel } : {} })}`);
     }
     return { intents: [...intents.values()] };
   },
@@ -255,6 +257,7 @@ var calls = {
     const [e] = reads.enrollments;
     const o = outcomeOf(key.split("|")[2]);
     if (!e || o.kind === "meeting" && sequence?.data.stopOnMeeting === false || o.kind === "opportunity" && sequence?.data.stopOnOpenDeal === false) return { byKey: { [key]: [] } };
+    if (o.channel && !stepChannels(stepsOf(reads.steps).map((s) => s.kind)).some((c) => c === o.channel)) return { byKey: { [key]: [] } };
     const does = hear(o, { state: String(e.data.state), addedAt: e.createdAt, nextAt: e.data.nextAt }, scheduleOf(reads.schedule), ctx.now);
     if (!does) return { byKey: { [key]: [] } };
     if ("finish" in does) return { byKey: { [key]: [{ op: "transition", machine: "enrollment", name: "answered", key: e.key, args: { why: does.finish } }] } };
@@ -489,7 +492,7 @@ I'll leave it here. If this is worth a look later, just reply and I'll pick it u
     if (page === "0") for (let n = 1; n < Number(run.data.pages); n++) intents.push({ op: "dirty", job: "snap", key: `${run.key}|${n}` });
     return { byKey: { [key]: intents } };
   },
-  /** Who on one page to skip and why (engine `skipReasons`): suppression and LinkedIn cadences wait for Canon's reads. */
+  /** Who on one page to skip and why (engine `skipReasons`): the review before a launch checks the do-not-contact list, which a job can't read. */
   checkPage(ctx, reads) {
     const key = oneKey(ctx);
     const [sheet] = reads.sheet;

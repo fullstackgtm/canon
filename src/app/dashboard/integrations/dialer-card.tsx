@@ -135,7 +135,7 @@ function DoNotCallList() {
     <div className="border-t border-border pt-3" data-testid="dialer-dnc">
       <div className="flex items-center gap-2 text-sm font-medium"><Ban className="h-4 w-4" /> Do not call</div>
       <p className="mt-1 text-xs text-muted-foreground">
-        Canon never dials these numbers, and they never enter a queue. Reps add a contact here when logging a call. Calls are also held to 8 AM to 9 PM in the contact&apos;s time zone.
+        Canon never dials these numbers, and they never enter a queue. Reps add a contact here when logging a call. Calls are also held to 8 AM to 9 PM in the contact&apos;s time zone. Taking a number off leaves a person marked do not contact as they are: that is lifted on their page.
       </p>
       {list.length > 0 && (
         <ul className="mt-2 max-h-48 space-y-1 overflow-auto text-sm">

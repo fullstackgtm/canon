@@ -3,22 +3,26 @@ import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { requireUser } from "./lib";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { agentClientOf, requireUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { rowsById } from "./associations";
 import { identifiersOf, leftAlone } from "./lib/contactRules";
 import { splitExtension } from "./lib/dialer/telnyx";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
+import { may } from "./lib/access";
 import { accessFor } from "./permissions";
 import { callerClient, clientFor, requireCaller } from "./records";
-import { normalizeSuppression, SUPPRESSION_KINDS, SUPPRESSION_PURPOSES, SUPPRESSION_SOURCES, type SuppressionSource } from "./lib/suppressions/domain";
-import { migrateDncRow, setSuppression, suppressionFor, suppressionRow } from "./lib/suppressions/store";
+import { finishReply, noticesFrom, saysStop } from "./lib/buyerReplies";
+import { bareMessageId } from "./lib/email/messageIds";
+import { channelOf, IDENTIFIER_KINDS, normalizeSuppression, SUPPRESSION_CHANNELS, SUPPRESSION_PURPOSES, SUPPRESSION_SOURCES, type SuppressionChannel, type SuppressionIdentifiers, type SuppressionSource } from "./lib/suppressions/domain";
+import { callerOutreachPurpose, heldRows, liftHold, liftPerson, migrateDncRow, namesOf, recordPerson, rulesOn, setSuppression, suppressionFor, suppressionRow } from "./lib/suppressions/store";
 
-const kindV = v.union(...SUPPRESSION_KINDS.map((x) => v.literal(x)));
+const kindV = v.union(...IDENTIFIER_KINDS.map((x) => v.literal(x)));
+const channelV = v.union(...SUPPRESSION_CHANNELS.map((x) => v.literal(x)));
 const sourceV = v.union(...SUPPRESSION_SOURCES.map((x) => v.literal(x)));
 export const purposeV = v.union(...SUPPRESSION_PURPOSES.map((x) => v.literal(x)));
-export const identifiersV = v.object({ email: v.optional(v.string()), phone: v.optional(v.string()), linkedinUrl: v.optional(v.string()) });
+export const identifiersV = v.object({ email: v.optional(v.string()), phone: v.optional(v.string()), linkedinUrl: v.optional(v.string()), contactId: v.optional(v.string()) });
 
 async function admin(ctx: QueryCtx | MutationCtx) {
   const user = await requireUser(ctx);
@@ -65,6 +69,7 @@ export const lift = mutation({
   args: { id: v.union(v.id("suppressions"), v.id("dialerDoNotCall")), reason: v.optional(v.string()) },
   handler: async (ctx, a) => {
     const user = await admin(ctx);
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can lift a do-not-contact rule.");
     const row = await ctx.db.get(a.id);
     if (!row || row.orgId !== user.orgId) throw new ConvexError("Suppression not found in this workspace.");
     const identity = "number" in row ? { kind: "phone" as const, value: row.number, source: "dnc" as const } : { kind: row.kind, value: row.value, source: row.source };
@@ -86,9 +91,9 @@ export const mayContact = action({
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
     if (!contact) throw new ConvexError("Contact not found");
     const [email, phone, linkedin] = [contact.email?.trim() || null, contact.phone?.trim() || null, publicIdentifierOf(contact.linkedinUrl) ? contact.linkedinUrl!.trim() : null];
-    const identifiers = [{ ...(email && { email }), ...(phone && { phone: splitExtension(phone).main }), ...(linkedin && { linkedinUrl: linkedin }) },
+    const identifiers = [{ contactId, ...(email && { email }), ...(phone && { phone: splitExtension(phone).main }), ...(linkedin && { linkedinUrl: linkedin }) },
       // Everything on file, also what the caller's role hides: it only decides, and is never returned.
-      ...(linkedin ? [identifiersOf((await rowsById(clientFor(ctx), caller.orgId, "contact", [contactId])).get(contactId)?.values)] : [])];
+      ...(linkedin ? [{ contactId, ...await onFileOf(ctx, caller.orgId, contactId) }] : [])];
     const [[byHand, allByHand], [byAgent, allByAgent]] = await Promise.all((["manual_action", "automated_outreach"] as const).map((purpose) =>
       ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose, identifiers })));
     const way = (to: string | null, channel: "email" | "voice" | "linkedin"): Way => {
@@ -107,6 +112,149 @@ export const mayContact = action({
         why: [...new Set(Object.values(allByAgent!).flatMap((c) => c.reasons.map((r) => r.code.slice("suppression.".length) as SuppressionSource)))].filter((source) => source !== "bounce"),
       } : profile,
     };
+  },
+});
+
+const valuesOf = async (ctx: ActionCtx, orgId: string, contactId: string) => (await rowsById(clientFor(ctx), orgId, "contact", [contactId])).get(contactId)?.values;
+const onFileOf = async (ctx: ActionCtx, orgId: string, contactId: string): Promise<SuppressionIdentifiers> => identifiersOf(await valuesOf(ctx, orgId, contactId));
+/** Their other addresses and numbers. An email in copy to one names only the address. */
+const listOf = (value: unknown) => (Array.isArray(value) ? value : [value]).flatMap((x) => (typeof x === "string" && x.trim() ? [x.trim()] : [])).slice(0, 20);
+
+/** The caller, who may work this person: they see them, their role may change people, and they are themselves rather than previewing somebody. */
+async function workingOn(ctx: ActionCtx, contactId: string) {
+  const caller = await requireCaller(ctx);
+  if (!may(caller.access, "contact", "edit")) throw new ConvexError("Your role can't change people. Ask someone who works with them.");
+  if (!await callerClient(ctx, caller).getContact(caller.orgId, contactId)) throw new ConvexError("Contact not found");
+  return { orgId: caller.orgId as Id<"organizations">, actor: caller.userId as Id<"users">, onFile: await onFileOf(ctx, caller.orgId, contactId) };
+}
+
+/**
+ * Someone asked not to be contacted: hold everyone here to it, on these channels, whatever address or number they have
+ * now or later. Anyone who sees the person records it, and so may their agent: not contacting someone is always allowed.
+ */
+export const record = action({
+  args: { contactId: v.string(), channels: v.array(channelV) },
+  handler: async (ctx, { contactId, channels }): Promise<null> => {
+    if (!channels.length) throw new ConvexError("Say how they don't want to be contacted: email, calls (voice), LinkedIn, or all three.");
+    const work = await workingOn(ctx, contactId);
+    const values = await valuesOf(ctx, work.orgId, contactId);
+    await ctx.runMutation(internal.suppressions.saveRecord, { ...work, others: { emails: listOf(values?.additionalEmails), phones: listOf(values?.additionalPhones) }, contactId, channels: [...new Set(channels)] });
+    return null;
+  },
+});
+const personArgs = { orgId: v.id("organizations"), actor: v.id("users"), contactId: v.string(), onFile: identifiersV };
+export const saveRecord = internalMutation({
+  args: { ...personArgs, others: v.optional(v.object({ emails: v.array(v.string()), phones: v.array(v.string()) })), channels: v.array(channelV) },
+  handler: async (ctx, a): Promise<void> => {
+    await recordPerson(ctx, a);
+    // Someone to be left alone altogether waits for no answer. One left alone in some ways still does, on the others too if they are held.
+    if (a.channels.length < SUPPRESSION_CHANNELS.length) return;
+    for (const notice of await noticesFrom(ctx, a.orgId, await namesOf(ctx, a.orgId, a.contactId) ?? [a.contactId])) await finishReply(ctx, notice, Date.now());
+  },
+});
+
+/**
+ * The person never asked to be left alone: Canon misread their reply. Only an unconfirmed stop goes, and only a person
+ * says so. `seen`: the time of the latest stop they were shown (PersonRule.at, WaitingReply.toldAt), so one they
+ * have not read yet is never cleared with it.
+ */
+export const release = action({
+  args: { contactId: v.string(), seen: v.number() },
+  handler: async (ctx, { contactId, seen }): Promise<null> => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can say someone didn't ask to be left alone.");
+    const { orgId, actor } = await workingOn(ctx, contactId);
+    await ctx.runMutation(internal.suppressions.saveRelease, { orgId, actor, contactId, seen });
+    return null;
+  },
+});
+export const saveRelease = internalMutation({
+  args: { orgId: v.id("organizations"), actor: v.id("users"), contactId: v.string(), seen: v.number() },
+  handler: async (ctx, a): Promise<void> => {
+    const held = await heldRows(ctx, { ...a, channels: SUPPRESSION_CHANNELS });
+    if (held.some((r) => r.updatedAt > a.seen)) throw new ConvexError("They have asked again since. Open their page to read what holds them back now.");
+    const misread = new Set(held.flatMap((r) => r.messages ?? []));
+    // One from before Canon held anybody for it is on Home alone.
+    const notices = (await noticesFrom(ctx, a.orgId, await namesOf(ctx, a.orgId, a.contactId) ?? [a.contactId]))
+      .filter((n) => saysStop(n) && (misread.has(bareMessageId(n.reply!.messageId)) || (n.at === a.seen && n.reply!.state === "waiting")));
+    if (!await liftHold(ctx, { ...a, channels: SUPPRESSION_CHANNELS }) && !notices.length) throw new ConvexError("There is no unconfirmed stop on this person. Reload to see what is recorded.");
+    // Home reads their reply as any other from now on, so it can be answered.
+    for (const { _id, reply } of notices) {
+      const { class: _misread, ...rest } = reply!;
+      await ctx.db.patch(_id, { reply: rest });
+    }
+  },
+});
+
+/** Let someone be contacted again after it was recorded that they may not: an admin's decision, and a person's. */
+export const liftFor = action({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<null> => {
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can let someone be contacted again.");
+    await ctx.runMutation(internal.suppressions.saveLift, { ...await workingOn(ctx, contactId), contactId });
+    return null;
+  },
+});
+export const saveLift = internalMutation({
+  args: personArgs,
+  handler: async (ctx, a): Promise<void> => {
+    const user = await admin(ctx);
+    if (user._id !== a.actor || user.orgId !== a.orgId) throw new ConvexError(refusal("suppressions.manage"));
+    if (!await liftPerson(ctx, a)) throw new ConvexError("Nothing here can be lifted from this page. Look under Do not contact in Settings.");
+  },
+});
+
+/** `held`: Canon read a stop in a reply and nobody confirmed it. `recorded`: someone here said so. Both keep everyone from writing or calling. */
+export type PersonRule = { state: "held" | "recorded" | "unsubscribed" | "failed"; /** Who recorded it, when that is known. */ by: string | null; /** For one held, the latest stop read. */ at: number; /** It is on their company's whole domain. */ domain?: true };
+export type PersonRules = { rules: Partial<Record<SuppressionChannel, PersonRule>>; /** The caller is an admin who may let them be contacted again. */ mayLift: boolean };
+const STRENGTH = ["failed", "unsubscribed", "held", "recorded"] as const;
+
+/** What keeps the workspace from contacting this person, by channel, for the top of their page. Never the private note or the address itself. */
+export const forPerson = action({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<PersonRules> => {
+    const caller = await requireCaller(ctx, { read: true });
+    if (!await callerClient(ctx, caller).getContact(caller.orgId, contactId)) throw new ConvexError("Contact not found");
+    return ctx.runQuery(internal.suppressions.readFor, { orgId: caller.orgId as Id<"organizations">, contactId, onFile: await onFileOf(ctx, caller.orgId, contactId) });
+  },
+});
+export const readFor = internalQuery({
+  args: { orgId: v.id("organizations"), contactId: v.string(), onFile: identifiersV },
+  handler: async (ctx, a): Promise<PersonRules> => {
+    const { rows, legacy } = await rulesOn(ctx, a.orgId, a.contactId, a.onFile);
+    const rules: PersonRules["rules"] = {};
+    for (const row of [...rows, ...legacy.map((l) => ({ kind: "phone" as const, source: "dnc" as const, addedBy: l.addedBy, addedAt: l.addedAt }))]) {
+      const channel = channelOf(row.kind);
+      const state = row.source === "bounce" ? "failed" : row.source === "unsubscribe" ? "unsubscribed" : row.source === "reply" ? "held" : "recorded";
+      const at = "updatedAt" in row && state === "held" ? row.updatedAt : row.addedAt;
+      const had = rules[channel];
+      if (had && (STRENGTH.indexOf(had.state) > STRENGTH.indexOf(state) || (had.state === state && (state === "held" ? had.at >= at : had.at <= at)))) continue;
+      const by = row.addedBy ? (await ctx.db.get(row.addedBy))?.name ?? null : null;
+      rules[channel] = { state, by, at, ...(row.kind === "domain" ? { domain: true } : {}) };
+    }
+    const user = await requireUser(ctx);
+    return { rules, mayLift: can(user, "suppressions.manage") && !(await accessFor(ctx, user)).preview };
+  },
+});
+
+/** Changes whenever something is recorded on this person or taken off, by anyone or by a stop in their reply, so an open page asks again. It says nothing else. */
+export const changed = query({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<number> => {
+    const { orgId } = await requireUser(ctx);
+    const rows = await ctx.db.query("suppressions").withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId)).take(200);
+    return Math.max(0, ...rows.map((r) => r.updatedAt));
+  },
+});
+
+/** The addresses among these the caller may not put in copy, as a send refuses them, for an email that leaves from their own mail program. */
+export const barredCopies = query({
+  args: { addresses: v.array(v.string()) },
+  handler: async (ctx, { addresses }): Promise<string[]> => {
+    const user = await requireUser(ctx);
+    if (addresses.length > 50) throw new ConvexError("Check at most 50 addresses at once.");
+    const purpose = await callerOutreachPurpose(ctx);
+    const verdicts = await Promise.all(addresses.map((email) => suppressionFor(ctx, user.orgId, { email }, purpose)));
+    return addresses.filter((_, i) => verdicts[i]!.email.blocked);
   },
 });
 

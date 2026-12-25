@@ -38,6 +38,8 @@ import {
 import { draftReviewValidator, dealRole, playChannel, playConfidence, playDraft, playItemKind, playStepState } from "./lib/plays/validators";
 import type { DraftCheck, DraftReview, PointOfView } from "./lib/plays/drafts";
 import { isBuyer } from "./lib/icpGates";
+import { barredChannels } from "./lib/contactRules";
+import { SUPPRESSION_CHANNELS, type SuppressionChannel } from "./lib/suppressions/domain";
 import { rankBuyers, rankingInput } from "./lib/plays/prospectSelection";
 import { JEV_MODEL, jevSystemOne } from "./lib/segments/jev";
 import { PEOPLE_RESEARCH_MAX, PEOPLE_RESEARCH_WAIT_MS } from "./lib/plays/peopleResearch";
@@ -407,6 +409,8 @@ export type PlayPerson = {
   contactId: string; name: string; title: string | null; role: DealRole; atCompany: boolean;
   reportsTo: string | null; persona: string | null; angle: string | null; confidence: Confidence | null; noteBy: Origin | null;
   thread: Thread; linkedinUrl: string | null; email: string | null;
+  /** Channels the workspace may not contact them on (suppressions.ts). */
+  leaveAlone?: SuppressionChannel[];
 };
 export type PlayStep = {
   id: Id<"dealPlaySteps">; title: string; channel: Channel; contactId: string | null; role: DealRole | null; targetId: string | null;
@@ -581,6 +585,13 @@ function stateFor(state: Doc<"dealPlays">["state"], caller: PlaneCaller, crmStag
 }
 
 /** `get` for a resolved principal: a person in the app, or a deal's owner when the keeper checks it daily. */
+/** Whether a step would contact its person in a way they are not to be contacted. */
+export function stepBarred(people: readonly PlayPerson[], step: { targetId: string | null; channel: Channel }): boolean {
+  const barred = people.find((p) => p.contactId === step.targetId)?.leaveAlone ?? [];
+  const channel = step.channel === "call" ? "voice" : step.channel === "email" || step.channel === "linkedin" ? step.channel : null;
+  return channel ? barred.includes(channel) : barred.length === SUPPRESSION_CHANNELS.length;
+}
+
 export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: string): Promise<ControlPlane | null> {
   const args = { streamId };
   {
@@ -630,6 +641,9 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       ...touchesFromActivities(activities.activities, memberSet, now),
     ].sort((a, b) => b.at - a.at);
     const notes = new Map(loaded.people.map((p) => [p.contactId, p]));
+    // Someone who asked to be left alone is on the deal still, but the play plans nothing with them.
+    const barred = await barredChannels(ctx, orgId, [...companyPeople.map((p) => ({ id: p.id, values: { email: p.email, linkedinUrl: p.linkedinUrl } })), ...memberIds.map((id) => ({ id, values: contacts.get(id)?.values }))]);
+    const alone = (id: string) => barred.get(id)?.length === SUPPRESSION_CHANNELS.length;
     const atCompany = new Map(companyPeople.map((p) => [p.id, p]));
     const people: PlayPerson[] = committee.members.filter((m) => memberSet.has(m.contactId)).flatMap((m): PlayPerson[] => {
       const row = contacts.get(m.contactId);
@@ -642,6 +656,7 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
         reportsTo: note?.reportsTo ?? null, persona: note?.persona ?? null, angle: note?.angle ?? null, confidence: note?.confidence ?? null, noteBy: note?.origin ?? null,
         thread: threadOf(touches.filter((t) => t.contactId === m.contactId), now, plays.quietDays),
         linkedinUrl: person?.linkedinUrl ?? (row ? str(row.values.linkedinUrl) : null), email: person?.email ?? (row ? str(row.values.email) : null),
+        ...(barred.has(m.contactId) ? { leaveAlone: barred.get(m.contactId)! } : {}),
       }];
     });
     // A hidden first holder leaves the role step unavailable. Never fall through to a different recipient.
@@ -673,12 +688,12 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
     const icpIds = company && Array.isArray(company.values.icpIds) ? company.values.icpIds.filter((x: unknown): x is string => typeof x === "string") : [];
     /** The fan-out's rows when `buyer` is who counts as a buyer here: the buyer of the ICP whose point of view the recipe picks. */
     const rowsFor = (buyer: (typeof icps)[number]["buyer"] | null): Array<Omit<Prospect, "suggested">> => [
-      ...people.map((p) => ({
+      ...people.filter((p) => !alone(p.contactId)).map((p) => ({
         key: `c:${p.contactId}`, contactId: p.contactId, itemId: null, name: p.name, title: p.title, source: "deal" as const, role: p.role,
         buyer: Boolean(buyer && p.title && isBuyer(p.title, buyer)), researched: Boolean(p.persona || p.angle), why: p.angle ?? p.persona,
         reached: p.thread.touches > 0 ? THREAD_LABEL[p.thread.state] : null, ...insightOf(notes.get(p.contactId), plays.people.centerMinConfidence),
       })),
-      ...companyPeople.filter((p) => !memberSet.has(p.id)).slice(0, PROSPECTS_MAX).map((p) => {
+      ...companyPeople.filter((p) => !memberSet.has(p.id)).slice(0, PROSPECTS_MAX).filter((p) => !alone(p.id)).map((p) => {
         const note = notes.get(p.id);
         const thread = threadOf(touchesFromLog(p.id, (prospectLogs[p.id] ?? []) as never, args.streamId), now, plays.quietDays);
         const reached = thread.touches > 0 ? THREAD_LABEL[thread.state] : null;
@@ -702,8 +717,8 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       { fn: "pointOfView", input: [icpIds, icps] },
       { fn: "keeper", input: [{
         now, hasCompany: Boolean(companyId), windowClosesOn: play?.windowClosesOn ?? null, windowLabel: play?.windowLabel ?? null,
-        members: people.map((p) => ({ contactId: p.contactId, name: p.name, role: p.role, thread: p.thread })),
-        steps: steps.map((s) => ({ ...s, doneByTouch: s.doneBy !== null })),
+        members: people.filter((p) => !alone(p.contactId)).map((p) => ({ contactId: p.contactId, name: p.name, role: p.role, thread: p.thread })),
+        steps: steps.filter((s) => !stepBarred(people, s)).map((s) => ({ ...s, doneByTouch: s.doneBy !== null })),
         researchedAt: play?.research?.status === "done" ? play.research.finishedAt ?? null : null,
         hasBrief: Boolean(play?.whyNow || items.length),
       }] },
@@ -746,7 +761,7 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       others: companyPeople.filter((p) => !memberSet.has(p.id)).map((p) => ({ id: p.id, name: p.name, title: p.title })),
       suggested: loaded.people.flatMap((n) => {
         const person = atCompany.get(n.contactId);
-        return n.suggestedRole && person && !memberSet.has(n.contactId)
+        return n.suggestedRole && person && !memberSet.has(n.contactId) && !alone(n.contactId)
           ? [{ contactId: n.contactId, name: person.name, title: person.title, role: n.suggestedRole, persona: n.persona ?? null, angle: n.angle ?? null, confidence: n.confidence ?? null }]
           : [];
       }),
@@ -1122,6 +1137,7 @@ export const queueLinkedin = action({
     const person = step && plane.people.find((p) => p.contactId === step.targetId);
     if (!step || step.channel !== "linkedin" || step.state !== "planned") throw new ConvexError("Only a planned LinkedIn step can be queued");
     if (!person) throw new ConvexError("This step isn't for someone on the deal");
+    if (stepBarred(plane.people, step)) throw new ConvexError(`${person.name} is not to be contacted on LinkedIn. Their page says who recorded it.`);
     if (!step.draft?.body.trim()) throw new ConvexError("Write or draft the message first");
     const publicIdentifier = publicIdentifierOf(person.linkedinUrl);
     if (!person.linkedinUrl || !publicIdentifier) throw new ConvexError(`${person.name} has no LinkedIn profile URL in Canon`);

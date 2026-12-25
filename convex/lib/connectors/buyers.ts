@@ -24,6 +24,7 @@ export const buyers = {
         kind: { type: "string", label: "What happened" },
         at: { type: "time", label: "When it happened" },
         returnOn: { type: "string", label: "Day they are back" },
+        channel: { type: "string", label: "The one way they asked to be left alone" },
         member: { type: "string", label: "Who sent the email" },
       },
       maxItemBytes: 1_024,

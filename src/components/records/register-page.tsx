@@ -41,6 +41,7 @@ import { CallContact } from "@/components/crm/call-contact";
 import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
 import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
 import { ComposeEmail, LinkedinLead } from "@/components/crm/compose-email";
+import { ContactRules } from "@/components/crm/do-not-contact";
 import { TaskEmailNote, useTaskEmail } from "@/components/crm/task-email";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
 import { AiFieldsPanel, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -558,8 +559,9 @@ function ContactSections(p: Page) {
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
   return <>
+    {!p.deleted && <ContactRules person={{ id, name: row.title || "This person" }} onChange={() => void replies.reload()} />}
     {fields.some((f) => f.apiName === "email") && !emailOf(fields, row.values) && <LinkedinLead contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
-    {!p.deleted && <BuyerReplies replies={replies} heading="They replied" className="mb-6" />}
+    {!p.deleted && <BuyerReplies askedAbove replies={replies} heading="They replied" className="mb-6" />}
     {!p.deleted && <EnquiryList enquiries={enquiries} heading="From your website form" className="mb-6" />}
     <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />
   </>;

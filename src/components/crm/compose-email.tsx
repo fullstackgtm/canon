@@ -155,6 +155,8 @@ function ComposeEmailEnabled(props: {
   onFound: () => unknown;
   actions: readonly PageAction[]; ctx: Context; title?: string;
   deal?: OnDeal;
+  /** Not known yet that they may be emailed: a box for their own mail program waits for it. */
+  barred?: boolean;
   /** The box opens on it. */
   start?: Start;
   /** The call or meeting they came from to write about. */
@@ -304,7 +306,7 @@ function ComposeEmailEnabled(props: {
  */
 function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
   /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
-  profile?: string; /** Not known yet whether they may be written to there. */ barred?: boolean; onClose?: () => void;
+  profile?: string; onClose?: () => void;
 }) {
   const { busy, run, session } = useViewerTask();
   const reply = profile || waiting?.class === "unsubscribe" ? undefined : waiting;
@@ -320,13 +322,15 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   /** The message as it last left this page, so it may have been sent. */
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
   const written = Boolean(body.trim());
+  // A send from Canon refuses these; one from their own mail program goes past it.
+  const inCopy = useQuery(api.suppressions.barredCopies, !profile && deal?.cc.length ? { addresses: deal.cc } : "skip");
   const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
   if (drafted.stale) { drafted.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
   const mailto = email && !profile ? contactHref("emails", email) : null;
-  const held = Boolean(why) || barred;
+  const held = Boolean(why) || barred || Boolean(!profile && deal?.cc.length && inCopy?.length !== 0);
   const done = () => { setHanded({ contactId, ...(email && !profile ? { to: email } : {}), subject, body, cc: deal?.cc ?? [] }); if (!profile) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function copy() {
@@ -375,6 +379,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         </p>}
         {deal?.files(true)}
         {why && <p className="text-xs text-muted-foreground">{why}</p>}
+        {inCopy && inCopy.length > 0 && <p role="alert" className="break-words text-sm text-destructive">{inCopy.join(", ")} {inCopy.length > 1 ? "are" : "is"} on your workspace’s do-not-contact list. Take {inCopy.length > 1 ? "them" : "it"} out of copy.</p>}
         {drafted.note}
         <div className="flex flex-wrap justify-end gap-2">
           {onLink && <button type="button" className={btn} disabled={busy} onClick={onLink}>Link a mailbox instead</button>}
@@ -386,7 +391,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
           {profile && !barred && <a className={btn} href={profile} target="_blank" rel="noopener noreferrer" onClick={() => { if (written) done(); }}>
             <ExternalLink className="h-3.5 w-3.5" /> Open their profile
           </a>}
-          {mailto && written && !drafted.drafting && !why && (
+          {mailto && written && !drafted.drafting && !held && (
             <a className={btn} href={`${mailto}?${deal?.cc.length ? `cc=${deal.cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
               <Mail className="h-3.5 w-3.5" /> Open in your mail program
             </a>
@@ -416,17 +421,17 @@ function WriteOnLinkedin(props: React.ComponentProps<typeof ComposeEmailEnabled>
   const [opened, setOpen] = useState<boolean | null>(null);
   const hydrated = useHydrated();
   const open = hydrated && (!email || (opened ?? window.location.hash === LINKEDIN_HASH));
-  const [may, check] = useMayWrite(contactId, open ? profile : null, version);
+  const [may, check] = useMayWrite(contactId, hydrated ? profile : null, version);
   if (!hydrated) return null;
-  if (!open) return (
-    <section className="border border-border bg-card p-4">
-      <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="write-linkedin-open"><ExternalLink className="h-3.5 w-3.5" /> Write on LinkedIn</button>
-    </section>
-  );
   if (may === "barred") return (
     <section className="border border-border bg-card p-4 text-sm" data-testid="write-linkedin-barred">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">LinkedIn</h2>
       <p>{name} is on your workspace’s do-not-contact list, so don’t write to them on LinkedIn.</p>
+    </section>
+  );
+  if (!open) return (
+    <section className="border border-border bg-card p-4">
+      <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="write-linkedin-open"><ExternalLink className="h-3.5 w-3.5" /> Write on LinkedIn</button>
     </section>
   );
   return <>
@@ -456,6 +461,28 @@ export function LinkedinLead({ contactId, name, linkedinUrl, version, actions, c
   );
 }
 
+/** The email box, unless the person is not to be emailed. One sent from their own mail program is checked nowhere else. */
+function EmailBox(props: React.ComponentProps<typeof ComposeEmailEnabled> & { version: number }) {
+  const { contactId, name, email, title = "Email", version } = props;
+  const [may, check] = useMayWrite(contactId, email, version, "email");
+  if (may === "barred") return (
+    <section className="border border-border bg-card p-4 text-sm" data-testid="compose-email-barred">
+      <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
+      <p className="break-words">{name} is on your workspace’s do-not-contact list, so don’t email them.</p>
+    </section>
+  );
+  const own = <>
+    {may === "failed" && <div role="alert" className="flex flex-wrap items-center gap-2 border border-border p-4 text-sm">
+      Couldn’t check whether {name} may be emailed. <button type="button" className={btn} onClick={check}>Try again</button>
+    </div>}
+    <HandOff {...props} barred={Boolean(email) && may !== "open" && may !== "asked"} />
+  </>;
+  return <>
+    {may === "asked" && <p className="border border-border p-4 text-sm">{name} unsubscribed from your workspace’s email. Write only if they would want you to.</p>}
+    <IntegrationGate feature={MAILBOX_FEATURES} otherwise={own}><ComposeEmailEnabled {...props} barred={Boolean(email) && may !== "open" && may !== "asked"} /></IntegrationGate>
+  </>;
+}
+
 /** Everything a person can be written to with from their page: by email, and on LinkedIn by hand when their profile is on record. */
 export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...given }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
   const { contactId, deal, onSent } = given;
@@ -464,7 +491,7 @@ export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...given }: Re
   const profile = writableProfile(linkedinUrl, props.actions, props.ctx);
   const linkedin = profile && <WriteOnLinkedin {...props} onSent={wrote} profile={profile} version={version} />;
   if (noEmail) return linkedin;
-  const email = <IntegrationGate feature={MAILBOX_FEATURES} otherwise={<HandOff {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
+  const email = <EmailBox {...props} version={version} />;
   if (!linkedin) return email;
   return <div className="space-y-3">{props.email ? <>{email}{linkedin}</> : <>{linkedin}<NoAddress {...props} written /></>}</div>;
 }

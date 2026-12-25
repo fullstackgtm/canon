@@ -16,9 +16,11 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import type { ViewerClient } from "@/lib/viewer-session";
-import { tomorrow } from "@/lib/my-tasks";
+import { dayOf } from "@/lib/day-words";
+import { localDay, tomorrow } from "@/lib/my-tasks";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
+import { ConfirmStop, DoNotContact } from "./do-not-contact";
 import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
@@ -27,6 +29,18 @@ import { ANSWER_HASH, LINKEDIN_HASH } from "./write-to";
 
 /** What a listed buyer's row logs. */
 export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
+
+/** The day a "not now" comes back when they named none. */
+const inAMonth = () => { const day = new Date(); day.setDate(day.getDate() + 30); return localDay(day); };
+/** For someone who said not now: the day they come back on Home, with what was said, instead of a bare follow-up. */
+const later = (row: HomeReply) => {
+  const due = () => (row.backOn && row.backOn > localDay() ? row.backOn : inAMonth());
+  return {
+    draftKey: `later:${row.contactId}`, due,
+    controls: [{ kind: "task" as const, label: row.backOn ? `Come back ${dayOf(due())}` : "Come back later", disabled: false }, LOG[0], LOG[1]],
+    text: `Get back to ${row.person.name}. On ${dayOf(localDay(new Date(row.receivedAt)))} they said not now${row.backOn ? `, try ${dayOf(row.backOn)}` : ""}: ${row.subject || "(no subject)"}`.slice(0, 200),
+  };
+};
 
 /** The box for how a list says someone can be written to. */
 export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH } as const;
@@ -47,7 +61,7 @@ export function useReplies(contactId?: string): Replies {
 }
 
 /** The replies on their own, on a person's page. */
-export function BuyerReplies({ replies, heading, className }: { replies: Replies; heading: string; className?: string }) {
+export function BuyerReplies({ replies, heading, className, askedAbove }: { replies: Replies; heading: string; className?: string; /** The page says at its top whether they may be contacted, and asks what they meant (ContactRules). */ askedAbove?: boolean }) {
   if (!replies.rows.length && !replies.failed) return null;
   return (
     <section aria-label={heading} className={cn("min-w-0", className)}>
@@ -55,7 +69,7 @@ export function BuyerReplies({ replies, heading, className }: { replies: Replies
       <p className="mb-2 mt-1 text-xs text-muted-foreground">On Home {LEAVES}.</p>
       <WaitingFailed waiting={replies} what="who replied" />
       {replies.rows.length > 0 && <ul className="divide-y divide-border border border-border">
-        {replies.rows.map((row) => <ReplyRow key={row.contactId} row={row} reload={replies.reload} />)}
+        {replies.rows.map((row) => <ReplyRow key={row.contactId} row={row} reload={replies.reload} askedAbove={askedAbove} />)}
       </ul>}
     </section>
   );
@@ -68,13 +82,15 @@ export function OpenDeals({ deals }: { deals: HomeReply["deals"] }) {
 }
 
 /** One reply: who, what they said as Canon read it, and what to do next. `place` is its number in Home's Today, and `also` what else is due about them. */
-export function ReplyRow({ row, reload, place, also, onBusy }: { row: HomeReply; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void }) {
+export function ReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row: HomeReply; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void; askedAbove?: boolean }) {
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const names = useObjectLabels();
   const { person, company, deals } = row;
   const deal = (names("deal")?.label ?? "Deal").toLowerCase();
   const optedOut = row.class === "unsubscribe";
+  const who = { id: row.contactId, name: person.name };
+  const finish = () => void run((client) => client.mutation(api.buyerReplies.done, { ids: row.ids }), () => undefined, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
 
   return (
     <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
@@ -92,6 +108,10 @@ export function ReplyRow({ row, reload, place, also, onBusy }: { row: HomeReply;
           In {row.inbox}{deals.length > 0 && <> · <OpenDeals deals={deals} /></>}
         </p>
         {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
+        {optedOut && !askedAbove && <>
+          <p>Canon read that they want to be left alone, so nobody here contacts them until you say if that is right.</p>
+          <ConfirmStop person={who} seen={row.toldAt} onDone={() => void reload()} />
+        </>}
         {also}
         {!optedOut && <div className="flex flex-wrap items-start gap-2 pt-1">
           <Link className="view-action" href={recordHref("contact", row.contactId) + ANSWER_HASH}>Answer</Link>
@@ -100,15 +120,17 @@ export function ReplyRow({ row, reload, place, also, onBusy }: { row: HomeReply;
             : <NewDeal person={{ id: row.contactId, name: person.name }} company={company} onCreated={() => void reload()} />}
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
-            onBusy={onBusy} composer={{ draftKey: `reply:${row.contactId}`, controls: LOG, due: tomorrow }} />
+            onLogged={({ kind }) => { if (row.class === "not_now" && kind === "task") finish(); }}
+            onBusy={onBusy} composer={row.class === "not_now" ? later(row) : { draftKey: `reply:${row.contactId}`, controls: LOG, due: tomorrow }} />
+          {!askedAbove && <DoNotContact person={who} onDone={() => void reload()} />}
         </div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
         {row.phone && !optedOut && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone} className="font-medium tabular-nums" />
         </span>}
-        {!mine.preview && <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Done with ${person.name}'s reply`}
-          onClick={() => void run((client) => client.mutation(api.buyerReplies.done, { ids: row.ids }), () => undefined, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); })}>
+        {!mine.preview && !optedOut && <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Done with ${person.name}'s reply`}
+          onClick={finish}>
           <Check className="size-3" /> Done
         </button>}
       </div>

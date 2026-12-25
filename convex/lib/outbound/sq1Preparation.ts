@@ -74,7 +74,7 @@ async function liveSq1(ctx: QueryCtx, requestId: Id<"outboxRequests">, actor: Sq
   if (body.length > BODY_MAX || !emailHeaderSafe(subject, SUBJECT_MAX)) return refuse("The selected canonical email exceeds safe rendering bounds.");
   const policy = policyForAutomatedEmail(await ctx.db.get(request.orgId)), origin = siteOrigin();
   if (policy.state === "refused" || !origin) return refuse("Workspace postal policy and a trusted unsubscribe origin are required.");
-  if ((await suppressionFor(ctx, request.orgId, { email: recipientAddress }, "automated_outreach")).email.blocked) return {
+  if ((await suppressionFor(ctx, request.orgId, { email: recipientAddress, contactId: enrollment.contactId }, "automated_outreach")).email.blocked) return {
     state: "refused" as const, code: "outbound.sq1_preparation.suppressed" as const, text: "The recipient is suppressed for automated outreach." };
   const canonicalMergeHash = await sq1CanonicalHash(["canon.p4.sq1.merge.v1", enrollment.contactId, recipient.streamId, recipientAddress, null, fields.map((field) => [field, values[field]])]);
   return { state: "live" as const, request, set, grant, variant, subject, body, postalAddress: policy.policy.postalAddress, origin, canonicalMergeHash, recipientMergeFields: recipientFields,

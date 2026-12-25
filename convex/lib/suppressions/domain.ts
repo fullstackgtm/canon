@@ -1,23 +1,35 @@
 import { toE164 } from "../dialer/telnyx";
 import { publicIdentifierOf } from "../linkedin/cadence";
 
-export const SUPPRESSION_KINDS = ["email", "domain", "phone", "linkedin"] as const;
+export const IDENTIFIER_KINDS = ["email", "domain", "phone", "linkedin"] as const;
+/** A person themselves, one kind per channel: their record's id is the value, so it holds whatever address or number they have. */
+export const PERSON_KINDS = ["person_email", "person_voice", "person_linkedin"] as const;
+export const SUPPRESSION_KINDS = [...IDENTIFIER_KINDS, ...PERSON_KINDS] as const;
 export const SUPPRESSION_SOURCES = ["unsubscribe", "reply", "bounce", "manual", "dnc"] as const;
 export const SUPPRESSION_PURPOSES = ["automated_outreach", "manual_action", "system_notice"] as const;
 export type SuppressionKind = typeof SUPPRESSION_KINDS[number];
 export type SuppressionSource = typeof SUPPRESSION_SOURCES[number];
 export type SuppressionPurpose = typeof SUPPRESSION_PURPOSES[number];
-export type SuppressionIdentifiers = { email?: string; phone?: string; linkedinUrl?: string };
+export type PersonKind = typeof PERSON_KINDS[number];
+/** `contactId`: whose they are, to also find what was recorded on the person. */
+export type SuppressionIdentifiers = { email?: string; phone?: string; linkedinUrl?: string; contactId?: string };
+export const SUPPRESSION_CHANNELS = ["email", "voice", "linkedin"] as const;
+export type SuppressionChannel = typeof SUPPRESSION_CHANNELS[number];
 export type SuppressionReason = { code: `suppression.${SuppressionSource}`; text: string };
 export type ChannelSuppression = { blocked: boolean; code: SuppressionReason["code"] | null; text: string | null; reasons: SuppressionReason[] };
 export type ChannelSuppressions = Record<"email" | "linkedin" | "voice", ChannelSuppression>;
 export type SuppressionCause = { kind: SuppressionKind; source: SuppressionSource; state: "active" | "lifted" };
+
+export const channelOf = (kind: SuppressionKind): SuppressionChannel =>
+  kind === "phone" || kind === "person_voice" ? "voice" : kind === "linkedin" || kind === "person_linkedin" ? "linkedin" : "email";
+export const isPersonKind = (kind: SuppressionKind): kind is PersonKind => kind.startsWith("person_");
 
 /** Exact domains only. No suffix matching, URL paths, ports or wildcard rules. */
 export function normalizeSuppression(kind: SuppressionKind, raw: string): string | null {
   const value = raw.trim();
   // The profile is what counts, however long the tracking after it is.
   if (value.length > 512 && kind !== "linkedin") return null;
+  if (isPersonKind(kind)) return /^[A-Za-z0-9_-]{1,200}$/.test(value) ? value : null;
   if (kind === "phone") return toE164(value);
   if (kind === "linkedin") {
     const slug = publicIdentifierOf(value);
@@ -54,6 +66,9 @@ const TEXT: Record<SuppressionSource, string> = {
   dnc: "Do not contact: this channel is on your workspace's do-not-call list.",
 };
 
+/** A stop Canon read in a person's reply holds everyone back until someone here says whether they meant it. */
+const HELD = "Do not contact: they asked you to stop, and nobody has confirmed it yet. Confirm it on their page, or say they didn't ask.";
+
 /** No stored value, contact metadata or private admin note leaves this verdict. */
 export function suppressionVerdict(causes: readonly SuppressionCause[], purpose: SuppressionPurpose): ChannelSuppressions {
   const result: ChannelSuppressions = {
@@ -62,12 +77,13 @@ export function suppressionVerdict(causes: readonly SuppressionCause[], purpose:
     voice: { blocked: false, code: null, text: null, reasons: [] },
   };
   for (const source of SUPPRESSION_SOURCES) {
-    if ((source === "unsubscribe" || source === "reply") && purpose !== "automated_outreach") continue;
     for (const cause of causes) {
       if (cause.source !== source || cause.state !== "active") continue;
-      const channel = result[cause.kind === "phone" ? "voice" : cause.kind === "linkedin" ? "linkedin" : "email"];
+      const held = source === "reply" && isPersonKind(cause.kind);
+      if ((source === "unsubscribe" || source === "reply") && purpose !== "automated_outreach" && !(held && purpose === "manual_action")) continue;
+      const channel = result[channelOf(cause.kind)];
       if (channel.reasons.some((r) => r.code === `suppression.${source}`)) continue;
-      const reason: SuppressionReason = { code: `suppression.${source}`, text: source === "bounce" && cause.kind === "email" ? FAILED_ADDRESS : TEXT[source] };
+      const reason: SuppressionReason = { code: `suppression.${source}`, text: held ? HELD : source === "bounce" && cause.kind === "email" ? FAILED_ADDRESS : TEXT[source] };
       channel.reasons.push(reason);
       if (!channel.blocked) Object.assign(channel, { blocked: true, code: reason.code, text: reason.text });
     }

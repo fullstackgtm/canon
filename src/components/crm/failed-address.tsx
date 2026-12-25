@@ -14,8 +14,9 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { BuyersAtAccounts } from "./buyers-at-accounts";
 import { FindContactInfo } from "./find-contact-info";
+import { announceContactRules, useContactRulesChanged } from "./use-may-write";
 
-/** Null while their address is not known to have failed, and a way to read it again. */
+/** Null while their address is not known to have failed, and what to call once someone said whether it works: every box on the page asks again. */
 export function useFailedAddress(contactId: string, email: string | null): [FailedAddress | null, () => void] {
   const session = useViewerSession();
   const [answer, setAnswer] = useState<{ contactId: string; email: string; failed: FailedAddress | null } | null>(null);
@@ -24,7 +25,9 @@ export function useFailedAddress(contactId: string, email: string | null): [Fail
     if (email) void session.run((client) => client.action(api.failedEmails.instead, { contactId }), (failed) => { setAnswer({ contactId, email, failed }); }, () => undefined);
   }, [session, contactId, email]);
   useEffect(read, [read]);
-  return [answer?.contactId === contactId && answer.email === email ? answer.failed : null, read];
+  useContactRulesChanged(contactId, read);
+  const changed = useCallback(() => announceContactRules(session, contactId), [session, contactId]);
+  return [answer?.contactId === contactId && answer.email === email ? answer.failed : null, changed];
 }
 
 type Fix = {

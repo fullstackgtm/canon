@@ -17,6 +17,9 @@ const CLOCK_SLACK_MS = 60_000;
 
 /** `at` is when it happened, `loggedAt` when Canon wrote it down. */
 export type Logged = { at: number; loggedAt: number; body: Observation };
+/** Stops that no longer count: these messages, by their key on the log, and all before `at`. */
+export type FreedStops = { at: number; keys: ReadonlySet<string> };
+
 export type Silence = {
   /** They wrote back since the email. An out-of-office is not an answer. */
   answered: boolean;
@@ -36,9 +39,10 @@ export type Silence = {
 
 /**
  * What a person's log says about one email to them. `told` is the class of each reply a teammate or the member was told
- * of, which the log lacks when conversation intake logged that reply first. Pure.
+ * of, which the log lacks when conversation intake logged that reply first. `freed`: the
+ * unsubscribes that no longer count (suppressions/store.ts freedStops). Pure.
  */
-export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string; /** "" where it isn't known. */ to?: string; /** When the follow-ups planned after it ended: what was sent up to then is part of the silence. */ endedAt?: number; /** When they started: an answer since then is an answer to them. */ startedAt?: number }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
+export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string; /** "" where it isn't known. */ to?: string; /** When the follow-ups planned after it ended: what was sent up to then is part of the silence. */ endedAt?: number; /** When they started: an answer since then is an answer to them. */ startedAt?: number }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = [], freed: FreedStops = { at: 0, keys: new Set() }): Silence {
   const out: Silence = { answered: false, touched: false, said: null, refused: false, failed: false, returned: false, backOn: null };
   const said = [...told];
   const from = Math.min(email.startedAt ?? email.at, email.at);
@@ -54,7 +58,7 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       const since = loggedAt >= email.at && at >= email.at - CLOCK_SLACK_MS;
       const kind = event.reply ?? "reply";
       if (kind === "reply") {
-        if (event.class) said.push({ at, class: event.class });
+        if (event.class && !(event.class === "unsubscribe" && freed.keys.has(body.key))) said.push({ at, class: event.class });
         if (loggedAt >= from && at >= from - CLOCK_SLACK_MS) out.answered = true;
       } else if (since && kind === "bounce") {
         // A late notice about an address they had before says nothing about this email.
@@ -76,9 +80,10 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       else if (!same(event, at) && at >= email.at && at > (email.endedAt ?? 0)) out.touched = true;
     }
   }
-  const latest = said.reduce<(typeof said)[number] | null>((a, b) => (a && a.at >= b.at ? a : b), null);
+  const stands = said.filter((s) => s.class !== "unsubscribe" || s.at > freed.at);
+  const latest = stands.reduce<(typeof said)[number] | null>((a, b) => (a && a.at >= b.at ? a : b), null);
   if (latest && latest.at >= from - CLOCK_SLACK_MS) out.said = latest.class;
   // An unsubscribe holds whatever they said after it.
-  out.refused = said.some((s) => s.class === "unsubscribe") || (latest !== null && latest.class !== "interested");
+  out.refused = stands.some((s) => s.class === "unsubscribe") || (latest !== null && latest.class !== "interested");
   return out;
 }

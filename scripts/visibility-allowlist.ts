@@ -80,6 +80,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Workspace import: importCaller admits only an import key a human admin created for their own workspace, on a deployment with import switched on; writes that one empty workspace from the uploaded archive and returns counts and refusals, never an existing record": [
     "workspaceImport.begin", "workspaceImport.importPlan",
   ],
+  "Do-not-contact by an address or number the caller typed: answers yes or no for it, as a send or a call from Canon would refuse it, and names no record": [
+    "dialer.numberStatus", "suppressions.barredCopies", "suppressions.changed",
+  ],
   "Dev tools: refused unless the dev auth bypass is on (local stacks only)": [
     "devSeed.ensureWorkspace", "devSeed.seedConversations", "devSeed.seedLinkedinEnrollment", "devSeed.seedSignalHistory",
   ],

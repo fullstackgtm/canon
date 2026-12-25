@@ -100,6 +100,18 @@ test("independent causes, exact normalized keys, purpose and tenant boundaries s
   await assert.rejects(h.add("email", "new@example.test"));
 });
 
+test("lifting a number frees that number, and lifting the person frees every number recorded for them", async () => {
+  const h = harness();
+  const row = (kind: string, value: string, source: string) => h.db.insert("suppressions", { orgId: "org", kind, value, source, state: "active", contactId: "con_sam", addedBy: "rep", addedAt: NOW, updatedAt: NOW });
+  const [first] = [await row("phone", "+14155550100", "dnc"), await row("phone", "+14155550123", "dnc")];
+  const person = await row("person_voice", "con_sam", "manual");
+  const mayCall = async (who: Record<string, string>) => !(await h.check(who)).voice.blocked;
+  await h.call("dialer", "removeDoNotCall", { id: first });
+  assert.deepEqual([await mayCall({ phone: "+14155550100" }), await mayCall({ contactId: "con_sam", phone: "+14155550100" })], [true, false]);
+  await h.call("suppressions", "lift", { id: person });
+  assert.deepEqual([await mayCall({ phone: "+14155550123" }), await mayCall({ contactId: "con_sam" })], [true, true]);
+});
+
 test("legacy DNC pages preserve provenance, never overwrite lifts, and leave the legacy table read-only", async () => {
   const legacy = Array.from({ length: 105 }, (_, i) => ({ _id: `legacy${i}`, orgId: "org", number: `+1415555${String(i).padStart(4, "0")}`, reason: "Asked on call", contactId: `contact${i}`, addedBy: "rep", addedAt: 7 }));
   const h = harness({ dialerDoNotCall: [...legacy, { ...legacy[0], _id: "foreign", orgId: "elsewhere" }] });

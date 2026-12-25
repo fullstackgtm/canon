@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readReceived } from "../convex/lib/email/replies.ts";
+import { comeBackOn, readReceived } from "../convex/lib/email/replies.ts";
 import { emailReplyOf } from "../convex/lib/linkedin/inbound.ts";
 
 // Tue 2026-11-03 09:00 UTC, the day the Northwind golden's Monday cohort replies (docs/module-plans/sequences.md §12).
@@ -22,6 +22,15 @@ test("a received email reads as a bounce, an auto-reply or a reply with its clas
     ["a short reply never does", read("c17@northwind.test", "Re: Q4", "Thanks!"), { kind: "reply", body: "Thanks!", class: null, askModel: false }],
   ];
   for (const [name, got, want] of cases) assert.deepEqual(got, want, name);
+});
+
+test("a not now names the day to come back, in the buyer's own words or not at all", () => {
+  const cases: Array<[string, string | null]> = [
+    ["Not now, try me in March.", "2027-03-01"], ["Circle back in Q2", "2027-04-01"], ["Try again in six weeks", "2026-12-15"], ["Maybe in 3 months.", "2027-02-03"],
+    ["Ping me after the new year", "2027-01-04"], ["Next quarter please", "2027-01-01"], ["Reach out next week", "2026-11-10"], ["Not until mid-January", "2027-01-15"],
+    ["Check back after December", "2027-01-01"], ["Please reach out March 1, 2028", "2028-03-01"], ["Try us in March 2028", "2028-03-01"], ["Try me January 9, 2027", "2027-01-09"], ["We decided 2 weeks ago, not now", null], ["Our marketing 5 are busy", null], ["Try me Sept. 14", "2027-09-14"], ["Not a fit, back in 0 days", null], ["Let's talk later in November", "2026-11-10"], ["Not now, thanks", null], ["We work in marketing, not a priority", null], ["We may look at this one day", null],
+  ];
+  for (const [said, want] of cases) assert.equal(comeBackOn(said, NOW), want, said);
 });
 
 // A hard bounce marks the address for the whole workspace, so only a dead address may read as one.

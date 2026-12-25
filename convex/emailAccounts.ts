@@ -6,7 +6,7 @@
  */
 import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable.ts";
 
-import { callerOutreachPurpose, suppressionFor } from "./lib/suppressions/store";
+import { callerOutreachPurpose, holdPerson, suppressionFor } from "./lib/suppressions/store";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -27,7 +27,7 @@ import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
-import { answerReplies, tellReply, waitingReplies } from "./lib/buyerReplies";
+import { answerReplies, answersMember, tellReply, waitingReplies } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
 import { awaitAnswer, notDelivered, threadOf, wroteElsewhere } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
@@ -224,10 +224,10 @@ const dealMail = v.object({ dealId: v.string(), cc: v.array(v.string()), files: 
  * Whether everyone an email reaches may be emailed, or a refusal that names who may not. A send and a draft both ask
  * here: the mailbox sends a draft without asking Canon again.
  */
-async function mayReach(ctx: QueryCtx, orgId: Id<"organizations">, to: string, cc: readonly string[] = []) {
+async function mayReach(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, to: string, cc: readonly string[] = []) {
   const purpose = await callerOutreachPurpose(ctx);
   for (const email of [to, ...cc]) {
-    const suppressed = (await suppressionFor(ctx, orgId, { email }, purpose)).email;
+    const suppressed = (await suppressionFor(ctx, orgId, { email, ...(email === to ? { contactId } : {}) }, purpose)).email;
     if (suppressed.blocked) throw new ConvexError({ code: suppressed.code, message: email === to ? suppressed.text : `${email} can't be in copy. ${suppressed.text}` });
   }
 }
@@ -258,7 +258,7 @@ export const claimSend = internalMutation({
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't send right now. Link it again on the Integrations page.`);
-    await mayReach(ctx, args.orgId, args.to, args.onDeal?.cc);
+    await mayReach(ctx, args.orgId, args.contactId, args.to, args.onDeal?.cc);
     if (args.onDeal) {
       const { dealId } = args.onDeal;
       await writableDeal(ctx, args, dealId, args.access);
@@ -310,7 +310,7 @@ export const draftAccount = internalQuery({
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't take drafts right now. Link it again on the Integrations page.`);
-    await mayReach(ctx, args.orgId, args.to, args.onDeal?.cc);
+    await mayReach(ctx, args.orgId, args.contactId, args.to, args.onDeal?.cc);
     if (args.onDeal) await writableDeal(ctx, args, args.onDeal.dealId, args.access);
     // The mailbox keeps its own copy of a draft's files: here they stay unused, and go in a day.
     const files = args.onDeal ? await readFiles(ctx, args, args.onDeal) : [];
@@ -426,19 +426,24 @@ export const logReceived = internalMutation({
     orgId: v.id("organizations"), userId: v.id("users"), contactId: v.string(), from: v.string(), to: v.string(), subject: v.string(), messageId: v.string(), at: v.number(),
     body: v.optional(v.string()), reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
     class: v.optional(replyClassValidator),
-    returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
+    backOn: v.optional(v.string()), returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
       .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", args.orgId).eq("subject.contactId", args.contactId).eq("body.key", key)).first();
+    const key = emailReceivedKey(args.messageId);
+    const before = await logged(key), known = before !== null;
+    /** A copy in another mailbox may have been logged first, unread for what it asks. */
+    const unread = !before || (before.body.type === "email" && before.body.event.kind === "received" && !before.body.event.class);
+    // A stop holds at once, whoever read it: someone here then confirms it, or says they never asked (suppressions.release). Before the notice, which shows it.
+    if (unread && (args.reply ?? "reply") === "reply" && args.class === "unsubscribe" && await answersMember(ctx, args)) await holdPerson(ctx, args);
     if ((args.reply ?? "reply") === "reply") await tellReply(ctx, args);
     const did = args.reply === "auto_reply" ? { kind: "auto_reply" as const, ...(args.returnOn ? { returnOn: args.returnOn } : {}) }
       : args.reply === "bounce" ? (args.hardBounce && !(await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced)) ? { kind: "bounce" as const } : null) : { kind: args.class === "unsubscribe" ? "unsubscribe" as const : "reply" as const };
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
-    const key = emailReceivedKey(args.messageId);
-    if (await logged(key)) return false;
-    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, ...detail } = args;
+    if (known) return false;
+    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     if (!(await logged(emailMessageKey(args.messageId)))) {
       if (args.hardBounce || args.bounceStatus?.startsWith("5")) await notDelivered(ctx, orgId, userId, contactId, args.bounced);

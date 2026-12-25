@@ -14,6 +14,7 @@ import { roleIn } from "../permissions";
 import { emailReceivedKey } from "./conversations/intake";
 import { answerSubject } from "./email/replies";
 import { unreadMail, type Unread } from "./connectionStops";
+import { freedStops } from "./suppressions/store";
 import { resolveInterface } from "./modules/interfaceChoices";
 import { systemScope } from "./modules/scope";
 import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
@@ -140,7 +141,8 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
   const send = ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
   const accountId = (send && await ctx.db.get(send))?.accountId ?? null;
   const gapOf = unread ?? await unreadMail(ctx, row.orgId, row.userId);
-  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId, to: row.to, endedAt: row.endedAt, startedAt: row.startedAt }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  const freed = await freedStops(ctx, row.orgId, contactId);
+  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId, to: row.to, endedAt: row.endedAt, startedAt: row.startedAt }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : [])), freed) };
 }
 
 /** Follow-ups of one person, ended ones too: a read past its limit fails. */

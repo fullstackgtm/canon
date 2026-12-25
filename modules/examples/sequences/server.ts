@@ -4,7 +4,7 @@
  * sequences.ts.
  */
 import type { CallFunctions, FeedItem, Intent, ReadDoc, RecordChange } from "../../kernel/calls.ts";
-import { firstDay, localDate, MANUAL_STEPS, plan, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
+import { firstDay, localDate, MANUAL_STEPS, notToBeContacted, plan, stepChannels, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
 import { hear, skipReasons, type Candidate, type Outcome, type OutcomeKind } from "./engine.ts";
 
 const scheduleOf = (doc: ReadDoc | null): Schedule => doc
@@ -16,7 +16,7 @@ const KIND_LABEL: Record<StepKind, string> = {
   linkedin_task: "LinkedIn task", call: "Call", task: "Task",
 };
 
-type Person = { id: string; name?: string | null; title?: string | null; email?: string | null; linkedinUrl?: string | null; companyId?: string | null };
+type Person = { id: string; name?: string | null; title?: string | null; email?: string | null; linkedinUrl?: string | null; companyId?: string | null; /** Only where a person asked for it: Canon tells a job nothing of it. */ suppression?: Parameters<typeof notToBeContacted>[0] };
 /** Enrollments that count as active outreach to a person (one active sequence per person, plan §2). */
 const ACTIVE = ["pending", "active", "held", "paused"];
 /** Why a person was skipped, as the panel says it. */
@@ -43,11 +43,11 @@ const FINISH_LABEL: Record<string, string> = {
 const BUYER_KIND: Record<string, OutcomeKind> = { reply: "reply", auto_reply: "auto_reply", bounce: "bounce", unsubscribe: "unsubscribe", deal: "opportunity" };
 /** Meetings that won't happen, or didn't: nobody planned to talk. */
 const NOT_MEETING = ["canceled", "no_show", "rescheduled"];
-/** An outcome in a job's key: `kind~at`, and the day they are back. */
-const outcomeKey = (o: Outcome) => [o.kind, o.at, ...(o.returnOn ? [o.returnOn] : [])].join("~");
+/** An outcome in a job's key: `kind~at`, and the day they are back or the one way they are not to be reached. */
+const outcomeKey = (o: Outcome) => [o.kind, o.at, ...(o.returnOn ?? o.channel ? [o.returnOn ?? o.channel] : [])].join("~");
 const outcomeOf = (text: string): Outcome => {
-  const [kind, at, returnOn] = text.split("~");
-  return { kind: kind as OutcomeKind, at: Number(at), ...(returnOn ? { returnOn } : {}) };
+  const [kind, at, more] = text.split("~");
+  return { kind: kind as OutcomeKind, at: Number(at), ...(!more ? {} : kind === "unsubscribe" ? { channel: more } : { returnOn: more }) };
 };
 
 const count = (n: number) => (n === 1 ? "1 person" : `${n} people`);
@@ -57,19 +57,19 @@ const usable = (sequence: unknown): ReadDoc => {
   return s;
 };
 /**
- * Who of the people read a sequence takes, and why not the others: no email or LinkedIn URL for its steps, active in
+ * Who of the people read a sequence takes, and why not the others: not to be contacted in a way its steps use, no email or LinkedIn URL for its steps, active in
  * another sequence, or a name field it can't fill. One enrollment per person and sequence: re-adding someone who
  * finished would overwrite their history, so it waits for a re-enroll that keeps it (plan §4, `reenroll`), whatever the
  * add policy says.
  */
 function screen(sequence: Pick<ReadDoc, "key" | "data">, reads: Record<string, unknown>, now: number) {
   const people = [...new Map((reads.person as Person[]).map((p) => [p.id, p])).values()];
-  const existing = reads.existing as ReadDoc[];
+  const existing = reads.existing as ReadDoc[], steps = stepsOf(reads.steps as ReadDoc[]), channels = stepChannels(steps.map((s) => s.kind));
   const { enroll, skipped } = skipReasons(people.map((p) => ({ id: p.id, email: p.email, linkedinUrl: p.linkedinUrl, fields: fieldsOf(p) })), {
-    suppressed: new Map(),
+    suppressed: new Map(people.filter((p) => notToBeContacted(p.suppression, channels)).map((p) => [p.id, SKIP_LABEL.suppressed])),
     activeElsewhere: new Set(existing.filter((e) => ACTIVE.includes(String(e.data.state))).map((e) => String(e.data.contact))),
     enrolledBefore: new Set(existing.filter((e) => e.data.sequence === sequence.key).map((e) => String(e.data.contact))),
-    addPolicy: "once", lastContactedAt: new Map(), contactLatencyDays: 0, steps: stepsOf(reads.steps as ReadDoc[]), now, checkable: CHECKABLE,
+    addPolicy: "once", lastContactedAt: new Map(), contactLatencyDays: 0, steps, now, checkable: CHECKABLE,
   });
   const names = new Map(people.map((p) => [p.id, p.name ?? "This person"]));
   return { people: people.filter((p) => enroll.includes(p.id)), skipped: skipped.map((s) => ({ name: names.get(s.id)!, why: SKIP_LABEL[s.reason] })) };
@@ -142,7 +142,7 @@ export const calls: CallFunctions = {
       if (!after || typeof after.person !== "string" || typeof after.at !== "number") continue;
       if (after.kind === "sent") { if (typeof after.member === "string") dirty("emailSent", `${after.member}|${after.person}|${after.at}`); continue; }
       const kind = BUYER_KIND[String(after.kind)];
-      if (kind) dirty("answered", `${after.person}|${outcomeKey({ kind, at: after.at, ...(typeof after.returnOn === "string" ? { returnOn: after.returnOn } : {}) })}`);
+      if (kind) dirty("answered", `${after.person}|${outcomeKey({ kind, at: after.at, ...(typeof after.returnOn === "string" ? { returnOn: after.returnOn } : {}), ...(kind === "unsubscribe" && typeof after.channel === "string" ? { channel: after.channel } : {}) })}`);
     }
     return { intents: [...intents.values()] };
   },
@@ -159,6 +159,7 @@ export const calls: CallFunctions = {
     const [e] = reads.enrollments as ReadDoc[];
     const o = outcomeOf(key.split("|")[2]);
     if (!e || (o.kind === "meeting" && sequence?.data.stopOnMeeting === false) || (o.kind === "opportunity" && sequence?.data.stopOnOpenDeal === false)) return { byKey: { [key]: [] } };
+    if (o.channel && !stepChannels(stepsOf(reads.steps as ReadDoc[]).map((s) => s.kind)).some((c) => c === o.channel)) return { byKey: { [key]: [] } };
     const does = hear(o, { state: String(e.data.state), addedAt: e.createdAt, nextAt: e.data.nextAt as number | undefined }, scheduleOf(reads.schedule as ReadDoc | null), ctx.now);
     if (!does) return { byKey: { [key]: [] } };
     if ("finish" in does) return { byKey: { [key]: [{ op: "transition", machine: "enrollment", name: "answered", key: e.key, args: { why: does.finish } }] } };
@@ -384,7 +385,7 @@ export const calls: CallFunctions = {
     if (page === "0") for (let n = 1; n < Number(run.data.pages); n++) intents.push({ op: "dirty", job: "snap", key: `${run.key}|${n}` });
     return { byKey: { [key]: intents } };
   },
-  /** Who on one page to skip and why (engine `skipReasons`): suppression and LinkedIn cadences wait for Canon's reads. */
+  /** Who on one page to skip and why (engine `skipReasons`): the review before a launch checks the do-not-contact list, which a job can't read. */
   checkPage(ctx, reads) {
     const key = oneKey(ctx);
     const [sheet] = reads.sheet as ReadDoc[];

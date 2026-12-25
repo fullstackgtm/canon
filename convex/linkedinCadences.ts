@@ -315,7 +315,7 @@ export const insertEnrollments = internalMutation({
       const step = args.playStep && play && await plannedPlayStep(ctx, play, args.playStep.stepId, c.contactId);
       if (args.playStep && !step) { raced.push(c.contactId); continue; }
       if (await mergedAwayEntity(ctx, cadence.orgId, "contact", c.contactId)) { raced.push(c.contactId); continue; }
-      if ((await suppressionFor(ctx, cadence.orgId, { linkedinUrl: c.linkedinUrl }, "automated_outreach")).linkedin.blocked) { raced.push(c.contactId); continue; }
+      if ((await suppressionFor(ctx, cadence.orgId, { linkedinUrl: c.linkedinUrl, contactId: c.contactId }, "automated_outreach")).linkedin.blocked) { raced.push(c.contactId); continue; }
       const rows = await ctx.db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", cadence.orgId).eq("contactId", c.contactId)).take(50);
       if (rows.some((r) => isActive(r.state) || r.cadenceId === cadence._id)) { raced.push(c.contactId); continue; }
       const enrollmentId = await ctx.db.insert("linkedinEnrollments", {

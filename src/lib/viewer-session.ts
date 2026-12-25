@@ -71,6 +71,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "salesforceImport:spotCheck",
   "signals:heatByDomainScoped",
   "stageHistory:run",
+  "suppressions:forPerson",
   "suppressions:mayContact",
   "unanswered:forHome",
   "unanswered:last",

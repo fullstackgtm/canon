@@ -105,11 +105,11 @@ mailbox or LinkedIn saw it, and names no module. There is nothing to connect.
 | `reply` | They answered by email or LinkedIn |
 | `auto_reply` | An out-of-office. `returnOn` is the day they are back, when it says |
 | `bounce` | Their address failed for good |
-| `unsubscribe` | They asked to be left alone |
+| `unsubscribe` | They asked to be left alone, or someone here recorded it. `channel` is `voice` or `linkedin` when it is for that one way alone |
 | `deal` | They were put on an open deal |
 | `sent` | A member emailed them, by hand or from Canon. `member` is who |
 
-- Each item is `{ person, kind, at, returnOn?, member? }`. It never holds what
+- Each item is `{ person, kind, at, returnOn?, member?, channel? }`. It never holds what
   anyone wrote, which mailbox saw it or which deal it was.
 - The same thing heard twice is one item. `at` is when it happened, not when
   Canon heard, so a reader can leave out what came before its own work began.

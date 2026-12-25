@@ -143,6 +143,8 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.outbound.act": "approving a message, or sending it now, decides that it leaves Canon; a person's call",
   "api.outboundEmailPolicy.save": "postal address and recipient caps set the workspace compliance policy; a human admin decides them",
   "api.suppressions.add": "workspace do-not-contact rules record an admin's compliance decision",
+  "api.suppressions.liftFor": "letting a person who asked to be left alone be contacted again is an admin's call",
+  "api.suppressions.release": "only a person can say a buyer Canon read as asking to stop never asked that",
   "api.suppressions.lift": "lifting a workspace do-not-contact cause permits outreach again; an admin's call",
   // docs/recipes.md R4: an agent proposes recipe settings (canon_customization propose); an admin or manager decides in person.
   "api.recipes.approveProposal": "approving a package settings proposal is the human gate on agent-written methodology; agents propose, never approve",

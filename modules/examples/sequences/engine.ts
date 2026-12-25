@@ -78,7 +78,8 @@ export function skipReasons(contacts: readonly Candidate[], c: EnrollContext): {
 
 // ── Outcomes ──
 
-export type Outcome = { kind: OutcomeKind; hard?: boolean; returnOn?: string | null; at: number };
+/** `channel`: they asked to be left alone in this one way, which stops only a sequence with steps that use it. */
+export type Outcome = { kind: OutcomeKind; hard?: boolean; returnOn?: string | null; channel?: string; at: number };
 export type Effect =
   | { transition: "finish"; finishReason: FinishReason }
   | { transition: "hold"; holdUntil: string }

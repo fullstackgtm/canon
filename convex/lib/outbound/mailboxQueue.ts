@@ -44,7 +44,7 @@ async function gate(ctx: QueryCtx, m: P4MailboxMetadata, row: Doc<"outboundMessa
     return refuse("The installed enabled module must declare this mailbox email kind and its email channel must be on.");
   }
   const personal = m.kind === "owner.exact-email.v1" && m.prepared.purpose === "manual_action";
-  if ((await suppressionFor(ctx, p.orgId, { email: p.recipient.address }, personal ? "manual_action" : "automated_outreach")).email.blocked) {
+  if ((await suppressionFor(ctx, p.orgId, { email: p.recipient.address, contactId: p.recipient.contactId }, personal ? "manual_action" : "automated_outreach")).email.blocked) {
     return { state: "suppressed", code: "outbound.mailbox.suppressed", text: "The recipient is suppressed for this email's purpose." };
   }
   if (m.kind === "manifest.automated-email.v1" && m.moduleSource) {
