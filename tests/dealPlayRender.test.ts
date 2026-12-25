@@ -50,7 +50,7 @@ const transpile = (path: string) => ts.transpileModule(readFileSync(new URL(path
 }).outputText;
 const outputText = transpile("../src/components/crm/deal-play.tsx");
 const sectionsText = transpile("../src/components/records/page-sections.tsx");
-const record = Object.fromEntries(recipes.RECORD_COMPONENTS.map((c) => [c, () => createElement("section", { "data-record": c })]));
+const record = Object.fromEntries([...recipes.RECORD_COMPONENTS, "header"].map((c) => [c, (_section?: unknown, inner?: { loading?: boolean }) => createElement("section", { "data-record": c, "data-loading": inner?.loading })]));
 
 test("the record's stage rail shows the deal's pipeline in order and marks open and closed stages", () => {
   const options = [
@@ -92,7 +92,7 @@ test("the record's stage rail shows the deal's pipeline in order and marks open 
   }
 });
 
-function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = {}, page: recipes.PageSpec = recipes.RECIPES["fsgtm-enterprise-deal"].dealPage) {
+function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = {}, page: recipes.PageSpec = recipes.RECIPES["fsgtm-enterprise-deal"].dealPage, loaded = true) {
   const data = {
     streamId: "deal", recipe: { id: "fsgtm-enterprise-deal", settings: recipes.RECIPES["fsgtm-enterprise-deal"].settings }, canEdit, started: true,
     recipeData: { stages: plays.stages, peopleFields: plays.people.fields, peopleSlugs: plays.people.slugs },
@@ -108,7 +108,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
       answers: [{ question: "Who signs?", answer: null, quote: null, sourceUrl: null, asked: true }],
     },
   };
-  const states: unknown[] = [{ ...data, ...extra }];
+  const states: unknown[] = [loaded ? { ...data, ...extra } : undefined];
   let index = 0;
   const draftStates: unknown[] = [];
   let draftIndex = 0;
@@ -252,6 +252,11 @@ test("adding a researched person stops at the contact write if the viewer change
     await Promise.all(page.pending);
     assert.deepEqual(page.calls, change ? ["upsert"] : ["upsert", "role", "dismiss", "get"]);
   }
+});
+
+test("the header drawn while the play loads says so: a follow-up saved from it could be saved again from the one that replaces it", () => {
+  assert.match(harness(steps, true, {}, undefined, false).render(), /data-record="header" data-loading="true"/);
+  assert.doesNotMatch(harness().render(), /data-loading/);
 });
 
 test("deal focuses the earliest pending step, with context and drafts closed but accessible", () => {

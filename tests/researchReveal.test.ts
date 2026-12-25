@@ -28,7 +28,9 @@ test("navigation skips pending findings and reaches save with the first result",
   assert.equal(screenForKey("offer", "End", availableScreens([])), null);
   const partial = availableScreens(["offer", "buyers"]);
   assert.equal(screenForKey("offer", "ArrowRight", partial), "buyers");
-  assert.equal(screenForKey("buyers", "ArrowRight", partial), "waitlist");
+  assert.equal(screenForKey("buyers", "ArrowRight", partial), "plan");
+  assert.deepEqual(availableScreens(["team"]), ["offer", "team", "plan", "waitlist"]);
+  assert.deepEqual(availableScreens(["team"], true), ["team", "waitlist"]);
   assert.equal(screenForKey("buyers", "Home", partial), "offer");
   assert.equal(screenForKey("buyers", "Tab", partial), null);
   assert.equal(screenForKey("team", "End", availableScreens(["team"])), "waitlist");
@@ -115,7 +117,7 @@ test("a setup draft survives a queued tour step, navigation keys and a failed sa
   const { useResearchReveal, ResearchSetup } = compiled.exports;
   const controls = createRef<ReturnType<typeof useResearchReveal>>();
   function Stage() {
-    const flow = useResearchReveal(["team", "plan"], 0);
+    const flow = useResearchReveal(["offer", "team", "plan"], 0);
     useImperativeHandle(controls, () => flow);
     return flow.setup.open ? createElement(ResearchSetup, { session, ...flow.setup }) : null;
   }

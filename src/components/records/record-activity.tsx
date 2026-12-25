@@ -105,7 +105,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
   });
   const emailOffer = offers.find((offer) => offer.kind === "email");
   const contacts = useCompanyPeople(object === "account" ? id : object === "deal" ? companyId : undefined);
-  const { activities, refresh, moduleActivityUnavailable } = useActivities({ object, id });
+  const { activities, moduleActivityUnavailable } = useActivities({ object, id });
   const observations = useScopedQuery(api.observations.forContact, api.observations.forContactScoped, object === "contact" ? { contactId: id } : "skip");
   const items: ActivityItem[] = [
     ...(activities ?? []),
@@ -129,7 +129,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
     {offers.length > 0 && <LogActivity targets={[{ object, id }, ...(companyId ? [{ object: "account", id: companyId }] : [])]} contacts={contacts}
       composer={{ draftKey, controls: offers.map((offer) => offer.kind === "email" ? { ...offer, label: ACTIVITY_LABELS.email } : offer),
         email: email && emailOffer && <EmailDraft id={id} email={email} accounts={accounts} disabled={emailOffer.disabled} label={emailOffer.label} draftKey={draftKey} /> }}
-      onLogged={(save) => { setNow(Date.now()); void refresh(save); }} />}
+      onLogged={() => setNow(Date.now())} />}
     <div className="flex flex-wrap items-center record-field-grid" aria-label="Activity filters" role="group">
       <SelectField aria-label="Activity range" value={filter.range ?? "all"} options={ranges} className="record-value"
         onValueChange={(range) => set({ ...filter, range: range as typeof filter.range })} />

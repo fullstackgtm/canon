@@ -42,11 +42,15 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
   /** Each kind's button, as the page names it. */
   label?: (kind: ActivityObject) => string;
   contacts?: ReadonlyArray<{ id: string; fullName: string }>;
-  onLogged: (save: Save) => void;
+  /** After a save. The record's timeline re-reads by itself (useActivities). */
+  onLogged?: () => void;
   composer?: {
     draftKey: string;
     controls: ReadonlyArray<{ kind: ActivityComposerKind; label: string; disabled: boolean }>;
     email?: ReactNode;
+    /** The due date a new task starts with; blank without it. */
+    due?: () => string;
+    onOpen?: () => void;
   };
 }) {
   // Through the action, which admits the companies and people for a role that sees only some (CP14).
@@ -70,11 +74,15 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
 
   async function open(next: ActivityComposerKind) {
     if (!session.isActive() || saving || !enabled(next)) return;
-    if (next !== kind && text.trim() && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
+    // With one kind, its button folds the form and opens it on the same draft.
+    const resumes = controls.length === 1 && Boolean(text.trim());
+    if (next !== kind && text.trim() && !resumes && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
     if (!session.isActive()) return;
     setKind(next === kind ? null : next);
     if (next !== kind) {
-      setText(""); setDate(""); setWhen(nowLocal()); setOutcome("");
+      composer?.onOpen?.();
+      if (resumes) return;
+      setText(""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome("");
     }
   }
 
@@ -95,7 +103,7 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
     if (!session.isActive() || !kind || kind === "email" || !enabled(kind) || saving) return;
     setSaving(true);
     const values = { ...valuesFor(kind), ownerId: me._id };
-    const about = contactId && (!composer || contacts.some((contact) => contact.id === contactId))
+    const about = contacts.some((contact) => contact.id === contactId)
       ? [...targets, { object: "contact" as const, id: contactId }]
       : [...targets];
     await session.run((client) => client.action(api.activityTargets.logScoped, { object: kind, values, targets: about }), (r) => {
@@ -110,7 +118,7 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
           announceRecordsSaved(session, [save]);
           if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
         }
-        onLogged(save);
+        onLogged?.();
       } else if (r.status === "invalid") {
         void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       }
