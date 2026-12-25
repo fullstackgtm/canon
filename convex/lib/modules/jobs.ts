@@ -386,9 +386,10 @@ export async function isFresh(db: Db, orgId: Org, moduleId: string, m: ModuleMan
   return true;
 }
 
-async function ensureActivityBaseline(ctx: MutationCtx, pkg: Doc<"modulePackages">, m: ModuleManifest, previousManifest: ModuleManifest | null, w: NonNullable<ModuleManifest["watches"]>[number], previousRows: Doc<"moduleCursors">[]) {
+async function ensureActivityBaseline(ctx: MutationCtx, pkg: Doc<"modulePackages">, m: ModuleManifest, previousManifest: ModuleManifest | null, w: NonNullable<ModuleManifest["watches"]>[number], previousRows: Doc<"moduleCursors">[], mode: "initialize" | "adopt" = "initialize") {
   const { orgId, moduleId } = pkg;
   const current = await ctx.db.query("moduleActivityCursors").withIndex("by_orgId_moduleId_watch", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("watch", w.call)).unique();
+  if (mode === "adopt" && !current && !previousRows.length) return;
   const previous = previousManifest?.watches?.find((old) => old.call === w.call);
   const continuing = previous?.object === "activities";
   const declarationHash = await activityWatchHash(m, w, pkg.epoch ?? 1);
@@ -402,11 +403,10 @@ async function ensureActivityBaseline(ctx: MutationCtx, pkg: Doc<"modulePackages
   } else if (current.epoch !== identity.epoch || current.declarationHash !== declarationHash || current.packageId !== pkg._id) await ctx.db.patch(current._id, identity);
 }
 
-/** Only pre-existing ledger subscriptions are adopted while a legacy package is disabled. */
 export async function adoptActivityBaselines(ctx: MutationCtx, pkg: Doc<"modulePackages">, m: ModuleManifest) {
   for (const w of m.watches ?? []) if (w.object === "activities") {
     const rows = await cursorRows(ctx.db, pkg.orgId, pkg.moduleId, w.call);
-    if (rows.length) await ensureActivityBaseline(ctx, pkg, m, m, w, rows);
+    await ensureActivityBaseline(ctx, pkg, m, m, w, rows, "adopt");
   }
 }
 

@@ -62,13 +62,18 @@ export const wake = internalMutation({
     return null;
   },
 });
-/** Baseline adoption never consumes journal rows and includes disabled legacy watches. */
 export const adopt = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
-  handler: async (ctx, { cursor }): Promise<null> => {
-    const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).paginate({ numItems: 50, cursor: cursor ?? null });
+  handler: async (ctx): Promise<null> => {
+    const progress = await ctx.db.query("moduleActivityAdoption").unique();
+    if (progress?.cursor === null) return null;
+    const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed"))
+      .paginate({ numItems: 50, maximumBytesRead: 2_000_000, cursor: progress?.cursor ?? null });
     for (const pkg of page.page) await adoptActivityBaselines(ctx, pkg, manifestOf(pkg));
-    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, { cursor: page.continueCursor });
+    const cursor = page.isDone ? null : page.continueCursor;
+    if (progress) await ctx.db.patch(progress._id, { cursor });
+    else await ctx.db.insert("moduleActivityAdoption", { cursor });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
     return null;
   },
 });

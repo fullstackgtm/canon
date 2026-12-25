@@ -866,7 +866,8 @@ export const sweep = internalMutation({
     const now = Date.now();
     if (cursor === undefined || cursor === null) {
       await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.wake, {});
-      await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
+      const adoption = await ctx.db.query("moduleActivityAdoption").unique();
+      if (adoption?.cursor !== null) await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
     }
     // A page of installed modules per mutation, each page scheduling the next: no workspace waits behind a global cap.
     const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
