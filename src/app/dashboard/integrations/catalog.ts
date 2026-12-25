@@ -7,6 +7,7 @@ export type IntegrationKey =
   | "salesforce"
   | "stripe"
   | "gmail"
+  | "calendar"
   | "explee"
   | "deepline"
   | "instantly"
@@ -99,7 +100,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
     ],
   },
   {
-    title: "Email",
+    title: "Email & calendar",
     items: [
       {
         key: "gmail",
@@ -110,6 +111,15 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         description:
           "Let Canon read your sales conversations and suggest the companies, people and deals in them. Send email from your own address, and see it on the contact's timeline.",
         href: "/dashboard/integrations/gmail",
+      },
+      {
+        key: "calendar",
+        name: "Your calendar",
+        mark: "CA",
+        summary: "Buyer meetings from Google Calendar or Outlook",
+        description:
+          "Paste your calendar's private link and Canon shows the buyer meetings already in it: the next ones on Home, the past ones on the people, companies and deals they were about.",
+        href: "/dashboard/integrations/calendar",
       },
       {
         key: "explee",

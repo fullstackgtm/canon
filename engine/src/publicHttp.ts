@@ -181,12 +181,15 @@ const SENSITIVE_HEADERS = new Set(["authorization", "cookie", "proxy-authorizati
 /** Public-only GET with DNS pinning, bounded bodies, and per-hop redirect validation. */
 export async function publicHttpGet(rawUrl: string, options: {
   headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number; maxRedirects?: number;
+  /** Refuse any address, the first or a redirect's, that is not https on its usual port. */
+  httpsOnly?: boolean;
   lookup?: PublicLookup; requestHop?: PublicRequestHop;
 } = {}): Promise<PublicHttpResult> {
   let current = rawUrl;
   let headers = { ...(options.headers ?? {}) };
   const maxRedirects = options.maxRedirects ?? 5;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (options.httpsOnly && !/^https:\/\/[^/?#:@]+(?:[/?#]|$)/i.test(current)) throw new PublicHttpSsrfError("public HTTP: only https addresses are allowed here.");
     const url = await assertPublicUrl(current, options.lookup);
     const addresses = (url as URL & { __publicAddresses: PublicAddress[] }).__publicAddresses;
     const result = await (options.requestHop ?? requestHop)(url, addresses, headers, options.timeoutMs ?? 15_000, options.maxBytes ?? DEFAULT_PUBLIC_HTTP_MAX_BYTES, { method: "GET" });

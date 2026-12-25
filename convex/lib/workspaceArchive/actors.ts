@@ -449,7 +449,7 @@ export const CENSUS: readonly Mechanism[] = [
     arrives: "conversations arrive with extraction off; mailboxes, LinkedIn senders, connector links and integrations never move",
     imported: [{ table: "conversations", index: "by_orgId", open: (r) => r.extractDueAt !== undefined, checklist: { history: "reading a thread for facts starts again with its next message" } }],
     here: [any("connectorLinks", "by_orgId_and_connector_and_userId"), any("mailboxCredentials", "by_orgId")],
-    runs: ["internal.conversationExtract.startDue", "internal.conversations.reconcile", "internal.ownMailbox.sweep", "internal.granolaActions.tick", "internal.expleeActions.tick", "registerEmailLogRoutes", "registerConnectorWebhookRoutes"],
+    runs: ["internal.conversationExtract.startDue", "internal.conversations.reconcile", "internal.ownMailbox.sweep", "internal.granolaActions.tick", "internal.calendarFeeds.tick", "internal.expleeActions.tick", "registerEmailLogRoutes", "registerConnectorWebhookRoutes"],
   },
 ];
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ChartColumn, Combine, Mail, MessageCircleReply, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
+import { ArrowRight, CalendarDays, ChartColumn, Combine, Mail, MessageCircleReply, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { can } from "../../../../convex/lib/capabilities";
@@ -12,6 +12,7 @@ import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
@@ -40,8 +41,9 @@ export default function HomePage() {
   const steps = useOnboardingSteps();
   const accounts = useYourAccounts();
   const enquiries = useEnquiries();
-  const { me } = useViewerSnapshot();
+  const { me, mine } = useViewerSnapshot();
   const activity = useQuery(api.activity.background, {});
+  const calendar = useOptionalQuery(api.calendarFeeds.mine, {});
   const hostedMail = useIntegrationAvailable("unipile");
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
   const next = steps.find((step) => !step.done && !step.optional && step.href &&
@@ -103,6 +105,9 @@ export default function HomePage() {
           {!home ? <LoadingRows count={3} /> : <div className="divide-y divide-border">
             {mailbox && <Link href={mailbox} className="flex items-center gap-3 py-3 text-sm hover:underline">
               <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">{hostedMail ? "Gmail or Outlook" : "With an app password"}</span>
+            </Link>}
+            {calendar?.calendar === null && !mine.preview && mine.objects.meeting?.read && <Link href="/dashboard/integrations/calendar" className="flex items-center gap-3 py-3 text-sm hover:underline">
+              <CalendarDays className="size-4" />See your buyer meetings<span className="ml-auto text-xs text-muted-foreground">Google Calendar or Outlook</span>
             </Link>}
             {destinations.map(({ id, label, icon: Icon, item }) => (
               <Link key={id} href={item.href} className="flex items-center gap-3 py-3 text-sm hover:underline">

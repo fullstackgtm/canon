@@ -29,14 +29,15 @@ const KINDS: Array<{ value: Kind; label: string; one: string; many: string }> = 
   { value: "stage", label: "Stage changes", one: "stage change", many: "stage changes" },
 ];
 
-type Source = "email" | "linkedin" | "call" | "deal";
+type Source = "email" | "linkedin" | "call" | "calendar" | "deal";
 const SOURCES: Array<{ value: Source; label: string }> = [
   { value: "email", label: "Email" },
   { value: "linkedin", label: "LinkedIn" },
   { value: "call", label: "Call" },
+  { value: "calendar", label: "Calendar" },
   { value: "deal", label: "Missing on deals" },
 ];
-const sourceOf = (g: Group): Source | null => (g.source === "email" || g.source === "linkedin" || g.source === "call" || g.source === "deal" ? g.source : null);
+const sourceOf = (g: Group): Source | null => g.source;
 
 /** Suggestions the list renders at a time; "Show more" adds this many. */
 const PAGE = 40;
@@ -77,7 +78,7 @@ const chunks = <T,>(items: T[], size: number) => Array.from({ length: Math.ceil(
  * summary bar that opens the list; nothing when there are none. Filter by source and kind, tick rows (or every row
  * the filter shows) and accept or dismiss them together. A page opens on its own kind: people on People, and so on.
  */
-function CallSuggestionsEnabled({ kind: initialKind, className, defaultOpen = false, onAccepted }: {
+export function CallSuggestions({ kind: initialKind, className, defaultOpen = false, onAccepted }: {
   kind?: Kind; className?: string;
   /** The page is about these: the list starts open. */
   defaultOpen?: boolean;
@@ -311,7 +312,7 @@ function CallSuggestionsEnabled({ kind: initialKind, className, defaultOpen = fa
   );
 }
 
-const SOURCE_LABEL: Record<Source, string> = { email: "Email", linkedin: "LinkedIn", call: "Call", deal: "Deal" };
+const SOURCE_LABEL: Record<Source, string> = { email: "Email", linkedin: "LinkedIn", call: "Call", calendar: "Calendar", deal: "Deal" };
 
 function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, toggle, toggleGroup, websites, setWebsite, deal, setDeal, onFound }: {
   group: Group; displayed: Group["suggestions"]; canCreateDeals: boolean; busy: boolean; picked: Set<string>;
@@ -398,7 +399,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                     </label>
                   )}
                   {!s.values.domain && s.values.email && !group.dealStreamId && (
-                    <PersonResearch id={s.id} notFound={s.research?.status === "not_found"} onFound={() => onFound(s.id)} />
+                    <IntegrationGate feature="chatgpt"><PersonResearch id={s.id} notFound={s.research?.status === "not_found"} onFound={() => onFound(s.id)} /></IntegrationGate>
                   )}
                   {s.research?.status === "found" && s.research.sourceUrl && (
                     <p className="mt-1 text-xs text-muted-foreground">
@@ -466,8 +467,4 @@ function PersonResearch({ id, notFound, onFound, linkedin = false }: { id: strin
       </button>
     </p>
   );
-}
-
-export function CallSuggestions(props: React.ComponentProps<typeof CallSuggestionsEnabled>) {
-  return <IntegrationGate feature="chatgpt"><CallSuggestionsEnabled {...props} /></IntegrationGate>;
 }

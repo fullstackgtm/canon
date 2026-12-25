@@ -21,6 +21,7 @@
 //   /treg/*, /apollo/*, /exa/* -> Data enrichment & search
 //   /openrouter/*, /openai/*, /anthropic/*, /chatgpt/*, /jev/* -> Deterministic scriptable LLM twins
 //   /clerk/*, /github/* -> Clerk API + Svix webhooks, GitHub API
+//   /calendar/*    -> Google Calendar and Outlook private iCalendar links
 //
 // Control plane (for headless tests only):
 //   GET  /healthz
@@ -47,6 +48,7 @@
 //   POST /_twin/granola/notes               -> add/update a Granola note
 //   POST /_twin/explee/hot-leads            -> add an Explee hot lead
 //   POST /_twin/llm/rules                   -> append a scriptable LLM response rule
+//   POST /_twin/calendar/links              -> put iCalendar text behind a private link, or take the link away
 import { createServer } from "node:http";
 import {
   readRawBody,
@@ -75,6 +77,7 @@ import { MetronomeTwin } from "./services/metronome.ts";
 import { SignalsTwin } from "./services/signals.ts";
 import { LlmTwin } from "./services/llm.ts";
 import { ClerkGithubTwin } from "./services/clerkGithub.ts";
+import { CalendarTwin } from "./services/calendar.ts";
 
 export type { TwinCall, TwinFault, TwinBarrierSpec, TwinSeed };
 
@@ -112,6 +115,7 @@ export class Twins {
   readonly signals: SignalsTwin;
   readonly llm: LlmTwin;
   readonly clerkGithub: ClerkGithubTwin;
+  readonly calendar: CalendarTwin;
 
   constructor(seed: TwinSeed = {}) {
     this.hubspot = new HubSpotTwin(this.clock, seed.hubspot);
@@ -126,6 +130,7 @@ export class Twins {
     this.signals = new SignalsTwin(this.clock, seed.signals);
     this.llm = new LlmTwin(seed.llm);
     this.clerkGithub = new ClerkGithubTwin(this.clock, seed.clerkGithub);
+    this.calendar = new CalendarTwin(seed.calendar);
   }
 
   async reset(seed: TwinSeed = {}) {
@@ -144,6 +149,7 @@ export class Twins {
     this.signals.reset(seed.signals);
     this.llm.reset(seed.llm);
     this.clerkGithub.reset(seed.clerkGithub);
+    this.calendar.reset(seed.calendar);
   }
 
   async stop() {
@@ -269,6 +275,7 @@ export class Twins {
         "jev",
         "clerk",
         "github",
+        "calendar",
       ],
     };
   }
@@ -287,6 +294,7 @@ export class Twins {
       signals: this.signals.state(),
       llm: this.llm.state(),
       clerkGithub: this.clerkGithub.state(),
+      calendar: this.calendar.state(),
     };
     return service ? (all[service] ?? null) : all;
   }
@@ -432,6 +440,12 @@ export class Twins {
       return sendJson(res, 200, { ok: true, count: this.llm.rules.length });
     }
 
+    // Calendar control
+    if (path === "/calendar/links" && method === "POST") {
+      this.calendar.put(String(body.path), typeof body.text === "string" ? body.text : null);
+      return sendJson(res, 200, { ok: true });
+    }
+
     return sendJson(res, 404, { error: `Unknown control route ${method} ${path}` });
   }
 
@@ -504,6 +518,8 @@ export class Twins {
         return this.clerkGithub.handleClerk(req);
       case "github":
         return this.clerkGithub.handleGithub(req);
+      case "calendar":
+        return this.calendar.handle(req);
       default:
         return sendJson(res, 404, { error: `No digital twin registered for /${service}` });
     }

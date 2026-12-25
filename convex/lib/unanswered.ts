@@ -43,7 +43,9 @@ export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizat
   const fresh = { key: sent.key, at: sent.at, showAt: sent.at + SILENT_DAYS * DAY, state: "waiting" as const, endedAt: undefined, startedAt: undefined };
   // Two sends can finish out of order: the later one waits. One told twice keeps what the member did about it since.
   if (held && (held.key === sent.key || held.at > sent.at - (sent.copy ? SAME_EMAIL_MS : 0))) return;
-  if (held) await ctx.db.patch(held._id, fresh);
+  // One of the follow-ups that ended since, read late from their mailbox: it names the email, and the rest stands.
+  if (held?.endedAt !== undefined && sent.at <= held.endedAt) await ctx.db.patch(held._id, { key: sent.key, at: sent.at });
+  else if (held) await ctx.db.patch(held._id, fresh);
   else await ctx.db.insert("unansweredEmails", { orgId: sent.orgId, userId: sent.userId, contactId: sent.contactId, ...fresh });
 }
 

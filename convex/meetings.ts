@@ -37,6 +37,8 @@ export type HomeMeeting = {
   deal: { id: string; name: string } | null;
   /** The latest email or message with the person. */
   lastSaid: { at: number; summary: string } | null;
+  /** It comes from the member's connected calendar, and is moved and canceled there. */
+  calendar: boolean;
 };
 export type HomeMeetings = {
   /** Over, and nobody has said how they went; the latest first. */
@@ -90,9 +92,10 @@ export const forHome = action({
       may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
       may(access, "deal", "read") ? dealsById(client, orgId, named("dealId")) : new Map<string, ListRow>(),
     ]);
-    const [companies, log] = await Promise.all([
+    const [companies, log, inCalendar] = await Promise.all([
       may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
       people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
+      listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
     ]);
     const said = new Map<string, { at: number; summary: string }>();
     for (const o of log) for (const { at, summary } of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) {
@@ -112,7 +115,7 @@ export const forHome = action({
         id: row.id, version: row.version, title: (!withheld && text(row.values.title)) || "Meeting", state: meetingState(row, now) as HomeMeeting["state"],
         startAt, endAt: meetingEnd(startAt, row.values.endAt), location: withheld ? null : text(row.values.location), notes: withheld ? null : text(row.values.notes),
         person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
-        lastSaid: person ? said.get(person.id) ?? null : null,
+        lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id),
       };
     };
     return { ask: ask.map(meetingOf), ahead: ahead.map(meetingOf), projectedThrough };

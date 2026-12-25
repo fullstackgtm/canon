@@ -2976,6 +2976,10 @@ export default defineSchema({
     startAt: v.number(),
     /** The Canon people on it, for matching a Granola note. */
     contactIds: v.array(v.string()),
+    /** The private link that showed it last: only what it showed can be gone from it. */
+    calendarId: v.optional(v.id("calendarFeeds")),
+    /** The calendar called it off, or no longer has it. */
+    canceled: v.optional(v.boolean()),
     updatedAt: v.number(),
   })
     .index("by_ownerUserId_and_icalUid_and_instanceStart", ["ownerUserId", "icalUid", "instanceStart"])
@@ -2983,6 +2987,46 @@ export default defineSchema({
     .index("by_orgId_ownerUserId_startAt", ["orgId", "ownerUserId", "startAt"])
     .index("by_ownerUserId_and_startAt", ["ownerUserId", "startAt"])
     .index("by_meetingStreamId", ["meetingStreamId"]),
+
+  // A member's calendar, read from the private link it gives them (convex/calendarFeeds.ts). The link is a password
+  // to the whole calendar: sealed, never returned, and gone with the row.
+  calendarFeeds: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    link: sealedV,
+    provider: v.union(v.literal("google"), v.literal("microsoft"), v.literal("other")),
+    /** Whose calendar it is, where the link says so (Google's does). */
+    address: v.optional(v.string()),
+    connectedAt: v.number(),
+    /** The read that began last, or the link's own saving: no other may write. */
+    readId: v.string(),
+    nextReadAt: v.number(),
+    /** When the last read that went well began. */
+    lastReadAt: v.optional(v.number()),
+    /** When its people were last matched with Canon's. */
+    matchedAt: v.optional(v.number()),
+    digest: v.optional(v.string()),
+    /** Events in the file, and whether any says who is invited. */
+    total: v.optional(v.number()),
+    namesGuests: v.optional(v.boolean()),
+    found: v.optional(v.number()),
+    /** Meetings with no guest list that nobody has said who they are with. */
+    unnamed: v.optional(v.number()),
+    failures: v.optional(v.number()),
+    problem: v.optional(v.string()),
+  })
+    .index("by_userId_and_orgId", ["userId", "orgId"])
+    .index("by_nextReadAt", ["nextReadAt"]),
+
+  // Who a calendar meeting is with, where its calendar names no guests: said once for all of a series. No `person`:
+  // it is not a buyer meeting.
+  calendarNames: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    icalUid: v.string(),
+    person: v.optional(v.object({ email: v.string(), name: v.string() })),
+    at: v.number(),
+  }).index("by_userId_and_orgId_and_icalUid", ["userId", "orgId", "icalUid"]),
 
   // Companies, people and deals a meeting or a conversation suggests adding (convex/callSuggestions.ts):
   // nothing is created until the person whose meeting it was says so.
@@ -2996,6 +3040,8 @@ export default defineSchema({
     counterpart: v.optional(v.string()),
     /** The meeting a calendar event logged that suggested it (convex/calendarEvents.ts): its `meeting` stream. */
     meetingStreamId: v.optional(v.string()),
+    /** A calendar event with nobody Canon knows on it: no meeting until someone on it is added. */
+    calendarEvent: v.optional(v.object({ icalUid: v.string(), title: v.string(), startAt: v.number() })),
     /** The person whose meeting it was: they review it. */
     userId: v.id("users"),
     /** `stage`: a conversation says the deal in `dealId` is won or lost (convex/stageSuggestions.ts). */
@@ -6204,10 +6250,10 @@ export default defineSchema({
     orgId: v.id("organizations"),
     // Whose connection it is; unset for a CRM, which belongs to the workspace.
     userId: v.optional(v.id("users")),
-    kind: v.union(v.literal("mailbox"), v.literal("chatgpt"), v.literal("hubspot"), v.literal("salesforce")),
-    // The connection's own row: an emailAccounts or integrations id, or the member's user id for ChatGPT.
+    kind: v.union(v.literal("mailbox"), v.literal("calendar"), v.literal("chatgpt"), v.literal("hubspot"), v.literal("salesforce")),
+    // The connection's own row: an emailAccounts, calendarFeeds or integrations id, or the member's user id for ChatGPT.
     ref: v.string(),
-    // A mailbox's address and provider.
+    // A mailbox's address, and a mailbox's or calendar's provider.
     address: v.optional(v.string()),
     provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"), v.literal("imap"))),
     // The provider may recover by itself, so a person hears of it only when it has not after a day.

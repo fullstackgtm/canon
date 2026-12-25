@@ -3,7 +3,7 @@
  * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
  */
 import { touchesFromLog } from "../plays/model.ts";
-import { autoReplyOf, deadByStatus, type ReplyClass } from "./replies.ts";
+import { deadByStatus, loggedAutoReply, type ReplyClass } from "./replies.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
 
@@ -66,8 +66,7 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       continue;
     }
     if (at < from || body.key === email.key || echoed.has(body)) continue;
-    // Conversation intake and a CRM don't say what came in, but an out-of-office's subject does.
-    const auto = event && (event.kind === "message" || event.kind === "logged") && event.direction.startsWith("in") && !/^re:/i.test(event.subject) ? autoReplyOf(event.subject, "", at) : null;
+    const auto = event && (event.kind === "message" || event.kind === "logged") && event.direction.startsWith("in") ? loggedAutoReply(event.subject, event.kind === "logged" ? event.body : "", at) : null;
     if (auto) {
       if (auto.returnOn > (out.backOn ?? "")) out.backOn = auto.returnOn;
       continue;

@@ -49,6 +49,8 @@ const EXACT_HOSTS: Record<string, string> = {
   "api.clerk.com": "clerk",
   "api.github.com": "github",
   "github.com": "github",
+  "calendar.google.com": "calendar",
+  "outlook.office365.com": "calendar",
 };
 
 /** Mirrors convex/lib.ts `isDevAuthBypassEnabled()` with zero runtime dependencies. */

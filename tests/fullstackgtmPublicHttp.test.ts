@@ -49,6 +49,10 @@ test("public HTTP validates every redirect before issuing the next request", asy
     await assert.rejects(send("https://public.example/", { lookup, requestHop, maxRedirects: 2 }), /private\/internal/);
     assert.equal(requests, 1, "no request may be sent to an unsafe redirect destination");
   }
+  const everywhere: PublicLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  requests = 0;
+  await assert.rejects(publicHttpGet("https://public.example/", { lookup: everywhere, requestHop, httpsOnly: true }), /only https/);
+  assert.equal(requests, 1, "a private link never follows a redirect off https");
 });
 
 test("public HTTP strips credentials on cross-origin redirects", async () => {

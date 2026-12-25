@@ -116,6 +116,13 @@ export function autoReplyOf(subject: string, body: string, now: number): AutoRep
   return { returnOn: (after && returnDateIn(after, now)) || fallback };
 }
 
+/**
+ * An out-of-office among emails a CRM or conversation intake logged, which don't say what came in. An answer's "Re:"
+ * subject is the first email's own words, and so is what it quotes. `body` is "" where Canon keeps none.
+ */
+export const loggedAutoReply = (subject: string, body: string, at: number): AutoReply | null =>
+  autoReplyOf(/^\s*re:/i.test(subject) ? "" : subject, stripQuoted(body), at);
+
 const RULES: ReadonlyArray<[ReplyClass, RegExp]> = [
   ["unsubscribe", /\b(unsubscribe|remove me|take me off|stop (emailing|contacting|sending)|do not (contact|email) me|don'?t (contact|email) me|opt(ed)? out)\b/i],
   ["not_interested", /\b(not interested|no thanks|no thank you|we'?re (all )?set|not a (good )?fit|no need|already have a (solution|vendor|provider)|please don'?t follow up)\b/i],

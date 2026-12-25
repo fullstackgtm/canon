@@ -1,5 +1,5 @@
 /**
- * The one way Canon says "this connection needs you": a member's mailbox or ChatGPT plan, or the workspace's HubSpot or
+ * The one way Canon says "this connection needs you": a member's mailbox, calendar or ChatGPT plan, or the workspace's HubSpot or
  * Salesforce. Whoever learns that a connection stopped calls `stopped`, and whoever learns that it works calls
  * `restored`; both may be called again and again. The person who can fix it hears of a stop once, in the bell, and Home
  * says it until it is over (convex/connectionStops.ts).

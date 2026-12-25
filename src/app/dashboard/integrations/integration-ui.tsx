@@ -77,6 +77,7 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
   const showKeys = useShowKeys();
   const workspace = useQuery(api.integrations.context);
   const gmail = useQuery(api.emailAccounts.mine);
+  const calendar = useQuery(api.calendarFeeds.mine);
   const explee = useQuery(api.explee.status);
   const sequencers = useQuery(api.audiences.sequencerStatus);
   const deepline = useQuery(api.deepline.status);
@@ -104,6 +105,14 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
           tone: gmailNeedsSignIn ? "attention" : "connected",
           label: gmailNeedsSignIn ? "Needs sign-in" : `${gmail.accounts.length} linked`,
           detail: `${gmail.accounts.map((account) => account.address).join(", ")} · ${readingLabel("messages", gmail.accounts.map((account) => readStateOf(account.intake)))}`,
+        },
+    calendar:
+      calendar === undefined ? LOADING
+      : !calendar?.calendar ? { tone: "off", label: "Not connected" }
+      : {
+          tone: calendar.calendar.problem ? "error" : "connected",
+          label: calendar.calendar.problem ? "Can’t be read" : `Read ${formatRelativeTime(calendar.calendar.lastReadAt ?? undefined)}`,
+          detail: `${calendar.calendar.found} ${calendar.calendar.found === 1 ? "meeting" : "meetings"} with buyers`,
         },
     explee:
       explee === undefined ? LOADING
