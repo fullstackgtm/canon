@@ -40,6 +40,7 @@ import { CallContact } from "@/components/crm/call-contact";
 import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
 import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
 import { ComposeEmail, LinkedinLead } from "@/components/crm/compose-email";
+import { TaskEmailNote, useTaskEmail } from "@/components/crm/task-email";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
 import { AiFieldsPanel, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { KIND_LABEL } from "@/components/crm/log-activity";
@@ -528,6 +529,7 @@ function ContactSections(p: Page) {
   const { id, row, team, desc } = p;
   const replies = useReplies(id);
   const enquiries = useEnquiries({ contactId: id });
+  const taskEmail = useTaskEmail(id);
   const aiFields = useContactAiFields();
   const aiAnswers = useContactAnswers([id], aiFields);
   const fields = desc.fields;
@@ -540,9 +542,9 @@ function ContactSections(p: Page) {
     related: (section) => <ContactRelations key={JSON.stringify([id, row.accountId, row.values.linkedinUrl])} contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     // A role that can't see addresses isn't told there is none.
-    composeEmail: (section) => <ComposeEmail key={id} noEmail={!fields.some((f) => f.apiName === "email")} reply={replies.rows[0]} enquiry={enquiries.rows[0]?.said.find((s) => s.state === "waiting")} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
+    composeEmail: (section) => <><TaskEmailNote task={taskEmail.task} /><ComposeEmail key={`${id} ${taskEmail.key}`} start={taskEmail.task?.start} onSent={taskEmail.sent} noEmail={!fields.some((f) => f.apiName === "email")} reply={replies.rows[0]} enquiry={enquiries.rows[0]?.said.find((s) => s.state === "waiting")} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
       linkedinUrl={linkedinUrl} version={row.version}
-      mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
+      mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} /></>,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
   return <>

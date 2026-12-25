@@ -1,7 +1,10 @@
 import { agentClientOf } from "../../lib";
 import { ConvexError } from "convex/values";
+import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
+import { BUYER_EVENTS } from "../connectors/buyers.ts";
+import { feedIsRead } from "../connectors/feeds";
 import type { RecipientUnsubscribeProof } from "../outbound/unsubscribe";
 import { normalizeSuppression, suppressionKeys, suppressionVerdict, type ChannelSuppressions, type SuppressionCause, type SuppressionIdentifiers, type SuppressionKind, type SuppressionPurpose, type SuppressionSource } from "./domain";
 
@@ -45,7 +48,7 @@ type SuppressionChange = {
 } | {
   /** A mailbox's own bounce notice (convex/failedEmails.ts), which no person said. It names no contact: the address failed, not whoever has it. */
   orgId: Id<"organizations">; kind: "email"; value: string; source: "bounce"; state: "active";
-  actor: { kind: "bounce" }; reason: string; contactId?: never;
+  actor: { kind: "bounce"; /** When the mailbox was told. */ at: number }; reason: string; contactId?: never;
 };
 
 export async function setSuppression(ctx: MutationCtx, a: SuppressionChange) {
@@ -78,6 +81,9 @@ export async function setSuppression(ctx: MutationCtx, a: SuppressionChange) {
     ...(a.state === "lifted" ? { liftedBy: actorId, liftedAt: now } : { liftedBy: undefined, liftedAt: undefined }) });
   await ctx.db.insert("suppressionEvents", { orgId: a.orgId, suppressionId: id, ...(actorId ? { actor: actorId } : proof ? { recipientProof: proof } : {}),
     state: a.state, at: now, ...(a.reason ? { reason: a.reason.slice(0, 200) } : {}) });
+  if (a.kind === "email" && a.state === "active" && await feedIsRead(ctx, a.orgId, BUYER_EVENTS)) {
+    await ctx.scheduler.runAfter(0, internal.buyerEvents.addressBarred, { orgId: a.orgId, address: value, kind: a.source === "bounce" ? "bounce" : "unsubscribe", ref: `suppressed:${id}:${now}`, at: typeof a.actor === "object" && a.actor.kind === "bounce" ? a.actor.at : now });
+  }
   return id;
 }
 

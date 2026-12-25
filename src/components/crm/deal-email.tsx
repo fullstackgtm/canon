@@ -77,9 +77,9 @@ export function DealEmail({ dealId, companyId, stages, restored, onClose }: { de
             options={people.map((p) => ({ value: p.id, label: [p.name, p.title, !p.email && "no email address"].filter(Boolean).join(" · ") }))} />
         </div>
       )}
-      <ComposeEmail contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`}
+      <ComposeEmail contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`} start={restored}
         deal={{
-          id: dealId, cc: copied.cc ?? [], fileIds: files.map((f) => f.id), held, start: restored,
+          id: dealId, cc: copied.cc ?? [], fileIds: files.map((f) => f.id), held,
           copy: <Copied cc={cc} typing={typing} people={people.filter((p) => p.id !== to.id)} onCc={setCc} onTyping={setTyping} />,
           files: (own) => <Files dealId={dealId} files={files} own={own} onFiles={setFiles} onAttaching={(by) => setAttaching((n) => n + by)} />,
           onSent: (subject) => { clear(); setSent({ subject, to }); setRound((n) => n + 1); announceDealEmail(session); },

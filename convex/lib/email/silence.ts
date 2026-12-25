@@ -3,7 +3,7 @@
  * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
  */
 import { touchesFromLog } from "../plays/model.ts";
-import { deadByStatus, type ReplyClass } from "./replies.ts";
+import { autoReplyOf, deadByStatus, type ReplyClass } from "./replies.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
 
@@ -22,6 +22,8 @@ export type Silence = {
   answered: boolean;
   /** Someone wrote to them since, or they reached out in another way. */
   touched: boolean;
+  /** What their latest reply since the email says, where Canon could read it. */
+  said: ReplyClass | null;
   /** Their last reply Canon could read asked not to be written to, or not now. */
   refused: boolean;
   /** The address the email went to failed: it can't receive mail. */
@@ -36,9 +38,10 @@ export type Silence = {
  * What a person's log says about one email to them. `told` is the class of each reply a teammate or the member was told
  * of, which the log lacks when conversation intake logged that reply first. Pure.
  */
-export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string; /** "" where it isn't known. */ to?: string }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
-  const out: Silence = { answered: false, touched: false, refused: false, failed: false, returned: false, backOn: null };
+export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string; /** "" where it isn't known. */ to?: string; /** When the follow-ups planned after it ended: what was sent up to then is part of the silence. */ endedAt?: number; /** When they started: an answer since then is an answer to them. */ startedAt?: number }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
+  const out: Silence = { answered: false, touched: false, said: null, refused: false, failed: false, returned: false, backOn: null };
   const said = [...told];
+  const from = Math.min(email.startedAt ?? email.at, email.at);
   // A colleague's inbox holds only their own email.
   const same = (event: Extract<Observation, { type: "email" }>["event"] | null, at: number) => event !== null && event.kind !== "sent" &&
     !(event.kind === "message" && event.userId !== email.userId) && event.subject === email.subject && at - email.at < SAME_EMAIL_MS;
@@ -52,7 +55,7 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       const kind = event.reply ?? "reply";
       if (kind === "reply") {
         if (event.class) said.push({ at, class: event.class });
-        if (since) out.answered = true;
+        if (loggedAt >= from && at >= from - CLOCK_SLACK_MS) out.answered = true;
       } else if (since && kind === "bounce") {
         // A late notice about an address they had before says nothing about this email.
         if (event.bounced && email.to && event.bounced.toLowerCase() !== email.to.toLowerCase()) continue;
@@ -62,13 +65,20 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       } else if (since && kind === "auto_reply" && event.returnOn && event.returnOn > (out.backOn ?? "")) out.backOn = event.returnOn;
       continue;
     }
-    if (at < email.at || body.key === email.key || echoed.has(body)) continue;
+    if (at < from || body.key === email.key || echoed.has(body)) continue;
+    // Conversation intake and a CRM don't say what came in, but an out-of-office's subject does.
+    const auto = event && (event.kind === "message" || event.kind === "logged") && event.direction.startsWith("in") && !/^re:/i.test(event.subject) ? autoReplyOf(event.subject, "", at) : null;
+    if (auto) {
+      if (auto.returnOn > (out.backOn ?? "")) out.backOn = auto.returnOn;
+      continue;
+    }
     for (const touch of touchesFromLog(null, [{ observedAt: at, body }])) {
       if (touch.direction === "in") out.answered = true;
-      else if (!same(event, at)) out.touched = true;
+      else if (!same(event, at) && at >= email.at && at > (email.endedAt ?? 0)) out.touched = true;
     }
   }
   const latest = said.reduce<(typeof said)[number] | null>((a, b) => (a && a.at >= b.at ? a : b), null);
+  if (latest && latest.at >= from - CLOCK_SLACK_MS) out.said = latest.class;
   // An unsubscribe holds whatever they said after it.
   out.refused = said.some((s) => s.class === "unsubscribe") || (latest !== null && latest.class !== "interested");
   return out;

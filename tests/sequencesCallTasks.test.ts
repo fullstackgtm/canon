@@ -14,7 +14,7 @@ const args = { keys: ["job"], rep: "rep1", contact: "con_a", activity: "canon_ac
 
 test("call activity creates and outcome edits use Canon identity and call time, never ledger time for matching", async () => {
   const activity = { kind: "call", ownerId: "rep1", personId: "con_a", direction: "outbound", at, outcome: "no_answer" };
-  const out = await calls.onCalls(ctx({ changes: [
+  const out = await calls.onActivities(ctx({ changes: [
     { id: "canon_activity", at: at + 1, before: null, after: activity },
     { id: "canon_activity", at: at + 2, before: activity, after: { ...activity, outcome: "connected" } },
     { id: "inbound", at, before: null, after: { ...activity, direction: "inbound" } },
@@ -26,6 +26,17 @@ test("call activity creates and outcome edits use Canon identity and call time, 
     { op: "dirty", job: "callLogged", key: `rep1|con_a|canon_activity|${at}~${at + 1}~no_answer` },
     { op: "dirty", job: "callLogged", key: `rep1|con_a|canon_activity|${at}~${at + 2}~connected` },
   ]);
+});
+
+test("a meeting planned with someone answers for everyone in it; one that fell through, or an edit to an old one, does not", async () => {
+  const meeting = { kind: "meeting", ownerId: "rep1", personId: null, at: at + 86_400_000, outcome: "scheduled" }, targets = { deals: [], companies: [], people: ["con_a", "con_b"] };
+  const heard = async (before: Record<string, unknown> | null, after: Record<string, unknown>) =>
+    (await calls.onActivities(ctx({ changes: [{ id: "m", at, before, after, targets }] }), {})).intents!.map((i) => (i as { key: string }).key);
+  assert.deepEqual(await heard(null, meeting), [`con_a|meeting~${at}`, `con_b|meeting~${at}`]);
+  assert.deepEqual(await heard(null, { ...meeting, at: at - 5 }), [`con_a|meeting~${at - 5}`, `con_b|meeting~${at - 5}`], "an old meeting read late counts from when it was held");
+  assert.equal((await heard(meeting, { ...meeting, at: at + 2 * 86_400_000 })).length, 2);
+  assert.deepEqual(await heard(null, { ...meeting, outcome: "canceled" }), []);
+  assert.deepEqual(await heard(meeting, { ...meeting, outcome: "completed" }), []);
 });
 
 test("one logged attempt completes one current call task; old, unrelated and ambiguous tasks stay open", async () => {

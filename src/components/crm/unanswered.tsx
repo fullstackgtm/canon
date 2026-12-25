@@ -129,6 +129,7 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
             : linkedin ? <>You wrote to them on LinkedIn on {sentOn(row.sentAt)}. Did they answer, or accept your invitation?</>
             : row.failed ? <><span className="text-destructive">Not delivered: their address failed.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
             : row.returned ? <><span className="text-destructive">Not delivered: their mail system turned it away.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
+            : row.endedAt !== null ? <>Your follow-ups ended {sentOn(row.endedAt)} without an answer.{row.subject !== null && <> Your last email: {subject}</>}{row.unread && <> {notRead(row.unread)}</>}</>
             : row.unread ? <>You emailed them on {sentOn(row.sentAt)}: {subject}. {notRead(row.unread)}</>
             : <>You emailed them on {sentOn(row.sentAt)}, no reply seen since: {subject}</>}
         </p>

@@ -168,5 +168,5 @@ test("adding a person who finished a sequence refuses rather than overwrite thei
     sequence: doc("s1", { status: "active", addPolicy: "any", name: "Q4" }), steps: [doc("st", { position: 1, kind: "call", delayDays: 0 })],
     existing: [doc("s1|p1", { sequence: "s1", contact: "p1", state: "finished", finishReason: "replied" })], person: [{ id: "p1", name: "Pat Lee" }],
   };
-  await assert.rejects(async () => calls.enrollOne({ args: { sequence: "s1", contact: "p1" }, now: MON, caller: { userId: "u1", role: "rep" } } as never, reads as never), /was in this sequence before/);
+  await assert.rejects(async () => calls.enrollOne({ args: { sequence: "s1", contact: "p1" }, now: MON, caller: { userId: "u1", role: "rep" } } as never, reads as never), /were in this sequence before/);
 });

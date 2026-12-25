@@ -101,7 +101,7 @@ async function world(opts: { ownership?: Array<Record<string, unknown>>; members
     canonFieldOwnership: (opts.ownership ?? []).map((o) => ({ orgId: ORG, updatedBy: ADMIN, updatedAt: 0, ...o })),
   });
   const run = (ref: unknown, args: unknown): Promise<any> => {
-    if (String(ref) === "internal.sequenceVariables.plan") return Promise.resolve({ orgId: ORG, userId: (signedIn as { _id: string })._id, moduleId: "@canon/sequences", usesEmail: true, recipients: [{ contactId: "con_ada" }] });
+    if (String(ref) === "internal.sequenceVariables.plan") return Promise.resolve({ orgId: ORG, userId: (signedIn as { _id: string })._id, moduleId: "@canon/sequences", address: "usable", recipients: [{ contactId: "con_ada" }] });
     const parts = String(ref).split(".");
     return M[`${parts.slice(1, -1).join("/")}.ts`]![parts.at(-1)!]!.handler(ctx, args);
   };

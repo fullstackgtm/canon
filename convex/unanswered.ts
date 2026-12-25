@@ -28,7 +28,7 @@ import { didNotHappen } from "./lib/plays/model";
 import { unreadMail, type Unread } from "./lib/connectionStops";
 import { normalizeSuppression } from "./lib/suppressions/domain";
 import { suppressionRow } from "./lib/suppressions/store";
-import { awaitAnswer, ownLinkedinKey, rowOf, sentEmail, unansweredBy, waitingRows, type SentEmail } from "./lib/unanswered";
+import { awaitAnswer, namesNoEmail, ownLinkedinKey, rowOf, sentEmail, unansweredBy, waitingRows, type SentEmail } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { markOnboardingStep } from "./onboarding";
 import { appendObservations } from "./observations";
@@ -46,11 +46,13 @@ const SAID_TWICE_MS = 5 * 60_000;
 const EDGE_ACTIVITIES = 200;
 
 type Email = {
-  id: Id<"unansweredEmails">; /** A LinkedIn message has no subject. */ channel: "email" | "linkedin"; contactId: string; subject: string; sentAt: number;
+  id: Id<"unansweredEmails">; /** A LinkedIn message has no subject. */ channel: "email" | "linkedin"; contactId: string; subject: string | null; sentAt: number;
   /** Sent from the caller's own mail program or on LinkedIn, as they recorded: Canon sees no reply to it. */
   own: boolean;
   /** The address it went to failed, and nobody has said since that it works. */
   failed: boolean;
+  /** When the follow-ups the caller planned to them ended without an answer. A `subject` of null: Canon saw no email of them. */
+  endedAt: number | null;
   /** This one email was turned away, for a full mailbox or a policy, say, or nothing proved that its address is dead. */
   returned: boolean;
   /** Their auto-reply said they are back on this day (YYYY-MM-DD). */
@@ -66,7 +68,7 @@ export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "ph
 };
 export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedThrough };
 /** The caller's latest email or LinkedIn message to one person, while they have not answered. */
-export type LastEmail = Email & { /** "" for one sent from the mailbox itself, whose text Canon has only when it reads that mailbox. */ body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
+export type LastEmail = Email & { subject: string; /** "" for one sent from the mailbox itself, whose text Canon has only when it reads that mailbox. */ body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
 
 /**
  * Each email that waits, when Home may bring it up and the mail Canon has not read since, and nothing else, so a page
@@ -100,7 +102,7 @@ export const everSent = query({
 });
 
 const emailV = v.object({
-  id: v.id("unansweredEmails"), channel: v.union(v.literal("email"), v.literal("linkedin")), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), returned: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
+  id: v.id("unansweredEmails"), channel: v.union(v.literal("email"), v.literal("linkedin")), contactId: v.string(), subject: v.union(v.string(), v.null()), sentAt: v.number(), endedAt: v.union(v.number(), v.null()), own: v.boolean(), failed: v.boolean(), returned: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
   unread: v.union(v.null(), v.object({ address: v.string(), from: v.number(), until: v.union(v.number(), v.null()) })),
 });
 
@@ -125,7 +127,7 @@ export const unanswered = internalQuery({
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
     return Promise.all((await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map(async (e) => ({
-      id: e.row._id, channel: e.channel, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, ...await delivery(ctx, user.orgId, e), backOn: e.silence.backOn, to: e.to, unread: e.unread,
+      id: e.row._id, channel: e.channel, contactId: e.contactId, subject: namesNoEmail(e.row.key) ? null : e.subject, sentAt: e.row.at, endedAt: e.row.endedAt ?? null, own: e.own, ...await delivery(ctx, user.orgId, e), backOn: e.silence.backOn, to: e.to, unread: e.unread,
     })));
   },
 });
@@ -170,7 +172,7 @@ export const forHome = action({
 });
 
 /** Which of these people were called or met since their email, or have a meeting or a dated task ahead, on them or on a deal they are on. */
-async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, emails: ReadonlyArray<{ contactId: string; sentAt: number }>, people: ReadonlyMap<string, HomePerson>) {
+async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, emails: ReadonlyArray<{ contactId: string; sentAt: number; endedAt: number | null }>, people: ReadonlyMap<string, HomePerson>) {
   const orgId = caller.orgId as Id<"organizations">;
   const client = callerClient(ctx, caller);
   const contactIds = emails.map((e) => e.contactId);
@@ -192,8 +194,9 @@ async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requ
   const follows = (a: LedgerActivity, sentAt: number) => a.kind === "call" ? a.at >= sentAt
     : a.kind === "meeting" ? a.startAt >= sentAt && !didNotHappen(a.outcome)
       : a.kind === "task" && a.status !== "completed" && a.dueDate !== null && a.dueDate >= planned;
-  const ids = new Set(emails.filter(({ contactId, sentAt }) => activities.some((a) => {
-    if (!follows(a, sentAt)) return false;
+  const ids = new Set(emails.filter(({ contactId, sentAt, endedAt }) => activities.some((a) => {
+    // Calls that were part of their follow-ups don't count as one since.
+    if (!follows(a, endedAt ?? sentAt)) return false;
     const on = about.get(a.id)!;
     // What is planned on their deal is about them, unless it names someone else on it.
     return on.has(contactId) || (a.kind === "task" && people.get(contactId)!.onDeals.some((id) => on.has(id)) && ![...on].some((id) => id.startsWith("con_")));
@@ -209,14 +212,14 @@ export const lastOf = internalQuery({
     const access = await accessFor(ctx, user);
     const { userId } = access;
     const row = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", user.orgId).eq("userId", userId as Id<"users">).eq("contactId", contactId)).first();
-    const email = row && await sentEmail(ctx, row);
+    const email = row && !namesNoEmail(row.key) && await sentEmail(ctx, row);
     if (!email || email.silence.answered || email.silence.refused) return null;
     const sendId = email.own ? null : ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
     const send = sendId && await ctx.db.get(sendId);
     // The text of one sent from the mailbox itself is there only when conversation intake read it.
     const read = email.body ? undefined : (await readableTexts(ctx, access, user.orgId, [row.key]))[row.key];
     return {
-      id: row._id, channel: email.channel, contactId, subject: email.subject, sentAt: row.at, own: email.own, ...await delivery(ctx, user.orgId, email), backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
+      id: row._id, channel: email.channel, contactId, subject: email.subject, sentAt: row.at, endedAt: row.endedAt ?? null, own: email.own, ...await delivery(ctx, user.orgId, email), backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to, unread: email.unread,
       sent: send ? { id: send._id, accountId: send.accountId } : null,
     };
   },

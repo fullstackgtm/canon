@@ -221,9 +221,9 @@ function offeredAtAll(a: ActionRef, ctx: Ctx, row?: Doc): boolean {
   const doc = targetOf(a, ctx, row);
   return !!t?.allowed && !!doc && t.from.includes(doc.data[ctx.view.machines[a.machine].field] as string);
 }
-/** Where a Canon link goes: its page, or the record of the deal (by its join), company or person the bound doc's ref names. */
+/** Where a Canon link goes: its page, or the record of the deal (by its join), company or person the bound doc's ref names (on a row, by default the row's own). */
 function canonTarget(a: CanonRef, ctx: Ctx, row?: Doc): string | null {
-  const doc = a.bind ? (ctx.view.data[a.bind] as Doc | null | undefined) : undefined;
+  const doc = a.bind ? (ctx.view.data[a.bind] as Doc | null | undefined) : a.ref ? row : undefined;
   return withQuery(canonHref(a.canon, doc ? canonRecordOf(a.canon, doc, a.ref) : undefined), a.query, row ? { ...ctx.text, row } : ctx.text);
 }
 function canonPath(v: unknown): string | null {
@@ -1638,12 +1638,15 @@ function Actions({ items, ctx, row }: { items: readonly ActionRef[]; ctx: Ctx; r
   const fold = row !== undefined && offeredHere.length > ROW_BUTTONS + 1;
   const shown = fold ? offeredHere.slice(0, ROW_BUTTONS) : offeredHere;
   const rest = fold ? offeredHere.slice(ROW_BUTTONS) : [];
+  // Where a page creates, the first way to do it leads: a create, or a call before it that opens what it made.
+  const creates = (a: ActionRef) => "op" in a && ctx.view.ops[a.op].kind === "create";
+  const leading = row || !shown.some(creates) ? -1 : shown.findIndex((a) => creates(a) || ("call" in a && a.then !== undefined));
   return <>{shown.map((a, i) => {
     const kind = "op" in a ? ctx.view.ops[a.op].kind : null;
     const why = blockedReason(a, ctx, row);
     const busy = busyOf(a);
     const button = (
-      <button key={i} type="button" className={cn(kind === "create" && !row ? primary : btn, current(a, ctx, row) && "border-foreground bg-muted font-semibold")} disabled={why !== null || busy !== null} aria-busy={busy !== null || undefined} aria-current={current(a, ctx, row) ? "page" : undefined} aria-label={ariaOf(a, ctx, row)} aria-describedby={why ? `why-${i}` : undefined} onClick={() => ctx.run(a, row, ctx.judged)}>
+      <button key={i} type="button" className={cn(i === leading ? primary : btn, current(a, ctx, row) && "border-foreground bg-muted font-semibold")} disabled={why !== null || busy !== null} aria-busy={busy !== null || undefined} aria-current={current(a, ctx, row) ? "page" : undefined} aria-label={ariaOf(a, ctx, row)} aria-describedby={why ? `why-${i}` : undefined} onClick={() => ctx.run(a, row, ctx.judged)}>
         {busy !== null ? <><RefreshCw className="size-3.5 animate-spin" />{busy}</> : <>{kind === "create" && <Plus className="size-3.5" />}{kind === "delete" && <Trash2 className="size-3.5" />}{("print" in a || "pdf" in a) && <Printer className="size-3.5" />}{"export" in a && <Download className="size-3.5" />}{"csvImport" in a && <Upload className="size-3.5" />}{actionLabel(a, ctx, row)}</>}
       </button>
     );

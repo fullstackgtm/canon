@@ -16,6 +16,7 @@ export const CANON_PAGES = [
   { id: "icps", label: "ICPs", href: "/dashboard/icps" },
   { id: "reports", label: "Reports", href: "/dashboard/dashboards" },
   { id: "revenue", label: "Revenue", href: "/dashboard/revenue" },
+  { id: "outreach", label: "What gets answers", href: "/dashboard/outreach" },
   { id: "health", label: "Customer health", href: "/dashboard/health" },
   { id: "leads", label: "Leads", href: "/dashboard/leads" },
   { id: "abm", label: "Target accounts", href: "/dashboard/abm" },

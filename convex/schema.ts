@@ -499,7 +499,7 @@ export default defineSchema({
       // Where a timed transition's due docs sit (scope.ts TimedAt).
       timed: v.array(v.object({ collection: v.string(), slot: v.number(), ms: v.boolean(), from: v.array(v.string()) })),
     })),
-  }).index("by_packageId", ["packageId"]),
+  }).index("by_packageId", ["packageId"]).index("by_orgId", ["orgId"]),
   // One row: when every installed package was last walked to its moduleWakes row, and under which WAKE_VERSION.
   moduleWakeWalks: defineTable({ version: v.number(), at: v.number() }),
   moduleActivityAdoption: defineTable({ cursor: v.union(v.string(), v.null()) }),
@@ -5251,6 +5251,8 @@ export default defineSchema({
     .index("by_orgId_subjectContactId_observedAt", ["orgId", "subject.contactId", "observedAt"])
     // The emails sent on a deal, by its stream (convex/dealEmails.ts).
     .index("by_orgId_eventDealId_observedAt", ["orgId", "body.event.dealId", "observedAt"])
+    // What went out and came back in a period (convex/outreach.ts). Entries logged as they happened have no occurredAt.
+    .index("by_orgId_eventKind_occurredAt_observedAt", ["orgId", "body.event.kind", "occurredAt", "observedAt"])
     .index("by_orgId_shard_seq", ["orgId", "shard", "seq"]),
 
   // The last observation `seq` issued per (org, shard), bumped in the appending transaction.
@@ -6309,6 +6311,10 @@ export default defineSchema({
     at: v.number(),
     showAt: v.number(),
     state: v.union(v.literal("waiting"), v.literal("done")),
+    // When the member's planned follow-ups to this person ended without an answer (lib/unanswered.ts handBack).
+    endedAt: v.optional(v.number()),
+    // When those follow-ups started: an answer since then is an answer to them, also one before the last email.
+    startedAt: v.optional(v.number()),
   })
     .index("by_orgId_and_userId_and_contactId", ["orgId", "userId", "contactId"])
     .index("by_orgId_and_userId_and_state_and_showAt", ["orgId", "userId", "state", "showAt"])

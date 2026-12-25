@@ -8,15 +8,18 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const DAY = 86_400_000;
 const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
-const M = loadConvex(["unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts"], { "lib.ts": as });
+const M = loadConvex(["unanswered.ts", "lib/unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts", "buyerEvents.ts"], { "lib.ts": as });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 /** One member who emailed four days ago, a teammate, and what Home would bring up for each. */
 async function workspace() {
   const orgId = "organizations:o";
   const user = (name: string) => ({ _id: `users:${name}`, orgId, email: `${name}@acme.example`, name, role: "admin", isActive: true });
-  const db = memoryDb({ organizations: [{ _id: orgId }], users: [user("ada"), user("bob")], emailAccounts: [{ _id: "emailAccounts:a", orgId, userId: "users:ada", unipileAccountId: "local-a", address: "ada@acme.example", status: "ok" }] });
-  const ctx = (name = "ada") => ({ db, user: db.rows("users").find((u) => u.name === name), auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => {} } });
+  const db = memoryDb({ organizations: [{ _id: orgId }], moduleWakes: [{ _id: "moduleWakes:m", orgId, moduleId: "m", packageId: "p", plan: { version: 1, feeds: { buyers: { feed: "buyers.events" } } } }], users: [user("ada"), user("bob")], emailAccounts: [{ _id: "emailAccounts:a", orgId, userId: "users:ada", unipileAccountId: "local-a", address: "ada@acme.example", status: "ok" }] });
+  // What buyers did is written in a mutation of its own.
+  const barredAt: unknown[] = [];
+  const runAfter = async (_ms: number, _ref: unknown, args: Record<string, unknown>) => { if (args.address) barredAt.push(args.at); if (args.events) await M["buyerEvents.ts"].tell.handler(ctx(), args); };
+  const ctx = (name = "ada"): any => ({ db, user: db.rows("users").find((u) => u.name === name), auth: { getUserIdentity: async () => null }, scheduler: { runAfter } });
   const send = async (contactId: string, daysAgo = 4) => {
     const at = Date.now() - daysAgo * DAY;
     const sendId = await db.insert("emailSends", { orgId, userId: "users:ada", accountId: "emailAccounts:a", contactId, to: `${contactId}@buyer.example`, subject: "Pricing", state: "sending", at });
@@ -30,7 +33,9 @@ async function workspace() {
   });
   const listed = async (name = "ada") => (plain(await M["unanswered.ts"].unanswered.handler(ctx(name), { now: Date.now() })) as Array<{ id: string; contactId: string; sentAt: number; failed: boolean; returned: boolean }>);
   const who = async (name?: string) => (await listed(name)).map((r) => r.contactId).sort();
-  return { db, orgId, ctx, send, receive, listed, who };
+  /** Who a module that asks was told has a dead address. */
+  const toldDead = () => db.rows("feedItems").map((r) => r.data as { kind: string; person: string }).filter((d) => d.kind === "bounce").map((d) => d.person);
+  return { db, orgId, ctx, send, receive, listed, who, toldDead, barredAt };
 }
 
 test("Home brings up only the member's own emails that nobody answered, and nobody who asked not to be written to", async () => {
@@ -65,6 +70,7 @@ test("Home brings up only the member's own emails that nobody answered, and nobo
   assert.ok(!(await w.who()).includes("recent"));
   await w.receive("silent", "m8", { reply: "bounce", hardBounce: true, bounceStatus: "5.1.1", bounced: "old@buyer.example" });
   assert.equal((await w.listed()).find((r) => r.contactId === "silent")!.returned, false);
+  assert.deepEqual(w.toldDead(), ["bounced"], "nor does it end their follow-ups");
   // An email that comes back is said at once, not after the wait, also when its mail server dates the notice a moment before the email.
   const failed = () => w.receive("recent", "m7", { reply: "bounce", hardBounce: true, at: Date.now() - 2 * DAY - 900 });
   await failed();
@@ -84,7 +90,9 @@ test("a dead address is marked for the workspace only on a notice about an email
   const notice = (to: string, at = Date.now() - DAY, orgId = w.orgId) => F.fromNotice.handler(w.ctx(), { orgId, userId: "users:ada", accountId: "emailAccounts:a", address: to, status: "5.1.1", at, contactIds: ["gone"] });
   const failed = (orgId = w.orgId) => F.failed.handler(w.ctx(), { orgId, email: "Gone@Buyer.example" });
   // Anyone can write a notice, so one about an address nobody here had written to by then is no proof.
-  assert.deepEqual([await notice("ceo@buyer.example"), await notice(address, Date.now() - 6 * DAY), await notice(address)], [false, false, true]);
+  const at = Date.now() - DAY;
+  assert.deepEqual([await notice("ceo@buyer.example"), await notice(address, Date.now() - 6 * DAY), await notice(address, at)], [false, false, true]);
+  assert.deepEqual(w.barredAt, [at], "modules hear of it as of the notice, not of when Canon read it");
   assert.deepEqual([await failed(), await failed("organizations:other")], [true, false]);
   // The mark is the address's, never the person's: a rule with a contactId bars them at every address.
   assert.deepEqual(w.db.rows("suppressions").map((r) => [r.kind, r.value, r.source, r.contactId]), [["email", address, "bounce", undefined]]);
@@ -101,6 +109,7 @@ test("a dead address is marked for the workspace only on a notice about an email
   await assert.rejects(F.reportBack.handler(w.ctx(), { id, sentAt: sentAt - 1 }), /written to them again/);
   await F.reportBack.handler(w.ctx(), { id, sentAt });
   assert.equal((await w.listed()).find((r) => r.contactId === "told")!.failed, true);
+  assert.deepEqual(w.toldDead(), ["told"]);
   // It works after all, so the row no longer asks for another address.
   await F.clear.handler(w.ctx(), { orgId: w.orgId, userId: "users:ada", address: "told@buyer.example" });
   assert.equal((await w.listed()).find((r) => r.contactId === "told")!.failed, false);
@@ -181,6 +190,23 @@ test("a LinkedIn message the member sent themselves waits like an email, and is 
   await step("copied", Date.now() - 9 * DAY);
   await step("bounced", Date.now());
   assert.deepEqual((await w.who()).filter((c) => c !== "email"), ["copied"]);
+});
+
+test("follow-ups that ended unanswered bring back someone who answered an older email, not someone whose answer is read late", async () => {
+  const w = await workspace();
+  const { handBack } = M["lib/unanswered.ts"] as unknown as { handBack: (...args: unknown[]) => Promise<void> };
+  const started = Date.now() - 20 * DAY;
+  for (const c of ["before", "late"]) await w.send(c, 60);
+  await w.receive("before", "m1", { at: Date.now() - 59 * DAY });
+  // Their last nudge went out after an answer Canon has yet to read.
+  await w.send("nudged", 8);
+  for (const c of ["before", "late", "nudged", "unseen"]) {
+    await handBack(w.ctx(), w.orgId, "users:ada", c, started);
+    await w.db.patch(w.db.rows("unansweredEmails").find((r) => r.contactId === c)!._id, { showAt: Date.now() - DAY });
+  }
+  assert.deepEqual(await w.who(), ["before", "late", "nudged", "unseen"]);
+  for (const c of ["late", "nudged"]) await w.receive(c, `m2-${c}`, { at: Date.now() - 10 * DAY });
+  assert.deepEqual(await w.who(), ["before", "unseen"]);
 });
 
 test("an email whose mailbox Canon could not read since is not called silent", async () => {

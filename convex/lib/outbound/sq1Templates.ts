@@ -14,11 +14,11 @@ export function sq1MergeFields(template: { subject: string; body: string }): Sq1
   if (/\|\s*default/.test(template.subject + template.body)) return null;
   const fields = variableFields(template);
   if (fields.some((f) => !supported.has(f))) return null;
-  const probe = renderVariables(template, Object.fromEntries(fields.map((f) => [f, "Sample"])), "valid", false);
+  const probe = renderVariables(template, Object.fromEntries(fields.map((f) => [f, "Sample"])), "valid", "none");
   return probe.problems.length ? null : fields as Sq1MergeField[];
 }
 export function fillSq1Template(value: string, values: Partial<Record<Sq1MergeField, string>>, max: number): string | null {
-  const rendered = renderVariables({ subject: value, body: "" }, values, "valid", false);
+  const rendered = renderVariables({ subject: value, body: "" }, values, "valid", "none");
   return rendered.problems.length || rendered.subject.length > max ? null : rendered.subject;
 }
 export const sq1CanonicalHash = async (value: unknown) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalJson(value)))), (b) => b.toString(16).padStart(2, "0")).join("");

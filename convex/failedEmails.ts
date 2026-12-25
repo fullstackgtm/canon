@@ -12,6 +12,7 @@ import { action, internalMutation, internalQuery, type ActionCtx, type MutationC
 import { peopleOfCompany, rowsById } from "./associations";
 import { agentClientOf } from "./lib";
 import { mayWriteField, requireRowAccess, type Access } from "./lib/access";
+import { tellBuyerEvents } from "./lib/buyerEvents";
 import { contactRules } from "./lib/contactRules";
 import { emailReceivedKey } from "./lib/conversations/intake";
 import { addressFailed, setSuppression, suppressionRow } from "./lib/suppressions/store";
@@ -46,7 +47,7 @@ async function markFailed(ctx: MutationCtx, orgId: Id<"organizations">, address:
   if ((row?.liftedAt ?? 0) >= at) return false;
   // The same notice again, or another one: it is marked already.
   if (row?.state === "active") return true;
-  await setSuppression(ctx, { orgId, kind: "email", value, source: "bounce", state: "active", actor: { kind: "bounce" }, reason: `An email was not delivered${status ? ` (${status})` : ""}` });
+  await setSuppression(ctx, { orgId, kind: "email", value, source: "bounce", state: "active", actor: { kind: "bounce", at }, reason: `An email was not delivered${status ? ` (${status})` : ""}` });
   return true;
 }
 
@@ -156,6 +157,7 @@ export const reportBack = internalMutation({
     const { orgId, userId } = row;
     await setSuppression(ctx, { orgId, kind: "email", value: address, source: "bounce", state: "active", actor: userId, reason: "Reported as not delivered" });
     await notDelivered(ctx, orgId, userId, row.contactId);
+    await tellBuyerEvents(ctx, orgId, contactId, [{ kind: "bounce", ref: `came-back:${row.key}`, at: Date.now() }]);
     await appendObservations(ctx, orgId, { object: "contact", contactId }, { kind: "user", ref: userId }, [{
       observedAt: Date.now(), body: { type: "email", key: emailReceivedKey(`came-back:${row.key}`), event: { kind: "received", userId, from: address, to: "", subject, body: "", reply: "bounce", hardBounce: true, bounced: address } },
     }]);

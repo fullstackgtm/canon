@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, ChartColumn, Combine, Mail, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
+import { ArrowRight, ChartColumn, Combine, Mail, MessageCircleReply, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { can } from "../../../../convex/lib/capabilities";
@@ -112,6 +112,9 @@ export default function HomePage() {
             <WebsiteFormGoal />
             {hrefOf("deals") && <Link href="/dashboard/revenue" className="flex items-center gap-3 py-3 text-sm hover:underline">
               <Target className="size-4" />See if the quarter will make it<span className="ml-auto text-xs text-muted-foreground">This quarter</span>
+            </Link>}
+            {hrefOf("people") && <Link href="/dashboard/outreach" className="flex items-center gap-3 py-3 text-sm hover:underline">
+              <MessageCircleReply className="size-4" />See who answers you<span className="ml-auto text-xs text-muted-foreground">What gets answers</span>
             </Link>}
             {items.some((item) => item.id === "accounts") && <Link href="/dashboard/duplicates" className="flex items-center gap-3 py-3 text-sm hover:underline">
               <Combine className="size-4" />Review duplicates

@@ -2936,7 +2936,7 @@ function callChecks(m: ModuleManifest, e: string[]) {
         if (dated && isListArg(types[k])) e.push(`${where} takes a list: a date conversion gives one value`);
         const inner = unwrapDate(x);
         const isRead = inner !== null && typeof inner === "object" && "read" in inner;
-        if (isListArg(types[k]) && !(isRead || (x !== null && typeof x === "object" && "arg" in x))) e.push(`${where} takes a list: give it { arg } or { read }`);
+        if (isListArg(types[k]) && !(isRead || (x !== null && typeof x === "object" && ("arg" in x || "caller" in x)))) e.push(`${where} takes a list: give it { arg }, { read } or the caller`);
         if (isRead && inner !== null && typeof inner === "object" && "read" in inner) {
           const x = inner;
           const from = earlier.get(x.read);
@@ -3925,6 +3925,12 @@ function crossChecks(declared: ModuleManifest, e: string[]) {
         for (const [k, t] of Object.entries(a.query ?? {})) textOk(t, `${where}.query.${k}`, row);
         const to = RECORD_PAGES[a.canon];
         if (!to) { if (a.bind !== undefined || a.ref !== undefined) e.push(`${where}: only a deal, company or person link names a bind and a ref`); return; }
+        if (a.bind === undefined && a.ref !== undefined && row && !callRows && to !== "deals") {
+          // The row's own person or company, as a table's link names it: a ref, or an id kept as text.
+          const spec = m.collections[rowCollection ?? ""]?.schema.value[a.ref];
+          if (refOf(spec)?.to !== to && spec?.fieldType.type !== "string") e.push(`${where}.ref names ${a.ref}, which is not a ${to} ref or a text field of the row`);
+          return;
+        }
         if (a.bind === undefined || a.ref === undefined) return e.push(`${where}: a ${a.canon} link names the doc (bind) and its ${to} ref (ref)`);
         oneBind(a.bind, `${where}.bind`);
         const c = m.collections[bindCollection(a.bind) ?? ""];

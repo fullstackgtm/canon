@@ -100,7 +100,7 @@ test("Your workspace stacks its layers and lets a rep open, edit and delete thei
   assert.match(html, /aria-label="Your changes"[\s\S]*aria-label="Modules"[\s\S]*aria-label="Workspace changes"[\s\S]*aria-label="Canon&#x27;s defaults"/);
   assert.doesNotMatch(html, /Teammates&#x27; changes/);
   assert.match(html, /<a href="\/dashboard\/deals">Opportunities<\/a><span[^>]*><span[^>]*>Deal page: Enterprise multi-touch deal<\/span>/);
-  assert.match(html, /11 pages as Canon ships them/);
+  assert.match(html, /12 pages as Canon ships them/);
   assert.match(html, /href="\/dashboard\/p\/open-deals"[^>]*>Open deals/);
   assert.match(html, /href="\/dashboard\/p\/open-deals\?customize=1"[^>]*>Edit/);
   assert.match(html, />Delete<\/button>/);

@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { ModuleScope } from "../modules/scope";
 import { canonicalJson } from "../../../modules/kernel/integrity.ts";
-import type { VariableSample, VariableTemplate } from "./variables";
+import type { AddressRule, VariableSample, VariableTemplate } from "./variables";
 
 /** The module whose sequences Canon itself sends (SQ1): the review's recipient checks are kept for it alone. */
 export const SEQUENCES_MODULE = "@canon/sequences";
@@ -10,7 +10,8 @@ export type SequenceVariablePlan = {
   templates: Array<VariableTemplate & { step: number; variant: string }>;
   recipients: Array<{ key: string; version: number; contactId: string; name: string }>;
   senders: Array<{ name: string; address: string }>;
-  usesEmail: boolean;
+  /** What its email steps ask of an address; "none" without one. */
+  address: AddressRule;
 };
 export type SequencePreflight = { unchecked: Array<{ contactId: string; email: string }>;
   /** Unchecked recipients the email checker has no verdict for yet, and when the last of them can be checked again. */
@@ -24,7 +25,7 @@ export async function readSequenceVariablePlan(scope: Pick<ModuleScope, "orgId" 
   const templates = steps.sort((a, b) => Number(a.data.position) - Number(b.data.position)).flatMap((s, i) => Array.isArray(s.data.variants) ? s.data.variants.flatMap((v: Record<string, unknown>) => v.paused === true ? [] : [{ step: i + 1, variant: text(v.id), subject: text(v.subject), body: text(v.body) }]) : []);
   return { orgId: scope.orgId, moduleId: scope.moduleId, userId: scope.userId, sequenceKey: key, version: sequence.version, templates, senders,
     recipients: enrollments.filter((e) => e.data.state !== "finished").map((e) => ({ key: e.key, version: e.version, contactId: text(e.data.contact), name: text(e.data.contactName) || "Recipient" })),
-    usesEmail: steps.some((s) => s.data.kind === "auto_email" || s.data.kind === "manual_email") };
+    address: steps.some((s) => s.data.kind === "auto_email") ? "valid" : steps.some((s) => s.data.kind === "manual_email") ? "usable" : "none" };
 }
 const bytes = (s: string) => new TextEncoder().encode(s);
 async function signingKey() {

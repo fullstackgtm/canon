@@ -3,6 +3,7 @@
  * system with Canon's secrets and writes what it learns into feeds, which modules read. One file per connector; this
  * file only lists them. Runtime-neutral: no Node imports, so default-runtime functions and tests import it.
  */
+import { buyers } from "./buyers.ts";
 import { webhook } from "./webhook.ts";
 import { linkedin } from "./linkedin.ts";
 
@@ -21,7 +22,7 @@ export type FeedDecl = {
 export type ConnectorDecl = {
   id: string;
   label: string;
-  /** `member`: one link per member (their recorder, their LinkedIn); `workspace`: links an admin adds. */
+  /** `member`: one link per member (their recorder, their LinkedIn); `workspace`: links an admin adds, or Canon's own (`auth: "canon"`). */
   scope: "member" | "workspace";
   auth: "signedWebhook" | "oauth" | "apiKey" | "canon";
   /** Canon env vars the connector needs; the Feeds page says which are missing, never their values. */
@@ -30,7 +31,7 @@ export type ConnectorDecl = {
   feeds: Record<string, FeedDecl>;
 };
 
-export const CONNECTORS: Record<string, ConnectorDecl> = { [webhook.id]: webhook, [linkedin.id]: linkedin };
+export const CONNECTORS: Record<string, ConnectorDecl> = { [webhook.id]: webhook, [linkedin.id]: linkedin, [buyers.id]: buyers };
 
 export function connectorOf(id: string): ConnectorDecl | null {
   return Object.hasOwn(CONNECTORS, id) ? CONNECTORS[id] : null;

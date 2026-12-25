@@ -3,9 +3,9 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "title": "Sequences",
-  "description": "Schedule tasks for reps. Reps send messages themselves, and replies don't stop follow-ups.",
+  "description": "Plan a few follow-ups for the people you choose. You send each one, and they stop by themselves when someone answers.",
   "author": {
     "org": "canon"
   },
@@ -919,12 +919,12 @@
                 }
               ],
               "labels": {
-                "completed": "Completed",
-                "replied": "Replied",
-                "bounced": "Bounced",
-                "unsubscribed": "Unsubscribed",
-                "meeting": "Meeting booked",
-                "opportunity": "Opportunity",
+                "completed": "No answer",
+                "replied": "They answered",
+                "bounced": "Email bounced",
+                "unsubscribed": "Not to be contacted",
+                "meeting": "Meeting planned",
+                "opportunity": "Joined an open deal",
                 "manual": "Finished by hand",
                 "failed": "Failed"
               }
@@ -982,6 +982,20 @@
             },
             "optional": true,
             "label": "Started on"
+          },
+          "finishedAt": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true,
+            "label": "Finished at"
+          },
+          "startedAt": {
+            "fieldType": {
+              "type": "number"
+            },
+            "optional": true,
+            "label": "Started at"
           }
         }
       },
@@ -1009,6 +1023,16 @@
         "bySequenceContact": [
           "sequence",
           "contact"
+        ],
+        "byRepStateNext": [
+          "rep",
+          "state",
+          "nextAt"
+        ],
+        "byRepStateFinished": [
+          "rep",
+          "state",
+          "finishedAt"
         ]
       },
       "access": {
@@ -1238,6 +1262,13 @@
             },
             "optional": true,
             "label": "Call outcome observed at"
+          },
+          "away": {
+            "fieldType": {
+              "type": "boolean"
+            },
+            "optional": true,
+            "label": "Waits for them to be back"
           }
         }
       },
@@ -1510,7 +1541,13 @@
       "eq": [
         "open"
       ],
-      "limit": 500
+      "limit": 500,
+      "where": {
+        "field": "away",
+        "in": [
+          null
+        ]
+      }
     },
     "tasks.openForEnrollment": {
       "kind": "list",
@@ -1666,6 +1703,114 @@
         "field": "callActivity",
         "neq": null
       }
+    },
+    "enrollments.running": {
+      "kind": "list",
+      "collection": "enrollments",
+      "args": {
+        "contacts": "string[]"
+      },
+      "index": "byContact",
+      "eq": [
+        {
+          "arg": "contacts"
+        }
+      ],
+      "where": {
+        "all": [
+          {
+            "field": "state",
+            "in": [
+              "pending",
+              "active",
+              "held"
+            ]
+          },
+          {
+            "ref": "sequence",
+            "where": {
+              "field": "status",
+              "in": [
+                "active"
+              ]
+            }
+          }
+        ]
+      },
+      "limit": 1000
+    },
+    "enrollments.comingUp": {
+      "kind": "list",
+      "collection": "enrollments",
+      "index": "byRepStateNext",
+      "eq": [
+        {
+          "caller": "userId"
+        }
+      ],
+      "where": {
+        "all": [
+          {
+            "field": "state",
+            "in": [
+              "pending",
+              "active",
+              "held"
+            ]
+          },
+          {
+            "field": "nextAt",
+            "neq": null
+          },
+          {
+            "ref": "sequence",
+            "where": {
+              "field": "status",
+              "in": [
+                "active"
+              ]
+            }
+          }
+        ]
+      },
+      "limit": 100
+    },
+    "enrollments.stopped": {
+      "kind": "list",
+      "collection": "enrollments",
+      "index": "byRepStateFinished",
+      "eq": [
+        {
+          "caller": "userId"
+        },
+        "finished"
+      ],
+      "where": {
+        "field": "finishedAt",
+        "neq": null
+      },
+      "order": "desc",
+      "limit": 50
+    },
+    "tasks.openEmailsForContact": {
+      "kind": "list",
+      "collection": "tasks",
+      "args": {
+        "rep": "string",
+        "contact": "string"
+      },
+      "index": "byRepContactKindState",
+      "eq": [
+        {
+          "arg": "rep"
+        },
+        {
+          "arg": "contact"
+        },
+        "manual_email",
+        "open"
+      ],
+      "limit": 500
     }
   },
   "ops": {
@@ -2235,6 +2380,7 @@
         "resume": {
           "label": "Resume",
           "from": [
+            "held",
             "paused"
           ],
           "to": "active",
@@ -2257,7 +2403,12 @@
                 }
               ]
             }
-          ]
+          ],
+          "set": {
+            "nextAt": {
+              "unset": true
+            }
+          }
         },
         "finish": {
           "label": "Finish",
@@ -2275,7 +2426,10 @@
           ],
           "agent": "allowed",
           "set": {
-            "finishReason": "manual"
+            "finishReason": "manual",
+            "finishedAt": {
+              "now": "ms"
+            }
           },
           "effects": [
             {
@@ -2402,8 +2556,180 @@
           "system": true,
           "agent": "allowed",
           "set": {
-            "finishReason": "completed"
+            "finishReason": "completed",
+            "finishedAt": {
+              "now": "ms"
+            }
           }
+        },
+        "theyAnswered": {
+          "label": "They answered",
+          "from": [
+            "pending",
+            "active",
+            "held",
+            "paused"
+          ],
+          "to": "finished",
+          "roles": [
+            "admin",
+            "manager",
+            "rep"
+          ],
+          "agent": "allowed",
+          "set": {
+            "finishReason": "replied",
+            "finishedAt": {
+              "now": "ms"
+            }
+          },
+          "effects": [
+            {
+              "machine": "task",
+              "transition": "skip",
+              "view": "tasks.openForEnrollment",
+              "args": {
+                "sequence": {
+                  "doc": "sequence"
+                },
+                "contact": {
+                  "doc": "contact"
+                }
+              },
+              "onlyFrom": [
+                "open"
+              ]
+            }
+          ]
+        },
+        "answered": {
+          "label": "Stopped by an answer",
+          "from": [
+            "pending",
+            "active",
+            "held",
+            "paused"
+          ],
+          "to": "finished",
+          "roles": [],
+          "system": true,
+          "agent": "allowed",
+          "args": {
+            "type": "object",
+            "value": {
+              "why": {
+                "fieldType": {
+                  "type": "union",
+                  "value": [
+                    {
+                      "type": "literal",
+                      "value": "replied"
+                    },
+                    {
+                      "type": "literal",
+                      "value": "bounced"
+                    },
+                    {
+                      "type": "literal",
+                      "value": "unsubscribed"
+                    },
+                    {
+                      "type": "literal",
+                      "value": "meeting"
+                    },
+                    {
+                      "type": "literal",
+                      "value": "opportunity"
+                    }
+                  ]
+                },
+                "optional": false
+              }
+            }
+          },
+          "set": {
+            "finishReason": {
+              "arg": "why"
+            },
+            "finishedAt": {
+              "now": "ms"
+            }
+          },
+          "effects": [
+            {
+              "machine": "task",
+              "transition": "skip",
+              "view": "tasks.openForEnrollment",
+              "args": {
+                "sequence": {
+                  "doc": "sequence"
+                },
+                "contact": {
+                  "doc": "contact"
+                }
+              },
+              "onlyFrom": [
+                "open"
+              ]
+            }
+          ]
+        },
+        "hold": {
+          "label": "Out of office",
+          "from": [
+            "pending",
+            "active",
+            "held"
+          ],
+          "to": "held",
+          "roles": [],
+          "system": true,
+          "agent": "allowed",
+          "args": {
+            "type": "object",
+            "value": {
+              "until": {
+                "fieldType": {
+                  "type": "number"
+                },
+                "optional": false
+              }
+            }
+          },
+          "set": {
+            "nextAt": {
+              "arg": "until"
+            }
+          }
+        },
+        "back": {
+          "label": "Back",
+          "from": [
+            "held"
+          ],
+          "to": "active",
+          "roles": [],
+          "system": true,
+          "agent": "allowed",
+          "at": "nextAt",
+          "set": {
+            "nextAt": {
+              "unset": true
+            }
+          },
+          "dirties": [
+            {
+              "job": "advance",
+              "key": [
+                {
+                  "doc": "sequence"
+                },
+                {
+                  "doc": "contact"
+                }
+              ]
+            }
+          ]
         }
       }
     },
@@ -2530,6 +2856,56 @@
             }
           ],
           "system": true
+        },
+        "emailSent": {
+          "label": "Email sent",
+          "from": [
+            "open"
+          ],
+          "to": "done",
+          "roles": [],
+          "system": true,
+          "agent": "allowed",
+          "args": {
+            "type": "object",
+            "value": {
+              "at": {
+                "fieldType": {
+                  "type": "number"
+                },
+                "optional": false
+              }
+            }
+          },
+          "set": {
+            "doneAt": {
+              "arg": "at"
+            }
+          },
+          "dirties": [
+            {
+              "job": "advance",
+              "key": [
+                {
+                  "doc": "sequence"
+                },
+                {
+                  "doc": "contact"
+                }
+              ]
+            }
+          ],
+          "guards": [
+            {
+              "when": {
+                "field": "kind",
+                "in": [
+                  "manual_email"
+                ]
+              },
+              "message": "Only an email task completes from a sent email."
+            }
+          ]
         }
       }
     }
@@ -3064,15 +3440,6 @@
       "writes": [],
       "returns": "value"
     },
-    "onCalls": {
-      "label": "Hear logged call outcomes",
-      "roles": [],
-      "system": true,
-      "agent": "allowed",
-      "reads": {},
-      "writes": [],
-      "returns": "none"
-    },
     "completeCall": {
       "label": "Complete a logged call task",
       "roles": [],
@@ -3140,6 +3507,332 @@
       },
       "writes": [],
       "returns": "value"
+    },
+    "onActivities": {
+      "label": "Hear logged calls and planned meetings",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {},
+      "writes": [],
+      "returns": "none"
+    },
+    "onBuyers": {
+      "label": "Hear what buyers did",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {},
+      "writes": [],
+      "returns": "none"
+    },
+    "answered": {
+      "label": "Hear from someone in a sequence",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {
+        "enrollments": {
+          "view": "enrollments.forContact",
+          "args": {
+            "contact": {
+              "arg": "contact"
+            }
+          }
+        }
+      },
+      "writes": [],
+      "returns": "none"
+    },
+    "stop": {
+      "label": "Stop or hold follow-ups after an answer",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {
+        "sequence": {
+          "view": "sequences.one",
+          "args": {
+            "key": {
+              "arg": "sequence"
+            }
+          }
+        },
+        "schedule": {
+          "view": "schedules.one",
+          "args": {
+            "key": {
+              "read": "sequence",
+              "field": "schedule"
+            }
+          }
+        },
+        "enrollments": {
+          "view": "enrollments.at",
+          "args": {
+            "sequence": {
+              "arg": "sequence"
+            },
+            "contacts": {
+              "arg": "contact"
+            }
+          }
+        },
+        "tasks": {
+          "view": "tasks.at",
+          "args": {
+            "sequence": {
+              "arg": "sequence"
+            },
+            "contacts": {
+              "arg": "contact"
+            }
+          },
+          "limit": 1000
+        }
+      },
+      "writes": [
+        "enrollments",
+        "tasks"
+      ],
+      "returns": "none"
+    },
+    "completeEmail": {
+      "label": "Complete a sent email task",
+      "roles": [],
+      "system": true,
+      "agent": "allowed",
+      "reads": {
+        "tasks": {
+          "view": "tasks.openEmailsForContact",
+          "args": {
+            "rep": {
+              "arg": "rep"
+            },
+            "contact": {
+              "arg": "contact"
+            }
+          }
+        },
+        "enrollments": {
+          "view": "enrollments.forContact",
+          "args": {
+            "contact": {
+              "arg": "contact"
+            }
+          }
+        }
+      },
+      "writes": [
+        "tasks"
+      ],
+      "returns": "none"
+    },
+    "theyAnswered": {
+      "label": "They answered",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "contact": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          }
+        }
+      },
+      "reads": {
+        "enrollments": {
+          "view": "enrollments.forContact",
+          "args": {
+            "contact": {
+              "arg": "contact"
+            }
+          }
+        }
+      },
+      "writes": [
+        "enrollments",
+        "tasks"
+      ],
+      "returns": "value"
+    },
+    "mailbox": {
+      "label": "Whether Canon sees your replies",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {}
+      },
+      "reads": {
+        "senders": {
+          "canon": "senders.forMembers",
+          "args": {
+            "ids": {
+              "caller": "userId"
+            }
+          }
+        }
+      },
+      "writes": [],
+      "returns": "value"
+    },
+    "enrollPeople": {
+      "label": "Add people",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "propose",
+      "args": {
+        "type": "object",
+        "value": {
+          "sequence": {
+            "fieldType": {
+              "type": "string"
+            },
+            "optional": false
+          },
+          "people": {
+            "fieldType": {
+              "type": "array",
+              "value": {
+                "type": "ref",
+                "to": "people"
+              }
+            },
+            "optional": false,
+            "label": "People"
+          }
+        }
+      },
+      "reads": {
+        "sequence": {
+          "view": "sequences.one",
+          "args": {
+            "key": {
+              "arg": "sequence"
+            }
+          }
+        },
+        "steps": {
+          "view": "steps.forSequence",
+          "args": {
+            "sequence": {
+              "arg": "sequence"
+            }
+          }
+        },
+        "existing": {
+          "view": "enrollments.forContacts",
+          "args": {
+            "contacts": {
+              "arg": "people"
+            }
+          },
+          "limit": 1000
+        },
+        "person": {
+          "canon": "people.byIds",
+          "args": {
+            "ids": {
+              "arg": "people"
+            }
+          }
+        }
+      },
+      "writes": [
+        "enrollments"
+      ],
+      "returns": "value",
+      "confirm": "This adds these people to the sequence, as you."
+    },
+    "startFollowUp": {
+      "label": "New follow-up",
+      "roles": [
+        "admin",
+        "manager",
+        "rep"
+      ],
+      "agent": "allowed",
+      "args": {
+        "type": "object",
+        "value": {
+          "name": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "optional": false,
+            "label": "Name"
+          },
+          "people": {
+            "fieldType": {
+              "type": "array",
+              "value": {
+                "type": "ref",
+                "to": "people"
+              }
+            },
+            "optional": false,
+            "label": "People"
+          },
+          "subject": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "optional": false,
+            "label": "Subject"
+          },
+          "message": {
+            "fieldType": {
+              "type": "string",
+              "maxLength": 5000
+            },
+            "optional": false,
+            "label": "First email",
+            "widget": "textarea"
+          }
+        }
+      },
+      "reads": {
+        "existing": {
+          "view": "enrollments.forContacts",
+          "args": {
+            "contacts": {
+              "arg": "people"
+            }
+          },
+          "limit": 1000
+        },
+        "person": {
+          "canon": "people.byIds",
+          "args": {
+            "ids": {
+              "arg": "people"
+            }
+          }
+        }
+      },
+      "writes": [
+        "sequences",
+        "steps",
+        "enrollments"
+      ],
+      "returns": "value"
     }
   },
   "pages": [
@@ -3160,18 +3853,40 @@
         },
         "recentPeople": {
           "call": "recentPeople"
+        },
+        "comingUp": {
+          "view": "enrollments.comingUp"
+        },
+        "stopped": {
+          "view": "enrollments.stopped"
+        },
+        "mailbox": {
+          "call": "mailbox"
         }
       },
       "body": [
         {
           "c": "header",
           "title": "Tasks",
-          "subtitle": "Send emails and LinkedIn messages yourself, then mark the task Done. If someone replies, choose Finish on the sequence's People tab to stop their follow-ups."
+          "subtitle": "What to send today. When someone answers, plans a meeting or bounces, their follow-ups stop by themselves."
         },
         {
           "c": "banner",
-          "tone": "info",
-          "text": "Call tasks complete when Canon logs an outbound call with an outcome for the assigned rep and person after the task was created. Use Dialer to call. A later outcome edit updates the completed task. Skip advances without a call."
+          "tone": "warn",
+          "text": "Canon can't see replies to your email: you have no linked mailbox. When someone answers, choose They answered to stop their follow-ups. To have that happen by itself, link your mailbox in Settings.",
+          "when": {
+            "bind": "mailbox",
+            "field": "linked",
+            "in": [
+              false
+            ]
+          },
+          "actions": [
+            {
+              "canon": "settings",
+              "label": "Open Settings"
+            }
+          ]
         },
         {
           "c": "kpis",
@@ -3185,7 +3900,7 @@
         {
           "c": "table",
           "from": "tasks",
-          "empty": "No open tasks. To plan a follow-up, open the Sequences tab and choose New sequence.",
+          "empty": "Nothing to send right now. People whose next step comes later are under Coming up.",
           "search": [
             "contactName"
           ],
@@ -3229,10 +3944,6 @@
           ],
           "columns": [
             {
-              "label": "Due",
-              "value": "{$row.dueDay|date}"
-            },
-            {
               "label": "Person",
               "value": "{$row.contactName}",
               "empty": "Person record",
@@ -3240,6 +3951,10 @@
                 "canon": "person",
                 "ref": "contact"
               }
+            },
+            {
+              "label": "Due",
+              "value": "{$row.dueDay|date}"
             },
             {
               "label": "Title",
@@ -3266,6 +3981,21 @@
           ],
           "rowActions": [
             {
+              "canon": "person",
+              "ref": "contact",
+              "label": "Write the email",
+              "aria": "Write the email to {$row.contactName}",
+              "query": {
+                "draft": "@canon/sequences|{$row.key}"
+              },
+              "when": {
+                "field": "kind",
+                "in": [
+                  "manual_email"
+                ]
+              }
+            },
+            {
               "transition": "done",
               "machine": "task"
             },
@@ -3274,16 +4004,93 @@
               "machine": "task"
             },
             {
+              "call": "theyAnswered",
+              "label": "They answered",
+              "args": {
+                "contact": {
+                  "row": "contact"
+                }
+              },
+              "toast": "{$result.message}"
+            },
+            {
               "op": "tasks.snooze",
               "label": "Snooze",
               "aria": "Snooze the task for {$row.contactName}"
+            }
+          ],
+          "cards": true
+        },
+        {
+          "c": "header",
+          "title": "Coming up",
+          "subtitle": "Your people whose next step is still ahead, or who are out of office."
+        },
+        {
+          "c": "table",
+          "from": "comingUp",
+          "empty": "Nobody is waiting for a later step.",
+          "columns": [
+            {
+              "label": "Person",
+              "value": "{$row.contactName}",
+              "empty": "Person record",
+              "link": {
+                "canon": "person",
+                "ref": "contact"
+              }
+            },
+            {
+              "label": "Sequence",
+              "value": "{$row.sequence|ref}"
+            },
+            {
+              "label": "State",
+              "value": "{$row.state}"
+            },
+            {
+              "label": "Next step",
+              "value": "{$row.nextAt|date}"
+            }
+          ]
+        },
+        {
+          "c": "header",
+          "title": "Stopped lately",
+          "subtitle": "Your people whose follow-ups ended, and why. Anyone who never answered comes back to you on Home a few days later."
+        },
+        {
+          "c": "table",
+          "from": "stopped",
+          "empty": "Nobody's follow-ups have ended yet.",
+          "columns": [
+            {
+              "label": "Person",
+              "value": "{$row.contactName}",
+              "empty": "Person record",
+              "link": {
+                "canon": "person",
+                "ref": "contact"
+              }
+            },
+            {
+              "label": "Sequence",
+              "value": "{$row.sequence|ref}"
+            },
+            {
+              "label": "Why",
+              "value": "{$row.finishReason}"
+            },
+            {
+              "label": "When",
+              "value": "{$row.finishedAt|date}"
             }
           ]
         },
         {
           "c": "header",
           "title": "Logged calls",
-          "subtitle": "Your completed call steps and their latest logged outcome."
+          "subtitle": "Your completed call steps and their latest logged outcome. A call step completes when you log a call to that person."
         },
         {
           "c": "table",
@@ -3371,11 +4178,46 @@
         {
           "c": "header",
           "title": "Sequences",
-          "subtitle": "Launch schedules tasks for reps. Reps make the calls and send each email or LinkedIn message themselves.",
+          "subtitle": "A few follow-ups, planned for the people you choose. You send each one, and they stop when someone answers.",
           "actions": [
             {
+              "call": "startFollowUp",
+              "label": "New follow-up",
+              "then": "sequences/:key",
+              "toast": "{$result.message}",
+              "dialog": {
+                "title": "Follow up with people",
+                "description": "Write your first email. Canon plans two short follow-ups after it, which you can change before you launch."
+              },
+              "initial": {
+                "message": {
+                  "value": "Hi {{firstName | default \"there\"}},\n\n"
+                }
+              },
+              "fields": [
+                {
+                  "field": "name",
+                  "label": "Name",
+                  "placeholder": "Autumn trade show"
+                },
+                {
+                  "field": "people",
+                  "label": "People"
+                },
+                {
+                  "field": "subject",
+                  "label": "Subject"
+                },
+                {
+                  "field": "message",
+                  "label": "First email",
+                  "help": "{{firstName | default \"there\"}} becomes each person's first name. You read and edit every email before you send it."
+                }
+              ]
+            },
+            {
               "op": "sequences.create",
-              "label": "New sequence",
+              "label": "Start from blank",
               "then": "sequences/:key",
               "initial": {
                 "intervalType": "schedule_days"
@@ -3402,7 +4244,7 @@
           "c": "table",
           "from": "sequences",
           "rowLink": "sequences/:key",
-          "empty": "Choose New sequence, give it a name, then add your first task.",
+          "empty": "Choose New follow-up, pick the people and write your first email.",
           "search": [
             "name"
           ],
@@ -3514,7 +4356,7 @@
               "transition": "launch",
               "machine": "sequence",
               "target": "sequence",
-              "toast": "Sequence launched. Reps can find each step in Tasks when it's due."
+              "toast": "Launched. Each email appears in Tasks on its day."
             },
             {
               "transition": "pause",
@@ -3535,6 +4377,24 @@
         },
         {
           "c": "banner",
+          "tone": "success",
+          "text": "Running. Each email waits in Tasks on its day, for you to read and send.",
+          "actions": [
+            {
+              "navigate": "tasks",
+              "label": "Open Tasks"
+            }
+          ],
+          "when": {
+            "bind": "sequence",
+            "field": "status",
+            "in": [
+              "active"
+            ]
+          }
+        },
+        {
+          "c": "banner",
           "tone": "warn",
           "text": "Paused. No new tasks appear until you launch again.",
           "when": {
@@ -3548,7 +4408,7 @@
         {
           "c": "banner",
           "tone": "info",
-          "text": "Add a step. On a person's record, choose Add to a sequence and select this draft. Return here and choose Launch. Review the recipients, then select Approve launch. This schedules tasks without sending messages.",
+          "text": "Not started yet. Check the emails under Steps and who is under People, then choose Launch. Nothing is sent by itself: each email waits in Tasks for you to read and send.",
           "when": {
             "bind": "sequence",
             "field": "status",
@@ -3572,6 +4432,49 @@
                   "actions": [
                     {
                       "op": "steps.create",
+                      "label": "Add email",
+                      "parent": {
+                        "route": "key"
+                      },
+                      "fixed": {
+                        "kind": "manual_email"
+                      },
+                      "initial": {
+                        "delayDays": 3,
+                        "thread": true,
+                        "variants": {
+                          "value": [
+                            {
+                              "id": "A",
+                              "weight": 100,
+                              "body": "Hi {{firstName | default \"there\"}},\n\n"
+                            }
+                          ]
+                        }
+                      },
+                      "fields": [
+                        {
+                          "field": "delayDays",
+                          "label": "Days after the step before",
+                          "help": "Use 0 for the first available day."
+                        },
+                        {
+                          "field": "thread",
+                          "label": "Reply in the first email's thread"
+                        },
+                        {
+                          "field": "variants",
+                          "label": "Email draft",
+                          "help": "Add a second variant to compare two drafts; their shares add up to 100."
+                        },
+                        {
+                          "field": "priority",
+                          "label": "Priority"
+                        }
+                      ]
+                    },
+                    {
+                      "op": "steps.create",
                       "parent": {
                         "route": "key"
                       },
@@ -3588,7 +4491,7 @@
                             "linkedin_invite",
                             "linkedin_message"
                           ],
-                          "help": "Manual email requires an email address that Canon marks valid. The rep sends it."
+                          "help": "Manual email: you read, edit and send it yourself."
                         },
                         {
                           "field": "delayDays",
@@ -3605,11 +4508,11 @@
                         },
                         {
                           "field": "variants",
-                          "label": "Manual email variants",
-                          "help": "Optional drafts for launch review. For sender variables, add a mailbox in Settings. Reps send the email themselves."
+                          "label": "Email draft",
+                          "help": "Add a second variant to compare two drafts; their shares add up to 100."
                         }
                       ],
-                      "label": "Add step"
+                      "label": "Add another step"
                     }
                   ]
                 },
@@ -3618,8 +4521,8 @@
                   "from": "steps",
                   "title": "{$row.kind}",
                   "action": "after {$row.delayDays|number} days",
-                  "card": "{$row.note}",
-                  "empty": "Start with a Task. Add a note to tell the rep what to do.",
+                  "card": "{$row.note} {$row.variants.body}",
+                  "empty": "Choose Add email to write the first one.",
                   "details": [
                     {
                       "label": "Kind",
@@ -3628,6 +4531,14 @@
                     {
                       "label": "Wait",
                       "value": "{$row.delayDays|number} days"
+                    },
+                    {
+                      "label": "Subject",
+                      "value": "{$row.variants.subject}"
+                    },
+                    {
+                      "label": "Email",
+                      "value": "{$row.variants.body}"
                     },
                     {
                       "label": "Note",
@@ -3662,6 +4573,11 @@
                       "value": "{$row.delayDays|number} days"
                     },
                     {
+                      "label": "Email",
+                      "value": "{$row.variants.body}",
+                      "empty": "—"
+                    },
+                    {
                       "label": "Note",
                       "value": "{$row.note}",
                       "empty": "—"
@@ -3694,11 +4610,15 @@
                             "linkedin_invite",
                             "linkedin_message"
                           ],
-                          "help": "Manual email requires an email address that Canon marks valid. The rep sends it."
+                          "help": "Manual email: you read, edit and send it yourself."
                         },
                         {
                           "field": "delayDays",
                           "label": "Delay in days"
+                        },
+                        {
+                          "field": "thread",
+                          "label": "Reply in the first email's thread"
                         },
                         {
                           "field": "note",
@@ -3710,8 +4630,8 @@
                         },
                         {
                           "field": "variants",
-                          "label": "Manual email variants",
-                          "help": "Optional drafts for launch review. For sender variables, add a mailbox in Settings. Reps send the email themselves."
+                          "label": "Email draft",
+                          "help": "Add a second variant to compare two drafts; their shares add up to 100."
                         }
                       ]
                     },
@@ -3790,8 +4710,24 @@
                   "title": "People",
                   "actions": [
                     {
-                      "call": "startEnroll",
+                      "call": "enrollPeople",
                       "label": "Add people",
+                      "args": {
+                        "sequence": {
+                          "route": "key"
+                        }
+                      },
+                      "fields": [
+                        {
+                          "field": "people",
+                          "label": "People"
+                        }
+                      ],
+                      "toast": "{$result.message}"
+                    },
+                    {
+                      "call": "startEnroll",
+                      "label": "Add from an audience",
                       "args": {
                         "sequence": {
                           "route": "key"
@@ -3821,7 +4757,7 @@
                 {
                   "c": "table",
                   "from": "enrollments",
-                  "empty": "On a person's record, choose Add to a sequence. For an audience, choose Add people here, review the counts, then select Enroll them.",
+                  "empty": "Nobody yet. Choose Add people and pick them by name.",
                   "search": [
                     "contactName"
                   ],
@@ -3879,7 +4815,7 @@
                       "value": "{$row.rep|user}"
                     },
                     {
-                      "label": "Next step",
+                      "label": "Steps done",
                       "value": "{$row.stepIndex|number}",
                       "empty": "—"
                     },
@@ -3926,6 +4862,10 @@
                       "machine": "enrollment"
                     },
                     {
+                      "transition": "theyAnswered",
+                      "machine": "enrollment"
+                    },
+                    {
                       "transition": "finish",
                       "machine": "enrollment"
                     }
@@ -3935,7 +4875,7 @@
                   "c": "table",
                   "from": "runs",
                   "rowLink": "enrolls/:key",
-                  "empty": "No one added yet.",
+                  "empty": "No audience added yet.",
                   "columns": [
                     {
                       "label": "Added from",
@@ -3976,9 +4916,19 @@
                       "label": "Count delays in"
                     },
                     {
+                      "field": "stopOnMeeting",
+                      "label": "Stop when a meeting is planned",
+                      "help": "On unless you turn it off."
+                    },
+                    {
+                      "field": "stopOnOpenDeal",
+                      "label": "Stop when they join an open deal",
+                      "help": "On unless you turn it off."
+                    },
+                    {
                       "field": "senders",
                       "label": "Sender variables for Manual email",
-                      "help": "Optional. Choose Gmail and enter the linked mailbox's Canon ID in Sender. An email address alone won't fill sender variables. You can also write your signature directly in the draft."
+                      "help": "Optional, for drafts that use {{sender...}} fields. Choose Gmail and enter the linked mailbox's Canon ID."
                     }
                   ]
                 }
@@ -4391,6 +5341,9 @@
       "direction",
       "at",
       "outcome"
+    ],
+    "senders": [
+      "status"
     ]
   },
   "jobs": {
@@ -4453,6 +5406,38 @@
         "result"
       ],
       "batchBy": 4,
+      "batch": 1
+    },
+    "answered": {
+      "label": "Hear from someone in a sequence",
+      "call": "answered",
+      "key": [
+        "contact",
+        "event"
+      ],
+      "batchBy": 2,
+      "batch": 1
+    },
+    "stop": {
+      "label": "Stop or hold follow-ups after an answer",
+      "call": "stop",
+      "key": [
+        "sequence",
+        "contact",
+        "event"
+      ],
+      "batchBy": 1,
+      "batch": 1
+    },
+    "emailSent": {
+      "label": "Complete a sent email task",
+      "call": "completeEmail",
+      "key": [
+        "rep",
+        "contact",
+        "at"
+      ],
+      "batchBy": 3,
       "batch": 1
     }
   },
@@ -4545,7 +5530,7 @@
                   }
                 },
                 {
-                  "label": "Next step",
+                  "label": "Steps done",
                   "value": "{$row.stepIndex|number}"
                 },
                 {
@@ -4561,6 +5546,10 @@
                 },
                 {
                   "transition": "resume",
+                  "machine": "enrollment"
+                },
+                {
+                  "transition": "theyAnswered",
                   "machine": "enrollment"
                 },
                 {
@@ -4608,7 +5597,7 @@
           "value": "{$row.state}"
         },
         {
-          "label": "Next step",
+          "label": "Steps done",
           "value": "{$row.stepIndex|number}"
         },
         {
@@ -4627,12 +5616,21 @@
         "dueDay",
         "sequence"
       ]
+    },
+    "followUps.v1": {
+      "view": "enrollments.running",
+      "fields": [
+        "contact",
+        "rep",
+        "finishReason",
+        "startedAt"
+      ]
     }
   },
   "watches": [
     {
       "object": "activities",
-      "call": "onCalls",
+      "call": "onActivities",
       "fields": [
         "kind",
         "ownerId",
@@ -4642,5 +5640,19 @@
         "outcome"
       ]
     }
-  ]
+  ],
+  "feeds": {
+    "buyers": {
+      "feed": "buyers.events",
+      "call": "onBuyers",
+      "fields": [
+        "person",
+        "kind",
+        "at",
+        "returnOn",
+        "member"
+      ],
+      "backfillDays": 0
+    }
+  }
 }

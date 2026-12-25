@@ -41,6 +41,21 @@ export const INTERFACES = {
       applies: { type: "string", required: true, label: "What it explains: win, loss or both" },
     },
   },
+  /**
+   * The follow-ups still planned to these people, and on each of their docs how they ended. Read by Canon itself, so nobody is told to follow up with someone
+   * whose follow-ups are planned, and someone whose follow-ups ended unanswered comes back (convex/lib/unanswered.ts).
+   */
+  "followUps.v1": {
+    label: "Planned follow-ups",
+    kind: "list",
+    args: { contacts: "string[]" },
+    fields: {
+      contact: { type: "string", required: true, label: "Canon's id of the person" },
+      rep: { type: "string", required: false, label: "The member who follows up" },
+      finishReason: { type: "string", required: false, label: "Why they ended: \"completed\" means every step was done and nobody answered, \"replied\" that they did" },
+      startedAt: { type: "number", required: false, label: "When they started (ms): an answer since then is an answer to them" },
+    },
+  },
 } as const satisfies Record<string, SharedInterface>;
 export type InterfaceName = keyof typeof INTERFACES;
 export const isInterface = (name: string): name is InterfaceName => Object.hasOwn(INTERFACES, name);

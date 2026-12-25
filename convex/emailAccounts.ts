@@ -21,6 +21,7 @@ import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { sha256Hex } from "./lib/webCrypto";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
+import { tellBuyerEvents } from "./lib/buyerEvents";
 import { appendObservations } from "./observations";
 import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
@@ -28,7 +29,7 @@ import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
 import { answerReplies, tellReply, waitingReplies } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
-import { awaitAnswer, notDelivered, threadOf } from "./lib/unanswered";
+import { awaitAnswer, notDelivered, threadOf, wroteElsewhere } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
@@ -431,6 +432,10 @@ export const logReceived = internalMutation({
     const logged = (key: string) => ctx.db.query("observations")
       .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", args.orgId).eq("subject.contactId", args.contactId).eq("body.key", key)).first();
     if ((args.reply ?? "reply") === "reply") await tellReply(ctx, args);
+    const did = args.reply === "auto_reply" ? { kind: "auto_reply" as const, ...(args.returnOn ? { returnOn: args.returnOn } : {}) }
+      : args.reply === "bounce" ? (args.hardBounce && !(await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced)) ? { kind: "bounce" as const } : null) : { kind: args.class === "unsubscribe" ? "unsubscribe" as const : "reply" as const };
+    // Before the checks below: conversation intake may have logged this email first, and without its class.
+    if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     const key = emailReceivedKey(args.messageId);
     if (await logged(key)) return false;
     const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, ...detail } = args;
@@ -475,6 +480,8 @@ export const logSent = internalMutation({
         ]);
       }
       if (!addressed) continue;
+      // Also when intake logged it first, which can't tell whom it was addressed to.
+      await tellBuyerEvents(ctx, orgId, contactId, [{ kind: "sent", ref: key, at, member: userId }]);
       await answerReplies(ctx, { orgId, userId, contactId, at }, { inReplyTo: args.inReplyTo });
       if (args.awaits) await awaitAnswer(ctx, { orgId, userId, contactId, key, at });
     }

@@ -3,9 +3,9 @@
  * `node --experimental-strip-types scripts/build-module-examples.ts`. The computing is in engine.ts and the kit's
  * sequences.ts.
  */
-import type { CallFunctions, Intent, ReadDoc, RecordChange } from "../../kernel/calls.ts";
+import type { CallFunctions, FeedItem, Intent, ReadDoc, RecordChange } from "../../kernel/calls.ts";
 import { firstDay, localDate, MANUAL_STEPS, plan, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
-import { skipReasons, type Candidate } from "./engine.ts";
+import { hear, skipReasons, type Candidate, type Outcome, type OutcomeKind } from "./engine.ts";
 
 const scheduleOf = (doc: ReadDoc | null): Schedule => doc
   ? { days: ((doc.data.days as string[] | undefined) ?? []).map(Number), start: String(doc.data.start), end: String(doc.data.end), timeZone: String(doc.data.timeZone), holidays: (doc.data.holidays as string[] | undefined) ?? [] }
@@ -21,12 +21,12 @@ type Person = { id: string; name?: string | null; title?: string | null; email?:
 const ACTIVE = ["pending", "active", "held", "paused"];
 /** Why a person was skipped, as the panel says it. */
 const SKIP_LABEL: Record<string, string> = {
-  suppressed: "they're on the do-not-contact list", active_elsewhere: "they're active in another sequence", no_email: "they have no email",
+  suppressed: "they're on the do-not-contact list", active_elsewhere: "they already have follow-ups running", no_email: "they have no email",
   no_linkedin: "they have no LinkedIn URL", enrolled_before: "they were in this sequence before", contacted_recently: "they were contacted recently",
   unresolved_field: "a merge field can't be filled for them",
 };
 /** The merge fields the module can check from a person's own record; Canon checks the rest when it renders a send. */
-const CHECKABLE = [ "lastName", "name", "title"];
+const CHECKABLE = ["firstName", "lastName", "name", "title"];
 const fieldsOf = (p: Person): Candidate["fields"] => {
   const parts = (p.name ?? "").trim().split(/\s+/).filter(Boolean);
   return { name: p.name ?? null, firstName: parts[0] ?? null, lastName: parts.length > 1 ? parts[parts.length - 1] : null, title: p.title ?? null };
@@ -37,8 +37,56 @@ const oneKey = (ctx: { args: Record<string, unknown> }) => (ctx.args.keys as str
 
 const STATE_LABEL: Record<string, string> = { pending: "Pending", active: "Active", held: "Out of office", paused: "Paused", finished: "Finished" };
 const FINISH_LABEL: Record<string, string> = {
-  completed: "Completed", replied: "Replied", bounced: "Bounced", unsubscribed: "Unsubscribed", meeting: "Meeting booked", opportunity: "Opportunity", manual: "Finished by hand", failed: "Failed",
+  completed: "No answer", replied: "They answered", bounced: "Email bounced", unsubscribed: "Not to be contacted", meeting: "Meeting planned", opportunity: "Joined an open deal", manual: "Finished by hand", failed: "Failed",
 };
+/** What Canon's feed of buyers says (docs/connector-feeds.md, "What buyers do"), as this module's outcomes. */
+const BUYER_KIND: Record<string, OutcomeKind> = { reply: "reply", auto_reply: "auto_reply", bounce: "bounce", unsubscribe: "unsubscribe", deal: "opportunity" };
+/** Meetings that won't happen, or didn't: nobody planned to talk. */
+const NOT_MEETING = ["canceled", "no_show", "rescheduled"];
+/** An outcome in a job's key: `kind~at`, and the day they are back. */
+const outcomeKey = (o: Outcome) => [o.kind, o.at, ...(o.returnOn ? [o.returnOn] : [])].join("~");
+const outcomeOf = (text: string): Outcome => {
+  const [kind, at, returnOn] = text.split("~");
+  return { kind: kind as OutcomeKind, at: Number(at), ...(returnOn ? { returnOn } : {}) };
+};
+
+const count = (n: number) => (n === 1 ? "1 person" : `${n} people`);
+const usable = (sequence: unknown): ReadDoc => {
+  const s = sequence as ReadDoc | null;
+  if (!s || s.data.status === "archived") throw new Error("That sequence is archived or gone.");
+  return s;
+};
+/**
+ * Who of the people read a sequence takes, and why not the others: no email or LinkedIn URL for its steps, active in
+ * another sequence, or a name field it can't fill. One enrollment per person and sequence: re-adding someone who
+ * finished would overwrite their history, so it waits for a re-enroll that keeps it (plan §4, `reenroll`), whatever the
+ * add policy says.
+ */
+function screen(sequence: Pick<ReadDoc, "key" | "data">, reads: Record<string, unknown>, now: number) {
+  const people = [...new Map((reads.person as Person[]).map((p) => [p.id, p])).values()];
+  const existing = reads.existing as ReadDoc[];
+  const { enroll, skipped } = skipReasons(people.map((p) => ({ id: p.id, email: p.email, linkedinUrl: p.linkedinUrl, fields: fieldsOf(p) })), {
+    suppressed: new Map(),
+    activeElsewhere: new Set(existing.filter((e) => ACTIVE.includes(String(e.data.state))).map((e) => String(e.data.contact))),
+    enrolledBefore: new Set(existing.filter((e) => e.data.sequence === sequence.key).map((e) => String(e.data.contact))),
+    addPolicy: "once", lastContactedAt: new Map(), contactLatencyDays: 0, steps: stepsOf(reads.steps as ReadDoc[]), now, checkable: CHECKABLE,
+  });
+  const names = new Map(people.map((p) => [p.id, p.name ?? "This person"]));
+  return { people: people.filter((p) => enroll.includes(p.id)), skipped: skipped.map((s) => ({ name: names.get(s.id)!, why: SKIP_LABEL[s.reason] })) };
+}
+/** The people left out, the first few by name. */
+const leftOut = (skipped: Array<{ name: string; why: string }>) => skipped.length
+  ? `Left out: ${skipped.slice(0, 5).map((s) => `${s.name} (${s.why})`).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.` : "";
+
+/** The people a launch starts in its own run; the rest are due on Canon's next pass over timed work. */
+const START_AT_ONCE = 100;
+
+/** One person's new enrollment. Into a running sequence they start now; otherwise Launch starts them. */
+const enrollment = (sequence: string, startAt: number | null, p: Person, rep: string | null, run?: string): Intent => ({ op: "put", collection: "enrollments", data: {
+  sequence, contact: p.id, stepIndex: 0, ...(run ? { run } : {}), ...(rep ? { rep } : {}), ...(startAt === null ? {} : { nextAt: startAt }),
+  ...(p.name ? { contactName: p.name } : {}), ...(p.title ? { title: p.title } : {}),
+  ...(p.email ? { email: p.email } : {}), ...(p.linkedinUrl ? { linkedinUrl: p.linkedinUrl } : {}),
+} });
 const tally = (values: string[], labels: Record<string, string>) => {
   const counts = new Map<string, number>();
   for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
@@ -59,10 +107,20 @@ export const calls: CallFunctions = {
     }
     return { value: { rows } };
   },
-  onCalls(ctx) {
+  /** A logged call completes its task; a planned meeting is an answer from everyone in it. */
+  onActivities(ctx) {
     const keys = new Set<string>();
+    const answered = new Set<string>();
     for (const change of ctx.args.changes as RecordChange[]) {
-      const a = change.after;
+      const a = change.after, was = change.before;
+      if (a?.kind === "meeting" && typeof a.at === "number" && Number.isFinite(a.at) && !NOT_MEETING.includes(String(a.outcome))) {
+        // Planned now: made, with someone new, moved to another time, or back on. An edit to an old meeting's notes is none of these.
+        if (was && was.at === a.at && was.personId === a.personId && !NOT_MEETING.includes(String(was.outcome))) continue;
+        // A calendar read for the first time brings old meetings: those count from when they were held.
+        const event = outcomeKey({ kind: "meeting", at: Math.min(change.at, a.at) });
+        for (const person of new Set([...(typeof a.personId === "string" ? [a.personId] : []), ...(change.targets?.people ?? []), ...(change.targets?.merged ?? [])])) answered.add(`${person}|${event}`);
+        continue;
+      }
       if (!a || a.kind !== "call" || a.direction !== "outbound" || typeof a.ownerId !== "string" ||
         typeof a.at !== "number" || !Number.isFinite(a.at) || typeof a.outcome !== "string" ||
         !["connected", "no_answer", "left_voicemail", "busy", "wrong_number"].includes(a.outcome)) continue;
@@ -71,7 +129,68 @@ export const calls: CallFunctions = {
       if (people.length !== 1) continue;
       keys.add(`${a.ownerId}|${people[0]}|${change.id}|${a.at}~${change.at}~${a.outcome}`);
     }
-    return { intents: [...keys].map((key): Intent => ({ op: "dirty", job: "callLogged", key })) };
+    return { intents: [
+      ...[...keys].map((key): Intent => ({ op: "dirty", job: "callLogged", key })),
+      ...[...answered].map((key): Intent => ({ op: "dirty", job: "answered", key })),
+    ] };
+  },
+  /** What Canon saw of the people it knows: an email a member sent may complete its task, and anything else is an answer. */
+  onBuyers(ctx) {
+    const intents = new Map<string, Intent>();
+    const dirty = (job: string, key: string) => intents.set(`${job} ${key}`, { op: "dirty", job, key });
+    for (const { after } of ctx.args.items as FeedItem[]) {
+      if (!after || typeof after.person !== "string" || typeof after.at !== "number") continue;
+      if (after.kind === "sent") { if (typeof after.member === "string") dirty("emailSent", `${after.member}|${after.person}|${after.at}`); continue; }
+      const kind = BUYER_KIND[String(after.kind)];
+      if (kind) dirty("answered", `${after.person}|${outcomeKey({ kind, at: after.at, ...(typeof after.returnOn === "string" ? { returnOn: after.returnOn } : {}) })}`);
+    }
+    return { intents: [...intents.values()] };
+  },
+  /** Every sequence a person who answered is still in, each stopped or held by its own settings. */
+  answered(ctx, reads) {
+    const key = oneKey(ctx);
+    const running = (reads.enrollments as ReadDoc[]).filter((e) => ACTIVE.includes(String(e.data.state)));
+    return { byKey: { [key]: running.map((e): Intent => ({ op: "dirty", job: "stop", key: `${String(e.data.sequence)}|${key}` })) } };
+  },
+  /** One person's follow-ups in one sequence, after what was heard of them (engine `hear`). */
+  stop(ctx, reads) {
+    const key = oneKey(ctx);
+    const sequence = reads.sequence as ReadDoc | null;
+    const [e] = reads.enrollments as ReadDoc[];
+    const o = outcomeOf(key.split("|")[2]);
+    if (!e || (o.kind === "meeting" && sequence?.data.stopOnMeeting === false) || (o.kind === "opportunity" && sequence?.data.stopOnOpenDeal === false)) return { byKey: { [key]: [] } };
+    const does = hear(o, { state: String(e.data.state), addedAt: e.createdAt, nextAt: e.data.nextAt as number | undefined }, scheduleOf(reads.schedule as ReadDoc | null), ctx.now);
+    if (!does) return { byKey: { [key]: [] } };
+    if ("finish" in does) return { byKey: { [key]: [{ op: "transition", machine: "enrollment", name: "answered", key: e.key, args: { why: does.finish } }] } };
+    return { byKey: { [key]: [
+      { op: "transition", machine: "enrollment", name: "hold", key: e.key, args: { until: does.hold } },
+      // Its open task waits with them: off the list until they are back (`advance`), and due that day.
+      ...(reads.tasks as ReadDoc[]).filter((t) => t.data.state === "open").map((t): Intent => (
+        { op: "patch", collection: "tasks", key: t.key, data: { away: true, ...(String(t.data.dueDay) < does.day ? { dueDay: does.day } : {}) }, expect: [{ collection: "tasks", key: t.key, version: t.version }] })),
+    ] } };
+  },
+  /** An email a rep sent, from Canon or from their own linked mailbox, completes their one open email task for that person. */
+  completeEmail(ctx, reads) {
+    const key = oneKey(ctx);
+    const rep = String(ctx.args.rep), at = Number(ctx.args.at);
+    const enrollments = reads.enrollments as ReadDoc[];
+    const open = (reads.tasks as ReadDoc[]).filter((t) => t.owner === rep && t.createdAt <= at && enrollments.some((e) =>
+      e.data.sequence === t.data.sequence && Number(e.data.stepIndex) === Number(t.data.stepIndex) && ["active", "held", "paused"].includes(String(e.data.state))));
+    // One email answers for at most one step.
+    return { byKey: { [key]: open.length === 1 ? [{ op: "transition", machine: "task", name: "emailSent", key: open[0].key, args: { at } }] : [] } };
+  },
+  /** "They answered": a person who can see a reply that Canon can't stops that buyer's follow-ups, all of their own. */
+  theyAnswered(_ctx, reads) {
+    const running = (reads.enrollments as ReadDoc[]).filter((e) => ACTIVE.includes(String(e.data.state)));
+    if (!running.length) throw new Error("Their follow-ups already stopped.");
+    return {
+      intents: running.map((e): Intent => ({ op: "transition", machine: "enrollment", name: "theyAnswered", key: e.key })),
+      value: { message: `Stopped the follow-ups to ${String(running[0].data.contactName ?? "them")}` },
+    };
+  },
+  /** Whether Canon can see replies to the caller's own email. */
+  mailbox(_ctx, reads) {
+    return { value: { linked: (reads.senders as Array<{ status?: string }>).some((s) => s.status === "ok") } };
   },
   completeCall(ctx, reads) {
     const key = oneKey(ctx);
@@ -113,36 +232,51 @@ export const calls: CallFunctions = {
       byStep: tally(tasks.map((t) => `Step ${Number(t.data.stepIndex) + 1}`), {}).sort((a, b) => a.label.localeCompare(b.label)),
     } };
   },
-  /**
-   * One person into a sequence from their page (plan §2, "one contact"), through the same checks as an audience: no
-   * email or LinkedIn URL for the steps' channels, active in another sequence, enrolled before, a name field it can't
-   * fill. Into a running sequence they start now.
-   */
+  /** One person into a sequence from their page (plan §2, "one contact"). Into a running sequence they start now. */
   enrollOne(ctx, reads) {
-    const sequence = reads.sequence as ReadDoc | null;
-    const [person] = reads.person as Person[];
-    if (!sequence || sequence.data.status === "archived") throw new Error("That sequence is archived or gone.");
-    if (!person) throw new Error("You can't see that person.");
-    const existing = reads.existing as ReadDoc[];
-    const { skipped } = skipReasons([{ id: person.id, email: person.email, linkedinUrl: person.linkedinUrl, fields: fieldsOf(person) }], {
-      suppressed: new Map(),
-      activeElsewhere: new Set(existing.filter((e) => ACTIVE.includes(String(e.data.state))).map((e) => String(e.data.contact))),
-      enrolledBefore: new Set(existing.filter((e) => e.data.sequence === sequence.key).map((e) => String(e.data.contact))),
-      addPolicy: (sequence.data.addPolicy as "once" | "if_not_active" | "any" | undefined) ?? "once",
-      lastContactedAt: new Map(), contactLatencyDays: 0, steps: stepsOf(reads.steps as ReadDoc[]), now: ctx.now, checkable: CHECKABLE,
-    });
-    if (skipped.length) throw new Error(`${person.name ?? "This person"} can't be added: ${SKIP_LABEL[skipped[0].reason]}.`);
-    // One enrollment per person and sequence: re-adding someone who finished would overwrite their history, so it
-    // waits for a re-enroll that keeps it (plan §4, `reenroll`), whatever the add policy says.
-    if (existing.some((e) => e.data.sequence === sequence.key)) throw new Error(`${person.name ?? "This person"} was in this sequence before; adding them again isn't supported yet.`);
+    const sequence = usable(reads.sequence);
+    const { people, skipped } = screen(sequence, reads, ctx.now);
+    if (!(reads.person as Person[]).length) throw new Error("You can't see that person.");
+    if (!people.length) throw new Error(`${skipped[0].name} can't be added: ${skipped[0].why}.`);
+    const starts = sequence.data.status === "active";
     return {
-      intents: [{ op: "put", collection: "enrollments", data: {
-        sequence: sequence.key, contact: person.id, stepIndex: 0, rep: ctx.caller.userId,
-        ...(sequence.data.status === "active" ? { nextAt: ctx.now } : {}),
-        ...(person.name ? { contactName: person.name } : {}), ...(person.title ? { title: person.title } : {}),
-        ...(person.email ? { email: person.email } : {}), ...(person.linkedinUrl ? { linkedinUrl: person.linkedinUrl } : {}),
-      } }],
-      value: { message: `${person.name ?? "They"} ${sequence.data.status === "active" ? "start" : "will start when it launches"} in ${String(sequence.data.name)}` },
+      intents: [enrollment(sequence.key, starts ? ctx.now : null, people[0], ctx.caller.userId)],
+      value: { message: `${people[0].name ?? "They"} ${starts ? "start" : "will start when it launches"} in ${String(sequence.data.name)}` },
+    };
+  },
+  /** People picked by name into a sequence: the ones it can take, and why it left the others out. */
+  enrollPeople(ctx, reads) {
+    const sequence = usable(reads.sequence);
+    const { people, skipped } = screen(sequence, reads, ctx.now);
+    if (!people.length) throw new Error(skipped.length ? `Nobody was added. ${leftOut(skipped)}` : "Choose at least one person you can see.");
+    return {
+      intents: people.map((p) => enrollment(sequence.key, sequence.data.status === "active" ? ctx.now : null, p, ctx.caller.userId)),
+      value: { message: [`Added ${count(people.length)}.`, leftOut(skipped)].filter(Boolean).join(" ") },
+    };
+  },
+  /**
+   * Follow-ups to the people someone chose, ready to look over and launch: their first email, two short nudges in the
+   * same thread, and the people. Nothing starts until they launch it.
+   */
+  startFollowUp(ctx, reads) {
+    const message = String(ctx.args.message).trim();
+    if (!message.replace(/^(hi|hello|hey)?\s*\{\{[^}]*\}\}\s*[,!.]?/i, "").trim()) throw new Error("Write your first email.");
+    if (!String(ctx.args.subject).trim()) throw new Error("Write a subject for your first email.");
+    const key = `${ctx.caller.userId}-${ctx.now}`;
+    const steps = [
+      { delayDays: 0, subject: String(ctx.args.subject).trim(), body: message },
+      { delayDays: 3, body: 'Hi {{firstName | default "there"}},\n\nDid you get a chance to read my note below?' },
+      { delayDays: 5, body: 'Hi {{firstName | default "there"}},\n\nI\'ll leave it here. If this is worth a look later, just reply and I\'ll pick it up.' },
+    ].map(({ delayDays, ...draft }, i) => ({ position: i + 1, kind: "manual_email" as const, delayDays, ...(i ? { thread: true } : {}), variants: [{ id: "A", weight: 100, ...draft }] }));
+    const { people, skipped } = screen({ key, data: {} }, { ...reads, steps: steps.map((data) => ({ data })) }, ctx.now);
+    if (!people.length) throw new Error(skipped.length ? `Nobody was added. ${leftOut(skipped)}` : "Choose at least one person you can see.");
+    return {
+      intents: [
+        { op: "put", collection: "sequences", key, data: { name: String(ctx.args.name).trim(), owner: ctx.caller.userId, intervalType: "schedule_days" } },
+        ...steps.map((data): Intent => ({ op: "put", collection: "steps", parentKey: key, data })),
+        ...people.map((p) => enrollment(key, null, p, ctx.caller.userId)),
+      ],
+      value: { key, message: [`Added ${count(people.length)}. Look it over, then choose Launch.`, leftOut(skipped)].filter(Boolean).join(" ") },
     };
   },
   /**
@@ -156,7 +290,10 @@ export const calls: CallFunctions = {
     const pending = reads.pending as ReadDoc[];
     const idle = reads.idle as ReadDoc[];
     if (!sequence || sequence.data.status !== "active") return { byKey: { [key]: [] } };
-    const intents: Intent[] = [...pending, ...idle].map((e) => ({ op: "patch", collection: "enrollments", key: e.key, data: { nextAt: ctx.now }, expect: [{ collection: "enrollments", key: e.key, version: e.version }] }));
+    // The first people start here, so their tasks are there when the rep looks; a long list starts on Canon's next minute.
+    const now = pending.slice(0, START_AT_ONCE), later = pending.slice(START_AT_ONCE);
+    const intents: Intent[] = now.map((e) => ({ op: "transition", machine: "enrollment", name: "start", key: e.key }));
+    for (const e of [...later, ...idle]) intents.push({ op: "patch", collection: "enrollments", key: e.key, data: { nextAt: ctx.now }, expect: [{ collection: "enrollments", key: e.key, version: e.version }] });
     if (pending.length === 500 || idle.length === 500) intents.push({ op: "dirty", job: "launch", key });
     return { byKey: { [key]: intents } };
   },
@@ -185,7 +322,12 @@ export const calls: CallFunctions = {
       // The first step counts its delay from the day the person started, kept, so a wake doesn't restart it.
       const startDay = (e.data.startDay as string | undefined) ?? firstDay(ctx.now, s);
       const task = tasks.find((t) => t.data.contact === contact && Number(t.data.stepIndex) === stepIndex);
-      if (task?.data.state === "open") continue;
+      if (task?.data.state === "open") {
+        // They are back, or someone resumed them sooner: their task is one to do again.
+        const today = localDate(ctx.now, s.timeZone);
+        if (task.data.away) out.push({ op: "patch", collection: "tasks", key: task.key, data: String(task.data.dueDay) > today ? { dueDay: today } : {}, unset: ["away"], expect: [{ collection: "tasks", key: task.key, version: task.version }] });
+        continue;
+      }
       if (task) {
         stepIndex += 1;
         lastDay = localDate(Number(task.data.doneAt ?? ctx.now), s.timeZone);
@@ -200,7 +342,7 @@ export const calls: CallFunctions = {
       const step = steps[stepIndex];
       const due = next.nextAt <= ctx.now;
       out.push({ op: "patch", collection: "enrollments", key: e.key, expect,
-        data: { stepIndex, startDay, ...(lastDay ? { lastDay } : {}), ...(due ? {} : { nextAt: next.nextAt }) }, ...(due ? { unset: ["nextAt"] } : {}) });
+        data: { stepIndex, startDay, startedAt: Number(e.data.startedAt ?? ctx.now), ...(lastDay ? { lastDay } : {}), ...(due ? {} : { nextAt: next.nextAt }) }, ...(due ? { unset: ["nextAt"] } : {}) });
       if (due && MANUAL_STEPS.includes(step.kind)) {
         out.push({ op: "put", collection: "tasks", data: {
           sequence: sequence.key, contact, stepIndex, kind: step.kind, dueDay: next.day,
@@ -283,16 +425,7 @@ export const calls: CallFunctions = {
     const taken = new Set((reads.existing as ReadDoc[]).filter((e) => ACTIVE.includes(String(e.data.state)) || e.data.sequence === sequence.key).map((e) => String(e.data.contact)));
     const people = new Map(((sheet.data.people as Person[] | undefined) ?? []).map((p) => [p.id, p]));
     const ids = ((sheet.data.enroll as string[] | undefined) ?? []).filter((id) => !taken.has(id));
-    const intents: Intent[] = ids.map((id) => {
-      const p = people.get(id);
-      return { op: "put", collection: "enrollments", data: {
-        sequence: sequence.key, contact: id, stepIndex: 0, run: run.key,
-        // Into a running sequence: it starts now. Otherwise Launch starts it.
-        ...(sequence.data.status === "active" ? { nextAt: ctx.now } : {}),
-        ...(sequence.owner ? { rep: sequence.owner } : {}), ...(p?.name ? { contactName: p.name } : {}), ...(p?.title ? { title: p.title } : {}),
-        ...(p?.email ? { email: p.email } : {}), ...(p?.linkedinUrl ? { linkedinUrl: p.linkedinUrl } : {}),
-      } };
-    });
+    const intents = ids.map((id) => enrollment(sequence.key, sequence.data.status === "active" ? ctx.now : null, people.get(id) ?? { id }, sequence.owner, run.key));
     intents.push({ op: "patch", collection: "enrollPages", key: sheet.key, data: { nEnrolled: ids.length + Number(sheet.data.nEnrolled ?? 0) } }, ...rest);
     return { byKey: { [key]: intents } };
   },

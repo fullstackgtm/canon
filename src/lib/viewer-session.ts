@@ -25,6 +25,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "csvImports:preview",
   "dataHealth:read",
   "dealQuarter:outlook",
+  "outreach:answers",
   "dealCommittee:forCompany",
   "dealCommittee:forDeal",
   "dealEmails:forDealScoped",

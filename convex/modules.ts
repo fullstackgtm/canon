@@ -665,8 +665,11 @@ export const fileUrl = query({
 
 /** A call's read plan, read as the caller in one query: one consistent snapshot, each doc with its version. */
 export const callPlan = internalQuery({
-  args: { module: v.string(), call: v.string(), args: v.record(v.string(), v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), canon: v.optional(v.boolean()), epoch: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<Snapshot> => (await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, undefined, true)).snapshot(args.call, args.args, args.canon ?? false),
+  args: { module: v.string(), call: v.string(), args: v.record(v.string(), v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), canon: v.optional(v.boolean()), epoch: v.optional(v.number()), admit: admitV },
+  handler: async (ctx, args): Promise<Snapshot> => {
+    const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit, true);
+    return written(scope, scope.snapshot(args.call, args.args, args.canon ?? false));
+  },
 });
 
 /** Validate a completed computation without reading its plan again. */
@@ -810,7 +813,10 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   const given = a.args ?? {};
   const who = person ? { orgId: person.orgId, userId: person.userId, ...(person.agent ? { agent: person.agent } : {}) } : undefined;
   const as = system ? { system } : who ? { as: who } : {};
-  const snap: Snapshot = await ctx.runQuery(internal.modules.callPlan, { module: a.module, call: a.call, args: given, ...(epoch === undefined ? {} : { epoch }), ...as });
+  // The companies and people its arguments name, admitted as a write's are.
+  let admitted: Admit | undefined;
+  const planned = (at?: number): Promise<Snapshot> => ctx.runQuery(internal.modules.callPlan, { module: a.module, call: a.call, args: given, ...(at === undefined ? {} : { epoch: at }), ...(admitted ? { admit: admitted } : {}), ...as });
+  const snap = await admitRecords(ctx, (admit) => { admitted = admit; return planned(epoch); }, system, person);
   // A background step reads as its member with no session: report reads and team aggregates read as a signed-in person.
   if (who && (Object.keys(snap.reports ?? {}).length || Object.keys(snap.aggregates ?? {}).length)) throw new ConvexError(`${snap.label} reads a report or a team aggregate, which runs only for a signed-in person.`);
   // A report read: an aggregate over every doc the caller reads, from the record service, as any report runs.
@@ -827,7 +833,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   await readTreesOf(ctx, snap, reads, system, who);
   if (snap.companyNames?.length) await fillCompanyNames(ctx, snap.companyNames.map((k) => reads[k] as Array<Record<string, unknown>>), system, who);
   await fillDealCompanies(ctx, snap, reads, who);
-  await readActionSources(ctx, a.module, snap, reads, () => ctx.runQuery(internal.modules.callPlan, { module: a.module, call: a.call, args: given, epoch: snap.epoch, ...as }), actionReads && !system);
+  await readActionSources(ctx, a.module, snap, reads, () => planned(snap.epoch), actionReads && !system);
   // A hosted AI step: no code; the caller's model fills one doc, gated and written as the caller (lib/modules/ai.ts).
   if (snap.ai) {
     let modelReads = reads;

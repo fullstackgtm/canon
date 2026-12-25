@@ -131,9 +131,9 @@ export type DealChange = { id: string; at: number; before: Record<string, unknow
 /**
  * A change a watch hands its call: a deal's, a company's (`acc_…`), a person's (`con_…`) or an activity's (its id as
  * `activities.*` read it). An activity's carries `targets`, the deals, companies and people it is about after the change,
- * so a watch can dirty by deal.
+ * so a watch can dirty by deal, and in `merged` the ids those people had before they were merged.
  */
-export type RecordChange = DealChange & { targets?: { deals: string[]; companies: string[]; people: string[] } };
+export type RecordChange = DealChange & { targets?: { deals: string[]; companies: string[]; people: string[]; merged?: string[] } };
 export type FeedItem = { seq: number | null; id: string; link: { userId: string | null }; at: number; before: Record<string, unknown> | null; after: Record<string, unknown> | null };
 /** What a module's server bundle exports: `export const calls = { <name>(ctx, reads) { ... } }`. */
 export type CallFunctions = Record<string, (ctx: CallContext, reads: Record<string, ReadValue>) => CallOutput | Promise<CallOutput>>;
