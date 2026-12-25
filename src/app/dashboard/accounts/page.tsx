@@ -84,6 +84,10 @@ const SORTS = [
   { value: "updatedAt:desc", label: "Recently updated" },
 ];
 
+/** The order the list is in. Sorted by fit with nothing at the top that fits, it is in no order at all. */
+const sortNote = (sort: (typeof SORTS)[number], rows: ReadonlyArray<{ fit: number }>) =>
+  sort.value === "fit:desc" && !rows[0]?.fit ? "none of these are ranked" : `sorted by ${sort.label.toLowerCase()}`;
+
 /** Under the legend: how many accounts the bubbles hold, and which ones they leave out. */
 function chartNote(c: FunctionReturnType<typeof api.records.chart>): string {
   const drawn = c.total - c.unscored - c.unsized;
@@ -550,7 +554,7 @@ function AccountsView() {
           {/* The table's own toolbar: the count, and what to do with a selection. No band of its own. */}
           <div className="mb-2 flex min-h-7 flex-wrap items-center gap-3 text-xs">
             <span className="tabular-nums text-muted-foreground">
-              Showing {rows.length.toLocaleString()} of {total.toLocaleString()} · sorted by {(SORTS.find((o) => o.value === `${state.sort}:${state.dir}`)?.label ?? "best fit").toLowerCase()}
+              Showing {rows.length.toLocaleString()} of {total.toLocaleString()} · {sortNote(SORTS.find((o) => o.value === `${state.sort}:${state.dir}`) ?? SORTS[0]!, rows)}
               <span role="status">{pending ? " · Updating…" : ""}</span>
             </span>
             {/* More rows load on a press; the control sits by the count as well as under the table. */}

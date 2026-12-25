@@ -5450,6 +5450,30 @@ export default defineSchema({
     scheduledAt: v.number(),
   }).index("by_orgId", ["orgId"]),
 
+  // The free-data fill of a workspace's blank industries, countries and employee counts (convex/companyFill.ts).
+  companyFills: defineTable({
+    orgId: v.id("organizations"),
+    // The run holding the workspace, by its start time, while `leaseUntil` is ahead.
+    run: v.number(),
+    leaseUntil: v.optional(v.number()),
+    finishedAt: v.optional(v.number()),
+    // Accounts whose register row last changed before this have been looked up. Unset: none have.
+    through: v.optional(v.number()),
+    // The last run could not reach the data, after this many tries in a row.
+    down: v.optional(v.boolean()),
+    tries: v.optional(v.number()),
+    // Members whose role kept a run from filling something; anyone else who may edit it starts a full one.
+    leftFor: v.optional(v.array(v.id("users"))),
+  }).index("by_orgId", ["orgId"]),
+
+  // Who asked for a fill that has not started. Apart from companyFills, so an import never waits on a running fill.
+  companyFillRequests: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.optional(v.id("users")),
+    full: v.optional(v.boolean()),
+    runAt: v.number(),
+  }).index("by_orgId", ["orgId"]),
+
   canonOutboundShadow: defineTable({
     orgId: v.id("organizations"),
     entityId: v.id("canonEntities"),
@@ -6151,6 +6175,17 @@ export default defineSchema({
     .index("by_orgId_and_userId_and_contactId", ["orgId", "userId", "contactId"])
     .index("by_orgId_and_userId_and_state_and_showAt", ["orgId", "userId", "state", "showAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]),
+
+  // "Still fine" in the weekly deal review (convex/dealReview.ts): a member's deal, by its stream, stays off their list
+  // until this calendar day.
+  dealReviews: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    dealId: v.string(),
+    until: v.string(),
+  })
+    .index("by_orgId_and_userId_and_dealId", ["orgId", "userId", "dealId"])
+    .index("by_orgId_and_userId_and_until", ["orgId", "userId", "until"]),
 
   sequenceRecipientChecks: defineTable({
     orgId: v.id("organizations"), sequenceKey: v.string(), contactId: v.string(), checkedAt: v.number(),

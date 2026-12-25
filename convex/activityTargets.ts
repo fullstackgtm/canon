@@ -21,7 +21,7 @@ import { asListError, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
-import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivityPages, targetNames, targetObjectOf, type Activity, type LedgerActivity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
+import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivityPages, targetNames, targetObjectOf, type Activity, type ActivityObject, type LedgerActivity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
 import type { ListResponse, ProjectedThrough } from "./lib/objects/listSpec";
 import type { ListBatchItem } from "./lib/recordClient";
 import { lowestThrough } from "./lib/collections";
@@ -29,7 +29,7 @@ import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
 import { linkPlanned } from "./lib/calendar/links";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
-import { may, type Access } from "./lib/access";
+import { hiddenFields, may, type Access } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { AutomationMark } from "./lib/automations";
@@ -232,18 +232,19 @@ const activity = v.union(
 /**
  * The activities on a company, person or deal, newest first: those with an edge to it, and those naming it in an
  * `accountId`, `contactId` or `dealId` lookup. A company's also include its people's and its deals' (at most
- * RELATED_MAX of each). Each lists the records it is about, so a page can say which one it was on.
+ * RELATED_MAX of each). Each lists the records it is about, so a page can say which one it was on. `entry` is an
+ * activity search found: when it is about any of those records it is read too, however old it is.
  */
 export const forRecord = action({
-  args: { object: v.string(), id: v.string() },
+  args: { object: v.string(), id: v.string(), entry: v.optional(v.string()) },
   returns: v.object({ activities: v.array(activity), projectedThrough: v.record(v.string(), v.number()), moduleActivityUnavailable: v.optional(v.boolean()) }),
   handler: async (ctx, args): Promise<{ activities: Activity[]; projectedThrough: ProjectedThrough; moduleActivityUnavailable?: boolean }> =>
-    activitiesForRecord(ctx, await requireCaller(ctx, { read: true }), args.object, args.id),
+    activitiesForRecord(ctx, await requireCaller(ctx, { read: true }), args.object, args.id, args.entry),
 });
 
 /** forRecord's read, for a caller already resolved (a deal's play reads its deal's calls and meetings). */
 export async function activitiesForRecord(
-  ctx: ActionCtx, caller: Caller, object: string, id: string,
+  ctx: ActionCtx, caller: Caller, object: string, id: string, entry?: string,
 ): Promise<{ activities: Activity[]; projectedThrough: ProjectedThrough; moduleActivityUnavailable?: boolean }> {
   // Every activity, person and deal read as the caller sees them (CP14).
   const client = callerClient(ctx, caller);
@@ -260,7 +261,10 @@ export async function activitiesForRecord(
   const lookupReads = (on: Record<TargetObject, string[]>) => activityReads((Object.keys(on) as TargetObject[]).flatMap((o) => {
     const field = lookupOf[o];
     return field && on[o].length ? [{ field, id: on[o] }] : [];
-  }));
+  }), (kind, field) => hiddenFields(caller.access, kind).includes(field));
+  // An edge repeats its activity's lookup, so a lookup hidden from the caller hides the edge too.
+  const linkHidden = (kind: ActivityObject, to: string) => { const field = isStandardTarget(to) && lookupOf[to]; return Boolean(field) && hiddenFields(caller.access, kind).includes(field as string); };
+  const anyLinkHidden = (kind: ActivityObject) => ACTIVITY_TARGET_OBJECTS.some((to) => linkHidden(kind, to));
   const aboutAny = (toIds: string[]) => ctx.runQuery(internal.activityTargets.aboutRecords, { orgId, toIds, limit: EDGE_ACTIVITIES_MAX });
   const moduleRows = async (on: Record<TargetObject, string[]>): Promise<ModuleActivityRow[] | "over limit"> => {
     const targets = (Object.keys(on) as TargetObject[]).flatMap((o) => on[o].map((id) => ({ object: o, id })));
@@ -300,24 +304,29 @@ export async function activitiesForRecord(
     const [found, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, reads.queries), aboutAny(Object.values(on).flat()), modulesBeside(on)]);
     return { on, byLookup: reads.pagesOf(found), edgeIds, modules };
   };
-  const newest = (pages: readonly { activities: LedgerActivity[] }[]) =>
-    [...new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a])).values()].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX);
+  /** The newest, and the entry asked for whatever its age. */
+  const cut = <T extends Activity>(all: T[]) => all.sort((a, b) => b.at - a.at).filter((a, i) => i < ACTIVITIES_MAX || a.id === entry);
+  const newest = (pages: readonly { activities: LedgerActivity[] }[]) => cut([...new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a])).values()]);
   const read = async () => {
     const own = await linked();
     if (!own) return null;
     const known = new Set(own.byLookup.flatMap((l) => l.activities.map((a) => a.id)));
     const edgeOnly = own.edgeIds.filter((id) => !known.has(id));
+    const asked = entry !== undefined && !known.has(entry) && !edgeOnly.includes(entry) ? [entry] : [];
     const [byEdge, edges] = await Promise.all([
-      linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeOnly }]),
-      ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: [...newest(own.byLookup).map((a) => a.id), ...edgeOnly] }),
+      linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeOnly }, { field: "id", id: asked }]),
+      ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: [...newest(own.byLookup).map((a) => a.id), ...edgeOnly, ...asked] }),
     ]);
-    const pages = [...own.byLookup, ...byEdge];
-    const lookups = Object.assign({}, ...pages.map((p) => p.lookups)) as Record<string, string[]>;
+    const lookups = Object.assign({}, ...[...own.byLookup, ...byEdge].map((p) => p.lookups)) as Record<string, string[]>;
+    // An entry asked for that is about none of the timeline's records is not on it, nor is one whose link to them the caller may not read.
+    const here = new Map([[id, object], ...Object.entries(own.on).flatMap(([o, ids]) => ids.map((to) => [to, o] as const))]);
+    const pages = [...own.byLookup, ...byEdge.map((p) => ({ ...p, activities: p.activities.filter((a) => (!asked.includes(a.id) && !anyLinkHidden(a.kind))
+      || [...(edges[a.id] ?? []), ...(lookups[a.id] ?? [])].some((to) => here.has(to) && !linkHidden(a.kind, here.get(to)!))) }))];
     const activities = newest(pages);
     const aboutIds = activities.map((a) => [...new Set([...(edges[a.id] ?? []), ...(lookups[a.id] ?? [])])]);
     const names = await targetNames(client, caller.orgId, aboutIds.flat());
     return {
-      activities: activities.map((a, i) => ({ ...a, targets: aboutIds[i].flatMap((id) => names.get(id) ?? []) })),
+      activities: activities.map((a, i) => ({ ...a, targets: aboutIds[i].flatMap((id) => { const to = names.get(id); return to && !linkHidden(a.kind, to.object) ? [to] : []; }) })),
       on: own.on,
       modules: own.modules,
       projectedThrough: lowestThrough(pages.map((p) => p.projectedThrough).filter((p) => Object.keys(p).length > 0)),
@@ -338,5 +347,5 @@ export async function activitiesForRecord(
   if (!ledger) return empty;
   const modules = ledger.modules ?? await moduleRows(ledger.on);
   const moduleActivityUnavailable = modules === "over limit";
-  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), activities: [...ledger.activities, ...(modules === "over limit" ? [] : modules).map((r) => r.activity)].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX), projectedThrough: ledger.projectedThrough };
+  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), activities: cut<Activity>([...ledger.activities, ...(modules === "over limit" ? [] : modules).map((r) => r.activity)]), projectedThrough: ledger.projectedThrough };
 }

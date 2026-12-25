@@ -22,8 +22,8 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { useLocalDay } from "@/components/tasks/use-local-day";
+import { ago, dayOf } from "@/lib/day-words";
 import { formatDealAmount } from "@/lib/deal-money";
-import { localDay } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
 import { YourAccounts, type YourAccountsState } from "./your-accounts";
 
@@ -134,14 +134,6 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
       )}
     </section>
   );
-}
-
-const dayOf = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-
-/** "today", "yesterday" or "24 days ago", by calendar day. */
-function ago(at: number, today: string): string {
-  const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${localDay(new Date(at))}T00:00:00Z`)) / 86_400_000);
-  return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
 }
 
 function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: number; today: string; stage: string | null; onCalendar: (open: boolean) => void }) {

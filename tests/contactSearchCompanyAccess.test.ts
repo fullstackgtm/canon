@@ -88,3 +88,22 @@ test("searches excluding contacts keep working on old services without a company
   assert.deepEqual(result.hits.map((h) => h.id), ["visible"]);
   assert.deepEqual({ health, searches }, { health: 0, searches: 1 });
 });
+
+test("a search by words sends every scope and hidden field to the service, and an older service answers null", async () => {
+  const requests: unknown[] = [];
+  const http = (answer: () => Response) => createHttpRecordClient({ baseUrl: "http://fake-service", token: "test", fetchImpl: async (input, init) => {
+    if (String(input).endsWith("/p/search-text")) requests.push(JSON.parse(String(init?.body)));
+    return answer();
+  } });
+  const limited = accessOf({ userId: "u", role: "rep", rules: [
+    { object: "account", visibility: "own", unowned: false }, { object: "call", read: false },
+    { object: "note", fields: [{ apiName: "body", level: "hidden" }] }, { object: "contact", fields: [{ apiName: "accountId", level: "hidden" }] },
+  ] });
+  const found = { hits: [], projectedThrough: {} };
+  const client = scopedRecordClient(http(() => Response.json(found)), [limited], async () => null);
+  assert.deepEqual(await client.searchText("ws", { q: "sso", scopes: {}, hidden: {} }), found);
+  assert.partialDeepStrictEqual(requests[0], {
+    q: "sso", scopes: { account: { owners: ["u"], unowned: false }, call: { owners: [], unowned: false } }, hidden: { note: ["body"], contact: ["accountId"] },
+  });
+  assert.equal(await scopedRecordClient(http(() => Response.json({ error: "not found" }, { status: 404 })), [limited], async () => null).searchText("ws", { q: "sso" }), null);
+});

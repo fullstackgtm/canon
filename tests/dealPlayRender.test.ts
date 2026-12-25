@@ -213,6 +213,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "@/lib/use-click-plan": { useClickPlan: () => ({ useClaude: false }) },
     "@/components/shell/nav": nav,
     "../../../recipes/theme": theme,
+    "./found-entry": { useFoundEntry: () => ({ entry: null, words: "" }) },
     "./shape/shape-mode": { LayoutTreeContext: createContext(undefined), useShape: () => null, ShapeSection: ({ children }: { children: ReactNode }) => children },
   };
   const pageSections: Record<string, unknown> = {};

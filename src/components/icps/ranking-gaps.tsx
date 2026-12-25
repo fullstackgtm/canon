@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * Why accounts aren't ranked, and what would rank them, where no data provider fills the blanks an ICP checks
- * (icps.rankingGaps; null with one, so a workspace that has one never sees this).
+ * Why accounts aren't ranked, and what would rank them (icps.rankingGaps). Blanks an ICP checks are first looked up in
+ * the free company data (convex/companyFill.ts), where this install has it; a CSV or the companies' websites are for the rest.
  */
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -31,6 +31,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
 }) {
   const viewer = useViewerSession();
   const chatgpt = useQuery(api.chatgptAuth.status);
+  const lookup = useQuery(api.companyFill.status);
   const [gaps, setGaps] = useState<Gaps | null>(null);
   // Accounts read once here. One whose site didn't say isn't offered again.
   const [tried, setTried] = useState<ReadonlySet<string>>(new Set());
@@ -44,16 +45,33 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
     void viewer.run((client) => client.action(api.icps.rankingGaps, {}), (next) => { setGaps(next); }, () => undefined);
   });
   useEffect(() => { refresh(); }, [tick]);
+  // A lookup that finishes while the page is open filled and ranked accounts it shows.
+  const finishedAt = lookup?.finishedAt;
+  const shown = useRef<number | null>(undefined);
+  const filled = useEffectEvent(onFilled);
+  useEffect(() => {
+    if (finishedAt === undefined) return;
+    if (shown.current !== undefined && shown.current !== finishedAt) filled();
+    shown.current = finishedAt;
+  }, [finishedAt]);
 
   if (!gaps || !gaps.total) return null;
   if (!gaps.hasIcp) {
-    return <Box title="These accounts aren't ranked yet">
+    return <Box title="No ideal customer profile is on">
       <p>Canon ranks accounts by how well they match your ideal customer profile, and this workspace has none that is on. <Link href="/dashboard/icps" className={link}>Set one up</Link></p>
     </Box>;
   }
   const missing = (Object.keys(NAMES) as Array<keyof typeof NAMES>).filter((key) => gaps.missing[key]);
   if (gaps.ranked >= gaps.total) return null;
-  const outside = !missing.length && !gaps.buyers.length;
+  const outside = gaps.outside.accounts;
+  const title = gaps.ranked
+    ? [
+      `${gaps.ranked.toLocaleString()} of ${plural(gaps.total, "account", "accounts")} ranked`,
+      gaps.incomplete ? `${gaps.incomplete.toLocaleString()} missing details` : "",
+      outside ? `${gaps.outside.atLeast ? "at least " : ""}${outside.toLocaleString()} outside your profile` : "",
+      gaps.buyers.length ? "some without a matching buyer" : "",
+    ].filter(Boolean).join(" · ")
+    : missing.length || gaps.buyers.length ? "None of these accounts can be ranked yet" : "None of these accounts match your ideal customer profile";
   const toRead = gaps.fillable.filter((id) => !tried.has(id));
 
   async function read() {
@@ -102,12 +120,15 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
   }
 
   return (
-    <Box title={gaps.ranked ? `${gaps.ranked.toLocaleString()} of ${plural(gaps.total, "account", "accounts")} ranked` : outside ? "None of these accounts match your ideal customer profile" : "None of these accounts can be ranked yet"} folded={gaps.ranked > 0 && !progress && !result && !found.length}>
+    <Box title={title} folded={gaps.ranked > 0 && !progress && !result && !found.length}>
       <p>An account is ranked once everything your <Link href="/dashboard/icps" className={link}>ideal customer profile</Link> checks is known and matches.</p>
-      {outside && <p>Nothing is missing on {gaps.ranked ? "the others" : "these"}: their industry, size or country isn&apos;t one it is for. If one of them is a good customer, <Link href="/dashboard/icps" className={link}>widen the profile</Link>; otherwise add accounts that fit it.</p>}
+      {outside > 0 && <p><span className="font-medium text-foreground">{gaps.outside.atLeast ? "At least " : ""}{plural(outside, "account is", "accounts are")} outside it:</span> nothing is missing, but the industry, size or country isn&apos;t one it is for. If one of them is a good customer, <Link href="/dashboard/icps" className={link}>widen the profile</Link>; otherwise add accounts that fit it.</p>}
       {missing.length > 0 && (
         <div className="space-y-2">
           <p><span className="font-medium text-foreground">Missing:</span> {missing.map((key) => `${NAMES[key]} on ${plural(gaps.missing[key]!, "account", "accounts")}`).join(", ")}.</p>
+          {lookup?.running ? <p role="status" className="flex items-center gap-1.5"><Loader2 className="size-3 shrink-0 motion-safe:animate-spin" /> Canon is looking these companies up in its free company data. The list updates by itself.</p> : <>
+          {lookup?.down ? <p>Canon&apos;s free company data can&apos;t be reached right now. Canon tries again over the next two hours, and after that when someone opens Accounts.</p>
+            : lookup?.finishedAt ? <p>Canon looked these companies up in its free company data and filled what it could. The rest needs you:</p> : null}
           <p>
             Add a CSV with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
             {toRead.length > 0 && (chatgpt?.status === "connected" ? " Or have ChatGPT read their websites on your plan." : <> Or <Link href="/dashboard/integrations/chatgpt" className={link}>connect your ChatGPT plan</Link> to read it from their websites.</>)}
@@ -120,6 +141,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
             {progress && <span role="status" className="inline-flex items-center gap-1.5 text-xs"><Loader2 className="size-3 motion-safe:animate-spin" /> {progress}</span>}
             <button type="button" className={btn} onClick={onAdd}>Add a CSV</button>
           </div>
+          </>}
         </div>
       )}
       {found.length > 0 && !progress && (

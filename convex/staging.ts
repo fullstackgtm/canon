@@ -856,7 +856,7 @@ async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">
   for (const source of new Set(rows.map(r => r.source))) {
     const group = rows.filter(r => r.source === source);
     const common = { source, approvalId: jobId, fill: "missing" as const, accountScope: scope("account") };
-    const client = clientFor(ctx);
+    const client = clientFor(ctx, access.userId as Id<"users">);
     let result;
     if (kind === "account") {
       const records = group.map(accountInput);

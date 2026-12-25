@@ -16,6 +16,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { formatValue, type FieldDescription, type TeamMember } from "./fields";
 import { useLookupTitles } from "./lookup-field";
 import { dealAmountText, useWorkspaceMoney } from "./money";
+import { rememberOpened } from "./opened-record";
 import { RecordQuickView } from "./record-context";
 import { recordHref } from "./record-target";
 import { useGroups } from "./use-groups";
@@ -66,6 +67,7 @@ function BoardColumn({
   /** Columns a card can be moved into, for its Move to menu. */
   targets: readonly BoardColumnOf[];
 }) {
+  const session = useViewerSession();
   const own: ViewFilter = column.key === null ? { field: field.apiName, op: "empty" } : { field: field.apiName, op: "eq", value: column.key };
   // The column's own predicate narrows the view's filters. An empty column reads nothing.
   const query = total && total.count > 0 ? { object, filter: [...filter, own], ...(sort ? { sort } : {}), limit: limit ?? COLUMN_CARDS } : null;
@@ -154,7 +156,7 @@ function BoardColumn({
               className="relative border border-border bg-card p-2 text-sm shadow-sm hover:border-primary/50"
             >
               <div className="flex items-start gap-1">
-                <Link href={hrefOf(row)} draggable={false} className="record-name min-w-0 flex-1 font-medium after:absolute after:inset-0 hover:underline">
+                <Link href={hrefOf(row)} onNavigate={() => rememberOpened(session, object, row.id, row.title || "Untitled")} draggable={false} className="record-name min-w-0 flex-1 font-medium after:absolute after:inset-0 hover:underline">
                   {row.title || "Untitled"}
                 </Link>
                 <RecordQuickView object={object} id={row.id} label={row.title || "Untitled"} className="relative z-[1]" />

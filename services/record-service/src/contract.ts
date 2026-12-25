@@ -11,7 +11,9 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.71.0"; // Automatic duplicate scans can resume or revisit listed groups.
+export const CONTRACT_VERSION = "1.73.0"; // p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
+// 1.72.0: A value Canon filled from a free dataset goes to the outbox as op `fill`, which the Salesforce sync never pushes. accounts/list takes `blank` and sorts by id.
+// 1.71.0: Automatic duplicate scans can resume or revisit listed groups.
 // 1.70.0: contacts/upsert: a record can name the person by their ledger stream.
 // 1.68.0: Contact duplicate scans include projected references and their shard positions.
 // 1.67.0: register/{account,contact}/ids names the row of each ledger stream, archived and merged ones included.
@@ -237,11 +239,13 @@ export const AccountFilter = z.object({
   scope: LegacyScope.optional(),
   /** 1.40.0: company criteria as a tree node's (query lines: a territory and the lines above it), every one of which must pass. */
   criteria: z.array(z.lazy(() => TerritoryAccount)).max(8).optional(),
+  /** 1.72.0: accounts with any of these blank, changed at or after `since`, past `afterId`. Sorted by id, a caller can fill them page by page. */
+  blank: z.object({ any: z.array(z.enum(["industry", "country", "employees"])).min(1).max(3), since: z.number(), afterId: z.string().max(64) }).optional(),
 });
 export type AccountFilter = z.infer<typeof AccountFilter>;
 
 export const AccountSort = z.object({
-  field: z.enum(["fit", "name", "employees", "updatedAt"]),
+  field: z.enum(["fit", "name", "employees", "updatedAt", "id"]),
   dir: z.enum(["asc", "desc"]),
 });
 export type AccountSort = z.infer<typeof AccountSort>;
@@ -749,7 +753,7 @@ export type Change = {
   seq: number;
   object: string; // "account" | "contact" | "workspace" | a defined object name
   id: string;
-  op: "upsert" | "edit" | "delete" | "rescore" | "merge";
+  op: "upsert" | "edit" | "delete" | "rescore" | "merge" | "fill";
   fields: string[];
   values: Record<string, unknown>;
   origin: string;
@@ -887,6 +891,15 @@ export const ProjectionSearchBody = z.object({
   company: z.object({ scope: OwnerScopeBody.optional(), fields: z.array(z.literal("name")).max(1) }).strict().optional(),
 }).strict();
 export type ProjectionSearchBody = z.infer<typeof ProjectionSearchBody>;
+/** 1.73.0: words in a deal's notes and in logged notes, calls, meetings and tasks (core/objects/textSearch.ts). `objects` keeps entries of those objects and those that open one of them. `hidden` names the fields the caller may not read, by object. */
+export const TextSearchBody = z.object({
+  q: z.string().trim().min(1).max(200),
+  limit: z.number().int().min(1).max(50).optional(),
+  objects: z.array(ObjectName).max(100).optional(),
+  scopes: z.record(ObjectName, OwnerScopeBody).optional(),
+  hidden: z.record(ObjectName, z.array(z.string().min(1).max(200)).max(1000)).optional(),
+}).strict();
+export type TextSearchBody = z.infer<typeof TextSearchBody>;
 /** Convex's shard heads after a save; the projector pulls every shard it is behind on. `wait` answers after applying. */
 /** Convex's HTTP site, which the projector pulls from: https, or http on the loopback for local stacks. */
 const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
@@ -956,6 +969,7 @@ export const ROUTES = {
   listBatch: "POST /v1/workspaces/{ws}/list-batch",
   projectionList: "POST /v1/workspaces/{ws}/p/{object}/list",
   projectionSearch: "POST /v1/workspaces/{ws}/p/search",
+  textSearch: "POST /v1/workspaces/{ws}/p/search-text",
   registerList: "POST /v1/workspaces/{ws}/register/{account,contact}/list",
   registerDuplicates: "POST /v1/workspaces/{ws}/register/{account,contact}/duplicates",
   projectorNudge: "POST /v1/workspaces/{ws}/projector/nudge",

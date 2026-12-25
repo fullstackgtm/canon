@@ -14,11 +14,12 @@ const CATCH_UP_MS = 10_000;
 const CATCH_UP_POLL_MS = 1_000;
 
 /** Read a list again until it reflects these saves, or waiting is no longer worth it. */
-async function readPast<T extends { projectedThrough: ProjectedThrough | null }>(client: ViewerClient, saves: readonly Save[], read: (client: ViewerClient) => Promise<T | null>, current: () => boolean): Promise<T | null> {
+async function readPast<T extends { projectedThrough: ProjectedThrough | null }>(client: ViewerClient, saves: readonly Save[], read: (client: ViewerClient) => Promise<T | null>, current: () => boolean): Promise<{ next: T | null; behind: boolean }> {
   const started = Date.now();
   for (;;) {
     const next = await read(client);
-    if (!next?.projectedThrough || !saves.length || !current() || projectedPast(next.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return next;
+    const behind = Boolean(next?.projectedThrough && saves.length && !projectedPast(next.projectedThrough, saves));
+    if (!behind || !current() || Date.now() - started > CATCH_UP_MS) return { next, behind };
     await waitForList(client, CATCH_UP_POLL_MS);
   }
 }
@@ -27,11 +28,13 @@ async function readPast<T extends { projectedThrough: ProjectedThrough | null }>
  * One of Home's lists: read on arrival and again after each save on the page, until it shows that save. `read` keeps
  * its identity until something it asks for changes. The value is undefined until the first answer, and null when the
  * viewer may not see the list. An answer whose "projectedThrough" is null has nothing to wait for.
+ * `behind`: waiting was no longer worth it, and the value may miss a save. The next read waits for that save again.
  */
 export function useProjectedRead<T extends { projectedThrough: ProjectedThrough | null }>(read: (client: ViewerClient) => Promise<T | null>) {
   const session = useViewerSession();
   const [value, setValue] = useState<T | null>();
   const [failed, setFailed] = useState(false);
+  const [behind, setBehind] = useState(false);
   // The last read asked for is the one shown.
   const latest = useRef(0);
   /** Saves no answer shown yet is known to include. */
@@ -40,9 +43,9 @@ export function useProjectedRead<T extends { projectedThrough: ProjectedThrough 
     const id = ++latest.current;
     const saves = waiting.current = [...waiting.current, ...saved];
     await session.run((client) => readPast(client, saves, read, () => id === latest.current),
-      (next) => { if (id === latest.current) { waiting.current = []; setValue(next); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
+      ({ next, behind }) => { if (id === latest.current) { if (!behind) waiting.current = []; setValue(next); setBehind(behind); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
   }, [session, read]);
   useEffect(() => { void load(); }, [load]);
   useRecordsSaved((saves) => { if (!saves.provisional) void load(saves); });
-  return { value, failed, load };
+  return { value, failed, behind, load };
 }

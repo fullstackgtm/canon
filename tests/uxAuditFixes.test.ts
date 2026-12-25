@@ -62,7 +62,7 @@ function workspace(role = "admin") {
     const [, file, name] = String(ref).split(".");
     return handlers[file + ".ts"][name].handler(ctx, args);
   };
-  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "owner" }) }, runQuery: invoke, runMutation: invoke };
+  const ctx = { db, auth: { getUserIdentity: async () => ({ subject: "owner" }) }, runQuery: invoke, runMutation: invoke, scheduler: { runAfter: async () => "job" } };
   return ctx;
 }
 

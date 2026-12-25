@@ -436,8 +436,19 @@ export function convexFakeObjectSource(ctx: ActionCtx): FakeObjectSource {
 }
 type FakeObjectRows = Awaited<ReturnType<FakeObjectSource["rows"]>>;
 
-export function clientFor(ctx: ActionCtx): RecordClient {
-  return recordClient({ store: convexFakeStore(ctx), objects: convexFakeObjectSource(ctx) });
+/** `by`: who a background job adds companies for (a signed-in caller is known without it), whose role the lookup of their blanks keeps to. */
+export function clientFor(ctx: ActionCtx, by?: Id<"users">): RecordClient {
+  const client = recordClient({ store: convexFakeStore(ctx), objects: convexFakeObjectSource(ctx) });
+  return {
+    ...client,
+    async upsertAccounts(ws, body) {
+      const out = await client.upsertAccounts(ws, body);
+      // New companies' blanks are looked up in the background (convex/companyFill.ts). They are saved whatever comes of that.
+      if (out.created) await ctx.runMutation(internal.companyFill.request, { orgId: ws as Id<"organizations">, ...(by ? { userId: by } : {}) })
+        .catch((error) => console.warn(`company fill not asked for: ${error instanceof Error ? error.message : String(error)}`));
+      return out;
+    },
+  };
 }
 
 // ───────────────────────────── Caller scope ─────────────────────────────

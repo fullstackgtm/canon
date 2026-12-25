@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { useQueries, useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, ListChecks, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { DealOverview, ValuePart } from "../../../../convex/lib/dealOverview";
@@ -454,6 +454,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
 
   return (
     <ViewFrame title={plural} actions={[
+      ...(canSeeClosed ? [{ id: "deals-review", label: "Review open deals", icon: <ListChecks className="size-3.5" />, href: "/dashboard/deals/review" }] : []),
       ...(canCreate ? [{ id: "deals-new", label: "New deal", onClick: () => setCreating(true), primary: true }] : []),
     ]} secondaryActions={<>
       <span className="relative inline-flex" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setExportOpen(false); }}>
@@ -662,6 +663,8 @@ function DealRows({ rows, companyField, badgesOf, stageText, stageStyles, ownerN
     const account = (companyId ? companies[companyId] : undefined) ?? more?.accountName ?? "";
     const stage = stageText(d.values), closeDate = text(d.values.closeDate);
     const color = stageStyles.get(stage)?.color ?? STAGE_NONE;
+    // The review asks for a decision on the same deals. A phone shows the name first and the date only after a scroll.
+    const late = (className: string) => d.values.isClosed === false && closeDate && closeDate < localDay() ? <span className={cn("text-xs text-destructive", className)}>Date passed</span> : null;
     return (
       <tr key={d.id} className="group border-t border-border">
         {/* One line with an ellipsis; the full name is the link's title. On row hover or focus it reads as a link. */}
@@ -681,6 +684,7 @@ function DealRows({ rows, companyField, badgesOf, stageText, stageStyles, ownerN
                 className={cn("ml-1 shrink-0 border px-1.5 py-0.5 text-[11px] font-medium", MODULE_BADGE_TONES[b.tone ?? "neutral"] ?? MODULE_BADGE_TONES.neutral)}>{b.label}</span>
             ))}
           </div>
+          {late("sm:hidden")}
         </td>
         {/* Account gives its width to the deal name: one line, the full text in the title. */}
         <td className={cn("w-[16%] max-w-0 truncate py-2", CELL_X)} title={account || undefined}>
@@ -702,7 +706,10 @@ function DealRows({ rows, companyField, badgesOf, stageText, stageStyles, ownerN
             </span>
           ) : <span className="text-muted-foreground">—</span>}
         </td>
-        <td className={cn("whitespace-nowrap py-2 tabular-nums", CELL_X)} title={closeDate || undefined}>{closeDate ? <CloseDate day={closeDate} withYear={withYear} /> : <span className="text-muted-foreground">—</span>}</td>
+        <td className={cn("whitespace-nowrap py-2 tabular-nums", CELL_X)} title={closeDate || undefined}>{closeDate ? <>
+          <CloseDate day={closeDate} withYear={withYear} />
+          {late("hidden sm:block")}
+        </> : <span className="text-muted-foreground">—</span>}</td>
         <td className={cn("whitespace-nowrap py-2", CELL_X)}>{ownerName(text(d.values.ownerId) || null)}</td>
       </tr>
     );

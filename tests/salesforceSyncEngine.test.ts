@@ -82,6 +82,20 @@ test("outbound: an FSGTM edit becomes a patch plan, a Salesforce PATCH and an au
   } finally { await h.sim.stop(); }
 });
 
+test("outbound: a value a lookup filled in after a pending change left the field empty is not pushed", async () => {
+  const h = await setup();
+  try {
+    h.clock.t += 1000;
+    h.store.userEdit("account", "a5", { name: "FSGTMSYNC Renamed", industry: null });
+    Object.assign(h.store.outbox.at(-1)!, { blank: ["industry"] });
+    h.store.userEdit("account", "a5", { industry: "Mining" });
+    h.store.outbox.at(-1)!.op = "fill";
+    await h.tick();
+    assert.equal(h.sim.get("Account", accId(5))!.Name, "FSGTMSYNC Renamed");
+    assert.equal(h.sim.get("Account", accId(5))!.Industry, "Software");
+  } finally { await h.sim.stop(); }
+});
+
 test("newest: simultaneous edits converge on the later timestamp, both orders", async () => {
   const h = await setup();
   try {

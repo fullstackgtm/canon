@@ -108,7 +108,8 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   // A sequence checks access with callerClient, then reads the whole row with clientFor before saving.
   "internal.objects.saveVerifiedAddress": ["convex/sequenceVariables.ts"],
   "registerRowOf(": ["convex/lib/researchEnrich.ts", "convex/objects.ts", "convex/records.ts"],
-  "registerReadOf(": ["convex/records.ts", "convex/sequenceVariables.ts"],
+  // The free-data fill reads whole rows with clientFor, in a background run that has no caller's client.
+  "registerReadOf(": ["convex/companyFill.ts", "convex/records.ts", "convex/sequenceVariables.ts"],
   // A merge's unworked rows (partyOf): clientFor, for rows the caller's client listed.
   "internal.recordMerges.apply": ["convex/recordMerges.ts"],
   // A CSV row that updates an unworked row: the register rows lookupMatches reads with clientFor.

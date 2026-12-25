@@ -20,10 +20,10 @@ export const RecordDraftContext = createContext<Map<string, unknown> | null>(nul
 
 export function useRecordInspection() { return useContext(RecordInspectionContext); }
 
-/** `recordName`: the record's name as this link shows it, which heads its page until the page has read the record. */
-export function RecordLink({ object, id, recordName, onClick, ...props }: { object: string; id: string; recordName?: string } & Omit<ComponentProps<typeof Link>, "href">) {
+/** `recordName`: the record's name as this link shows it, which heads its page until the page has read the record. A click that opens another tab leaves it unused. */
+export function RecordLink({ object, id, recordName, ...props }: { object: string; id: string; recordName?: string } & Omit<ComponentProps<typeof Link>, "href" | "onNavigate">) {
   const session = useViewerSession();
-  return <Link {...props} href={recordHref(object, id)} onClick={recordName ? (event) => { rememberOpened(session, object, id, recordName); onClick?.(event); } : onClick} />;
+  return <Link {...props} href={recordHref(object, id)} {...(recordName ? { onNavigate: () => rememberOpened(session, object, id, recordName) } : {})} />;
 }
 
 /** `name`: the button's tooltip and accessible name, for a list that says what it previews ("Preview account"). */

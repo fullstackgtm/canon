@@ -12,7 +12,7 @@ import { z } from "zod";
 import {
   PrepareResearchBody, CommitResearchBody, RegisterIdsBody, ExportPageBody, ImportPageBody, ActivityAggregateBody, AggregateBody, AggregateBatchBody, type AggregateBatchResponse, AnnotateAccountsBody, ChangesQuery, CONTRACT_VERSION, FacetsBody, DefineObjectsBody, EditBody, EditObjectBody, GetAccountBody, GetContactBody, GetObjectBody, HistoryBody, ListAccountsBody,
   ListContactsBody, ListObjectsBody, OBJECT_NAME_RE, ProspectFacetsBody, ProspectLookupBody, ProspectSearchBody, RescoreBody, IcpTreeCountsBody, TerritoryTreeBody, SegmentCountBody, UpsertAccountsBody, UpsertContactsBody,
-  UpsertObjectsBody, WORKSPACE_ID_RE, ListBatchBody, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
+  UpsertObjectsBody, WORKSPACE_ID_RE, ListBatchBody, ProjectionListBody, ledgerSourceAllowed, ProjectionSearchBody, TextSearchBody, ProjectorNudgeBody, ProjectorRebuildBody, DuplicatesBody, ModuleAggregateBody, ModuleSyncBody,
 } from "./contract.ts";
 import { ReadCache } from "./readCache.ts";
 import { ResearchImports } from "./research.ts";
@@ -24,7 +24,7 @@ import { HttpError } from "./errors.ts";
 import { metrics, renderMetrics } from "./metrics.ts";
 import * as ops from "./ops.ts";
 import { PdlIndex } from "./pdl.ts";
-import { listBatch, listProjected, listRegister, registerIds, searchProjected } from "./projectionQuery.ts";
+import { listBatch, listProjected, listRegister, registerIds, searchProjected, searchText } from "./projectionQuery.ts";
 import { aggregateObject, aggregateObjectBatch } from "./aggregate.ts";
 import { aggregateModuleDocs, syncModuleDocs } from "./moduleDocs.ts";
 import { inboundMatchInput } from "./core/kernel/inboundMatchInput.ts";
@@ -307,6 +307,10 @@ export function createApp(cfg: Config) {
   wsRoute("POST", "p/search", "projection.search", async ({ ws, body }) => {
     const b = parse(ProjectionSearchBody, await body());
     return projected(ws, (w) => searchProjected(w, b));
+  });
+  wsRoute("POST", "p/search-text", "projection.searchText", async ({ ws, body }) => {
+    const b = parse(TextSearchBody, await body());
+    return projected(ws, (w) => searchText(w, b));
   });
   wsRoute("POST", "p/([^/]+)/list", "projection.list", async ({ ws, params, body }) => {
     const o = objectName(params[0]);

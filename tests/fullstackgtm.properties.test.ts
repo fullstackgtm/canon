@@ -3,6 +3,7 @@ import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { rankCalls, type CallFacts } from "../convex/lib/callList.ts";
+import { reviewReasons } from "../convex/lib/dealReview.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
 import { readWorkspace, workspaceAudit, workspaceHealth, workspacePlan } from "../convex/lib/workspaceAudit.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
@@ -62,6 +63,22 @@ test("confirming a CRM creation date only changes Created and the stream version
     const after = fold(before, correction);
     assert.deepEqual(after, { ...before, version: 2, createdAt });
     assert.deepEqual(fold(after, { ...correction, version: 3 }), { ...after, version: 3 });
+  }, settings);
+});
+
+test("the weekly deal review flags what the audit flags, except what has something planned", () => {
+  hegel.test((tc) => {
+    const day = (offset: number) => new Date(Date.parse(policy.today) + offset * 86_400_000).toISOString();
+    const closeDate = tc.draw(gs.booleans()) ? day(tc.draw(gs.integers({ minValue: -60, maxValue: 60 }))).slice(0, 10) : null;
+    const lastContactAt = Date.parse(day(-tc.draw(gs.integers({ minValue: 0, maxValue: 90 }))));
+    const planned = tc.draw(gs.booleans());
+    const deal = { id: "d", name: "Deal", accountId: "a", ...(closeDate && { closeDate }), lastActivityAt: new Date(lastContactAt).toISOString() };
+    const asked = ["past-close-date", "closing-soon-inactive", "stale-deal"];
+    const audit = auditSnapshot({ ...snapshot(), deals: [deal] }, policy).findings.map((f) => f.ruleId).filter((id) => asked.includes(id));
+    const facts = { closeDate, activity: { lastContactAt, planned }, addedAt: 0 };
+    const review = reviewReasons(facts, policy).filter((r) => r !== "nothing-planned");
+    assert.deepEqual([...review].sort(), audit.filter((id) => !planned || id === "past-close-date").sort());
+    assert.deepEqual(reviewReasons({ ...facts, activity: null }, policy), review.filter((r) => r === "past-close-date"));
   }, settings);
 });
 

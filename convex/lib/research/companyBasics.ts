@@ -5,7 +5,8 @@
  * Germany") is for a person to judge: nothing here is saved until they have seen it. Pure: the fetcher, the model and the web search are injected.
  */
 import { INDUSTRIES } from "../../../modules/kernel/industries.ts";
-import { COUNTRY_NAME_BY_ISO } from "../../../modules/kernel/dimensions.ts";
+import type { AccountsFilter } from "../recordContract.ts";
+import { COUNTRY_NAME_BY_ISO, NONE } from "../../../modules/kernel/dimensions.ts";
 import { icpGeosToCountries } from "../../../modules/kernel/icpGeography.ts";
 import type { IcpSpec } from "../../../modules/kernel/icpSpec.ts";
 import { US_STATES } from "../leadsforge.ts";
@@ -13,6 +14,8 @@ import { aboutCompany, brandName, judge, trimPages, UNKNOWN, type AgentSpec, typ
 
 export const BASICS = ["industry", "country", "employees"] as const;
 export type Basic = (typeof BASICS)[number];
+/** The accounts with no value for one, as a list filter. */
+export const UNSET: Record<Basic, AccountsFilter> = { industry: { industry: [NONE] }, country: { country: [NONE] }, employees: { sizeBand: [NONE] } };
 /** The ones some active ICP checks: the others rank nothing. */
 export const checkedBasics = (icps: ReadonlyArray<{ active: boolean; spec: IcpSpec }>): Basic[] => {
   const checks = (has: (market: IcpSpec["market"]) => unknown[]) => icps.some((i) => i.active && has(i.spec.market).length > 0);

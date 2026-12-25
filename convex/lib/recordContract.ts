@@ -147,11 +147,13 @@ export const AccountsFilter = z.object({
   scope: z.object({ field: z.literal("ownerId"), owners: z.array(z.string()), unowned: z.boolean() }).optional(),
   /** Service 1.40.0+: company criteria from query lines (lib/icpCriteria.ts accountCriteria), every one of which must pass. */
   criteria: z.array(z.custom<TerritoryCriteria>()).optional(),
+  /** Service 1.72.0+: accounts with any of these blank, changed at or after `since`, past `afterId`; sort by id to page while filling them. */
+  blank: z.object({ any: z.array(z.enum(["industry", "country", "employees"])), since: z.number(), afterId: z.string() }).optional(),
 });
 export type AccountsFilter = z.infer<typeof AccountsFilter>;
 
 export const AccountsSort = z.object({
-  field: z.enum(["fit", "name", "employees", "updatedAt"]),
+  field: z.enum(["fit", "name", "employees", "updatedAt", "id"]),
   dir: z.enum(["asc", "desc"]),
 });
 export type AccountsSort = z.infer<typeof AccountsSort>;
@@ -350,7 +352,7 @@ export type ChangeRow = {
   seq: number;
   object: string; // "account" | "contact" | "workspace" | a defined object name
   id: string;
-  op: "upsert" | "edit" | "delete" | "rescore" | "merge";
+  op: "upsert" | "edit" | "delete" | "rescore" | "merge" | "fill";
   fields: string[];
   values: Record<string, unknown>;
   origin: string;

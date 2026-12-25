@@ -66,7 +66,7 @@ test("a record link navigates to the record's page, and only Quick view opens th
   // The clicked name heads only that record's page, for that viewer, for the moment it loads.
   const { openedName, OPENED_FOR_MS } = openedRecord;
   assert.equal(openedName(viewer.session, "contact", "con 1"), "Ada");
-  (RecordLink({ object: "deal", id: "d1", recordName: "Expansion", children: "Deal" })!.props.onClick as (event: object) => void)({});
+  (RecordLink({ object: "deal", id: "d1", recordName: "Expansion", children: "Deal" })!.props.onNavigate as () => void)();
   assert.equal(openedName(viewer.session, "deal", "d1"), "Expansion");
   assert.equal(openedName(viewer.session, "contact", "con 1"), null);
   assert.equal(openedName(viewer.session, "deal", "d1", performance.now() + OPENED_FOR_MS), null, "it may have been renamed by then");
@@ -104,6 +104,7 @@ test("a board card's title navigates natively, beside a separate Quick view, and
     "./fields": { formatValue: () => "" },
     "./lookup-field": { useLookupTitles: () => ({}) },
     "./money": { useWorkspaceMoney: () => ({ currency: "USD", decimals: 2 }), moneyText: () => "" },
+    "./opened-record": openedRecord,
     "./record-context": { RecordQuickView: ({ id }: { id: string }) => React.createElement("button", { "data-quick-view": id }) },
     "./record-target": recordTarget,
     "./use-object-list": { useObjectList: () => ({ rows: [row], total: 1, reload: noop, error: null }) },

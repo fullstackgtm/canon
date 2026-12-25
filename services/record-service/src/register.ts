@@ -85,9 +85,11 @@ function refsWith(prefix: string, st: FoldState): string[] {
 /** What the ledger says a linked row's owned columns hold. A domain is stored normalized, as upserts store it. */
 /** Which source a column's value came from, and when that value became true: its outbox origin and its fieldUpdatedAt. */
 /** `merged`: the value is one a merge picked (CP15a, a `…:merge:<id>` source), which the outbox marks so no CRM sync pushes it. */
-type Winner = { kind: string; at: number | null; actor: string; merged?: true };
+/** `dataset`: Canon filled a blank with it from a free dataset (1.72.0), which nobody approved for a CRM; its outbox op is `fill`. */
+type Winner = { kind: string; at: number | null; actor: string; merged?: true; dataset?: true };
 
 /** A source ref a merge or its undo wrote under (lib/canon/partyMerge.ts). */
+const isDatasetRef = (ref: string) => ref.startsWith("people-data-labs:");
 export const isMergeRef = (ref: string) => ref.includes(":merge:") || ref.includes(":unmerge:");
 
 type RevertedFields = ReadonlyMap<string, FoldState["fields"][string] | null>;
@@ -103,7 +105,7 @@ function ownedValues(object: RegisterObject, def: ResolvedObjectDef, st: FoldSta
     const kind = meta?.sourceKind ?? "ledger";
     // A person's fact names them in its source (`user:<userId>:…`); any other source acts as itself.
     const actor = fact && kind === "user" ? fact.sourceRef.split(":")[1] || "user" : kind;
-    return { kind, at: fact ? fact.validFrom ?? fact.observedAt : null, actor, ...(reverted?.get(fieldId) === (st.fields[fieldId] ?? null) || fact && isMergeRef(fact.sourceRef) ? { merged: true as const } : {}) };
+    return { kind, at: fact ? fact.validFrom ?? fact.observedAt : null, actor, ...(reverted?.get(fieldId) === (st.fields[fieldId] ?? null) || fact && isMergeRef(fact.sourceRef) ? { merged: true as const } : {}), ...(fact && isDatasetRef(fact.sourceRef) ? { dataset: true as const } : {}) };
   };
   const values: Record<string, unknown> = {};
   for (const [fieldId, value] of Object.entries(row.values)) {
@@ -307,7 +309,12 @@ async function writeSlice(
       if (freeSfId) sfTaken.add(freeSfId);
       const latest = [...winners.entries()].filter(([col]) => byColumn.has(col)).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))[0]?.[1];
       queue.inserts.push(newRow(object, id, st, byColumn, custom, deletedAt, values, `ledger:${latest?.kind ?? "ledger"}`, now, winners, freeSfId));
-      for (const [origin, cols] of bySource([...byColumn.keys()])) queue.changes.push({ object, id, values: pick(cols), op: "upsert", origin });
+      for (const [origin, cols] of bySource([...byColumn.keys()])) {
+        for (const op of ["upsert", "fill"]) {
+          const part = cols.filter((col) => Boolean(winners.get(col)?.dataset) === (op === "fill"));
+          if (part.length) queue.changes.push({ object, id, values: pick(part), op, origin });
+        }
+      }
       if (object === "account") out.refit.push(id);
       if (object === "account" && byColumn.get("domain")) {
         out.domains.push(byColumn.get("domain") as string);
@@ -394,10 +401,11 @@ async function writeSlice(
             if (actorOf(field) === actor) queue.history.push({ object, id, field, oldValue: str(cell(field, row[field])), newValue: str(valueOf(field)), actor, source: `ledger:${kind}` });
           }
         }
-        // A value a merge picked goes out as op `merge`, which no CRM sync pushes (a merge never writes to a CRM).
-        for (const merged of [false, true]) {
-          const part = cols.filter((col) => Boolean(winners.get(col)?.merged) === merged);
-          if (part.length) queue.changes.push({ object, id, values: pick(part), op: merged ? "merge" : "edit", origin: kind });
+        // A value a merge picked goes out as op `merge`, and one from a free dataset as `fill`: no CRM sync pushes either.
+        const opOf = (col: string) => (winners.get(col)?.merged ? "merge" : winners.get(col)?.dataset ? "fill" : "edit");
+        for (const op of ["edit", "merge", "fill"]) {
+          const part = cols.filter((col) => opOf(col) === op);
+          if (part.length) queue.changes.push({ object, id, values: pick(part), op, origin: kind });
         }
       }
       if (object === "account" && changed.some((col) => col === "industry" || col === "country" || col === "employees" || col === "custom")) out.refit.push(id);

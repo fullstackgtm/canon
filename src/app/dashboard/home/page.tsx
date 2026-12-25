@@ -14,6 +14,7 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
+import { DealsToSettle } from "@/components/crm/deal-review";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { CallList } from "./call-list";
 import { DailyBriefs } from "./daily-briefs";
@@ -59,6 +60,7 @@ export default function HomePage() {
         <div className="min-w-0 space-y-6">
           {home && <Meetings />}
           {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
+          {home && hrefOf("deals") && <DealsToSettle />}
           {home && <HomeFindings />}
           <DailyImports />
           <DailyBriefs />

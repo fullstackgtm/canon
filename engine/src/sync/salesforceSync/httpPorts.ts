@@ -47,6 +47,7 @@ export function recordServicePort(o: RecordHttpOptions): RecordPort {
         id: c.id,
         op: c.op,
         fields: Array.isArray(c.fields) ? c.fields : Object.keys(c.fields ?? {}),
+        ...(c.values && !Array.isArray(c.values) ? { blank: Object.keys(c.values).filter((k) => (c.values[k] ?? "") === "") } : {}),
         origin: c.origin ?? "fsgtm",
         at: c.at,
       }));

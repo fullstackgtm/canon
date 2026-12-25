@@ -8,7 +8,6 @@ import { pageKind } from "../../../recipes/blocks";
 import { RecordActionControl } from "@/components/ui/record-action-control";
 import { dataRenderers } from "./data-section";
 import { useEffect, useState, type ReactNode } from "react";
-import Link from "next/link";
 import { useQuery } from "convex/react";
 import { Archive, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
@@ -30,17 +29,17 @@ import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
 import { DealGaps } from "@/components/crm/deal-gaps";
 import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from "./record-parts";
-import { RecordOpening } from "./record-opening";
+import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { RecordSummary } from "./record-summary";
 import { RecordBoundary } from "./record-boundary";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
 import { groupOf } from "../../../convex/lib/canon/personHold";
 import { RecordLink } from "./record-context";
-import { recordListOf } from "./record-target";
 import { RegisterRecordPage } from "./register-page";
 import { DealProducts } from "./deal-products";
 import { dealStagePath } from "./deal-stage-path";
+import { FoundField } from "./found-entry";
 import { DealPipelineRail } from "./deal-pipeline-rail";
 import { useShapeMode } from "./shape/shape-mode";
 import { useCustomizeEngaged } from "@/components/customize/customize-mode";
@@ -146,15 +145,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && !custom && engaged ? { recipeId: shapeRecipeId } : "skip");
   const shape = useShapeMode({ object, layoutTree: layout?.layoutTree ?? (custom ? customLayout?.layoutTree : recipe?.layoutTree), base: layout?.page ?? (custom ? customLayout?.sections ?? RECORD_PAGE : recipe?.sections ?? RECORD_PAGE), markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null, recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: custom ? customLayout?.recipeTitle ?? desc?.label : recipe?.title });
 
+  // A refusal comes before any wait: the opening page shows the clicked name, which must not outlast it.
+  if (desc === null || record === null || (record && record.object !== object)) return <RecordMissing object={object} id={id} />;
   if (desc === undefined || record === undefined || (object === "deal" && !layout && recipe === undefined)) return <RecordOpening object={object} id={id} inDialog={inDialog} />;
-  if (desc === null || record === null || record.object !== object) {
-    return (
-      <div className="p-4 sm:p-8">
-        <p className="record-value text-muted-foreground">This record doesn&apos;t exist in this workspace.</p>
-        <Link href={recordListOf(object, "").href} className="mt-4 inline-block record-value underline">Back to the list</Link>
-      </div>
-    );
-  }
 
   const shown = edited ?? record;
   // A record with no hot row and a stream past the read cap is shown as of an older version: never edit that as if current.
@@ -344,6 +337,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
           {canArchive && (deleted ? restoreButton("Restore") : archiveButton("Archive"))}
         </>,
       )}
+      <FoundField fields={shownFields} values={shown.values} />
       {converted && (
         <p className="mb-4 border border-border bg-muted/40 px-3 py-2 record-value">
           Converted {new Date(converted).toLocaleDateString()}

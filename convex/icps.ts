@@ -17,7 +17,7 @@ import { getCurrentUser, requireCap } from "./lib";
 import { reconcileFit } from "./fitReconciler";
 import { invalidateFit } from "./lib/fitInvalidation";
 import { scheduleGapCheck } from "./icpFills";
-import { marketView } from "./marketSize";
+import { marketView, sharedProspectIndexConfigured } from "./marketSize";
 import { icpMarketFilter } from "./lib/icpGap";
 import { icpGeosToCountries } from "../modules/kernel/icpGeography";
 import { icpSpecValidator, type IcpSpec } from "../modules/kernel/icpSpec";
@@ -27,9 +27,7 @@ import { checkQuery, removeSubtree, MAX_NODES } from "./icpTree";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { atLeastVersion } from "./lib/recordClient";
 import type { AccountsFilter, IcpStats } from "./lib/recordContract";
-import { checkedBasics, type Basic } from "./lib/research/companyBasics";
-import { integrationEnabled } from "./lib/integrationsAvailable";
-import { NONE } from "../modules/kernel/dimensions";
+import { BASICS, checkedBasics, UNSET, type Basic } from "./lib/research/companyBasics";
 import { modelSettings } from "./lib/recipes";
 import { assertLegacyIcpsWritable, interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { systemScope } from "./lib/modules/scope";
@@ -413,47 +411,65 @@ export type RankingGaps = {
   /** Accounts inside some ICP: the ones with a fit to sort by. */
   ranked: number;
   hasIcp: boolean;
-  /** Accounts with no value for something an ICP checks. A dimension no ICP checks is absent. */
+  /** Unranked accounts with no value for something an ICP checks. A dimension no ICP checks is absent. */
   missing: Partial<Record<Basic, number>>;
+  /** Unranked accounts missing at least one of those. */
+  incomplete: number;
+  /** Accounts with nothing missing that no ICP is for. With several ICPs on, the fewest there can be. */
+  outside: { accounts: number; atLeast?: true };
   /** ICPs whose market holds accounts that still aren't in it, for want of a matching person there (or an AI-field answer). */
   buyers: Array<{ name: string; accounts: number; persona: IcpSpec["persona"]; custom: boolean }>;
   /** Accounts with a website and something missing, for companyBasics.read. Empty for a role that can't edit them. */
   fillable: string[];
 };
+/** The least fit an account inside an ICP has. */
+const RANKED = 0.001;
+const sum = (counts: number[]) => counts.reduce((a, b) => a + b, 0);
 /** Accounts offered to one press of "read their websites" (companyBasics.read). */
 const FILLABLE = 200;
 
 /**
- * Why accounts sit outside every ICP and what would rank them, on an install with no data provider to fill the blanks.
- * Null where one is connected: enrichment fills them there.
+ * Why accounts sit outside every ICP and what would rank them. Where this install has the free company data, someone who
+ * may edit accounts also starts the lookup that fills them, if none has looked at them (companyFill.ts ensure).
  */
 export const rankingGaps = action({
   args: {},
-  handler: async (ctx): Promise<RankingGaps | null> => {
-    if (integrationEnabled("treg")) return null;
+  handler: async (ctx): Promise<RankingGaps> => {
     const { orgId } = await ctx.runQuery(internal.icps.viewer, {});
     const caller = await requireCaller(ctx, { read: true });
     const client = callerClient(ctx, caller);
     const count = (filter: AccountsFilter) => client.countSegment(orgId, filter).then((r) => r.total);
     const total = await count({});
+    // Looked up even where no ICP checks them yet: the blanks are there to rank by once one does.
+    if (total && sharedProspectIndexConfigured() && !caller.access.readOnly && !caller.access.preview && BASICS.some((key) => mayWriteField(caller.access, "account", key))) {
+      await ctx.runMutation(internal.companyFill.ensure, { orgId, userId: caller.userId as Id<"users"> });
+    }
     const icps: Array<{ id: string; name: string; active: boolean; spec: IcpSpec }> = await ctx.runQuery(internal.icps.specsForOrg, { orgId });
     const active = icps.filter((i) => i.active);
-    const none = { total, ranked: 0, hasIcp: active.length > 0, missing: {}, buyers: [], fillable: [] };
+    const none = { total, ranked: 0, hasIcp: active.length > 0, missing: {}, incomplete: 0, outside: { accounts: 0 }, buyers: [], fillable: [] };
     if (!total || !active.length) return none;
-    const ranked = await count({ minFit: 0.001 });
+    const ranked = await count({ minFit: RANKED });
     if (ranked >= total) return { ...none, ranked };
-    const unset = { industry: { industry: [NONE] }, country: { country: [NONE] }, employees: { sizeBand: [NONE] } } satisfies Record<Basic, AccountsFilter>;
-    const blank = await Promise.all(checkedBasics(active).map(async (key) => [key, await client.list(orgId, { filter: unset[key], limit: FILLABLE })] as const));
+    const checked = checkedBasics(active);
+    // An account one ICP ranks may still miss what another checks: only the unranked ones need anything.
+    const unranked = { maxFit: RANKED };
+    const blank = await Promise.all(checked.map(async (key) => [key, await client.list(orgId, { filter: { ...unranked, ...UNSET[key] }, limit: FILLABLE })] as const));
+    // An account missing two of them is on both lists: count it once.
+    const overlaps = await Promise.all(checked.flatMap((x, i) => checked.slice(i + 1).map((y) => count({ ...unranked, ...UNSET[x], ...UNSET[y] }))));
+    const all = checked.length === 3 ? await count(Object.assign({}, unranked, ...checked.map((key) => UNSET[key]))) : 0;
+    const incomplete = sum(blank.map(([, page]) => page.total)) - sum(overlaps) + all;
     const buyers = await Promise.all(active.map(async (i) => {
       const excluded = { excludeIndustries: i.spec.exclude.industries, excludeCountries: icpGeosToCountries(i.spec.exclude.countries) };
       const accounts = await count({ ...icpMarketFilter(i.spec), criteria: [excluded] }) - await count({ icpId: i.id });
       return { name: i.name, accounts, persona: i.spec.persona, custom: Boolean(i.spec.custom?.length) };
     }));
+    const editable = blank.filter(([key]) => mayWriteField(caller.access, "account", key));
     return {
-      total, ranked, hasIcp: true,
+      total, ranked, hasIcp: true, incomplete,
+      outside: { accounts: Math.max(0, total - incomplete - ranked - sum(buyers.map((b) => b.accounts))), ...(active.length > 1 ? { atLeast: true as const } : {}) },
       missing: Object.fromEntries(blank.filter(([, page]) => page.total).map(([key, page]) => [key, page.total])),
       buyers: buyers.filter((b) => b.accounts > 0),
-      fillable: [...new Set(blank.filter(([key]) => mayWriteField(caller.access, "account", key)).flatMap(([, page]) => page.rows.filter((r) => r.domain).map((r) => r.id)))].slice(0, FILLABLE),
+      fillable: [...new Set(editable.flatMap(([, page]) => page.rows.filter((r) => r.domain).map((r) => r.id)))].slice(0, FILLABLE),
     };
   },
 });

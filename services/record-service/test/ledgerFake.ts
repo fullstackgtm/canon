@@ -2,7 +2,7 @@
 // ledger per org, served over HTTP with the same routes, parameters and auth.
 import { createServer, type Server } from "node:http";
 import type { EntryBody } from "../src/core/objects/fold.ts";
-import { associationObjectDef, plainObjectDef, resolveObjectDef, STANDARD_OBJECTS, type ObjectDef, type OrgObjectExtension, type StandardObjectName } from "../src/core/objects/registry.ts";
+import { associationObjectDef, plainObjectDef, resolveObjectDef, resolveOrgObject, STANDARD_OBJECTS, type ObjectDef, type OrgObjectExtension, type StandardObjectName } from "../src/core/objects/registry.ts";
 import type { WireEntry } from "../src/projector.ts";
 
 import { TOKEN } from "./helpers.ts";
@@ -19,7 +19,7 @@ export function shardOf(streamId: string): number {
 
 export class FakeLedger {
   readonly entries = new Map<string, WireEntry[]>();
-  readonly extensions = new Map<string, Partial<Record<StandardObjectName, OrgObjectExtension>>>();
+  readonly extensions = new Map<string, Partial<Record<StandardObjectName | `custom_${string}`, OrgObjectExtension>>>();
   requests = 0;
   /** Delay before answering each /ledger/tail request. */
   tailDelayMs = 0;
@@ -29,7 +29,7 @@ export class FakeLedger {
   onTail?: (req: { org: string; shard: number; after: number; limit: number }) => void;
   private server: Server | null = null;
 
-  append(org: string, object: StandardObjectName | "association", streamId: string, body: EntryBody, observedAt: number, source: WireEntry["source"] = { kind: "user", ref: "user:u1" }): WireEntry {
+  append(org: string, object: StandardObjectName | "association" | `custom_${string}`, streamId: string, body: EntryBody, observedAt: number, source: WireEntry["source"] = { kind: "user", ref: "user:u1" }): WireEntry {
     const list = this.entries.get(org) ?? [];
     this.entries.set(org, list);
     const shard = shardOf(streamId);
@@ -43,7 +43,7 @@ export class FakeLedger {
     return entry;
   }
 
-  set(org: string, object: StandardObjectName | "association", streamId: string, values: Record<string, unknown>, observedAt: number, source?: WireEntry["source"]) {
+  set(org: string, object: StandardObjectName | "association" | `custom_${string}`, streamId: string, values: Record<string, unknown>, observedAt: number, source?: WireEntry["source"]) {
     return this.append(org, object, streamId, {
       kind: "assert", status: "accepted",
       assertions: Object.entries(values).map(([fieldId, value]) => ({ fieldId, value })),
@@ -53,7 +53,8 @@ export class FakeLedger {
   defs(org: string): ObjectDef[] {
     const ext = this.extensions.get(org) ?? {};
     // Edge streams, as convex/ledgerFeed.ts orgObjectDefs serves them (CP3).
-    return (Object.keys(STANDARD_OBJECTS) as StandardObjectName[]).map((o) => plainObjectDef(resolveObjectDef(STANDARD_OBJECTS[o], ext[o]))).concat(plainObjectDef(associationObjectDef()));
+    return (Object.keys(STANDARD_OBJECTS) as StandardObjectName[]).map((o) => plainObjectDef(resolveObjectDef(STANDARD_OBJECTS[o], ext[o]))).concat(plainObjectDef(associationObjectDef()),
+      Object.entries(ext).filter(([o]) => o.startsWith("custom_")).map(([o, extension]) => plainObjectDef(resolveOrgObject(o, extension)!)));
   }
 
   heads(org: string): Record<string, number> {

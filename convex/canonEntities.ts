@@ -28,6 +28,7 @@ import { ensureEntity } from "./lib/canon/ledger";
 import { ID, accountExternalIds, contactExternalIds, normalizeDomain, normalizeEmail } from "./lib/canon/identity";
 import { entityTypeValidator } from "./canonGate";
 import { parseCitation } from "./lib/fitExplain";
+import { PDL_ATTRIBUTION, PDL_SOURCE } from "./lib/enrich/freeFill";
 
 /** Contacts promoted per account. */
 const CONTACTS_PER_ACCOUNT = 100;
@@ -155,7 +156,7 @@ const FIT_ATTRIBUTES = ["industry", "country", "employees"] as const;
 /**
  * The cited facts behind an account's fit inputs: for industry, country and
  * employees, the resolved ledger value when its evidence is a verbatim quote
- * with a source URL (research and enrichment facts). Empty for a record that
+ * with a source URL (research and enrichment facts), or the free dataset it came from. Empty for a record that
  * has no entity or no cited fact; callers compare `value` with the row they show.
  */
 export const fitCitations = query({
@@ -179,12 +180,16 @@ async function fitCitationsAs(ctx: QueryCtx, user: Doc<"users">, recordId: strin
   const entity = ext ? await ctx.db.get(ext.entityId) : null;
   if (!entity || entity.orgId !== user.orgId || !(await judge.entity(entity))) return { pending: judge.pending, value: [] };
   const hidden = new Set(hiddenFields(access, "account"));
-  const out = [];
+  const out: Array<{ attribute: string; value: string | number | boolean | null; sourceKind: string; observedAt: number } & ({ quote: string; sourceUrl: string; dataset?: undefined } | { dataset: string; quote?: undefined; sourceUrl?: undefined })> = [];
   for (const attribute of FIT_ATTRIBUTES.filter((a) => !hidden.has(a))) {
     const state = await ctx.db.query("canonFieldState").withIndex("by_entityId_attribute", (q) => q.eq("entityId", entity._id).eq("attribute", attribute)).first();
     const fact = state?.state === "resolved" && state.factId ? await ctx.db.get(state.factId) : null;
     const cited = parseCitation(fact?.evidence);
-    if (fact && cited && !Array.isArray(fact.value)) out.push({ attribute, value: fact.value, sourceKind: fact.sourceKind, observedAt: fact.observedAt, ...cited });
+    if (!fact || Array.isArray(fact.value)) continue;
+    const { value, sourceKind, observedAt } = fact;
+    if (cited) out.push({ attribute, value, sourceKind, observedAt, ...cited });
+    // A value from a free dataset (companyFill.ts) has no page to quote: the dataset is what it is credited to.
+    else if (sourceKind === "enrichment" && fact.sourceRef.startsWith(`${PDL_SOURCE}:`)) out.push({ attribute, value, sourceKind, observedAt, dataset: PDL_ATTRIBUTION });
   }
   return { pending: judge.pending, value: out };
 }

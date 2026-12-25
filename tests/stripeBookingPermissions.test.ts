@@ -166,6 +166,7 @@ test("a second-workspace reviewer without imports.run can book once and refresh 
   assert.equal((await approve()).booked, 1);
   assert.equal((await approve()).booked, 0);
   const [deal] = db.rows("deals");
+  assert.deepEqual(db.rows("companyFillRequests").map(r => r.userId), ["ada"], "the lookup keeps to the reviewer's role");
   assert.deepEqual([deal.companyId, deal.primaryRepId, deal.amount, deal.mrr, deal.arr], [company.id, "ada", 5000, 5000, 60000]);
   const refresh = async () => (await stripe.refreshBooked.handler(ctx, scope)).updated;
   await db.patch("contract", { renewal: true, mrr: 90 });

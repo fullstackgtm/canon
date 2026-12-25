@@ -236,7 +236,7 @@ export async function saveDeparture(
     await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null);
   if (!domain) return out;
   try {
-    const client = clientFor(ctx);
+    const client = clientFor(ctx, caller.userId as Id<"users">);
     const scope = "commit" in source && ownerScope(caller.access, "account", true);
     const accountScope = scope ? { field: "ownerId" as const, unowned: scope.unowned, owners: [...scope.owners] } : undefined;
     let companyId = "commit" in source ? source.destinationId : null;

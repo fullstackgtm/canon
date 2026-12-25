@@ -78,6 +78,13 @@ describe("one register of accounts and contacts", () => {
     const names = (f: unknown) => (Array.isArray(f) ? f : Object.keys(f as object));
     assert.deepEqual(latest.map((c) => [c.origin, names(c.fields)]).sort(), [["salesforce", ["employees"]], ["user", ["country"]]]);
 
+    // A blank Canon filled from a free dataset is op `fill`, which the Salesforce sync skips; a person's later value is an edit it pushes.
+    ledger.set(w, "account", "s-atlas", { linkedinUrl: "linkedin.com/company/a" }, 1400, { kind: "enrichment", ref: "people-data-labs:atlas.example" });
+    assert.equal((await nudge(w)).status, 200);
+    ledger.set(w, "account", "s-atlas", { linkedinUrl: "linkedin.com/company/b" }, 1500, { kind: "user", ref: "user:u1:s-atlas:k5" });
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual((await changes(w)).filter((c) => c.id === id && names(c.fields).includes("linkedinUrl")).map((c) => c.op), ["fill", "edit"]);
+
     // Applying the same entries again changes nothing.
     const settled = (await account(w, id)).version;
     await ctx.app.registry.with(w, (x) => x.write((c) => c.run("DELETE FROM projector_cursor"), "exclusive"));

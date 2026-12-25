@@ -15,7 +15,7 @@ const READS = [
   api.employmentChecks.forPerson, api.employmentChecks.suggestions,
   api.icpWinners.read, api.linkedinWarmPaths.forContact, api.marketSize.facets, api.marketSources.read,
   api.modules.pacing, api.modules.readiness, api.modules.records, api.modules.report, api.objects.groups,
-  api.objects.historyScoped, api.objects.job, api.objects.list, api.objects.read, api.objects.search,
+  api.objects.historyScoped, api.objects.job, api.objects.list, api.objects.read, api.objects.search, api.objects.searchText,
   api.records.chart, api.records.count, api.records.get, api.records.list, api.records.listContacts,
   api.reportPacing.run, api.reports.run, api.reports.runBatch, api.researchAgents.answersScoped,
   api.researchAgents.contactAnswersScoped, api.signals.heatByDomainScoped, api.staging.countSelection,

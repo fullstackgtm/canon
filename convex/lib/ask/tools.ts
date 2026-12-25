@@ -6,6 +6,7 @@
  * contract in docs/ask-canon.md and tests/askCanon.test.ts.
  */
 import { isRegisterObject, type ListFilter, type ListRequest, type ListResponse, type ListRow, type SearchResponse } from "../objects/listSpec.ts";
+import { namedOnly } from "../objects/textSearch.ts";
 import { FILTER_OPS, isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
 import { STANDARD_OBJECTS, type FieldShape } from "../objects/registry.ts";
 import { centsToUnits } from "../pipelines.ts";
@@ -34,11 +35,14 @@ export type FieldInfo = FieldShape & { fieldId: string; apiName: string; label: 
 export type ObjectInfo = { object: string; label: string; fields: readonly FieldInfo[] };
 export type FactInfo = { attribute: string; value: unknown; state: string; sourceKind: string | null; updatedAt: number };
 
+/** `found` is set on a record found by the words written about it: the entry they are in, and who it was with. */
+type AskSearchHit = { object: string; id: string; title: string; found?: { in: string; date: string; text: string; person: string | null; company: string | null } };
+
 export type AskData = {
   viewerId?: string;
   describe(object: string): Promise<ObjectInfo | null>;
   list(object: string, req: ListRequest): Promise<ListResponse>;
-  search(q: string, objects: readonly string[], limit: number): Promise<Array<{ object: string; id: string; title: string }>>;
+  search(q: string, objects: readonly string[], limit: number): Promise<AskSearchHit[]>;
   accountContacts(accountId: string): Promise<ContactRow[]>;
   /** Canonical field states of an account, contact or deal. Null for objects without a fact ledger. */
   facts(object: string, id: string): Promise<FactInfo[] | null>;
@@ -87,7 +91,9 @@ export function recordAskData(
     },
     list,
     async search(q, objects, limit) {
-      const hits: Array<{ object: string; id: string; title: string }> = [];
+      const hits: AskSearchHit[] = [];
+      // Names answer alone when the text can't be read.
+      const text = client.searchText(orgId, { q, limit, objects }).catch(() => null);
       // The register holds every account and contact; the search index only the worked ones.
       for (const object of objects.filter(isRegisterObject)) {
         const page = await client.listRegister(orgId, object, { filter: [{ field: "recordTitle", op: "contains", value: q }], limit });
@@ -98,7 +104,12 @@ export function recordAskData(
         const found: SearchResponse = await client.searchObjects(orgId, { q, limit, objects: others });
         hits.push(...found.hits.map((h) => ({ object: h.object, id: h.id, title: h.title })));
       }
-      return hits.slice(0, limit);
+      const found = (await text)?.hits ?? [];
+      const byText = found.map((h): AskSearchHit => ({
+        object: h.object, id: h.id, title: h.title,
+        found: { in: h.match.object, date: new Date(h.match.at).toISOString().slice(0, 10), text: h.match.text, ...h.detail },
+      }));
+      return [...namedOnly(hits, found), ...byText].slice(0, limit);
     },
     async accountContacts(accountId) {
       return (await client.get(orgId, accountId))?.contacts ?? [];
@@ -251,14 +262,14 @@ export function askTools(data: AskData): AskTool[] {
     },
     {
       name: "search_records",
-      description: "Find records by name (accounts and contacts by name, other objects by title), best matches first. Use to get ids.",
+      description: "Find records by name (accounts and contacts by name, other objects by title), best matches first, then by the words of a deal's notes or of a logged note, call, meeting or task about them (`found` gives the words, the date and who it was with). Email text is not searched. Use to get ids.",
       args: "q (text), objects? (array of object names; default account, contact, deal, meeting), limit? (max 20)",
       async run(args, seen) {
         const q = str(args.q);
         if (!q) throw new Error("q is required");
         const objects = Array.isArray(args.objects) && args.objects.length ? [...new Set(args.objects.map((o) => objectArg(o)))] : ["account", "contact", "deal", "meeting"];
         const hits = await data.search(q, objects, limitArg(args.limit, SEARCH_MAX, 10));
-        return { hits: hits.map((h) => note(seen, h.object, h.id, h.title)) };
+        return { hits: hits.map((h) => ({ ...note(seen, h.object, h.id, h.title), ...(h.found ? { found: h.found } : {}) })) };
       },
     },
     {
