@@ -271,7 +271,7 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
 }
 
 export function CompanyEntry(props: Props) {
-  const search = !props.picker && props.ctx.canRun && props.ctx.configured;
+  const search = !props.picker && props.ctx.canChoose && props.ctx.configured;
   const shared = { ...props, search, noun: props.nouns.account };
   return props.entry.accounts.length + props.entry.names.length === 1 && !props.entry.unread.length
     ? <OneCompany key={props.entry.accounts[0]?.domain ?? props.entry.names[0]} {...shared} /> : <CompanyList {...shared} />;

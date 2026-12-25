@@ -28,7 +28,7 @@ import type { Icp } from "../engine/src/icp";
 import { companyMatches, companyName, peoplePage, tregKey } from "./lib/providers/treg";
 import { emptySpec, MAX_ICPS, specFromIcp } from "./lib/icps";
 import { icpMarketFilter } from "./lib/icpGap";
-import { may, mayUpsertPeople, seesEveryRecord } from "./lib/access";
+import { may, mayUpsertPeople, narrowsReads, seesEveryRecord } from "./lib/access";
 import { companyRow, previewScore } from "./lib/prospectResearch";
 import type { RecordClient } from "./lib/recordClient";
 import type { SharedCompanyDetail } from "./lib/recordContract";
@@ -49,6 +49,7 @@ import { isFillJob } from "./lib/jobPhases";
 import { knowsExisting } from "./staging";
 import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
 import { allValuesOf } from "./lib/objects/registry";
+import type { Asked } from "./lib/stagingValidators";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
 import { listOf, parseQuery } from "../modules/kernel/icpQuery";
 
@@ -79,7 +80,9 @@ export const context = query({
         .first();
       start = { icpId: null, spec: specFromIcp(session?.icp as Icp | undefined) };
     }
-    return { canRun: isManager(user) && !access.preview, canAddPerson: mayUpsertPeople(access), configured: integrationEnabled("treg"), icps, start };
+    const canRun = isManager(user) && !access.preview;
+    // Choosing what a search found takes seeing every record (staging.ts reviewedRun).
+    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: integrationEnabled("treg"), icps, start };
   },
 });
 
@@ -301,9 +304,15 @@ export const marketSizes = action({
   },
 });
 
+const askedOf = ({ market, persona, icpKey }: Asked): Asked => ({ market, persona, ...(icpKey ? { icpKey } : {}) });
+
 /** Fill the workspace from a described market: every company and buyer the free source (QuickEnrich) finds. */
 export const startMarket = action({
-  args: { market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
+  args: {
+    market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator),
+    /** The saved ICP the search starts from: people left out of its review are passed on for that ICP's daily imports. */
+    icpKey: v.optional(v.string()),
+  },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
     await requireWritableAgent(ctx);
     const { orgId, starter } = await requireFill(ctx);
@@ -311,7 +320,7 @@ export const startMarket = action({
     const what = [args.market.industries.slice(0, 2).join(", "), args.market.countries.map((c) => c.toUpperCase()).join(", ")].filter(Boolean).join(" · ");
     const jobId = await startPopulation(ctx, undefined, orgId, [
       marketRoot(args.market, args.persona, args.exclude),
-    ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true, starter });
+    ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true, starter, asked: askedOf(args) });
     return { jobId };
   },
 });

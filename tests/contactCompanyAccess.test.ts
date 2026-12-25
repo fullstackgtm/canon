@@ -38,6 +38,11 @@ test("a rep cannot read, filter, sort, count or aggregate a hidden company's fit
   }
   assert.equal((await client.listRegister("ws", "contact", { filter: [{ field: "accountFit", op: "empty" }] })).total, 0);
   assert.equal((await client.listRegister("ws", "contact", { sort: { field: "accountFit", dir: "desc" } })).total, 2);
+  // An import's own list asks for this order too: who can't see every company gets the plain one.
+  const { base } = await fixture();
+  const order = async (from: typeof base, descending?: boolean) => (await from.listContacts("ws", { filter: {}, ...(descending === undefined ? {} : { sort: { field: "accountFit", descending } }) })).rows.map((r) => r.accountId);
+  assert.notDeepEqual(await order(base, true), await order(base, false));
+  for (const descending of [true, false]) assert.deepEqual(await order(client as typeof base, descending), await order(client as typeof base));
   const groups = await client.aggregate("ws", "contact", { filter: [{ field: "accountFit", op: "gte", value: 0 }], groupBy: [{ field: "ownerId" }], measures: [{ fn: "count" }, { fn: "sum", field: "accountFit" }] });
   assert.equal(groups.rows, 2);
   assert.deepEqual(groups.groups.map((g) => g.values), [[2, 160]]);

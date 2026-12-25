@@ -8,7 +8,6 @@
  */
 import { callState } from "./lib/providers/treg";
 import { MAX_JOB_MS, FILL_GRACE_MS, canProgress, cancelRetry, fillStatus } from "./lib/fillRecovery";
-import { discoverySource } from "./lib/tam/investigationValidator";
 import { unionSources, type CandidateSource } from "./lib/tam/dedupe";
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
@@ -21,6 +20,7 @@ import { accessAs, accessFor } from "./permissions";
 import { lockedFields, mayUpsertPeople, narrowsReads, scopeFor, seesEveryRecord, type Access } from "./lib/access";
 import { importWriteError, requireImportAccess } from "./lib/csvImportAccess";
 import { clientFor } from "./records";
+import { markOnboardingStep } from "./onboarding";
 import { REVIEW_WAITS } from "./lib/overnight";
 import type { RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
@@ -28,9 +28,11 @@ import { linkedinKey } from "./lib/objects/duplicates";
 import { companyRootDomain } from "./lib/tam/siteExtract";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
-  NONE, accountDims, cellFromKey, cellKey, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, totalsOf,
-  type Cell, type Dims, type Selection, type StagedKind,
+  LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, totalsOf,
+  type Cell, type Choice, type Dims, type Selection, type StagedKind,
 } from "./lib/staging";
+import { selectionValidator, stagedAccount, stagedContact, type Asked } from "./lib/stagingValidators";
+import { readIcps } from "./lib/icpsInterface";
 
 /** How long an unapproved run is kept. */
 export const STAGED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -43,32 +45,20 @@ const PURGE_PAGE = 1000;
 const CELLS_MAX = 8000;
 /** Bound the extra admission read for approvers with field locks. */
 const FIELD_CHECK_MAX = 8000;
-/** Records of a run staged before records carried their cell that the sample may scan. */
-const LEGACY_SAMPLE_SCAN = 5000;
 /** Records one keyword-count step reads. */
 const KEYWORD_PAGE = 4000;
-/** Records per cell, and in all, that a keyword count returns for the page's sample. */
-const KEYWORD_SAMPLE_PER_CELL = 3;
-const KEYWORD_SAMPLE_MAX = 6000;
+/** Records one page of the review's list shows, and how many it may read past to find them. */
+const ROWS_MAX = 100;
+const ROWS_SCAN = 2000;
+/** Records one click may tick, a company's people included. */
+const CHOOSE_MAX = 4000;
+/** Longer than one page can take: an approval that noted nothing for this long lost its action (an action runs once, and may die with its machine). */
+const APPROVAL_QUIET_MS = 12 * 60_000;
 /** Lookups per record-service call when marking records already in the CRM. */
 const LOOKUP_BATCH = 100;
 
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds imports.run. */
 const isManager = (who: { role: string; capabilities?: readonly string[] }) => can(who, "imports.run");
-
-const termsValidator = v.object({ include: v.optional(v.array(v.string())), exclude: v.optional(v.array(v.string())) });
-const keywordsValidator = v.object({ title: v.optional(termsValidator), company: v.optional(termsValidator) });
-
-const selectionValidator = v.object({
-  region: v.optional(v.array(v.string())),
-  industry: v.optional(v.array(v.string())),
-  sizeBand: v.optional(v.array(v.string())),
-  seniority: v.optional(v.array(v.string())),
-  department: v.optional(v.array(v.string())),
-  existing: v.optional(v.union(v.literal("new"), v.literal("existing"))),
-  keywords: v.optional(keywordsValidator),
-  accountsWithContacts: v.optional(v.boolean()),
-});
 
 const dimsOf = (r: Doc<"stagedRecords">): Dims => ({
   region: r.region, industry: r.industry, sizeBand: r.sizeBand, existing: r.existing,
@@ -76,15 +66,23 @@ const dimsOf = (r: Doc<"stagedRecords">): Dims => ({
   ...(r.department !== undefined ? { department: r.department } : {}),
 });
 
-async function bumpCell(ctx: MutationCtx, jobId: Id<"backgroundJobs">, cell: string, by: number) {
+type CellChange = { count?: number; out?: number; in?: number };
+async function changeCell(ctx: MutationCtx, jobId: Id<"backgroundJobs">, cell: string, by: CellChange) {
   const row = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) => q.eq("jobId", jobId).eq("cell", cell)).unique();
-  if (row) await ctx.db.patch(row._id, { count: row.count + by });
-  else if (by > 0) await ctx.db.insert("stagedCells", { jobId, cell, count: by });
+  const next = {
+    count: (row?.count ?? 0) + (by.count ?? 0),
+    ...(by.out ? { out: (row?.out ?? 0) + by.out } : {}), ...(by.in ? { in: (row?.in ?? 0) + by.in } : {}),
+  };
+  if (row) await ctx.db.patch(row._id, next);
+  else if (next.count > 0) await ctx.db.insert("stagedCells", { jobId, cell, ...next });
 }
+/** Count one record in (or, with -1, out of) a cell, with the tick it carries. */
+const bumpCell = (ctx: MutationCtx, jobId: Id<"backgroundJobs">, cell: string, by: 1 | -1, choice?: Choice) =>
+  changeCell(ctx, jobId, cell, { count: by, ...(choice ? { [choice]: by } : {}) });
 
 async function readCells(ctx: QueryCtx | MutationCtx, jobId: Id<"backgroundJobs">, knows = true) {
   const rows = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) => q.eq("jobId", jobId)).take(CELLS_MAX + 1);
-  const cells = rows.slice(0, CELLS_MAX).map((r) => cellFromKey(r.cell, r.count));
+  const cells = rows.slice(0, CELLS_MAX).map((r) => cellFromKey(r.cell, r.count, r));
   return { cells: knows ? cells : blindCells(cells), truncated: rows.length > CELLS_MAX };
 }
 
@@ -105,7 +103,7 @@ function blindCells(cells: Cell[]): Cell[] {
     const dims = { ...c.dims, existing: false };
     const key = cellKey(c.kind, dims);
     const prior = merged.get(key);
-    merged.set(key, { ...c, dims, count: (prior?.count ?? 0) + c.count });
+    merged.set(key, { ...c, dims, count: (prior?.count ?? 0) + c.count, out: (prior?.out ?? 0) + (c.out ?? 0), in: (prior?.in ?? 0) + (c.in ?? 0) });
   }
   return [...merged.values()];
 }
@@ -153,7 +151,7 @@ export async function heldImportBlock(ctx: MutationCtx, orgId: Id<"organizations
 }
 
 export async function createStagedRun(ctx: MutationCtx, a: {
-  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; newRows?: { accounts: number; contacts: number };
+  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; asked?: Asked; newRows?: { accounts: number; contacts: number };
 }) {
   const now = Date.now();
   await ctx.db.insert("stagedRuns", { ...a, icpKey: a.icpKey ?? null, state: "collecting", createdAt: now, expiresAt: now + STAGED_TTL_MS });
@@ -221,7 +219,7 @@ export function unbilledRows(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
 
 async function removeStaged(ctx: MutationCtx, row: Row) {
   await ctx.db.delete(row._id);
-  await bumpCell(ctx, row.jobId, cellKey(row.kind, dimsOf(row)), -1);
+  await bumpCell(ctx, row.jobId, cellKey(row.kind, dimsOf(row)), -1, row.choice);
 }
 
 /** Take a paid page's unbilled contacts out of review, with any company left without people. */
@@ -254,8 +252,8 @@ export async function keepBilled(ctx: MutationCtx, a: { jobId: Id<"backgroundJob
     const before = cellKey("account", dimsOf(company));
     const cell = cellKey("account", { ...dimsOf(company), existing: true });
     await ctx.db.patch(company._id, { existing: true, cell });
-    await bumpCell(ctx, a.jobId, before, -1);
-    await bumpCell(ctx, a.jobId, cell, 1);
+    await bumpCell(ctx, a.jobId, before, -1, company.choice);
+    await bumpCell(ctx, a.jobId, cell, 1, company.choice);
   }
 }
 
@@ -298,16 +296,6 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export const stagedAccount = v.object({
-  discoverySources: v.optional(v.array(discoverySource)),
-  domain: v.string(), name: v.string(), nameGuessed: v.optional(v.boolean()), industry: v.optional(v.string()), employees: v.optional(v.number()),
-  country: v.optional(v.string()), linkedinUrl: v.optional(v.string()), segmentIds: v.optional(v.array(v.string())), existing: v.boolean(),
-});
-export const stagedContact = v.object({
-  accountDomain: v.optional(v.string()), fullName: v.string(), title: v.optional(v.string()), email: v.optional(v.string()),
-  linkedinUrl: v.optional(v.string()), existing: v.boolean(),
-});
-
 function reviewKeys(c: Pick<Row, "email" | "linkedinUrl" | "accountDomain" | "fullName">) {
   const keys = [];
   if (c.email?.trim()) keys.push(contactKey({ email: c.email, fullName: "" }));
@@ -317,9 +305,9 @@ function reviewKeys(c: Pick<Row, "email" | "linkedinUrl" | "accountDomain" | "fu
   return keys;
 }
 
-function reviewed(ctx: QueryCtx, run: Doc<"stagedRuns">, key: string) {
+function reviewed(ctx: QueryCtx, orgId: Id<"organizations">, icpKey: string, key: string) {
   return ctx.db.query("reviewedPeople").withIndex("by_orgId_and_icpKey_and_key", q =>
-    q.eq("orgId", run.orgId).eq("icpKey", run.icpKey!).eq("key", key)).unique();
+    q.eq("orgId", orgId).eq("icpKey", icpKey).eq("key", key)).unique();
 }
 
 async function newMatches(ctx: MutationCtx, run: Doc<"stagedRuns">, batch: { accounts: typeof stagedAccount.type[]; contacts: typeof stagedContact.type[] }) {
@@ -332,7 +320,7 @@ async function newMatches(ctx: MutationCtx, run: Doc<"stagedRuns">, batch: { acc
     if (c.existing) continue;
     const hits = [];
     if (run.icpKey) for (const key of reviewKeys(c)) {
-      const hit = await reviewed(ctx, run, key);
+      const hit = await reviewed(ctx, run.orgId, run.icpKey, key);
       if (hit && hit.until > Date.now()) hits.push(hit);
     }
     if (hits.length) {
@@ -390,15 +378,15 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     const before = cellKey("account", dimsOf(prior));
     const after = cellKey("account", dims);
     if (before !== after) {
-      await bumpCell(ctx, a.jobId, before, -1);
-      await bumpCell(ctx, a.jobId, after, 1);
+      await bumpCell(ctx, a.jobId, before, -1, prior.choice);
+      await bumpCell(ctx, a.jobId, after, 1, prior.choice);
       // Its staged contacts carry the company's dimensions: they move with it, so a selection keeps a contact only with its company.
       for await (const c of ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", acc.domain))) {
         const from = dimsOf(c);
         const to = { ...from, region: dims.region, industry: dims.industry, sizeBand: dims.sizeBand };
         await ctx.db.patch(c._id, { region: to.region, industry: to.industry, sizeBand: to.sizeBand, cell: cellKey("contact", to) });
-        await bumpCell(ctx, a.jobId, cellKey("contact", from), -1);
-        await bumpCell(ctx, a.jobId, cellKey("contact", to), 1);
+        await bumpCell(ctx, a.jobId, cellKey("contact", from), -1, c.choice);
+        await bumpCell(ctx, a.jobId, cellKey("contact", to), 1, c.choice);
       }
     }
   }
@@ -412,12 +400,14 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     if (!company) continue;
     const dims = contactDims(dimsOf(company), c, c.existing);
     if (!c.existing) contacts++;
+    // Someone found later at a company a person already left out stays out with it.
+    const choice = company.choice === "out" ? "out" as const : undefined;
     await ctx.db.insert("stagedRecords", {
       jobId: a.jobId, kind: "contact", key, source: a.source, ...dims,
-      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl, unbilled: a.unbilled }),
+      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl, unbilled: a.unbilled, choice }),
       cell: cellKey("contact", dims),
     });
-    await bumpCell(ctx, a.jobId, cellKey("contact", dims), 1);
+    await bumpCell(ctx, a.jobId, cellKey("contact", dims), 1, choice);
   }
   // Count only inserts. Replayed pages and a truncated cell breakdown cannot change the answer.
   if (run.newRows && (accounts || contacts)) {
@@ -527,6 +517,7 @@ export const run = query({
     const job = await ctx.db.get(a.jobId);
     const approvalJob = run.approval ? await ctx.db.get(run.approval.jobId) : null;
     const { cells, truncated } = await readCells(ctx, a.jobId, knows);
+    const icp = await icpOf(ctx, run);
     const added = approvalJob?.counters?.added ?? approvalJob?.phases[0]?.done ?? 0;
     const refused = approvalJob?.counters?.refused ?? 0;
     const detail = run.newRows && approvalJob
@@ -549,45 +540,90 @@ export const run = query({
         : null,
       cells,
       truncated,
+      selection: run.selection ? blindSelection(run.selection as Selection, knows) : null,
+      choices: run.choices ?? 0,
+      icp: icp ? { key: icp.key, name: icp.name } : null,
+      // A daily import, and a map of an ICP's market, search for the ICP itself.
+      asked: run.asked ? { market: run.asked.market, persona: run.asked.persona } : icp ? { market: icp.spec.market, persona: icp.spec.persona } : null,
     };
   },
 });
 
-/** A few staged records the selection keeps, to eyeball before approving. */
-export const sample = query({
-  args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), selection: selectionValidator, limit: v.optional(v.number()) },
+/**
+ * One page of the records a review lists: those its groups and keywords let through, ticked or not, so a person
+ * can bring back what they left out. `show: "out"` lists only what they left out, and `"in"` only what they picked.
+ */
+export const rows = query({
+  args: {
+    jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), selection: selectionValidator,
+    show: v.optional(v.union(v.literal("out"), v.literal("in"))),
+    /** `next` from the page before: the last record it read. */
+    cursor: v.optional(v.id("stagedRecords")),
+    limit: v.optional(v.number()),
+  },
   handler: async (ctx, a) => {
     const viewer = await viewerRun(ctx, a.jobId);
-    if (!viewer) return [];
+    if (!viewer) return { rows: [], next: null };
     const { knows } = viewer;
-    const limit = Math.min(a.limit ?? 50, 100);
+    const limit = Math.max(1, Math.min(Math.floor(a.limit ?? 50), ROWS_MAX));
     const selection = blindSelection(a.selection as Selection, knows);
-    const out: Doc<"stagedRecords">[] = [];
-    // Read through the cells the selection keeps, so a rare selection still finds its records.
-    // (With keyword filters the page samples from keywordCells instead.)
-    const cells = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) => q.eq("jobId", a.jobId)).take(CELLS_MAX);
-    for (const c of cells) {
-      if (out.length >= limit) break;
-      const cell = cellFromKey(c.cell, c.count);
-      if (cell.kind !== a.kind || c.count <= 0 || !selects(a.kind, cell.dims, selection)) continue;
-      out.push(...await ctx.db.query("stagedRecords").withIndex("by_jobId_and_cell", (q) => q.eq("jobId", a.jobId).eq("cell", c.cell)).take(limit - out.length));
-    }
-    // A run staged before records carried their cell: scan them, bounded.
+    const last = a.cursor && await ctx.db.get(a.cursor);
+    if (a.cursor && last?.jobId !== a.jobId) return { rows: [], next: null };
+    const fromCell = last ? last.cell : undefined;
+    const companies = new Map<string, Row | null>();
+    const companyOf = async (domain: string) => {
+      const known = companies.get(domain);
+      if (known !== undefined) return known;
+      const row = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", "account").eq("key", domain)).unique();
+      companies.set(domain, row);
+      return row;
+    };
+    const seen = (r: Row): Dims => ({ ...dimsOf(r), existing: knows && r.existing });
+    const passes = (r: Row, company: Row | null) => selects(r.kind, seen(r), selection) && keywordsPass(r.kind, r, company ?? undefined, selection.keywords);
+    const out = [];
     let scanned = 0;
-    if (out.length < limit) {
-      for await (const r of ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", a.kind))) {
-        if (++scanned > LEGACY_SAMPLE_SCAN || out.length >= limit) break;
-        if (r.cell === undefined && selects(a.kind, dimsOf(r), selection)) out.push(r);
+    // Read through the cells the selection keeps, so a rare selection still finds its records.
+    const cells = await ctx.db.query("stagedCells").withIndex("by_jobId_and_cell", (q) =>
+      fromCell === undefined ? q.eq("jobId", a.jobId) : q.eq("jobId", a.jobId).gte("cell", fromCell)).take(CELLS_MAX);
+    for (const c of cells) {
+      const cell = cellFromKey(c.cell, c.count, c);
+      if (cell.kind !== a.kind || c.count <= 0 || (a.show && !cell[a.show])) continue;
+      if (!selects(a.kind, { ...cell.dims, existing: knows && cell.dims.existing }, selection)) continue;
+      const start = last && c.cell === fromCell ? last._creationTime : undefined;
+      const inCell = ctx.db.query("stagedRecords").withIndex("by_jobId_and_cell", (q) => {
+        const key = q.eq("jobId", a.jobId).eq("cell", c.cell);
+        return start === undefined ? key : key.gt("_creationTime", start);
+      });
+      for await (const r of inCell) {
+        scanned++;
+        const company = r.kind === "account" ? r : await companyOf(r.accountDomain!);
+        let kept = choiceKeeps(r.choice, selection);
+        let listed = (!a.show || r.choice === a.show) && passes(r, company);
+        if (listed && r.kind === "account" && selection.accountsWithContacts && selection.only !== "picked") {
+          let named = false, keptPerson = false;
+          for await (const p of ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", r.domain!))) {
+            scanned++;
+            if (!passes(p, r)) continue;
+            named = true;
+            if ((keptPerson = p.choice !== "out")) break;
+          }
+          listed = named;
+          kept &&= keptPerson;
+        }
+        if (listed) out.push({ ...reviewRow(r, company, knows), kept });
+        if (out.length >= limit || scanned >= ROWS_SCAN) return { rows: out, next: r._id };
       }
     }
-    return out.map((r) => sampleRow(r, knows));
+    return { rows: out, next: null };
   },
 });
 
-/** A staged record as the review page's sample table shows it; `knows`: whether the viewer is told it is already in the CRM (knowsExisting). */
-const sampleRow = (r: Doc<"stagedRecords">, knows: boolean) => ({
-  id: r._id, discoverySources: r.discoverySources ?? [], existing: knows && r.existing, region: r.region, industry: r.industry, sizeBand: r.sizeBand, seniority: r.seniority ?? null, department: r.department ?? null,
-  name: r.name ?? null, domain: r.domain ?? null, fullName: r.fullName ?? null, title: r.title ?? null, accountDomain: r.accountDomain ?? null, linkedinUrl: r.linkedinUrl ?? null,
+/** A staged record as the review lists it, with its company's facts; `knows`: whether the viewer is told it is already in the CRM (knowsExisting). */
+const reviewRow = (r: Row, company: Row | null, knows: boolean) => ({
+  id: r._id, existing: knows && r.existing, fullName: r.fullName ?? null, title: r.title ?? null, linkedinUrl: r.linkedinUrl ?? null,
+  company: company?.name ?? r.accountDomain ?? r.domain ?? null, domain: r.domain ?? r.accountDomain ?? null,
+  industry: company && company.industry !== NONE ? company.industry : null, employees: company?.employees ?? null, country: company?.country ?? null,
+  discoverySources: r.kind === "account" ? r.discoverySources ?? [] : [],
 });
 
 export const keywordPage = internalQuery({
@@ -599,61 +635,62 @@ export const keywordPage = internalQuery({
     const page = await ctx.db.query("stagedRecords")
       .withIndex("by_jobId_and_kind_and_key", (q) => q.eq("jobId", a.jobId).eq("kind", a.kind))
       .paginate({ numItems: KEYWORD_PAGE, cursor: a.cursor });
-    const rows = page.page.map((r) => ({ ...sampleRow(r, knows), cell: cellKey(a.kind, { ...dimsOf(r), existing: knows && r.existing }) }));
+    const rows = page.page.map((r) => ({
+      title: r.title, name: r.name, domain: r.domain, accountDomain: r.accountDomain, choice: r.choice,
+      cell: cellKey(a.kind, { ...dimsOf(r), existing: knows && r.existing }),
+    }));
     return { rows, next: page.isDone ? null : page.continueCursor };
   },
 });
 
-type SampleRow = ReturnType<typeof sampleRow>;
+type CountRow = { title?: string; name?: string; domain?: string; accountDomain?: string; choice?: Choice; cell: string };
 
 /**
  * What the cells can't count: the run's cells over the records that pass the
  * keyword filters and, with accountsWithContacts, only the companies of the
  * contacts the whole selection keeps. The review page's totals and breakdowns
- * (totalsOf, facetOf) run on these cells; a few of each cell's records come
- * along, so its sample follows the facets without another read. Contacts are
- * counted by keywords only, so their facets still show every key.
+ * (totalsOf, facetOf) run on these cells. Contacts are counted by keywords
+ * only, so their facets still show every key.
  */
 export const countSelection = action({
   args: { jobId: v.id("backgroundJobs"), selection: selectionValidator },
-  handler: async (ctx, a): Promise<{ cells: Cell[]; sample: Array<SampleRow & { kind: StagedKind; cell: string }> }> => {
+  handler: async (ctx, a): Promise<{ cells: Cell[] }> => {
     const s = a.selection as Selection;
     const k = hasKeywords(s.keywords) ? s.keywords : undefined;
-    const counts = new Map<string, number>();
-    const sample: Array<SampleRow & { kind: StagedKind; cell: string }> = [];
-    const add = (r: SampleRow & { cell: string }, kind: StagedKind) => {
-      const n = (counts.get(r.cell) ?? 0) + 1;
+    const counts = new Map<string, { count: number; out: number; in: number }>();
+    const add = (r: CountRow) => {
+      const n = counts.get(r.cell) ?? { count: 0, out: 0, in: 0 };
+      n.count++;
+      if (r.choice) n[r.choice]++;
       counts.set(r.cell, n);
-      if (n <= KEYWORD_SAMPLE_PER_CELL && sample.length < KEYWORD_SAMPLE_MAX) sample.push({ ...r, kind });
     };
-    const companies = new Map<string, { name?: string; domain?: string }>();
+    const companies = new Map<string, CountRow>();
     // Companies wait until a contact the selection keeps names them.
-    const held = s.accountsWithContacts ? new Map<string, SampleRow & { cell: string }>() : null;
+    const held = s.accountsWithContacts ? new Map<string, CountRow>() : null;
     const named = new Set<string>();
     for (const kind of ["account", "contact"] as const) {
       let cursor: string | null = null;
       do {
-        const page: { rows: Array<SampleRow & { cell: string }>; next: string | null } | null = await ctx.runQuery(internal.staging.keywordPage, { jobId: a.jobId, kind, cursor });
-        if (!page) return { cells: [], sample: [] };
+        const page: { rows: CountRow[]; next: string | null } | null = await ctx.runQuery(internal.staging.keywordPage, { jobId: a.jobId, kind, cursor });
+        if (!page) return { cells: [] };
         for (const r of page.rows) {
-          const text = { title: r.title ?? undefined, name: r.name ?? undefined, domain: r.domain ?? undefined };
-          if (kind === "account" && text.domain) companies.set(text.domain, text);
-          if (!keywordsPass(kind, text, kind === "account" ? text : companies.get(r.accountDomain ?? ""), k)) continue;
-          if (held && kind === "account" && text.domain) {
-            held.set(text.domain, r);
+          if (kind === "account" && r.domain) companies.set(r.domain, r);
+          if (!keywordsPass(kind, r, kind === "account" ? r : companies.get(r.accountDomain ?? ""), k)) continue;
+          if (held && kind === "account" && r.domain) {
+            held.set(r.domain, r);
             continue;
           }
-          if (held && kind === "contact" && r.accountDomain && selects("contact", cellFromKey(r.cell, 1).dims, s)) named.add(r.accountDomain);
-          add(r, kind);
+          if (held && kind === "contact" && r.accountDomain && choiceKeeps(r.choice, s) && selects("contact", cellFromKey(r.cell, 1).dims, s)) named.add(r.accountDomain);
+          add(r);
         }
         cursor = page.next;
       } while (cursor);
     }
     for (const domain of named) {
       const r = held?.get(domain);
-      if (r) add(r, "account");
+      if (r) add(r);
     }
-    return { cells: [...counts].map(([key, count]) => cellFromKey(key, count)), sample };
+    return { cells: [...counts].map(([key, n]) => cellFromKey(key, n.count, n)) };
   },
 });
 
@@ -665,6 +702,71 @@ async function managedRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
   return { user, run };
 }
 
+/** A run whose review the caller may change: the one check ticks, groups and approval share. */
+async function reviewedRun(ctx: MutationCtx, jobId: Id<"backgroundJobs">) {
+  const { user, run } = await managedRun(ctx, jobId);
+  // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
+  const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
+  if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The search is still running. Choose once it finishes." : "These results were already added or discarded.");
+  if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
+  return { user, run, access };
+}
+
+/** Remember the groups and keywords the review is narrowed to, so it opens on them again. */
+export const saveSelection = mutation({
+  args: { jobId: v.id("backgroundJobs"), selection: selectionValidator },
+  handler: async (ctx, a) => {
+    const { run } = await reviewedRun(ctx, a.jobId);
+    await ctx.db.patch(run._id, { selection: a.selection });
+    return null;
+  },
+});
+
+/**
+ * Keep or leave out single records. A company takes its people with it: leaving it out leaves them all out, and
+ * keeping it keeps the ones the review's groups let through. Keeping a person keeps their company, which they need.
+ */
+export const choose = mutation({
+  args: { jobId: v.id("backgroundJobs"), ids: v.array(v.id("stagedRecords")), keep: v.boolean(), selection: selectionValidator },
+  handler: async (ctx, a): Promise<{ choices: number }> => {
+    if (!a.ids.length || a.ids.length > ROWS_MAX) throw new ConvexError(`Choose between 1 and ${ROWS_MAX} records at a time.`);
+    const { run } = await reviewedRun(ctx, a.jobId);
+    const selection = a.selection as Selection;
+    const choice = choiceFor(a.keep, selection);
+    const done = new Set<string>();
+    const cells = new Map<string, Required<Pick<CellChange, "out" | "in">>>();
+    const tick = async (r: Row) => {
+      if (done.has(r._id)) return;
+      if (done.size >= CHOOSE_MAX) throw new ConvexError("These companies have too many people to change at once. Choose fewer, or narrow by group.");
+      done.add(r._id);
+      if (choiceKeeps(r.choice, selection) === a.keep) return;
+      const cell = cellKey(r.kind, dimsOf(r));
+      const by = cells.get(cell) ?? { out: 0, in: 0 };
+      if (r.choice) by[r.choice]--;
+      if (choice) by[choice]++;
+      cells.set(cell, by);
+      await ctx.db.patch(r._id, { choice });
+    };
+    for (const id of new Set(a.ids)) {
+      const r = await ctx.db.get(id);
+      if (!r || r.jobId !== a.jobId) throw new ConvexError("One of these records has left the results. Look at the list again.");
+      await tick(r);
+      if (r.kind === "contact") {
+        const company = a.keep ? await stagedCompany(ctx, a.jobId, r.accountDomain!) : null;
+        if (company) await tick(company);
+        continue;
+      }
+      for await (const p of ctx.db.query("stagedRecords").withIndex("by_jobId_and_accountDomain", (q) => q.eq("jobId", a.jobId).eq("accountDomain", r.domain))) {
+        if (!a.keep || (selects("contact", dimsOf(p), selection) && keywordsPass("contact", p, r, selection.keywords))) await tick(p);
+      }
+    }
+    for (const [cell, by] of cells) await changeCell(ctx, a.jobId, cell, by);
+    const choices = (run.choices ?? 0) + 1;
+    await ctx.db.patch(run._id, { choices });
+    return { choices };
+  },
+});
+
 /** Add what the selection keeps to the CRM, as its own tray job. */
 export const approve = mutation({
   args: {
@@ -672,13 +774,12 @@ export const approve = mutation({
     selection: selectionValidator,
     /** What the page counted for keywords or accountsWithContacts (countSelection), which cells can't: the job's label and progress total. */
     counted: v.optional(v.object({ accounts: v.number(), contacts: v.number() })),
+    /** The run's `choices` when the caller read its numbers: a tick since then refuses, so what is added is what was shown. Left out, there were none. */
+    choices: v.optional(v.number()),
   },
   handler: async (ctx, a): Promise<{ approvalJobId: Id<"backgroundJobs"> }> => {
-    const { user, run } = await managedRun(ctx, a.jobId);
-    // Upserts also match by LinkedIn and name. Checking just the staged domain and email cannot protect hidden matches.
-    const { access } = await requireImportAccess(ctx, { orgId: run.orgId, userId: user._id }, "a staged import");
-    if (run.state !== "ready") throw new ConvexError(run.state === "collecting" ? "The fill is still running. Approve once it finishes." : "This run was already approved or discarded.");
-    if (run.expiresAt <= Date.now()) throw new ConvexError("Run not found");
+    const { user, run, access } = await reviewedRun(ctx, a.jobId);
+    if ((a.choices ?? 0) !== (run.choices ?? 0)) throw new ConvexError("Someone changed which records are kept. Check the new numbers, then add them.");
     const selection = a.selection;
     const { cells, truncated } = await readCells(ctx, a.jobId);
     const totals = totalsOf(cells, selection as Selection);
@@ -688,18 +789,19 @@ export const approve = mutation({
       totals.accounts = Math.min(totals.accounts, a.counted.accounts);
       totals.contacts = Math.min(totals.contacts, a.counted.contacts);
     }
-    if (!totals.accounts && !totals.contacts) throw new ConvexError("The selection keeps nothing. Widen it, or discard the run.");
+    if (!totals.accounts && !totals.contacts) throw new ConvexError("Nothing is chosen. Keep at least one company or person.");
     const now = Date.now();
     const approvalJobId = await ctx.db.insert("backgroundJobs", {
-      orgId: run.orgId, kind: "contact_sweep", title: run.newRows ? "Add approved matches" : `Add ${fmt(totals.accounts)} accounts and ${fmt(totals.contacts)} contacts`,
-      detail: "Adding the records you approved…", href: "/dashboard/contacts", status: "processing", startedAt: now, updatedAt: now,
+      orgId: run.orgId, kind: "contact_sweep", title: run.newRows ? "Add approved matches" : `Add ${plural(totals.accounts, "company", "companies")} and ${plural(totals.contacts, "person", "people")}`,
+      detail: "Adding the records you approved…", href: landingHref(a.jobId, totals), status: "processing", startedAt: now, updatedAt: now,
       phases: [{ key: "add", label: "Adding records", status: "processing", ...(!run.newRows && { count: 0, done: 0, total: totals.accounts + totals.contacts }) }],
     });
     await ctx.db.patch(run._id, {
-      state: "approving",
+      state: "approving", selection,
       approval: { jobId: approvalJobId, selection, accounts: totals.accounts, contacts: totals.contacts, byUserId: user._id },
     });
     await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, kind: "account", cursor: null, added: 0 });
+    await ctx.scheduler.runAfter(APPROVAL_QUIET_MS, internal.staging.checkApproval, { jobId: a.jobId, approvalJobId });
     return { approvalJobId };
   },
 });
@@ -716,7 +818,8 @@ export const discard = mutation({
     if (run.state === "collecting") {
       if (job?.status === "processing") await ctx.db.patch(a.jobId, { counters: { ...(job.counters ?? {}), stopped: 1, stoppedByUser: 1 } });
     }
-    const saving = await rememberReview(ctx, run);
+    // Discarding a daily review passes on its people. Discarding a search a person ran only says the search was wrong.
+    const saving = run.newRows ? await rememberReview(ctx, run) : false;
     await ctx.db.patch(run._id, { state: saving ? "discarded" : "discarding" });
     if (job?.fillKey || job?.fillPlan) await cancelRetry(ctx, job);
     // The last page purges immediately. Keep the original deletion deadline if a page is lost.
@@ -726,8 +829,23 @@ export const discard = mutation({
   },
 });
 
+/** The ICP whose daily imports skip the people a finished review passed on: the import's own, or the one a person's search started from. */
+const passedOnFor = (run: Doc<"stagedRuns">) => run.icpKey ?? run.asked?.icpKey;
+
+/** That ICP as it is now: undefined once deleted, or while a module that owns ICPs can't answer, which a review doesn't need. */
+async function icpOf(ctx: QueryCtx, run: Doc<"stagedRuns">) {
+  const key = passedOnFor(run);
+  if (!key) return undefined;
+  try {
+    return (await readIcps(ctx, run.orgId)).find((icp) => icp.key === key);
+  } catch (error) {
+    if (error instanceof ConvexError) return undefined;
+    throw error;
+  }
+}
+
 async function rememberReview(ctx: MutationCtx, run: Doc<"stagedRuns">) {
-  if (!run.newRows || !run.icpKey || run.expiresAt <= Date.now()) return false;
+  if (!passedOnFor(run) || run.expiresAt <= Date.now()) return false;
   await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id: run._id, cursor: null, until: Date.now() + REVIEW_TTL_MS });
   return true;
 }
@@ -736,17 +854,20 @@ export const rememberPage = internalMutation({
   args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number() },
   handler: async (ctx, { id, cursor, until }) => {
     const run = await ctx.db.get(id);
-    if (!run?.icpKey) return;
-    const { orgId, icpKey } = run;
+    const icpKey = run && passedOnFor(run);
+    if (!run || !icpKey) return;
+    const { orgId } = run;
     const org = await ctx.db.get(orgId);
     if (org && !org.clerkDeletedAt) {
       const page = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q =>
         q.eq("jobId", run.jobId).eq("kind", "contact")).paginate({ numItems: 200, cursor });
       for (const c of page.page) {
+        // Kept, and not in the CRM: nobody passed on them.
+        if (c.refused) continue;
         const domain = companyRootDomain(c.accountDomain!) ?? c.accountDomain!;
         if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q => q.eq("domain", domain)).first()) continue;
         for (const key of reviewKeys(c)) {
-          const prior = await reviewed(ctx, run, key);
+          const prior = await reviewed(ctx, orgId, icpKey, key);
           if (!prior) await ctx.db.insert("reviewedPeople", { orgId, icpKey, key, until, domain });
           else if (prior.until < until) await ctx.db.patch(prior._id, { until, domain });
         }
@@ -761,6 +882,9 @@ export const rememberPage = internalMutation({
 });
 
 const fmt = (n: number) => n.toLocaleString("en-US");
+const plural = (n: number, one: string, many: string) => `${fmt(n)} ${n === 1 ? one : many}`;
+/** Where an approval leaves the person: the list of just what it added, people first. */
+const landingHref = (jobId: Id<"backgroundJobs">, added: { contacts: number }) => `/dashboard/${added.contacts ? "contacts" : "accounts"}?import=${jobId}`;
 
 // ───────────────────────────── Approval ─────────────────────────────
 
@@ -807,21 +931,25 @@ function checkUpsert(access: Access, kind: StagedKind, rows: Row[]) {
 
 function selected(rows: Row[], companies: Row[], selection: Selection) {
   const byDomain = new Map(companies.map(r => [r.domain, r]));
-  return rows.filter(r => selects(r.kind, dimsOf(r), selection) && (!hasKeywords(selection.keywords)
+  if (selection.only === "picked") return rows.filter(r => choiceKeeps(r.choice, selection));
+  return rows.filter(r => choiceKeeps(r.choice, selection) && selects(r.kind, dimsOf(r), selection) && (!hasKeywords(selection.keywords)
     || keywordsPass(r.kind, r, r.kind === "account" ? r : byDomain.get(r.accountDomain), selection.keywords!)));
 }
+
+/** Whether companies are added only through the people kept at them. */
+const needsPeople = (s: Selection) => s.only !== "picked" && Boolean(s.accountsWithContacts);
 
 async function checkSelection(ctx: QueryCtx, access: Access, jobId: Id<"backgroundJobs">, selection: Selection, possibleContacts: boolean) {
   // Every kept contact needs its company. Only the server's untruncated cells can rule
   // out contacts without checking the rows. A keyword filter can eliminate the last one.
   checkUpsert(access, "account", []);
-  if (possibleContacts && !hasKeywords(selection.keywords)) checkUpsert(access, "contact", []);
+  if (possibleContacts && (selection.only === "picked" || !hasKeywords(selection.keywords))) checkUpsert(access, "contact", []);
   const checkContacts = possibleContacts && (!mayUpsertPeople(access) || lockedFields(access, "contact").length > 0);
   const checkCompanies = lockedFields(access, "account").length > 0;
   if (!checkContacts && !checkCompanies) return;
 
   // Cells don't describe optional fields. Bound the admission read and fail closed when we cannot verify all of them.
-  const contactsOnly = !checkCompanies && !selection.keywords?.company;
+  const contactsOnly = !checkCompanies && (selection.only === "picked" || !selection.keywords?.company);
   const rows = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q => {
     const run = q.eq("jobId", jobId);
     return contactsOnly ? run.eq("kind", "contact") : run;
@@ -831,13 +959,15 @@ async function checkSelection(ctx: QueryCtx, access: Access, jobId: Id<"backgrou
   const kept = selected(rows, companies, selection);
   const contacts = kept.filter(r => r.kind === "contact");
   const domains = new Set(contacts.map(r => r.accountDomain));
-  const accounts = new Set(selection.accountsWithContacts ? [] : kept.filter(r => r.kind === "account"));
+  const accounts = new Set(needsPeople(selection) ? [] : kept.filter(r => r.kind === "account"));
   for (const company of companies) if (domains.has(company.domain)) accounts.add(company);
   if (accounts.size) checkUpsert(access, "account", [...accounts]);
   if (contacts.length) checkUpsert(access, "contact", contacts);
 }
 
 type Receipt = { added: number; refused: number };
+/** A kept row and the CRM record it became. */
+type Landed = { row: Id<"stagedRecords">; id: string };
 const receiptArgs = { added: v.number(), refused: v.optional(v.number()) };
 const receiptText = (a: { added: number; refused?: number }) =>
   `${fmt(a.added)} record${a.added === 1 ? "" : "s"} added${a.refused ? `, ${fmt(a.refused)} refused` : ""}`;
@@ -847,12 +977,14 @@ function approvalDetail(receipt: Receipt, status: Doc<"backgroundJobs">["status"
   return status === "completed" ? `${receiptText(receipt)}. Existing records only gained missing fields.` : `${receiptText(receipt)}…`;
 }
 
-/** Record each acknowledged source batch, including any completed before a later batch fails. */
-async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Row[], access: Access, receipt: Receipt) {
+/** Write one page's rows. Answers the CRM record each accepted row became; the service says so per row it accepted, in order. */
+async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, kind: StagedKind, rows: Row[], access: Access): Promise<{ landed: Landed[]; refused: Id<"stagedRecords">[] }> {
   const scope = (object: StagedKind) => {
     const owners = scopeFor(access, object);
     return owners ? { field: "ownerId" as const, owners: [...owners.owners], unowned: owners.unowned } : undefined;
   };
+  const landed: Landed[] = [];
+  const refused: Id<"stagedRecords">[] = [];
   for (const source of new Set(rows.map(r => r.source))) {
     const group = rows.filter(r => r.source === source);
     const common = { source, approvalId: jobId, fill: "missing" as const, accountScope: scope("account") };
@@ -865,9 +997,14 @@ async function writePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">
       const records = group.map(contactInput);
       result = await client.upsertContacts(ws, { ...common, records, contactScope: scope("contact"), idempotencyKey: batchKey(`approve:${jobId}`, "c", records) });
     }
-    receipt.added += result.upserted;
-    receipt.refused += result.rejected?.length ?? 0;
+    const rejected = new Set((result.rejected ?? []).map(r => r.index));
+    const accepted = group.filter((_, i) => !rejected.has(i));
+    const ids = result.landed ?? result.ids;
+    // Without one id per accepted row (two rows became one record and the service only says which), a row still counts as added.
+    landed.push(...accepted.map((r, i) => ({ row: r._id, id: ids.length === accepted.length ? ids[i] : "" })));
+    refused.push(...group.filter((_, i) => rejected.has(i)).map(r => r._id));
   }
+  return { landed, refused };
 }
 
 export const approverAccess = internalQuery({
@@ -878,15 +1015,13 @@ export const approverAccess = internalQuery({
 export const promote = internalAction({
   args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")), cursor: v.union(v.string(), v.null()), ...receiptArgs, attempt: v.optional(v.number()) },
   handler: async (ctx, a) => {
-    let next: string | null;
     const receipt = { added: a.added, refused: a.refused ?? 0 };
     try {
       const page = await ctx.runQuery(internal.staging.promotePage, { jobId: a.jobId, kind: a.kind, cursor: a.cursor });
-      const { run, rows } = page;
-      next = page.next;
+      const { run, rows, next } = page;
       if (!run?.approval || run.state !== "approving") return null;
       const selection = run.approval.selection as Selection;
-      if (a.kind === "account" && selection.accountsWithContacts) {
+      if (a.kind === "account" && needsPeople(selection)) {
         await ctx.scheduler.runAfter(0, internal.staging.promote, { ...a, kind: "contact", cursor: null });
         return null;
       }
@@ -897,14 +1032,22 @@ export const promote = internalAction({
       const contacts = a.kind === "contact" ? kept : [];
       const domains = new Set(contacts.map(r => r.accountDomain));
       const accounts = a.kind === "account" ? kept
-        : companies.filter(r => domains.has(r.domain) && (selection.accountsWithContacts || !selects("account", dimsOf(r), selection)));
+        : companies.filter(r => domains.has(r.domain) && (needsPeople(selection) || !selected([r], [r], selection).length));
 
       // Authorize the whole page before the first write, including companies carried by contacts.
       const access = await ctx.runQuery(internal.staging.approverAccess, { orgId: run.orgId, userId: run.approval.byUserId });
       if (accounts.length) checkUpsert(access, "account", accounts);
       if (contacts.length) checkUpsert(access, "contact", contacts);
-      await writePage(ctx, run.orgId, a.jobId, "account", accounts, access, receipt);
-      await writePage(ctx, run.orgId, a.jobId, "contact", contacts, access, receipt);
+      const companiesWritten = await writePage(ctx, run.orgId, a.jobId, "account", accounts, access);
+      const peopleWritten = await writePage(ctx, run.orgId, a.jobId, "contact", contacts, access);
+      // A company that comes along for its people, and that the selection itself doesn't keep, isn't one the person chose: it isn't counted.
+      const counted = new Set(selected(accounts, accounts, selection).map(r => r._id));
+      await ctx.runMutation(internal.staging.finishPage, {
+        jobId: a.jobId, approvalJobId: run.approval.jobId, kind: a.kind, next,
+        refused: receipt.refused + peopleWritten.refused.length + companiesWritten.refused.filter(id => counted.has(id)).length,
+        refusedRows: peopleWritten.refused,
+        landed: [...companiesWritten.landed.filter(l => counted.has(l.row)), ...peopleWritten.landed],
+      });
     } catch (error) {
       const attempt = (a.attempt ?? 0) + 1;
       const message = error instanceof ConvexError && typeof error.data === "string" ? error.data
@@ -918,63 +1061,129 @@ export const promote = internalAction({
       await ctx.runMutation(internal.staging.settleApproval, { jobId: a.jobId, ...receipt, error: message });
       return null;
     }
-    const progress = { jobId: a.jobId, ...receipt };
-    if (next || a.kind === "account") {
-      await ctx.runMutation(internal.staging.approvalProgress, progress);
-      await ctx.scheduler.runAfter(0, internal.staging.promote, { ...progress, kind: next ? a.kind : "contact", cursor: next });
-    } else {
-      await ctx.runMutation(internal.staging.settleApproval, progress);
-    }
     return null;
   },
 });
 
-export const approvalProgress = internalMutation({
-  args: { jobId: v.id("backgroundJobs"), ...receiptArgs },
+/**
+ * One page is in the CRM: note where each chosen row landed, count it once however many pages wrote it (a company
+ * added through its people), and go on or settle, all in one transaction, so a retried page counts the same.
+ */
+export const finishPage = internalMutation({
+  args: {
+    jobId: v.id("backgroundJobs"), approvalJobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")),
+    next: v.union(v.string(), v.null()), landed: v.array(v.object({ row: v.id("stagedRecords"), id: v.string() })), refused: v.number(), refusedRows: v.array(v.id("stagedRecords")),
+  },
   handler: async (ctx, a) => {
     const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    const job = run?.approval ? await ctx.db.get(run.approval.jobId) : null;
-    if (!job || job.status !== "processing") return null;
+    const job = run?.approval?.jobId === a.approvalJobId ? await ctx.db.get(a.approvalJobId) : null;
+    if (!run || !job || run.state !== "approving") return null;
+    // From the job, not the caller: a page whose answer got lost runs again and must not take back what it counted.
+    let added = job.counters?.added ?? 0;
+    for (const { row, id } of a.landed) {
+      const record = await ctx.db.get(row);
+      if (record?.landedIn === a.approvalJobId) continue;
+      added++;
+      if (record) await ctx.db.patch(row, { landedIn: a.approvalJobId, refused: undefined, ...(id ? { landedId: id } : {}) });
+    }
+    for (const row of a.refusedRows) if (await ctx.db.get(row)) await ctx.db.patch(row, { refused: true });
+    const receipt = { added, refused: a.refused };
+    if (!a.next && a.kind === "contact") {
+      await settle(ctx, { jobId: a.jobId, ...receipt });
+      return null;
+    }
     const phase = job.phases[0];
     await ctx.db.patch(job._id, {
-      detail: run?.newRows ? "Adding the records you approved…" : `${receiptText(a)}…`,
-      counters: { added: a.added, refused: a.refused ?? 0 },
-      phases: run?.newRows ? job.phases : [{ ...phase, count: a.added, done: a.added }],
+      detail: run.newRows ? "Adding the records you approved…" : `${receiptText(receipt)}…`,
+      counters: receipt,
+      phases: run.newRows ? job.phases : [{ ...phase, count: added, done: added }],
       updatedAt: Date.now(),
     });
+    await ctx.scheduler.runAfter(0, internal.staging.promote, { jobId: a.jobId, ...receipt, kind: a.next ? a.kind : "contact", cursor: a.next });
     return null;
+  },
+});
+
+/** What the latest approval of a run added, for the list it lands on: the person who may not see the review sees nothing. */
+export const landed = query({
+  args: { jobId: v.id("backgroundJobs") },
+  handler: async (ctx, a) => {
+    const viewer = await viewerRun(ctx, a.jobId);
+    if (!viewer?.run.approval) return null;
+    const { run } = viewer;
+    const icp = await icpOf(ctx, run);
+    const { accounts, contacts } = run.approval!;
+    // The review's copies go a day after its deadline, and the list of what it added with them.
+    const kept = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_landedIn_and_kind", (q) => q.eq("jobId", a.jobId).eq("landedIn", run.approval!.jobId)).first();
+    const job = await ctx.db.get(run.approval!.jobId);
+    return {
+      state: run.state, icp: icp ? { key: icp.key, name: icp.name } : null, planned: { accounts, contacts },
+      added: job?.counters?.added ?? 0, refused: job?.counters?.refused ?? 0, listed: kept !== null,
+      // People are only ranked by their company's fit for someone who sees every company (scopedRecordClient.listContacts).
+      ranked: !narrowsReads(viewer.access),
+    };
+  },
+});
+
+/** The CRM records of one kind the latest approval added, for a list narrowed to them. */
+export const landedIds = internalQuery({
+  args: { jobId: v.id("backgroundJobs"), kind: v.union(v.literal("account"), v.literal("contact")) },
+  handler: async (ctx, a): Promise<string[]> => {
+    const viewer = await viewerRun(ctx, a.jobId);
+    const approval = viewer?.run.approval;
+    if (!approval) return [];
+    const rows = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_landedIn_and_kind", (q) =>
+      q.eq("jobId", a.jobId).eq("landedIn", approval.jobId).eq("kind", a.kind)).take(LANDED_MAX);
+    return [...new Set(rows.flatMap((r) => r.landedId ?? []))];
   },
 });
 
 export const settleApproval = internalMutation({
   args: { jobId: v.id("backgroundJobs"), ...receiptArgs, error: v.optional(v.string()) },
+  handler: settle,
+});
+
+/** Hand an approval that lost its action back to the review page, where adding again continues it. Looks again while pages keep coming in. */
+export const checkApproval = internalMutation({
+  args: { jobId: v.id("backgroundJobs"), approvalJobId: v.id("backgroundJobs") },
   handler: async (ctx, a) => {
     const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
-    if (!run?.approval || run.state !== "approving") return null;
-    const now = Date.now();
-    const status = a.error ? "failed" : "completed";
-    const job = await ctx.db.get(run.approval.jobId);
-    if (job) {
-      await ctx.db.patch(job._id, {
-        status, updatedAt: now, completedAt: now,
-        detail: run.newRows
-          ? (a.error ? "Could not finish adding the approved matches." : "Finished adding approved matches.")
-          : approvalDetail({ added: a.added, refused: a.refused ?? 0 }, status, a.error),
-        counters: { added: a.added, refused: a.refused ?? 0 },
-        phases: job.phases.map((p) => ({ ...p, status, ...(!run.newRows && { count: a.added, done: a.added }) })),
-        ...(a.error ? { error: a.error } : {}),
-      });
-    }
-    // A failed approval can be retried from the review page: the pages already written are no-ops.
-    // Keep the last receipt on the reviewable run until a retry replaces it.
-    // History waits for success: people whose approval failed aren't in the CRM and must not stay out of the next import.
-    // It is read from the staged rows, so an approval that ends at the deadline keeps them another day.
-    const expiresAt = a.error ? run.expiresAt : Math.max(run.expiresAt, now + 86_400_000);
-    await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved", expiresAt });
-    if (!a.error) await rememberReview(ctx, { ...run, expiresAt });
+    const job = run?.state === "approving" && run.approval?.jobId === a.approvalJobId ? await ctx.db.get(a.approvalJobId) : null;
+    if (!job) return null;
+    const quietUntil = job.updatedAt + APPROVAL_QUIET_MS;
+    if (Date.now() < quietUntil) await ctx.scheduler.runAt(quietUntil, internal.staging.checkApproval, a);
+    else await settle(ctx, { jobId: a.jobId, added: job.counters?.added ?? 0, refused: job.counters?.refused, error: "It took too long. Add them again to finish." });
     return null;
   },
 });
+
+async function settle(ctx: MutationCtx, a: { jobId: Id<"backgroundJobs">; added: number; refused?: number; error?: string }) {
+  const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
+  if (!run?.approval || run.state !== "approving") return null;
+  const now = Date.now();
+  const status = a.error ? "failed" : "completed";
+  const job = await ctx.db.get(run.approval.jobId);
+  if (job) {
+    await ctx.db.patch(job._id, {
+      status, updatedAt: now, completedAt: now,
+      detail: run.newRows
+        ? (a.error ? "Could not finish adding the approved matches." : "Finished adding approved matches.")
+        : approvalDetail({ added: a.added, refused: a.refused ?? 0 }, status, a.error),
+      counters: { added: a.added, refused: a.refused ?? 0 },
+      phases: job.phases.map((p) => ({ ...p, status, ...(!run.newRows && { count: a.added, done: a.added }) })),
+      ...(a.error ? { error: a.error } : {}),
+    });
+  }
+  // A failed approval can be retried from the review page: the pages already written are no-ops.
+  // Keep the last receipt on the reviewable run until a retry replaces it.
+  // History waits for success: people whose approval failed aren't in the CRM and must not stay out of the next import.
+  // It is read from the staged rows, so an approval that ends at the deadline keeps them another day.
+  const expiresAt = a.error ? run.expiresAt : Math.max(run.expiresAt, now + 86_400_000);
+  await ctx.db.patch(run._id, { state: a.error ? "ready" : "approved", expiresAt });
+  if (a.added) await markOnboardingStep(ctx, run.orgId, "add_records");
+  if (!a.error) await rememberReview(ctx, { ...run, expiresAt });
+  return null;
+}
 
 // ───────────────────────────── Discard and expiry ─────────────────────────────
 

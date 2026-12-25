@@ -1,0 +1,31 @@
+"use client";
+
+/** From an ICP to the companies and people that fit it: the search on Accounts, or who can run it. */
+import Link from "next/link";
+import { Search } from "lucide-react";
+import { api } from "../../../convex/_generated/api";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { useOptionalQuery } from "@/lib/use-optional-query";
+import { cn } from "@/lib/utils";
+
+/** Whether this workspace has data search at all, and whether the viewer may run it and add what it finds. Neither while it loads. */
+export function useBuyerSearch(): { on: boolean; mayRun: boolean } {
+  const context = useOptionalQuery(api.addRecords.context);
+  return { on: Boolean(context?.configured), mayRun: Boolean(context?.configured && context.canChoose) };
+}
+
+/** The search of one ICP, opened on Accounts. */
+export const buyerSearchHref = (icpKey: string) => `/dashboard/accounts?fill=${encodeURIComponent(icpKey)}`;
+
+export function FindBuyers({ icpKey, active, className }: { icpKey: string; active: boolean; className?: string }) {
+  const { on, mayRun } = useBuyerSearch();
+  if (!on) return null;
+  if (!mayRun) return <p className={cn("text-xs text-muted-foreground", className)}>{WHO_CAN_SEARCH}</p>;
+  if (!active) return <p className={cn("text-xs text-muted-foreground", className)}>Switch this ICP on to find companies and buyers that fit it.</p>;
+  return (
+    <div className={cn("flex flex-wrap items-center gap-3", className)}>
+      <Link href={buyerSearchHref(icpKey)} className="view-action view-action-primary"><Search className="size-3.5" />Find companies and buyers</Link>
+      <span className="text-xs text-muted-foreground">You choose who to add before anything is saved.</span>
+    </div>
+  );
+}

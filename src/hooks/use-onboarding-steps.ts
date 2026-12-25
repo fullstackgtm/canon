@@ -34,6 +34,11 @@ const HINTS: Partial<Record<Steps[number]["id"], string>> = {
   send_email: "Open an account, find a person there, then email them from their page.",
 };
 const HANDOFF = { label: "Write your first email", hint: "Open an account, open or add a person there, then draft the email on their page and send it from your own mail program." };
+/** Where Canon can search for companies, that is the first step: from an ICP, or by saying who it is. */
+const FIND = {
+  icp: { label: "Say who you sell to", hint: "Your website or a sentence is enough. Then Canon finds companies and buyers that fit." },
+  records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or CSV." },
+};
 const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a CSV." : csv ? "Choose Add, then type its name or website, or choose a CSV of the companies, people and deals you have." : "Choose Add, then type its name or website.");
 
 function connectionPrompt(origin: string) {
@@ -105,7 +110,13 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     let href = links[id];
     if (id !== "connect_agent" && !href) continue;
     let label = task?.label ?? LABELS[id];
+    const find = steps.find((step) => step.entry)?.entry?.find;
+    if (id === "review_icp" && find && !find.icp && !done) label = FIND.icp.label;
     if (entry && hasAccounts === null) label = "Add an account";
+    else if (entry && !done && entry.find?.icp) {
+      label = FIND.records.label;
+      href = `/dashboard/accounts?fill=${encodeURIComponent(entry.find.icp)}`;
+    }
     if (handoff) label = HANDOFF.label;
     if (id === "research_accounts") label = LABELS[id]; // AI fields opens without the saved segment.
     if (id === "connect_crm") {
@@ -124,7 +135,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
       // Anyone may skip these, but the steps before or after them rest on them.
       optional: skippable && id !== "send_email" && id !== "connect_chatgpt",
-      hint: entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
+      hint: label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }

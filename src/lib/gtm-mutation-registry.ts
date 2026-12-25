@@ -101,6 +101,7 @@ export const gtmMutationRegistry = {
   "api.researchAgents.cancelRun": api.researchAgents.cancelRun,
   "api.salesforce.disconnect": api.salesforce.disconnect,
   "api.staging.approve": api.staging.approve,
+  "api.staging.choose": api.staging.choose,
   "api.staging.discard": api.staging.discard,
   "api.users.update": api.users.update,
 } as const;

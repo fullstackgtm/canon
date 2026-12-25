@@ -33,6 +33,7 @@ import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
 import { icpSpecValidator } from "../modules/kernel/icpSpec";
+import { askedValidator, selectionValidator } from "./lib/stagingValidators";
 import { targetPlanFields } from "./lib/reports/validators";
 import { FORECAST_CATEGORIES } from "./lib/pipelines";
 import * as automation from "../modules/kernel/automation";
@@ -6753,6 +6754,12 @@ export default defineSchema({
     createdAt: v.number(),
     /** Unapproved records are dropped after this. */
     expiresAt: v.number(),
+    /** What a person searched for, to show why a record fits. A search from an ICP names it, so the people left out of its approval are passed on for that ICP's daily imports. */
+    asked: v.optional(askedValidator),
+    /** The groups and keywords the review was left on (lib/staging.ts Selection). */
+    selection: v.optional(selectionValidator),
+    /** Counts every change to a single record's tick and every new search on this run, so an approval can tell that the numbers it was shown are old. */
+    choices: v.optional(v.number()),
     /** The approval's own tray job and what it added. */
     approval: v.optional(v.object({
       jobId: v.id("backgroundJobs"),
@@ -6799,10 +6806,18 @@ export default defineSchema({
     unbilled: v.optional(v.boolean()),
     // both
     linkedinUrl: v.optional(v.string()),
-    /** Its stagedCells key, so a selection's sample reads only the cells it keeps (absent on runs staged before it existed). */
+    /** Its stagedCells key, so a selection's list reads only the cells it keeps. */
     cell: v.optional(v.string()),
+    /** A person's tick on this one record (lib/staging.ts Choice). */
+    choice: v.optional(v.union(v.literal("out"), v.literal("in"))),
+    /** The CRM record it became, and the approval job that added it. */
+    landedId: v.optional(v.string()),
+    /** The person kept it, and the record service refused it: a later search may find it again. */
+    refused: v.optional(v.boolean()),
+    landedIn: v.optional(v.id("backgroundJobs")),
   })
     .index("by_jobId_and_kind_and_key", ["jobId", "kind", "key"])
+    .index("by_jobId_and_landedIn_and_kind", ["jobId", "landedIn", "kind"])
     .index("by_jobId_and_cell", ["jobId", "cell"])
     .index("by_jobId_and_unbilled", ["jobId", "unbilled"])
     .index("by_jobId_and_accountDomain", ["jobId", "accountDomain"]),
@@ -6812,6 +6827,9 @@ export default defineSchema({
     jobId: v.id("backgroundJobs"),
     cell: v.string(),
     count: v.number(),
+    /** How many of them carry each tick. */
+    out: v.optional(v.number()),
+    in: v.optional(v.number()),
   }).index("by_jobId_and_cell", ["jobId", "cell"]),
 
   // Fixed-window counters for anonymous research starts (ip / domain / global).

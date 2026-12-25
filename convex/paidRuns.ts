@@ -32,7 +32,7 @@ export const sources = query({
 });
 
 export const start = action({
-  args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()) },
+  args: { provider: v.string(), market: marketValidator, persona: personaValidator, capCredits: v.number(), confirmedCreditsPerRecord: v.optional(v.number()), icpKey: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
     await requireWritableAgent(ctx);
     // Who may run a fill, and how many are running: the same rule as every Add records fill.
@@ -58,7 +58,7 @@ export const start = action({
       ctx, undefined, orgId,
       [{ kind: "people", source: "paid", provider: provider.id, confirmedCreditsPerRecord: source.creditsPerRecord, market: args.market, persona: args.persona, page: 1 }],
       { title: `${provider.label}: market run`, detail: `Searching with up to ${args.capCredits.toLocaleString("en-US")} credits…` },
-      { stage: true, capMicro, starter },
+      { stage: true, capMicro, starter, asked: { market: args.market, persona: args.persona, ...(args.icpKey ? { icpKey: args.icpKey } : {}) } },
     );
     return { jobId };
   },

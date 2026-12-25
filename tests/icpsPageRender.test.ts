@@ -38,6 +38,7 @@ function render(canEdit: boolean) {
     "@/components/crm/icp-fields": { label: "" },
     "@/components/icps/icp-map": { IcpMap: empty },
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
+    "@/components/icps/find-buyers": { FindBuyers: empty, useBuyerSearch: () => ({ on: true, mayRun: true }) },
     "@/app/dashboard/integrations/chatgpt-card": { ChatgptConnect: empty },
     "@/components/offerings/offerings-panel": { OfferingsPanel: empty },
     "@/components/icps/icp-sentence": { IcpSentence: empty },

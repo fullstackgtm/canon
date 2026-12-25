@@ -8,14 +8,20 @@
  * run's cells: exact, and cheap enough to recompute on every click.
  *
  * A selection filters accounts by the company dimensions and contacts by all
- * of them: a contact is added when it and its company pass. Pure and
- * Node-free (the UI imports it).
+ * of them: a contact is added when it and its company pass. On top of that a
+ * person ticks single records: left out of what the groups keep, or, with
+ * `only: "picked"`, the only ones added. The tick is stored on the record and
+ * counted per cell, so the totals stay exact. Pure and Node-free (the UI
+ * imports it).
  */
 import { DEPARTMENT, SENIORITY, classifyTitle } from "../../modules/kernel/titles.ts";
 import { NONE, regionOf, sizeBandOf } from "../../modules/kernel/dimensions.ts";
 import { normDomain } from "./peopleSources.ts";
 
 export { NONE };
+
+/** The most records an import's own list can hold (the record service's `ids` filter). */
+export const LANDED_MAX = 5000;
 
 export type StagedKind = "account" | "contact";
 
@@ -49,10 +55,19 @@ export type Selection = Partial<Record<FacetDim, string[]>> & {
   keywords?: Keywords;
   /** Keep only the companies of the contacts the selection keeps (also a count over the records). */
   accountsWithContacts?: boolean;
+  /** Add only the records ticked one by one. The groups and keywords then narrow the list, not what is added. */
+  only?: "picked";
 };
 
+/** A person's tick on one record: left out of what the groups keep, or picked where only picked records are added. */
+export type Choice = "out" | "in";
+/** Whether a record's own tick keeps it. */
+export const choiceKeeps = (choice: Choice | undefined, s: Selection) => (s.only === "picked" ? choice === "in" : choice !== "out");
+/** The tick that keeps a record or leaves it out. */
+export const choiceFor = (keep: boolean, s: Selection): Choice | undefined => (s.only === "picked" ? (keep ? "in" : undefined) : keep ? undefined : "out");
+
 /** Whether the selection's totals need a count over the records (staging.countSelection) rather than the cells. */
-export const needsCount = (s: Selection) => hasKeywords(s.keywords) || Boolean(s.accountsWithContacts);
+export const needsCount = (s: Selection) => s.only !== "picked" && (hasKeywords(s.keywords) || Boolean(s.accountsWithContacts));
 
 const termsOf = (t: Terms | undefined) => ({
   include: (t?.include ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean),
@@ -89,7 +104,8 @@ export function keywordsPass(kind: StagedKind, record: { title?: string }, compa
   return kind === "account" || termsPass(record.title, k.title);
 }
 
-export type Cell = { kind: StagedKind; dims: Dims; count: number };
+/** `out` and `in`: how many of `count` carry that tick. */
+export type Cell = { kind: StagedKind; dims: Dims; count: number; out?: number; in?: number };
 
 const classify = (table: typeof SENIORITY, title: string | undefined) => classifyTitle(table, title) ?? NONE;
 export const seniorityOf = (title: string | undefined) => classify(SENIORITY, title);
@@ -139,13 +155,14 @@ export type Totals = { accounts: number; contacts: number; existingAccounts: num
 export function totalsOf(cells: readonly Cell[], s: Selection = {}): Totals {
   const t: Totals = { accounts: 0, contacts: 0, existingAccounts: 0, existingContacts: 0 };
   for (const c of cells) {
-    if (!c.count || !selects(c.kind, c.dims, s)) continue;
+    const n = s.only === "picked" ? c.in ?? 0 : selects(c.kind, c.dims, s) ? c.count - (c.out ?? 0) : 0;
+    if (!n) continue;
     if (c.kind === "account") {
-      t.accounts += c.count;
-      if (c.dims.existing) t.existingAccounts += c.count;
+      t.accounts += n;
+      if (c.dims.existing) t.existingAccounts += n;
     } else {
-      t.contacts += c.count;
-      if (c.dims.existing) t.existingContacts += c.count;
+      t.contacts += n;
+      if (c.dims.existing) t.existingContacts += n;
     }
   }
   return t;
@@ -164,13 +181,13 @@ export function facetOf(cells: readonly Cell[], dim: FacetDim, s: Selection = {}
   for (const c of cells) {
     if (c.kind !== kind || !c.count || !selects(c.kind, c.dims, rest)) continue;
     const key = (c.dims[dim] as string | undefined) ?? NONE;
-    counts.set(key, (counts.get(key) ?? 0) + c.count);
+    counts.set(key, (counts.get(key) ?? 0) + c.count - (s.only === "picked" ? 0 : c.out ?? 0));
   }
   return [...counts].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
 /** A stored cell back to its kind and dimensions (the inverse of cellKey). */
-export function cellFromKey(key: string, count: number): Cell {
+export function cellFromKey(key: string, count: number, ticks: { out?: number; in?: number } = {}): Cell {
   const [kind, region, industry, sizeBand, existing, seniority, department] = JSON.parse(key) as [StagedKind, string, string, string, boolean, string | null, string | null];
-  return { kind, count, dims: { region, industry, sizeBand, existing, ...(seniority !== null ? { seniority } : {}), ...(department !== null ? { department } : {}) } };
+  return { kind, count, ...(ticks.out ? { out: ticks.out } : {}), ...(ticks.in ? { in: ticks.in } : {}), dims: { region, industry, sizeBand, existing, ...(seniority !== null ? { seniority } : {}), ...(department !== null ? { department } : {}) } };
 }

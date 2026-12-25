@@ -264,6 +264,7 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
   if (filter.segmentId === NONE) {
     if ((r.segmentIds ?? []).length) return false;
   } else if (filter.segmentId && !(r.segmentIds ?? []).includes(filter.segmentId)) return false;
+  if (filter.ids && !filter.ids.includes(r.id ?? "")) return false;
   if (filter.status && (r.status ?? "new") !== filter.status) return false;
   if (filter.ownerId && r.ownerId !== filter.ownerId) return false;
   if (filter.scope && !ownerAdmitted(filter.scope, r.ownerId)) return false;
@@ -604,7 +605,9 @@ export function createFakeRecordClient(opts: {
     async listContacts(ws, req) {
       const q = req.filter?.q?.toLowerCase();
       const { column, sort } = req;
+      const fits = sort?.field === "accountFit" ? new Map((await liveAccounts(ws)).map((a) => [a.id, a.fit ?? 0])) : null;
       const rows = (await liveContacts(ws))
+        .filter((c) => !req.filter?.ids || req.filter.ids.includes(c.id))
         .filter((c) => !req.filter?.accountId || c.accountId === req.filter.accountId)
         .filter((c) => !req.filter?.accountIds || req.filter.accountIds.includes(c.accountId))
         .filter((c) => !req.filter?.scope || ownerAdmitted(req.filter.scope, c.ownerId))
@@ -612,6 +615,7 @@ export function createFakeRecordClient(opts: {
         .filter((c) => !column || (column.missing ? !c[column.field] : lower(c[column.field]).includes(lower(column.contains))))
         .sort((a, b) => {
           if (!sort) return b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+          if (sort.field === "accountFit") return (sort.descending ? -1 : 1) * ((fits!.get(a.accountId) ?? 0) - (fits!.get(b.accountId) ?? 0)) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
           const x = lower(a[sort.field]), y = lower(b[sort.field]);
           return Number(!x) - Number(!y) || (sort.descending ? -1 : 1) * (x < y ? -1 : x > y ? 1 : 0) || a.id.localeCompare(b.id);
         });
@@ -1118,10 +1122,12 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     commitResearch: async (ws, sessionId) => (await call<{ importedAccounts: number; total: number; done: boolean }>(`${w(ws)}/research/commit`, ws, { sessionId }))!,
     provision: async (ws) => (await call<{ created: boolean }>(`${w(ws)}/provision`, ws, {}))!,
     list: async (ws, req) => {
+      if (req.filter?.ids && !atLeastVersion(await contractVersion(), "1.74.0")) throw new ConvexError("Listing chosen records needs record service 1.74.0 or newer.");
       const r = (await call<AccountsListResponse>(`${w(ws)}/accounts/list`, ws, { ...req, filter: withFilterFit(req.filter) }))!;
       return { ...r, rows: r.rows.map(toUnit) };
     },
     listContacts: async (ws, req) => {
+      if ((req.filter?.ids || req.sort?.field === "accountFit") && !atLeastVersion(await contractVersion(), "1.74.0")) throw new ConvexError("Listing chosen records needs record service 1.74.0 or newer.");
       if ((req.column || req.sort) && !atLeastVersion(await contractVersion(), "1.59.0")) throw new Error("Contact column filters and sorting need record service 1.59.0 or newer.");
       // An older service refuses or ignores the counts: the list then comes without them.
       const { levels, ...plain } = req;

@@ -12,7 +12,8 @@ import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { ContactRow } from "../../../../convex/lib/recordContract";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure, SelectionBar } from "@/components/dashboard";
-import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
+import { useSearchParams } from "next/navigation";
+import { useDebouncedFilter, useListFilters, useVisitFilters } from "@/lib/list-filters";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useLookupLimitToast } from "@/components/crm/lookup-limit";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -29,6 +30,7 @@ import { PhoneLink } from "@/components/records/fields";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
+import { LandedBanner } from "@/components/imports/landed-banner";
 import { UniverseChart } from "@/components/records/universe-chart";
 import { countsByRank } from "../../../../convex/lib/committee";
 
@@ -69,7 +71,11 @@ function ContactsView() {
   const viewer = useViewerSession();
   const sayLimit = useLookupLimitToast();
   const { me } = useViewerSnapshot();
-  const [state, setState] = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
+  // After a review: only the people it added, on filters of their own, so remembered ones can't hide them.
+  const importJob = useSearchParams().get("import");
+  const kept = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
+  const visit = useVisitFilters(importJob, DEFAULT_FILTERS);
+  const [state, setState] = importJob ? visit : kept;
   const q = useDebouncedFilter(state.q);
   const [finding, setFinding] = useState<Record<string, boolean>>({});
   const allowance = useQuery(api.usage.emailAllowance);
@@ -90,6 +96,7 @@ function ContactsView() {
     q: q || undefined,
     column: field && (missing || contains) ? { field, contains, missing } : undefined,
     sort: sort ? { field: sort, descending } : undefined,
+    ...(importJob ? { importJob: importJob as Id<"backgroundJobs"> } : {}),
   };
   const searchKey = JSON.stringify(request);
 
@@ -320,7 +327,7 @@ function ContactsView() {
         clearFilters,
         filters: [
           { key: "sort", label: "Sort", ariaLabel: "Sort contacts", value: controls.sort, onChange: (sort) => setState({ sort }),
-            options: [{ value: "", label: "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
+            options: [{ value: "", label: importJob ? "Best fit" : "Default order" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
           { key: "field", label: "Column", ariaLabel: "Filter contacts by", value: controls.field, onChange: (field) => setState({ field, query: "", missing: "" }),
             options: [{ value: "", label: "No column filter" }, ...columns.map((column) => ({ value: column.key, label: column.label }))] },
         ],
@@ -333,8 +340,7 @@ function ContactsView() {
         </>,
       })
     )}>
-      <JobChanges />
-      <CallSuggestions kind="contact" className="mb-4" />
+      {importJob ? <LandedBanner jobId={importJob} object="contact" first={visibleRows[0]} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
       <AddRecordsDialog open={adding} onOpenChange={setAdding} object="contact" onAdded={() => setAdded((n) => n + 1)} />
 
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
@@ -343,7 +349,7 @@ function ContactsView() {
       {((controls.field && !field) || (controls.sort && !sort)) && (
         <p className="mb-2 text-xs text-muted-foreground">Account and AI columns filter and sort loaded contacts only. Load more to include more people.</p>
       )}
-      {listBlocks.chart(!changing && rows?.length && byRank ? <UniverseChart
+      {!importJob && listBlocks.chart(!changing && rows?.length && byRank ? <UniverseChart
         object="contact"
         view="orbit"
         title="People by seniority"
@@ -354,7 +360,7 @@ function ContactsView() {
       {changing || rows === null || (aiFields.length > 0 && answers === undefined) ? (
         read.kind === "failed" ? null : <LoadingRows />
       ) : rows.length === 0 ? (
-        <EmptyState icon={Users} title={state.q || request.column ? "No people match" : "No people yet"} description={state.q || request.column ? "Change your search or clear the filters to see everyone." : "Add someone by name, email or LinkedIn URL."} />
+        <EmptyState icon={Users} title={state.q || request.column ? "No people match" : importJob ? "No one from this import to list" : "No people yet"} description={importJob && !state.q && !request.column ? "They may have been removed since, or belong to someone whose records you can't see." : state.q || request.column ? "Change your search or clear the filters to see everyone." : "Add someone by name, email or LinkedIn URL."} />
       ) : (
         <>
           <SelectionBar count={selectedRows.length} summary={`${visibleRows.length} shown · ${rows.length} loaded of ${total} people in search`} onClear={() => setSelected(new Set())}>

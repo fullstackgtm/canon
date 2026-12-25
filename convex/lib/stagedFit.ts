@@ -1,0 +1,36 @@
+/**
+ * Why a record a search found is in its review: each fact the CRM would get, beside whether it is what the search
+ * asked for. A source can answer with neighbours of what was asked, so a miss is shown rather than hidden. Pure and
+ * Node-free (the review page imports it).
+ */
+import { sameIndustry } from "../../modules/kernel/industries.ts";
+import { sizeBandOf } from "../../modules/kernel/dimensions.ts";
+import type { IcpSpec } from "../../modules/kernel/icpSpec.ts";
+import { isBuyer } from "./icpGates.ts";
+import { emptyExclude, specBuyer } from "./icps.ts";
+import { icpGeosToCountries, icpIndustryTerms } from "./researchPipeline.ts";
+
+/** `any`: the search didn't ask. `unknown`: it did, and the source didn't say. */
+export type Fit = "match" | "miss" | "unknown" | "any";
+export type StagedFacts = { title: string | null; industry: string | null; employees: number | null; country: string | null };
+export type StagedFit = Record<keyof StagedFacts, Fit>;
+
+/** Who a search with no level picked looks for: directors and above, as the search sentence says. */
+const BUYER_LEVELS = ["cxo", "vp", "head", "director"];
+
+/** A checker for one search; `null` (a run that kept no search) answers `any` for everything. */
+export function fitChecker(asked: Pick<IcpSpec, "market" | "persona"> | null): (facts: StagedFacts) => StagedFit {
+  if (!asked) return () => ({ title: "any", industry: "any", employees: "any", country: "any" });
+  const { market, persona } = asked;
+  const industries = [...market.industries, ...icpIndustryTerms(market.industries).flatMap((t) => t.names)];
+  const countries = new Set(icpGeosToCountries(market.countries));
+  const buyer = specBuyer({ market, persona, exclude: emptyExclude() }, BUYER_LEVELS);
+  const judge = <T>(asks: boolean, value: T | null, passes: (value: T) => boolean): Fit =>
+    !asks ? "any" : value === null || value === "" ? "unknown" : passes(value) ? "match" : "miss";
+  return (facts) => ({
+    title: judge(true, facts.title, (title) => isBuyer(title, buyer)),
+    industry: judge(industries.length > 0, facts.industry, (industry) => industries.some((i) => sameIndustry(i, industry))),
+    employees: judge(market.employeeBands.length > 0, facts.employees, (n) => market.employeeBands.includes(sizeBandOf(n))),
+    country: judge(countries.size > 0, facts.country, (country) => icpGeosToCountries([country]).some((c) => countries.has(c))),
+  });
+}

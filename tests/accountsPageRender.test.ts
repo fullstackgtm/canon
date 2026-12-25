@@ -39,9 +39,13 @@ function renderAccounts(query = "") {
     },
     "@/lib/list-filters": {
       useListFilters: (_list: string, _member: string | undefined, defaults: Record<string, string>) => [parseUrlState(new URLSearchParams(currentQuery), defaults), (patch: Record<string, string>) => { currentQuery = serializeUrlState(currentQuery, defaults, patch); }],
+      useVisitFilters: (_visit: string | null, defaults: Record<string, string>) => [defaults, empty],
       useDebouncedFilter: (value: string) => value,
       useTypedFilter: (value: string) => value,
     },
+    "@/components/icps/find-buyers": { buyerSearchHref: String, useBuyerSearch: () => ({}) },
+    "@/components/icps/suggested-icp": { SuggestedIcp: empty },
+    "@/components/imports/landed-banner": { LandedBanner: empty },
     "@/components/crm/signals-ui": {
       SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },
       HeatBadge: empty,

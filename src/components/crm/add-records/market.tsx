@@ -36,7 +36,7 @@ export function useReview(onStarted: () => void) {
   };
 }
 
-export function MarketView({ object, start, onStarted }: { object: "account" | "contact"; start: IcpSpec; onStarted: () => void }) {
+export function MarketView({ object, start, icpKey, onStarted }: { object: "account" | "contact"; start: IcpSpec; icpKey?: string; onStarted: () => void }) {
   const { busy, run, open } = useReview(onStarted);
   const [spec, setSpec] = useState(start);
   const [source, setSource] = useState("free");
@@ -67,10 +67,10 @@ export function MarketView({ object, start, onStarted }: { object: "account" | "
     setError("");
     if (unsupported) return;
     if (!provider) {
-      void run((client) => client.action(api.addRecords.startMarket, { market, persona, exclude }),
+      void run((client) => client.action(api.addRecords.startMarket, { market, persona, exclude, icpKey }),
         ({ jobId }) => open(jobId, "Searching. Review what it finds before anything is added."), fail);
     } else if (usable) {
-      void run((client) => client.action(api.paidRuns.start, { provider: provider.id, market, persona, capCredits: limit, confirmedCreditsPerRecord: provider.creditsPerRecord }),
+      void run((client) => client.action(api.paidRuns.start, { provider: provider.id, market, persona, capCredits: limit, confirmedCreditsPerRecord: provider.creditsPerRecord, icpKey }),
         ({ jobId }) => open(jobId, `${provider.label} is searching. Review what it finds before anything is added.`), fail);
     } else tryIt(provider.id);
   }

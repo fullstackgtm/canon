@@ -125,6 +125,8 @@ export const AccountsFilter = z.object({
   status: AccountStatus.optional(),
   ownerId: z.string().optional(),
   minFit: z.number().optional(),
+  /** Service 1.74.0+: only these rows. */
+  ids: z.array(z.string()).max(5000).optional(),
   /** Service 1.57.0+: fit strictly below this (0–1 in the app). */
   maxFit: z.number().optional(),
   q: z.string().optional(),
@@ -193,8 +195,11 @@ export type AccountsListResponse = { rows: AccountRow[]; nextCursor: string | nu
 const ContactColumn = z.enum(["fullName", "title", "email"]);
 export const ContactsListRequest = z.object({
   column: z.object({ field: ContactColumn, contains: z.string().max(500), missing: z.boolean() }).optional(),
-  sort: z.object({ field: ContactColumn, descending: z.boolean() }).optional(),
+  /** `accountFit` (service 1.74.0+): the fit of the contact's account. */
+  sort: z.object({ field: z.enum([...ContactColumn.options, "accountFit"]), descending: z.boolean() }).optional(),
   filter: z.object({
+    /** Service 1.74.0+: only these rows. */
+    ids: z.array(z.string()).max(5000).optional(),
     accountId: z.string().optional(), accountIds: z.array(z.string()).max(200).optional(), q: z.string().optional(),
     /** Service 1.29.0+ (CP14): only contacts the caller may see. */
     scope: z.object({ field: z.literal("ownerId"), owners: z.array(z.string()), unowned: z.boolean() }).optional(),
@@ -236,7 +241,8 @@ export const UpsertContactsRequest = z.object({
 });
 export type UpsertContactsRequest = z.infer<typeof UpsertContactsRequest>;
 /** `rejected`: the records that did not land, by index in the request (the service sends it; the fake may not). */
-export type UpsertResponse = { upserted: number; ids: string[]; created?: number; redirected?: boolean; rejected?: Array<{ index: number; reason: string }> };
+/** `ids`: the distinct rows the batch landed on; `landed`: the row of each accepted record, in order. */
+export type UpsertResponse = { upserted: number; ids: string[]; landed?: string[]; created?: number; redirected?: boolean; rejected?: Array<{ index: number; reason: string }> };
 
 export const PatchValue = z.union([z.string(), z.number(), z.null()]);
 export const EditRequest = z.object({

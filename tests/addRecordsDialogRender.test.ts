@@ -17,7 +17,7 @@ const selected = { key: "icps:chosen", name: "Chosen", active: true, isDefault: 
   exclude: { industries: ["banking"], countries: ["gb"], titles: ["Consultant"] },
 } };
 const defaultIcp = { ...selected, key: "icps:default", name: "Default", isDefault: true, spec: emptySpec() };
-const context = { canRun: true, configured: true, icps: [defaultIcp, selected], start: { icpId: defaultIcp.key, spec: defaultIcp.spec } };
+const context = { canRun: true, canChoose: true, configured: true, icps: [defaultIcp, selected], start: { icpId: defaultIcp.key, spec: defaultIcp.spec } };
 const source = { icps: [defaultIcp, selected] };
 const transpiled = ts.transpileModule(readFileSync(new URL("../src/components/crm/add-records-dialog.tsx", import.meta.url), "utf8"), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },

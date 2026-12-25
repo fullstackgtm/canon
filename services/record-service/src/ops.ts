@@ -69,6 +69,9 @@ export function legacyScopeSql(scope: { owners: readonly string[]; unowned: bool
   return scope.unowned ? `(${owned} OR ${owner} IS NULL)` : `coalesce(${owned}, FALSE)`;
 }
 
+/** Rows named by `$ids`, a JSON array: one parameter however many there are. */
+const IDS_SQL = `id IN (SELECT unnest(from_json($ids, '["VARCHAR"]')))`;
+
 export function whereFor(f: AccountFilter = {}): { sql: string; params: Params } {
   // A record deleted on the ledger leaves the register's lists, counts and facets (the recycle bin is the ledger's).
   const parts: string[] = [`deletedAt IS NULL`];
@@ -96,6 +99,7 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
   for (const [key, values] of Object.entries(f.traits ?? {})) parts.push(`${traitSql(key)} IN (${values.map(lit).join(",")})`);
   if (f.employeeMin !== undefined) (parts.push(`employees >= $emin`), (params.emin = f.employeeMin));
   if (f.employeeMax !== undefined) (parts.push(`employees <= $emax`), (params.emax = f.employeeMax));
+  if (f.ids) (parts.push(IDS_SQL), (params.ids = JSON.stringify(f.ids)));
   if (f.icpId) (parts.push(`list_contains(coalesce(icpIds, []::VARCHAR[]), $icp)`), (params.icp = f.icpId));
   for (const [slug, values] of Object.entries(f.custom ?? {})) parts.push(`${fieldSql(slug)} IN (${values.map((v) => lit(v === NONE ? v : v.toLowerCase())).join(",")})`);
   for (const c of f.criteria ?? []) parts.push(...accountSql(c, ""));
@@ -139,6 +143,7 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
   const offset = decodeCursor(body.cursor);
   const parts: string[] = [`deletedAt IS NULL`];
   const params: Params = {};
+  if (body.filter?.ids) (parts.push(IDS_SQL), (params.ids = JSON.stringify(body.filter.ids)));
   if (body.filter?.accountId) (parts.push(`accountId = $accountId`), (params.accountId = body.filter.accountId));
   if (body.filter?.accountIds) {
     const keys = body.filter.accountIds.map((id, i) => { params[`account${i}`] = id; return `$account${i}`; });
@@ -156,7 +161,8 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
     parts.push(`contains(lower(${column.field}), $needle)`);
     params.needle = column.contains.toLowerCase();
   }
-  const order = sort ? `lower(nullif(${sort.field}, '')) ${sort.descending ? "DESC" : "ASC"} NULLS LAST` : "updatedAt DESC";
+  const order = sort?.field === "accountFit" ? `(SELECT a.fit FROM accounts a WHERE a.id = contacts.accountId) ${sort.descending ? "DESC" : "ASC"} NULLS LAST, updatedAt DESC`
+    : sort ? `lower(nullif(${sort.field}, '')) ${sort.descending ? "DESC" : "ASC"} NULLS LAST` : "updatedAt DESC";
   const where = `WHERE ${parts.join(" AND ")}`;
   return ws.snapshot(async (c) => {
     const rows = await all(c, `SELECT ${CONTACT_COLS} FROM contacts ${where} ORDER BY ${order}, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
