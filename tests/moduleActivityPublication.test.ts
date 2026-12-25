@@ -432,7 +432,11 @@ test("cutover spans registered batches and stopped segments publish actual chang
   await h.drain();
   assert.equal(h.changes().length, 1);
   assert.equal(h.changes()[0].after.activity.subject, "Migrated one");
+  await h.db.insert("moduleCursors", { orgId: "org", moduleId: ID, watch: "watch", shard: 0, seq: 12 });
+  await h.call("adopt", {}, "moduleActivityPublications.ts");
   await h.call("cancelUpgrade", { moduleId: ID });
+  assert.equal(h.db.rows("moduleActivityCursors")[0].epoch, 2);
+  assert.equal(h.db.rows("moduleActivityCursors")[0].seq, 0);
   await h.drain();
   assert.equal(h.changes().length, 1);
   await h.call("setEnabled", { moduleId: ID, enabled: false });
@@ -448,6 +452,52 @@ test("cutover spans registered batches and stopped segments publish actual chang
   await h.drain();
   assert.equal(h.changes().filter((c) => c.before === null).length, 2);
   assert.equal(h.head().committedOrdinal, h.head().publishedOrdinal);
+});
+
+test("cancelling a disabled migration refreshes an existing baseline without starting the ledger", async () => {
+  const pending = { epoch: 2, version: "2.0.0", phase: "migrate", work: [{ collection: "standalone", mode: "migrate", call: "migrate" }], step: 0, done: 0, at: 1 };
+  const h = fixture([], pending, false);
+  await h.db.insert("moduleActivityCursors", { orgId: "org", moduleId: ID, packageId: "pkg", watch: "watch", epoch: 1, declarationHash: "old", seq: 17, ordinal: 6, error: null, nextLane: 0, at: 1 });
+  await h.call("cancelUpgrade", { moduleId: ID });
+  const [baseline] = h.db.rows("moduleActivityCursors");
+  assert.deepEqual([baseline.epoch, baseline.seq, baseline.ordinal], [2, 17, 6]);
+  assert.notEqual(baseline.declarationHash, "old");
+  assert.equal(h.db.rows("moduleCursors").length, 0);
+});
+
+test("adoption resumes a failed last page and stops scheduling after completion", async () => {
+  const h = fixture([], undefined, false);
+  for (let i = 1; i <= 50; i++) await h.db.insert("modulePackages", { ...h.pkg, _id: `pkg${i}`, orgId: `org${i}` });
+  await h.db.insert("moduleCursors", { orgId: "org50", moduleId: ID, watch: "watch", shard: 0, seq: 12 });
+  const adopt = () => h.call("adopt", { cursor: "999" }, "moduleActivityPublications.ts");
+  await adopt();
+  assert.equal(h.scheduled.filter((t) => t.ref.endsWith(".adopt")).length, 1);
+  h.fail((table) => { if (table === "moduleActivityCursors") throw new Error("interrupted"); });
+  await assert.rejects(adopt(), /interrupted/);
+  h.fail(null);
+  h.scheduled.length = 0;
+  await h.call("sweep", {}, "moduleJobs.ts");
+  assert.ok(h.scheduled.some((t) => t.ref.endsWith(".adopt")));
+  await h.call("adopt", {}, "moduleActivityPublications.ts");
+  assert.deepEqual(h.db.rows("moduleActivityCursors").map((c) => [c.orgId, c.seq]), [["org50", 0]]);
+  h.scheduled.length = 0;
+  await adopt();
+  await h.call("sweep", {}, "moduleJobs.ts");
+  assert.ok(!h.scheduled.some((t) => t.ref.endsWith(".adopt")));
+  assert.ok(h.scheduled.some((t) => t.ref.endsWith(".wake")));
+});
+
+test("a disabled legacy reinstall adopts the serving watch before a pending upgrade finishes", async () => {
+  const h = fixture([], undefined, false);
+  await h.db.patch("pkg", { status: "uninstalled" });
+  await h.db.insert("moduleCursors", { orgId: "org", moduleId: ID, watch: "watch", shard: 0, seq: 12 });
+  await h.call("adopt", {}, "moduleActivityPublications.ts");
+  assert.equal(h.db.rows("moduleActivityCursors").length, 0);
+  const next = manifest();
+  next.version = "1.0.1";
+  next.collections.standalone.indexes.byTitle = ["title"];
+  assert.equal(await h.call("storeModule", { moduleId: ID, source: { ...h.pkg.source, sha: "c".repeat(40) }, version: next.version, manifest: JSON.stringify(next), manifestHash: "pending" }), "upgrading");
+  assert.equal(h.db.rows("moduleActivityCursors")[0].seq, 0);
 });
 
 test("inactive adoption preserves disabled legacy origin while new and retyped activity watches snapshot stable heads", async () => {

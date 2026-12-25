@@ -467,6 +467,7 @@ export default defineSchema({
     // The one-minute sweep's walk over every workspace's installed modules (convex/moduleJobs.ts).
     .index("by_status", ["status"]),
 
+  moduleActivityAdoption: defineTable({ cursor: v.union(v.string(), v.null()) }),
   moduleActivityHeads: defineTable({
     orgId: v.id("organizations"), version: v.literal(1), committedOrdinal: v.number(), publishedOrdinal: v.number(),
     appendedSeq: v.number(), readableSeq: v.number(), pending: v.boolean(),

@@ -69,7 +69,7 @@ import { agentModeOf } from "../modules/kernel/machines.ts";
 import { reviewOf } from "../modules/kernel/reviews.ts";
 import { chunked, outputProblems, type AggregateReadValue, type CallOutput, type Intent, type ReadValue, type ReportReadValue } from "../modules/kernel/calls.ts";
 import { feedOf } from "./lib/connectors/registry";
-import { ensureActivityBaselines, ensureCursors, jobStatus, prefixStatus, type PrefixStatus } from "./lib/modules/jobs";
+import { adoptActivityBaselines, ensureActivityBaselines, ensureCursors, jobStatus, prefixStatus, type PrefixStatus } from "./lib/modules/jobs";
 import { csvImportShape } from "../modules/kernel/csvImport.ts";
 import { choiceDescriptions, choiceLabels, coreOf, filesIn, humanName, isRecordRef, jsonSchema, RECORD_REFS, literalChoices, refsIn, widgetOf, REF_TARGETS, type FieldSpec, type RecordRefTo, type RefTo, type Scalar, type ValidatorJSON, type Widget } from "../modules/kernel/schema.ts";
 import { MODULE_EXAMPLES } from "../modules/examples/_examples.generated.ts";
@@ -3090,6 +3090,7 @@ export async function applyModule(ctx: MutationCtx, orgId: Id<"organizations">, 
       return "installed";
     }
     // The next manifest waits in a document of its own: with the serving one, it wouldn't fit in the row.
+    if (reinstalled) await adoptActivityBaselines(ctx, row, from);
     await storePendingManifest(ctx, row, { manifest: args.manifest, manifestHash: args.manifestHash });
     await capturePackageState(ctx, source, () => ctx.db.patch(row._id, {
       ...(row.status === "installed" ? {} : { status: "installed" as const }),
@@ -3275,7 +3276,9 @@ export const cancelUpgrade = mutation({
     await capturePackageState(ctx, source, async () => null);
     if (row.pending.bundleStorageId && row.pending.bundleStorageId !== row.bundleStorageId) await ctx.storage.delete(row.pending.bundleStorageId);
     // Docs it migrated carry its epoch: the next upgrade takes a later one.
-    await capturePackageState(ctx, source, () => ctx.db.patch(row._id, { pending: undefined, ...(migrates(pending.work) ? { epoch: pending.epoch } : {}) }));
+    const migrated = migrates(pending.work);
+    await capturePackageState(ctx, source, () => ctx.db.patch(row._id, { pending: undefined, ...(migrated ? { epoch: pending.epoch } : {}) }));
+    if (migrated) await adoptActivityBaselines(ctx, { ...row, epoch: pending.epoch }, manifestOf(row));
     await storePendingManifest(ctx, row, null);
     return null;
   }),

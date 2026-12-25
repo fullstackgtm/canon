@@ -69,6 +69,7 @@ export const ARCHIVE_TABLES = {
   moduleDrafts: local("unpublished module code, which no archive carries"),
   // A private module's bundle must never leave in an archive; no module's code installs from one.
   modulePackages: withCode("by_orgId_and_moduleId"),
+  moduleActivityAdoption: global("one cursor for the deployment"),
   moduleActivityHeads: local(),
   moduleActivityPublications: derived("publishing each installed module's activity again from moduleDocs"),
   moduleActivityDescriptors: derived("publishing each installed module's activity again from moduleDocs"),
