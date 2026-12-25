@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { DealSearch } from "../convex/lib/dealSearch.ts";
 import { readDealOverview, type DealOverviewInput } from "../convex/lib/dealOverview.ts";
 import { compileListRequest, listFilterPredicate, type ListFilter, type ListRow } from "../convex/lib/objects/listSpec.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { aggregateRowsInMemory, compileAggregateRequest } from "../convex/lib/objects/reportSpec.ts";
-import { DEAL_FILTER_DEFAULTS, dealListFilter, dealListSort, dealStageText, isDefaultDealFilter, NO_OWNER, type DealSearch } from "../src/lib/deal-filter.ts";
+import { DEAL_FILTER_DEFAULTS, dealListFilter, dealListSort, dealStageText, isDefaultDealFilter, NO_OWNER } from "../src/lib/deal-filter.ts";
 import { parseUrlState, serializeUrlState } from "../src/lib/url-state-core.ts";
 
 const def = resolveObjectDef(STANDARD_OBJECTS.deal);

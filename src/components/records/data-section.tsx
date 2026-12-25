@@ -129,7 +129,7 @@ export function DataResult({ kind, query: q, answer, compact = false }: { kind: 
     const currency = dealMoney({ amount: 0, currency: row.values.currency })?.currency ?? money.currency;
     return formatValue(f as FieldDescription, value as CellValue, undefined, { ...money, currency });
   };
-  const link = (row: ListResponse["rows"][number]) => "unlinked" in answer && answer.unlinked?.includes(row.id) ? <span>{row.title}</span> : <span className="inline-flex items-center gap-1"><RecordLink object={q.object} id={row.id} className={compact ? "whitespace-normal [overflow-wrap:anywhere] hover:underline" : "hover:underline"}>{row.title}</RecordLink>{!compact && <RecordQuickView object={q.object} id={row.id} label={row.title} />}</span>;
+  const link = (row: ListResponse["rows"][number]) => "unlinked" in answer && answer.unlinked?.includes(row.id) ? <span>{row.title}</span> : <span className="inline-flex items-center gap-1"><RecordLink object={q.object} id={row.id} recordName={row.title} className={compact ? "whitespace-normal [overflow-wrap:anywhere] hover:underline" : "hover:underline"}>{row.title}</RecordLink>{!compact && <RecordQuickView object={q.object} id={row.id} label={row.title} />}</span>;
   if (kind === "list") return <ul className="divide-y divide-border">{answer.rows.rows.map((row) => <li key={row.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2 record-value">{link(row)}<span className="break-words text-muted-foreground">{q.columns.filter((c) => c !== "recordTitle").map((c) => cell(row, c)).join(" · ")}</span></li>)}</ul>;
   const columns = q.columns.filter((column) => column !== "recordTitle");
   const labelClass = cn("record-label", compact && "px-1.5");

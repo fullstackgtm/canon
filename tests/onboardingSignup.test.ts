@@ -232,9 +232,10 @@ test("only the verified account can open or claim a hosted invitation", async ()
     let signedIn = true;
     const router = { replace: (href: string) => actions.push(href) };
     const claim = async ({ existingWorkspace }: { existingWorkspace?: boolean }) => {
-      actions.push(existingWorkspace ? "claim existing" : "claim");
+      actions.push(existingWorkspace === undefined ? "claim" : existingWorkspace ? "claim existing" : "claim new");
       return { redirect: landing };
     };
+    const create = async () => { actions.push("create"); return "new"; };
     const stubs: Record<string, unknown> = {
       "next/navigation": {
         useParams: () => ({ token }),
@@ -257,10 +258,6 @@ test("only the verified account can open or claim a hosted invitation", async ()
         useOrganizationList: () => ({
           isLoaded: true,
           userMemberships: { data: orgId ? [{ organization: { id: orgId, name: "Mine" } }] : [] },
-          createOrganization: () => {
-            actions.push("create");
-            return { id: "new" };
-          },
           setActive: () => actions.push("activate"),
         }),
         useClerk: () => {
@@ -275,6 +272,7 @@ test("only the verified account can open or claim a hosted invitation", async ()
       },
       "convex/react": {
         useMutation: () => claim,
+        useAction: () => create,
         useQuery: (key: string) =>
           key === "get" ? { invited: true, claimed, status: "ready" }
             : allowed === "pending" ? undefined : allowed,
@@ -297,7 +295,7 @@ test("only the verified account can open or claim a hosted invitation", async ()
     const render = () => act(async () => root.render(createElement(compiled.exports.default)));
     try {
       await render();
-      if (allowed === true && !claimed && orgId && !search) await act(async () => { element.querySelector("button")?.click(); });
+      if (allowed === true && !claimed && orgId && !search.includes("existing=")) await act(async () => { element.querySelector("button")?.click(); });
       if (allowed === false || (claimed && !orgId)) {
         assert.ok(element.querySelector(`a[href="/start/${token}"]`));
         await act(async () => { element.querySelector("button")?.click(); });
@@ -314,14 +312,17 @@ test("only the verified account can open or claim a hosted invitation", async ()
   }
   for (const claimed of [false, true]) {
     assert.deepEqual(await visit({ claimed }), [back]);
-    assert.deepEqual(await visit({ claimed, allowed: true, search: "?workspace=org" }), ["claim", landing]);
+    assert.deepEqual(await visit({ claimed, allowed: true, search: "?workspace=org&existing=0" }), ["claim new", landing]);
   }
   assert.deepEqual(await visit({ allowed: true, search: "?workspace=org&existing=1" }), ["claim existing", landing]);
   // A shared workspace never receives the research without being chosen.
-  assert.deepEqual(await visit({ allowed: true }), ["create", "?workspace=new", "activate"]);
-  // A new person is never asked: their workspace is created and marked, and the page it remounts as claims.
-  assert.deepEqual(await visit({ allowed: true, orgId: null }), ["create", "?workspace=new", "activate"]);
-  assert.deepEqual(await visit({ allowed: true, orgId: "new", search: "?workspace=new" }), ["claim", landing]);
+  const opened = ["create", "?workspace=new&existing=0", "activate"];
+  assert.deepEqual(await visit({ allowed: true }), opened);
+  // Nor does one an older version of the page left in the URL, which didn't say if it was new.
+  assert.deepEqual(await visit({ allowed: true, search: "?workspace=org" }), opened);
+  // A new person is never asked: their workspace is created, and the page it remounts as claims.
+  assert.deepEqual(await visit({ allowed: true, orgId: null }), opened);
+  assert.deepEqual(await visit({ allowed: true, orgId: "new", search: "?workspace=new&existing=0" }), ["claim new", landing]);
   assert.deepEqual(await visit({ claimed: true, allowed: "pending" }), []);
   assert.deepEqual(await visit({ claimed: true, allowed: true, orgId: null }), []);
   for (const mode of ["convex", "local"])

@@ -17,14 +17,14 @@ import { overlaid, streamOf, type HotRow } from "./hot-overlay";
 import { useHeldRemovals } from "./use-related-changes";
 import { useVisibleRefresh } from "./use-visible-refresh";
 import { getErrorMessage } from "@/lib/utils";
-import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords, type ActionCache } from "@/lib/action-cache";
+import { actionCacheFor, actionKey, takeHanded, viewerHasUnrestrictedRecords, type ActionCache, type HandedRead } from "@/lib/action-cache";
 
 export type ListedObject = "account" | "contact" | "deal" | "lead" | "task" | "note" | "call" | "meeting" | "offering" | "product" | "lineItem";
 export type Save = { shard: number; seq: number };
 
 /** Non-deal lists use one live read. `objects.hotRows` accepts at most 100 IDs. */
 const OVERLAY_MAX = 100;
-const PAGE = 50;
+export const PAGE = 50;
 /** How long to wait for the projector to pass a save before showing the list anyway. */
 const CATCH_UP_MS = 4000;
 const CATCH_UP_POLL_MS = 150;
@@ -65,6 +65,8 @@ function seededList(cache: ActionCache, key: string | null, cacheable: boolean, 
 }
 
 type ListPage = FunctionReturnType<typeof api.objects.list>;
+/** How a handed-over first page (`opts.first`) names the query it answers. */
+export const listQueryKey = (query: ListQuery) => JSON.stringify(query);
 
 /** Each keyset read has its own snapshot. A deal moving above an earlier
  * cursor can disappear from a mixed read, even when the last page is full.
@@ -177,6 +179,8 @@ export function useObjectList(
     onStale?: () => void;
     /** Saves a new query's first read must pass (a board column's pending moves). */
     pastSaves?: readonly Save[];
+    /** A first page that came with another read, taken in place of the first read of its query (`listQueryKey`). */
+    first?: HandedRead<ListPage> | null;
     /**
      * Poll the first page every 30 s while the tab is visible (default true).
      * Off for always-mounted widgets such as the sidebar's due-task badge:
@@ -204,10 +208,12 @@ export function useObjectList(
   const appending = useRef<symbol | null>(null);
   const latest = useRef({ key, query, pages, cacheable });
   const pastSaves = useRef(opts.pastSaves);
+  const first = useRef(opts.first);
   const onStale = useRef(opts.onStale);
   useLayoutEffect(() => {
     latest.current = { key, query, pages, cacheable };
     pastSaves.current = opts.pastSaves;
+    first.current = opts.first;
     onStale.current = opts.onStale;
     return () => { latest.current = { key: null, query: null, pages: null, cacheable: false }; };
   });
@@ -217,7 +223,7 @@ export function useObjectList(
     return client.action(api.objects.list, { object, filter, ...(related?.length ? { related } : {}), ...(sort ? { sort } : {}), ...(deleted ? { deleted } : {}), ...(cursor ? { cursor, limit: PAGE } : { limit: limit ?? PAGE }) });
   }, []);
 
-  const reload = useCallback(async (saves: readonly Save[] = []) => {
+  const reload = useCallback(async (saves: readonly Save[] = [], handed?: HandedRead<ListPage>) => {
     const { key: k, query: q } = latest.current;
     if (!k || !q || !session.isActive()) return;
     const mine = ++generation.current;
@@ -235,7 +241,14 @@ export function useObjectList(
     const started = Date.now();
     let at = performance.now();
     const valid = () => session.isActive() && mine === generation.current && latest.current.key === k;
+    let given = handed;
     const fetch = (client: ViewerClient, cursor?: string) => {
+      if (!cursor && given) {
+        const { value } = given;
+        at = given.at;
+        given = undefined;
+        return Promise.resolve(value);
+      }
       if (!cursor) at = performance.now();
       return fetchPage(client, q, cursor);
     };
@@ -291,14 +304,15 @@ export function useObjectList(
   }, [session, fetchPage]);
 
   useEffect(() => {
-    void reload(pastSaves.current ?? []);
+    const q = latest.current.query;
+    void reload(pastSaves.current ?? [], q ? takeHanded(first.current, listQueryKey(q), actionCacheFor(session)) : undefined);
     // Unmounting, or moving to another query, abandons any reload still polling.
     return () => {
       // A counter, not a DOM node: bumping its latest value is the point.
       // eslint-disable-next-line react-hooks/exhaustive-deps
       generation.current++;
     };
-  }, [key, reload]);
+  }, [key, reload, session]);
 
   const checks = useLiveDeals(isDealList ? pages : null, scope);
   const loadingMore = fetchingMore || checks.pending;

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
+import { ConvexError } from "convex/values";
+import { useAction, useMutation, useQuery } from "convex/react";
 import { useAuthState } from "@/components/crm/use-auth-state";
 import {
-  CreateOrganization,
   OrganizationList,
   useAuth,
   useClerk,
@@ -40,19 +40,31 @@ function SwitchAccount({ token }: { token: string }) {
   );
 }
 
-/** Switching workspace remounts this page (HostedProvider), so the choice is kept in the URL. */
-const chosenWorkspace = () => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("workspace");
+/**
+ * Switching workspace remounts this page (HostedProvider), so the choice is kept in the URL. A link without `existing`
+ * is from an older version of this page that didn't say which kind it was, so the person is asked again.
+ */
+function chosenWorkspace() {
+  const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const id = params.get("workspace"), existing = params.get("existing");
+  return id && existing ? { id, existing: existing === "1" } : null;
+}
 function chooseWorkspace(id: string, existing: boolean) {
-  window.history.replaceState(null, "", `?workspace=${encodeURIComponent(id)}${existing ? "&existing=1" : ""}`);
+  window.history.replaceState(null, "", `?workspace=${encodeURIComponent(id)}&existing=${existing ? 1 : 0}`);
 }
 
+const openingError = (cause: unknown) =>
+  cause instanceof ConvexError ? getErrorMessage(cause) : "Could not open your workspace. Reload this page to try again.";
+
 function WorkspaceProvisioner({
+  token,
   name,
   returnPath,
   claimed,
   onReady,
   onError,
 }: {
+  token: string;
   name: string;
   returnPath: string;
   claimed: boolean;
@@ -60,20 +72,28 @@ function WorkspaceProvisioner({
   onError: (message: string) => void;
 }) {
   const { orgId } = useAuth();
-  const { isLoaded, createOrganization, setActive, userMemberships } =
+  const { isLoaded, setActive, userMemberships } =
     useOrganizationList({ userMemberships: { infinite: true } });
+  const { user } = useClerk();
+  const createForResearch = useAction(api.researchSessions.createWorkspace);
   const started = useRef(false);
-  const [failed, setFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   // A claim is permanent, so someone who already has a workspace says where the research goes.
   const mustChoose =
     !claimed && !creating && (Boolean(orgId) || (userMemberships.data?.length ?? 0) > 0);
 
+  /** The server creates and remembers it, so an interrupted claim can still set it up. Clerk here then has to hear of it. */
+  const createWorkspace = useCallback(async () => {
+    const id = await createForResearch({ token });
+    await user?.reload();
+    return id;
+  }, [createForResearch, token, user]);
+
   useEffect(() => {
     if (!isLoaded) return;
     if (mustChoose) {
-      if (orgId && chosenWorkspace() === orgId) onReady(true);
+      if (orgId && chosenWorkspace()?.id === orgId) onReady(true);
       return;
     }
     if (orgId) {
@@ -94,21 +114,19 @@ function WorkspaceProvisioner({
         return;
       }
       if (!existing) setCreating(true);
-      const organization = existing ?? (await createOrganization({ name }));
-      chooseWorkspace(organization.id, Boolean(existing));
-      await setActive({ organization: organization.id });
-    })().catch(() => {
-      if (claimed) onError("Could not open the workspace that claimed this research.");
-      else setFailed(true);
+      const id = existing?.id ?? (await createWorkspace());
+      chooseWorkspace(id, Boolean(existing));
+      await setActive({ organization: id });
+    })().catch((cause) => {
+      onError(claimed ? "Could not open the workspace that claimed this research." : openingError(cause));
     });
   }, [
     isLoaded,
     orgId,
     userMemberships.isLoading,
     userMemberships.data,
-    createOrganization,
+    createWorkspace,
     setActive,
-    name,
     claimed,
     mustChoose,
     onReady,
@@ -122,12 +140,12 @@ function WorkspaceProvisioner({
       chooseWorkspace(id, existing);
       if (id === orgId) onReady(true);
       else await setActive!({ organization: id });
-    } catch {
-      onError("Could not open that workspace. Reload this page to try again.");
+    } catch (cause) {
+      onError(openingError(cause));
     }
   }
 
-  if (isLoaded && mustChoose && orgId && chosenWorkspace() === orgId) return null;
+  if (isLoaded && mustChoose && orgId && chosenWorkspace()?.id === orgId) return null;
   if (isLoaded && mustChoose)
     return (
       <div className="w-full space-y-3 text-sm">
@@ -136,7 +154,7 @@ function WorkspaceProvisioner({
           type="button"
           disabled={busy}
           className="block w-full border border-border px-4 py-3 text-left"
-          onClick={() => void open(async () => (await createOrganization({ name })).id, false)}
+          onClick={() => void open(createWorkspace, false)}
         >
           A new workspace for {name}
         </button>
@@ -168,12 +186,7 @@ function WorkspaceProvisioner({
       />
     );
 
-  return failed && !claimed ? (
-    <CreateOrganization
-      afterCreateOrganizationUrl={returnPath}
-      skipInvitationScreen
-    />
-  ) : null;
+  return null;
 }
 
 export default function ClaimPage() {
@@ -208,8 +221,8 @@ export default function ClaimPage() {
       if (cancelled) return;
       attempts.current += 1;
       try {
-        const existing = CLERK_HOSTED && new URLSearchParams(window.location.search).get("existing") === "1";
-        const result = await claim(existing ? { token, existingWorkspace: true } : { token });
+        const choice = CLERK_HOSTED ? chosenWorkspace() : null;
+        const result = await claim(choice ? { token, existingWorkspace: choice.existing } : { token });
         if (cancelled) return;
         router.replace(result.redirect);
       } catch (cause) {
@@ -352,6 +365,7 @@ export default function ClaimPage() {
           {CLERK_HOSTED && ready && (
             <div className="mt-8 flex justify-center text-left">
               <WorkspaceProvisioner
+                token={token}
                 name={session.companyFinding?.name || session.domain}
                 returnPath={`/start/${token}/claim`}
                 claimed={session.claimed}

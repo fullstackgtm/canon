@@ -397,14 +397,14 @@ function ContactsView() {
                     </td>
                     <td className="px-3 py-2 record-name">
                       <div className="flex min-w-0 items-center gap-1">
-                        <RecordLink object="contact" id={c.id} className="min-w-0 hover:underline">{c.fullName}</RecordLink>
+                        <RecordLink object="contact" id={c.id} recordName={c.fullName} className="min-w-0 hover:underline">{c.fullName}</RecordLink>
                         <RecordQuickView object="contact" id={c.id} label={c.fullName} />
                       </div>
                     </td>
                     <td className="px-3 py-2">{c.title ?? "—"}</td>
                     <td className="px-3 py-2">
                       {c.accountId ? (
-                        <RecordLink className="hover:underline" object="account" id={c.accountId}>
+                        <RecordLink className="hover:underline" object="account" id={c.accountId} recordName={names[c.accountId]}>
                           {names[c.accountId] ?? c.accountId}
                         </RecordLink>
                       ) : (

@@ -1,3 +1,4 @@
+import { dealSearchFilter, type DealSearch } from "../../convex/lib/dealSearch.ts";
 import type { ListFilter, ListSort } from "../../convex/lib/objects/listSpec.ts";
 
 export type DealStatus = "open" | "won" | "lost";
@@ -37,15 +38,12 @@ export const NO_OWNER = "none";
 /** What the page filters by, as it stands in the URL; `status` is the one in force (a role may not see outcomes). */
 export type DealListState = { status: string; owner: string; type: string; pipeline: string; stage: string; from: string; to: string };
 type StageChoice = { value: string; label: string; pipeline: string };
-/** A search with the accounts it matched (deals.accountMatches). */
-export type DealSearch = { q: string; companyIds: readonly string[]; dealIds: readonly string[] };
 
 const STATUS_FILTER: Record<string, ListFilter[]> = {
   open: [{ field: "isClosed", op: "eq", value: false }],
   won: [{ field: "isClosed", op: "eq", value: true }, { field: "isWon", op: "eq", value: true }],
   lost: [{ field: "isClosed", op: "eq", value: true }, { field: "isWon", op: "eq", value: false }],
 };
-const ANY_MATCH = 1;
 
 /**
  * The page's filters as the record service takes them. A field the reader's role hides (`visible`) is left out, so a
@@ -65,12 +63,7 @@ export function dealListFilter(state: DealListState, search: DealSearch, stages:
     if (state.from) out.push({ field: "closeDate", op: "gte", value: state.from });
     if (state.to) out.push({ field: "closeDate", op: "lte", value: state.to });
   }
-  if (search.q) {
-    out.push({ field: "name", op: "contains", value: search.q, anyGroup: ANY_MATCH });
-    if (search.companyIds.length && visible("companyId")) out.push({ field: "companyId", op: "in", value: [...search.companyIds], anyGroup: ANY_MATCH });
-    if (search.dealIds.length) out.push({ field: "id", op: "in", value: [...search.dealIds], anyGroup: ANY_MATCH });
-  }
-  return out;
+  return [...out, ...dealSearchFilter(visible("companyId") ? search : { ...search, companyIds: [] })];
 }
 
 /** The columns a header sorts by: the ones the record service orders as the page shows them. */

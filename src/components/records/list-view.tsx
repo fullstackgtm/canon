@@ -605,7 +605,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       )}
       <td className="max-w-xs px-3 py-2 record-name">
         <div className="flex min-w-0 items-center gap-1">
-          <RecordLink object={object} id={row.id} className="min-w-0 truncate hover:underline">
+          <RecordLink object={object} id={row.id} recordName={row.title} className="min-w-0 truncate hover:underline">
             {row.title || "Untitled"}
           </RecordLink>
           <RecordQuickView object={object} id={row.id} label={row.title || "Untitled"} />

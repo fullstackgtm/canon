@@ -74,6 +74,20 @@ export class ActionCache {
   }
 }
 
+/** An answer that came along with another read (deals.search), for the read of `key` it saves. */
+export type HandedRead<T> = { key: string; value: T; /** performance.now() and the cache's `begin` when it was asked for. */ at: number; token: number };
+const taken = new WeakSet<object>();
+
+/**
+ * `handed` in place of a read of `key`: once only, so a later refresh reads again, and never after a write since it
+ * was asked for, or once it is too old to draw.
+ */
+export function takeHanded<T>(handed: HandedRead<T> | null | undefined, key: string, cache: ActionCache): HandedRead<T> | undefined {
+  if (!handed || handed.key !== key || handed.token !== cache.begin() || performance.now() - handed.at > ACTION_CACHE_FRESH_MS || taken.has(handed)) return undefined;
+  taken.add(handed);
+  return handed;
+}
+
 /** What owns a cache: a viewer session, active until its viewer changes. */
 export type CacheOwner = { isActive(): boolean };
 

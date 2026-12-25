@@ -90,6 +90,7 @@ const NOT_A_CREDENTIAL: Record<string, string> = {
   "convex/operatorToolsActions.ts#issueBugDropToken": "Canon's operator tools",
   "convex/researchSessions.ts#get": "a public research link",
   "convex/researchSessions.ts#claimAccess": "matches a verified email to a waitlist invitation; saving it signs the member in (claim)",
+  "convex/researchSessions.ts#workspaceToCreate": "matches a verified email to a waitlist invitation, like claimAccess",
   "convex/researchSessions.ts#claimForUser": "a public research link, saved for a member claim already signed in",
   "convex/researchSessions.ts#updateOnboarding": "a public research link",
   "convex/researchSessions.ts#joinWaitlist": "a public research link",

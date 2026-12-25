@@ -106,11 +106,11 @@ function Row({ row, place, reload }: { row: StartAccount; place: number; reload:
       <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>
       <div className="min-w-0 space-y-1">
         <p className="break-words">
-          <RecordLink object="account" id={row.id} className="font-medium hover:underline">{row.name}</RecordLink>
+          <RecordLink object="account" id={row.id} recordName={row.name} className="font-medium hover:underline">{row.name}</RecordLink>
           <span className="text-muted-foreground"> · {row.domain}</span>
         </p>
         <p className="break-words">
-          {person ? <><RecordLink object="contact" id={person.id} className="hover:underline">{person.name}</RecordLink>{person.title && <span className="text-muted-foreground">, {person.title}</span>}</>
+          {person ? <><RecordLink object="contact" id={person.id} recordName={person.name} className="hover:underline">{person.name}</RecordLink>{person.title && <span className="text-muted-foreground">, {person.title}</span>}</>
             : <span className="text-muted-foreground">Nobody here yet. Open it to add someone.</span>}
         </p>
         {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}

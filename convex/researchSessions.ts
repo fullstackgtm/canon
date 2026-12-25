@@ -1,5 +1,6 @@
 import { pendingInvitation } from "./shell";
 import { can } from "./lib/capabilities";
+import { clerkPost } from "./lib/clerkPost";
 import { requireAuthBroker } from "./cliAuth";
 import { applyStartingPlan } from "./moduleDefaults";
 import { companyDomain } from "./lib/workspaceDomain";
@@ -7,7 +8,7 @@ import { mayDecide } from "./lib/recipeCaller";
 import { requireDecider } from "./recipes";
 import { rateLimitHit } from "./lib/rateLimit.ts";
 import { ConvexError, v } from "convex/values";
-import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { marketSegmentsValidator } from "./lib/segments/validator";
@@ -197,11 +198,12 @@ export const get = query({
   },
 });
 
-/**
- * Claim an anonymous session into the caller's org and copy its TAM into the
- * workspace. Idempotent for the same org (no second import); rejected when a
- * different org already claimed it.
- */
+/** Whether the caller is signed in with the verified email this research was opened to. */
+async function isInvited(ctx: QueryCtx, session: Doc<"researchSessions">) {
+  const identity = await ctx.auth.getUserIdentity();
+  return Boolean(session.invitedEmail && identity?.emailVerified && identity.email?.toLowerCase() === session.invitedEmail);
+}
+
 export const claimAccess = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
@@ -209,14 +211,7 @@ export const claimAccess = query({
       .query("researchSessions")
       .withIndex("by_token", (q) => q.eq("token", token))
       .first();
-    const identity = await ctx.auth.getUserIdentity();
-    return Boolean(
-      session &&
-        researchAvailable(session) &&
-        session.invitedEmail &&
-        identity?.emailVerified &&
-        identity.email?.toLowerCase() === session.invitedEmail,
-    );
+    return Boolean(session && researchAvailable(session) && await isInvited(ctx, session));
   },
 });
 
@@ -230,6 +225,57 @@ export const myInvitation = query({
   handler: pendingInvitation,
 });
 
+/** Who the new workspace is for and what to call it, once the caller may open one for this research. */
+export const workspaceToCreate = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const session = await ctx.db
+      .query("researchSessions")
+      .withIndex("by_token", (q) => q.eq("token", token))
+      .first();
+    const identity = await ctx.auth.getUserIdentity();
+    if (!session || !identity || session.claimedByOrgId || !researchAvailable(session) || !(await isInvited(ctx, session)) || await agentClientOf(ctx)) {
+      throw new ConvexError("This research can't open a workspace. Sign in with the verified email on your invitation.");
+    }
+    if ((session.createdWorkspaces?.length ?? 0) >= 5) throw new ConvexError("This research already opened several workspaces. Choose one of them.");
+    return { sessionId: session._id, name: (session.companyFinding?.name || session.domain).slice(0, 100), clerkUserId: identity.subject };
+  },
+});
+
+/** Called with Clerk's reply and again with its webhook (http.ts), whichever arrives. */
+export const recordCreatedWorkspace = internalMutation({
+  args: { sessionId: v.string(), workspace: v.string() },
+  handler: async (ctx, args) => {
+    const id = ctx.db.normalizeId("researchSessions", args.sessionId);
+    const session = id && await ctx.db.get(id);
+    if (!session || session.createdWorkspaces?.includes(args.workspace)) return;
+    await ctx.db.patch(session._id, { createdWorkspaces: [...(session.createdWorkspaces ?? []), args.workspace] });
+  },
+});
+
+/**
+ * Create the invited person's Clerk workspace for this research and remember it. It happens here, not in the browser,
+ * so a closed tab can't come between the two, and nobody can name a workspace the invitation didn't create. The
+ * workspace carries the research's id from the start, so Clerk's webhook records it if this never hears back.
+ */
+export const createWorkspace = action({
+  args: { token: v.string() },
+  returns: v.string(),
+  handler: async (ctx, args): Promise<string> => {
+    const target: { sessionId: Id<"researchSessions">; name: string; clerkUserId: string } = await ctx.runQuery(internal.researchSessions.workspaceToCreate, args);
+    const made = await clerkPost("/organizations", { name: target.name, created_by: target.clerkUserId, public_metadata: { researchSession: target.sessionId } });
+    if ("problem" in made) throw new ConvexError(`Could not create your workspace. ${made.problem}`);
+    await ctx.runMutation(internal.researchSessions.recordCreatedWorkspace, { sessionId: target.sessionId, workspace: made.id });
+    return made.id;
+  },
+});
+
+/**
+ * Claim an anonymous session into the caller's org and copy its TAM into the
+ * workspace. Idempotent for the same org (no second import); rejected when a
+ * different org already claimed it. The hosted claim page always says whether
+ * the person picked a workspace they already had.
+ */
 export const claim = mutation({
   args: { token: v.string(), existingWorkspace: v.optional(v.boolean()) },
   returns: v.object({ orgId: v.id("organizations"), redirect: v.string(), alreadyClaimed: v.boolean() }),
@@ -239,7 +285,7 @@ export const claim = mutation({
   },
 });
 
-export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: string, existingWorkspace = false) {
+export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: string, existingWorkspace?: boolean) {
   const session = await ctx.db
     .query("researchSessions")
     .withIndex("by_token", (q) => q.eq("token", token))
@@ -255,8 +301,7 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   const redirect = plan.landing || claimRedirect(session.segments);
   if (decision.kind === "already_claimed_by_you") return { orgId: user.orgId, redirect, alreadyClaimed: true };
 
-  const identity = await ctx.auth.getUserIdentity();
-  if (!session.invitedEmail || !identity?.emailVerified || identity.email?.toLowerCase() !== session.invitedEmail || await agentClientOf(ctx)) {
+  if (!(await isInvited(ctx, session)) || await agentClientOf(ctx)) {
     throw new ConvexError("This research is saved for the waitlist. An invitation for your verified email is required.");
   }
   if (!can(user, "imports.run") || !can(user, "strategy.edit")) {
@@ -265,8 +310,16 @@ export async function claimForUser(ctx: MutationCtx, user: Doc<"users">, token: 
   const access = await accessFor(ctx, user);
   refuseNarrowed(access, "adding signup research");
   const now = Date.now();
-  const org = existingWorkspace ? null : await ctx.db.get(user.orgId);
-  const newWorkspace = org !== null && org.createdAt >= session.createdAt;
+  const org = await ctx.db.get(user.orgId);
+  const sinceResearch = org !== null && org.createdAt >= session.createdAt;
+  // A Clerk workspace gets setup only when this invitation created it. Self-hosted and local workspaces have only their date.
+  const clerkId = org?.clerkOrgId?.startsWith("org_") ? org.clerkOrgId : null;
+  const created = clerkId ? session.createdWorkspaces?.includes(clerkId) ?? false : !existingWorkspace;
+  if (clerkId && sinceResearch && !created && existingWorkspace === undefined) {
+    // A claim page from before createdWorkspaces can't say which kind this is, and a claim is permanent.
+    throw new ConvexError("This page is out of date. Reload it, then choose where the research goes.");
+  }
+  const newWorkspace = sinceResearch && created;
   if (newWorkspace && !org.startingPlan && mayDecide({ user, agent: await agentClientOf(ctx) })) {
     await requireDecider(ctx);
     await ctx.db.patch(org._id, { startingPlan: plan });
