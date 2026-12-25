@@ -11,7 +11,7 @@ import { ACTIVITY_LABELS } from "../../../recipes/recordActivity";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry";
 import { Button } from "@/components/ui/button";
 import { viewerToast } from "@/lib/viewer-toast";
-import { tomorrow } from "@/lib/my-tasks";
+import { localDay, tomorrow } from "@/lib/my-tasks";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { btn } from "@/components/records/record-parts";
 import { announceRecordsSaved, dispatchSaveEvent, useRecordDraft } from "@/components/records/record-context";
@@ -44,7 +44,7 @@ export const NEXT_STEPS = [{ kind: "task", label: "Follow up", disabled: false }
 /** What comes after a call brings the new-deal form with it, so it loads once a call is saved. */
 const AfterCall = dynamic(() => import("./what-next").then((m) => m.AfterCall), { ssr: false });
 
-type SavedCall = { outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }> };
+type SavedCall = { outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; /** The saved call and its day, when someone answered and there are notes to read. */ noted?: { callId: string; day: string } };
 
 /** What comes after a call just saved, here or by the dialer (what-next.tsx). */
 export function CallNext({ draftKey, onLogged, onDone, ...call }: SavedCall & { draftKey: string; onLogged?: (saved: Logged) => void; onDone: () => void }) {
@@ -174,7 +174,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
           if (kind === "call") {
             const { person, company } = callWho;
             const deal = about.find((t) => t.object === "deal")?.id;
-            setNext({ draftKey: `${prefix}:${r.streamId}`, outcome: call.draft.outcome || null, targets: about, about: { person: person && { id: person.id, name: person.name }, company, deal: deal ? { id: deal } : null } });
+            setNext({ draftKey: `${prefix}:${r.streamId}`, outcome: call.draft.outcome || null, targets: about, ...(values.outcome === "connected" && values.notes ? { noted: { callId: r.streamId, day: "callAt" in values ? call.draft.when.slice(0, 10) : localDay() } } : {}), about: { person: person && { id: person.id, name: person.name }, company, deal: deal ? { id: deal } : null } });
           }
           announceRecordsSaved(session, [save]);
           if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));

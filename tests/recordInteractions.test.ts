@@ -102,6 +102,7 @@ test("company and person field saves send the version they started from, and a s
       "./shape/shape-mode": { useShapeMode: ({ base }: { base: unknown }) => ({ page: base, provider: (children: React.ReactNode) => children }) },
       "@/components/customize/customize-mode": { useCustomizeEngaged: () => false },
       "./record-target": { recordHref, recordListOf },
+      "./record-context": { useRecordInspection: () => null, useRecordsSaved: noop },
       "./hot-overlay": { overlaid },
       "./pending-edits": pendingEdits,
       // Its queue is tests/recordEdits.test.ts; here each save goes out as the page hands it over.

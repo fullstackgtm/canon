@@ -52,6 +52,7 @@ import type * as callFacts from "../callFacts.js";
 import type * as callInsightActions from "../callInsightActions.js";
 import type * as callIntelligence from "../callIntelligence.js";
 import type * as callList from "../callList.js";
+import type * as callNotesActions from "../callNotesActions.js";
 import type * as callProviderActions from "../callProviderActions.js";
 import type * as callProviders from "../callProviders.js";
 import type * as callSuggestionActions from "../callSuggestionActions.js";
@@ -914,6 +915,7 @@ declare const fullApi: ApiFromModules<{
   callInsightActions: typeof callInsightActions;
   callIntelligence: typeof callIntelligence;
   callList: typeof callList;
+  callNotesActions: typeof callNotesActions;
   callProviderActions: typeof callProviderActions;
   callProviders: typeof callProviders;
   callSuggestionActions: typeof callSuggestionActions;

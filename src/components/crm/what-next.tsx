@@ -20,6 +20,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { useDealStages } from "./deal-stages";
 import { NewDeal } from "./new-deal";
+import { NotedChanges } from "./noted-changes";
 
 type Named = { id: string; name: string };
 /** Who it was with, and the deal it was about when that is known. */
@@ -75,32 +76,34 @@ const REACHED_NOBODY = new Set(["no_answer", "left_voicemail", "busy"]);
 /** Follow-ups due, listed after a call. */
 const DUE_LISTED = 5;
 
-/** The follow-ups due by today on the call's deal and person, or on its company when it had neither: the call may have been one of them. */
+/** The follow-ups due by today on the call's deal and person, or on its company when it had neither: the call may have been one of them. One about someone else is not. */
 function useDueTasks({ person, company, deal }: About) {
   const session = useViewerSession();
   const [due, setDue] = useState<readonly ListRow[] | null>(null);
-  const links = JSON.stringify(deal || person ? [...(deal ? [["dealId", deal.id]] : []), ...(person ? [["contactId", person.id]] : [])] : company ? [["accountId", company.id]] : []);
+  const withId = person?.id;
+  const links = JSON.stringify(deal || person ? [...(person ? [["contactId", person.id]] : []), ...(deal ? [["dealId", deal.id]] : [])] : company ? [["accountId", company.id]] : []);
   useEffect(() => {
     let live = true;
     void session.run(async (client) => {
+      // The person's own come first, so the deal's can't crowd out the one "Try again" would double.
       const pages = await Promise.all((JSON.parse(links) as Array<[string, string]>).map(([field, value]) => client.action(api.objects.list, {
         object: "task", sort: { field: "dueDate", dir: "asc" }, limit: DUE_LISTED, filter: [{ field, op: "eq", value }, { field: "status", op: "neq", value: "completed" },
           { field: "dueDate", op: "gte", value: overdueFrom(Date.now()) }, { field: "dueDate", op: "lte", value: localDay() }],
         // A role that can't read one of these has no follow-up to be shown.
       }).then((page) => page.rows, () => [])));
-      return [...new Map(pages.flat().map((r) => [r.id, r])).values()].slice(0, DUE_LISTED);
+      return [...new Map(pages.flat().map((r) => [r.id, r])).values()].filter((r) => !withId || !r.values.contactId || r.values.contactId === withId).slice(0, DUE_LISTED);
     }, (rows) => { if (live) setDue(rows); }, () => { if (live) setDue([]); });
     return () => { live = false; };
-  }, [session, links]);
+  }, [session, links, withId]);
   return { due, settle: (id: string) => setDue((held) => (held ?? []).filter((r) => r.id !== id)) };
 }
 
 /**
- * What comes after a call was saved: the follow-ups it may have settled, then the deal and `children` (a follow-up, the
- * next meeting), or for a call nobody answered, the day to try again. `onDone` takes it away; nothing here has to be answered.
+ * What comes after a call was saved: the follow-ups it may have settled, then the deal, `children` (a follow-up, the
+ * next meeting) and what its notes would change, or for a call nobody answered, the day to try again. `onDone` takes it away; nothing here has to be answered.
  */
-export function AfterCall({ outcome, about, targets, children, onDone }: {
-  outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; children: ReactNode; onDone: () => void;
+export function AfterCall({ outcome, about, targets, noted, children, onDone }: {
+  outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; noted?: { callId: string; day: string }; children: ReactNode; onDone: () => void;
 }) {
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
@@ -149,7 +152,9 @@ export function AfterCall({ outcome, about, targets, children, onDone }: {
 
   const day = (named: string) => <input type="date" required aria-label={named} min={localDay()} value={again} onChange={(e) => setAgain(e.target.value)} className="border border-border bg-background px-2 py-1 text-sm" />;
   const moves = missed && Boolean(task?.edit) && may("dueDate");
-  const adds = missed && due?.length === 0 && Boolean(task?.create) && may("dueDate");
+  // A follow-up on the deal that isn't about the person called is not when to try them again.
+  const theirs = (row: ListRow) => !person || row.values.contactId === person.id;
+  const adds = missed && due !== null && !due.some(theirs) && Boolean(task?.create) && may("dueDate");
   return (
     <section aria-label="What comes next" className="grid gap-2 border border-border bg-muted/30 p-3 text-sm" data-testid="after-call">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -157,24 +162,25 @@ export function AfterCall({ outcome, about, targets, children, onDone }: {
         <button type="button" className="view-action" disabled={busy} onClick={onDone}><Check className="size-3" /> Done</button>
       </div>
       {wrong && person && <p>That number is wrong. <RecordLink object="contact" id={person.id} className="underline">Open {person.name}</RecordLink> to change it.</p>}
-      {moves && due && due.length > 0 && <div className="flex flex-wrap items-center gap-2">Try again on {day("Try again on")}</div>}
+      {adds && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); tryAgain(); }}>
+        {day("Try again on")}
+        <button type="submit" className="view-action view-action-primary" disabled={busy}>Try again {again && dayOf(again)}</button>
+      </form>}
+      {moves && !adds && due && due.length > 0 && <div className="flex flex-wrap items-center gap-2">Try again on {day("Try again on")}</div>}
       {due?.map((row) => {
         const on = String(row.values.dueDate);
         return (
           <div key={row.id} className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 break-words">Follow-up due {on === localDay() ? "today" : dayOf(on)}: {row.title}</span>
             {moves && <button type="button" className="view-action view-action-primary" disabled={busy || again < localDay()} aria-label={`Move to ${again ? dayOf(again) : "that day"}: ${row.title}`}
-              onClick={() => change(row, { dueDate: again }, `Call again ${dayOf(again)}. It is on Home that day.`, due.length === 1 ? onDone : undefined)}>Move to {again ? dayOf(again) : "that day"}</button>}
+              onClick={() => change(row, { dueDate: again }, `Moved to ${dayOf(again)}`, due.length === 1 && theirs(row) ? onDone : undefined)}>Move to {again ? dayOf(again) : "that day"}</button>}
             {task?.edit && may("status") && <button type="button" className="view-action" disabled={busy} aria-label={`Mark done: ${row.title}`} onClick={() => change(row, { status: "completed" }, "Follow-up done")}>Mark done</button>}
           </div>
         );
       })}
-      {adds && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); tryAgain(); }}>
-        {day("Try again on")}
-        <button type="submit" className="view-action view-action-primary" disabled={busy}>Try again {again && dayOf(again)}</button>
-      </form>}
       {!missed && !wrong && (person || company || deal) && <DealNext {...about} />}
       {!missed && children}
+      {noted && <NotedChanges {...noted} />}
     </section>
   );
 }

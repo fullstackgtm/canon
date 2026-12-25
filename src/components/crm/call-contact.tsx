@@ -139,7 +139,7 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
         <div className="mt-3">
           <CallNext key={logged.callId} outcome={logged.outcome} draftKey={`dialer:${logged.callId}`} onDone={() => setLogged(null)}
             about={{ person: who.person, company: who.company, deal: who.dealId ? { id: who.dealId } : null }}
-            targets={who.targets.some((t) => t.id === contactId) ? who.targets : [{ object: "contact", id: contactId }]} />
+            targets={[{ object: "contact", id: contactId }, ...who.targets.filter((t) => t.id !== contactId)]} />
         </div>
       )}
 

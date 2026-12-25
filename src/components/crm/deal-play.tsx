@@ -142,7 +142,7 @@ function EditText({ value, placeholder, multiline, disabled, onSave, className }
 export type RecordRenderers = Pick<Renderers, Extract<RecordComponent | import("../../../recipes/data").DataComponent | "header", keyof Renderers>>;
 
 /** `page` is the workspace recipe's `deal.page` slot. Every section, the play's and the record's, shows in its order. */
-export function DealPlay({ streamId, amount, currency, team, page, record, relationsKey, onRoster }: { onRoster?: (roster: { companyId: string | null; domain: string | null; members: string }) => void; relationsKey?: string; streamId: string; amount: number | null; currency: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
+export function DealPlay({ streamId, amount, currency, closeDate, team, page, record, relationsKey, onRoster }: { onRoster?: (roster: { companyId: string | null; domain: string | null; members: string }) => void; relationsKey?: string; streamId: string; amount: number | null; currency: string | null; closeDate: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
   const session = useViewerSession();
   const [data, setData] = useState<ControlPlane | null | undefined>(undefined);
   const [failed, setFailed] = useState<string | null>(null);
@@ -192,7 +192,7 @@ export function DealPlay({ streamId, amount, currency, team, page, record, relat
   const recordOnly = <PageSections object="deal" page={page} stage={null} renderers={{ ...NO_PLAY, ...record }} />;
   if (failed) return <><div role="alert" className="mb-6 border border-destructive/50 bg-card p-4 text-sm text-destructive">The play couldn&apos;t load. {failed}</div>{recordOnly}</>;
   if (data === null) return recordOnly;
-  return <Plane data={{ ...data, deal: { ...data.deal, amount, currency } }} busy={busy} run={run} team={team} page={page} record={record} />;
+  return <Plane data={{ ...data, deal: { ...data.deal, amount, currency, closeDate } }} busy={busy} run={run} team={team} page={page} record={record} />;
 }
 
 type SectionProps = { data: ControlPlane; busy: boolean; run: Run; team: Team | undefined; page: PageSpec; propose: (p: Proposal) => Promise<void> };
