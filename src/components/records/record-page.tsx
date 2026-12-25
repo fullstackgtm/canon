@@ -18,14 +18,14 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FIELD_EDITOR, InlineField, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { DealFollowUp, DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
-import { DealPlay, NO_PLAY, type RecordRenderers } from "@/components/crm/deal-play";
+import { DealPlay, NO_PLAY, playPart, type RecordRenderers } from "@/components/crm/deal-play-frame";
 import type { PageSection, PageSpec } from "../../../recipes";
 import { offered } from "../../../recipes/actions";
 import { BASE_PAGES } from "../../../recipes/_basePages.generated";
 import { DEAL_FRAME, groupFields, isFieldsSection, sectionActions } from "../../../recipes/page";
 import { PageSections, type Inner } from "./page-sections";
 import { ConvertLeadDialog } from "./convert-lead";
-import { saveOf, saveProblem } from "./list-view";
+import { saveOf, saveProblem } from "./board-move";
 import { landed, useEditedRow } from "./record-edits";
 import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
@@ -140,6 +140,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
   // Just the deal page's own recipe (recipes.dealPage), not forOrg's catalogue of every recipe and point.
   const recipe = useQuery(api.recipeViews.dealPage, object === "deal" && !layout ? {} : "skip");
+  // The play's code starts downloading once the page is known to have one, while the record is still being read.
+  playPart.usePart(object === "deal" && !inDialog && Boolean(layout ? layout.hasPlays : recipe?.hasPlays));
   // Shape mode (prototype): an admin reshapes the deal page in words and judges it on this page.
   const custom = pageKind(object) === "custom";
   const customLayout = useQuery(api.recipeViews.workspacePage, custom && !layout ? { slug: object } : "skip");
@@ -294,13 +296,17 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const recordSections: Omit<RecordRenderers, keyof typeof import("../../../recipes/blocks").RECORD_PROPS> = {
     ...dataRenderers({ id, values: record.values }, desc.fields, "deal", { canEdit: writable, deleted, stage: typeof record.values.stage === "string" ? record.values.stage : "in" }),
     // A deal's header offers the archive and restore its recipe lists, in its order.
-    header: (section, { stage, loading }) => <>
-      {header(sectionActions(section).flatMap((a) => offered([a], "header", [a.runs], { canEdit: writable, canDelete: canArchive, deleted, ...(stage ? { stage } : {}) }, {}, "deal").map((o) =>
-        a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
-      {!loading && followUp(stage)}
-      {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
-      {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={refreshRelations} /></div>}
-    </>,
+    header: (section, { stage, loading }) => {
+      const drawn = <>
+        {header(sectionActions(section).flatMap((a) => offered([a], "header", [a.runs], { canEdit: writable, canDelete: canArchive, deleted, ...(stage ? { stage } : {}) }, {}, "deal").map((o) =>
+          a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
+        {!loading && followUp(stage)}
+        {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
+        {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={refreshRelations} /></div>}
+      </>;
+      // The play draws this header again when it arrives, so until then nothing in it can be typed in or started.
+      return loading ? <fieldset disabled className="contents">{drawn}</fieldset> : drawn;
+    },
     stageRail: (section) => typeof stage === "string" ? <DealPipelineRail stage={stage} title={section.title ?? "Stage rail"} collapsed={section.collapsed} /> : null,
     products: (section) => folded(section, "Products", <DealProducts deal={streamId} version={record.version} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={String(record.values.currency ?? "USD")} active={active && record.complete} canEditAmount={writable && !desc.readOnlyFields.includes("amount")} title={section.title ?? "Products"} />),
     splits: (section) => folded(section, "Credit splits", splitField ? (

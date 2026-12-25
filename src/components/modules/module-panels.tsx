@@ -4,7 +4,10 @@ import { Component, type ReactNode } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import { ModulePage } from "./module-page";
+import { LoadingRows } from "@/components/dashboard";
+import { lazyPart, PartFailed } from "@/lib/lazy-part";
+
+const pagePart = lazyPart(() => import("./module-page"));
 
 type PanelPage = "deal" | "company" | "person";
 
@@ -50,29 +53,42 @@ function ContributedPanels({ page, record, enabled = true, revision, renderSecti
     <>
       {renderSections?.(replaced)}
       {panels.length > 0 && <div className={`${renderSections ? "mt-6 " : ""}grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2`} aria-label="From modules">
-        {panels.map((p) => {
-          const recipe = p.replaces ? fallback?.(p.replaces) : undefined;
-          const frame = (body: ReactNode) => (
-            <section className="rounded-lg border border-border bg-card p-4">
-              <header className="mb-3 flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold">{p.title}</h2>
-                <span className="text-xs text-muted-foreground">
-                  From {p.moduleTitle}
-                  {p.link && (
-                    <> · <Link className="underline-offset-2 hover:underline" href={`/dashboard/m/${p.module}/${p.link.path.replaceAll("{$query.record}", encodeURIComponent(p.record))}`}>{p.link.label}</Link></>
-                  )}
-                </span>
-              </header>
-              {body}
-            </section>
-          );
-          return (
-            <PanelBoundary key={`${p.module}:${p.id}:${p.record}:${revision ?? ""}`} fallback={recipe}>
-              <ModulePage module={p.module} path={p.path.split("/")} query={{ record: p.record }} embedded host={page} fallback={recipe} frame={frame} />
-            </PanelBoundary>
-          );
-        })}
+        {panels.map((p) => (
+          <PanelBoundary key={`${p.module}:${p.id}:${p.record}:${revision ?? ""}`} fallback={p.replaces ? fallback?.(p.replaces) : undefined}>
+            <ContributedPanel page={page} panel={p} recipe={p.replaces ? fallback?.(p.replaces) : undefined} />
+          </PanelBoundary>
+        ))}
       </div>}
     </>
   );
+}
+
+type Panel = { module: string; moduleTitle: string; record: string; title: string; path: string; link: { path: string; label: string } | null };
+
+/**
+ * One panel. Its frame shows while the page's code and data load, with nothing in it to use yet, so what arrives
+ * replaces nothing a person has started; `recipe`, the section it stands in for, comes back only when it can't be drawn.
+ */
+function ContributedPanel({ page, panel: p, recipe }: { page: PanelPage; panel: Panel; recipe?: ReactNode }) {
+  const { part, failed } = pagePart.usePart(true);
+  const at = { module: p.module, path: p.path.split("/"), query: { record: p.record } };
+  // The page's own read (ModulePage makes the same one), asked for while its code downloads.
+  useQuery(api.modules.page, part ? "skip" : { ...at, limits: {} });
+  const frame = (body: ReactNode, usable = true) => (
+    <section className="rounded-lg border border-border bg-card p-4">
+      <header className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-sm font-semibold">{p.title}</h2>
+        <span className="text-xs text-muted-foreground">
+          From {p.moduleTitle}
+          {p.link && <> · {usable
+            ? <Link className="underline-offset-2 hover:underline" href={`/dashboard/m/${p.module}/${p.link.path.replaceAll("{$query.record}", encodeURIComponent(p.record))}`}>{p.link.label}</Link>
+            : p.link.label}</>}
+        </span>
+      </header>
+      {body}
+    </section>
+  );
+  if (failed) return recipe ?? frame(<PartFailed name={p.title} />);
+  const loading = frame(<div aria-busy="true"><LoadingRows count={4} /></div>, false);
+  return part ? <part.ModulePage {...at} embedded host={page} fallback={recipe} frame={frame} loading={loading} /> : loading;
 }

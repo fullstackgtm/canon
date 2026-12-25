@@ -10,7 +10,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { lineMoneyText, parseLineMoney, MAX_DEAL_LINES } from "../../../convex/lib/objects/lineItems";
 import { formatCurrency, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
-import { saveProblem } from "./list-view";
+import { saveProblem } from "./board-move";
 import { btn } from "./record-parts";
 
 type Draft = { key: string; id?: Id<"canonEntities">; version?: number; productId: string; quantity: string; unitPrice: string; totalPrice: string };

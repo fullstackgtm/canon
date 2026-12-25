@@ -43,14 +43,11 @@ import { useStartPreview } from "@/components/shell/preview-intent";
 import { columnText, fillPath, fiscalYearLabel, fiscalYearOf, formatValue, renderFilled, renderText, rowWhenHolds, valueAt, type Doc, type TextScope } from "../../../modules/kernel/text";
 import { arrange, choicesOf, queryFromState, stateFromQuery, total, totalText, type Kind, type Shown, type TableState } from "../../../modules/kernel/rows";
 import { FieldsEditor, FormEnvProvider, draftsFor, fromDraft, human, setField, withInherited, type Draft, type FormFieldInfo } from "./module-form";
-import { ModulePacing } from "./module-pacing";
-import { ModuleDashboards } from "./module-dashboards";
 import { FlowCanvas, FlowRows, type FlowNode, type FlowTone } from "@/components/flow/flow-canvas";
-import { ModuleChart, ModuleReport, ModuleTree, canonHref, canonRecordOf, type Palette, type ReportEnv, type RowsEnv } from "./module-report";
-import { ShareLinks } from "./share-links";
+import { canonHref, canonRecordOf } from "./canon-links";
+import type { Palette, ReportEnv, RowsEnv } from "./module-report";
 import { DateRangeInput } from "./date-range-input";
 import { CallContact } from "@/components/crm/call-contact";
-import { DialerConsole } from "@/components/crm/dialer-console";
 import { jsonQueryValue, parsePeopleFilter, peopleListHref } from "@/lib/people-list";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { listColumns } from "../../../convex/lib/objects/listSpec";
@@ -59,12 +56,12 @@ import { ModuleOutbox, SendPreview } from "./module-outbox";
 import { rowChoicesOf } from "../../../modules/kernel/rowChoices";
 import { parseDateRange } from "../../../modules/kernel/dateRange";
 import { ModuleProse } from "./module-prose";
-import { IcpViewer } from "@/components/icps/icp-viewer";
-import { ModuleSetMap } from "./module-set-map";
+import type { ModuleSetMap } from "./module-set-map";
 import { focusQuery, focusedKey } from "../../../modules/kernel/setMap";
 import { plainConvexMessage } from "../../lib/convexErrorText";
 import { copyText } from "@/lib/clipboard";
 import { useOrigin } from "@/hooks/use-origin";
+import { lazyPart, PartFailed } from "@/lib/lazy-part";
 
 type View = Exclude<NonNullable<FunctionReturnType<typeof api.modules.page>>, { upgrading: unknown }>;
 type Ready = View & { page: NonNullable<View["page"]> };
@@ -73,6 +70,53 @@ type FieldInfo = OpInfo["fields"][number];
 type TransitionInfo = Ready["machines"][string]["transitions"][string];
 /** The dialog of each review a transition can name (modules/kernel/reviews.ts), in place of the transition's own. */
 const REVIEW_DIALOGS: Record<TransitionReview, typeof SequenceLaunchReview> = { "sequence.variables.v1": SequenceLaunchReview };
+// What only some pages draw, downloaded once a page that names it has been read.
+const reports = lazyPart(() => import("./module-report"));
+const dashboards = lazyPart(() => import("./module-dashboards"));
+const pacing = lazyPart(() => import("./module-pacing"));
+const shareLinks = lazyPart(() => import("./share-links"));
+const dialer = lazyPart(() => import("@/components/crm/dialer-console"));
+const setMap = lazyPart(() => import("./module-set-map"));
+const icps = lazyPart(() => import("@/components/icps/icp-viewer"));
+function useWaiting(of: { usePart: (wanted: boolean) => { part: unknown; failed: boolean } }, wanted: boolean): boolean {
+  const { part, failed } = of.usePart(wanted);
+  return wanted && !part && !failed;
+}
+/**
+ * Whether the code of every component above that `view`'s page names is here, or has failed to come. The page waits for
+ * it as it waits for its data, so a report that arrives late never moves or redraws what a person is already using. One
+ * in a tab nobody has opened counts too.
+ */
+function usePartsReady(view: FunctionReturnType<typeof api.modules.page> | undefined): boolean {
+  const named = useMemo(() => {
+    const found = new Set<ComponentName | "phoneList">(), called = new Set<string>();
+    if (!view || !("page" in view) || !view.page) return found;
+    const { page, loads, calls } = view as Ready;
+    // The page's own components, and those the result of a call it runs draws when a row of it is opened.
+    const walk = (nodes: unknown) => void JSON.stringify(nodes, (key, n) => {
+      if (typeof n?.c === "string") found.add(n.c === "phone" && !("record" in n) ? "phoneList" : n.c);
+      if (key === "call" && typeof n === "string" && !called.has(n)) { called.add(n); walk(calls[n]?.result); }
+      return n;
+    });
+    walk([page.body, loads]);
+    return found;
+  }, [view]);
+  const onIcps = named.size > 0 && (view as Ready).module.id === "@canon/icps";
+  return ![
+    useWaiting(reports, named.has("report") || named.has("chart") || named.has("tree")),
+    useWaiting(dashboards, named.has("dashboards")),
+    useWaiting(pacing, named.has("pacing")),
+    useWaiting(shareLinks, named.has("shareLinks")),
+    useWaiting(dialer, named.has("phoneList")),
+    useWaiting(setMap, named.has("setMap")),
+    useWaiting(icps, onIcps),
+  ].includes(true);
+}
+/** A component whose code the page waited for, or what stands in its place when that didn't download. */
+function Later<T>({ of, name, children }: { of: ReturnType<typeof lazyPart<T>>; name: string; children: (part: T) => ReactNode }) {
+  const { part, failed } = of.usePart(false);
+  return part ? children(part) : failed ? <PartFailed name={name} /> : <LoadingRows count={4} />;
+}
 type OpRef = Extract<ActionRef, { op: string }>;
 type TransitionRef = Extract<ActionRef, { transition: string }>;
 type CallRef = Extract<ActionRef, { call: string }>;
@@ -132,7 +176,8 @@ function useHovered(store: HoverStore, param: string): string | null {
 }
 /** A set map that follows the hovered row of its selection parameter. */
 function HoveredSetMap({ store, param, ...props }: Omit<React.ComponentProps<typeof ModuleSetMap>, "hovered"> & { store: HoverStore; param: string }) {
-  return <ModuleSetMap {...props} hovered={useHovered(store, param)} />;
+  const hovered = useHovered(store, param);
+  return <Later of={setMap} name="The map">{(part) => <part.ModuleSetMap {...props} hovered={hovered} />}</Later>;
 }
 /** An action waiting on Canon's confirm dialog. */
 type Confirming = { title: string; description?: string; confirmLabel?: string; destructive?: boolean; run: () => Promise<void> };
@@ -265,11 +310,13 @@ function blockedReason(a: ActionRef, ctx: Ctx, row?: Doc): string | null {
  * The module endpoints check the caller again on the server for every read and write:
  * a role or `when` here only decides what shows.
  */
-export function ModulePage({ module, path, query: given, embedded, host, fallback, frame }: {
+export function ModulePage({ module, path, query: given, embedded, host, fallback, frame, loading }: {
   module: string; path: string[]; query?: Record<string, string>; embedded?: boolean;
   /** The Canon record page an embedded panel is drawn on. */
   host?: "deal" | "company" | "person";
   fallback?: ReactNode; frame?: (children: ReactNode) => ReactNode;
+  /** What the panel shows until its page is read, in place of `fallback`. */
+  loading?: ReactNode;
 }) {
   const session = useViewerSession();
   const { me, mine } = useViewerSnapshot();
@@ -293,9 +340,12 @@ export function ModulePage({ module, path, query: given, embedded, host, fallbac
   // Writes waiting on a job's keys (`wait`), kept outside the page so one that opened another page still says its toast.
   const { waits: jobs, restoredPages } = moduleViewerState(session);
   const waits = useSyncExternalStore(jobs.subscribe, jobs.get, jobs.get);
-  const live = useQuery(api.modules.page, { module, path, query, limits });
+  const read = useQuery(api.modules.page, { module, path, query, limits });
+  const partsReady = usePartsReady(read);
   // A changed URL parameter or limit reads again; the page keeps showing what it read until then.
-  const [last, setLast] = useState(live);
+  const [last, setLast] = useState<typeof read>(undefined);
+  // A panel has no earlier page to keep showing: once drawn, a component added to it waits for its code in its own place.
+  const live = partsReady || (embedded && last !== undefined) ? read : undefined;
   if (live !== undefined && live !== last) setLast(live);
   const view = useRecordRefs(embedded ? live : live ?? last);
   // A page's `persist` parameters: opened with none of them in its URL, it first takes the ones this person last left
@@ -326,8 +376,7 @@ export function ModulePage({ module, path, query: given, embedded, host, fallbac
     restoredPages.add(persistId);
     if (pendingRestore) setQuery(pendingRestore);
   }, [current, persistId, restoredPages, pendingRestore, setQuery]);
-  if (pendingRestore) return fallback ?? <div className="view-frame"><div className="view-frame-content"><LoadingRows count={4} /></div></div>;
-  if (view === undefined) return fallback ?? <div className="view-frame"><div className="view-frame-content"><LoadingRows count={4} /></div></div>;
+  if (pendingRestore || view === undefined) return loading ?? fallback ?? <div className="view-frame"><div className="view-frame-content"><LoadingRows count={4} /></div></div>;
   if (view === null) return fallback ?? <Missing text="This module isn't on in this workspace. An admin or manager turns it on on the Customization page." />;
   if ("upgrading" in view && view.upgrading) return fallback ?? <Missing text={`${view.upgrading.title} is finishing its upgrade to v${view.upgrading.version}. It opens again in a moment.`} />;
   const failed = (view as { failed?: { message: string; text: string | null; heading?: string | null; actions?: Way[]; back: Way } }).failed;
@@ -343,7 +392,7 @@ export function ModulePage({ module, path, query: given, embedded, host, fallbac
   return (
     <>
       <PageBoundary key={pathname} fallback={fallback} back={back} text={fb?.text ?? null} heading={fb?.heading ?? null} actions={(fb?.actions ?? []).map((x) => ({ label: x.label, href: href(x.path) }))}>
-        <Page view={view as Ready} query={query} setQuery={setQuery} go={go} more={more} addWait={jobs.add} embedded={embedded === true} onDealPage={embedded === true && host === "deal"} fallback={fallback} frame={frame} />
+        <Page view={view as Ready} query={query} setQuery={setQuery} go={go} more={more} addWait={jobs.add} embedded={embedded === true} onDealPage={embedded === true && host === "deal"} fallback={fallback} loading={loading} frame={frame} />
       </PageBoundary>
       {waits.map((w) => <JobWaiter key={w.id} w={w} live={view.page && w.module === (view as Ready).module.slug ? (view as Ready).data : undefined} finish={(publish) => jobs.finish(w, publish)} />)}
       {persistId && persist && <Persist id={persistId} params={persist} query={query} />}
@@ -498,7 +547,7 @@ function formValueOf(data: Ready["data"], loadedDocs: Record<string, Doc>, value
   };
 }
 
-function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, fallback, frame }: { fallback?: ReactNode; frame?: (children: ReactNode) => ReactNode; view: Ready; query: Record<string, string>; setQuery: Ctx["setQuery"]; go: Ctx["go"]; more: Ctx["more"]; addWait: (w: Waiting) => void; embedded?: boolean; onDealPage?: boolean }) {
+function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, fallback, loading, frame }: { fallback?: ReactNode; loading?: ReactNode; frame?: (children: ReactNode) => ReactNode; view: Ready; query: Record<string, string>; setQuery: Ctx["setQuery"]; go: Ctx["go"]; more: Ctx["more"]; addWait: (w: Waiting) => void; embedded?: boolean; onDealPage?: boolean }) {
   const session = useViewerSession();
   const startPreview = useStartPreview();
   // What the workspace calls its deal stages and types, for `|stage` and `|dealType`.
@@ -778,7 +827,13 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
   const head = body.slice(0, leading).find((n) => shows(n, ctx)) ?? null;
   const activeTab = view.tabs.find((t) => t.path === view.page.path)?.path
     ?? [...view.tabs].sort((a, b) => b.path.length - a.path.length).find((t) => view.page.path.startsWith(`${t.path}/`))?.path;
-  if (fallback !== undefined && (!body.some((n) => shows(n, ctx)) || Object.keys(loads).some((b) => !loaded[b] || loaded[b].busy || loaded[b].error))) return <>{fallback}</>;
+  if (fallback !== undefined) {
+    // A call that failed, or that has nothing to run with yet, leaves the recipe's section in place.
+    if (Object.entries(loads).some(([b, load]) => !load.args || loaded[b]?.error)) return <>{fallback}</>;
+    // Asked before what shows, which can turn on a call's value: the recipe's section drawn meanwhile would be taken away again.
+    if (Object.keys(loads).some((b) => !loaded[b] || loaded[b].busy)) return <>{loading ?? fallback}</>;
+    if (!body.some((n) => shows(n, ctx))) return <>{fallback}</>;
+  }
   const content = (
     <FormEnvProvider value={{ module: view.module.slug, members: view.members, inactive: view.inactive, refLabels: view.refLabels, files: view.files, collectionLabels: view.collectionLabels, text }}>
     <div className={embedded ? "grid gap-3" : "view-frame print-document"}>
@@ -1014,7 +1069,7 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   },
   shareLinks: (n, ctx) => {
     const doc = ctx.view.data[n.from] as Doc | null;
-    return doc ? <ShareLinks module={ctx.view.module.slug} share={n.share} recordKey={doc.key} disabled={!!ctx.view.preview} /> : null;
+    return doc ? <Later of={shareLinks} name="Customer links">{(part) => <part.ShareLinks module={ctx.view.module.slug} share={n.share} recordKey={doc.key} disabled={!!ctx.view.preview} />}</Later> : null;
   },
   integrity: (n, ctx) => <IntegrityBadge n={n} ctx={ctx} />,
   callResult: (n, ctx) => <LoadedResult n={n} ctx={ctx} />,
@@ -1026,15 +1081,17 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
     const about = doc ? `${(ctx.view.collections as Record<string, string>)[n.from]}/${doc.key}` : undefined;
     return <ModuleOutbox module={ctx.view.module.slug} about={about} states={n.states} actions={n.actions} empty={n.empty ? renderText(n.empty, ctx.text) : undefined} />;
   },
-  pacing: (n, ctx) => <ModulePacing n={n} module={ctx.reportEnv.module} />,
-  dashboards: (n, ctx) => <ModuleDashboards title={n.title} env={ctx.reportEnv} />,
-  report: (n, ctx) => <ModuleReport n={n} env={ctx.reportEnv} />,
+  pacing: (n, ctx) => <Later of={pacing} name="Pacing">{(part) => <part.ModulePacing n={n} module={ctx.reportEnv.module} />}</Later>,
+  dashboards: (n, ctx) => <Later of={dashboards} name="Dashboards">{(part) => <part.ModuleDashboards title={n.title} env={ctx.reportEnv} />}</Later>,
+  report: (n, ctx) => <Later of={reports} name="This report">{(part) => <part.ModuleReport n={n} env={ctx.reportEnv} />}</Later>,
   dateRange: (n, ctx) => <PageDateRange n={n} ctx={ctx} />,
   chart: (n, ctx) => (
-    <ModuleChart n={n.title?.includes("{$") ? { ...n, title: renderText(n.title, ctx.text) } : n} env={ctx.reportEnv} rows={n.from ? rowsFor(ctx, n.from, n.rows) : null}
-      totals={n.kind === "waterfall" && n.from ? waterfallTotals(ctx, n.from, n.start, n.end) : undefined}
-      // `link`: a click on a bar opens a page, its `{$point.x}` and `{$point.series}` the bar's (each URL-encoded).
-      onPick={n.link ? (at) => ctx.go(`${ctx.base}/${n.link!.replace(/\{\$point\.(x|series)\}/g, (_m, k: string) => encodeURIComponent(String((k === "x" ? at.x : at.series) ?? "")))}`) : undefined} />
+    <Later of={reports} name="This chart">{(part) => (
+      <part.ModuleChart n={n.title?.includes("{$") ? { ...n, title: renderText(n.title, ctx.text) } : n} env={ctx.reportEnv} rows={n.from ? rowsFor(ctx, n.from, n.rows) : null}
+        totals={n.kind === "waterfall" && n.from ? waterfallTotals(ctx, n.from, n.start, n.end) : undefined}
+        // `link`: a click on a bar opens a page, its `{$point.x}` and `{$point.series}` the bar's (each URL-encoded).
+        onPick={n.link ? (at) => ctx.go(`${ctx.base}/${n.link!.replace(/\{\$point\.(x|series)\}/g, (_m, k: string) => encodeURIComponent(String((k === "x" ? at.x : at.series) ?? "")))}`) : undefined} />
+    )}</Later>
   ),
   stepper: (n, ctx) => <Stepper n={n} ctx={ctx} />,
   wizard: (n, ctx) => <Wizard n={n} ctx={ctx} />,
@@ -1045,8 +1102,8 @@ const RENDERERS: { [C in ComponentName]: (n: Of<C>, ctx: Ctx) => ReactNode } = {
   tree: (n, ctx) => {
     const rows = rowsFor(ctx, n.from, n.rows);
     if (!rows) return <p className="text-sm text-muted-foreground">{ctx.loaded[n.from]?.error ? NOT_LOADED : "Loading…"}</p>;
-    return <ModuleTree n={n} rows={rows.rows} text={(row, t) => renderText(t, { ...ctx.text, row, rowLabels: ctx.view.labels[n.from] })}
-      href={(row) => (n.link ? `${ctx.base}/${fillPath(n.link, linkValues(ctx, row))}` : n.canonLink ? withQuery(canonHref(n.canonLink.canon), n.canonLink.query, { ...ctx.text, row }) : null)} />;
+    return <Later of={reports} name="This tree">{(part) => <part.ModuleTree n={n} rows={rows.rows} text={(row, t) => renderText(t, { ...ctx.text, row, rowLabels: ctx.view.labels[n.from] })}
+      href={(row) => (n.link ? `${ctx.base}/${fillPath(n.link, linkValues(ctx, row))}` : n.canonLink ? withQuery(canonHref(n.canonLink.canon), n.canonLink.query, { ...ctx.text, row }) : null)} />}</Later>;
   },
 };
 
@@ -1289,14 +1346,14 @@ function PhoneList({ n, ctx }: { n: Exclude<Of<"phone">, { record: unknown }>; c
     ...(since ? { since } : {}),
   });
   return (
-    <DialerConsole
+    <Later of={dialer} name="The dialer">{(part) => <part.DialerConsole
       next={first ? { contactId: String(valueAt(first, n.person)), name: String(valueAt(first, n.name) ?? "") || "Unnamed", detail: text(n.detail, first) ?? String(valueAt(first, n.phone) ?? "") } : null}
       remaining={rows.length}
       dialCount={selected.length}
       dial={dial}
       nextActions={first && n.skip ? <Actions items={[n.skip]} ctx={ctx} row={first} /> : undefined}
       idle={rows.length ? (pick?.held ? `${pick.held === 1 ? "1 person is" : `${pick.held} people are`} held by calling hours or your do-not-call list.` : "Checking who is callable…") : text(n.empty) ?? "Nobody left to call."}
-    />
+    />}</Later>
   );
 }
 
@@ -2008,11 +2065,12 @@ function Table({ n: declared, ctx, given }: { n: TableLike; ctx: Ctx; given?: Ro
   };
   const cellBody = (row: Doc, c: (typeof n.columns)[number], i: number) => {
     if (c.edit && ctx.editor.allowed(c.edit)) return <ModuleInlineInput edit={c.edit} row={row} access={ctx.editor} label={renderText(c.label, ctx.text)} />;
-    if (c.definition) {
-      if (ctx.view.module.id === "@canon/icps") return <IcpViewer className="min-w-[280px] max-w-lg" query={String(valueAt(row, c.definition.query.field) ?? "")} kind={row.data.kind === "Persona" ? "persona" : row.data.kind === "Segment" ? "segment" : "icp"}
-        showQuery={ctx.view.role === "admin"} queryEditor={<ModuleInlineInput edit={c.definition.query} row={row} access={ctx.editor} label={`${String(row.data.name ?? row.key)} query`} />} />;
-      if (ctx.query[c.definition.param] !== "query") { const text = String(valueAt(row, c.definition.sentence) ?? ""); return <span className="line-clamp-2" title={text}>{text}</span>; }
-      return <ModuleInlineInput edit={c.definition.query} row={row} access={ctx.editor} label={`${String(row.data.name ?? row.key)} query`} />;
+    const { definition } = c;
+    if (definition) {
+      if (ctx.view.module.id === "@canon/icps") return <Later of={icps} name="This definition">{(part) => <part.IcpViewer className="min-w-[280px] max-w-lg" query={String(valueAt(row, definition.query.field) ?? "")} kind={row.data.kind === "Persona" ? "persona" : row.data.kind === "Segment" ? "segment" : "icp"}
+        showQuery={ctx.view.role === "admin"} queryEditor={<ModuleInlineInput edit={definition.query} row={row} access={ctx.editor} label={`${String(row.data.name ?? row.key)} query`} />} />}</Later>;
+      if (ctx.query[definition.param] !== "query") { const text = String(valueAt(row, definition.sentence) ?? ""); return <span className="line-clamp-2" title={text}>{text}</span>; }
+      return <ModuleInlineInput edit={definition.query} row={row} access={ctx.editor} label={`${String(row.data.name ?? row.key)} query`} />;
     }
     const value = columnText(c, row, ctx.view.userId);
     const file = fileIn(value, ctx, n.from, row);

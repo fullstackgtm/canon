@@ -37,7 +37,7 @@ import { DEAL_ATTRIBUTES, ensureEntity, type DealAttribute, type ExternalId, typ
 import { CUSTOM_ATTRIBUTE, type EntityType } from "./lib/canon/attributes";
 import type { Decider } from "./lib/canon/decider";
 import { ID, accountExternalIds, contactExternalIds } from "./lib/canon/identity";
-import { crmCustomerStatus } from "./lib/customers";
+import { crmCustomerStatus, type CustomerStatus } from "./lib/customers";
 import {
   backfillPage, checkPartyEdit, clearStaleEmailStatus, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusVerdict, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
   streamState, syncPartyBatch, type EmailStatusOutcome, type EmailStatusVerdict, type RegisterEmailStatus, type RowOutcome,
@@ -45,7 +45,7 @@ import {
   type BackfillOutcome, type PartyLookup, type PartyMismatch, type PartyObject, type PartySeed, type PartySource, type PartyStores, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot, type RecordPatch,
 } from "./lib/canon/partyLedger";
 import { mirrorAppended, type MirrorJob } from "./lib/canon/streamLedger";
-import { groupOf, type HeldObject } from "./lib/canon/personHold";
+import { groupOf, isPersonFact, winningFact, type HeldObject } from "./lib/canon/personHold";
 import { compareDeal, crmGroupValues, ensureDealStream, isHistoricalSource, mirrorDecisions, mirrorProposal, writeDeal, writeDealLifecycle, type DealMismatch, type DealSource, type DealStores, type DealValues, type DealWriteResult } from "./lib/canon/dealLedger";
 import type { OwnershipOverride } from "./lib/canon/gate";
 import { fieldClaimStore } from "./lib/fieldClaimStore";
@@ -1058,32 +1058,45 @@ export async function crmAccountEntity(ctx: MutationCtx, row: Doc<"crmAccounts">
 }
 
 /**
- * `row` names no customer: its CRM's word on the company goes, unless another of the company's records there still gives
- * it. Each source only ever speaks for itself: this CRM's word turns blank, then whoever still has one (the other CRM, a
- * file) says it again under their own name, as a blank newer than a value would hide it.
+ * Keep a CRM's word on whether the company is a customer, after `row` was read saying `says` (lib/customers.ts
+ * crmCustomerStatus). The company's records there share that one word: customer while any of them says so, else that it
+ * left, else none. Each source only ever speaks for itself: when this CRM has no word left it turns blank, then whoever
+ * still has one (the other CRM, a file) says it again under their own name, as a blank newer than a value would hide it.
+ * A changed word is `reassert`ed, as the record giving it may have said it before, while another record's word stood.
  */
-async function takeBackCustomer(ctx: MutationCtx, row: Doc<"crmAccounts">, provider: "salesforce" | "hubspot", entityId: Id<"canonEntities">, opts: { deferMirror?: true }) {
+async function sayCrmCustomer(ctx: MutationCtx, row: Doc<"crmAccounts">, provider: "salesforce" | "hubspot", entityId: Id<"canonEntities">, says: CustomerStatus | null, opts: { deferMirror?: true }) {
   const state = await streamState(partyStores(ctx).objects, entityId);
   const said = state && state !== "tooLong" ? state.fields.customerStatus?.candidates ?? [] : [];
-  const own = said.find((f) => f.sourceKind === provider);
-  if (!own || own.value === null) return;
-  const now = Date.now();
-  const say = (source: PartySource, customerStatus: PartyValues[string], at: number) =>
-    saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId }, source, values: { customerStatus }, now: at, reassert: true, ...opts });
-  const merged = await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto", (q) => q.eq("orgId", row.orgId).eq("mergedInto", entityId)).take(20);
-  for (const id of [entityId, ...merged.map((e) => e._id)]) {
+  const current = said.find((f) => f.sourceKind === provider)?.value ?? null;
+  // What a person said stands by itself (lib/canon/personHold.ts): a CRM's word is then only noted beside it, so it is passed on even unchanged.
+  const shown = winningFact(said);
+  const held = shown !== null && isPersonFact(shown);
+  const noted = async () => (await fieldClaimStore(ctx).of(row.orgId, entityId)).some((c) => c.field === "customerStatus" && c.ref === `${ID.crmAccount(provider)}:${row.crmId}`);
+  if (current === says && !(held && (says || await noted()))) return;
+  // After every word said so far: one said again below is dated a moment ahead, and two records can sync at one instant.
+  const now = Math.max(Date.now(), ...said.map((f) => f.observedAt + 1));
+  const say = (source: PartySource, customerStatus: PartyValues[string], at: number, reassert = true) =>
+    saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId }, source, values: { customerStatus }, now: at, ...(reassert ? { reassert } : {}), ...opts });
+  let word = says, crmId = row.crmId, unread = false;
+  const merged = says === "customer" ? [] : await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto", (q) => q.eq("orgId", row.orgId).eq("mergedInto", entityId)).take(20);
+  for (const id of says === "customer" ? [] : [entityId, ...merged.map((e) => e._id)]) {
     for (const ext of await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", id)).take(50)) {
-      if (ext.provider !== ID.crmAccount(provider) || ext.externalId === row.crmId) continue;
+      if (word === "customer" || ext.provider !== ID.crmAccount(provider) || ext.externalId === row.crmId) continue;
       const other = await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", row.orgId).eq("crmId", ext.externalId)).first();
-      const word = other && crmCustomerStatus(provider, other.rawData);
-      // Last read without the field, that record has not taken back what it may have said.
-      if (word === undefined || word === own.value) return;
-      if (word) { await say({ kind: provider, crmId: ext.externalId }, word, now); return; }
+      const its = other && crmCustomerStatus(provider, other.rawData);
+      if (its === undefined) unread = true;
+      else if (its === "customer" || (its && !word)) { word = its; crmId = ext.externalId; }
     }
   }
-  await say({ kind: provider, crmId: row.crmId }, null, now);
-  // What a person said stands by itself (lib/canon/personHold.ts), and must not be spoken over.
-  if (said.some((f) => f.sourceKind === "user")) return;
+  // Last read without the field, a record has not taken back what it may have said.
+  if (word !== "customer" && unread && current !== null) return;
+  if (word) {
+    if (word !== current || held) await say({ kind: provider, crmId }, word, now, word !== current);
+    return;
+  }
+  const { result } = await say({ kind: provider, crmId: row.crmId }, null, now);
+  // The write itself knows whether the person's answer held: a field an admin set to always follow this CRM is let go.
+  if ("held" in result && result.held?.length) return;
   const left = said.find((f) => f.value !== null && f.sourceKind !== provider && (f.sourceKind === "import" || f.sourceKind === "salesforce" || f.sourceKind === "hubspot"));
   if (!left) return;
   const { sourceKind: kind, sourceRef: ref } = left;
@@ -1099,12 +1112,11 @@ export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, 
     identity: crmAccountIdentity(row, provider),
     source: { kind: provider, crmId: row.crmId, rawData: row.rawData }, values: crmAccountValues(row),
   });
-  // What a record says of being a customer and a portal import's custom properties, with no snapshot time, as saveCrmContact writes them.
+  // What a record says of being a customer and a portal import's further values (custom properties), with no snapshot time, as saveCrmContact writes them.
   const customerStatus = crmCustomerStatus(provider, row.rawData);
-  if (customerStatus === null) await takeBackCustomer(ctx, row, provider, out.entityId, opts);
-  const more = { ...extra, ...(customerStatus ? { customerStatus } : {}) };
-  if (!Object.keys(more).length) return out;
-  return saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId: out.entityId }, source: { kind: provider, crmId: row.crmId }, values: more, ...opts });
+  if (customerStatus !== undefined) await sayCrmCustomer(ctx, row, provider, out.entityId, customerStatus, opts);
+  if (!Object.keys(extra).length) return out;
+  return saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId: out.entityId }, source: { kind: provider, crmId: row.crmId }, values: extra, ...opts });
 }
 
 function crmContactIdentity(row: Doc<"crmContacts">, provider: NonNullable<ReturnType<typeof crmProvider>>, extra: PartyValues): PartyIdentity {
