@@ -2,16 +2,16 @@
 
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import type { ViewerClient, ViewerOutcome } from "@/lib/viewer-session";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { readRegisterRow } from "./list-operations";
 import { recentSaved, rememberSaved } from "./remembered-saves";
 
 /**
  * An account's or a contact's page, laid out by the workspace's account.page or contact.page recipe (docs/recipes.md,
  * "Record pages"): its sections in the recipe's order, each drawn by its kernel component, with the recipe's actions.
- * A company's or person's edit commits in one transaction and shows at once (party-edit.ts): the page lays the
- * record's live hot row over the register row, which trails until the projector writes the edit back, and the saved
- * edit over both until they show it (pending-edits.ts). A first edit of a row nobody has worked puts it on the ledger
+ * A company's or person's edit commits in one transaction (party-edit.ts) and shows from the moment the person commits
+ * it (record-edits.ts): the page lays the record's live hot row over the register row, which trails until the projector
+ * writes the edit back, and the edit over both until they show it (pending-edits.ts). A first edit of a row nobody has worked puts it on the ledger
  * in that same transaction, and the page follows the stream it started. History exists once the row is on the ledger.
  */
 import { RecordActionControl } from "@/components/ui/record-action-control";
@@ -49,7 +49,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { groupFields, offered, sectionActions, type ActionId, type PageAction, type ComponentOf, type Context, type PageSection, type PageSpec } from "../../../recipes";
-import { fieldPatch, hasOwnRow, InlineField, primaryListOf, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
+import { fieldPatch, hasOwnRow, InlineField, primaryListOf, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { LookupField } from "./lookup-field";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
 import { MergeWith, type Merged } from "./merge-dialog";
@@ -62,7 +62,8 @@ import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
-import { addPending, afterRead, nextExpiry, releaseTagged, stillPending, withPending, type Moved, type PendingEdit, type SavedEdit } from "./pending-edits";
+import { addPending, afterRead, nextExpiry, releaseTagged, type Moved, type SavedEdit } from "./pending-edits";
+import { retired, useRecordEdits } from "./record-edits";
 import { useSettledRead } from "./use-settled-read";
 import { useDueReads } from "./use-due-reads";
 import { editParty, type Patch } from "./party-edit";
@@ -90,15 +91,19 @@ function emailOf(fields: readonly FieldDescription[], values: Readonly<Record<st
   return typeof value === "string" && value.includes("@") ? value : null;
 }
 
-/** What every section of the page is drawn from: the row, its object's fields and what the person may do. */
+/**
+ * What every section of the page is drawn from: the row, its object's fields and what the person may do. `row` holds
+ * what is saved, so everything read by it waits for the save; `shown` is `row` with the edits still saving, which the
+ * fields, the title and the header's pickers draw.
+ */
 type Page = {
-  object: Party; id: string; desc: ObjectDescription; row: RegisterListRow; listedVersion: number | null; settling: boolean; hasPending: boolean; deleted: boolean; team: TeamMember[] | undefined; seesSome: boolean;
+  object: Party; id: string; desc: ObjectDescription; row: RegisterListRow; shown: RegisterListRow; listedVersion: number | null; settling: boolean; hasPending: boolean; deleted: boolean; team: TeamMember[] | undefined; seesSome: boolean;
   ctx: Context; page: PageSpec; refresh: (moved?: Moved) => Promise<void>; inDialog?: InDialog;
   /** Show values a merge gave the record until its reads have them (the merge answers no version: they retire by value). */
   hold: (values: Readonly<Record<string, unknown>>) => void;
   /** Drop what `hold` laid over: the merge was undone. */
   release: () => void;
-  saveField: (field: FieldDescription, value: CellValue, startedAt?: number) => Promise<boolean>;
+  saveField: (field: FieldDescription, value: CellValue, startedAt?: number) => Promise<FieldSave>;
   /** Whether this member may run the page's Find people; null until that block has loaded. */
   mayFindPeople: boolean | null;
   /** What a CRM says about the record's fields where a person's value held (lib/canon/personHold.ts), and the fields that always follow a CRM. */
@@ -137,10 +142,13 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     const linked = listed.stream || !stream ? listed : { ...listed, stream };
     return overlaid(linked, hot?.[0], deleted) ?? linked;
   }, [listed, stream, hot, deleted]);
-  // Saves shown before the live row or a re-read has them, each for at most PENDING_EDIT_MS.
-  const [pending, setPending] = useState<PendingEdit[]>([]);
+  // Edits shown before the live row or a re-read has them: `saving` until their save answers, `saved` after it.
+  const { edits, confirmed: pending, setEdits: setPending, draw, save } = useRecordEdits(object, id);
+  const saving = useMemo(() => edits.filter((e) => e.inFlight), [edits]);
   const [mayFindPeople, setMayFindPeople] = useState<boolean | null>(null);
-  const row = useMemo(() => (live ? withPending(live, id, pending, object === "account" ? "name" : "fullName") : live), [live, id, pending, object]);
+  const titleField = object === "account" ? "name" : "fullName";
+  const row = useMemo(() => (live ? draw(live, pending, titleField) : live), [live, pending, titleField, draw]);
+  const edited = useMemo(() => (row ? draw(row, saving, titleField) : row), [row, saving, titleField, draw]);
   const claims = useQuery(api.fieldClaims.forRecord, row?.stream ? { streamId: row.stream as Id<"canonEntities"> } : "skip");
   const follows = useQuery(api.crmDisagreements.follows, {});
 
@@ -165,10 +173,8 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }, [session, readRow, attempt, applyRead]);
   // A save retires once the row as read shows it.
   useEffect(() => {
-    if (!live || !pending.length) return;
-    const left = stillPending(pending, (rid) => (rid === id ? live : undefined));
-    if (left.length !== pending.length) setPending(left);
-  }, [live, pending, id]);
+    if (live && edits.length) setPending((all) => retired(all, live));
+  }, [live, edits, setPending]);
   // A save the live row has not shown is read again when due; a read that trails it or fails keeps it and backs off
   // (use-due-reads.ts: a read sent for another record than the one on screen is dropped).
   useDueReads(nextExpiry(pending), `${object}:${id}`, readRow,
@@ -189,7 +195,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     // At the version the other page knew, by value, and with its tag, so an undo here releases it as one made here.
     const at = performance.now();
     if (recent.length) setPending((p) => recent.reduce((all, e) => addPending(all, { id, values: e.values, version: e.version, at, from: e.version, ...(e.tag ? { tag: e.tag } : {}) }), p));
-  }, [session, fieldIds, object, id]);
+  }, [session, fieldIds, object, id, setPending]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
   if (desc === undefined || row === undefined || layout === undefined) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
@@ -201,6 +207,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       </div>
     );
   }
+  const shown = edited ?? row;
   const fields = (desc as ObjectDescription).fields;
 
   // A merge or its undo changes the related lists and timeline too: they remount and read again.
@@ -212,56 +219,40 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
       inDialog?.onSaved([], undefined, undefined, false, moved);
     }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
   }
-  async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<boolean> {
-    if (!session.isActive()) return false;
-    const patch: Patch = {};
-    try {
-      for (const [name, next] of Object.entries(fieldPatch(object, field, value))) {
-        if (next !== null && typeof next === "object") {
-          if (!next.every((v): v is string => typeof v === "string")) throw new Error("Credit splits belong to deals");
-          patch[name] = next;
-        } else patch[name] = next;
-      }
-    } catch (cause) {
-      void viewerToast(session).error(getErrorMessage(cause));
-      return false;
+  const byFieldId = (values: Readonly<Record<string, unknown>>) => Object.fromEntries(Object.entries(values).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
+  async function saveField(field: FieldDescription, value: CellValue, startedAt?: number): Promise<FieldSave> {
+    if (!session.isActive()) return { problem: null };
+    function refused(problem: string): FieldSave {
+      // Said wherever the person is by now: the page may have closed since they made the edit.
+      void viewerToast(session).error(`${field.label} wasn't saved: ${problem}`);
+      return { problem };
     }
-    const started: SavedEdit = { object, id, values: patch, version: row?.version ?? 0, inFlight: true };
+    const patch: Patch = {};
+    for (const [name, next] of Object.entries(fieldPatch(object, field, value))) {
+      if (next !== null && typeof next === "object") {
+        if (!next.every((v): v is string => typeof v === "string")) return refused("Credit splits belong to deals");
+        patch[name] = next;
+      } else patch[name] = next;
+    }
+    const typed = fieldPatch(object, field, typedValue(field, value));
+    const key = crypto.randomUUID();
+    const started: SavedEdit = { object, id, key, values: typed, version: shown.version, inFlight: true };
     inDialog?.onSaved([], [object], [started], true);
-    const withdraw = () => inDialog?.onSaved([], [object], [{ ...started, withdrawn: true }], true);
-    let committed = false;
-    let reread: Promise<ViewerOutcome> | undefined;
-    await session.run((client) => editParty({ write: (args) => client.action(api.objects.writeScoped, args) },
-      { object, id, values: patch, idempotencyKey: crypto.randomUUID(), ...(startedAt !== undefined ? { expectedVersion: startedAt } : {}) }),
-    (out) => {
-      if (out.status === "conflict") {
-        withdraw();
-        const conflict = (): undefined => {
-          void viewerToast(session).error(`${field.label} wasn't saved: this record changed since you started editing. Press Escape to see the current value, then edit again.`);
-        };
-        reread = session.run(readRow, (read) => { show(read); conflict(); }, conflict);
-        return;
-      }
-      if (out.status === "invalid") {
-        withdraw();
-        void viewerToast(session).error(out.errors.map((e) => e.message).join("; ") || "Invalid value");
-        return;
-      }
-      committed = true;
-      // Confirmed at the version the save answered, before anything else can fail: the save is committed. A first save
-      // of a row nobody worked names the stream it started, which the page and the list under it follow from now on.
-      inDialog?.onSaved(out.saves, [object], [{ object, id, values: patch, version: out.version, ...(out.stream ? { stream: out.stream } : {}) }]);
+    const out = await save({ key, values: byFieldId(typed), shownAt: shown.version, ...(startedAt !== undefined ? { startedAt } : {}) },
+      (client, expectedVersion) => editParty({ write: (args) => client.action(api.objects.writeScoped, args) },
+        { object, id, values: patch, idempotencyKey: key, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }));
+    if (!out) return { problem: null };
+    if (out.status === "applied" || out.status === "unchanged") {
+      // A first save of a row nobody worked names the stream it started, which the page and the list under it follow from now on.
+      inDialog?.onSaved(out.saves, [object], [{ object, id, key, values: typed, version: out.version, ...(out.stream ? { stream: out.stream } : {}) }]);
       if (out.stream && !listed?.stream) setAdopted({ id, stream: out.stream });
-      const values = Object.fromEntries(Object.entries(patch).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
-      // Shown at once and at the saved version, so the next edit starts from it; the hot row or a re-read then brings the stored value.
-      // `from`: a save that answers at the version the row already showed (the register alone took it) is shown by its values.
-      setPending((p) => addPending(p, { id, values, version: out.version, at: performance.now(), from: started.version }));
-    }, (cause) => {
-      withdraw();
-      void viewerToast(session).error(getErrorMessage(cause));
-    });
-    await reread;
-    return committed;
+      return { problem: null };
+    }
+    inDialog?.onSaved([], [object], [{ ...started, withdrawn: true }], true);
+    if (out.status === "failed") return refused(getErrorMessage(out.cause));
+    if (out.status === "invalid") return refused(out.errors.map((e) => e.message).join("; ") || "Invalid value");
+    void session.run(readRow, (read) => { show(read); }, () => undefined);
+    return refused("someone else changed this record after you started editing.");
   }
 
   const ctx: Context = {
@@ -269,7 +260,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
     "contact.email": Boolean(emailOf(fields, row.values)), "contact.phone": Boolean(phoneOf(fields, row.values)), "contact.company": Boolean(row.accountId),
   };
   function hold(values: Readonly<Record<string, unknown>>) {
-    const byField = Object.fromEntries(Object.entries(values).map(([name, next]) => [fields.find((f) => f.apiName === name)?.fieldId ?? name, next]));
+    const byField = byFieldId(values);
     if (!Object.keys(byField).length) return;
     // At the version the page shows, by value: a newer write (the merge's own, once the live row has it) or the values retire it.
     const from = row?.version ?? 0;
@@ -278,7 +269,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   function release() {
     setPending((p) => releaseTagged(p, MERGE_HOLD));
   }
-  const page: Page = { object, id, desc, row, listedVersion: listed?.version ?? null, settling, hasPending: pending.length > 0, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, mayFindPeople, crm: { claims, follows } };
+  const page: Page = { object, id, desc, row, shown, listedVersion: listed?.version ?? null, settling, hasPending: pending.length > 0, deleted, team, seesSome, ctx, page: shape.page, refresh, inDialog, saveField, hold, release, mayFindPeople, crm: { claims, follows } };
   return (
     shape.provider(<Frame object={object} id={id} plural={desc.pluralLabel} inDialog={inDialog}>
       {readError && <ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} retained />}
@@ -312,7 +303,7 @@ function logLabel(p: Page, section: PageSection) {
 }
 
 function partyHeaderControls(p: Page, actions: readonly PageAction[], host: "header" | RecordActionHost, menu?: boolean) {
-  const { object, id, row, desc: { fields }, team } = p;
+  const { object, id, row, shown, desc: { fields }, team } = p;
   const statusField = fields.find((f) => f.apiName === "status"), ownerField = fields.find((f) => f.apiName === "ownerId");
   const lookupAccountId = object === "contact" && row.accountId ? row.accountId : undefined;
   const controls = actions.flatMap((a): ReactNode[] => {
@@ -321,10 +312,10 @@ function partyHeaderControls(p: Page, actions: readonly PageAction[], host: "hea
     if (control?.action.id !== a.id) return [];
     const { label, disabled } = control;
     if (a.runs === "kernel.setStatus" && statusField) {
-      return [<StatusSelect key={a.id} label={label} disabled={disabled} value={(valueOf(fields, row.values, "status") as AccountStatus | undefined) ?? "new"} onChange={(next) => void p.saveField(statusField, next)} />];
+      return [<StatusSelect key={a.id} label={label} disabled={disabled} value={(valueOf(fields, shown.values, "status") as AccountStatus | undefined) ?? "new"} onChange={(next) => void p.saveField(statusField, next)} />];
     }
     if (a.runs === "kernel.setOwner" && ownerField) {
-      return [<SelectField key={a.id} aria-label={label} disabled={disabled} value={(valueOf(fields, row.values, "ownerId") as string | undefined) ?? ""}
+      return [<SelectField key={a.id} aria-label={label} disabled={disabled} value={(valueOf(fields, shown.values, "ownerId") as string | undefined) ?? ""}
         onValueChange={(v) => void p.saveField(ownerField, v || null)}
         options={[{ value: "", label: "Unassigned" }, ...(team ?? []).filter((u) => u.isActive).map((u) => ({ value: u._id, label: u.name }))]} />];
     }
@@ -344,6 +335,7 @@ function usePartyRecordBlocks(p: Page) {
   return useRecordBlockRenderers({
     data: { object: p.object, id: p.id, desc: p.desc, title: p.row.title, values: p.row.values, version: p.row.version, team: p.team,
       companyId: p.object === "contact" ? p.row.accountId || undefined : undefined },
+    shown: p.shown,
     page: p.page, context: p.ctx,
     actions: (actions, host, control) => partyHeaderControls(p, actions, host, control?.menu),
     refresh: () => p.refresh(),
@@ -352,7 +344,7 @@ function usePartyRecordBlocks(p: Page) {
 
 /** The sections an account's page and a contact's page draw the same way. */
 function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }): Pick<Renderers<ComponentOf<Party>>, "header" | "fields" | "history"> {
-  const { object, id, desc, row, deleted, team } = p;
+  const { object, id, desc, row, shown, deleted, team } = p;
   const fields = desc.fields;
   // A hidden custom field stays out of Details; its history still reads its label. A person's other emails and phones are edited on their primary's row.
   const shownFields = fields.filter((f) => !f.hidden && hasOwnRow(object, f));
@@ -365,7 +357,7 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
         <div className="record-header">
           <div>
             <div className="text-xs font-medium text-muted-foreground">{desc.label}</div>
-            <h1 className="font-display text-3xl font-semibold">{row.title || "Untitled"}</h1>
+            <h1 className="font-display text-3xl font-semibold">{shown.title || "Untitled"}</h1>
             {title.aside}
             {deleted && <p className="mt-1 text-sm text-destructive">Archived. Restore it to edit.</p>}
           </div>
@@ -389,9 +381,9 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
             {f.apiName === "updatedAt" ? (
               <span className="block px-2 py-1 text-sm">{new Date(row.updatedAt).toLocaleString()}</span>
             ) : f.type === "lookup" ? (
-              <LookupField field={f} value={row.values[f.fieldId] as CellValue | undefined} version={row.version} readOnly={readOnly(f)} onSave={(next, startedAt) => p.saveField(f, next, startedAt)} />
+              <LookupField field={f} value={shown.values[f.fieldId] as CellValue | undefined} version={shown.version} readOnly={readOnly(f)} onSave={(next, startedAt) => p.saveField(f, next, startedAt)} />
             ) : (
-              <InlineField {...(primaryListOf(object, f, row.values) ?? { field: f, value: row.values[f.fieldId] as CellValue | undefined })} version={row.version} team={team} readOnly={readOnly(f)} onSave={(next, startedAt) => p.saveField(f, next, startedAt)} />
+              <InlineField {...(primaryListOf(object, f, shown.values) ?? { field: f, value: shown.values[f.fieldId] as CellValue | undefined })} version={shown.version} team={team} readOnly={readOnly(f)} onSave={(next, startedAt) => p.saveField(f, next, startedAt)} />
             )}
             {p.crm.claims?.filter((c) => c.field === f.fieldId).map((c) => (
               <CrmFieldNote key={c.id} claim={c} canTake={!readOnly(f)} fields={fields} team={team} noun={object === "account" ? "company" : "person"} onUsed={() => void p.refresh()} />

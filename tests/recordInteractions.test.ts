@@ -81,19 +81,20 @@ test("company and person field saves send the version they started from, and a s
     let current = 2, writes = 0, stateIndex = 0;
     const errors: string[] = [];
     const stale = (args: { expectedVersion?: number }) => args.expectedVersion !== current;
+    const answer = async (ref: unknown, args: { expectedVersion?: number }) => {
+      if (ref === "writeScoped") return stale(args)
+        ? { status: "conflict", id: row.id, streamId: "s", version: current, expectedVersion: args.expectedVersion }
+        : (writes++, { status: "applied", id: row.id, streamId: "s", version: current + 1, shard: 0, seq: 1 });
+      assert.equal(getFunctionName(ref as Parameters<typeof getFunctionName>[0]), "objects:list");
+      return { rows: [{ ...row, version: current }] };
+    };
     const { RegisterRecordPage } = load("register-page", {
       react: { ...React, useCallback: (fn: unknown) => fn, useMemo: (fn: () => unknown) => fn(), useEffect: noop, useRef: (current: unknown) => ({ current }), useState: (initial: unknown) => [stateIndex++ === 0 ? row : initial, noop] },
       "../../../convex/_generated/api": { api: { objects: { describe: "describe", list: "list", writeScoped: "writeScoped", hotRows: "hotRows" }, records: { edit: "edit" }, recipeViews: { recordPage: "page" }, workspaceRecipes: { markdown: "markdown" }, users: { list: "team" }, permissions: { mine: "perms" }, fieldClaims: { forRecord: "claims" }, crmDisagreements: { follows: "follows" } } },
       "convex/react": {
         useQuery: (name: string) => ({ describe: { fields: [], writable: true }, page: { sections: [] }, team: [], perms: { objects: { [object]: { visibility: "all" } } } } as Record<string, unknown>)[name],
       },
-      "@/components/shell/viewer-session": recordViewer(async (ref, args: { expectedVersion?: number }) => {
-        if (ref === "writeScoped") return stale(args)
-          ? { status: "conflict", id: row.id, streamId: "s", version: current, expectedVersion: args.expectedVersion }
-          : (writes++, { status: "applied", id: row.id, streamId: "s", version: current + 1, shard: 0, seq: 1 });
-        assert.equal(getFunctionName(ref as Parameters<typeof getFunctionName>[0]), "objects:list");
-        return { rows: [{ ...row, version: current }] };
-      }),
+      "@/components/shell/viewer-session": recordViewer(answer),
       "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ mine: { objects: { [object]: { visibility: "all" } } } }) },
       "./list-operations": { readRegisterRow },
       "./remembered-saves": remembered,
@@ -103,11 +104,13 @@ test("company and person field saves send the version they started from, and a s
       "./record-target": { recordHref, recordListOf },
       "./hot-overlay": { overlaid },
       "./pending-edits": pendingEdits,
+      // Its queue is tests/recordEdits.test.ts; here each save goes out as the page hands it over.
+      "./record-edits": { useRecordEdits: () => ({ edits: [], confirmed: [], setEdits: noop, draw: (row: unknown) => row, save: (edit: { startedAt?: number }, send: (client: { action: typeof answer }, version?: number) => unknown) => send({ action: answer }, edit.startedAt) }) },
       // Its timer is an effect, and this page runs without effects.
       "./use-due-reads": { useDueReads: noop },
       "./use-settled-read": { useSettledRead: () => ({ applyRead: noop, settling: false }) },
       "./party-edit": { editParty },
-      "./fields": { fieldPatch: (_: string, field: { apiName: string }, value: unknown) => ({ [field.apiName]: value }) },
+      "./fields": { fieldPatch: (_: string, field: { apiName: string }, value: unknown) => ({ [field.apiName]: value }), typedValue: (_: unknown, value: unknown) => value },
       "@/lib/viewer-toast": { viewerToast: () => ({ error: (message: string) => { errors.push(message); } }) },
       "@/lib/utils": { getErrorMessage: String },
     });
@@ -115,13 +118,13 @@ test("company and person field saves send the version they started from, and a s
     const panels = (tree.props.children as Element[])[1];
     const sections = (panels.props.renderSections as (replaced: ReadonlySet<string>) => Element)(new Set());
     const section = sections.props.children as Element;
-    const save = section.props.saveField as (field: { apiName: string; label: string }, value: string, version: number) => Promise<boolean>;
+    const save = section.props.saveField as (field: { apiName: string; label: string }, value: string, version: number) => Promise<{ problem: string | null }>;
     const field = { apiName: "name", label: "Name" };
-    assert.equal(await save(field, "Draft", 1), false);
+    assert.match((await save(field, "Draft", 1)).problem ?? "", /someone else changed/);
     assert.equal(writes, 0);
     assert.equal(errors.length, 1);
     current = 1;
-    assert.equal(await save(field, "Draft", 1), true);
+    assert.equal((await save(field, "Draft", 1)).problem, null);
     assert.equal(writes, 1);
   }
 });

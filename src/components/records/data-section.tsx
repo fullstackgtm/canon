@@ -29,10 +29,20 @@ import type { Context } from "../../../recipes/conditions";
 
 type DataRecord = { id: string; values: Record<string, unknown>; company?: { domain: string; stream?: string } };
 type Fields = readonly { apiName: string; fieldId: string; label?: string; hidden?: boolean; type?: string; options?: readonly { value: string; label: string }[] }[];
+/** The section's query with the page record's values in it: what it reads, whatever else on that record changed. */
+function queryFor(query: DataQuery, record: DataRecord, fields: Fields) {
+  let q = resolveQuery(query, record, fields);
+  if ("record" in q && q.record) q = { ...q, filter: resolveQuery({ ...q, filter: [{ field: "id", op: "eq", value: { record: q.record } }] }, record, fields).filter };
+  return q;
+}
+/** What a detail is of: the same while its page's record changes in ways its query does not name (its own save included). */
+function detailOf(query: DataQuery, record: DataRecord, fields: Fields) {
+  try { return JSON.stringify([record.id, queryFor(query, record, fields), fields]); } catch { return JSON.stringify([query, record, fields]); }
+}
 type Answer = { desc: ObjectDescription; query: DataQuery; rows?: ListResponse; fields: Fields } | { rows: ListResponse; fields: Fields; unlinked?: string[] } | { aggregate: AggregateResponse; fields: Fields };
 export function DataSection({ section, record, fields, pageObject = "deal", context = {} }: { pageObject?: PageKind; context?: Context; section: Extract<PageSection, { component: DataComponent }>; record: DataRecord; fields: Fields }) {
   const session = useViewerSession();
-  const [state, setState] = useState<{ key: string; answer?: Answer; error?: string }>();
+  const [state, setState] = useState<{ key: string; asked: string; answer?: Answer; error?: string }>();
   const [generation, setGeneration] = useState(0);
   const [saved, setSaved] = useState<BoardSaves>({ n: 0, saves: [] });
   // Only saves of what this section reads (or saves that don't say what they changed) reload it, unless the queried
@@ -40,12 +50,12 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
   const reads = typeof (section.query as { object?: unknown }).object === "string" ? (section.query as { object: string }).object : undefined;
   const hasComputed = !state?.answer || state.answer.fields.some((f) => f.type === "formula");
   useRecordsSaved((saves) => { setSaved((s) => ({ n: s.n + 1, saves })); setGeneration((g) => g + 1); }, { object: hasComputed ? undefined : reads });
+  const asked = section.component === "detail" ? detailOf(section.query, record, fields) : "";
   const key = JSON.stringify([section.query, record, fields, generation]);
   useEffect(() => {
     let live = true;
     async function load(client: ViewerClient): Promise<Answer> {
-      let q = resolveQuery(section.query, record, fields);
-      if ("record" in q && q.record) q = { ...q, filter: resolveQuery({ ...q, filter: [{ field: "id", op: "eq", value: { record: q.record } }] }, record, fields).filter };
+      const q = queryFor(section.query, record, fields);
       const desc = await client.query(api.objects.describe, { object: q.object, includeMethods: false });
       if (!desc?.readable) throw new Error("You cannot view this object");
       const def = indexObjectDef(desc as unknown as ObjectDef);
@@ -83,12 +93,13 @@ export function DataSection({ section, record, fields, pageObject = "deal", cont
       }
       return answer;
     }
-    void session.run(caughtUp, (answer) => { if (live) setState({ key, answer }); }, (e: unknown) => { if (live) setState({ key, error: e instanceof Error ? e.message : "This query is unavailable" }); });
+    void session.run(caughtUp, (answer) => { if (live) setState({ key, asked, answer }); }, (e: unknown) => { if (live) setState({ key, asked, error: e instanceof Error ? e.message : "This query is unavailable" }); });
     return () => { live = false; };
     // The serialized inputs make a new record/query invalidate an outstanding read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, key]);
-  const current = state?.key === key ? state : undefined;
+  // A detail stays while it reads again after a save, so a field the person is editing by then keeps what they typed.
+  const current = state?.key === key || (section.component === "detail" && state?.asked === asked) ? state : undefined;
   return <section aria-label={section.title} className="record-panel record-panel-pad overflow-hidden">
     <h2 className="record-block-heading record-section-title mb-3">{section.title}</h2>
     {current?.error ? <p role="alert" className="record-value text-muted-foreground">{current.error}</p> : current?.answer ? "desc" in current.answer && (section.component === "form" || section.component === "board" || section.component === "detail") ? <DataWriteResult externalSaves={saved} section={section} query={current.answer.query} desc={current.answer.desc} rows={current.answer.rows} pageObject={pageObject} context={context} record={record} pageFields={fields} reload={() => setGeneration((g) => g + 1)} /> : <DataResult kind={section.component} query={section.query} answer={current.answer} /> : <p role="status" className="record-value text-muted-foreground">Loading records…</p>}

@@ -2,7 +2,7 @@
 
 import { useViewerSession } from "@/components/shell/viewer-session";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import { useRecordDraft } from "./record-context";
@@ -174,6 +174,24 @@ export function fieldPatch(object: string, field: FieldDescription, value: CellV
   if (!pair) return { [field.apiName]: value };
   const items = stringsOf(value);
   return { [field.apiName]: items[0] ?? null, [pair.others]: items.length > 1 ? items.slice(1) : null };
+}
+
+/**
+ * A typed value as the page shows it before its save answers: trimmed, and a number as one, as the server stores them
+ * (convex/lib/objects/registry.ts coerce). What only the server can tell, a web address's normal form say, the save's
+ * answer brings.
+ */
+export function typedValue(field: FieldDescription, value: CellValue): CellValue {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text) return null;
+    return field.type === "number" && Number.isFinite(Number(text)) ? Number(text) : text;
+  }
+  if (isMultiValue(field) || (Array.isArray(value) && value.some((v) => v === ""))) {
+    const items = stringsOf(value).map((v) => v.trim()).filter(Boolean);
+    return items.length ? items : null;
+  }
+  return value;
 }
 
 /** Multi-value fields: emails, phones and links, the first one primary. */
@@ -428,7 +446,59 @@ function CurrencyInput({ common, value, onChange }: {
   );
 }
 
-/** Click to edit; saves on Enter or blur, Escape cancels. */
+/** What saving a field answered: why it was refused, or null when it saved (or the viewer left). */
+export type FieldSave = { problem: string | null };
+
+/** How long a save runs before its field says so: an ordinary one never does. */
+const SAVING_NOTE_MS = 1000;
+
+function SavingNote() {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), SAVING_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return shown ? <p role="status" className="px-2 text-xs text-muted-foreground">Saving…</p> : null;
+}
+
+/**
+ * A field's saves, for the field to say what became of them: the page shows the new value from the commit and the old
+ * one again when the save is refused, so what the person typed is kept here to edit again. Only the field's newest save
+ * speaks: an older one's refusal says nothing about the value now on screen.
+ */
+export function useFieldSave<V>(fieldId: string, save: (value: V, startedAt: number) => Promise<FieldSave>) {
+  const session = useViewerSession();
+  const [refused, setRefused] = useRecordDraft<{ value: V; problem: string } | null>(`refused:${fieldId}`, null);
+  const [saving, setSaving] = useState(0);
+  const newest = useRef(0);
+  // A field no longer on the page keeps no refusal, which a later save of the reopened one could not take back: the toast says it.
+  useEffect(() => () => { newest.current = 0; }, []);
+  async function commit(value: V, startedAt: number) {
+    const mine = ++newest.current;
+    setRefused(null);
+    setSaving(mine);
+    const { problem } = await save(value, startedAt);
+    if (mine !== newest.current || !session.isActive()) return;
+    setSaving(0);
+    if (problem) setRefused({ value, problem });
+  }
+  return { commit, saving, refused, discard: () => setRefused(null) };
+}
+
+/** What a field says of its newest save: that it is slow, or why it was refused, with what the person typed kept to edit again. */
+export function FieldSaveNote<V>({ save, onEditAgain }: { save: { saving: number; refused: { value: V; problem: string } | null; discard: () => void }; onEditAgain: (value: V) => void }) {
+  const { saving, refused, discard } = save;
+  if (saving) return <SavingNote key={saving} />;
+  return refused && (
+    <p className="px-2 text-xs text-destructive">
+      Not saved: {refused.problem}{" "}
+      <button type="button" onClick={() => onEditAgain(refused.value)} className="underline">Edit again</button>{" "}
+      <button type="button" onClick={discard} className="underline">Discard</button>
+    </p>
+  );
+}
+
+/** Click to edit; saves on Enter or blur, Escape cancels. The editor closes on the save, and the page shows the value at once. */
 export function InlineField({
   field,
   value,
@@ -447,40 +517,31 @@ export function InlineField({
   readOnly?: boolean;
   /** How money reads: the workspace's currency, or the record's own (a deal's). */
   money?: Money;
-  onSave: (next: CellValue, expectedVersion: number) => Promise<boolean>;
+  /** Saves the value, which the caller shows from the call until the save is refused. */
+  onSave: (next: CellValue, expectedVersion: number) => Promise<FieldSave>;
   picklistChoices?: readonly PicklistChoice[];
 }) {
   const session = useViewerSession();
   const [editDraft, setEditDraft] = useRecordDraft<{ value: CellValue | undefined; version: number }>(`field:${field.fieldId}`, { value: undefined, version });
+  const save = useFieldSave(field.fieldId, onSave);
   const draft = editDraft.value;
-  // A dropdown commits as it closes, in the same event that set the draft, so commit reads this ref.
+  // A dropdown commits as it closes, in the same event that set the draft, so commit reads this ref. Enter commits and
+  // the input's blur commits again before React re-renders: the first leaves the ref empty for the second.
   const draftRef = useRef<CellValue | undefined>(draft);
   const setDraft = (next: CellValue | undefined) => {
     draftRef.current = next;
     setEditDraft({ value: next, version: startedAt.current });
   };
   const startedAt = useRef(editDraft.version);
-  const [saving, setSaving] = useState(false);
-  // Enter commits and the input's blur commits again before React re-renders.
-  const inFlight = useRef(false);
   const editing = draft !== undefined;
   const shown = formatValue(field, value, team, money);
 
-  async function commit() {
+  function commit() {
     const draft = draftRef.current;
-    if (!session.isActive() || draft === undefined || inFlight.current) return;
+    if (!session.isActive() || draft === undefined) return;
+    setDraft(undefined);
     const same = JSON.stringify(draft ?? null) === JSON.stringify(value ?? null) || (draft === "" && (value ?? null) === null);
-    if (same) {
-      setDraft(undefined);
-      return;
-    }
-    inFlight.current = true;
-    setSaving(true);
-    const ok = await onSave(draft === "" ? null : draft, startedAt.current).finally(() => {
-      inFlight.current = false;
-      if (session.isActive()) setSaving(false);
-    });
-    if (ok && session.isActive()) setDraft(undefined);
+    if (!same) void save.commit(draft === "" ? null : draft, startedAt.current);
   }
 
   const profileLink = linkedinLink(field, value, "Open LinkedIn");
@@ -499,38 +560,44 @@ export function InlineField({
           value={draft}
           team={team}
           autoFocus
-          disabled={saving}
           onChange={setDraft}
-          onCommit={() => void commit()}
+          onCommit={commit}
           onCancel={() => setDraft(undefined)}
         />
       </div>
     );
   }
-  const startEdit = () => {
+  const startEdit = (from: CellValue) => {
     startedAt.current = version;
-    setDraft(value ?? null);
+    setDraft(from);
   };
+  const note = <FieldSaveNote save={save} onEditAgain={startEdit} />;
   // Links can't sit inside the edit button: they show as links, with Change beside them, as a lookup does.
   if (links) {
     return (
-      <div className="flex items-start gap-3 px-2 py-1 record-value">
-        {links}
-        <button type="button" onClick={startEdit} className="shrink-0 record-meta underline hover:text-foreground">Change</button>
-      </div>
+      <>
+        <div className="flex items-start gap-3 px-2 py-1 record-value">
+          {links}
+          <button type="button" onClick={() => startEdit(value ?? null)} className="shrink-0 record-meta underline hover:text-foreground">Change</button>
+        </div>
+        {note}
+      </>
     );
   }
   return (
-    <div className="flex flex-col items-start gap-1 sm:flex-row">
-      <button
-        type="button"
-        onClick={startEdit}
-        className="min-w-0 w-full whitespace-pre-wrap break-words px-2 py-1 text-left record-value hover:bg-muted"
-        title="Click to edit"
-      >
-        {(shown && chips) || shown || <span className="text-muted-foreground">—</span>}
-      </button>
-      {linkedinAction}
-    </div>
+    <>
+      <div className="flex flex-col items-start gap-1 sm:flex-row">
+        <button
+          type="button"
+          onClick={() => startEdit(value ?? null)}
+          className="min-w-0 w-full whitespace-pre-wrap break-words px-2 py-1 text-left record-value hover:bg-muted"
+          title="Click to edit"
+        >
+          {(shown && chips) || shown || <span className="text-muted-foreground">—</span>}
+        </button>
+        {linkedinAction}
+      </div>
+      {note}
+    </>
   );
 }

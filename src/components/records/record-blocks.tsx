@@ -29,7 +29,7 @@ import { RecordActivity } from "./record-activity";
 import { recordHref } from "./record-target";
 import { SelectField } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { InlineField, isEditable, formatValue, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
+import { InlineField, isEditable, formatValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { LookupField, LookupLink } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DataResult } from "./data-section";
@@ -106,7 +106,7 @@ const keyFields: Record<string, string[]> = {
   contact: ["title", "email", "phone", "lifecycleStage", "ownerId"],
 };
 
-function Highlights({ data, section, actions }: { data: RecordBlockData; section: SectionOf<"highlights">; actions?: ReactNode }) {
+function Highlights({ data, lookups, section, actions }: { data: RecordBlockData; /** The saved values, for the linked records: a link reads the name of the one it names. */ lookups: RecordBlockData["values"]; section: SectionOf<"highlights">; actions?: ReactNode }) {
   const { desc, values, object, title, team } = data;
   const icon = createElement(objectIcon(desc.icon ?? standardIcons[object]), { className: "size-5", "aria-hidden": true });
   const workspaceMoney = useWorkspaceMoney();
@@ -130,7 +130,7 @@ function Highlights({ data, section, actions }: { data: RecordBlockData; section
     </div>
     {fields.length > 0 && <dl className="flex flex-wrap gap-x-7 gap-y-2 record-panel-divider-top record-panel-pad">
       {fields.map((field) => {
-        const value = values[field.fieldId] as CellValue | undefined;
+        const value = (field.type === "lookup" ? lookups : values)[field.fieldId] as CellValue | undefined;
         return <div key={field.fieldId} className="min-w-0 max-w-full">
           <dt className="record-label">{field.label}</dt>
           <dd className="break-words record-value">
@@ -144,7 +144,7 @@ function Highlights({ data, section, actions }: { data: RecordBlockData; section
   </section>;
 }
 
-type SaveField = (field: FieldDescription, value: CellValue, version: number) => Promise<boolean>;
+type SaveField = (field: FieldDescription, value: CellValue, version: number) => Promise<FieldSave>;
 
 function RecordFieldSection({ data, section, context, save }: { data: RecordBlockData; section: SectionOf<"fieldSection">; context: Context; save?: SaveField }) {
   const { title, fields, columns, collapsible, collapsed } = section.props;
@@ -154,7 +154,7 @@ function RecordFieldSection({ data, section, context, save }: { data: RecordBloc
     {visibleRecordFields(data.desc.fields, fields).map((field) => {
       const value = data.values[field.fieldId] as CellValue | undefined;
       const readOnly = !canEditRecordField(context.canEdit === true, Boolean(save) && !data.desc.register, field, data.desc.readOnlyFields) || !isEditable(field);
-      const onSave = (next: CellValue, version: number) => !readOnly && save ? save(field, next, version) : Promise.resolve(false);
+      const onSave = (next: CellValue, version: number) => !readOnly && save ? save(field, next, version) : Promise.resolve({ problem: null });
       return <div key={field.fieldId} className="min-w-0">
         <dt className="px-2 record-label">{field.label}</dt>
         <dd className="record-value">{field.type === "lookup"
@@ -232,7 +232,6 @@ function RecordActionBar({ section, controls: render }: { section: SectionOf<"ac
 
 function RecordPath({ section, data, context, save }: { section: SectionOf<"path">; data: RecordBlockData; context: Context; save?: SaveField }) {
   const session = useViewerSession();
-  const [saving, setSaving] = useState(false);
   const name = section.props.field ?? (data.object === "deal" ? "stage" : undefined);
   const visible = data.desc.fields.filter((field) => !field.hidden && field.type === "picklist");
   const field = name ? visible.find((f) => f.apiName === name || f.fieldId === name) : visible.find((f) => !f.system);
@@ -248,7 +247,7 @@ function RecordPath({ section, data, context, save }: { section: SectionOf<"path
   const choices = steps.filter((step) => step.active && step.value !== value);
   const [offer] = offered(section.actions?.length ? section.actions : [{ id: "changeStage", label: "Change stage", runs: "kernel.editField" }],
     "path", ["kernel.editField"], context, {}, pageKind(data.object));
-  const disabled = saving || !save || !offer || offer.disabled || !canChangeRecordPath(context.canEdit === true, field?.apiName, data.desc.readOnlyFields, choices.length > 0);
+  const disabled = !save || !offer || offer.disabled || !canChangeRecordPath(context.canEdit === true, field?.apiName, data.desc.readOnlyFields, choices.length > 0);
   const rail = <>
     {steps.length ? <ol aria-label={field?.label} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7rem),1fr))] gap-x-2 gap-y-3">
       {steps.map((step) => <li key={step.value} aria-current={step.selected ? "step" : undefined} className="min-w-0 record-step [overflow-wrap:anywhere]">
@@ -256,10 +255,9 @@ function RecordPath({ section, data, context, save }: { section: SectionOf<"path
         {step.note && <span className="record-meta block text-muted-foreground">{step.note}</span>}
       </li>)}
     </ol> : <p className="record-value text-muted-foreground">No picklist stages available.</p>}
-    {section.props.change && offer && <SelectField aria-label={offer.label} disabled={disabled} value="" className="mt-3 w-fit" onValueChange={async (next) => {
+    {section.props.change && offer && <SelectField aria-label={offer.label} disabled={disabled} value="" className="mt-3 w-fit" onValueChange={(next) => {
       if (!session.isActive() || disabled || !save || !field || !choices.some((step) => step.value === next)) return;
-      setSaving(true);
-      try { await save(field, next, data.version); } finally { if (session.isActive()) setSaving(false); }
+      void save(field, next, data.version);
     }} options={[{ value: "", label: offer.label }, ...choices.map(({ value, label }) => ({ value, label }))]} />}
   </>;
   return section.collapsed
@@ -374,13 +372,17 @@ function RelatedList({ source, section, relation, context }: { source: RelationS
   </section>;
 }
 
-export function useRecordBlockRenderers({ data, page, context, save, actions, refresh }: {
-  data: RecordBlockData | null; page: PageSpec; context: Context; save?: SaveField;
+export function useRecordBlockRenderers({ data, shown, page, context, save, actions, refresh }: {
+  data: RecordBlockData | null;
+  /** The record with its edits still saving, for the blocks that draw its fields. What a block reads by goes on `data`. */
+  shown?: Pick<RecordBlockData, "title" | "values" | "version">;
+  page: PageSpec; context: Context; save?: SaveField;
   actions: RenderActions;
   /** Reloads the record after a method changes it, for a page that doesn't read it live. */
   refresh?: () => unknown;
 }) {
   const anchor = useId();
+  const drawn = data && { ...data, ...shown };
   const object = data?.object ?? "";
   const relatedLists = page.some((s) => s.component === "relatedList" || s.component === "quickLinks");
   const relatedRecords = page.some((s) => s.component === "relatedRecord");
@@ -432,10 +434,10 @@ export function useRecordBlockRenderers({ data, page, context, save, actions, re
   };
   return {
     warmPaths: (section: SectionOf<"warmPaths">) => data?.object === "contact" && fold(section.title, section.collapsed, <WarmPathsBlock key={`${data.id}:${data.version}`} contactId={data.id} title={section.title} />),
-    highlights: (section: SectionOf<"highlights">) => data && fold(section.title, section.collapsed, <Highlights data={data} section={section} actions={controls(placedRecordActions(section), "highlights")} />),
-    path: (section: SectionOf<"path">) => data && <RecordPath data={data} section={section} context={context} save={save} />,
+    highlights: (section: SectionOf<"highlights">) => drawn && fold(section.title, section.collapsed, <Highlights data={drawn} lookups={data!.values} section={section} actions={controls(placedRecordActions(section), "highlights")} />),
+    path: (section: SectionOf<"path">) => drawn && <RecordPath data={drawn} section={section} context={context} save={save} />,
     quickLinks: (section: SectionOf<"quickLinks">) => data && fold(section.title, section.collapsed, <QuickLinks source={data} section={section} relations={relations} jump={jump} />),
-    fieldSection: (section: SectionOf<"fieldSection">) => data && <RecordFieldSection data={data} section={section} context={context} save={save} />,
+    fieldSection: (section: SectionOf<"fieldSection">) => drawn && <RecordFieldSection data={drawn} section={section} context={context} save={save} />,
     relatedRecord: (section: SectionOf<"relatedRecord">) => {
       if (!data) return null;
       const relation = parents?.find((r) => r.id === section.props.relationship);

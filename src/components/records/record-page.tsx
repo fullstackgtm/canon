@@ -18,13 +18,14 @@ import { LoadingCards } from "@/components/dashboard";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { FIELD_EDITOR, InlineField, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
+import { FIELD_EDITOR, InlineField, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { DealFollowUp, DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
 import { DealPlay, NO_PLAY, type RecordRenderers } from "@/components/crm/deal-play";
 import { DEAL_FRAME, DEFAULT_DEAL_PAGE, groupFields, isFieldsSection, offered, sectionActions, shows, type PageSection, type PageSpec } from "../../../recipes";
 import { PageSections, type Inner } from "./page-sections";
 import { ConvertLeadDialog } from "./convert-lead";
 import { saveOf, saveProblem } from "./list-view";
+import { landed, useEditedRow } from "./record-edits";
 import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
@@ -116,6 +117,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const desc = useQuery(api.objects.describe, { object });
   const streamId = id as Id<"canonEntities">;
   const record = useQuery(api.objects.get, { streamId });
+  // `record` is what is saved, so everything read by it waits for the save; `shown` has the edits still saving too.
+  const { shown: edited, save } = useEditedRow(object, id, record, desc?.titleFieldId);
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
   const computed = useComputedValues(object, id, desc, record?.version);
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
@@ -153,13 +156,14 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     );
   }
 
+  const shown = edited ?? record;
   // A record with no hot row and a stream past the read cap is shown as of an older version: never edit that as if current.
   const writable = desc.writable && record.lifecycle.status === "active" && record.complete;
   const fields = (desc as ObjectDescription).fields;
   const splitField = object === "deal" ? fields.find((f) => f.apiName === "splitAllocations" && !f.hidden) : undefined;
   const shownFields = fields.filter((f) => !f.hidden && f !== splitField);
   // A deal's money is in its own currency; any other record's in the workspace's.
-  const money = typeof record.values.currency === "string" && record.values.currency && object === "deal" ? { ...workspaceMoney, currency: record.values.currency } : workspaceMoney;
+  const money = typeof shown.values.currency === "string" && shown.values.currency && object === "deal" ? { ...workspaceMoney, currency: shown.values.currency } : workspaceMoney;
 
   function refreshRelations(companyLinked: boolean) {
     setRelationsRevision((value) => value + 1);
@@ -167,19 +171,22 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       () => undefined);
   }
 
-  async function saveField(field: FieldDescription, value: CellValue, expectedVersion: number): Promise<boolean> {
-    let saved = false;
-    await session.run((client) => client.action(api.objects.writeScoped, {
-      object: object as EditableObject, streamId, values: { [field.apiName]: value } as never, expectedVersion,
-    }), (r) => {
-      const problem = saveProblem(r);
-      if (problem) void viewerToast(session).error(problem);
-      else if (r.status === "proposed") void viewerToast(session).success(`${field.label} change proposed for review`);
-      inDialog?.onSaved(saveOf(r), [object]);
-      if (!problem && r.status === "applied" && object === "deal" && field.apiName === "companyId") refreshRelations(!!value);
-      saved = !problem;
-    }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
-    return saved;
+  async function saveField(field: FieldDescription, value: CellValue, startedAt: number): Promise<FieldSave> {
+    function refused(problem: string): FieldSave {
+      // Said wherever the person is by now: the page may have closed since they made the edit.
+      void viewerToast(session).error(`${field.label} wasn't saved: ${problem}`);
+      return { problem };
+    }
+    const out = await save({ key: crypto.randomUUID(), values: { [field.fieldId]: typedValue(field, value) }, shownAt: shown.version, startedAt },
+      (client, expectedVersion) => client.action(api.objects.writeScoped, { object: object as EditableObject, streamId, values: { [field.apiName]: value } as never, expectedVersion }));
+    if (!out) return { problem: null };
+    if (out.status === "failed") return refused(getErrorMessage(out.cause));
+    const problem = saveProblem(out);
+    if (problem) return refused(problem);
+    if (out.status === "proposed") void viewerToast(session).success(`${field.label} change proposed for review`);
+    inDialog?.onSaved(saveOf(out), [object]);
+    if (landed(out) && object === "deal" && field.apiName === "companyId") refreshRelations(!!value);
+    return { problem: null };
   }
 
   async function lifecycle(op: "delete" | "restore") {
@@ -211,7 +218,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const sectionGroups = toGroups(groupFields(page, shownFields));
   const gridGroups = object === "deal" ? toGroups(groupFields(DEFAULT_DEAL_PAGE, shownFields)) : [{ title: "Details", collapsed: false, fields: shownFields }];
   const lastFields = page.filter(isFieldsSection).at(-1);
-  const stage = record.values.stage;
+  const stage = shown.values.stage;
   const stageSteps = pipelines ? dealStagePath(pipelines, typeof stage === "string" ? stage : undefined).steps : undefined;
   const stageChoices = stageSteps?.filter((step) => step.active);
   const stageNote = stageSteps?.find((step) => step.selected)?.note;
@@ -236,9 +243,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
           {f.apiName === "createdAt" || f.apiName === "updatedAt" ? (
             <span className="block px-2 py-1 record-value">{new Date(f.apiName === "createdAt" ? record.createdAt : record.updatedAt).toLocaleString()}</span>
           ) : f.type === "lookup" ? (
-            <LookupField field={f} value={record.values[f.fieldId] as CellValue | undefined} version={record.version} readOnly={!writable || desc.readOnlyFields.includes(f.apiName)} onSave={(next, expected) => saveField(f, next, expected)} />
+            <LookupField field={f} value={shown.values[f.fieldId] as CellValue | undefined} version={shown.version} readOnly={!writable || desc.readOnlyFields.includes(f.apiName)} onSave={(next, expected) => saveField(f, next, expected)} />
           ) : (
-            <InlineField field={f} picklistChoices={isDealStage ? stageChoices : undefined} value={(f.type === "formula" ? computed[f.fieldId] : record.values[f.fieldId]) as CellValue | undefined} version={record.version} team={f.type === "splits" ? splitTeam : team} money={money} readOnly={!writable || desc.readOnlyFields.includes(f.apiName) || (isDealStage && !stageChoices)} onSave={(next, expected) => saveField(f, next, expected)} />
+            <InlineField field={f} picklistChoices={isDealStage ? stageChoices : undefined} value={(f.type === "formula" ? computed[f.fieldId] : shown.values[f.fieldId]) as CellValue | undefined} version={shown.version} team={f.type === "splits" ? splitTeam : team} money={money} readOnly={!writable || desc.readOnlyFields.includes(f.apiName) || (isDealStage && !stageChoices)} onSave={(next, expected) => saveField(f, next, expected)} />
           )}
           {isDealStage && stageNote && <span className="block px-2 record-meta">{stageNote}</span>}
           {crmClaims?.filter((c) => c.field === f.fieldId).map((c) => <CrmFieldNote key={c.id} claim={c} canTake={writable && !desc.readOnlyFields.includes(f.apiName)} fields={fields} team={team} money={money} />)}
@@ -262,7 +269,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       <div className="record-header">
         <div>
           <div className="record-label">{desc!.label}</div>
-          <h1 className="record-title">{record!.title || "Untitled"}</h1>
+          <h1 className="record-title">{shown.title || "Untitled"}</h1>
           {deleted && <p className="mt-1 record-value text-destructive">Archived. Restore it to edit.</p>}
           {!record!.complete && (
             <p className="mt-1 record-value text-amber-600">This record&apos;s history is too long to read here, so it shows version {record!.version}, which may not be current. It can&apos;t be edited on this page.</p>
@@ -292,12 +299,12 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
       {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={refreshRelations} /></div>}
     </>,
-    stageRail: (section) => typeof record.values.stage === "string" ? <DealPipelineRail stage={record.values.stage} title={section.title ?? "Stage rail"} collapsed={section.collapsed} /> : null,
+    stageRail: (section) => typeof stage === "string" ? <DealPipelineRail stage={stage} title={section.title ?? "Stage rail"} collapsed={section.collapsed} /> : null,
     products: (section) => folded(section, "Products", <DealProducts deal={streamId} version={record.version} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={String(record.values.currency ?? "USD")} active={active && record.complete} canEditAmount={writable && !desc.readOnlyFields.includes("amount")} title={section.title ?? "Products"} />),
     splits: (section) => folded(section, "Credit splits", splitField ? (
       <section aria-label={section.title ?? "Credit splits"} className="record-panel record-panel-pad">
         <h2 className="record-block-heading record-section-title mb-2">{section.title ?? "Credit splits"}</h2>
-        <InlineField field={splitField} value={record.values[splitField.fieldId] as CellValue | undefined} version={record.version} team={splitTeam} readOnly={!writable || desc.readOnlyFields.includes(splitField.apiName)} onSave={(next, expected) => saveField(splitField, next, expected)} />
+        <InlineField field={splitField} value={shown.values[splitField.fieldId] as CellValue | undefined} version={shown.version} team={splitTeam} readOnly={!writable || desc.readOnlyFields.includes(splitField.apiName)} onSave={(next, expected) => saveField(splitField, next, expected)} />
       </section>
     ) : null),
     apps: (section) => folded(section, "Apps", inDialog ? null : <ModulePanels page="deal" record={id} />),
@@ -351,6 +358,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       {shape.provider(<RecordBlocks
         data={{ object, id, title: record.title, values: { ...record.values, ...computed }, desc, version: record.version, team, splitTeam,
           ...(object === "deal" && typeof record.values.companyId === "string" ? { companyId: record.values.companyId } : {}) }}
+        shown={{ title: shown.title, values: { ...shown.values, ...computed }, version: shown.version }}
         page={page} context={context} save={saveField}
         actions={(actions, host, control) => offered(actions, host, ["kernel.archive", "kernel.restore"], context, {}, pageKind(object))
           .map(({ action, label, disabled }) => action.runs === "kernel.restore" ? restoreButton(label, disabled, control?.menu, action.id) : archiveButton(label, disabled, control?.menu, action.id))}

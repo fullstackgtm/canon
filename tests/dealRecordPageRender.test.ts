@@ -71,6 +71,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./list-view": {},
     "./record-target": recordTarget,
     "./lookup-field": { useLookupTitles: empty },
+    "./record-edits": { useEditedRow: (_o: string, _id: string, row: unknown) => ({ shown: row }) },
     "./money": { useWorkspaceMoney: () => ({ currency: "USD", decimals: 2 }) },
     "./related-lists": { DealRelations: () => createElement("section", null, "Committee sentinel") },
     "./register-page": {},
