@@ -65,12 +65,12 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; office?: string;
+async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, office = "+1 415 555 0100", customers = [] }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; office?: string; customers?: string[];
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
-    ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1 }) as AccountRow));
+    ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1, ...(customers.includes(id!) ? { customerStatus: "customer" } : {}) }) as AccountRow));
   // Many colleagues with no number don't hide the one who has one.
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
     ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people).map((row) => ({ ...row, ...profiles[row.id] })));
@@ -205,6 +205,21 @@ test("nobody is listed over a lost deal until someone speaks with them again", a
   assert.deepEqual((await home({ ...lost, calls: [{ contactId: "p29", callAt: Date.now() - 1000, outcome: "connected" }] })).rows.map((r) => r.id), ["p29"]);
 });
 
+test("a customer is nobody to start or call as a stranger, and comes back marked once there is a reason", async () => {
+  const theirs = { deals: [], customers: ["birch"] };
+  const out = await home(theirs);
+  assert.deepEqual([out.rows, out.startFrom], [[], "companies"]);
+  assert.equal((await home({ deals: [], customers: ["birch", "talewood"] })).startFrom, "customers");
+  const due = await home({ ...theirs, tasks: [{ contactId: "p29", subject: "Check in", dueDate: TODAY, status: "not_started" }] });
+  assert.deepEqual(due.rows.map((r) => [r.id, r.company]), [["p29", { id: "birch", name: "birch inc", customer: true }]]);
+  // An open deal at a customer is worked like any other.
+  assert.deepEqual((await home({ customers: ["birch"] })).rows.map((r) => r.id), ["big", "small"]);
+  // A role that hides either half sees no customers, and its list opens as if nobody were one.
+  for (const apiName of ["isCustomer", "customerStatus"]) assert.deepEqual((await home({ ...theirs, rules: [{ object: "account", fields: [{ apiName, level: "hidden" }] }], profiles: { p29: { lifecycleStage: "customer" } } })).rows.map((r) => [r.id, r.company]), [["p29", { id: "birch", name: "birch inc" }]]);
+  const { M, runQuery } = await load(theirs);
+  assert.deepEqual(JSON.parse(JSON.stringify(await M["accountHandovers.ts"].toStart.handler({ runQuery }, {}))), { rows: [], total: 0, customers: 1 });
+});
+
 test("whoever can't see deals gets their people instead, and nothing without a number to see", async () => {
   const noDeals: ObjectRule = { object: "deal", read: false };
   const out = await home({ rules: [noDeals] });
@@ -239,6 +254,7 @@ test("someone with only a LinkedIn profile is who to write to, unless they were 
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, email: "grace@buyer.example" } } }), { ...grace, by: "email" });
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, contacted: ["p26"] }), next);
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, onLost: ["p26"] }), next);
+  assert.equal(await first({ profiles: { p26: { linkedinUrl } }, customers: ["birch"] }), undefined);
   // On the do-not-call list under a number: LinkedIn is no way round it.
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, phone: "+1 415 555 0177" }, ...alan }, doNotCall: ["+14155550177"] }), undefined);
   assert.equal(await first({ profiles: { p26: { linkedinUrl: "https://www.linkedin.com/company/acme" } } }), undefined);

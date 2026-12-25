@@ -27,10 +27,11 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { RegisterListRow } from "../../../convex/lib/objects/listSpec";
 import type { AccountStatus, GetResponse } from "../../../convex/lib/recordContract";
+import { isCustomerRow } from "../../../convex/lib/customers";
 import { explainFit, explainGates } from "../../../convex/lib/fitExplain";
 import { groupOf } from "../../../convex/lib/canon/personHold";
 import { ReadFailure } from "@/components/dashboard";
-import { citationOf, FitBar, StatusSelect, WhyThisFit, type FitCitation } from "@/components/crm/crm-ui";
+import { citationOf, CustomerSelect, FitBar, StatusSelect, WhyThisFit, type FitCitation } from "@/components/crm/crm-ui";
 import { AccountTimeline, ContactTimeline, ScoreHistory, SignalsStatus, TopSignals, useActivities } from "@/components/crm/signals-ui";
 import { CompanyDeals } from "@/components/crm/company-deals";
 import { CompanyWebFacts } from "@/components/crm/company-web-facts";
@@ -479,6 +480,15 @@ function useCompany(id: string, live: boolean, rowKey: string) {
   return { data, activities, moduleActivityUnavailable, versions, citations, explanation };
 }
 
+/** Whether the company is a customer: what someone said of it, else what the register worked out from its won deals. */
+function CompanyCustomer({ page: p, derived }: { page: Page; derived: boolean | undefined }) {
+  const field = p.desc.fields.find((f) => f.apiName === "customerStatus");
+  if (!field || field.hidden) return null;
+  const said = valueOf(p.desc.fields, p.shown.values, "customerStatus");
+  const customer = isCustomerRow({ customerStatus: said, isCustomer: derived ?? p.row.values.isCustomer });
+  return <CustomerSelect value={customer} onChange={p.ctx.canEdit && !p.desc.readOnlyFields.includes("customerStatus") ? (next) => void p.saveField(field, next) : undefined} />;
+}
+
 function AccountSections(p: Page) {
   const { id, row, listedVersion, settling, hasPending, team } = p;
   const registerVersion = (row as { registerVersion?: number }).registerVersion ?? null;
@@ -487,11 +497,11 @@ function AccountSections(p: Page) {
   const { data, explanation } = company;
   const domain = valueOf(p.desc.fields, row.values, "domain");
   const shared = partyRenderers(p, {
-    aside: typeof domain === "string" && domain ? (
+    aside: <div className="flex flex-wrap items-center gap-x-3 gap-y-1">{typeof domain === "string" && domain ? (
       safeDomainUrl(domain)
         ? <a href={safeDomainUrl(domain)!} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">{domain} <ExternalLink className="h-3 w-3" /></a>
         : <span className="mt-1 inline-flex text-sm text-muted-foreground">{domain}</span>
-    ) : null,
+    ) : null}<CompanyCustomer page={p} derived={data?.account.isCustomer} /></div>,
     citations: company.citations ?? [],
     extra: data ? <p className="text-xs text-muted-foreground">Source: {data.account.source} · version {data.account.version} · segments: {data.account.segmentIds.join(", ") || "—"}</p> : null,
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight, Check, Mail, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -13,6 +13,7 @@ import { meetingTime } from "@/components/crm/meeting-plan";
 import { saveProblem } from "@/components/records/board-move";
 import { PhoneLink } from "@/components/records/fields";
 import { changeSelection } from "@/components/records/list-operations";
+import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { RecordLink, useRecordsSaved } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
@@ -20,6 +21,7 @@ import { useHandover } from "@/components/shell/use-handover";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { tomorrow } from "@/lib/my-tasks";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
@@ -60,7 +62,8 @@ export function YourAccounts({ accounts: { list, failed, reload }, rows }: { acc
       </div>
     );
   }
-  if (!rows.length && !handover) return null;
+  const customers = list && !list.rows.length ? list.customers ?? 0 : 0;
+  if (!rows.length && !handover && !customers) return null;
   const plural = labels("account")!.pluralLabel.toLowerCase();
   const start = list && rows.length ? { rows, total: list.total - list.rows.length + rows.length } : null;
   return (
@@ -78,8 +81,20 @@ export function YourAccounts({ accounts: { list, failed, reload }, rows }: { acc
         <ol className="divide-y divide-border border border-border">
           {start.rows.map((row, i) => <Row key={row.id} row={row} place={i + 1} reload={reload} />)}
         </ol>
-      </> : list && !list.rows.length && <p className="text-xs text-muted-foreground">None is still marked New. Open all your {plural} to pick up where they stand.</p>}
+      </> : customers ? <OnlyCustomers>{`Nothing to start. ${customers === 1 ? `One of your ${plural} is a customer already` : `${customers.toLocaleString()} of your ${plural} are customers already`}, and no other is marked New.`}</OnlyCustomers> : list && !list.rows.length && <p className="text-xs text-muted-foreground">None is still marked New. Open all your {plural} to pick up where they stand.</p>}
     </section>
+  );
+}
+
+/** Why a list of who to start is empty for someone whose companies buy already, and the way to more like them. */
+export function OnlyCustomers({ children }: { children: ReactNode }) {
+  const search = useBuyerSearch();
+  const icp = useOptionalQuery(api.addRecords.context)?.icps.find((i) => i.active);
+  return (
+    <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
+      <p className="min-w-0 flex-1 basis-64">{children} {icp ? "Look for more companies like the ones who buy from you." : "Say which companies are like the ones who buy from you, to look for more of them."}</p>
+      <Link className="view-action view-action-primary" href={icp && search.mayRun ? buyerSearchHref(icp.key) : "/dashboard/icps"}>Find more like them</Link>
+    </div>
   );
 }
 

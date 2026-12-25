@@ -12,9 +12,9 @@
 //   build's columns with another build's table.
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import {
-  cellOf, compileListRequest, compileSearch, encodeCursor, fieldColumn, filterGroups, isRegisterObject, listColumns, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
+  cellOf, compileListRequest, compileSearch, compileWonDeals, encodeCursor, fieldColumn, filterGroups, isRegisterObject, listColumns, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
   registerListRow, SEARCH_DETAIL, CLOSED_DEAL_STAGES, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
-  type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse,
+  type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse, type WonDeals,
 } from "./core/objects/listSpec.ts";
 import { byRank, compileTextSearch, linksHidden, TARGET_TITLE, TEXT_AT, TEXT_OBJECTS, TEXT_TARGETS, textFields, textHits, wordPattern, wordProbe, type TextEntry, type TextRecord, type TextSearchRequest, type TextSearchResponse, type TextTarget } from "./core/objects/textSearch.ts";
 import { ASSOCIATION_OBJECT, resolveObjectDef, STANDARD_OBJECTS, type ResolvedObjectDef } from "./core/objects/registry.ts";
@@ -90,9 +90,22 @@ function ownerSql(sql: Sql, col: string, s: { owners: readonly string[]; unowned
   // A long list (an id scope names up to 5,000 deals) is one escaped literal list in a semi-join, which DuckDB hashes;
   // as thousands of bound parameters it is compared one by one.
   const owned = !s.owners.length ? "FALSE"
-    : s.owners.length > 50 ? `${col} IN (SELECT unnest([${s.owners.map(lit).join(", ")}]::VARCHAR[]))`
+    : s.owners.length > 50 ? inList(col, s.owners)
     : `${col} IN (${s.owners.map((o) => sql.param(o)).join(", ")})`;
   return s.unowned ? `(${owned} OR ${col} IS NULL)` : `coalesce(${owned}, FALSE)`;
+}
+
+const inList = (col: string, ids: readonly string[]) => `${col} IN (SELECT unnest([${ids.map(lit).join(", ")}]::VARCHAR[]))`;
+
+/**
+ * Whether a row of `accounts` is a customer (1.75.0): the SQL of listSpec.ts isCustomerOf. `hasDeals` says whether the
+ * workspace's deals are projected; before that no deal is known to be won.
+ */
+export function customerSql(hasDeals: boolean, wonDeals: WonDeals | undefined): string {
+  const seen = compileWonDeals(wonDeals);
+  const won = !hasDeals || seen === false || (seen && !seen.owners.length) ? "FALSE"
+    : `id IN (SELECT ${ident(fieldColumn("companyId"))} FROM ${ident(viewName("deal"))} WHERE status = 'active' AND ${ident(fieldColumn("isWon"))} AND ${ident(fieldColumn("companyId"))} IS NOT NULL${seen ? ` AND ${inList("id", seen.owners)}` : ""})`;
+  return `(CASE customerStatus WHEN 'customer' THEN TRUE WHEN 'not_customer' THEN FALSE ELSE ${won} END)`;
 }
 
 function keysetSql(sql: Sql, q: CompiledList, colSql: ColumnSql = projectedColumn): string | null {
@@ -162,7 +175,7 @@ export function activitySource(parts: readonly string[]): ObjectSource {
 }
 
 /** The source of `object` in a snapshot: the register for accounts and contacts, else its projection; null when nothing is projected. */
-export async function objectSource(c: DuckDBConnection, object: string, refs?: ReadonlySet<string>, company?: CompiledCompany | null, sql?: Sql): Promise<ObjectSource | null> {
+export async function objectSource(c: DuckDBConnection, object: string, refs?: ReadonlySet<string>, wonDeals?: WonDeals, company?: CompiledCompany | null, sql?: Sql): Promise<ObjectSource | null> {
   const builds = await buildsOf(c);
   if (object === ACTIVITY_OBJECT) {
     // Every note, task, call and meeting as one set, typed by which it is (lib/objects/reportSpec.ts activityReportDef).
@@ -173,7 +186,7 @@ export async function objectSource(c: DuckDBConnection, object: string, refs?: R
   }
   if (isRegisterObject(object)) {
     const def = registerListDef(object, builds.get(object)?.def ?? resolveObjectDef(STANDARD_OBJECTS[object]));
-    return { def, ...registerSource(object, def, (o) => builds.get(o)?.def, refs, company, sql), live: "deletedAt IS NULL" };
+    return { def, ...registerSource(object, def, (o) => builds.get(o)?.def, wonDeals, refs, company, sql), live: "deletedAt IS NULL" };
   }
   const build = builds.get(object);
   if (!build) return null;
@@ -285,7 +298,7 @@ async function registerIn({ c, builds, through }: ListContext, object: RegisterO
     if (e instanceof ListRequestError) throw new HttpError(400, e.message);
     throw e;
   }
-  return listRegisterIn(c, object, def, q, (o) => builds.get(o)?.def, through);
+  return listRegisterIn(c, object, def, q, (o) => builds.get(o)?.def, through, req.wonDeals);
 }
 
 export async function listBatch(w: Workspace | null, queries: ListBatchBody["queries"]): Promise<ListBatchResponse> {
@@ -331,7 +344,7 @@ function customSql(key: string, col: ListColumn): string {
 }
 
 /** A register list's rows and column SQL: custom fields from `custom`, a contact's account fit, formula and rollup fields computed. */
-function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, refs?: ReadonlySet<string>, company?: CompiledCompany | null, sql = new Sql()) {
+function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (object: string) => ResolvedObjectDef | undefined, wonDeals?: WonDeals, refs?: ReadonlySet<string>, company?: CompiledCompany | null, sql = new Sql()) {
   const computedIds = new Set(def.fields.filter((f) => f.type === "formula").map((f) => f.fieldId as string));
   const companyColumns = new Set(company?.groups?.map((g) => g.column));
   const colSql: ColumnSql = (col) => {
@@ -368,7 +381,7 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
     const accountDef = registerListDef("account", defs("account") ?? resolveObjectDef(STANDARD_OBJECTS.account));
     const accountRefs = new Set([...company.filters, ...(company.groups ?? []).flatMap((g) => g.filters)].map((f) => f.col.field));
     if (company.scope) accountRefs.add(company.scope.col.field);
-    const source = registerSource("account", accountDef, defs, accountRefs);
+    const source = registerSource("account", accountDef, defs, wonDeals, accountRefs);
     const where = ["deletedAt IS NULL", filtersSql(company.filters, (f) => source.filterOf(sql, f))];
     if (company.scope) where.push(scopeSql(sql, company.scope, source.colSql));
     const groups = (company.groups ?? []).map(({ column, filters }) =>
@@ -379,12 +392,14 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
   const fit = !company || company.fields.includes("fit") ? "a.fit" : "CAST(NULL AS DOUBLE)";
   const icps = !company || company.fields.includes("icpIds") ? "a.icpIds" : "CAST(NULL AS VARCHAR[])";
   let needsAccount = !!company || !refs || refs.has("accountFit") || refs.has("accountIcpIds");
+  let needsCustomer = !refs || refs.has("isCustomer");
   const computed = computedColumns(def, defs, "t", (col) => {
+    if (col.field === "isCustomer") needsCustomer = true;
     if (col.field === "accountFit" || col.field === "accountIcpIds") needsAccount = true;
     return colSql(col);
   }, refs);
   const rows0 = object === "account"
-    ? "accounts"
+    ? !needsCustomer ? "accounts" : `(SELECT *, ${customerSql(defs("deal") !== undefined, wonDeals)} AS isCustomer FROM accounts)`
     : !needsAccount ? "contacts" : `(SELECT c.*, ${fit} AS accountFit, ${icps} AS accountIcpIds${groupColumns} FROM contacts c ${company?.required ? "INNER" : "LEFT"} JOIN ${accountRows} a ON a.id = c.accountId AND a.deletedAt IS NULL)`;
   // Formula and rollup fields (CP7c) are computed over the register rows, so they filter and sort like the row's own columns.
   const from = computed.cols.length ? `(SELECT t.*${computed.select} FROM ${rows0} t${computed.joins}) ${object}s` : `${rows0} ${object}s`;
@@ -393,10 +408,10 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
 
 async function listRegisterIn(
   c: DuckDBConnection, object: RegisterObject, def: ResolvedObjectDef, q: CompiledList, defs: (object: string) => ResolvedObjectDef | undefined,
-  through: ListContext["through"],
+  through: ListContext["through"], wonDeals?: WonDeals,
 ): Promise<RegisterListResponse> {
   const sourceSql = new Sql();
-  const { from: table, colSql, filterOf, computed } = registerSource(object, def, defs, listReferences(q), q.company, sourceSql);
+  const { from: table, colSql, filterOf, computed } = registerSource(object, def, defs, wonDeals, listReferences(q), q.company, sourceSql);
   const dates = computed.cols.filter((col) => col.type === "date" && (!q.fieldIds || q.fieldIds.has(col.fieldId))).map((col) => `CAST(${ident(col.name)} AS VARCHAR) AS ${ident(col.name)}`);
   let selection = dates.length ? `* REPLACE (${dates.join(", ")})` : "*";
   if (q.fieldIds) {

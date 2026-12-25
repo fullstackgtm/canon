@@ -222,7 +222,7 @@ export function createApp(cfg: Config) {
   });
   wsRoute("POST", "accounts/get", "accounts.get", async ({ ws, body }) => {
     const b = parse(GetAccountBody, await body());
-    return registry.with(ws, (w) => ops.getAccount(w, b.id));
+    return registry.with(ws, (w) => ops.getAccount(w, b));
   });
   wsRoute("POST", "contacts/get", "contacts.get", async ({ ws, body }) => {
     const raw = await body();

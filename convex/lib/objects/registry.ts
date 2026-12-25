@@ -232,6 +232,8 @@ export const STANDARD_OBJECTS = {
       { apiName: "linkedinUrl", label: "LinkedIn URL", type: "text" },
       { ...OWNER, label: "Account owner" },
       { apiName: "status", label: "Status", type: "picklist", options: options(["new", "New"], ["working", "Working"], ["qualified", "Qualified"], ["disqualified", "Disqualified"]) },
+      // What a person, a file or a CRM said. Blank, a won deal answers instead: read `isCustomer` (listSpec.ts), never this alone.
+      { apiName: "customerStatus", label: "Customer status", type: "picklist", options: options(["customer", "Customer"], ["not_customer", "Not a customer"]) },
       { apiName: "phone", label: "Phone", type: "text" },
       { apiName: "city", label: "City", type: "text" },
       { apiName: "description", label: "Description", type: "text" },

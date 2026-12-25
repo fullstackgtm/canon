@@ -29,7 +29,7 @@ type Names = Pick<ResolvedObjectDef, "byFieldId">;
  */
 export const PERSON_HELD_FIELDS: Readonly<Record<string, readonly string[]>> = {
   deal: ["name", "companyId", "ownerId", "amount", "currency", "closeDate", "stage", "forecastCategory", "probability", "isClosed", "isWon", "dealType", "nextStep", "lossReason"],
-  account: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "phone", "description", "linkedinUrl", "ownerId", "status"],
+  account: ["name", "domain", "industry", "employees", "annualRevenue", "country", "city", "phone", "description", "linkedinUrl", "ownerId", "status", "customerStatus"],
   contact: ["fullName", "title", "email", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
 };
 

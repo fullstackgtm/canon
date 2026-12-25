@@ -64,7 +64,7 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
   ];
   const refs = new Set([...outputs, ...(req.filter ?? []).map((f) => f.field)]);
   if (req.scope) refs.add(req.scope.field);
-  let base = await objectSource(c, object, refs);
+  let base = await objectSource(c, object, refs, req.wonDeals);
   let companyFilters: CompiledAggregate["filters"] | undefined;
   if (req.company !== undefined) {
     if (object !== "contact" || !base) throw new HttpError(400, "company predicate requires the contact register");
@@ -75,7 +75,7 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
       companyFilters = q.filters;
       // Aggregate keys and measures can use derived cells even without a contact filter.
       const used = compileListRequest(base.def, { company: { ...req.company, filter: undefined }, filter: uses.map((field) => ({ field, op: "notEmpty" })) }, account!.def);
-      base = await objectSource(c, object, refs, { ...q.company!, required: q.company!.required || used.company!.required }, sql);
+      base = await objectSource(c, object, refs, req.wonDeals, { ...q.company!, required: q.company!.required || used.company!.required }, sql);
     } catch (e) {
       if (e instanceof ListRequestError) throw new HttpError(400, e.message);
       throw e;
@@ -93,7 +93,7 @@ async function aggregateIn(c: DuckDBConnection, object: string, req: ActivityAgg
     if (target && !relatedTargets.has(target)) {
       relatedTargets.add(target);
       const fields = groups.filter((key) => key.via && relations.get(key.via) === target).map((key) => key.field);
-      sources.set(target, await objectSource(c, target, new Set(fields)));
+      sources.set(target, await objectSource(c, target, new Set(fields), req.wonDeals));
     }
   }
   let q;

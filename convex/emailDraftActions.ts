@@ -42,7 +42,7 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
     caller, account,
     about: {
       sender: caller.name ?? null, seller: { name: seller?.name ?? "our company", domain: seller?.domain ?? null },
-      person: { name: contact.fullName || "them", title: contact.title ?? null }, company: account?.name ?? null,
+      person: { name: contact.fullName || "them", title: contact.title ?? null }, company: account?.name ?? null, customer: account?.isCustomer === true,
     },
     write: async (signal: AbortSignal, prompt: string, tool: string, schema: object) => {
       const raw = await forcedToolCall(prompt, tool, schema, llm.model ?? DEFAULT_MODELS[llm.provider], {

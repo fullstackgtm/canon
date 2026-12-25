@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import * as accountSearch from "../convex/lib/accountSearch.ts";
+import * as customers from "../convex/lib/customers.ts";
 import * as actionCache from "../src/lib/action-cache.ts";
 import * as pendingEdits from "../src/components/records/pending-edits.ts";
 import { readFileSync } from "node:fs";
@@ -29,6 +30,7 @@ function renderAccounts(query = "") {
       objects: { describe: "describe" }, records: {}, researchView: {}, icpVersions: {}, icpsInterface: {}, onboarding: {}, users: {}, signals: {}, shell: {},
     } },
     "../../../../convex/lib/accountSearch": accountSearch,
+    "../../../../convex/lib/customers": customers,
     "../../../../convex/lib/fitExplain": {},
     "../../../../convex/lib/signalBacktest": { priorityTier: () => "nurture", TIER_PLAY: {} },
     "../../../../convex/lib/signals/heat": { heatChunks: () => [] },

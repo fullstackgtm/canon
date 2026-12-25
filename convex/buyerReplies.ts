@@ -32,7 +32,8 @@ export type WaitingReply = {
 };
 export type HomeReply = WaitingReply & {
   person: { name: string; title: string | null };
-  company: { id: string; name: string } | null;
+  /** `customer`: they buy from us already (lib/customers.ts). */
+  company: { id: string; name: string; customer?: true } | null;
   /** Their number, unless the workspace may not call it. */
   phone: string | null;
   /** The caller is an agent and only its person may call their number, which is on Home. */
@@ -169,7 +170,7 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
     const { own, deals } = await openDealsOf(ctx, caller, contactId, company);
     return [contactId, {
       person: { name: contacts.get(contactId)!.title || "This person", title: textOf(contactId, "title") },
-      company: company ? { id: company.id, name: company.title || company.id } : null,
+      company: company ? { id: company.id, name: company.title || company.id, ...(company.values.isCustomer === true && { customer: true as const }) } : null,
       phone: rules[i] === "open" ? phones[i] : null,
       ...(phones[i] && rules[i] === "person" ? { personMayCall: true } : {}),
       deals: deals.slice(0, DEALS_MAX),

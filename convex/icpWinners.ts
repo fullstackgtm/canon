@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
+import { CUSTOMERS, seesCustomers } from "./lib/customers";
 import { readIcps } from "./lib/icpsInterface";
 import { winnersCheck, type WinnersCheck } from "./lib/tam/winnersCheck";
 
@@ -20,27 +21,21 @@ export const read = action({
     const caller = await requireCaller(ctx, { read: true });
     if (!await ctx.runQuery(internal.icpWinners.active, { orgId: caller.orgId as Id<"organizations"> })) return null;
     const client = callerClient(ctx, caller);
-    const won = new Set<string>();
+    // Their customers, whoever said so: a won deal, a file, a CRM or a person (lib/customers.ts).
+    const fits: number[] = [];
+    let read = 0;
     let cursor: string | undefined;
-    do {
-      const page = await client.listObjects(caller.orgId, "deal", { filter: [{ field: "isWon", op: "eq", value: true }], limit: 200, ...(cursor ? { cursor } : {}) });
-      for (const deal of page.rows) {
-        if (typeof deal.values.companyId === "string") won.add(deal.values.companyId);
-        if (won.size === 500) break;
-      }
+    if (seesCustomers(caller.access)) do {
+      const page = await client.listRegister(caller.orgId, "account", { filter: [CUSTOMERS], limit: 100, ...(cursor ? { cursor } : {}) });
+      read += page.rows.length;
+      for (const { values } of page.rows) if (typeof values.fit === "number") fits.push(values.fit / 100);
       cursor = page.nextCursor ?? undefined;
-    } while (cursor && won.size < 500);
+    } while (cursor && read < 500);
     const distribution = await client.aggregate(caller.orgId, "account", { groupBy: [{ field: "fit" }], measures: [{ fn: "count" }] });
     if (distribution.truncated) throw new Error("The fit distribution is incomplete");
-    // Aggregates expose register points (0..100); account gets return unit fit (0..1).
+    // Lists and aggregates expose register points (0..100); the check takes unit fit (0..1).
     const histogram = distribution.groups.flatMap(({ keys, values }) =>
       typeof keys[0] === "number" && typeof values[0] === "number" ? [{ fit: keys[0] / 100, count: values[0] }] : []);
-    const fits: number[] = [];
-    const ids = [...won];
-    for (let i = 0; i < ids.length; i += 10) {
-      const accounts = await Promise.all(ids.slice(i, i + 10).map((id) => client.get(caller.orgId, id)));
-      for (const detail of accounts) if (detail && typeof detail.account.fit === "number") fits.push(detail.account.fit);
-    }
-    return { sampled: won.size === 500, check: winnersCheck(histogram, fits) };
+    return { sampled: Boolean(cursor), check: winnersCheck(histogram, fits) };
   },
 });

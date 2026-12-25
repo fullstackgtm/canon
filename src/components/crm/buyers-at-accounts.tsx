@@ -79,6 +79,8 @@ function SearchThem({ ids, spec: asked, onDone }: { ids: readonly string[]; spec
   const [failed, setFailed] = useState("");
   const [changed, setChanged] = useState<IcpSpec | undefined>(asked);
   const [again, setAgain] = useState(true);
+  // Buyers are looked for to win a company; more people at a customer are a choice of their own.
+  const [atCustomers, setAtCustomers] = useState(false);
   const [error, setError] = useState("");
   const key = JSON.stringify(ids);
   useEffect(() => {
@@ -92,7 +94,8 @@ function SearchThem({ ids, spec: asked, onDone }: { ids: readonly string[]; spec
   if (!checked || !ctx) return <div className={pad}><p role="status" className={`mt-2 flex items-center gap-2 ${quiet}`}><Loader2 className="size-3.5 animate-spin" />Checking {plural(ids.length, "company", "companies")}…</p></div>;
 
   const by = (skip: Account["skip"]) => checked.accounts.filter((a) => a.skip === skip);
-  const reachable = by(null);
+  const customers = by(null).filter((a) => a.customer);
+  const reachable = by(null).filter((a) => atCustomers || !a.customer);
   const staffed = reachable.filter((a) => a.people > 0);
   const chosen = again ? reachable : reachable.filter((a) => a.people === 0);
   const [noWebsite, blocked] = [by("no_website"), by("do_not_contact")];
@@ -111,6 +114,15 @@ function SearchThem({ ids, spec: asked, onDone }: { ids: readonly string[]; spec
       <div className={pad}>
         <div className="mt-2 divide-y divide-border border-b border-border">
           <Row label="Will be searched" value={chosen.length} />
+          {customers.length > 0 && (
+            <div>
+              <Row label="Already customers" value={customers.length} note={names(customers)} />
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 pb-2 text-sm">
+                <input type="checkbox" className="accent-primary" checked={atCustomers} onChange={(e) => setAtCustomers(e.target.checked)} />
+                Look for people there too.
+              </label>
+            </div>
+          )}
           {staffed.length > 0 && (
             <div>
               <Row label="Already have people" value={staffed.length} note={names(staffed, (a) => ` (${a.people})`)} />

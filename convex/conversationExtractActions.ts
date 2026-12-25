@@ -89,13 +89,18 @@ export const extract = internalAction({
     }
     const domainKnown = Boolean(domainAccount);
     // The deal the conversation is about: its people's open deal, else their company's (an email from someone new at
-    // a company with an open deal joins that deal). A company the workspace has won is a customer.
+    // a company with an open deal joins that deal).
     const companies = [
       ...(domainAccount ? [domainAccount] : []),
       ...[...new Set(contacts.map((x) => x.accountId).filter((id): id is string => Boolean(id)))].map((id) => ({ id })),
     ];
-    const related = await ctx.runQuery(internal.conversationExtract.dealOf, { conversationId: args.conversationId, contactIds: contacts.map((x) => x.id), companies });
-    deal = deal ?? related.deal;
+    const [related, theirs] = await Promise.all([
+      ctx.runQuery(internal.conversationExtract.dealOf, { conversationId: args.conversationId, contactIds: contacts.map((x) => x.id), companies }),
+      // As the owner sees them: a customer's conversations are not new business by default.
+      companies.length ? client.listRegister(c.orgId, "account", { filter: [{ field: "id", op: "in", value: companies.map((x) => x.id) }], limit: companies.length }) : null,
+    ]);
+    const customer = Boolean(theirs?.rows.some((x) => x.values.isCustomer === true));
+    deal = deal ?? related;
     const byKey = new Map<string, ContactRow>(contacts.flatMap((x) => {
       const key = personKey(x);
       return key ? [[key, x] as const] : [];
@@ -131,7 +136,7 @@ export const extract = internalAction({
       channel: c.channel, title: c.title, email: c.channel === "email" ? c.counterpart.email ?? null : null, text: context.text,
       // Only the whole thread shows nobody answered; a later pass reads a window that may leave our replies out.
       ...(c.firstPass ? { fromUs: c.messages.filter((m) => m.direction === "us").length, fromThem: c.messages.filter((m) => m.direction === "them").length } : {}),
-      customer: related.customer, openDeal: Boolean(deal),
+      customer, openDeal: Boolean(deal),
     }, jevKey ? jevClassifier(jevKey, { fetch: twinFetch }) : null);
     const grade = groundedThesisGrade(raw, context);
     const read = groundedSuggestionRead(raw, context);

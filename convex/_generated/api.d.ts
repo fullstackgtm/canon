@@ -315,6 +315,7 @@ import type * as lib_crustdata from "../lib/crustdata.js";
 import type * as lib_csvImportAccess from "../lib/csvImportAccess.js";
 import type * as lib_csvImportJob from "../lib/csvImportJob.js";
 import type * as lib_csvNewFieldStore from "../lib/csvNewFieldStore.js";
+import type * as lib_customers from "../lib/customers.js";
 import type * as lib_customizeSuggestions from "../lib/customizeSuggestions.js";
 import type * as lib_dashboardRules from "../lib/dashboardRules.js";
 import type * as lib_dealClosing from "../lib/dealClosing.js";
@@ -1191,6 +1192,7 @@ declare const fullApi: ApiFromModules<{
   "lib/csvImportAccess": typeof lib_csvImportAccess;
   "lib/csvImportJob": typeof lib_csvImportJob;
   "lib/csvNewFieldStore": typeof lib_csvNewFieldStore;
+  "lib/customers": typeof lib_customers;
   "lib/customizeSuggestions": typeof lib_customizeSuggestions;
   "lib/dashboardRules": typeof lib_dashboardRules;
   "lib/dealClosing": typeof lib_dealClosing;

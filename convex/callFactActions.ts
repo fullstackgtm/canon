@@ -66,6 +66,9 @@ export const propose = internalAction({
     const newDomains = suggesting ? domains.filter((d) => !knownDomains.has(d)) : [];
 
     const thesisCompanies = [...new Set([...call.accountIds, ...contacts.flatMap(c => c.accountId ? [c.accountId] : [])])];
+    // As the writer sees them: a customer's meeting is not new business by default.
+    const theirs = suggesting && thesisCompanies.length ? await client.listRegister(args.orgId, "account", { filter: [{ field: "id", op: "in", value: thesisCompanies.slice(0, MATCH_MAX) }], limit: MATCH_MAX }) : null;
+    const customer = Boolean(theirs?.rows.some((x) => x.values.isCustomer === true));
     const thesisCompany = thesisCompanies.length === 1 ? thesisCompanies[0] : null;
     const thesis = call.thesisEnabled && thesisCompany && await client.get(args.orgId, thesisCompany) ? await ctx.runQuery(internal.accountThesis.current, { orgId: args.orgId, userId: args.userId, companyId: thesisCompany }) : null;
     const context: ConversationFactsContext = {
@@ -138,7 +141,7 @@ export const propose = internalAction({
     // Only a sales meeting suggests a deal; a vendor's pitch, a customer check-in or an interview does not.
     const jevKey = integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
     const classification = suggesting ? await classifyConversation({
-      channel: "call", title: call.title, summary: call.summary, text: call.transcript, customer: call.customer, openDeal: Boolean(call.deal),
+      channel: "call", title: call.title, summary: call.summary, text: call.transcript, customer, openDeal: Boolean(call.deal),
     }, jevKey ? jevClassifier(jevKey) : null) : null;
     const planned = suggesting && classification ? gateSuggestions(classification, planSuggestions({
       callKey: args.callId, attendees: newPeople, knownEmails, knownDomains, meetingDomains: domains, identities, researched, now: Date.now(),

@@ -353,7 +353,7 @@ const accountRoots = (accounts: NamedAccount[], buyers: { persona: Persona; excl
     .map((q): PopulateTask => ({ kind: "people", source: "quickenrich", query: q.quickenrich })),
 ];
 
-export type ChosenAccount = { id: string; name: string; domain: string | null; /** People the CRM already has there. */ people: number; skip: null | "no_website" | "do_not_contact" };
+export type ChosenAccount = { id: string; name: string; domain: string | null; /** People the CRM already has there. */ people: number; /** They buy from us already (lib/customers.ts): searched only when asked for. */ customer: boolean; skip: null | "no_website" | "do_not_contact" };
 /** `gone`: how many of the ids are archived, deleted or not the caller's to see. */
 export type ChosenAccounts = { accounts: ChosenAccount[]; gone: number };
 /** Reads of people per company in flight at once. */
@@ -376,7 +376,7 @@ async function readChosen(ctx: ActionCtx, accountIds: readonly string[]): Promis
   const named = ids.flatMap((id) => {
     const row = found.get(id);
     const domain = normDomain(text(row?.values.domain) ?? "");
-    return row ? [{ id, name: row.title, domain: DOMAIN_RE.test(domain) ? domain : null }] : [];
+    return row ? [{ id, name: row.title, domain: DOMAIN_RE.test(domain) ? domain : null, customer: row.values.isCustomer === true }] : [];
   });
   const reachable = named.filter((a) => a.domain !== null);
   // A blocked domain blocks every address there. One nobody has asks about the domain alone, not a blocked person.

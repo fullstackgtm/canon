@@ -112,16 +112,11 @@ export type ExtractContext =
 type OpenDeal = Extract<ExtractContext, { deal: unknown }>["deal"];
 
 /** The open deal these contacts or companies are on that `access` sees, picked as a meeting's is. */
-async function openDeal(ctx: QueryCtx, orgId: Id<"organizations">, access: Awaited<ReturnType<typeof accessFor>>, contactIds: string[], companies: Array<{ id: string; domain?: string }> = []): Promise<{ deal: OpenDeal; customer: boolean }> {
+async function openDeal(ctx: QueryCtx, orgId: Id<"organizations">, access: Awaited<ReturnType<typeof accessFor>>, contactIds: string[], companies: Array<{ id: string; domain?: string }> = []): Promise<OpenDeal> {
   const candidates = await candidateDeals(ctx, orgId, access, contactIds, companies);
   const picked = pickDeal(candidates);
   const deal = picked ? await ctx.db.get(picked.dealId as Id<"deals">) : null;
-  // A company the workspace has won a deal with is a customer: its conversations are not new business by default.
-  let customer = false;
-  for (const c of candidates.filter((x) => x.isClosed)) {
-    if ((await ctx.db.get(c.dealId as Id<"deals">))?.forecastCategory === "closed_won") customer = true;
-  }
-  return { deal: deal ? { id: deal._id, companyId: deal.companyId ?? null, name: deal.name, stage: deal.stage ?? null, nextStep: deal.nextStep ?? null, closeDate: deal.closeDate || null } : null, customer };
+  return deal ? { id: deal._id, companyId: deal.companyId ?? null, name: deal.name, stage: deal.stage ?? null, nextStep: deal.nextStep ?? null, closeDate: deal.closeDate || null } : null;
 }
 
 /**
@@ -150,23 +145,22 @@ export const context = internalQuery({
       // Stored senders are provider ids; the prompt reads names.
       messages: messages.map((m) => ({ ...m, from: m.direction === "us" ? user.name : them })),
       readAt, firstPass: c.extractedAt === undefined, held: (await heldUntil(ctx, user._id, readAt)) !== null,
-      deal: (await openDeal(ctx, c.orgId, access, c.contactIds)).deal,
+      deal: await openDeal(ctx, c.orgId, access, c.contactIds),
       define: (await modelSettings(ctx, c.orgId, "calls.model")).define,
     };
   },
 });
 
 /**
- * The open deal the conversation's people or their companies are on, as its owner sees it, and whether the
- * workspace has won a deal with those companies: a conversation joins its company's open deal rather than
- * suggesting another.
+ * The open deal the conversation's people or their companies are on, as its owner sees it: a conversation joins its
+ * company's open deal rather than suggesting another.
  */
 export const dealOf = internalQuery({
   args: { conversationId: v.id("conversations"), contactIds: v.array(v.string()), companies: v.optional(v.array(v.object({ id: v.string(), domain: v.optional(v.string()) }))) },
-  handler: async (ctx, args): Promise<{ deal: OpenDeal; customer: boolean }> => {
+  handler: async (ctx, args): Promise<OpenDeal> => {
     const c = await ctx.db.get(args.conversationId);
     const user = c ? await ctx.db.get(c.ownerUserId) : null;
-    if (!c || !user || user.orgId !== c.orgId) return { deal: null, customer: false };
+    if (!c || !user || user.orgId !== c.orgId) return null;
     return openDeal(ctx, c.orgId, await accessFor(ctx, user), args.contactIds, args.companies ?? []);
   },
 });

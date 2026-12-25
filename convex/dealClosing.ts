@@ -46,6 +46,7 @@ async function closedDeal(ctx: QueryCtx, user: Doc<"users">, streamId: string) {
     name: deal.name, won: deal.isWon, closing: closing.version ?? null, version: await streamVersion(ctx, user.orgId, streamId as Id<"canonEntities">),
     closeDate: seen("closeDate", deal.closeDate), openCloseDate: seen("closeDate", closing.openCloseDate),
     amount: seen("amount", deal.amount), currency: seen("currency", deal.currency), lossReason: seen("lossReason", deal.lossReason),
+    companyId: seen("companyId", deal.companyId),
     from: each((f) => seen<string | number>(f, closing.from[f])),
     may: each((f) => can(user, "deals.write") && !access.preview && mayWriteField(access, "deal", f)),
   };

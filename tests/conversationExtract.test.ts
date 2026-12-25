@@ -240,7 +240,7 @@ test("a counterpart found only at extraction is read with the open deal they are
     "lib/llmResolver.ts": (real) => ({ ...real, resolveLlm: async () => ({ provider: "openai", model: "m" }) }),
     "records.ts": (real) => ({
       ...real,
-      principalClient: () => ({ getContact: async (_o: string, id: string) => (id === grace.id ? grace : null) }),
+      principalClient: () => ({ getContact: async (_o: string, id: string) => (id === grace.id ? grace : null), listRegister: async () => ({ rows: [] }) }),
       clientFor: () => ({ listRegister: async () => ({ rows: [{ id: grace.id, values: { linkedinUrl: grace.linkedinUrl } }] }) }),
     }),
     "../engine/src/llm.ts": (real) => ({
@@ -260,7 +260,7 @@ test("a counterpart found only at extraction is read with the open deal they are
   const ctx = {
     runQuery: async (ref: unknown, args: Record<string, any>) => {
       calls.push([String(ref), args]);
-      return String(ref).endsWith(".context") ? context : String(ref).endsWith(".closed") ? closed : { deal: { id: "deals:d", name: "Acme", stage: "discovery", nextStep: null, closeDate: null }, customer: false };
+      return String(ref).endsWith(".context") ? context : String(ref).endsWith(".closed") ? closed : { id: "deals:d", name: "Acme", stage: "discovery", nextStep: null, closeDate: null };
     },
     runMutation: async (ref: unknown, args: Record<string, any>) => (calls.push([String(ref), args]), { proposed: 1, patchPlanId: "patchPlans:p" }),
   };

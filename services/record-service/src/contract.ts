@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.74.0"; // accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
+export const CONTRACT_VERSION = "1.75.0"; // accounts carry `customerStatus` and the derived `isCustomer`; accounts/list, facets and segments/count filter by `customer`; reads take `wonDeals`, the won deals the caller may see.
+// 1.74.0: accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
 // 1.73.0: p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
 // 1.72.0: A value Canon filled from a free dataset goes to the outbox as op `fill`, which the Salesforce sync never pushes. accounts/list takes `blank` and sorts by id.
 // 1.71.0: Automatic duplicate scans can resume or revisit listed groups.
@@ -147,6 +148,8 @@ export const OwnerScopeBody = z.object({
   owners: z.array(z.string().min(1).max(512)).max(5000),
   unowned: z.boolean(),
 }).strict();
+/** 1.75.0: the won deals, by id, that make a company a customer for the caller; `false` for none (listSpec.ts WonDeals). */
+const WonDealsBody = z.union([z.literal(false), OwnerScopeBody.refine((s) => s.field === "id" && !s.unowned, "wonDeals must name deals by id")]);
 /** The legacy account and contact lists read the owner from `ownerId`, the only owner column they have. */
 const LegacyScope = OwnerScopeBody.refine((s) => s.field === "ownerId", "scope field must be ownerId");
 
@@ -240,6 +243,10 @@ export const AccountFilter = z.object({
   scope: LegacyScope.optional(),
   /** 1.74.0: only these rows. */
   ids: z.array(str(64)).max(5000).optional(),
+  /** 1.75.0: only customers, or only companies that are not. */
+  customer: z.boolean().optional(),
+  /** 1.75.0: the won deals that make a company a customer for this caller; absent, all of them (listSpec.ts WonDeals). */
+  wonDeals: WonDealsBody.optional(),
   /** 1.40.0: company criteria as a tree node's (query lines: a territory and the lines above it), every one of which must pass. */
   criteria: z.array(z.lazy(() => TerritoryAccount)).max(8).optional(),
   /** 1.72.0: accounts with any of these blank, changed at or after `since`, past `afterId`. Sorted by id, a caller can fill them page by page. */
@@ -274,7 +281,7 @@ export const ListContactsBody = z.object({
 });
 export type ListContactsBody = z.infer<typeof ListContactsBody>;
 
-export const GetAccountBody = z.object({ id: str(64) });
+export const GetAccountBody = z.object({ id: str(64), wonDeals: WonDealsBody.optional() });
 export type GetAccountBody = z.infer<typeof GetAccountBody>;
 /** One contact by id (1.5.0). */
 export const GetContactBody = z.object({ id: str(64) });
@@ -282,7 +289,7 @@ export type GetContactBody = z.infer<typeof GetContactBody>;
 
 /** Editable fields per object. Other keys are rejected with 400. */
 export const EDITABLE_FIELDS = {
-  account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "ownerId"],
+  account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "ownerId"],
   contact: ["fullName", "title", "email", "emailStatus", "linkedinUrl", "phone", "status"],
 } as const;
 
@@ -313,6 +320,8 @@ export const EditBody = z
     for (const k of keys) if (!allowed.includes(k)) ctx.addIssue({ code: "custom", message: `field ${k} is not editable on ${b.object}`, path: ["patch", k] });
     if ("status" in b.patch && !AccountStatus.safeParse(b.patch.status).success)
       ctx.addIssue({ code: "custom", message: "invalid status", path: ["patch", "status"] });
+    if (b.patch.customerStatus != null && !["customer", "not_customer"].includes(String(b.patch.customerStatus)))
+      ctx.addIssue({ code: "custom", message: "customerStatus must be customer, not_customer or null", path: ["patch", "customerStatus"] });
     if ("employees" in b.patch && b.patch.employees !== null && (typeof b.patch.employees !== "number" || !Number.isInteger(b.patch.employees)))
       ctx.addIssue({ code: "custom", message: "employees must be an integer or null", path: ["patch", "employees"] });
     for (const req of ["name", "fullName"]) if (req in b.patch && (b.patch[req] === null || b.patch[req] === ""))
@@ -675,6 +684,9 @@ export type AccountRow = {
   description?: string;
   /** 1.8.0: the ledger's annual revenue, in cents like every money field in Canon. */
   annualRevenue?: number;
+  /** 1.75.0: what someone said, and whether the company is a customer (listSpec.ts isCustomerOf). */
+  customerStatus?: string;
+  isCustomer: boolean;
 };
 
 export type ContactRow = {
@@ -797,6 +809,7 @@ export const ProjectionListBody = z.object({
   cursor: z.string().optional(),
   deleted: z.boolean().optional(),
   scope: OwnerScopeBody.optional(),
+  wonDeals: WonDealsBody.optional(),
 }).strict();
 export type ProjectionListBody = z.infer<typeof ProjectionListBody>;
 /** Ledger streams to name the register row of (1.67.0). */
@@ -819,6 +832,7 @@ export const AggregateBody = z.object({
   groupOrder: z.literal("firstMeasureDesc").optional(),
   measures: z.array(z.object({ fn: z.enum(["count", "sum", "avg", "min", "max"]), field: z.string().min(1).max(128).optional(), weight: z.string().min(1).max(128).optional() }).strict()).min(1).max(5),
   scope: OwnerScopeBody.optional(),
+  wonDeals: WonDealsBody.optional(),
 }).strict();
 export type AggregateBody = z.infer<typeof AggregateBody>;
 /** A module doc as Canon projects it (1.33.0, src/core/objects/moduleReport.ts). */

@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import type {
   AccountFilter, AccountRow, AccountSort, AnnotateAccountsBody, AnnotateResult, Change, FacetDimension, FacetsBody, FacetsResult, ChangesResult, ContactRow, EditBody, EditResult, FieldHistoryRow,
-  GetAccountResult, GetContactResult, IcpGate, IcpStatsResult, IcpWeights, ListAccountsBody, ListAccountsResult, ListContactsBody, ListContactsResult, RescoreResult,
+  GetAccountBody, GetAccountResult, GetContactResult, IcpGate, IcpStatsResult, IcpWeights, ListAccountsBody, ListAccountsResult, ListContactsBody, ListContactsResult, RescoreResult,
 } from "./contract.ts";
 import { all, compact, lit, one, type Params } from "./db.ts";
 import { showsNewAddress } from "./core/canon/policy.ts";
@@ -12,6 +12,7 @@ import { SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import { HttpError } from "./errors.ts";
 import { LEGACY_CSV_WRITE_BATCH, csvCompanyBatchIds, type CsvCompanyLookup, type CsvCompanyReply } from "./csvCompanyContacts.ts";
 import { accountSql } from "./icpTree.ts";
+import { customerSql } from "./projectionQuery.ts";
 import { LEDGER_OWNED } from "./register.ts";
 import { ICP_STATS_SQL, normDomain, refitSql, parseFua, priorResult, saveResult, writeChanges, writeHistory } from "./upsert.ts";
 import type { Workspace } from "./workspace.ts";
@@ -22,7 +23,7 @@ export { accountIdFor, normDomain, upsertAccounts, upsertContacts } from "./upse
 // ---------- reads ----------
 
 const ACCOUNT_COLS = `id, sfId, domain, name, industry, employees, country, linkedinUrl, fit, status, ownerId, segmentIds, source, updatedAt, version, fieldUpdatedAt,
-  revenue, revenueSource, revenueConfidence, traits, stream, ledgerVersion, phone, city, description, annualRevenue, icpIds`;
+  revenue, revenueSource, revenueConfidence, traits, stream, ledgerVersion, phone, city, description, annualRevenue, icpIds, customerStatus`;
 const CONTACT_COLS = `id, sfId, accountId, IF(accountId = viaTargetId, viaAccountId, NULL) AS viaAccountId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt,
   stream, ledgerVersion, phone, ownerId, lifecycleStage, leadStatus`;
 
@@ -72,7 +73,12 @@ export function legacyScopeSql(scope: { owners: readonly string[]; unowned: bool
 /** Rows named by `$ids`, a JSON array: one parameter however many there are. */
 const IDS_SQL = `id IN (SELECT unnest(from_json($ids, '["VARCHAR"]')))`;
 
-export function whereFor(f: AccountFilter = {}): { sql: string; params: Params } {
+/** The SQL of whether an account is a customer, for one request (projectionQuery.ts customerSql). */
+const customerIn = async (c: DuckDBConnection, wonDeals: AccountFilter["wonDeals"]) =>
+  customerSql(Boolean(await one(c, `SELECT 1 AS one FROM projection_builds WHERE object = 'deal' AND status = 'done'`)), wonDeals);
+
+/** `customer` is customerIn's SQL, read only by the `customer` filter. */
+function whereFor(f: AccountFilter = {}, customer: string): { sql: string; params: Params } {
   // A record deleted on the ledger leaves the register's lists, counts and facets (the recycle bin is the ledger's).
   const parts: string[] = [`deletedAt IS NULL`];
   const params: Params = {};
@@ -99,6 +105,7 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
   for (const [key, values] of Object.entries(f.traits ?? {})) parts.push(`${traitSql(key)} IN (${values.map(lit).join(",")})`);
   if (f.employeeMin !== undefined) (parts.push(`employees >= $emin`), (params.emin = f.employeeMin));
   if (f.employeeMax !== undefined) (parts.push(`employees <= $emax`), (params.emax = f.employeeMax));
+  if (f.customer !== undefined) parts.push(f.customer ? customer : `NOT ${customer}`);
   if (f.ids) (parts.push(IDS_SQL), (params.ids = JSON.stringify(f.ids)));
   if (f.icpId) (parts.push(`list_contains(coalesce(icpIds, []::VARCHAR[]), $icp)`), (params.icp = f.icpId));
   for (const [slug, values] of Object.entries(f.custom ?? {})) parts.push(`${fieldSql(slug)} IN (${values.map((v) => lit(v === NONE ? v : v.toLowerCase())).join(",")})`);
@@ -127,10 +134,11 @@ export async function listAccounts(ws: Workspace, body: ListAccountsBody): Promi
   const sort: AccountSort = body.sort ?? { field: "fit", dir: "desc" };
   const limit = body.limit ?? 50;
   const offset = decodeCursor(body.cursor);
-  const { sql, params } = whereFor(body.filter);
   // Rows and total from one snapshot, so a write between them cannot skew the page.
   return ws.snapshot(async (c) => {
-    const rows = await all(c, `SELECT ${ACCOUNT_COLS} FROM accounts ${sql}
+    const customer = await customerIn(c, body.filter?.wonDeals);
+    const { sql, params } = whereFor(body.filter, customer);
+    const rows = await all(c, `SELECT ${ACCOUNT_COLS}, ${customer} AS isCustomer FROM accounts ${sql}
       ORDER BY ${sort.field} ${sort.dir.toUpperCase()} NULLS LAST, id ASC LIMIT ${limit} OFFSET ${offset}`, params);
     const total = Number((await one(c, `SELECT count(*) AS n FROM accounts ${sql}`, params))!.n);
     const next = offset + rows.length;
@@ -181,8 +189,10 @@ export async function listContacts(ws: Workspace, body: ListContactsBody): Promi
 }
 
 export async function countSegment(ws: Workspace, filter: AccountFilter): Promise<{ total: number }> {
-  const { sql, params } = whereFor(filter);
-  return ws.read(async (c) => ({ total: Number((await one(c, `SELECT count(*) AS n FROM accounts ${sql}`, params))!.n) }));
+  return ws.snapshot(async (c) => {
+    const { sql, params } = whereFor(filter, await customerIn(c, filter.wonDeals));
+    return { total: Number((await one(c, `SELECT count(*) AS n FROM accounts ${sql}`, params))!.n) };
+  });
 }
 
 function groupExpr(dim: FacetDimension): string {
@@ -200,9 +210,9 @@ function groupExpr(dim: FacetDimension): string {
 
 /** Counts and known revenue per group, largest groups first. */
 export async function facets(ws: Workspace, body: FacetsBody): Promise<FacetsResult> {
-  const { sql, params } = whereFor(body.filter);
   const limit = body.limit ?? 200;
   return ws.snapshot(async (c) => {
+    const { sql, params } = whereFor(body.filter, await customerIn(c, body.filter?.wonDeals));
     // Segment expansion repeats an account. Only its first occurrence contributes to the grand total.
     const expr = groupExpr(body.groupBy);
     const keys = body.groupBy === "segment" ? `unnest(${expr}) AS k, generate_subscripts(${expr}, 1) = 1 AS first_key` : `${expr} AS k`;
@@ -224,9 +234,9 @@ export async function facets(ws: Workspace, body: FacetsBody): Promise<FacetsRes
   });
 }
 
-export async function getAccount(ws: Workspace, id: string): Promise<GetAccountResult> {
+export async function getAccount(ws: Workspace, { id, wonDeals }: GetAccountBody): Promise<GetAccountResult> {
   return ws.snapshot(async (c) => {
-    const acc = await one(c, `SELECT ${ACCOUNT_COLS} FROM accounts WHERE id = $id LIMIT 1`, { id });
+    const acc = await one(c, `SELECT ${ACCOUNT_COLS}, ${await customerIn(c, wonDeals)} AS isCustomer FROM accounts WHERE id = $id LIMIT 1`, { id });
     if (!acc) throw new HttpError(404, "account not found");
     const contacts = await all(c, `SELECT ${CONTACT_COLS} FROM contacts WHERE accountId = $id AND deletedAt IS NULL ORDER BY fullName, id LIMIT 500`, { id });
     const history = await all(c, `SELECT ${HISTORY_COLS} FROM field_history
