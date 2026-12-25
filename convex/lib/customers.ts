@@ -39,6 +39,16 @@ export function customerWord(word: unknown): CustomerStatus | null {
   return new RegExp(`^(?:(?:our|existing|current|active|paying|new|key) )?${ALREADY}\\b`).test(said) ? "customer" : null;
 }
 
+/**
+ * What a CRM's own record of a company says of it, by HubSpot's lifecycle stage or Salesforce's account Type: null for a
+ * word that names no customer, as every company in a CRM has some stage; undefined when the field was not read.
+ */
+export function crmCustomerStatus(provider: string, raw: unknown): CustomerStatus | null | undefined {
+  const row = raw as { properties?: Record<string, unknown>; Type?: unknown } | null | undefined;
+  const said = provider === "hubspot" ? row?.properties?.lifecyclestage : provider === "salesforce" ? row?.Type : undefined;
+  return said === undefined ? undefined : customerWord(said);
+}
+
 /** Words for a company that is no customer, in the columns where a file says who is one. */
 export const saysNoCustomer = (word: string) => NOT_YET.test(word.toLowerCase())
   || /^(?:subscriber|mql|sql|marketing qualified|sales qualified|other|partner|reseller|vendor|supplier|competitor|analyst|investor|press|integrator|working|qualified|unqualified|new|nurture|installation partner|technology partner|channel partner)\b/i.test(word.trim());

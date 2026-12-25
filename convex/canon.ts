@@ -37,6 +37,7 @@ import { DEAL_ATTRIBUTES, ensureEntity, type DealAttribute, type ExternalId, typ
 import { CUSTOM_ATTRIBUTE, type EntityType } from "./lib/canon/attributes";
 import type { Decider } from "./lib/canon/decider";
 import { ID, accountExternalIds, contactExternalIds } from "./lib/canon/identity";
+import { crmCustomerStatus } from "./lib/customers";
 import {
   backfillPage, checkPartyEdit, clearStaleEmailStatus, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusVerdict, ensurePartyStream, mirrorPartyDecisions, mirrorPartyProposal, PARTY_ATTRIBUTES_MAX, PARTY_CONVERSION_FACTS_MAX,
   streamState, syncPartyBatch, type EmailStatusOutcome, type EmailStatusVerdict, type RegisterEmailStatus, type RowOutcome,
@@ -1029,13 +1030,15 @@ export async function saveParty(ctx: MutationCtx, p: {
   source: PartySource; values: PartyValues; evidence?: string; seed?: PartySeed | null; now?: number;
   /** Mirror into `facts` from the queue, after this transaction (queuePartyMirror). */
   deferMirror?: true;
+  /** Append the values even where the source already said them (writeParty `reassert`). */
+  reassert?: true;
 }): Promise<PartyWriteResult & { entityId: Id<"canonEntities"> }> {
   const entityId = "entityId" in p.identity ? p.identity.entityId : await partyEntity(ctx, p.orgId, p.object, p.identity);
   const out = await writeParty(partyStores(ctx), {
     orgId: p.orgId, object: p.object, streamId: entityId, now: p.now ?? Date.now(),
     source: p.source, values: p.values, ...(p.evidence !== undefined ? { evidence: p.evidence } : {}),
     seed: async () => (p.seed === undefined ? identitySeed(ctx, entityId) : p.seed),
-    ...(p.deferMirror ? { deferMirror: true as const } : {}),
+    ...(p.deferMirror ? { deferMirror: true as const } : {}), ...(p.reassert ? { reassert: true as const } : {}),
   });
   if (p.source.kind === "user" && out.result.status !== "invalid") await letGoFollowed(ctx, p.orgId, p.object, entityId, Object.keys(p.values));
   return { ...out, entityId };
@@ -1054,6 +1057,39 @@ export async function crmAccountEntity(ctx: MutationCtx, row: Doc<"crmAccounts">
   return provider ? partyEntity(ctx, row.orgId, "account", crmAccountIdentity(row, provider)) : null;
 }
 
+/**
+ * `row` names no customer: its CRM's word on the company goes, unless another of the company's records there still gives
+ * it. Each source only ever speaks for itself: this CRM's word turns blank, then whoever still has one (the other CRM, a
+ * file) says it again under their own name, as a blank newer than a value would hide it.
+ */
+async function takeBackCustomer(ctx: MutationCtx, row: Doc<"crmAccounts">, provider: "salesforce" | "hubspot", entityId: Id<"canonEntities">, opts: { deferMirror?: true }) {
+  const state = await streamState(partyStores(ctx).objects, entityId);
+  const said = state && state !== "tooLong" ? state.fields.customerStatus?.candidates ?? [] : [];
+  const own = said.find((f) => f.sourceKind === provider);
+  if (!own || own.value === null) return;
+  const now = Date.now();
+  const say = (source: PartySource, customerStatus: PartyValues[string], at: number) =>
+    saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId }, source, values: { customerStatus }, now: at, reassert: true, ...opts });
+  const merged = await ctx.db.query("canonEntities").withIndex("by_orgId_mergedInto", (q) => q.eq("orgId", row.orgId).eq("mergedInto", entityId)).take(20);
+  for (const id of [entityId, ...merged.map((e) => e._id)]) {
+    for (const ext of await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", id)).take(50)) {
+      if (ext.provider !== ID.crmAccount(provider) || ext.externalId === row.crmId) continue;
+      const other = await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", row.orgId).eq("crmId", ext.externalId)).first();
+      const word = other && crmCustomerStatus(provider, other.rawData);
+      // Last read without the field, that record has not taken back what it may have said.
+      if (word === undefined || word === own.value) return;
+      if (word) { await say({ kind: provider, crmId: ext.externalId }, word, now); return; }
+    }
+  }
+  await say({ kind: provider, crmId: row.crmId }, null, now);
+  // What a person said stands by itself (lib/canon/personHold.ts), and must not be spoken over.
+  if (said.some((f) => f.sourceKind === "user")) return;
+  const left = said.find((f) => f.value !== null && f.sourceKind !== provider && (f.sourceKind === "import" || f.sourceKind === "salesforce" || f.sourceKind === "hubspot"));
+  if (!left) return;
+  const { sourceKind: kind, sourceRef: ref } = left;
+  await say(kind === "salesforce" || kind === "hubspot" ? { kind, crmId: ref.slice(`${ID.crmAccount(kind)}:`.length) } : { kind: "import", ref, actorId: "canon" }, left.value, now + 1);
+}
+
 /** Record a crmAccounts row a sync just wrote. Call it in the same mutation, after the insert or patch. */
 export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, extra: PartyValues = {}, opts: { deferMirror?: true } = {}) {
   const provider = crmProvider(row.provider);
@@ -1063,9 +1099,12 @@ export async function saveCrmAccount(ctx: MutationCtx, row: Doc<"crmAccounts">, 
     identity: crmAccountIdentity(row, provider),
     source: { kind: provider, crmId: row.crmId, rawData: row.rawData }, values: crmAccountValues(row),
   });
-  // A portal import's further values (custom properties), with no snapshot time, as saveCrmContact writes them.
-  if (!Object.keys(extra).length) return out;
-  return saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId: out.entityId }, source: { kind: provider, crmId: row.crmId }, values: extra, ...opts });
+  // What a record says of being a customer and a portal import's custom properties, with no snapshot time, as saveCrmContact writes them.
+  const customerStatus = crmCustomerStatus(provider, row.rawData);
+  if (customerStatus === null) await takeBackCustomer(ctx, row, provider, out.entityId, opts);
+  const more = { ...extra, ...(customerStatus ? { customerStatus } : {}) };
+  if (!Object.keys(more).length) return out;
+  return saveParty(ctx, { orgId: row.orgId, object: "account", seed: null, identity: { entityId: out.entityId }, source: { kind: provider, crmId: row.crmId }, values: more, ...opts });
 }
 
 function crmContactIdentity(row: Doc<"crmContacts">, provider: NonNullable<ReturnType<typeof crmProvider>>, extra: PartyValues): PartyIdentity {

@@ -297,6 +297,23 @@ export function createSalesforceConnector(
     })();
   }
 
+  let accountType: Promise<boolean> | undefined;
+  /**
+   * The fields a sync reads of an account: the mapped ones and its Type, where Salesforce says who is a customer. Type
+   * stays off the field mappings, which write-back follows, and is asked for only where this user may read it: one
+   * field they may not see would fail the whole query.
+   */
+  async function accountFields(): Promise<string[]> {
+    const fields = selectFields("accounts").split(", ");
+    accountType ??= request(`/services/data/${apiVersion}/sobjects/Account/describe`)
+      .then((d) => Boolean(d?.fields?.some((f: { name: string }) => f.name === "Type")), (e) => {
+        // Refused, the accounts are still worth reading. An outage fails this read as it would any other, to be tried again.
+        if (/\(Salesforce API error 40[034]\b/.test(String(e))) return false;
+        throw e;
+      });
+    return !fields.includes("Type") && await accountType ? [...fields, "Type"] : fields;
+  }
+
   // One Salesforce row as a canonical record: the snapshot and the sync's page reads (readPage) map rows alike.
   function mapUser(user: any): CanonicalUser {
     const id = String(readMapped(user, "owners", "id", "Id"));
@@ -481,7 +498,7 @@ export function createSalesforceConnector(
   async function readPage<O extends SalesforceSyncObject>(object: O, after: string | null, window?: SalesforceSyncWindow): Promise<SalesforceSyncPage<O>> {
     if (after !== null && !/^[A-Za-z0-9]{15,18}$/.test(after)) throw new Error(`Invalid Salesforce Id cursor: ${after}`);
     const currency = object === "deals" ? await readDealCurrency() : undefined;
-    const fields = selectFields(object).split(", ");
+    const fields = object === "accounts" ? await accountFields() : selectFields(object).split(", ");
     if (currency?.multi && !fields.includes("CurrencyIsoCode")) fields.push("CurrencyIsoCode");
     if (!fields.includes("Id")) fields.unshift("Id");
     const where = [...(after !== null ? [`Id > '${after}'`] : []), ...windowConditions(window)];
@@ -519,7 +536,7 @@ export function createSalesforceConnector(
   /** Accounts by Id, whenever modified: the accounts a sync's people and opportunities name that its window missed. */
   async function readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]> {
     const valid = [...new Set(ids)].filter((id) => /^[A-Za-z0-9]{15,18}$/.test(id));
-    const fields = selectFields("accounts").split(", ");
+    const fields = await accountFields();
     if (!fields.includes("Id")) fields.unshift("Id");
     const out: CanonicalAccount[] = [];
     // 200 Ids keep the SOQL well under its length limit.
