@@ -137,16 +137,16 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
           {lookup?.down ? <p>Canon&apos;s free company data can&apos;t be reached right now. Canon tries again over the next two hours, and after that when someone opens Accounts.</p>
             : lookup?.finishedAt ? <p>Canon looked these companies up in its free company data and filled what it could. The rest needs you:</p> : null}
           <p>
-            Add a CSV with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
+            Add a spreadsheet with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
             {toRead.length > 0 && (plan ? ` Or have ${planName} read their websites on your plan.${useClaude ? " Claude reads only their own pages; ChatGPT can also search the web." : ""}` : <> Or <ConnectPlanLink lead="connect" /> to read it from their websites.</>)}
-            {tried.size > 0 && !toRead.length && " Their websites have been read, so add what is left by CSV or on the account's page."}
+            {tried.size > 0 && !toRead.length && " Their websites have been read, so add what is left from a spreadsheet or on the account's page."}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {toRead.length > 0 && !found.length && !progress && plan && (
               <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}{useClaude && " with Claude"}</button>
             )}
             {progress && <span role="status" className="inline-flex items-center gap-1.5 text-xs"><Loader2 className="size-3 motion-safe:animate-spin" /> {progress}</span>}
-            <button type="button" className={btn} onClick={onAdd}>Add a CSV</button>
+            <button type="button" className={btn} onClick={onAdd}>Add a spreadsheet</button>
           </div>
           </>}
         </div>
@@ -177,7 +177,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
       {gaps.buyers.map((b) => (
         <p key={b.name}>
           <span className="font-medium text-foreground">{plural(b.accounts, "account matches", "accounts match")} {b.name}&apos;s market, but {b.accounts === 1 ? "has" : "have"} nobody who matches its buyer</span> ({buyersPhrase(b.persona)}){b.custom ? ", or no answer yet for its AI fields" : ""}.{" "}
-          Under <Link href="/dashboard/contacts" className={link}>People</Link>, add a CSV with name, title, email and company website, or add one person on the account&apos;s page.
+          Under <Link href="/dashboard/contacts" className={link}>People</Link>, add a spreadsheet with name, title, email and company website, or add one person on the account&apos;s page.
         </p>
       ))}
     </Box>

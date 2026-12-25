@@ -6,7 +6,8 @@
 import { dayFirstColumn, norm, normalizeDay, parseCsv } from "../../convex/lib/objects/csvImport.ts";
 import { CSV_IMPORT_ROWS_MAX, type CsvCell, type CsvImportShape } from "../../modules/kernel/csvImport.ts";
 
-export type CsvFile = { header: string[]; rows: string[][] };
+/** `lines`: each row's number in the file (the header is 1). */
+export type CsvFile = { header: string[]; rows: string[][]; lines: number[] };
 /** Per import column, the file's column it reads (its index), or null for none. */
 export type CsvMapping = Record<string, number | null>;
 export type CsvRead = { rows: Record<string, unknown>[]; lines: number[]; problems: { line: number; message: string }[] };
@@ -14,10 +15,11 @@ export type CsvRead = { rows: Record<string, unknown>[]; lines: number[]; proble
 /** The file's header and rows, blank lines left out; refused past CSV_IMPORT_ROWS_MAX rows. */
 export function readCsvFile(text: string): CsvFile {
   const [header = [], ...rest] = parseCsv(text);
-  const rows = rest.filter((r) => r.some((c) => c.trim() !== ""));
+  const lines = rest.flatMap((r, i) => (r.some((c) => c.trim() !== "") ? [i + 2] : []));
+  const rows = lines.map((line) => rest[line - 2]);
   if (!header.some((h) => h.trim() !== "")) throw new Error("The file has no header row.");
   if (rows.length > CSV_IMPORT_ROWS_MAX) throw new Error(`The file has ${rows.length.toLocaleString("en-US")} rows; an import takes at most ${CSV_IMPORT_ROWS_MAX.toLocaleString("en-US")}. Split it and import each part.`);
-  return { header: header.map((h) => h.trim()), rows };
+  return { header: header.map((h) => h.trim()), rows, lines };
 }
 
 /** Each import column matched to the file's column named as its field, its label or one of its synonyms. */
@@ -31,9 +33,9 @@ export function matchCsvColumns(shape: CsvImportShape, header: readonly string[]
   }));
 }
 
-/** A number as a CSV writes it: $1,234.50, 7.5k, (200) for a negative. Null when it isn't one. */
+/** A number as a CSV writes it: $1,234.50, 7.5k, 15.5%, (200) for a negative. Null when it isn't one. */
 function numberOf(cell: string): number | null {
-  const s = cell.replace(/[$€£,\s]/g, "");
+  const s = cell.replace(/[$€£,\s]|%(?=\)?\s*$)/g, "");
   const negative = /^\(.*\)$/.test(s);
   const m = /^(-?\d*\.?\d+)([kmb])?$/i.exec(negative ? s.slice(1, -1) : s);
   if (!m) return null;
@@ -67,7 +69,7 @@ function valueOf(cell: CsvCell, text: string, dayFirst: boolean): { value: unkno
 
 /**
  * The file's rows as the call's rows: a blank cell leaves its field out, a required column's blank cell or a cell
- * that doesn't read skips the row with a problem. `lines` are the kept rows' line numbers in the file (the header is 1).
+ * that doesn't read skips the row with a problem. `lines` are the kept rows' own.
  */
 export function readCsvRows(shape: CsvImportShape, file: CsvFile, mapping: CsvMapping): CsvRead {
   const out: CsvRead = { rows: [], lines: [], problems: [] };
@@ -76,7 +78,7 @@ export function readCsvRows(shape: CsvImportShape, file: CsvFile, mapping: CsvMa
     return [c.field, c.cell.kind === "date" && at !== null && at !== undefined ? dayFirstColumn(file.rows.map((r) => r[at] ?? "")) : false];
   }));
   file.rows.forEach((r, i) => {
-    const line = i + 2;
+    const line = file.lines[i];
     const row: Record<string, unknown> = {};
     const wrong: string[] = [];
     for (const c of shape.columns) {

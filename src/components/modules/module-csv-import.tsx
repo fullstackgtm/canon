@@ -6,6 +6,8 @@ import { FileText } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/select";
 import { DropZone, Steps } from "@/components/records/csv-import";
+import { SheetReading, TabChoice } from "@/components/records/sheet-choices";
+import { openSpreadsheet, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
 import { getErrorMessage } from "@/lib/utils";
 import { createModuleImport, readModuleCsv, type ModuleImportProgress } from "@/lib/module-operations";
 import { readCsvRows, unmatchedRequired, type CsvFile, type CsvMapping } from "@/lib/moduleCsvImport";
@@ -25,7 +27,10 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
   const session = useViewerSession();
   const selection = useRef(0);
   const started = useRef(false);
-  const [name, setName] = useState<string | null>(null);
+  /** The columns the person matched by hand. A tab's columns stay where they are, whichever row names them. */
+  const chosen = useRef(new Map<string, number | null>());
+  const [table, setTable] = useState<SheetTable | null>(null);
+  const [asking, setAsking] = useState<Spreadsheet | null>(null);
   const [file, setFile] = useState<CsvFile | null>(null);
   const [mapping, setMapping] = useState<CsvMapping>({});
   const [reviewing, setReviewing] = useState(false);
@@ -36,12 +41,27 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
   const missing = file ? unmatchedRequired(shape, mapping) : [];
   const read = file && reviewing ? readCsvRows(shape, file, mapping) : null;
 
-  const take = (picked: File) => {
+  const choose = (picked: File) => {
     const request = ++selection.current;
     setBusy(true); setError(null);
-    void readModuleCsv(session, shape, picked, (got) => {
+    void session.run((client) => client.step(() => openSpreadsheet(picked)), (sheet) => {
       if (selection.current !== request) return;
-      setName(got.name); setFile(got.file); setMapping(got.mapping);
+      if (sheet.tabs.length === 1) return take(sheet, { tab: 0 });
+      setAsking(sheet); setBusy(false);
+    }, (e) => {
+      if (selection.current === request) { setError(getErrorMessage(e)); setBusy(false); }
+    });
+  };
+  const take = (sheet: Spreadsheet, choice: SheetChoice): undefined => {
+    const request = ++selection.current;
+    let read: SheetTable;
+    try { read = tableOf(sheet, choice); } catch (e) { setError(getErrorMessage(e)); setBusy(false); return; }
+    setBusy(true); setError(null);
+    void readModuleCsv(session, shape, read.file, (got) => {
+      if (selection.current !== request) return;
+      setTable(read); setAsking(null); setFile(got.file);
+      if (table?.sheet !== sheet) chosen.current.clear();
+      setMapping({ ...got.mapping, ...Object.fromEntries([...chosen.current].filter(([, at]) => at === null || at < got.file.header.length)) });
     }, (e) => {
       if (selection.current === request) setError(getErrorMessage(e));
     }).finally(() => { if (selection.current === request) setBusy(false); });
@@ -63,20 +83,22 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
       <DialogContent className="rounded-none sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{shape.label}</DialogTitle>
-          <DialogDescription>Upload a CSV, match its columns, and review every row before anything is written.</DialogDescription>
+          <DialogDescription>Choose an Excel or CSV file, match its columns, and review every row before anything is written.</DialogDescription>
         </DialogHeader>
         <Steps at={at} />
         <div className="grid max-h-[60vh] gap-3 overflow-y-auto text-sm">
-          {at === 1 && <DropZone busy={busy} onFile={take} />}
+          {at === 1 && (asking ? <TabChoice sheet={asking} disabled={busy} onPick={(tab) => take(asking, { tab })} onOther={() => setAsking(null)} /> : <DropZone busy={busy} onFile={choose} />)}
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           {file && at < 4 && (
             <div className="flex items-center gap-2 border border-border px-2 py-1.5 text-xs">
               <FileText className="size-3.5 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+              <span className="min-w-0 flex-1 truncate font-medium">{table?.file.name}</span>
               <span className="shrink-0 text-muted-foreground">{n(file.rows.length)} {file.rows.length === 1 ? "row" : "rows"} · {n(file.header.length)} columns</span>
-              <button type="button" className="shrink-0 underline" onClick={() => { setFile(null); setReviewing(false); }}>Replace</button>
+              <button type="button" className="shrink-0 underline" disabled={busy} onClick={() => { setFile(null); setReviewing(false); }}>Replace</button>
             </div>
           )}
+
+          {file && table && (at === 2 || at === 3) && <SheetReading table={table} disabled={busy} onChange={at === 2 ? (choice) => take(table.sheet, choice) : undefined} />}
 
           {at === 2 && file && (
             <>
@@ -91,8 +113,8 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
                       <tr key={c.field} className="border-t border-border">
                         <td className="py-1 pr-2">{c.label}{c.required && <span className="ml-1 text-muted-foreground">(required)</span>}</td>
                         <td className="py-1 pr-2">
-                          <SelectField aria-label={`Column for ${c.label}`} value={i === null || i === undefined ? "" : String(i)}
-                            onValueChange={(v) => setMapping((cur) => ({ ...cur, [c.field]: v === "" ? null : Number(v) }))}
+                          <SelectField aria-label={`Column for ${c.label}`} disabled={busy} value={i === null || i === undefined ? "" : String(i)}
+                            onValueChange={(v) => { chosen.current.set(c.field, v === "" ? null : Number(v)); setMapping((cur) => ({ ...cur, [c.field]: v === "" ? null : Number(v) })); }}
                             options={[{ value: "", label: c.required ? "Choose…" : "Don't import" }, ...file.header.map((h, k) => ({ value: String(k), label: h || `Column ${k + 1}` }))]} />
                         </td>
                         <td className="truncate py-1 text-muted-foreground">{i === null || i === undefined ? "" : file.rows[0]?.[i] ?? ""}</td>
@@ -133,7 +155,7 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
           )}
         </div>
         <DialogFooter>
-          {at === 2 && <button type="button" className={btn} disabled={missing.length > 0} onClick={() => setReviewing(true)}>Review</button>}
+          {at === 2 && <button type="button" className={btn} disabled={busy || missing.length > 0} onClick={() => setReviewing(true)}>Review</button>}
           {at === 3 && <button type="button" className={btn} onClick={() => setReviewing(false)}>Back</button>}
           {at === 3 && read && <button type="button" className={btn} disabled={!read.rows.length} onClick={() => void start()}>Import {n(read.rows.length)} {read.rows.length === 1 ? "row" : "rows"}</button>}
           {failure?.kind === "refused" && <button type="button" className={btn} onClick={() => {

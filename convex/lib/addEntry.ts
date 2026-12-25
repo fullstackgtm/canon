@@ -179,8 +179,9 @@ export function readEntry(text: string, object: "account" | "contact"): Entry {
   return { kind: "people", people: [...people.values()], unread: lines.filter((l) => !isPerson(l)).map((l) => l.raw.slice(0, 80)) };
 }
 
-const csvCell = (v: string | undefined) => (v && /[",;\t\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v ?? "");
-const toCsv = (rows: Array<Array<string | undefined>>, comma = ",") => rows.map((r) => r.map(csvCell).join(comma)).join("\n");
+const csvCell = (v: string | undefined) => (v && /[",;\t\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v ?? "");
+/** Rows as a file the importer reads back cell for cell. For a person's spreadsheet use src/lib/csv-export.ts, which guards formulas. */
+export const toCsv = (rows: ReadonlyArray<ReadonlyArray<string | undefined>>, comma = ",") => rows.map((r) => r.map(csvCell).join(comma)).join("\n");
 
 /** A pasted list of people as the file the importer reviews. `isNew` false or unknown leaves a guessed name out: an import writes the cells it has. */
 export function peopleCsv(people: readonly PersonDraft[], isNew: (p: PersonDraft) => boolean): string {

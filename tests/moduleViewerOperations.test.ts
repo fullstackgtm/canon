@@ -123,7 +123,7 @@ test("a CSV selection and each of 51 ordered rows stay with the session that sta
   const file = deferred<ArrayBuffer>();
   const gate = deferred();
   const old = viewer(gate.read);
-  const read = readModuleCsv(old.session, { ...csv, label: "Visits", columns: [] }, { name: "A", arrayBuffer: file.read }, old.publish, old.publish);
+  const read = readModuleCsv(old.session, { ...csv, label: "Visits", columns: [] }, { arrayBuffer: file.read }, old.publish, old.publish);
   const run = createModuleImport(old.session, csv, old.publish);
   const pending = run();
   await Promise.all([file.started, gate.started]);

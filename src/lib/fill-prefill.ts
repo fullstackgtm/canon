@@ -27,7 +27,7 @@ export function resolveFillPrefill(
     return { status: "refused", reason: "This ICP is unavailable or off. Close this dialog and choose a current active ICP." };
   }
   if (!context.configured && !context.mayTurnOn) {
-    return { status: "refused", reason: "Search is off here, so Canon can't look for companies. Close this and add them by name, website or CSV, or ask an admin about search." };
+    return { status: "refused", reason: "Search is off here, so Canon can't look for companies. Close this and add them by name, website or spreadsheet, or ask an admin about search." };
   }
   if (!context.canChoose) {
     return { status: "refused", reason: WHO_CAN_SEARCH };

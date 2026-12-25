@@ -6,7 +6,7 @@ type Row = [label: string, value: string];
 const fillPoints: Point[] = [
   ["Built from your website.", "Canon reads your public site and works out who you sell to: industries, company sizes, regions and job titles."],
   ["Companies and the people at them.", "Each person comes with a name and company, plus the title, seniority and LinkedIn profile Canon finds. Look up emails and phone numbers with credits when you need them."],
-  ["Your own spreadsheet too.", "Bring in one CSV with companies, people and deals. You match its columns and statuses, and see what every row will do before anything is saved."],
+  ["Your own spreadsheet too.", "Bring in one Excel or CSV file with companies, people and deals. You match its columns and statuses, and see what every row will do before anything is saved."],
   ["Your old CRM's files.", "Moving from Pipedrive, Zoho CRM or another CRM that exports CSV files? Canon shows which files to bring in, in what order, and links the companies, people, deals and notes in them by their IDs."],
   ["New buyers when you want them.", "Turn on Auto-import and Canon searches again every day, then holds the new matches for your review."],
   ["Updates from your conversations.", "Let Canon read your email, LinkedIn messages or Granola notes on your ChatGPT plan, and it suggests next steps, close dates and new contacts."],

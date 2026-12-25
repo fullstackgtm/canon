@@ -2,6 +2,8 @@
 
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
+import { openSpreadsheet, SHEET_ACCEPT, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
+import { SheetReading, TabChoice } from "./sheet-choices";
 
 import Link from "next/link";
 import { Fragment, useEffect, useRef, useState } from "react";
@@ -67,8 +69,8 @@ const LEAVE_OUT = "__leave_out__";
 const choiceKey = (field: string, value: string) => `${field}\u0000${value.toLowerCase()}`;
 
 /**
- * Import from a CSV: map the columns, see what each row will do, then run it in the background. `object` is a company,
- * person, deal, `activity` (a file of notes, tasks, calls and meetings; `kind` is the type of a row with no Type
+ * Import from a spreadsheet (src/lib/spreadsheet-file.ts makes any file a CSV): map the columns, see what each row will
+ * do, then run it in the background. `object` is a company, person, deal, `activity` (a file of notes, tasks, calls and meetings; `kind` is the type of a row with no Type
  * cell), or any other object such as a lead or product.
  */
 export function CsvImport({ object, label, kind, className = btn }: { object: string; label: string; kind?: string; className?: string }) {
@@ -77,14 +79,17 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
   if (!permissions && !open) return null;
   return (
     <>
-      <button type="button" className={className} onClick={() => setOpen(true)}><Upload className="h-3 w-3" /> Import CSV</button>
+      <button type="button" className={className} onClick={() => setOpen(true)}><Upload className="h-3 w-3" /> Import file</button>
       {open && <CsvImportDialog object={object} label={label} kind={kind} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-/** A file to start from. `review` opens it at the review step, for one whose columns Canon wrote and that may name new companies. */
-export type CsvStart = { file: File; review?: boolean };
+/**
+ * A file to start from. `review` opens it at the review step, for one whose columns Canon wrote and that may name new
+ * companies. `table`: the file as an import before this one read it, its tab and header row chosen.
+ */
+export type CsvStart = { file: File; review?: boolean; table?: SheetTable };
 
 /** The CRM a file was exported from (convex/lib/objects/csvMove.ts), and the answers its earlier files gave. */
 export type CsvMove = { source: string; label: string; choices: ValueMap; cents?: boolean };
@@ -122,7 +127,10 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   // Once started, the dialog follows the import to its end and says what it did.
   const [jobId, setJobId] = useState<Id<"backgroundJobs"> | null>(null);
   const [file, setFile] = useState<{ name: string; storageId: Id<"_storage"> } | null>(null);
-  const [picked, setPicked] = useState<File | null>(start?.file ?? null);
+  // The file as it was read, and the workbook whose tab is still to be chosen.
+  const [table, setTable] = useState<SheetTable | null>(start?.table ?? null);
+  const [asking, setAsking] = useState<Spreadsheet | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const job = useQuery(api.csvImports.job, jobId && file ? { jobId, storageId: file.storageId } : "skip");
   const [result, setResult] = useState<Preview | null>(null);
   // The first values of each column, read from the file here, so a mapping can be checked against what it holds.
@@ -132,6 +140,9 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const [fields, setFields] = useState<Preview["fields"]>([]);
   // A corrected copy of the file keeps the choices made for the columns it still has.
   const kept = useRef<Map<string, string | null>>(new Map());
+  // Read another way, the file keeps them by column: which row names a column doesn't move it. `found` is what no one chose.
+  const chosen = useRef<Map<number, string | null>>(new Map());
+  const found = useRef<(string | null)[]>([]);
   const [createCompanies, setCreateCompanies] = useState(start?.review === true);
   const [restoreArchived, setRestoreArchived] = useState(false);
   const [allowUntargeted, setAllowUntargeted] = useState(false);
@@ -205,27 +216,57 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setResult(next);
     setReviewed(asked);
   }
-  const read = (chosen: File, next: "map" | "review" = "map") => chooseCsvFile(session, chosen, { ...options, valueMap: [...valueMap] }, ({ file, preview, samples }) => {
-    setPicked(chosen);
+  /** A file that can't be read says why in the dialog, where it stays until another is chosen. */
+  const refused = (cause: unknown): undefined => {
+    setBusy(false);
+    setRefusal(getErrorMessage(cause));
+  };
+  const read = (sheet: SheetTable, next: "map" | "review" = "map") => chooseCsvFile(session, sheet.file, { ...options, valueMap: [...valueMap] }, ({ file, preview, samples }) => {
+    setTable(sheet);
+    setAsking(null);
     setSamples(samples);
     setFile(file);
     setFields(preview.fields);
     showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap], newFields: [] });
     const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
-    setMapping(preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i])));
     setStep(next);
-  }, failed);
-  const choose = (chosen: File) => {
+    const again = table?.sheet === sheet.sheet;
+    if (again && result?.header.join("\0") === preview.header.join("\0")) return;
+    if (!again) chosen.current.clear();
+    const taken = new Set(chosen.current.values());
+    found.current = preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i]));
+    setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) ? null : m)));
+  }, refused);
+  const take = (sheet: Spreadsheet, choice: SheetChoice, next?: "map" | "review"): undefined => {
+    let table: SheetTable;
+    try { table = tableOf(sheet, choice); } catch (cause) { return refused(cause); }
+    setBusy(true);
+    setRefusal(null);
+    void read(table, next);
+  };
+  const choose = (chosen: File, next?: "map" | "review") => {
     if (!session.isActive()) return;
     setBusy(true);
-    return read(chosen);
+    setRefusal(null);
+    void session.run((client) => client.step(() => openSpreadsheet(chosen)), (sheet) => {
+      if (sheet.tabs.length === 1) return take(sheet, { tab: 0 }, next);
+      setBusy(false);
+      setAsking(sheet);
+    }, refused);
+  };
+  /** Read the same file another way. Its columns keep the choices made for them. */
+  const reread = (choice: SheetChoice) => {
+    if (!table || !session.isActive()) return;
+    mapping.forEach((m, i) => { if (m === found.current[i]) chosen.current.delete(i); else chosen.current.set(i, m); });
+    take(table.sheet, choice);
   };
   // The file this opened with is read once, on opening.
   const opened = useRef(false);
   useEffect(() => {
     if (!start || opened.current) return;
     opened.current = true;
-    void read(start.file, start.review ? "review" : "map");
+    if (start.table) void read(start.table);
+    else choose(start.file, start.review ? "review" : "map");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -240,15 +281,17 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
   /** On to another import of this file. */
   const go = (next: string, held = jobId !== null) => {
-    if (!picked) return;
+    if (!table) return;
     if (job?.status === "completed") announceRecordsSaved(session, []);
-    onGo({ object: next, label: plural(next), start: { file: picked }, imported: held });
+    onGo({ object: next, label: plural(next), start: { file: table.sheet.file, table }, imported: held });
   };
 
   /** Back to the drop zone to pick another file, or a corrected copy of this one: the choices made so far stay. */
   const replace = () => {
     result?.header.forEach((h, i) => kept.current.set(h, mapping[i]));
     setFile(null);
+    setTable(null);
+    setRefusal(null);
     setResult(null);
     setSamples([]);
     setMapping([]);
@@ -338,9 +381,11 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
         {at === 1 && (
           <div className="space-y-2">
-            <DropZone busy={busy} onFile={(picked) => void choose(picked)} />
+            {asking ? <TabChoice sheet={asking} disabled={busy} onPick={(tab) => take(asking, { tab })} /> : <DropZone busy={busy} onFile={choose} />}
+            {refusal && <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">{refusal}</p>}
             <p className="flex flex-wrap gap-x-4 text-xs">
-              {SAMPLES[object] && !move && <a className="underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
+              {asking && <button type="button" className="underline" disabled={busy} onClick={() => { setAsking(null); setRefusal(null); }}>Choose another file</button>}
+              {!asking && SAMPLES[object] && !move && <a className="underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample file</a>}
               <Link className="underline" href="/dashboard/imports" onClick={close}>Past imports and undo</Link>
             </p>
             {!move && ORDER.includes(object) && <p className="text-xs text-muted-foreground">Leaving another CRM? <Link href="/dashboard/integrations/move" className="underline">Bring in all its files</Link>, linked by their IDs.</p>}
@@ -355,6 +400,9 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             <button type="button" className="shrink-0 underline" disabled={busy} onClick={replace}>Replace</button>
           </div>
         )}
+
+        {(at === 2 || at === 3) && table && <SheetReading table={table} disabled={busy} onChange={at === 2 ? reread : undefined} />}
+        {(at === 2 || at === 3) && refusal && <p role="alert" className="border-l-2 border-destructive bg-destructive/5 px-2 py-1 text-xs">{refusal}</p>}
 
         {(at === 2 || at === 3) && result?.encodingWarning && (
           <p role="status" className="text-sm">{result.encodingWarning}</p>
@@ -763,19 +811,12 @@ export function Steps({ at, labels = STEPS }: { at: number; labels?: readonly st
   );
 }
 
-/** The file step: drop a CSV on it or click (or press Enter) to browse. Anything that isn't a CSV is refused here. */
-/** Why a file can't be imported, or null when it is a CSV. */
-export const notCsv = (file: File) => (/\.csv$/i.test(file.name) || file.type === "text/csv" ? null : `${file.name} isn't a CSV file. Save it as .csv and try again.`);
-
+/** The file step: drop a spreadsheet on it or click (or press Enter) to browse. openSpreadsheet refuses one Canon can't read. */
 export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File) => void }) {
-  const session = useViewerSession();
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const take = (picked: File | null | undefined) => {
-    if (!picked) return;
-    const refusal = notCsv(picked);
-    if (refusal) void viewerToast(session).error(refusal);
-    else onFile(picked);
+    if (picked) onFile(picked);
   };
   const browse = () => { if (!busy) input.current?.click(); };
   return (
@@ -783,7 +824,7 @@ export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File)
       role="button"
       tabIndex={0}
       aria-disabled={busy}
-      aria-label="Drop a CSV file here, or press Enter to choose one"
+      aria-label="Drop an Excel or CSV file here, or press Enter to choose one"
       onClick={browse}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); browse(); } }}
       onDragOver={(e) => { e.preventDefault(); if (!busy) setOver(true); }}
@@ -796,9 +837,10 @@ export function DropZone({ busy, onFile }: { busy: boolean; onFile: (file: File)
       )}
     >
       <Upload className="size-5 text-muted-foreground" aria-hidden />
-      <span className="font-medium">{busy ? "Reading your file…" : over ? "Drop to upload" : "Drop a CSV here, or click to browse"}</span>
-      <span className="text-xs text-muted-foreground">CSV files only. You'll match columns and review every row before anything is written.</span>
-      <input ref={input} type="file" accept=".csv,text/csv" aria-label="CSV file" className="sr-only" tabIndex={-1} disabled={busy}
+      <span className="font-medium">{busy ? "Reading your file…" : over ? "Drop to upload" : "Drop an Excel or CSV file here, or click to browse"}</span>
+      <span className="text-xs text-muted-foreground">You&apos;ll match columns and review every row before anything is written.</span>
+      <span className="text-xs text-muted-foreground">From Google Sheets: choose File, Download, Microsoft Excel (.xlsx).</span>
+      <input ref={input} type="file" accept={SHEET_ACCEPT} aria-label="Spreadsheet file" className="sr-only" tabIndex={-1} disabled={busy}
         onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
     </div>
   );

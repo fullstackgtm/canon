@@ -70,12 +70,12 @@ export function saveModuleReport(session: ViewerSession, draft: ReportDraft, pub
 }
 
 export function readModuleCsv(
-  session: ViewerSession, shape: CsvImportShape, picked: Pick<File, "name" | "arrayBuffer">,
-  publish: Deliver<{ name: string; file: CsvFile; mapping: CsvMapping }>, onError: Deliver<unknown>,
+  session: ViewerSession, shape: CsvImportShape, picked: Pick<File, "arrayBuffer">,
+  publish: Deliver<{ file: CsvFile; mapping: CsvMapping }>, onError: Deliver<unknown>,
 ) {
   return session.run(async (client) => {
     const file = readCsvFile(decodeCsv(await client.step(() => picked.arrayBuffer())));
-    return { name: picked.name, file, mapping: matchCsvColumns(shape, file.header) };
+    return { file, mapping: matchCsvColumns(shape, file.header) };
   }, publish, onError);
 }
 

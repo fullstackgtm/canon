@@ -117,6 +117,9 @@ function delimiterOf(src: string): string {
   return count[";"] > count[","] && count[";"] >= count["\t"] ? ";" : count["\t"] > count[","] ? "\t" : ",";
 }
 
+/** What the review says of a file that wasn't UTF-8. */
+export const READ_AS_WINDOWS = "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them.";
+
 export function decodeCsv(bytes: ArrayBuffer): string {
   return decodeCsvWithEncoding(bytes).text;
 }
@@ -133,14 +136,14 @@ export function decodeCsvWithEncoding(bytes: ArrayBuffer): { text: string; encod
   return { text: decodeWindows1252(new Uint8Array(bytes)), encoding: "windows-1252" };
 }
 
-/** The records of an RFC 4180 file: quoted cells, "" escapes, CRLF, a leading BOM, commas, semicolons or tabs. A blank line is an empty record. */
-export function parseCsv(text: string): string[][] {
+/** The records of an RFC 4180 file: quoted cells, "" escapes, CRLF, a leading BOM, commas, semicolons or tabs (`separator`, when the header line does not tell). A blank line is an empty record. */
+export function parseCsv(text: string, separator?: string): string[][] {
   const records: string[][] = [];
   let record: string[] = [];
   let cell = "";
   let quoted = false;
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  const delimiter = delimiterOf(src);
+  const delimiter = separator ?? delimiterOf(src);
   const endCell = () => {
     record.push(cell);
     cell = "";
@@ -319,8 +322,10 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
   // Beside a Company column, a bare Name is not the company's.
   const bareName = object === "account" && header.some((h, i) => norm(h) !== "name" && field(h, i) === "name");
   const staged = object === "deal" && header.some((h, i) => norm(h) !== "status" && field(h, i) === "stage");
+  // LinkedIn's Connections.csv: its URL is the person's profile, never their company's website.
+  const linkedIn = people.length > 0 && header.some((h) => norm(h) === "connectedon");
   return header.map((h, i) => {
-    const apiName = names.includes(i) ? PERSON_NAME[object] : fields(h, i).find((f) => !taken.has(f) || JOINED.has(f));
+    const apiName = names.includes(i) ? PERSON_NAME[object] : linkedIn && norm(h) === "url" ? (object === "contact" ? "linkedinUrl" : null) : fields(h, i).find((f) => !taken.has(f) || JOINED.has(f));
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
     if (JOINED.has(apiName) && !names.includes(i)) return null;
     if (bareName && norm(h) === "name" && apiName === "name") return null;
@@ -427,7 +432,8 @@ export function cleanCell(object: string, field: FieldDef, raw: string, opts: { 
     const option = (s: string) => field.options.find((o) => same(o.value, s) || same(o.label, s))?.value ?? s;
     return field.type === "picklist" ? option(cell) : cell.split(";").map((s) => option(s.trim())).join(";");
   }
-  if (field.type === "number") return scaled(cell.replace(/[$€£,\s]/g, ""));
+  // 15.5% is 15.5, as a percent field reads.
+  if (field.type === "number") return scaled(cell.replace(/[$€£,\s]|%\s*$/g, ""));
   if (field.type === "currency") {
     // A CSV holds whole units; money is stored in cents across the app.
     const units = scaled(cell.replace(/[$€£,\s]/g, ""));

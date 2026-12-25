@@ -104,7 +104,8 @@ export function typeOf(header: string, values: ReadonlyMap<string, number>): Pic
     if (!misfits.checkbox) return "checkbox";
     if (!misfits.date && !dayCounts) return "date";
     if (!misfits.currency && (cells.some((c) => /[$€£]/.test(c)) || has(MONEY_WORDS))) return "currency";
-    if (!misfits.number && !isCode(header) && !cells.some((c) => /^0\d/.test(c) || c.replace(/\D/g, "").length > 15)) return "number";
+    // A percentage stays as written: a number would drop its sign.
+    if (!misfits.number && !isCode(header) && !cells.some((c) => /^0\d|%$/.test(c) || c.replace(/\D/g, "").length > 15)) return "number";
     const numeric = !misfits.number;
     if (!numeric && choices.length > 1 && choices.length <= CHOICES_PROPOSED && rows >= choices.length * 2 && choices.every((c) => c.length <= CHOICE_LENGTH && !c.includes("\n"))) return "picklist";
     return "text";
