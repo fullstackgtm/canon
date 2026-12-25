@@ -8,11 +8,11 @@ import { employmentResult, listedTogether, needsPast, readEmployment, ROW_LIMIT,
 import { isBuyer } from "./lib/icpGates";
 import { DAY_MS } from "./lib/spendLimits";
 import { paidCallsAllowed, TregRefusal } from "./lib/treg";
-import { tregKey } from "./lib/providers/treg";
 import { employmentCount, employmentPage } from "./lib/providers/enrich";
 import { dealOfStream } from "./dealCommittee";
 import { buyers, nightlyCaller } from "./nightlyEmails";
 import { callerClient, type ActionCaller } from "./records";
+import { tregSet } from "./lib/providers/key";
 
 const run = { orgId: v.id("organizations"), startedAt: v.number() };
 const position = v.object({
@@ -44,7 +44,7 @@ async function owner(ctx: MutationCtx, org: Doc<"organizations">, state: Run) {
   if (!activePeopleRun(state, Date.now())) return stop(ctx, org._id, state, "The run timed out.");
   if (!org.nightlyPeopleOwner || org.clerkDeletedAt) return stop(ctx, org._id, state, "Job checks are off.");
   if (!paidCallsAllowed()) return stop(ctx, org._id, state, "Paid searches are turned off.");
-  if (!tregKey("people.search")) return stop(ctx, org._id, state, "The search provider is not connected.");
+  if (!(await tregSet(ctx, org._id))) return stop(ctx, org._id, state, "The search provider is not connected.");
   const caller = await nightlyCaller(ctx, org, org.nightlyPeopleOwner);
   if (!caller) {
     const reason = "The member who turned this on lost billing or contact access.";
@@ -229,7 +229,7 @@ export const scan = internalAction({
       }
       const search = async (group: Check[], past: boolean): Promise<EmploymentPage | undefined> => {
         try {
-          const total = await employmentCount(orgId, group, past);
+          const total = await employmentCount(ctx, orgId, group, past);
           if (!total || total > ROW_LIMIT) return { leads: [], total };
           for (const target of group) {
             if (!await step(target.contactId, { step: "verify", at: target.at })) return;

@@ -12,7 +12,6 @@
  * which keeps the history the open set forgets. The daily check is opt-in
  * (a manager turns it on); an org that never does is never checked.
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can, refusal } from "./lib/capabilities";
 import { v } from "convex/values";
@@ -33,6 +32,7 @@ import {
 } from "./lib/signals/observations";
 import { appendObservations } from "./observations";
 import { signalClass, type SignalClass } from "./lib/signalBacktest";
+import { tregSet } from "./lib/providers/key";
 
 export const CHECK_EVERY_MS = 24 * 60 * 60_000;
 /** A running run with no progress for this long is treated as dead. */
@@ -50,7 +50,7 @@ async function watchOf(ctx: { db: QueryCtx["db"] }, orgId: Id<"organizations">) 
 
 /** Start a run unless one is live. Returns whether it started. */
 async function startRun(ctx: MutationCtx, watch: Doc<"signalWatch">, trigger: "schedule" | "manual", now: number): Promise<boolean> {
-  if (!integrationEnabled("treg")) return false;
+  if (!(await tregSet(ctx, watch.orgId))) return false;
   const live = watch.run?.status === "running" && now - watch.run.updatedAt < STALL_MS;
   if (live) return false;
   await ctx.db.patch(watch._id, {
@@ -127,7 +127,6 @@ export const checkNow = mutation({
 export const startDue = internalMutation({
   args: { now: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    if (!integrationEnabled("treg")) return 0;
     const now = args.now ?? Date.now();
     const due = await ctx.db.query("signalWatch").withIndex("by_nextRunAt", (q) => q.gte("nextRunAt", 0).lte("nextRunAt", now)).take(DUE_BATCH);
     let started = 0;

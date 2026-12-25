@@ -10,7 +10,6 @@ import { RESEARCH_USER_AGENT } from "./lib/homepageFetch";
  * pages, like the research runs. Read-only against the boards; it writes only
  * Canon's own signal rows.
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { v } from "convex/values";
 import { internalAction, type ActionCtx } from "./_generated/server";
@@ -24,6 +23,7 @@ import { MAX_ACCOUNTS, boardBelongsTo, discoverBoard } from "./lib/signals/board
 import { signalDomain } from "./lib/signals/heat";
 import { readWebsite, type WebGet, type WebsiteRead } from "./lib/signals/website";
 import { twinFetch } from "./lib/twins";
+import { tregSet } from "./lib/providers/key";
 
 const PAGE = 50;
 const CONCURRENCY = 8;
@@ -58,7 +58,7 @@ type Cached = { source: AtsBoardSource | null; token: string | null; checkedAt: 
 export const runSlice = internalAction({
   args: { orgId: v.id("organizations") },
   handler: async (ctx, args): Promise<null> => {
-    if (!integrationEnabled("treg")) return null;
+    if (!(await tregSet(ctx, args.orgId))) return null;
     try {
       await slice(ctx, args.orgId);
     } catch (error) {

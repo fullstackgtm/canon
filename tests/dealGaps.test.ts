@@ -85,7 +85,8 @@ test("company search on a deal without a proposal offers a retry on failure and 
   const { loadConvex } = await import("./convexHandlers.ts");
   let outage = true;
   const gaps = loadConvex(["dealGapActions.ts"], {
-    "lib/providers/treg.ts": (real) => ({ ...real, tregKey: () => "configured", companyDomain: async () => {
+    "lib/providers/key.ts": (real) => ({ ...real, tregSet: async () => true }),
+    "lib/providers/treg.ts": (real) => ({ ...real, companyDomain: async () => {
       if (outage) throw new Error("provider failure");
       return null;
     } }),

@@ -1,6 +1,6 @@
 "use client";
 
-import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
+import { IntegrationGate, useCapability } from "@/components/integration-gate";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -99,7 +99,7 @@ function ComposeEmailEnabled(props: {
 }) {
   const { contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, deal } = props;
   const mine = useQuery(api.emailAccounts.mine);
-  const canLookUp = useIntegrationAvailable("treg");
+  const canLookUp = useCapability("email.find") === true;
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
   const returned = useMailboxReturn();

@@ -22,6 +22,7 @@ import { systemScope } from "./lib/modules/scope";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { fillsFull } from "./addRecords";
 import { heldImportBlock } from "./staging";
+import { tregSet } from "./lib/providers/key";
 /** Rapid edits settle before the check runs. */
 const SETTLE_MS = 30_000;
 
@@ -157,7 +158,7 @@ export const checkGap = internalAction({
       await ctx.runMutation(internal.icpFills.record, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: decision.reason } });
       return { market, tam, decision };
     }
-    if (!process.env.TREG_TOKEN) {
+    if (!(await tregSet(ctx, icp.orgId))) {
       await ctx.runMutation(internal.icpFills.record, { icpId: icp.key, orgId: icp.orgId, gapCheck: { ...base, market, tam, outcome: "unavailable" } });
       return { market, tam, decision, skipped: "unavailable" };
     }

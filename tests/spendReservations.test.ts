@@ -220,7 +220,7 @@ test("parallel hosted email finders reserve the final monthly hit before spendin
       await opts.receipt("hunter.people.email.find", { status: 200 }, true);
       return { email: "a@example.com", provider: "treg:hunter", paid: true };
     } }),
-  }, { process: { env: { TREG_TOKEN: "fake" } } });
+  }, { process: { env: { TREG_TOKEN: "fake", TREG_PAID_CALLS: "on" } } });
   const now = new Date();
   const month = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
   const ctx = context({ providerCalls: Array.from({ length: 99 }, (_, i) => ({ _id: `email${i}`, orgId: "org", endpoint: "hunter.people.email.find", feature: "find_email", costMicro: 250_000, outcome: "hit", at: now.getTime() })) });

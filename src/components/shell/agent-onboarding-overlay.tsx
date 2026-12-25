@@ -2,41 +2,12 @@
 
 import { AgentPermissions } from "@/components/agent-permissions";
 import { useState } from "react";
-import { Check, Copy, TerminalSquare } from "lucide-react";
+import { TerminalSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { agentClients, starterPrompt } from "@/lib/agentOnboarding";
-import { copyText } from "@/lib/clipboard";
-import { viewerToast } from "@/lib/viewer-toast";
 import { useOrigin } from "./agent-onboarding";
-import { useViewerSession } from "./viewer-session";
-
-function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  const session = useViewerSession();
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      className="h-7 gap-1.5 px-2 text-xs"
-      onClick={() =>
-        void session.run(
-          (client) => client.step(() => copyText(text, { success: null, failure: null })),
-          (ok) => {
-            if (!ok) { void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand."); return; }
-            setCopied(true);
-            setTimeout(() => { if (session.isActive()) setCopied(false); }, 1500);
-          },
-          () => { void viewerToast(session).error("Couldn't copy the prompt."); },
-        )
-      }
-    >
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-      {copied ? "Copied" : label}
-    </Button>
-  );
-}
+import { CopyButton } from "./copy-button";
 
 /**
  * Agent onboarding, laid over a locked dashboard. Canon is set up and driven

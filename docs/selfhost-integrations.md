@@ -49,6 +49,42 @@ Canon deletes your stored connection. Calls in progress can finish. Saved
 work and backups remain. Revoke credentials separately at the provider.
 To remove a deal chat you own, use **Delete chat and messages**.
 
+## Turn on search for companies and buyers
+
+Canon finds companies and buyers through [treg](https://treg.to), a separate
+data service. Without a key from it, the rest of Canon works and search is off.
+
+1. Sign in at `treg.to` with GitHub, Google, or an email code, and make an
+   API key there.
+2. In Canon, as an admin, open **Accounts** and select **Add**. Paste the key
+   under **Let Canon find companies and buyers**. It is also in
+   **Settings → Data providers**.
+3. Canon runs one real search with the key. If it works, Canon saves the key
+   and search opens. If it doesn't, Canon says why and saves nothing.
+
+There is no file to edit and nothing to restart. Canon encrypts the key with
+`TOKEN_ENCRYPTION_KEY`, never shows it again, and leaves it out of workspace
+exports. It serves only the workspace that saved it. An admin can replace or
+remove it in **Settings → Data providers**.
+
+To set one key for every workspace on the install, use `TREG_TOKEN`
+[below](#configure-docker-compose) instead. It takes priority over a saved key.
+
+What it costs, from treg's own pages on 2026-12-25:
+
+- Its catalog lists the people search Canon uses
+  (`quickenrich.people.search`) as "Free discovery" that still needs a key.
+  Canon asks for it with a limit of $0, so treg refuses rather than charges.
+- treg is prepaid, with "no markup" on each provider's rate. "The first $1.00
+  is free", once for each new account. An account without that credit has to
+  add some first.
+- Finding work emails and phone numbers costs money. Canon keeps those off
+  until you set `TREG_PAID_CALLS=on`.
+
+Without a key you can add companies and people by name, website, or CSV. Your
+own agent can also look on the web, show you what it found, and add the ones you
+pick. **Add** has a prompt to copy for it.
+
 ## Configure Docker Compose
 
 Keep installation settings in `.env`. The installer writes `CANON_IMAGE`,
@@ -69,7 +105,7 @@ values with literal dollar signs. Keep both files private and out of Git.
 | --- | --- |
 | Stripe billing | `STRIPE_BILLING_KEY` |
 | OpenRouter AI | `OPENROUTER_API_KEY` |
-| treg data | `TREG_TOKEN` |
+| treg data ([or save a key in the app](#turn-on-search-for-companies-and-buyers)) | `TREG_TOKEN` |
 | Gmail, Outlook, and LinkedIn | `UNIPILE_API_KEY`, `UNIPILE_DSN` |
 | Telnyx dialer | `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID` |
 | Salesforce sign-in | `SALESFORCE_CLIENT_ID` |
@@ -98,7 +134,8 @@ vendors. It cannot see keys generated inside Docker. Outside Compose, run
 - Pi needs an HTTPS worker, a connected ChatGPT plan, and your organization
   ID in the comma-separated `CANON_PI_RESEARCH_ORGS`. The worker receives
   account names, domains, and research instructions.
-- Paid treg calls require `TREG_PAID_CALLS=on`. In **Settings → Providers**,
+- Paid treg calls, such as finding an email or a phone number, require
+  `TREG_PAID_CALLS=on`. In **Settings → Data providers**,
   a workspace can supply a Deepline key for email lookups billed by Deepline.
 - In **Integrations**, a workspace can supply a HubSpot private-app token,
   a Stripe restricted key, or its Salesforce External Client App's My Domain

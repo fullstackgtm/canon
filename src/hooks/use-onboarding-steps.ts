@@ -38,6 +38,7 @@ const HANDOFF = { label: "Write your first email", hint: "Open an account, open 
 const FIND = {
   icp: { label: "Say who you sell to", hint: "Your website or a sentence is enough. Then Canon finds companies and buyers that fit." },
   records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or CSV." },
+  turnOn: "First turn on search with a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or CSV.",
 };
 const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a CSV." : csv ? "Choose Add, then type its name or website, or choose a CSV of the companies, people and deals you have." : "Choose Add, then type its name or website.");
 
@@ -133,7 +134,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
       // Anyone may skip these, but the steps before or after them rest on them.
       optional: skippable && id !== "send_email" && id !== "connect_chatgpt",
-      hint: moving ? "Canon shows which files to export from it, and links the companies, people, deals and notes in them." : label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
+      hint: moving ? "Canon shows which files to export from it, and links the companies, people, deals and notes in them." : label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? entry?.find?.turnOn ? FIND.turnOn : FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }

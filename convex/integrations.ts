@@ -80,7 +80,7 @@ async function publicRuns(ctx: QueryCtx, user: Doc<"users">, runs: Doc<"integrat
 }
 
 /** Integration rows that are not a CRM: no scheduled sync, no default schedule. */
-const NOT_SYNCED = ["stripe", "instantly", "emailbison", "smartlead", "slack", "explee", "deepline"] as const;
+const NOT_SYNCED = ["stripe", "instantly", "emailbison", "smartlead", "slack", "explee", "deepline", "treg"] as const;
 type Provider = Doc<"integrations">["provider"];
 const isSynced = (p: Provider): p is Exclude<Provider, (typeof NOT_SYNCED)[number]> => !(NOT_SYNCED as readonly string[]).includes(p);
 

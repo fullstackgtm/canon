@@ -17,7 +17,6 @@
  * `marketSizes` how big a market is, before anything starts.
  */
 import { requireWritableAgent } from "./agentIdentityData";
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
@@ -27,7 +26,7 @@ import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
 import { startPopulation, type PopulateTask } from "./populateActions";
 import type { Icp } from "../engine/src/icp";
-import { companyMatches, companyName, peoplePage, tregKey } from "./lib/providers/treg";
+import { companyMatches, companyName, peoplePage } from "./lib/providers/treg";
 import { emptySpec, MAX_ICPS, specFromIcp } from "./lib/icps";
 import { icpMarketFilter } from "./lib/icpGap";
 import { may, mayUpsertPeople, narrowsReads, refuseNarrowed, seesEveryRecord } from "./lib/access";
@@ -54,6 +53,7 @@ import { allValuesOf } from "./lib/objects/registry";
 import type { Asked } from "./lib/stagingValidators";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
 import { listOf, parseQuery } from "../modules/kernel/icpQuery";
+import { maySaveKey, searchOff, tregSet } from "./lib/providers/key";
 
 const personaValidator = v.object({ levels: v.array(v.string()), departments: v.array(v.string()), titles: v.array(v.string()), countries: v.optional(v.array(v.string())) });
 const marketValidator = v.object({ industries: v.array(v.string()), employeeBands: v.array(v.string()), countries: v.array(v.string()) });
@@ -84,7 +84,7 @@ export const context = query({
     }
     const canRun = isManager(user) && !access.preview;
     // Choosing what a search found takes seeing every record (staging.ts reviewedRun).
-    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: integrationEnabled("treg"), icps, start };
+    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, icps, start };
   },
 });
 
@@ -93,8 +93,8 @@ export async function fillsFull(ctx: QueryCtx, orgId: Id<"organizations">): Prom
   return (await runningFills(ctx, orgId)) >= MAX_RUNNING;
 }
 
-function checkFillAvailability(running: number) {
-  if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
+async function checkFillAvailability(ctx: Parameters<typeof tregSet>[0], orgId: string, running: number) {
+  if (!(await tregSet(ctx, orgId))) throw new ConvexError(searchOff());
   if (running >= MAX_RUNNING) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
 }
 
@@ -111,7 +111,7 @@ export async function importIcpPeople(
   const { market, persona, exclude } = icp.spec;
   if (!marketIsNarrow(market)) throw new ConvexError("Pick at least one industry, company size or country on the ICP.");
   const fake = args.review === "hold" && isDevAuthBypassEnabled() && fakeModel();
-  if (!fake) checkFillAvailability(await runningFills(ctx, orgId));
+  if (!fake) await checkFillAvailability(ctx, orgId, await runningFills(ctx, orgId));
 
   const roots = args.includeBuyer ? [marketRoot(market, persona, exclude)] : [];
   const nodes = args.personas.length ? await readIcpNodes(ctx, orgId) : [];
@@ -146,7 +146,7 @@ export const scope = internalQuery({
 
 async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations">; starter: Id<"users"> }> {
   const { orgId, starter, running } = await ctx.runQuery(internal.addRecords.scope, {});
-  checkFillAvailability(running);
+  await checkFillAvailability(ctx, orgId, running);
   return { orgId, starter };
 }
 
@@ -156,7 +156,7 @@ export const previewMarket = action({
   handler: async (ctx, args): Promise<{ total: number | null; sample: Array<{ name: string; title: string | null; company: string }> }> => {
     // Counting starts nothing, so fills that are already running don't block it.
     const { orgId } = await ctx.runQuery(internal.addRecords.scope, {});
-    checkFillAvailability(0);
+    await checkFillAvailability(ctx, orgId, 0);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const { quickenrich } = marketQueries(args.market, args.persona, args.exclude);
     try {
@@ -217,15 +217,16 @@ export const lookup = action({
     if (!may(caller.access, "account", "create") && !may(caller.access, "contact", "create")) throw new ConvexError("Your role can't add records.");
     const client = callerClient(ctx, caller);
     const nameMeta = { customer: caller.orgId, feature: "add_records_name" };
+    const searchable = await tregSet(ctx, caller.orgId);
 
     const asked = [...new Set(args.names.map((name) => name.trim()).filter((name) => name && name.length <= 120))].slice(0, NAME_LOOKUPS);
     const [named, sourced] = await Promise.all([
       Promise.all(batches(asked, FILTERS_MAX).map((batch) => client.listRegister(caller.orgId, "account", {
         filter: nameStartsWithAny(batch), limit: 200,
       }))).then((pages) => pages.flatMap((page) => page.rows)),
-      Promise.all(asked.map(async (name) => tregKey("company.enrich")
+      Promise.all(asked.map(async (name) => searchable
         // A busy source leaves the name to the CRM's own companies, or to the website the user gives.
-        ? companyMatches({ name, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null)
+        ? companyMatches(ctx, { name, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null)
         : null)),
     ]);
     const names = asked.map((name, i) => {
@@ -261,9 +262,9 @@ export const lookup = action({
       companies.set(domain, { ...companies.get(domain), domain, id: row.id, name: row.title });
     }
     const unnamed = [...new Set(args.domains.map(normDomain))].filter((domain) => !companies.has(domain));
-    if (unnamed.length <= DOMAIN_NAME_LOOKUPS && tregKey("company.enrich")) {
+    if (unnamed.length <= DOMAIN_NAME_LOOKUPS && searchable) {
       await Promise.all(unnamed.map(async (domain) => {
-        const name = await companyName({ domain, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null);
+        const name = await companyName(ctx, { domain, meta: nameMeta, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 8_000 }).catch(() => null);
         if (name) companies.set(domain, { domain, name });
       }));
     }

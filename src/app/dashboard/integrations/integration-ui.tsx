@@ -1,6 +1,7 @@
 "use client";
 
 import { integrationNeeds } from "../../../../convex/lib/integrationsAvailable.ts";
+import { useShowKeys } from "@/components/integration-gate";
 import { INTEGRATION_FEATURES } from "./catalog";
 
 import Link from "next/link";
@@ -71,6 +72,7 @@ function sequencerStatus(s: { connected: boolean; instanceUrl: string | null } |
 /** One status per integration, from the same queries each integration's controls use. */
 export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStatus> {
   const available = useQuery(api.integrationsAvailable.status);
+  const showKeys = useShowKeys();
   const workspace = useQuery(api.integrations.context);
   const gmail = useQuery(api.emailAccounts.mine);
   const explee = useQuery(api.explee.status);
@@ -165,7 +167,7 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
   };
   for (const [key, feature] of Object.entries(INTEGRATION_FEATURES)) {
     if (!available) statuses[key as IntegrationKey] = LOADING;
-    else if (!available[feature]) statuses[key as IntegrationKey] = { tone: "unavailable", label: "Off", detail: integrationNeeds(feature) };
+    else if (!available[feature]) statuses[key as IntegrationKey] = { tone: "unavailable", label: "Off", detail: showKeys ? integrationNeeds(feature) : undefined };
   }
   return statuses;
 }

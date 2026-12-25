@@ -17,6 +17,7 @@ import { requireCaller } from "./records";
 import { fetchPage } from "./researchAgentActions";
 import { paidCallsAllowed, tregCall } from "./lib/treg";
 import { serpRows, unreadable } from "./lib/research/webSearch";
+import { tregToken } from "./lib/providers/key";
 import {
   atCompanyPrompt, atCompanyQueries, companyPrompt, companyQueries, COMPANY_SCHEMA, domainConfirmed, groundedAtCompany, groundedCompany,
   groundedIdentity, hintPrompt, hintsOf, transcriptSource, whoIsPrompt, whoIsQueries, WHO_IS_HINT_SCHEMA, WHO_IS_SCHEMA,
@@ -35,15 +36,15 @@ export type WhoIs = (person: WhoIsPerson, meeting: WhoIsMeeting) => Promise<Iden
 /** Search and read for one question: ChatGPT search's results (LinkedIn titles as snippets, up to two readable pages each), Google through treg when nothing came back. */
 type Gather = (queries: readonly string[], signal: AbortSignal, seed?: WhoIsPage | null) => Promise<WhoIsPage[]>;
 
-function gatherer(llm: LlmCallOptions, model: string, ws: string, paid = true): Gather {
-  const tregToken = process.env.TREG_TOKEN;
-  const google = paid && tregToken && paidCallsAllowed()
-    ? async (q: string) => serpRows((await tregCall({
-        token: tregToken, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "meeting_people" },
-        maxCostUsd: GOOGLE_MAX_USD, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 20_000,
-      })).body)
-    : undefined;
+function gatherer(ctx: ActionCtx, llm: LlmCallOptions, model: string, ws: string, paid = true): Gather {
   return async (queries, signal, seed) => {
+    const token = paid && paidCallsAllowed() ? await tregToken(ctx, ws) : null;
+    const google = token
+      ? async (q: string) => serpRows((await tregCall({
+          token, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "meeting_people" },
+          maxCostUsd: GOOGLE_MAX_USD, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 20_000,
+        })).body)
+      : undefined;
     const pages: WhoIsPage[] = [];
     const seen = new Set<string>();
     const keep = (p: WhoIsPage | null) => {
@@ -90,9 +91,9 @@ async function confirmedSite(identity: { companyName: string; companyDomain: str
 }
 
 /** An identifier on `llm` (the meeting owner's ChatGPT plan), for one workspace. */
-export function whoIsResearcher(llm: LlmCallOptions, ws: string): WhoIs {
+export function whoIsResearcher(ctx: ActionCtx, llm: LlmCallOptions, ws: string): WhoIs {
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
-  const gather = gatherer(llm, model, ws);
+  const gather = gatherer(ctx, llm, model, ws);
   return (person, meeting) => underDeadline("who-is", async (signal) => {
     // The meeting first: what the person said there is a source, and the companies it ties them to steer the searches.
     const said = transcriptSource(person, meeting);
@@ -122,9 +123,9 @@ export type MentionResearch = {
   person: (name: string, company: CompanyIdentity, said: string) => Promise<NamedPerson | null>;
 };
 
-export function mentionResearcher(llm: LlmCallOptions, ws: string, paid = true): MentionResearch {
+export function mentionResearcher(ctx: ActionCtx, llm: LlmCallOptions, ws: string, paid = true): MentionResearch {
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
-  const gather = gatherer(llm, model, ws, paid);
+  const gather = gatherer(ctx, llm, model, ws, paid);
   return {
     company: (name, hint, said) => underDeadline("what-is", async (signal) => {
       const pages = await gather(companyQueries(name, hint), signal);
@@ -156,18 +157,18 @@ export const identify = action({
     const llm = await resolveLlm(ctx, userId);
     if (!llm) throw new ConvexError("Connect ChatGPT in Integrations, ChatGPT to research people");
     if ("employer" in target && target.employer) {
-      const company = await employerOf(llm, caller.orgId, target.employer);
+      const company = await employerOf(ctx, llm, caller.orgId, target.employer);
       await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId, id: args.id, company });
       return company ? { found: true, companyName: company.companyName } : { found: false };
     }
-    const identity = await whoIsResearcher(llm, caller.orgId)(target.person, target.meeting);
+    const identity = await whoIsResearcher(ctx, llm, caller.orgId)(target.person, target.meeting);
     await ctx.runMutation(internal.callSuggestions.setIdentity, { orgId, id: args.id, identity });
     return identity ? { found: true, companyName: identity.companyName } : { found: false };
   },
 });
 
 /** The company a person said they work at ("I just took over sales at Acme"), named in their own words and placed through public sources. */
-async function employerOf(llm: LlmCallOptions, ws: string, p: { name: string; said: string }, paid = true) {
+async function employerOf(ctx: ActionCtx, llm: LlmCallOptions, ws: string, p: { name: string; said: string }, paid = true) {
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
   const raw = await forcedToolCall(
     `Here is what ${p.name} said in a conversation. List the company they work for, run, or represent (not tools or vendors they merely use), at most one. An empty list if none is said.\n\n${p.said}`,
@@ -175,7 +176,7 @@ async function employerOf(llm: LlmCallOptions, ws: string, p: { name: string; sa
   ).catch(() => null);
   // Only a name the quote itself says: the model may not invent one.
   const name = hintsOf(raw).find((c) => p.said.toLowerCase().includes(c.toLowerCase()));
-  return name ? await mentionResearcher(llm, ws, paid).company(name, "", p.said) : null;
+  return name ? await mentionResearcher(ctx, llm, ws, paid).company(name, "", p.said) : null;
 }
 
 /**
@@ -192,7 +193,7 @@ export const backfillEmployers = internalAction({
     for (const id of ids) {
       const target = await ctx.runQuery(internal.callSuggestions.forIdentify, { orgId: args.orgId, userId: args.userId, id });
       if (!target || !("employer" in target) || !target.employer) continue;
-      const company = await employerOf(llm, args.orgId, target.employer, false);
+      const company = await employerOf(ctx, llm, args.orgId, target.employer, false);
       await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId: args.orgId, id, company });
       if (company) found++;
     }

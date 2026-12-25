@@ -37,7 +37,7 @@ const M = loadConvex(["automations.ts", "objects.ts", "deals.ts", "dealPlays.ts"
   "lib.ts": (real) => ({
     ...real, getCurrentUser: async () => signedIn, requireUser: async () => { if (!signedIn) throw new Error("Not authenticated"); return signedIn; }, agentClientOf: async () => agentClient,
   }),
-  "lib/providers/treg.ts": (real) => ({ ...real, tregKey: () => "test-transport" }),
+  "lib/providers/key.ts": (real) => ({ ...real, tregSet: async () => true, tregToken: async () => "test-transport" }),
   "records.ts": (real) => ({
     ...real,
     findEmailAs: async (_ctx: unknown, { userId }: { userId: string }, args: { accountId: string; contactId: string }, { maxCredits }: { maxCredits: number }) => {

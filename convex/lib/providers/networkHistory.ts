@@ -12,7 +12,7 @@ export async function fetchNetworkHistory(ctx: ActionCtx, orgId: string, identif
   for (const source of ["blitz", "fetchin"] as const) {
     const endpoint = source === "blitz" ? "blitzapi.people.enrich" : "fetchinio.linkedin.user.profile";
     try {
-      const response = await tregFor("person.enrich", { endpoint,
+      const response = await tregFor(ctx, "person.enrich", { endpoint,
         ...(source === "blitz" ? { body: { person_linkedin_url: `https://www.linkedin.com/in/${encodeURIComponent(identifier)}` } } : { query: { profileUrlOrUrn: `https://www.linkedin.com/in/${encodeURIComponent(identifier)}` } }),
         meta: { customer: orgId, feature: "warm_paths" }, maxCostUsd: source === "blitz" ? BLITZ_MAX_USD : FETCHIN_MAX_USD,
         baseUrl: process.env.TREG_BASE_URL, idempotencyKey: `${key}:${source}`,

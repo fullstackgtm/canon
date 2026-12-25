@@ -7,14 +7,14 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 const env = { TREG_TOKEN: "t" };
 const chainOf = (r: Resolution) => r.chain.map((c) => `${c.provider}:${c.source}`);
 
-test("email.find resolves to the workspace's own key first, then the deployment's, else a reason naming both", () => {
+test("email.find resolves to the workspace's own key first, then the deployment's, else a reason naming both and no server setting", () => {
   assert.deepEqual(chainOf(resolveCapability("email.find", { workspace: new Set(["deepline"]), env })), ["deepline:workspace", "treg:deployment"]);
   assert.deepEqual(chainOf(resolveCapability("email.find", { workspace: new Set(), env })), ["treg:deployment"]);
   assert.deepEqual(chainOf(resolveCapability("email.find", { workspace: new Set(["deepline"]), env: { TREG_TOKEN: " " } })), ["deepline:workspace"]);
   assert.deepEqual(chainOf(resolveCapability("email.find", { workspace: new Set(["deepline"]), env }, { sources: ["deployment"] })), ["treg:deployment"]);
   const none = resolveCapability("email.find", { workspace: new Set(), env: {} });
   assert.deepEqual(none.chain, []);
-  assert.ok(none.reason?.includes("Deepline") && none.reason.includes("TREG_TOKEN"), none.reason ?? "");
+  assert.ok(none.reason?.includes("Deepline") && none.reason.includes("Canon data (treg)") && !/[A-Z]_[A-Z]/.test(none.reason), none.reason ?? "");
 });
 
 test("Find email order: a Deepline hit skips treg; a miss or a failure runs it; the last provider's error is the caller's", async () => {
@@ -55,6 +55,8 @@ test("Settings shows each capability's provider and key source, and bring-your-o
   const hosted = { TREG_TOKEN: "t", UNIPILE_API_KEY: "k", UNIPILE_DSN: "api1.unipile.com:1" };
   assert.deepEqual(view([], hosted).map((c) => c.serving), ["treg", "treg", "treg", "treg", "treg", "treg", "unipile", "unipile"]);
   assert.deepEqual(view(["deepline"], hosted)[0], { capability: "email.find", ready: true, serving: "deepline", keys: ["DEEPLINE_API_KEY:workspace:true", "TREG_TOKEN:deployment:true"] });
+  // treg finds no email, phone or profile for free: with paid calls off it serves only what is.
+  assert.deepEqual(view([], { ...hosted, TREG_PAID_CALLS: "off" }).filter((c) => c.serving === "treg").map((c) => c.capability), ["company.enrich", "people.search"]);
   assert.equal(view([], { UNIPILE_API_KEY: "k" }).find((c) => c.capability === "linkedin.send")?.ready, false);
   // Each capability shows its own cost and limits: Find phone its allowance, an enrichment its credits.
   const terms = Object.fromEntries(providerSettings({ workspace: new Set(), env: hosted }).map((c) => [c.capability, c.providers.find((p) => p.serving)!]));

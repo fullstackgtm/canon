@@ -138,7 +138,7 @@ export const runResearch = internalAction({
       const llm = args.onCredits ? canonResearchLlm() : await resolveLlm(ctx, userId);
       if (!llm) return await fail(args.onCredits ? "Canon's research model isn't configured on this deployment." : "Your ChatGPT sign-in is missing or expired. Sign in under Integrations → ChatGPT and run it again.");
       // Search: ChatGPT's own on its plan; on Canon's model, Google through treg where paid calls are on (else none).
-      const google = llm.provider === "chatgpt" ? undefined : googleSearch(orgId);
+      const google = llm.provider === "chatgpt" ? undefined : await googleSearch(ctx, orgId);
       const model = llm.model ?? DEFAULT_MODELS[llm.provider];
       const call = (prompt: string, tool: string, schema: object) =>
         forcedToolCall(prompt, tool, schema, model, { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }) });

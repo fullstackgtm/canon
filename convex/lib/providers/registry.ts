@@ -1,8 +1,8 @@
 /**
  * Canon's provider registry: the data and sending providers it can call, declared with the module kit's provider
  * contract (modules/kernel/providers.ts), and which one serves a capability in a workspace. Resolution order is the
- * workspace's own key first (bring your own key), then the deployment's key, else nothing, with a reason that names
- * the keys that would turn it on. Names only: no value of a key ever passes through here.
+ * workspace's own key first (bring your own key), then the deployment's key, else nothing, with a reason that says
+ * what would turn it on. Names only: no value of a key ever passes through here.
  *
  * Email finding (emailFind.ts), phone finding (phoneFind.ts), research enrichment (enrich.ts), Canon's other treg
  * people searches and company lookups (treg.ts) and LinkedIn (linkedin.ts) run through it. tests/providerCensus.test.ts
@@ -85,7 +85,11 @@ export type ResolutionInputs = { workspace: ReadonlySet<string>; env: Integratio
 
 const sourceOf = (decl: ProviderDecl): KeySource => (decl.keys.some((k) => k.source === "workspace") ? "workspace" : "deployment");
 
-function ready(decl: ProviderDecl, inputs: ResolutionInputs): boolean {
+/** What treg never does for free, so it serves these only where paid calls are on (treg.ts paidCallsAllowed). */
+const TREG_PAID: readonly ProviderCapability[] = ["email.find", "email.verify", "phone.find", "person.enrich"];
+
+function ready(decl: ProviderDecl, inputs: ResolutionInputs, capability: ProviderCapability): boolean {
+  if (decl.id === "treg" && TREG_PAID.includes(capability) && inputs.env.TREG_PAID_CALLS === "off") return false;
   return decl.keys.every((k) => (k.source === "workspace" ? inputs.workspace.has(decl.id) : Boolean(inputs.env[k.name]?.trim())));
 }
 
@@ -100,17 +104,17 @@ export function resolveCapability(capability: ProviderCapability, inputs: Resolu
   const allowed = (s: KeySource) => !opts.sources || opts.sources.includes(s);
   const candidates = serving(capability).filter((d) => allowed(sourceOf(d)));
   const chain = (["workspace", "deployment"] as const).flatMap((source) =>
-    candidates.filter((d) => sourceOf(d) === source && ready(d, inputs)).map((d) => ({ provider: d.id as ProviderId, source })));
+    candidates.filter((d) => sourceOf(d) === source && ready(d, inputs, capability)).map((d) => ({ provider: d.id as ProviderId, source })));
   return { capability, chain, reason: chain.length ? null : unavailableReason(capability, candidates) };
 }
 
 function unavailableReason(capability: ProviderCapability, candidates: ProviderDecl[]): string {
   const label = PROVIDER_CAPABILITIES[capability].label;
   const byok = candidates.filter((d) => sourceOf(d) === "workspace").map((d) => d.label);
-  const hosted = candidates.filter((d) => sourceOf(d) === "deployment").flatMap((d) => d.keys.map((k) => k.name));
+  const hosted = candidates.filter((d) => sourceOf(d) === "deployment").map((d) => d.label);
   const ways = [
     ...(byok.length ? [`an admin connects ${byok.join(" or ")} with the workspace's own key`] : []),
-    ...(hosted.length ? [`the deployment sets ${hosted.join(" and ")}`] : []),
+    ...(hosted.length ? [`whoever runs this Canon sets up ${hosted.join(" or ")}${TREG_PAID.includes(capability) && hosted.length ? " with paid lookups on" : ""}`] : []),
   ];
   return ways.length ? `${label} is not set up here. It works once ${ways.join(", or ")}.` : `${label} has no provider in this version of Canon.`;
 }
@@ -156,6 +160,7 @@ export class ProviderUnavailable extends Error {
 /** The record actions a capability serves: the app shows each only where a provider can serve it. */
 export const ACTION_CAPABILITIES: Readonly<Record<string, ProviderCapability>> = {
   "kernel.findEmail": "email.find",
+  "kernel.findPhone": "phone.find",
   "kernel.queueLinkedin": "linkedin.send",
 };
 
@@ -176,7 +181,7 @@ export function providerSettings(inputs: ResolutionInputs): CapabilityRow[] {
     const resolution = resolveCapability(capability, inputs);
     const first = resolution.chain[0]?.provider;
     const providers = serving(capability).map((d): ProviderRow => ({
-      id: d.id as ProviderId, label: d.label, source: sourceOf(d), ready: ready(d, inputs), serving: d.id === first,
+      id: d.id as ProviderId, label: d.label, source: sourceOf(d), ready: ready(d, inputs, capability), serving: d.id === first,
       keys: d.keys.map((k) => ({ ...k, set: k.source === "workspace" ? inputs.workspace.has(d.id) : Boolean(inputs.env[k.name]?.trim()) })),
       cost: d.terms?.[capability]?.cost ?? d.cost, limits: d.terms?.[capability]?.limits ?? d.limits ?? [], note: d.terms?.[capability]?.note ?? null, consent: d.consent ?? [],
     }));

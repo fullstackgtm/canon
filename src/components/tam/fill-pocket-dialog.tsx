@@ -12,6 +12,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { COUNTRIES, LEVELS } from "../../../convex/lib/addRecords";
 import { industryLabel } from "../../../modules/kernel/industries";
+import { TurnOnSearch } from "@/components/crm/turn-on-search";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { drillToSpec } from "@/lib/drill-to-icp";
 import type { Pivot } from "@/lib/tam-levels";
@@ -77,7 +78,7 @@ export function FillPocketDialog({ open, onOpenChange, pivot, labelOf, pocketLab
         </div>
         {unsaved.length > 0 && <p className="text-xs text-muted-foreground">Not used by the fill: {unsaved.join(", ")}.</p>}
         {ctx && !ctx.canRun && <p className="text-xs text-muted-foreground">Ask an admin or manager to fill this pocket.</p>}
-        {ctx && ctx.canRun && !ctx.configured && <p className="text-xs text-muted-foreground">Data sources aren&apos;t configured on this deployment.</p>}
+        {ctx && ctx.canRun && !ctx.configured && (ctx.mayTurnOn ? <TurnOnSearch folded /> : <p className="text-xs text-muted-foreground">Search is off here, so Canon can&apos;t fill this.</p>)}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => onOpenChange(false)} className="border border-border px-3 py-1.5 text-xs font-medium">Cancel</button>
           <button type="button" onClick={() => void fill()} disabled={busy || empty || !ctx?.canRun || !ctx.configured}

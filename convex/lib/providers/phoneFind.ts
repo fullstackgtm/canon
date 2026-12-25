@@ -5,8 +5,9 @@
 import type { ActionCtx } from "../../_generated/server";
 import type { Id } from "../../_generated/dataModel";
 import { findPhoneViaTreg, TREG_PHONE_ENDPOINT, type PhoneResult } from "../phoneFinder";
-import { runChain, type Resolution } from "./registry";
+import { ProviderUnavailable, runChain, type Resolution } from "./registry";
 import { meter } from "./meter";
+import { tregKey } from "./treg";
 
 export type FoundPhone = Pick<PhoneResult, "phone" | "status" | "provider"> & { call: Id<"providerCalls">; /** Treg billed for it. */ charged: boolean };
 
@@ -18,8 +19,10 @@ export async function findPhone(ctx: ActionCtx, resolution: Resolution, a: {
   orgId: string; fullName: string; domain: string; linkedinUrl?: string; email?: string; idempotencyKey: string;
 }): Promise<FoundPhone> {
   return runChain<FoundPhone>(resolution, async () => {
+    const token = await tregKey(ctx, a.orgId, "phone.find");
+    if (!token) throw new ProviderUnavailable(resolution);
     const r = await findPhoneViaTreg({
-      token: process.env.TREG_TOKEN!, fullName: a.fullName, domain: a.domain,
+      token, fullName: a.fullName, domain: a.domain,
       ...(a.linkedinUrl ? { linkedinUrl: a.linkedinUrl } : {}), ...(a.email ? { email: a.email } : {}),
       meta: { customer: a.orgId, feature: "find_phone" }, idempotencyKey: a.idempotencyKey, baseUrl: process.env.TREG_BASE_URL,
     });

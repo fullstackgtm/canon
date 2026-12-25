@@ -232,5 +232,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.stripeActions.connect": "stores the workspace's Stripe key, which reads its billing data; an admin or manager pastes it",
   // Deepline is the workspace's own account: agents use it through the contact.findEmail method, never connect it.
   "api.deepline.connect": "stores the workspace's Deepline API key, which spends that Deepline account's credits; an admin or manager pastes it",
+  "api.dataKey.save": "stores a self-hosted workspace's treg key, a secret its admin pastes; it spends that treg account",
+  "api.dataKey.remove": "drops a self-hosted workspace's treg key and turns its search off; its admin's call",
   "api.deepline.disconnect": "turns off Deepline for the workspace's email lookups and drops its key; an admin or manager's call",
 };

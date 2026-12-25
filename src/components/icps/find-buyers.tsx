@@ -8,10 +8,14 @@ import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 
-/** Whether this workspace has data search at all, whether the viewer may run it and add what it finds, and whether they may add a person themselves. None of them while it loads. */
+/**
+ * Whether this workspace has data search at all, whether the viewer may run it and add what it finds, and whether they
+ * may add a person themselves. None of them while it loads. Someone who can turn search on (an admin of an own install)
+ * counts as able to run it: every search opens on turning it on (turn-on-search.tsx) until that is done.
+ */
 export function useBuyerSearch(): { on: boolean; mayRun: boolean; mayAdd: boolean } {
   const context = useOptionalQuery(api.addRecords.context);
-  return { on: Boolean(context?.configured), mayRun: Boolean(context?.configured && context.canChoose), mayAdd: Boolean(context?.canAddPerson) };
+  return { on: Boolean(context?.configured), mayRun: Boolean((context?.configured || context?.mayTurnOn) && context.canChoose), mayAdd: Boolean(context?.canAddPerson) };
 }
 
 /** Accounts, asking which companies to find buyers at. */
@@ -22,7 +26,7 @@ export const buyerSearchHref = (icpKey: string) => `/dashboard/accounts?fill=${e
 
 export function FindBuyers({ icpKey, active, className }: { icpKey: string; active: boolean; className?: string }) {
   const { on, mayRun } = useBuyerSearch();
-  if (!on) return null;
+  if (!on && !mayRun) return null;
   if (!mayRun) return <p className={cn("text-xs text-muted-foreground", className)}>{WHO_CAN_SEARCH}</p>;
   if (!active) return <p className={cn("text-xs text-muted-foreground", className)}>Switch this ICP on to find companies and buyers that fit it.</p>;
   return (

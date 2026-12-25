@@ -1,7 +1,6 @@
 "use node";
 
 import { publicHttpGet } from "../../../engine/src/publicHttp.ts";
-import { companyDomain } from "../providers/treg";
 import { discoverBoard } from "../signals/boards";
 import { paidCallsAllowed, tregCall, TregRefusal, type TregReceipt } from "../treg";
 import { socialSearchRequest, SOCIAL_MAX_USD, SOCIAL_TEXT_MAX, type SocialRow, type SocialSearch, type SocialSource } from "../../../modules/kernel/social.ts";
@@ -43,7 +42,7 @@ const guardedFetch: typeof fetch = async (input) => {
   return new Response(new TextDecoder().decode(res.body), { status: res.status });
 };
 
-export async function searchSocial(raw: Record<string, unknown>, opts: { fake: boolean; token?: string; orgId: string; fetchImpl?: typeof fetch; onPaid?: (res: TregReceipt) => Promise<void> }): Promise<SocialRow[]> {
+export async function searchSocial(raw: Record<string, unknown>, opts: { fake: boolean; token?: string; domainOf?: (name: string) => Promise<string | null>; orgId: string; fetchImpl?: typeof fetch; onPaid?: (res: TregReceipt) => Promise<void> }): Promise<SocialRow[]> {
   const request = socialSearchRequest(raw);
   const { source, query, limit } = request;
   const fetchImpl = opts.fetchImpl ?? guardedFetch;
@@ -68,12 +67,10 @@ export async function searchSocial(raw: Record<string, unknown>, opts: { fake: b
   return socialRows(source, res.body, limit);
 }
 
-async function companyJobs(request: SocialSearch, fetchImpl: typeof fetch, opts: { fake: boolean; token?: string; orgId: string; fetchImpl?: typeof fetch }): Promise<SocialRow[]> {
+async function companyJobs(request: SocialSearch, fetchImpl: typeof fetch, opts: { fake: boolean; token?: string; domainOf?: (name: string) => Promise<string | null>; orgId: string; fetchImpl?: typeof fetch }): Promise<SocialRow[]> {
   const name = request.query.trim();
   const isDomain = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(name);
-  const domain = isDomain ? name.toLowerCase() : opts.fake ? "acme.test" : opts.token ? await companyDomain({
-    name, meta: { customer: opts.orgId, feature: "pull" }, baseUrl: process.env.TREG_BASE_URL, fetchImpl: opts.fetchImpl,
-  }) : null;
+  const domain = isDomain ? name.toLowerCase() : opts.fake ? "acme.test" : await opts.domainOf?.(name) ?? null;
   if (!domain) throw new Error("Could not resolve that company name. Supply its company domain to search job boards.");
   if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain)) throw new Error("Company jobs need a company domain or name.");
   const result = await discoverBoard(domain, isDomain ? undefined : name, fetchImpl);

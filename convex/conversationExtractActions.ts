@@ -138,7 +138,7 @@ export const extract = internalAction({
     // A LinkedIn person has no work address: the company they say they work at, placed through public sources, is
     // their company, so accepting them needs nothing more. On their plan only: reading messages never pays for a search.
     const named = context.askEmployer ? read.mentioned?.company : null;
-    const company = named ? await mentionResearcher(llm, c.orgId, false).company(named.name, named.searchHint, named.evidence) : null;
+    const company = named ? await mentionResearcher(ctx, llm, c.orgId, false).company(named.name, named.searchHint, named.evidence) : null;
     const planned = gateSuggestions(classification, conversationSuggestions({
       conversationId: args.conversationId, channel: c.channel, unknown,
       email: c.channel === "email" ? c.counterpart.email?.toLowerCase() ?? null : null,

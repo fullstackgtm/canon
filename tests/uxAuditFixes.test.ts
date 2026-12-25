@@ -121,25 +121,35 @@ test("checklist writes refuse preview and unauthorized members and mark only the
   assert.ok(steps.find((step) => step.id === "invite_team")?.done);
 });
 
-test("where companies can be searched for, setup asks who they sell to and then opens that search", async (t) => {
-  env.TREG_TOKEN = "fixture";
+test("where companies can be searched for, or an admin can turn that on, setup asks who they sell to and then opens that search", async (t) => {
   t.after(() => { delete env.TREG_TOKEN; });
-  const ctx = workspace();
-  const next = async () => (await checklist(ctx)).find((step) => !step.skippable && !step.done);
-  assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
-  await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
-  assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
+  for (const key of ["fixture", undefined]) {
+    if (key) env.TREG_TOKEN = key; else delete env.TREG_TOKEN;
+    const ctx = workspace();
+    const next = async () => (await checklist(ctx)).find((step) => !step.skippable && !step.done);
+    assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
+    await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
+    assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
+    // A manager can't save the key, so where there is none they start from what they know.
+    await ctx.db.patch("owner", { role: "manager" });
+    assert.equal((await next())?.href, key ? "/dashboard/accounts?fill=clinics" : "/dashboard/accounts");
+  }
   // Someone leaving a CRM Canon doesn't connect to brings its files in first.
-  await ctx.db.patch("org", { startingPlan: buildStartingPlan({ answers: { crm: "other", sellers: "3-10" } }) });
-  assert.deepEqual([(await next())?.label, (await next())?.href], ["Bring in your CRM's files", "/dashboard/integrations/move"]);
+  const moving = workspace();
+  await moving.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
+  await moving.db.patch("org", { startingPlan: buildStartingPlan({ answers: { crm: "other", sellers: "3-10" } }) });
+  const first = (await checklist(moving)).find((step) => !step.skippable && !step.done);
+  assert.deepEqual([first?.label, first?.href], ["Bring in your CRM's files", "/dashboard/integrations/move"]);
 });
 
 test("a core workspace offers only usable record entry paths and needs no research provider", async () => {
   const ctx = workspace();
-  const steps = await checklist(ctx);
-  const next = steps.find((step) => !step.skippable && !step.done);
+  await ctx.db.patch("owner", { role: "manager" });
+  const next = (await checklist(ctx)).find((step) => !step.skippable && !step.done);
   assert.equal(next?.id, "add_records");
   assert.equal(next?.href, "/dashboard/accounts");
+  await ctx.db.patch("owner", { role: "admin" });
+  const steps = await checklist(ctx);
   assert.ok(!steps.some((step) => step.id === "research_accounts"));
   assert.ok(!next?.completable);
   await assert.rejects(onboarding.skipStep.handler(ctx, { stepId: "research_accounts" }));
@@ -194,6 +204,7 @@ test("a saved plan still offers the first account until an import actually saves
   await ctx.db.patch("org", { startingPlan });
   const session = await ctx.db.insert("researchSessions", { claimedByOrgId: "org", importStatus: "failed", importedAccounts: 0 });
   await ctx.db.insert("researchSessions", { claimedByOrgId: "other", importStatus: "done", importedAccounts: 12 });
+  await ctx.db.patch("owner", { role: "manager" });
   const next = async () => (await checklist(ctx)).find((step) => !step.done && !step.skippable);
   assert.equal((await next())?.id, "add_records");
   assert.ok(!(await checklist(ctx)).some((step) => step.id === "triage_tam" && step.completable));

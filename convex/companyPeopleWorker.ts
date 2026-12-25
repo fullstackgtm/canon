@@ -38,7 +38,7 @@ export const run = internalAction({
       const client = callerClient(ctx, caller);
       const detail = await client.get(run.orgId, run.accountId);
       if (!detail || companyRootDomain(detail.account.domain) !== run.domain) throw new Error("Company changed or is unavailable.");
-      const token = tregKey("people.search");
+      const token = await tregKey(ctx, run.orgId, "people.search");
       const apiKey = process.env.OPENROUTER_API_KEY;
       const meta = { customer: run.orgId, feature: "company_people" };
       const titles = icp ? icpTitles(specToIcp(icp.spec.market, icp.spec.persona)) : DEFAULT_BUYER_TITLES;
@@ -49,7 +49,7 @@ export const run = internalAction({
       } : undefined;
       const paid = async (endpoint: string, body: unknown, maxCostUsd: number) => {
         if (!paidCallsAllowed() || !token) throw new Error("Paid data calls unavailable.");
-        const r = await tregFor("people.search", { endpoint, body, meta, maxCostUsd, timeoutMs: 30_000, baseUrl: process.env.TREG_BASE_URL,
+        const r = await tregFor(ctx, "people.search", { endpoint, body, meta, maxCostUsd, timeoutMs: 30_000, baseUrl: process.env.TREG_BASE_URL,
           onResponse: async (receipt) => { await meter(ctx, { orgId: run.orgId, provider: "treg", capability: "people.search", feature: "company_people", endpoint, callId: receipt.callId, costMicro: receipt.costMicro ?? 0, outcome: receipt.status === 200 ? "hit" : "miss" }); },
         });
         if (r.status !== 200) throw new Error("Source unavailable.");

@@ -37,6 +37,7 @@ import type { AccountRow, AccountsFilter, ContactRow } from "./lib/recordContrac
 import { contactScopeValidator } from "./researchAgents";
 import { fetchHomepage, MIN_TEXT, RESEARCH_USER_AGENT } from "./lib/homepageFetch";
 import { profileUrl } from "./lib/enrichProfile";
+import { tregToken } from "./lib/providers/key";
 import {
   ACCOUNT_MS,
   MAX_TRACE_STEPS,
@@ -143,11 +144,11 @@ export function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promi
 }
 
 /** Google results through treg for workspace `ws`, or undefined where paid calls are off or treg isn't configured. */
-export function googleSearch(ws: string): ((q: string) => Promise<SerpRow[]>) | undefined {
-  const tregToken = process.env.TREG_TOKEN;
-  if (!tregToken || !paidCallsAllowed()) return undefined;
+export async function googleSearch(ctx: ActionCtx, ws: string): Promise<((q: string) => Promise<SerpRow[]>) | undefined> {
+  const token = paidCallsAllowed() ? await tregToken(ctx, ws) : null;
+  if (!token) return undefined;
   return async (q) => serpRows((await tregCall({
-    token: tregToken, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "research_search" },
+    token, endpoint: "treg.google.serp.organic", body: { q }, meta: { customer: ws, feature: "research_search" },
     maxCostUsd: GOOGLE_MAX_USD, baseUrl: process.env.TREG_BASE_URL, timeoutMs: 20_000,
   })).body);
 }
@@ -397,7 +398,7 @@ async function slice(ctx: ActionCtx, runId: Id<"researchRuns">): Promise<null> {
   };
   const ws = run.orgId as string;
   // Web search per record: ChatGPT's (on the same plan) first, Google through treg as the fallback where paid calls are on.
-  const google = googleSearch(ws);
+  const google = await googleSearch(ctx, ws);
   const searchWith = (signal: AbortSignal, counted: () => void) => makeWebSearch({
     fetchPage,
     ...(llm?.provider === "chatgpt" ? { chatgpt: (q: string) => { counted(); return chatgptWebSearch(q, model, { ...llm, signal }); } } : {}),

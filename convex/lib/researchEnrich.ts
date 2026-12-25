@@ -81,7 +81,7 @@ async function writeAndCharge(
  * enriched and a note on what stopped the rest (the daily cap, the workspace's credits).
  */
 export async function enrichPeople(ctx: ActionCtx, caller: Caller, people: readonly PersonToEnrich[]): Promise<{ enriched: number; note: string | null }> {
-  if (!enrichmentReady() || !paidCallsAllowed() || !people.length) return { enriched: 0, note: null };
+  if (!paidCallsAllowed() || !people.length || !(await enrichmentReady(ctx, caller.orgId))) return { enriched: 0, note: null };
   let enriched = 0;
   let broke = false;
   const queue = [...people];
@@ -121,7 +121,7 @@ export async function enrichPeople(ctx: ActionCtx, caller: Caller, people: reado
 
 /** Enrich the company by its domain. True when its profile was found and written. */
 export async function enrichCompany(ctx: ActionCtx, caller: Caller, c: CompanyToEnrich): Promise<boolean> {
-  if (!enrichmentReady() || !paidCallsAllowed() || !(await canPay(ctx, caller.orgId, COMPANY_MAX_USD))) return false;
+  if (!paidCallsAllowed() || !(await enrichmentReady(ctx, caller.orgId)) || !(await canPay(ctx, caller.orgId, COMPANY_MAX_USD))) return false;
   if (await enrichedToday(ctx, "account", caller.orgId, c.id)) return true;
   try {
     const res = await enrichCompanyProfile(ctx, { orgId: caller.orgId, domain: c.domain, maxCostUsd: COMPANY_MAX_USD }, (r) => (r.status === 200 ? readCompany(r.body) : null));
@@ -155,7 +155,7 @@ const checkRef = (orgId: string, id: string, at: number) => `jobcheck:${orgId}:$
 export async function checkJobChanges(
   ctx: ActionCtx, caller: Caller, sees: RecordClient, people: readonly PersonToCheck[], employedSlug: string,
 ): Promise<{ departures: Departure[]; note: string | null }> {
-  if (!enrichmentReady() || !paidCallsAllowed() || !people.length) return { departures: [], note: null };
+  if (!paidCallsAllowed() || !people.length || !(await enrichmentReady(ctx, caller.orgId))) return { departures: [], note: null };
   const orgId = caller.orgId as Id<"organizations">;
   const departures: Departure[] = [];
   let broke = false;
@@ -233,7 +233,7 @@ export async function saveDeparture(
   }, "edit", { settle: true });
   if (!jc.company) return out;
   const domain = "domain" in source ? source.domain :
-    await companyDomain({ name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null);
+    await companyDomain(ctx, { name: jc.company, meta: { customer: caller.orgId, feature: "job_change" }, baseUrl: process.env.TREG_BASE_URL }).catch(() => null);
   if (!domain) return out;
   try {
     const client = clientFor(ctx, caller.userId as Id<"users">);

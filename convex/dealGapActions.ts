@@ -16,7 +16,8 @@ import { isRestricted, may, type Access } from "./lib/access";
 import { peopleOfCompany, rowsById } from "./associations";
 import { coreName, GAP_PEOPLE_MAX, namesMatch, planGaps, sourceMatches, type GapProposal } from "./lib/deals/gaps";
 import { isOurSide, nameFromDomain, teamOf } from "./lib/calls/suggestions";
-import { companyDomain, peoplePage, tregKey } from "./lib/providers/treg";
+import { tregSet } from "./lib/providers/key";
+import { companyDomain, peoplePage } from "./lib/providers/treg";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 
 /** Conversations and meetings about one deal that its proposals read. */
@@ -159,10 +160,10 @@ export const search = action({
     const proposals: GapProposal[] = [];
     if (args.kind === "account") {
       if (deal.companyId) throw new ConvexError("This deal has a company");
-      if (!tregKey("company.enrich")) return { added: 0, message: "Company search isn’t set up. Create the account first, then link it to this deal." };
+      if (!(await tregSet(ctx, orgId))) return { added: 0, message: "Company search isn’t set up. Create the account first, then link it to this deal." };
       let domain: string | null;
       try {
-        domain = await companyDomain({ name, meta, baseUrl, timeoutMs: 20_000 });
+        domain = await companyDomain(ctx, { name, meta, baseUrl, timeoutMs: 20_000 });
       } catch {
         return { added: 0, message: "Company search didn’t work. Try again in a moment." };
       }
@@ -173,7 +174,7 @@ export const search = action({
         values: { name: known?.title ?? name, domain }, via: "search", evidence: `Company search: “${name}” is ${domain}`,
       });
     } else {
-      if (!tregKey("people.search")) return { added: 0, message: "People search isn’t set up. Create the person first, then link them to this deal." };
+      if (!(await tregSet(ctx, orgId))) return { added: 0, message: "People search isn’t set up. Create the person first, then link them to this deal." };
       const domain = await ctx.runQuery(internal.dealGaps.companyDomainOf, { orgId, streamId: args.streamId })
         ?? (deal.companyId ? str((await rowsById(principalClient(ctx, orgId, [deal.ownerAccess as Access]), orgId, "account", [deal.companyId])).get(deal.companyId)?.values.domain) : null);
       if (!domain) throw new ConvexError("Find the deal's company first: people are searched at its website");

@@ -1,7 +1,7 @@
 "use client";
 
 import { RecordActionControl } from "@/components/ui/record-action-control";
-import { IntegrationGate } from "@/components/integration-gate";
+import { CapabilityGate } from "@/components/integration-gate";
 
 import { useState } from "react";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
@@ -58,5 +58,5 @@ function FindContactInfoEnabled({ kind, accountId, contactId, name, onFound, cla
 }
 
 export function FindContactInfo(props: React.ComponentProps<typeof FindContactInfoEnabled>) {
-  return <IntegrationGate feature="treg"><FindContactInfoEnabled {...props} /></IntegrationGate>;
+  return <CapabilityGate capability={props.kind === "email" ? "email.find" : "phone.find"}><FindContactInfoEnabled {...props} /></CapabilityGate>;
 }
