@@ -14,7 +14,7 @@ import { useCurrentVisit } from "@/lib/use-current-visit";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { count, plural } from "./phrases";
+import { count, plural } from "@/lib/plural";
 import { SearchSentence } from "./sentence";
 import { Foot, pad, quiet } from "./shell";
 import { SourceChoice, startCap, testOf } from "./sources";

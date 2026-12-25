@@ -35,7 +35,8 @@ export type FitAxis = { label: string; corners: [string, string, string, string]
 export type TimeAxis = { mode: "since" | "until"; label: string };
 /** Records on one lane in one time bucket (an index into the axis's buckets in lib/chartBins.ts; -1 for no such date). */
 export type LaneBin = { ring: number; bucket: number; count: number };
-type Extra = { id: string; label: string; node: ReactNode };
+/** A second chart on its own tab. `warm` starts downloading it when the pointer or focus reaches the tab. */
+type Extra = { id: string; label: string; node: ReactNode; warm?: () => void };
 /** A whole list already folded into cells (lib/chartBins.ts): Fit draws one bubble per cell instead of a dot per record. */
 export type FitBins = {
   bins: ChartBin[]; x: Band[]; y: Band[]; yUnit: string; noun: string;
@@ -94,7 +95,7 @@ export function UniverseChart({ object, view, title, note, points = [], bins, co
   const remember = (k: string, v: string) => { try { window.localStorage.setItem(k, v); } catch { /* still works this visit */ } };
   const pick = (v: string) => { setTab(v); remember(`${key}.tab`, v); };
   const toggle = () => { setCollapsed(!collapsed); remember(`${key}.collapsed`, String(!collapsed)); };
-  const tabs = extra ? [{ id: "main", label: title }, { id: extra.id, label: extra.label }] : [];
+  const tabs = extra ? [{ id: "main", label: title, warm: undefined }, extra] : [];
   const active = extra && tab === extra.id ? extra.id : "main";
 
   const box = useRef<HTMLDivElement>(null);
@@ -128,7 +129,7 @@ export function UniverseChart({ object, view, title, note, points = [], bins, co
         {!collapsed && tabs.length > 0 && (
           <div role="tablist" aria-label="Chart" className="flex flex-wrap gap-1">
             {tabs.map((t) => (
-              <button key={t.id} type="button" role="tab" aria-selected={active === t.id} onClick={() => pick(t.id)}
+              <button key={t.id} type="button" role="tab" aria-selected={active === t.id} onPointerEnter={t.warm} onFocus={t.warm} onClick={() => pick(t.id)}
                 className={cn("px-2 py-1 text-xs font-medium", active === t.id ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
                 {t.label}
               </button>

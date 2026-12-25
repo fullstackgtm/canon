@@ -62,7 +62,7 @@ const stubs: Record<string, unknown> = {
   "./bulk-reveal-dialog": { BulkRevealDialog: empty },
   "@/components/records/archive-records": { ArchiveSelected: empty, ArchivedLink: empty },
   "@/components/crm/add-records-dialog": { AddRecordsDialog: empty, useFillTick: () => 0 },
-  "@/components/records/csv-import": { CsvImport: empty },
+  "@/components/records/csv-import-button": { CsvImport: empty },
   "@/components/records/list-links": { AllFieldsLink: empty },
   "@/components/crm/call-suggestions": { CallSuggestions: empty },
   "@/components/records/fields": { PhoneLink: empty },

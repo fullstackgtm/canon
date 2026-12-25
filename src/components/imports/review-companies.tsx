@@ -9,7 +9,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { Selection } from "../../../convex/lib/staging";
 import { LoadingRows } from "@/components/dashboard";
-import { plural } from "@/components/crm/add-records/phrases";
+import { plural } from "@/lib/plural";
 import { FIND_PEOPLE_ID } from "@/components/crm/company-people";
 import { recordHref } from "@/components/records/record-target";
 import { RecordLink } from "@/components/records/record-context";

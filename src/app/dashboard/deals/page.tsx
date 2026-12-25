@@ -16,7 +16,7 @@ import type { ViewGroup } from "../../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../../modules/kernel/reportValidators";
 import { DealTwinsNotice } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ReadFailure, ViewFrame } from "@/components/dashboard";
-import { CsvImport } from "@/components/records/csv-import";
+import { CsvImport } from "@/components/records/csv-import-button";
 import { AllFieldsLink } from "@/components/records/list-links";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { CallSuggestions } from "@/components/crm/call-suggestions";

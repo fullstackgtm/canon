@@ -18,11 +18,12 @@ const selected = { key: "icps:chosen", name: "Chosen", active: true, isDefault: 
 const defaultIcp = { ...selected, key: "icps:default", name: "Default", isDefault: true, spec: emptySpec() };
 const context = { canRun: true, canChoose: true, configured: true, mayTurnOn: false, icps: [defaultIcp, selected], start: { icpId: defaultIcp.key, spec: defaultIcp.spec } };
 const source = { icps: [defaultIcp, selected] };
-const transpiled = ts.transpileModule(readFileSync(new URL("../src/components/crm/add-records-dialog.tsx", import.meta.url), "utf8"), {
+const transpiled = (file: string) => ts.transpileModule(readFileSync(new URL(`../src/components/crm/${file}.tsx`, import.meta.url), "utf8"), {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText;
+const [dialog, addScreen] = [transpiled("add-records-dialog"), transpiled("add-records/add-screen")];
 
-function render(icpId?: string, results: { source?: unknown; context?: unknown } = { source, context }, open = true) {
+function render(icpId?: string, results: { source?: unknown; context?: unknown } = { source, context }, open = true, download: "here" | "waiting" | "failed" = "here") {
   let formKey: string | null = null;
   // The screen the dialog opened on, with what it was given.
   let shown: { screen: "box" | "search" | "key"; start?: unknown } | null = null;
@@ -31,7 +32,11 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
     "../../../convex/_generated/api": { api: { addRecords: {}, icpsInterface: {} } },
     "@/lib/fill-prefill": { resolveFillPrefill },
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ pluralLabel: "Accounts" }) },
-    "@/components/records/csv-import": { CsvImportDialog: () => null },
+    "@/lib/lazy-part": {
+      lazyPart: () => ({ warm: () => {}, usePart: () => ({ part: download === "here" ? run(addScreen) : null, failed: download === "failed" }) }),
+      PartFailed: ({ name }: { name: string }) => createElement("p", { role: "alert" }, name),
+    },
+    "./shell": { focusScreen: () => {}, Head: () => null, pad: "" },
     "@/components/crm/add-records/shell": {
       Head: ({ title }: { title: string }) => title, pad: "",
       ScreenDialog: ({ children }: { children: ReactNode }) => {
@@ -39,17 +44,21 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
         return children;
       },
     },
-    "@/components/crm/add-records/box": { AddBox: () => { shown = { screen: "box" }; return null; } },
+    "./box": { AddBox: () => { shown = { screen: "box" }; return null; } },
     "@/components/crm/turn-on-search": { TurnOnSearch: () => { shown = { screen: "key" }; return null; } },
-    "@/components/crm/add-records/market": { MarketView: ({ start }: { start: unknown }) => { shown = { screen: "search", start }; return null; } },
+    "./market": { MarketView: ({ start }: { start: unknown }) => { shown = { screen: "search", start }; return null; } },
   };
-  const exports: { AddRecordsDialog?: ComponentType<{ open: boolean; icpId?: string; onOpenChange: () => void }> } = {};
-  runInNewContext(transpiled, { exports, Error, require: (id: string) => {
-    if (Object.hasOwn(stubs, id)) return stubs[id];
-    assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), id);
-    return require(id);
-  } });
-  const html = renderToStaticMarkup(createElement(exports.AddRecordsDialog!, { open, icpId, onOpenChange: () => {} }));
+  function run(source: string) {
+    const exports: { AddRecordsDialog?: ComponentType<{ open: boolean; icpId?: string; onOpenChange: () => void }> } = {};
+    runInNewContext(source, { exports, Error, require: (id: string) => {
+      if (Object.hasOwn(stubs, id)) return stubs[id];
+      assert.ok(["react", "react/jsx-runtime", "lucide-react"].includes(id), id);
+      return require(id);
+    } });
+    return exports;
+  }
+  const { AddRecordsDialog } = run(dialog);
+  const html = renderToStaticMarkup(createElement(AddRecordsDialog!, { open, icpId, onOpenChange: () => {} }));
   return { html, shown: shown as { screen: "box" | "search" | "key"; start?: unknown } | null, formKey };
 }
 
@@ -57,6 +66,13 @@ test("Add records opens an ICP link on exactly that ICP's search, and otherwise 
   assert.deepEqual(render(selected.key).shown, { screen: "search", start: selected.spec });
   assert.deepEqual(render().shown, { screen: "box" });
   assert.deepEqual(render(selected.key, { source, context: { ...context, configured: false, mayTurnOn: true } }).shown, { screen: "key" });
+});
+
+test("Add records waits for its download, and says when it failed", () => {
+  const waiting = render(undefined, undefined, true, "waiting");
+  assert.match(waiting.html, /role="status"/);
+  assert.equal(waiting.shown, null);
+  assert.match(render(undefined, undefined, true, "failed").html, /role="alert"/);
 });
 
 test("Add records waits for, or refuses, an ICP link without mounting a screen", () => {

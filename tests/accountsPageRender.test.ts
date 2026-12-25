@@ -48,7 +48,7 @@ function renderAccounts(query = "") {
       useTypedFilter: (value: string) => value,
     },
     "@/components/icps/find-buyers": { buyerSearchHref: String, useBuyerSearch: () => ({}) },
-    "@/components/icps/suggested-icp": { SuggestedIcp: empty },
+    "@/components/icps/first-icp": { FirstIcp: childrenOnly },
     "@/components/imports/landed-banner": { LandedBanner: empty },
     "@/components/crm/signal-badges": { HeatBadge: empty },
     "@/components/crm/buyers-at-accounts": { BuyersAtAccounts: empty },
@@ -56,7 +56,7 @@ function renderAccounts(query = "") {
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
     "@/components/icps/ranking-gaps": { RankingGaps: empty },
     "@/components/records/list-page-blocks": listPageBlocks,
-    "@/components/records/csv-import": { CsvImport: empty },
+    "@/components/records/csv-import-button": { CsvImport: empty },
     "@/components/crm/call-suggestions": { CallSuggestions: empty },
     "@/components/records/archive-records": { ArchiveSelected: empty, ArchivedLink: empty, useCanArchive: () => false },
     "@/components/records/assign-owner": { useAssignOwner: () => ({ canAssign: false, control: null, report: null }) },
@@ -78,8 +78,8 @@ function renderAccounts(query = "") {
     "@/components/ui/select": Object.fromEntries(
       ["Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue"].map((name) => [name, childrenOnly]),
     ),
-    "@/components/tam/tam-explorer": { TamExplorer: () => createElement("div", { "data-tam-explorer": true }) },
-    "@/components/tam/treemap": {},
+    "@/components/tam/market-tab": { MarketTab: () => createElement("div", { "data-tam-explorer": true }) },
+    "@/lib/compact-usd": {},
     "@/components/records/list-links": { AllFieldsLink: () => null },
     "@/components/records/universe-chart": {
       UniverseChart: ({ view, extra }: { view: string; extra?: { id: string; node: ReactNode } }) => createElement("div", { "data-universe": view, "data-extra": extra?.id }, extra?.node),

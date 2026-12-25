@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { FileText } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/select";
-import { DropZone, Steps } from "@/components/records/csv-import";
+import { DropZone, Steps } from "@/components/records/csv-drop-zone";
 import { SheetReading, TabChoice } from "@/components/records/sheet-choices";
 import { openSpreadsheet, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
 import { getErrorMessage } from "@/lib/utils";

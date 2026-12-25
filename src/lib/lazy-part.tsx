@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import { reportError } from "@/lib/report-error";
 
 type Loaded<T> = { part: T; failed: false } | { part: null; failed: boolean };
@@ -56,14 +56,30 @@ export function lazyPart<T>(load: () => Promise<T>) {
   return { warm, usePart };
 }
 
-/** Escape while a part that isn't drawn until it has loaded is on its way: it doesn't open. */
+/** Escape while a part that isn't drawn until it has loaded is on its way: it doesn't open, and a dialog around its button stays. */
 export function useEscape(loading: boolean, cancel: () => void) {
   const onEscape = useEffectEvent(cancel);
   useEffect(() => {
     if (!loading) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onEscape(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onEscape(); } };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [loading]);
+}
+
+/** The same for a button whose part opens whole: it also doesn't open once the person has moved on, by a click or the keyboard. */
+export function useMovedOn(loading: boolean, button: RefObject<HTMLElement | null>, cancel: () => void) {
+  useEscape(loading, cancel);
+  const onMove = useEffectEvent((e: Event) => {
+    const [at, from] = [e.target, button.current];
+    // Safari focuses what holds a pressed button, not the button.
+    if (from && at instanceof Node && !from.contains(at) && !at.contains(from)) cancel();
+  });
+  useEffect(() => {
+    if (!loading) return;
+    window.addEventListener("click", onMove, true);
+    window.addEventListener("focusin", onMove, true);
+    return () => { window.removeEventListener("click", onMove, true); window.removeEventListener("focusin", onMove, true); };
   }, [loading]);
 }
 

@@ -25,7 +25,7 @@ import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
-import { ANSWER_HASH, LINKEDIN_HASH } from "./write-to";
+import { ANSWER_HASH } from "./write-to";
 
 /** What a listed buyer's row logs. */
 export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
@@ -41,9 +41,6 @@ const later = (row: HomeReply) => {
     text: `Get back to ${row.person.name}. On ${dayOf(localDay(new Date(row.receivedAt)))} they said not now${row.backOn ? `, try ${dayOf(row.backOn)}` : ""}: ${row.subject || "(no subject)"}`.slice(0, 200),
   };
 };
-
-/** The box for how a list says someone can be written to. */
-export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH } as const;
 
 /** What takes a reply off Home, as every page says it. */
 export const LEAVES = "until you email them, from Canon or your linked mailbox, or press Done";

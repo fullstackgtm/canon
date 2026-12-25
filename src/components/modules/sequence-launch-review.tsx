@@ -7,7 +7,7 @@ import { CREDIT_RATES } from "../../../convex/lib/creditPacks";
 import { api } from "../../../convex/_generated/api";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { getErrorMessage } from "@/lib/utils";
-import { credits, plural } from "@/components/crm/add-records/phrases";
+import { credits, plural } from "@/lib/plural";
 
 const button = "border border-border px-3 py-1.5 text-sm disabled:opacity-50";
 export function SequenceLaunchReview({ module, docKey: sequenceKey, onClose, onApprove }: { module: string; docKey: string; onClose: () => void; onApprove: (token: string) => Promise<void> }) {

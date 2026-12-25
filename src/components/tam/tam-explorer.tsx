@@ -11,6 +11,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { FacetsResponse } from "../../../convex/lib/recordContract";
 import { NONE } from "../../../modules/kernel/dimensions";
+import { formatUsd } from "@/lib/compact-usd";
 import type { Rect } from "@/lib/squarify";
 import {
   OTHER_KEY,
@@ -34,7 +35,7 @@ import { ViewControls } from "./view-controls";
 import { SuggestSegmentsDialog } from "./suggest-segments-dialog";
 import { ChallengeIcpDialog } from "./challenge-icp-dialog";
 import { ResearchMenu } from "../research/research-menu";
-import { Treemap, formatUsd, unlabeledTiles, type TreemapGroup } from "./treemap";
+import { Treemap, unlabeledTiles, type TreemapGroup } from "./treemap";
 import { SaveIcpDialog } from "./save-icp-dialog";
 import { FillPocketDialog } from "./fill-pocket-dialog";
 import { coverage, formatShare } from "./treemap";

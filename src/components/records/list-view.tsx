@@ -36,7 +36,7 @@ export { saveOf, saveProblem } from "./board-move";
 import { GroupedRows, type RowContext } from "./grouped-list";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactAudienceActions } from "./audience-actions";
-import { CsvImport } from "./csv-import";
+import { CsvImport } from "./csv-import-button";
 import { columnsWith } from "./list-links";
 import { CustomCsvImport } from "./custom-csv-import";
 import { ExportView } from "./list-export";

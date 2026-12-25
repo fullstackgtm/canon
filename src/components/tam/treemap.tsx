@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { compact, formatUsd } from "@/lib/compact-usd";
 import { squarify, type Rect } from "@/lib/squarify";
 import { METRIC_LABEL, type Metric } from "@/lib/tam-levels";
 import { cn } from "@/lib/utils";
@@ -48,8 +49,6 @@ export const unlabeledTiles = (groups: TreemapGroup[], size: { w: number; h: num
     const icpLines = !marked ? 0 : w >= `${icp}: ${(t.item.inIcp ?? 0).toLocaleString()}`.length * 6.4 + 12 ? 1 : 2;
     return !labelFits(w, h - icpLines * 16);
   }).length : 0;
-const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-export const formatUsd = (n: number) => `$${compact.format(n)}`;
 const metricOf = (g: TreemapGroup, m: Metric) => (m === "count" ? g.count : m === "revenue" ? g.revenue : m === "market" ? g.market ?? 0 : g.opportunity);
 const formatMetric = (m: Metric, n: number) => (m === "count" ? n.toLocaleString() : m === "market" ? `~${compact.format(n)}` : n ? formatUsd(n) : "—");
 /** A share as a percent: one decimal below 10%, "<0.1%" for a nonzero share too small to round to 0.1%. */

@@ -15,7 +15,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import type { AddProps } from "./box";
 import { exactMatch, Row, searchNote, Unread } from "./companies";
-import { plural } from "./phrases";
+import { plural } from "@/lib/plural";
 import { choice, field, Foot, NOTICE_MS, pad, quiet } from "./shell";
 import { entryAsk, useLookup } from "./use-lookup";
 
