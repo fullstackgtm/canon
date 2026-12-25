@@ -312,7 +312,8 @@ export async function activitiesForRecord(
     if (!own) return null;
     const known = new Set(own.byLookup.flatMap((l) => l.activities.map((a) => a.id)));
     const edgeOnly = own.edgeIds.filter((id) => !known.has(id));
-    const asked = entry !== undefined && !known.has(entry) && !edgeOnly.includes(entry) ? [entry] : [];
+    // Read by itself even when an edge names it: the edges' page holds only the newest of each kind.
+    const asked = entry !== undefined && !known.has(entry) ? [entry] : [];
     const [byEdge, edges] = await Promise.all([
       linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeOnly }, { field: "id", id: asked }]),
       ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: [...newest(own.byLookup).map((a) => a.id), ...edgeOnly, ...asked] }),
@@ -320,7 +321,7 @@ export async function activitiesForRecord(
     const lookups = Object.assign({}, ...[...own.byLookup, ...byEdge].map((p) => p.lookups)) as Record<string, string[]>;
     // An entry asked for that is about none of the timeline's records is not on it, nor is one whose link to them the caller may not read.
     const here = new Map([[id, object], ...Object.entries(own.on).flatMap(([o, ids]) => ids.map((to) => [to, o] as const))]);
-    const pages = [...own.byLookup, ...byEdge.map((p) => ({ ...p, activities: p.activities.filter((a) => (!asked.includes(a.id) && !anyLinkHidden(a.kind))
+    const pages = [...own.byLookup, ...byEdge.map((p) => ({ ...p, activities: p.activities.filter((a) => ((!asked.includes(a.id) || edgeOnly.includes(a.id)) && !anyLinkHidden(a.kind))
       || [...(edges[a.id] ?? []), ...(lookups[a.id] ?? [])].some((to) => here.has(to) && !linkHidden(a.kind, here.get(to)!))) }))];
     const activities = newest(pages);
     const aboutIds = activities.map((a) => [...new Set([...(edges[a.id] ?? []), ...(lookups[a.id] ?? [])])]);
