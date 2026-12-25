@@ -16,5 +16,7 @@ export const SAFE_STUBS: Record<string, unknown> = {
   "@/lib/clipboard": { copyText: async () => true },
   "@/lib/safeStorage": { storedGet: () => null, storedSet: () => {}, storedRemove: () => {} },
   "@/hooks/use-origin": { useOrigin: () => "" },
+  // Nothing that loads when it is wanted has loaded.
+  "@/lib/lazy-part": { lazyPart: () => ({ warm: () => {}, usePart: () => ({ part: null, failed: false }) }), PartFailed: () => null },
   "@/components/ui/confirm-dialog": { ConfirmDialog: () => null, ReasonDialog: () => null, useConfirm: () => [null, async () => true] },
 };

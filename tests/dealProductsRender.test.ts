@@ -34,7 +34,7 @@ function products(currency: string, editing = false) {
     "../../../convex/_generated/api": { api: { dealLineItems: {}, objects: {} } },
     "../../../convex/lib/objects/lineItems": lineItems,
     "@/lib/utils": utils, "@/lib/viewer-toast": { viewerToast: () => ({ success: empty, error: assert.fail }) },
-    "./list-view": {}, "./record-parts": {},
+    "./board-move": {}, "./record-parts": {},
   };
   const exports: { DealProducts?: ComponentType<Record<string, unknown>> } = {};
   runInNewContext(code, { exports, require: (id: string) => { assert.ok(Object.hasOwn(stubs, id), id); return stubs[id]; } });

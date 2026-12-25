@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useLayoutEffect, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { reportError } from "@/lib/report-error";
 
 type Loaded<T> = { part: T; failed: false } | { part: null; failed: boolean };
@@ -36,9 +36,22 @@ export function lazyPart<T>(load: () => Promise<T>) {
     return () => { listeners.delete(listener); };
   };
   const get = () => state;
+  /**
+   * The part, once wanted. Wanting it tries again after an earlier failure; if this try fails too, that stays this
+   * caller's answer until it wants the part anew. So a retry somewhere else on the page never takes away what stands in
+   * for the part here, and what a person typed in it.
+   */
   function usePart(wanted: boolean): Loaded<T> {
-    useLayoutEffect(() => { if (wanted) start(); }, [wanted]);
-    return useSyncExternalStore(subscribe, get, get);
+    const [failed, setFailed] = useState(false);
+    if (failed && !wanted) setFailed(false);
+    useLayoutEffect(() => {
+      if (!wanted) return;
+      start();
+      return subscribe(() => { if (state.failed) setFailed(true); });
+    }, [wanted]);
+    const now = useSyncExternalStore(subscribe, get, get);
+    if (!wanted) return now;
+    return failed || !now.part ? { part: null, failed } : now;
   }
   return { warm, usePart };
 }
@@ -54,12 +67,23 @@ export function useEscape(loading: boolean, cancel: () => void) {
   }, [loading]);
 }
 
-/** What a part's frame shows when its file didn't download. */
+/**
+ * What a part's frame shows when its file didn't download. The rest of the page still works and may hold a half-typed
+ * edit, so reloading asks first.
+ */
 export function PartFailed({ name }: { name: string }) {
+  const [asked, setAsked] = useState(false);
+  const button = "border border-current px-2 py-1 text-xs";
   return (
     <div role="alert" className="space-y-2 p-4 text-sm">
       <p>{name} didn&apos;t load. Canon may have been updated since you opened this page.</p>
-      <button type="button" onClick={() => window.location.reload()} className="border border-current px-2 py-1 text-xs">Reload page</button>
+      {asked ? <>
+        <p>Reloading discards anything on this page you haven&apos;t saved.</p>
+        <div className="flex gap-2">
+          <button type="button" autoFocus onClick={() => setAsked(false)} className={button}>Cancel</button>
+          <button type="button" onClick={() => window.location.reload()} className={button}>Discard and reload</button>
+        </div>
+      </> : <button type="button" onClick={() => setAsked(true)} className={button}>Reload page</button>}
     </div>
   );
 }

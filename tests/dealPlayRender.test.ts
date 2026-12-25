@@ -50,6 +50,7 @@ const transpile = (path: string) => ts.transpileModule(readFileSync(new URL(path
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const outputText = transpile("../src/components/crm/deal-play.tsx");
+const frameText = transpile("../src/components/crm/deal-play-frame.tsx");
 const sectionsText = transpile("../src/components/records/page-sections.tsx");
 const record = Object.fromEntries([...recipes.RECORD_COMPONENTS, "header"].map((c) => [c, (_section?: unknown, inner?: { loading?: boolean }) => createElement("section", { "data-record": c, "data-loading": inner?.loading })]));
 
@@ -225,11 +226,15 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
   const exports: { DealPlay?: (props: { streamId: string; amount: number | null; currency: string | null; closeDate: string | null; team: never[]; page: recipes.PageSpec; record: typeof record }) => ReactNode } = {};
   const stored = new Map<string, string>();
   const localStorage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); } };
-  runInNewContext(outputText, { exports, localStorage, require: (id: string) => {
+  const load = (text: string, exports: object) => runInNewContext(text, { exports, localStorage, require: (id: string) => {
     if (Object.hasOwn(stubs, id)) return stubs[id];
     assert.equal(id, "lucide-react");
     return require(id);
   } });
+  const part = {};
+  load(outputText, part);
+  stubs["@/lib/lazy-part"] = { lazyPart: () => ({ usePart: () => ({ part, failed: false }) }) };
+  load(frameText, exports);
   return {
     render: (currency: string | null = "USD") => { index = 0; draftIndex = 0; return renderToStaticMarkup(createElement(exports.DealPlay!, { streamId: "deal", amount: 120000, currency, closeDate: "2026-12-31", team: [], page, record })); },
     toggle: () => { assert.ok(toggle); toggle(); },

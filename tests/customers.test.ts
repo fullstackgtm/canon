@@ -28,7 +28,9 @@ test("a CRM's record says who is a customer, and takes back only its own word", 
   const orgId = "organizations:o";
   const db = memoryDb({ organizations: [{ _id: orgId }] });
   const ctx = { db, scheduler: { runAfter: async () => null } };
-  const files = loadConvex(["salesforce.ts", "hubspot.ts", "canon.ts"]);
+  // A clock that stands still: one mutation writes many records at one instant.
+  let instant = Date.UTC(2026, 0, 1);
+  const files = loadConvex(["salesforce.ts", "hubspot.ts", "canon.ts"], {}, { Date: class extends Date { static now() { return instant; } } });
   const status = async () => {
     const { streamId, values } = db.rows("recordRows")[0] as unknown as { streamId: string; values: string };
     assert.equal(db.rows("recordRows").length, 1, streamId);
@@ -47,14 +49,23 @@ test("a CRM's record says who is a customer, and takes back only its own word", 
   assert.equal(await sync("a", {}), "customer", "a field that was not read says nothing");
   assert.equal(await sync("b", { Type: "Partner" }), "customer", "and may still stand by its word");
   assert.equal(await sync("a", { Type: "Partner" }), null, "and once no record says so, it is taken back");
-  // Each CRM takes back only its own word, whichever goes first.
-  const stage = (lifecyclestage: string) => sync("h", { properties: { lifecyclestage } }, "hubspot.ts");
-  for (const [first, second] of [[() => sync("a", { Type: "Partner" }), () => stage("lead")], [() => stage("lead"), () => sync("a", { Type: "Partner" })]] as const) {
-    await sync("a", { Type: "Customer" });
-    assert.equal(await stage("customer"), "customer");
-    assert.equal(await first(), "customer", "the other CRM still says so");
-    assert.equal(await second(), null, "neither does");
+  // Two CRMs, two records in each, changing in any order: a CRM's word is customer while either of its records says so, and the company shows one of their words while there is one.
+  const WORD = { Customer: "customer", "Former customer": "not_customer", Partner: null } as const;
+  const says: Record<string, "customer" | "not_customer" | null> = { a: null, b: null, h: null, i: null };
+  const wordOf = (...ids: string[]) => ids.some((id) => says[id] === "customer") ? "customer" : ids.map((id) => says[id]).find(Boolean) ?? null;
+  let seed = 7;
+  const draw = (n: number) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % 65521 % n;
+  for (let step = 0; step < 100; step++) {
+    const id = Object.keys(says)[draw(4)]!, hubspot = id > "b";
+    const type = (Object.keys(WORD) as (keyof typeof WORD)[])[hubspot ? draw(2) * 2 : draw(3)]!;
+    says[id] = WORD[type];
+    const got = await (hubspot ? sync(id, { properties: { lifecyclestage: type } }, "hubspot.ts") : sync(id, { Type: type }));
+    const words = [wordOf("a", "b"), wordOf("h", "i")].filter(Boolean);
+    assert.ok(words.length ? words.includes(got as never) : got === null, `step ${step}: ${id} ${type}, shows ${got}, says ${JSON.stringify(says)}`);
   }
+  for (const id of ["h", "i"]) await sync(id, { properties: { lifecyclestage: "lead" } }, "hubspot.ts");
+  for (const id of ["a", "b"]) await sync(id, { Type: "Partner" });
+  assert.equal(await status(), null);
   // A file named them a customer; the CRM agreeing for a while doesn't cost the file its word.
   const saveParty = files["canon.ts"].saveParty as unknown as (c: typeof ctx, p: object) => Promise<unknown>;
   await saveParty(ctx, { orgId, object: "account", identity: { entityId: db.rows("recordRows")[0]!.streamId }, source: { kind: "import", ref: "csv:1:1", actorId: "u" }, values: { customerStatus: "customer" } });
@@ -62,8 +73,26 @@ test("a CRM's record says who is a customer, and takes back only its own word", 
   assert.equal(await sync("a", { Type: "Partner" }), "customer", "the file still says so");
   // Nor does a CRM's change of mind bring a file's word back over a person's.
   await sync("a", { Type: "Customer" });
+  instant += 60_000;
   await saveParty(ctx, { orgId, object: "account", identity: { entityId: db.rows("recordRows")[0]!.streamId }, source: { kind: "user", userId: "u" }, values: { customerStatus: "not_customer" } });
   assert.equal(await sync("a", { Type: "Partner" }), "not_customer", "a person's word stands");
+  // What the CRM says beside it stays current.
+  const noted = () => db.rows("parentDisagreements").map((r) => r.crmValue);
+  assert.deepEqual(noted(), [null]);
+  assert.equal(await sync("a", { Type: "Customer" }), "not_customer");
+  assert.deepEqual(noted(), ["customer"]);
+  instant += 1000;
+  // A file newer than the person's answer: theirs no longer shows, so the CRMs' words count again.
+  await saveParty(ctx, { orgId, object: "account", identity: { entityId: db.rows("recordRows")[0]!.streamId }, source: { kind: "import", ref: "csv:2:1", actorId: "u" }, values: { customerStatus: "customer" } });
+  assert.equal(await sync("a", { Type: "Partner" }), "customer", "the file still says so");
+  // Set to always follow Salesforce, a person's answer gives way to it, and to whoever still has a word once it has none.
+  await sync("a", { Type: "Customer" });
+  instant += 60_000;
+  await saveParty(ctx, { orgId, object: "account", identity: { entityId: db.rows("recordRows")[0]!.streamId }, source: { kind: "user", userId: "u" }, values: { customerStatus: "not_customer" } });
+  await db.insert("crmFieldFollows", { orgId, provider: "salesforce", object: "account", attribute: "customerStatus" });
+  const later = { ...ctx }; // Follows are read once per transaction.
+  await files["salesforce.ts"].upsertAccounts.handler(later, { orgId, accounts: [{ crmId: "a", name: "Two Co", domain: "two.example", rawData: { Type: "Partner" } }] });
+  assert.equal(await status(), "customer", "the file still says so");
 });
 
 test("a file's customers come in from its Status or its own column, and other words change nothing", () => {

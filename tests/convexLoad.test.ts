@@ -33,6 +33,8 @@ test("the reads on every dashboard page stay out of the object layer, the recipe
 const SEARCHABLE_SELECT = /^@ui-sdk\/react\/combobox$/;
 const RECORD_TIMELINE = /^src\/components\/crm\/signals-ui\.tsx$/;
 const CHARTS = /^src\/components\/reports\/report-chart\.tsx$/;
+const MODULE_PAGES = /^src\/components\/modules\/module-page\.tsx$/;
+const DEAL_PLAY = /^src\/components\/crm\/deal-play\.tsx$/;
 const SETTINGS_FORMS = /^src\/app\/dashboard\/settings\/workspace-form\.tsx$/;
 
 const PAGE_LIMITS: Record<string, readonly RegExp[]> = {
@@ -43,8 +45,8 @@ const PAGE_LIMITS: Record<string, readonly RegExp[]> = {
   "deals/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
   "tasks/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
   "settings/page": [SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
-  "accounts/[id]/layout": [SEARCHABLE_SELECT],
-  "records/[object]/[id]/layout": [SEARCHABLE_SELECT],
+  "accounts/[id]/layout": [SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
+  "records/[object]/[id]/layout": [SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
   "m/[module]/[[...path]]/page": [SEARCHABLE_SELECT],
 };
 

@@ -46,7 +46,7 @@ test("one contribution read selects a replacement or retains the recipe while ab
   const { ModulePanels } = load<Pick<typeof import("../src/components/modules/module-panels"), "ModulePanels">>("../src/components/modules/module-panels.tsx", {
     "convex/react": { useQuery: (_ref: unknown, args: unknown) => args === "skip" ? undefined : contributions },
     "../../../convex/_generated/api": { api: { modules: { contributions: "contributions" } } },
-    "./module-page": { ModulePage: ({ frame }: { frame: (body: ReactNode) => ReactNode }) => frame(createElement("div", { "data-owner": "module" }, "Call controls")) },
+    "@/lib/lazy-part": { lazyPart: () => ({ usePart: () => ({ failed: false, part: { ModulePage: ({ frame }: { frame: (body: ReactNode) => ReactNode }) => frame(createElement("div", { "data-owner": "module" }, "Call controls")) } }) }) },
   });
   const draw = (enabled = true) => renderToStaticMarkup(createElement(ModulePanels, {
     page: "person", record: "con_a", enabled, fallback: () => recipe,
@@ -65,6 +65,135 @@ test("one contribution read selects a replacement or retains the recipe while ab
   assert.match(draw(false), /data-owner="recipe"/);
   contributions.push({ ...contributions[0], module: "another-phone" });
   assert.equal((draw().match(/data-owner="module"/g) ?? []).length, 1, "two claims cannot draw two replacements");
+});
+
+let reloads = 0;
+/** The real lazyPart (src/lib/lazy-part.tsx), each try of its download the test's own promise. */
+function late(...tries: Promise<unknown>[]) {
+  const lazy = load<typeof import("../src/lib/lazy-part")>("../src/lib/lazy-part.tsx", { "@/lib/report-error": { reportError: empty }, window: { location: { reload: () => { reloads++; } } } });
+  return { ...lazy, lazyPart: () => lazy.lazyPart(() => tries.shift()!) };
+}
+async function mounted(t: { after: (fn: () => Promise<void>) => void }) {
+  const { window } = parseHTML("<html><body></body></html>");
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  const host = window.document.createElement("div"), root = createRoot(host as never);
+  t.after(() => act(async () => { root.unmount(); }));
+  return { host, render: (node: ReactNode) => act(async () => { root.render(node); }) };
+}
+
+test("a panel's code arriving late, or not at all, leaves the record's own sections and their half-typed edits alone", async (t) => {
+  for (const arrives of [true, false]) {
+    const code = Promise.withResolvers<unknown>(), again = Promise.withResolvers<unknown>();
+    const panels = [
+      { id: "calls", title: "Phone", path: "panel/person/calls", replaces: "callPanel", link: null },
+      { id: "steps", title: "Sequences", path: "panel/person/steps", link: null },
+    ];
+    const { ModulePanels } = load<Pick<typeof import("../src/components/modules/module-panels"), "ModulePanels">>("../src/components/modules/module-panels.tsx", {
+      "convex/react": { useQuery: (ref: string) => ref === "contributions" ? [{ module: "dialer", title: "Dialer", panels }] : undefined },
+      "../../../convex/_generated/api": { api: { modules: { contributions: "contributions", page: "page" } } },
+      "next/link": { default: "a" }, "@/components/dashboard": { LoadingRows: () => "Loading rows" }, "@/lib/lazy-part": late(code.promise, again.promise),
+    });
+    const { host, render } = await mounted(t);
+    const draw = () => render(createElement(ModulePanels, { page: "person", record: "con_a", fallback: () => createElement("div", null, recipe, createElement("input", { "aria-label": "Your phone" })),
+      renderSections: (replaced) => createElement("div", null, replaced.has("callPanel") ? null : recipe, createElement("input", { "aria-label": "Title" })) }));
+    await draw();
+    const input = host.querySelector("input")!;
+    input.value = "half typ";
+    const titles = () => Array.from(host.querySelectorAll("h2"), (h) => h.textContent);
+    // Both frames are there from the start, holding nothing a person could start using and then lose.
+    assert.deepEqual(titles(), ["Phone", "Sequences"]);
+    assert.ok(!host.querySelector("[data-owner=recipe]"));
+    await act(async () => { if (arrives) code.resolve({ ModulePage: ({ loading }: { loading: ReactNode }) => loading }); else code.reject(new Error("gone")); });
+    assert.ok(host.querySelector("input") === input);
+    assert.equal(input.value, "half typ");
+    assert.deepEqual(titles(), arrives ? ["Phone", "Sequences"] : ["Calls", "Sequences"]);
+    assert.equal(/Sequences didn't load/.test(host.textContent!), !arrives);
+    if (arrives) continue;
+    // The page goes only once the person has said it may take what they typed with it.
+    const press = (label: string) => act(async () => { Array.from(host.querySelectorAll("button")).find((button) => button.textContent === label)!.click(); });
+    await press("Reload page");
+    assert.match(host.textContent!, /discards anything on this page you haven't saved/);
+    await press("Cancel");
+    assert.equal(reloads, 0);
+    assert.ok(host.querySelector("input") === input);
+    await press("Reload page");
+    await press("Discard and reload");
+    assert.equal(reloads, 1);
+    // A panel that joins the page tries the download again. The section that came back, now in use, stays put.
+    const phone = host.querySelector<HTMLInputElement>("[aria-label='Your phone']")!;
+    phone.value = "+1415";
+    panels.push({ id: "visits", title: "Visits", path: "panel/person/visits", link: null });
+    await draw();
+    assert.equal(titles().at(-1), "Visits");
+    assert.ok(host.querySelector("[aria-label='Your phone']") === phone);
+    await act(async () => { again.resolve({ ModulePage: ({ loading }: { loading: ReactNode }) => loading }); });
+    assert.ok(host.querySelector("[aria-label='Your phone']") === phone);
+    assert.equal(phone.value, "+1415");
+  }
+});
+
+test("a module page waits for the code of the report it names, showing the page before it; a panel in use stays as it is", async (t) => {
+  const at = (path: string, body: unknown[], calls = {}) => ({ module: { id: "acme/billing", slug: "billing", title: "Billing" }, params: {}, page: { path, body }, calls, lists: {}, data: {} });
+  const chart = [{ c: "tabs", tabs: [{ label: "All", body: [{ c: "chart" }] }] }];
+  const runtime = require("react/jsx-runtime");
+  const Drawn = ({ path }: { path: string }) => createElement("label", null, `Page ${path}`, createElement("input"));
+  const calls = { summary: { result: { kind: "table", columns: [{ expand: { body: chart } }] } } };
+  for (const [next, embedded, waits] of [
+    [at("trends", chart), false, true], [at("trends", chart), true, false],
+    [at("trends", [{ c: "actions", items: [{ call: "summary" }] }], calls), false, true],
+    // A call only the module's other pages run.
+    [at("trends", [], calls), false, false],
+  ] as const) {
+    const code = Promise.withResolvers<unknown>();
+    let view: unknown = at("table", [{ c: "phone", record: { query: "record" } }]);
+    const { ModulePage } = load<Pick<typeof import("../src/components/modules/module-page"), "ModulePage">>("../src/components/modules/module-page.tsx", {
+      "react/jsx-runtime": { ...runtime, jsx: (type: ComponentType, props: { setQuery?: unknown; view: { page: { path: string } } }, key: unknown) =>
+        props.setQuery ? runtime.jsx(Drawn, { path: props.view.page.path }) : runtime.jsx(type, props, key) },
+      "next/navigation": { usePathname: () => "/dashboard/m/billing", useSearchParams: () => new URLSearchParams(), useRouter: () => ({}) },
+      "convex/react": { useQuery: () => view }, "../../../convex/_generated/api": { api: { modules: { page: "page" } } },
+      "@/components/dashboard": { LoadingRows: () => "Loading rows" }, "@/lib/lazy-part": late(code.promise),
+      "@/lib/utils": { cn: String, getErrorMessage: String },
+    });
+    const { host, render } = await mounted(t);
+    const draw = () => render(createElement(ModulePage, { module: "billing", path: [], embedded }));
+    await draw();
+    assert.equal(host.textContent, "Page table");
+    const input = host.querySelector("input")!;
+    input.value = "half typ";
+    view = next;
+    await draw();
+    assert.equal(host.textContent, waits ? "Page table" : "Page trends");
+    await act(async () => { code.resolve({}); });
+    assert.equal(host.textContent, "Page trends");
+    assert.ok(host.querySelector("input") === input);
+    assert.equal(input.value, "half typ");
+  }
+});
+
+test("the section a panel stands in for never shows while the panel's own call runs, and stays when it can't show", async (t) => {
+  for (const [args, answer, shown] of [
+    [{}, { value: { phone: "+1415" }, busy: false }, "Call now"], [{}, { value: {}, busy: false }, "Your phone"],
+    [{}, { error: "gone", busy: false }, "Your phone"], [null, undefined, "Your phone"],
+  ] as const) {
+    let loaded: unknown = args ? { busy: true } : undefined;
+    const { Page } = load<{ Page: ComponentType<Record<string, unknown>> }>("../src/components/modules/module-page.tsx", {
+      "convex/react": { useQuery: empty }, "../../../convex/_generated/api": { api: { objects: {}, modules: {} } },
+      "../../../modules/kernel/document": document, "../../../modules/kernel/text": text,
+      "./page-call-loads": { usePageCallLoads: (_who: string, _module: string, loads: object) => ({ loads, loaded: loaded ? { callable: loaded } : {} }) },
+      "./module-form": { FormEnvProvider: ({ children }: { children: ReactNode }) => children }, "./module-prose": { ModuleProse: ({ text }: { text: string }) => text },
+      "@/components/shell/preview-intent": { useStartPreview: empty }, "@/lib/utils": { cn: String, getErrorMessage: String },
+    }, "\nexports.Page = Page;");
+    const { host, render } = await mounted(t);
+    const view = { orgId: "org", module: { slug: "dialer" }, params: {}, tabs: [], members: [], labels: {}, formats: {}, lists: {}, data: {}, calls: {}, machines: {}, ops: {},
+      loads: { callable: { call: "callable", args } }, page: { path: "panel", body: [{ c: "prose", text: "Call now", when: { bind: "callable", field: "phone", set: true } }] } };
+    const draw = () => render(createElement(Page, { view, query: {}, embedded: true, loading: "Loading rows", fallback: "Your phone" }));
+    await draw();
+    assert.equal(host.textContent, args ? "Loading rows" : "Your phone");
+    loaded = answer;
+    await draw();
+    assert.equal(host.textContent, shown);
+  }
 });
 
 test("an embedded module page restores its recipe while unavailable", () => {

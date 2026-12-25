@@ -14,7 +14,7 @@ import { useMayWrite } from "./use-may-write";
  * and rereads after each change; polls while a research run is going.
  */
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Fragment, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import { ArrowRight, Check, ExternalLink, Loader2, Plus, Send, Sparkles, X } from "lucide-react";
@@ -37,7 +37,6 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
-import type { ViewerClient } from "@/lib/viewer-session";
 import { copyText } from "@/lib/clipboard";
 import { safeHttpUrl } from "@/lib/safeUrl";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
@@ -48,10 +47,11 @@ import { draftSelected, rankingInput, selectProspects, visibleProspects } from "
 import { specBuyer } from "../../../convex/lib/icps";
 import { isBuyer } from "../../../convex/lib/icpGates";
 import { CENTER_LABEL, employment, PEOPLE_RESEARCH_MAX } from "../../../convex/lib/plays/peopleResearch";
-import type { Context, PageSpec, PlayComponent, RecordComponent } from "../../../recipes";
+import type { Context, PageSpec, PlayComponent } from "../../../recipes";
 import { offered, type ActionId, type Host, type Offer, type PageAction } from "../../../recipes/actions";
 import { panelActions, sectionActions, showsPart } from "../../../recipes/page";
 import { PageSections, type Renderers, type SectionOf } from "@/components/records/page-sections";
+import type { RecordRenderers, Run } from "./deal-play-frame";
 
 const head = "text-xs font-medium text-muted-foreground";
 const label = "text-xs font-medium text-muted-foreground";
@@ -80,7 +80,6 @@ const PEOPLE_GRID = "grid min-w-[62rem] grid-cols-[24px_minmax(0,1.1fr)_minmax(0
 const linkBtn = "text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50";
 
 type Team = ReadonlyArray<{ _id: string; name?: string }>;
-type Run = <T>(change: (client: ViewerClient) => Promise<T>, done?: string, publish?: (value: T) => undefined) => Promise<void>;
 
 function Panel({ title, action, children, className, collapsed = false }: { title: ReactNode; action?: ReactNode; children: ReactNode; className?: string; collapsed?: boolean }) {
   if (collapsed) return (
@@ -139,71 +138,8 @@ function EditText({ value, placeholder, multiline, disabled, onSave, className }
   return multiline ? <textarea rows={3} {...props} /> : <input {...props} />;
 }
 
-/** The sections drawn by the record page, including the pipeline stage rail. */
-export type RecordRenderers = Pick<Renderers, Extract<RecordComponent | import("../../../recipes/data").DataComponent | "header", keyof Renderers>>;
-
-/** `page` is the workspace recipe's `deal.page` slot. Every section, the play's and the record's, shows in its order. */
-export function DealPlay({ streamId, amount, currency, closeDate, team, page, record, relationsKey, onRoster }: { onRoster?: (roster: { companyId: string | null; domain: string | null; members: string }) => void; relationsKey?: string; streamId: string; amount: number | null; currency: string | null; closeDate: string | null; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
-  const session = useViewerSession();
-  const [data, setData] = useState<ControlPlane | null | undefined>(undefined);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const load = useCallback((client: ViewerClient) => client.action(api.dealPlays.get, { streamId }), [streamId]);
-  useEffect(() => {
-    let live = true;
-    void session.run(load,
-      (r) => { if (live) { setFailed(null); setData(r); } },
-      (cause) => { if (live) { setData(null); setFailed(getErrorMessage(cause)); } },
-    );
-    return () => { live = false; };
-  }, [load, session, relationsKey]);
-  const members = JSON.stringify(data?.people.map((p) => [p.contactId, p.role]));
-  const companyId = data?.deal.companyId;
-  const domain = data?.deal.domain;
-  useEffect(() => {
-    if (members && companyId !== undefined) onRoster?.({ companyId, domain: domain ?? null, members });
-  }, [onRoster, companyId, domain, members]);
-  const running = data?.research?.status === "running" || data?.peopleResearch?.status === "running" || data?.stateRun?.status === "running";
-  useEffect(() => {
-    if (!running) return;
-    let live = true;
-    const t = setInterval(() => void session.run(load, (next) => { if (live) setData(next); }, () => {}), 4000);
-    return () => { live = false; clearInterval(t); };
-  }, [running, load, session, relationsKey]);
-  const run = useCallback<Run>(async (change, done, publish) => {
-    if (!session.isActive()) return;
-    setBusy(true);
-    await session.run(async (client) => {
-      const result = await change(client);
-      return { result, updated: await load(client) };
-    }, ({ result, updated }) => {
-      setBusy(false);
-      setData(updated);
-      publish?.(result);
-      if (done) void viewerToast(session).success(done);
-    }, (cause) => {
-      setBusy(false);
-      void session.run(load, (next) => { setData(next); }, () => {});
-      void viewerToast(session).error(getErrorMessage(cause));
-    });
-  }, [load, session]);
-
-  // While the play loads, the page's header still says which deal this is.
-  if (data === undefined) return <><PageSections object="deal" page={page.filter((s) => s.component === "header")} stage={null} renderers={{ ...NO_PLAY, ...record, header: (section, inner) => record.header(section, { ...inner, loading: true }) }} /><div className="my-4 border border-border bg-card p-4 text-sm text-muted-foreground">Loading the play…</div></>;
-  const recordOnly = <PageSections object="deal" page={page} stage={null} renderers={{ ...NO_PLAY, ...record }} />;
-  if (failed) return <><div role="alert" className="mb-6 border border-destructive/50 bg-card p-4 text-sm text-destructive">The play couldn&apos;t load. {failed}</div>{recordOnly}</>;
-  if (data === null) return recordOnly;
-  return <Plane data={{ ...data, deal: { ...data.deal, amount, currency, closeDate } }} busy={busy} run={run} team={team} page={page} record={record} />;
-}
-
 type SectionProps = { data: ControlPlane; busy: boolean; run: Run; team: Team | undefined; page: PageSpec; propose: (p: Proposal) => Promise<void> };
 type PlaySection<K extends PlayComponent> = SectionProps & { section: SectionOf<K> };
-
-/** The play's sections, drawn only once the play loads: none of them can show without it. */
-export const NO_PLAY: Pick<Renderers, PlayComponent> = {
-  queue: () => null, summary: () => null, fanOut: () => null, prep: () => null,
-  plan: () => null, keeper: () => null, brief: () => null, accountMap: () => null, touches: () => null,
-};
 
 /** Each play component by kind, given the play. */
 const playRenderers = (p: SectionProps): Pick<Renderers, PlayComponent | "stageRail"> => ({
@@ -219,7 +155,8 @@ const playRenderers = (p: SectionProps): Pick<Renderers, PlayComponent | "stageR
   touches: (section) => <Touches data={p.data} section={section} />,
 });
 
-function Plane({ data, busy, run, team, page, record }: { data: ControlPlane; busy: boolean; run: Run; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
+/** The loaded play: every section, the play's and the record's, in the page's order, and the deal's chat. */
+export function Plane({ data, busy, run, team, page, record }: { data: ControlPlane; busy: boolean; run: Run; team: Team | undefined; page: PageSpec; record: RecordRenderers }) {
   const { streamId } = data;
   const propose = (p: Proposal) => run((client) => client.action(api.dealPlays.saveStep, { streamId, title: p.title, channel: p.channel, ...(p.contactId ? { contactId: p.contactId } : {}), ...(p.role ? { role: p.role } : {}) }), "Added to the plan");
   return <div className="mb-6"><PageSections object="deal" page={page} stage={data.stage} renderers={{ ...record, ...playRenderers({ data, busy, run, team, page, propose }) }} /><DealChat key={streamId} streamId={streamId} team={team} /></div>;
