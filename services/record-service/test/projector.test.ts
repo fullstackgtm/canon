@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import { all } from "../src/db.ts";
-import { Projector } from "../src/projector.ts";
+import { httpLedgerSource, Projector } from "../src/projector.ts";
 import { contactIdFor } from "../src/upsert.ts";
 import { Workspace } from "../src/workspace.ts";
 import { FakeLedger, shardOf } from "./ledgerFake.ts";
@@ -16,10 +16,11 @@ const TIER = [{ value: "gold", label: "Gold", active: true }, { value: "silver",
 describe("object-layer projector", () => {
   const ledger = new FakeLedger();
   let ctx: Awaited<ReturnType<typeof startApp>>;
+  let sourceUrl = "";
   let failNextRebuildChunk = false;
 
   before(async () => {
-    const sourceUrl = await ledger.listen();
+    sourceUrl = await ledger.listen();
     ctx = await startApp({
       projector: {
         sourceUrl, pollMs: 0, pageSize: 3, rebuildChunk: 2,
@@ -146,13 +147,16 @@ describe("object-layer projector", () => {
       ledger.onTail = undefined;
     }
 
-    assert.deepEqual(tails, [
+    // Pages are asked for ahead of their turn, so requests of different shards may cross on the way. Their turns may not.
+    assert.deepEqual(tails.sort((a, b) => a.shard - b.shard || a.after - b.after), [
       { shard: 0, after: 0, limit: 3 },
-      { shard: 1, after: 0, limit: 3 },
       { shard: 0, after: 3, limit: 3 },
-      { shard: 1, after: 3, limit: 1 },
       { shard: 0, after: 6, limit: 1 },
+      { shard: 1, after: 0, limit: 3 },
+      { shard: 1, after: 3, limit: 1 },
     ]);
+    assert.deepEqual((await sql(ws, "SELECT shard, seq::INTEGER AS seq FROM ledger_mirror ORDER BY rowid")).map((r) => `${r.shard}:${r.seq}`),
+      ["0:1", "0:2", "0:3", "1:1", "1:2", "1:3", "0:4", "0:5", "0:6", "1:4", "0:7"]);
     const rowsById = new Map<string, { version: number; values: { lastName: string } }>(
       (await list(ws, "lead")).json.rows.map((r: { id: string; version: number; values: { lastName: string } }) => [r.id, r]),
     );
@@ -166,6 +170,59 @@ describe("object-layer projector", () => {
       (await list(ws, "lead")).json.rows.map((r: { id: string; version: number; values: { lastName: string } }) => [r.id, r]),
     );
     assert.deepEqual([updated.get(busy)?.version, updated.get(busy)?.values.lastName], [liveBusy, `busy-v${liveBusy}`]);
+  });
+
+  it("applies pages in turn however they arrive, and a failed page moves no cursor past what was applied", async () => {
+    const ws = "o-ahead";
+    for (let i = 0; i < 40; i++) ledger.set(ws, "lead", `ahead-${i}`, { lastName: `v${i}` }, 9080 + i);
+    const heads = ledger.heads(ws);
+    const seqs = (shard: number, after: number) => ledger.entries.get(ws)!.filter((e) => e.shard === shard && e.seq > after).slice(0, 2);
+    // Two entries a page: every shard's first page, then every shard's second, and so on.
+    const turns: string[][] = [];
+    for (let after = 0; after < 40; after += 2) for (let shard = 0; shard < 16; shard++) if (seqs(shard, after).length) turns.push(seqs(shard, after).map((e) => `${shard}:${e.seq}`));
+    let asked = 0;
+    let open = 0;
+    let most = 0;
+    let failTurn = 6;
+    const held: Array<() => void> = [];
+    const projector = new Projector(ctx.app.registry, {
+      heads: async () => ({ heads, defs: ledger.defs(ws) }),
+      stream: async () => { throw new Error("no gap to fill"); },
+      tail: async (_ws, shard, after) => {
+        const turn = ++asked;
+        most = Math.max(most, ++open);
+        // Answer in bursts, last asked first.
+        await new Promise<void>((resolve) => {
+          held.push(resolve);
+          setImmediate(() => { for (const answer of held.splice(0).reverse()) answer(); });
+        });
+        open--;
+        if (turn === failTurn) throw new Error("page lost");
+        return { entries: seqs(shard, after), head: heads[shard] };
+      },
+    }, { pollMs: 0, pageSize: 2 });
+    const applied = async () => (await sql(ws, "SELECT shard, seq::INTEGER AS seq FROM ledger_mirror ORDER BY rowid")).map((r) => `${r.shard}:${r.seq}`);
+    await assert.rejects(projector.catchUp(ws), /page lost/);
+    assert.deepEqual(await applied(), turns.slice(0, 5).flat());
+    assert.deepEqual((await sql(ws, "SELECT shard, seq::INTEGER AS seq FROM projector_cursor ORDER BY shard")).map((r) => `${r.shard}:${r.seq}`), turns.slice(0, 5).map((page) => page.at(-1)));
+
+    failTurn = asked = most = 0;
+    await projector.catchUp(ws);
+    assert.equal(asked, turns.length - 5);
+    assert.ok(most > 1 && most <= 3, `${most} pages at once`);
+    assert.deepEqual((await applied()).sort(), turns.flat().sort());
+  });
+
+  it("asks for a small save's entries on every shard in one request", async () => {
+    const ws = "o-small";
+    for (let i = 0; i < 40; i++) ledger.set(ws, "lead", `small-${i}`, { lastName: `v${i}` }, 9080 + i);
+    const heads = ledger.heads(ws);
+    assert.ok(Object.keys(heads).length > 8);
+    const before = ledger.requests;
+    const projector = new Projector(ctx.app.registry, httpLedgerSource({ baseUrl: sourceUrl, token: TOKEN }), { pollMs: 0 });
+    await projector.catchUp(ws);
+    assert.deepEqual(Object.fromEntries((await sql(ws, "SELECT shard, seq::INTEGER AS seq FROM projector_cursor")).map((r) => [String(r.shard), r.seq])), heads);
+    assert.equal(ledger.requests - before, 2, "the heads and one request for the pages");
   });
 
   it("checks only the incoming entries against the mirror, not a stream's whole history", async () => {

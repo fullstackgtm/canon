@@ -12,7 +12,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { recordClient } from "./lib/recordClient";
 import { OBJECT_ROWS_MAX } from "./lib/objects/orgDefs";
 import { associationObjectDef, plainObjectDef, resolveObjectDef, resolveOrgObject, STANDARD_OBJECTS, type ObjectDef, type OrgObjectExtension, type StandardObjectName } from "./lib/objects/registry";
-import { boundedPage, tailPage, type HeadsResponse, type TailResponse, type WireEntry } from "./lib/objects/tail";
+import { boundedPage, sharedPages, tailPage, type HeadsResponse, type ShardPage, type TailResponse, type WireEntry } from "./lib/objects/tail";
 import { fromStored } from "./lib/objects/validators";
 import { SHARDS } from "./lib/objects/write";
 
@@ -45,16 +45,23 @@ export async function shardHeads(ctx: QueryCtx, orgId: Id<"organizations">): Pro
   return Object.fromEntries(rows.map((r) => [String(r.shard), r.seq]));
 }
 
+const shardPage = { shard: v.number(), after: v.number(), limit: v.number() };
+
 export const tail = internalQuery({
-  args: { org: v.string(), shard: v.number(), after: v.number(), limit: v.number() },
+  args: { org: v.string(), ...shardPage, more: v.optional(v.array(v.object(shardPage))) },
   handler: async (ctx, args): Promise<TailResponse | null> => {
     const orgId = ctx.db.normalizeId("organizations", args.org);
     if (!orgId) return null;
     // Bounded by bytes as well as count; the projector continues from the last entry's seq.
-    const page = await boundedPage(wireEntries(ctx.db.query("ledgerEntries")
-      .withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", args.shard).gt("seq", args.after))), { limit: args.limit });
-    const head = await ctx.db.query("ledgerShardHeads").withIndex("by_orgId_shard", (q) => q.eq("orgId", orgId).eq("shard", args.shard)).unique();
-    return tailPage(page.items, args.after, head?.seq ?? 0);
+    const asked: ShardPage[] = [{ shard: args.shard, after: args.after, limit: args.limit }, ...(args.more ?? [])];
+    const pages = await sharedPages(asked, ({ shard, after }) => wireEntries(ctx.db.query("ledgerEntries")
+      .withIndex("by_orgId_shard_seq", (q) => q.eq("orgId", orgId).eq("shard", shard).gt("seq", after))));
+    const [first, ...more] = await Promise.all(pages.map(async (entries, i) => {
+      const { shard, after } = asked[i];
+      const head = await ctx.db.query("ledgerShardHeads").withIndex("by_orgId_shard", (q) => q.eq("orgId", orgId).eq("shard", shard)).unique();
+      return { shard, ...tailPage(entries, after, head?.seq ?? 0) };
+    }));
+    return { entries: first.entries, head: first.head, ...(args.more ? { more } : {}) };
   },
 });
 
