@@ -46,7 +46,7 @@ function render() {
     },
     "@/components/research/research-menu": { ContactResearchMenu: ({ selectedIds }: { selectedIds: string[] }) => createElement("button", { "data-research-ids": selectedIds.join(",") }, "Research") },
     "@/components/research/ai-field-dialog": { AiFieldDialog: empty },
-    "../../../recipes": { offered: () => [] },
+    "../../../recipes/actions": { offered: () => [] },
   };
   const exports: { DealRelations?: (props: { streamId: string }) => ReactNode } = {};
   runInNewContext(outputText, { exports, require: (id: string) => {

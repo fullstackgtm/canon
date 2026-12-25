@@ -3,8 +3,10 @@
 import { useCallback, useState, type ComponentProps, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
-import { LIST_FILTERS, type ListPage, type RecordProps } from "../../../recipes/blocks";
-import { pageOf, RECIPES, type PageSection } from "../../../recipes";
+import type { PageSection } from "../../../recipes";
+import { BASE_PAGES } from "../../../recipes/_basePages.generated";
+import type { RecordProps } from "../../../recipes/blocks";
+import { LIST_FILTERS, type ListPage } from "../../../recipes/catalog";
 import { ListToolbar } from "./list-toolbar";
 import { PageSections, type Renderers } from "./page-sections";
 import { useCustomizeMode } from "@/components/customize/customize-mode";
@@ -31,7 +33,7 @@ export function useListPageBlocks(object: ListPage, defaultPlaceholder: string) 
   }, [catalogue, defaultPlaceholder]);
   const shape = useShapeMode({
     object,
-    base: spec?.sections ?? pageOf(RECIPES["canon-base"], object),
+    base: spec?.sections ?? BASE_PAGES[object],
     recipeId: spec?.recipeId ?? null,
     recipeTitle: spec?.title,
     markdown: null,

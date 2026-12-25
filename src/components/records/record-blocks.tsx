@@ -11,12 +11,12 @@ import { api } from "../../../convex/_generated/api";
 import { dealStagePath } from "./deal-stage-path";
 import { offered, type PageAction } from "../../../recipes/actions";
 import type { Context } from "../../../recipes/conditions";
-import { pageKind, type HighlightKernelAction } from "../../../recipes/blocks";
+import type { HighlightKernelAction } from "../../../recipes/blocks";
+import { pageKind } from "../../../recipes/catalog";
 import { isMethodActionId, offeredMethod, type ActionMethod, type MethodActionId } from "../../../recipes/methodActions";
 import { MethodAction } from "./method-action";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import type { BoardSaves } from "./board-view";
-import { DATA_QUERIES } from "../../../recipes/data";
 import { parentRecordRelations, recordRelations, relatedCount, type ParentRecordRelation, type RecordRelation } from "../../../recipes/recordRelations";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { canEditRecordField, visibleRecordFields } from "../../../recipes/recordFields";
@@ -339,7 +339,7 @@ function RelatedCreate({ source, relation, desc, context, actions }: {
     {open && link && enabled && <Dialog open onOpenChange={setOpen}>
       <DialogContent>
         <DialogTitle>New {desc.label.toLowerCase()}</DialogTitle>
-        <DataForm query={DATA_QUERIES.form.parse({ object: desc.apiName, fields: fields.map((f) => f.apiName) })} desc={desc} initial={{}} team={team} buttons={[{ id: offer.action.id, label: "Create", disabled: false }]}
+        <DataForm query={{ fields: fields.map((f) => f.apiName) }} desc={desc} initial={{}} team={team} buttons={[{ id: offer.action.id, label: "Create", disabled: false }]}
           onSubmit={(client, values) => createDataRecord(client, desc, { ...values, [link.field]: link.id }, crypto.randomUUID())}
           onSaved={(saves) => {
             announceRecordsSaved(session, saves, [desc.apiName]);

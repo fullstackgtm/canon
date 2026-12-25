@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { lazy, lazyObject } from "../modules/kernel/lazy.ts";
-import { FILTER_OPS, REPORT_BUCKETS, isCustomObjectName } from "../modules/kernel/reportLanguage.ts";
-import { compileListRequest, LIST_LIMIT_MAX, FILTERS_MAX, listColumns, OPS_OF } from "../convex/lib/objects/listSpec.ts";
-import { compileAggregateRequest } from "../convex/lib/objects/reportSpec.ts";
-import { STANDARD_OBJECTS, resolveObjectDef, isLedgerObjectName, CUSTOM_FIELD_API_NAME, type ResolvedObjectDef, type StandardObjectName } from "../convex/lib/objects/registry.ts";
+import { FILTER_OPS, REPORT_BUCKETS } from "../modules/kernel/reportLanguage.ts";
+import { LIST_LIMIT_MAX, FILTERS_MAX, listColumns, OPS_OF } from "../convex/lib/objects/listSpec.ts";
+import { isLedgerObjectName, CUSTOM_FIELD_API_NAME } from "../convex/lib/objects/registry.ts";
+import { recordReference, standardDef, validateQueryFields } from "./dataQuery.ts";
+export { recordReference, resolveQuery, validateQueryFields } from "./dataQuery.ts";
 
 export const DATA_COMPONENTS = ["table", "list", "metric", "chart", "form", "board", "detail"] as const;
 export type DataComponent = typeof DATA_COMPONENTS[number];
 export const isDataComponent = (s: string): s is DataComponent => (DATA_COMPONENTS as readonly string[]).includes(s);
 const scalar = /* @__PURE__ */ lazy(() => z.union([z.string(), z.number().finite(), z.boolean()]));
-type Scalar = z.infer<ReturnType<typeof scalar>>;
 const reference = /* @__PURE__ */ lazy(() => z.object({ record: z.string().min(1) }).strict());
 export const DATA_QUERIES = /* @__PURE__ */ (() => {
   const filter = lazy(() => z.object({ field: z.string().min(1), op: z.enum(FILTER_OPS), value: z.union([scalar(), z.array(scalar()), reference()]).optional() }).strict());
@@ -32,19 +32,6 @@ export const DATA_QUERIES = /* @__PURE__ */ (() => {
   });
 })();
 export type DataQuery = z.infer<typeof DATA_QUERIES[DataComponent]>;
-export const recordReference = (v: unknown): v is { record: string } => reference().safeParse(v).success;
-export function resolveQuery(q: DataQuery, record: { id: string; values: Record<string, unknown> }, fields: readonly { apiName: string; fieldId: string; hidden?: boolean }[]) {
-  return { ...q, filter: q.filter.map((f) => {
-    if (!recordReference(f.value)) return f as { field: string; op: typeof f.op; value?: Scalar | Scalar[] };
-    const name = f.value.record;
-    const field = fields.find((x) => x.apiName === name || x.fieldId === name);
-    if (name !== "id" && (!field || field.hidden)) throw new Error(`Record field ${name} is unavailable`);
-    const value = name === "id" ? record.id : record.values[field!.fieldId];
-    if (!z.union([scalar(), z.array(scalar())]).safeParse(value).success) throw new Error(`Record field ${name} has no filter value`);
-    return { ...f, value: value as Scalar | Scalar[] };
-  }) };
-}
-const standardDef = (name: string) => Object.hasOwn(STANDARD_OBJECTS, name) ? resolveObjectDef(STANDARD_OBJECTS[name as StandardObjectName]) : undefined;
 export function validateDataQuery(kind: DataComponent, input: unknown, pageObject: string): DataQuery {
   const q: DataQuery = DATA_QUERIES[kind].parse(input);
   if (pageObject === "workspace" && (kind === "detail" || q.filter.some((f) => recordReference(f.value)) || ("defaults" in q && Object.values(q.defaults).some(recordReference)))) throw new Error("Standalone pages cannot use record references or detail blocks");
@@ -63,33 +50,6 @@ export function validateDataQuery(kind: DataComponent, input: unknown, pageObjec
   if ("defaults" in q) for (const value of Object.values(q.defaults)) if (recordReference(value) && value.record !== "id" && page && !page.byApiName.has(value.record) && !page.fields.some((f) => f.fieldId === value.record) && !CUSTOM_FIELD_API_NAME.test(value.record)) throw new Error(`unknown record field ${value.record}`);
   if (def) validateQueryFields(q, def, true);
   return q;
-}
-export function validateQueryFields(q: DataQuery, def: ResolvedObjectDef, deferred = false): void {
-  const columns = listColumns(def);
-  const known = (name: string) => {
-    if (columns.has(name)) return true;
-    if (deferred && (CUSTOM_FIELD_API_NAME.test(name) || isCustomObjectName(q.object))) return false;
-    throw new Error(`Unknown or unavailable field ${name}`);
-  };
-  const filters = q.filter.filter((f) => known(f.field) && !recordReference(f.value));
-  if (q.sort) known(q.sort.field);
-  if ("columns" in q) q.columns.forEach(known);
-  if ("fields" in q) for (const name of [...q.fields, ...Object.keys(q.defaults)]) {
-    known(name);
-    if (columns.has(name) && !def.fields.some((f) => f.apiName === name)) throw new Error(`A form needs a writable field name: ${name}`);
-  }
-  if ("groupBy" in q) {
-    const name = q.groupBy.field;
-    known(name);
-    const field = def.fields.find((f) => f.apiName === name || f.fieldId === name);
-    if (!("aggregate" in q) && field && field.type !== "picklist") throw new Error("A board groups by a picklist field");
-  }
-  compileListRequest(def, { filter: filters, ...(q.sort && columns.has(q.sort.field) ? { sort: q.sort } : {}), limit: q.limit });
-  if ("aggregate" in q) {
-    const measures = q.aggregate.fn === "count" || known(q.aggregate.field) ? [q.aggregate] : [{ fn: "count" as const }];
-    const groupBy = "groupBy" in q && known(q.groupBy.field) ? [q.groupBy] : [];
-    compileAggregateRequest(q.object, def, { filter: filters, measures, groupBy }, standardDef);
-  }
 }
 /** The query each data component takes, as JSON Schema. Built when asked: most Convex functions load this file, on every call. */
 export const dataQueryGrammar = () => Object.fromEntries(DATA_COMPONENTS.map((kind) => [kind, z.toJSONSchema(DATA_QUERIES[kind])]));

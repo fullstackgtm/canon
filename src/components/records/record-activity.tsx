@@ -10,7 +10,7 @@ import { api } from "../../../convex/_generated/api";
 import type { DealEmails } from "../../../convex/dealEmails";
 import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
 import { recordTimeline } from "../../../convex/lib/timeline";
-import { activityComposerKinds, pageKind } from "../../../recipes/blocks";
+import { activityComposerKinds, pageKind } from "../../../recipes/catalog";
 import type { Context } from "../../../recipes/conditions";
 import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, activityTimeline, type ActivityItem } from "../../../recipes/recordActivity";
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";

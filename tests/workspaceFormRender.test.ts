@@ -29,11 +29,11 @@ function workspace(role = "admin", timezone = "US/Pacific") {
     "@/lib/toast": { toast: { success() {}, error() {} } },
     "@/components/dashboard": { LoadingRows: () => null, StatusBadge: () => null },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
-    "@/components/ui/select": {
-      SelectField: () => React.createElement("button", { type: "button" }),
+    "@/components/ui/select": { SelectField: () => React.createElement("button", { type: "button" }) },
+    "@/components/ui/searchable-select": {
       SearchableSelectField: (props: any) => { picker = props; return React.createElement("button", { type: "button", role: "combobox", disabled: props.disabled }, props.options.find((o: any) => o.value === props.value)?.label); },
     },
-    "../../../../modules/kernel/pacing": { fiscalMonth: () => ({ fy: 2026, m: 0 }) },
+    "./fiscal-labels": { fiscalYearLabel: () => "FY26", fiscalQuarterLabel: () => "Q1" },
     "../../../../modules/kernel/text": { currencyCode: (code: string) => code, moneyDecimals: () => 2, formatMoney: () => "$1,234,567.89" },
   };
   const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });

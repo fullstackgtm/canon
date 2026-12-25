@@ -1,13 +1,14 @@
 /**
  * Builds the first-party recipes from their directories (docs/recipes.md, "Writing a recipe"). Each `recipes/<id>/`
  * holds `recipe.md` and any `.ts` files that register its code. Convex and the app can't read markdown, so this writes
- * recipes/_recipes.generated.ts (each recipe compiled, with imports of its .ts files) and recipes/_bundles.generated.ts
+ * recipes/_recipes.generated.ts (each recipe compiled, with imports of its .ts files), recipes/_basePages.generated.ts
+ * (canon-base's pages alone, which every list and record page draws from) and recipes/_bundles.generated.ts
  * (each recipe with plays bundled for the recipe runtime, and Canon's built-ins bundle that a markdown-only package
  * runs on). Any problem in a recipe fails the build.
  *
  *   node --experimental-strip-types scripts/build-recipes.ts
  *
- * tests/recipeMarkdown.test.ts and tests/recipeRuntime.test.ts fail when either file is stale.
+ * tests/recipeMarkdown.test.ts and tests/recipeRuntime.test.ts fail when one of the files is stale.
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -15,13 +16,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { RECIPE_PLACEHOLDER, nameProblems, runnable } from "../recipes/compose.ts";
-import { PAGE_OBJECTS, RECIPE_IDS } from "../recipes/kernel.ts";
+import { LIST_FILTERS } from "../recipes/catalog.ts";
+import { PAGE_OBJECTS, RECIPE_IDS, pageOf, type PageSpec } from "../recipes/kernel.ts";
 import { formatProblems, parseRecipe, type CompiledRecipe } from "../recipes/md/parse.ts";
 import type { Extension } from "../recipes/sdk.ts";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const RECIPES_FILE = join(ROOT, "recipes", "_recipes.generated.ts");
+export const BASE_PAGES_FILE = join(ROOT, "recipes", "_basePages.generated.ts");
 export const BUNDLES_FILE = join(ROOT, "recipes", "_bundles.generated.ts");
 const SDK = join(ROOT, "recipes", "sdk.ts");
 const COMPOSE = join(ROOT, "recipes", "compose.ts");
@@ -121,12 +124,17 @@ export function builtinsBundle(): Promise<string> {
 
 const ident = (file: string) => basename(file, ".ts").replace(/[^A-Za-z0-9]+(.)?/g, (_, c: string | undefined) => (c ?? "").toUpperCase());
 
-/** Both generated modules' text. */
-export async function generate(): Promise<{ recipes: string; bundles: string }> {
+/** The canon-base pages the app draws from before, or without, the workspace's own. */
+const BASE_PAGES = ["deal", ...Object.keys(LIST_FILTERS)];
+
+/** The generated modules' text. */
+export async function generate(): Promise<{ recipes: string; basePages: string; bundles: string }> {
+  let basePages: Record<string, PageSpec> = {};
   const recipes: string[] = [], imports: string[] = [], bundles: string[] = [], markdowns: string[] = [];
   for (const id of RECIPE_IDS) {
     const r = await readRecipeDir(join(ROOT, "recipes", id), { objectFields });
     if (r.recipe.meta.id !== id) throw new Error(`recipes/${id}/recipe.md: its id is ${r.recipe.meta.id}, and a first-party recipe's id is its directory's name`);
+    if (id === "canon-base") basePages = Object.fromEntries(BASE_PAGES.map((object) => [object, pageOf(r.recipe, object)]));
     if (r.recipe.code.length) throw new Error(`recipes/${id}/recipe.md: a first-party recipe keeps its code in .ts files, which Convex imports; move the \`\`\`ts blocks into one`);
     const names = r.tsFiles.map((f) => {
       const name = `${ident(id)}${ident(f)[0].toUpperCase()}${ident(f).slice(1)}`;
@@ -155,6 +163,15 @@ export async function generate(): Promise<{ recipes: string; bundles: string }> 
       `};`,
       ``,
     ].join("\n"),
+    basePages: [
+      header,
+      `import type { ListPage } from "./catalog.ts";`,
+      `import type { PageSpec } from "./kernel.ts";`,
+      ``,
+      `/** canon-base's deal page and list pages, apart from the recipes they come from so a page can load them alone. */`,
+      `export const BASE_PAGES: Readonly<Record<"deal" | ListPage, PageSpec>> = ${JSON.stringify(basePages, null, 2)};`,
+      ``,
+    ].join("\n"),
     bundles: [
       header,
       `import type { RecipeId } from "./kernel.ts";`,
@@ -178,6 +195,7 @@ export async function generate(): Promise<{ recipes: string; bundles: string }> 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const out = await generate();
   writeFileSync(RECIPES_FILE, out.recipes);
+  writeFileSync(BASE_PAGES_FILE, out.basePages);
   writeFileSync(BUNDLES_FILE, out.bundles);
-  console.log(`wrote ${relative(ROOT, RECIPES_FILE)} and ${relative(ROOT, BUNDLES_FILE)}`);
+  console.log(`wrote ${[RECIPES_FILE, BASE_PAGES_FILE, BUNDLES_FILE].map((f) => relative(ROOT, f)).join(", ")}`);
 }

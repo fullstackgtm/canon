@@ -1,5 +1,5 @@
 import type { PageSection } from "../../../../recipes/index.ts";
-import { pageOf } from "../../../../recipes/kernel.ts";
+import { pageOf } from "../../../../recipes/page.ts";
 import type { SectionRef } from "../../../../recipes/md/edit.ts";
 import { parseRecipe } from "../../../../recipes/md/parse.ts";
 import { lensFor, readLens } from "./lens.ts";

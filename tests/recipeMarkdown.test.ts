@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { RECIPES_FILE, generate } from "../scripts/build-recipes.ts";
+import { BASE_PAGES_FILE, RECIPES_FILE, generate } from "../scripts/build-recipes.ts";
 import { z } from "zod";
 import { parseModuleManifest } from "../modules/kernel/manifest.ts";
 import { BLOCKS } from "../recipes/blocks.ts";
 import { CONTAINER_PATCHES } from "../recipes/layout.ts";
 import { parseRecipe, recipeGrammar } from "../recipes/md/parse.ts";
+import { BASE_PAGES } from "../recipes/_basePages.generated.ts";
 import { FIRST_PARTY } from "../recipes/_recipes.generated.ts";
-import { RECIPES, defaultDealPage, contributionsOf, groupFields } from "../recipes/index.ts";
+import { RECIPES, contributionsOf, groupFields } from "../recipes/index.ts";
 import { recipeOf } from "../recipes/compose.ts";
 import { fromManifest, parseManifest, toManifest } from "../recipes/manifest.ts";
 import { STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
@@ -36,7 +37,9 @@ test("canon-base's recipe.md parses to the default deal page, the generated modu
     { component: "splits", title: "Credit splits" },
     { component: "apps", title: "Apps" },
   ]);
-  assert.equal(readFileSync(RECIPES_FILE, "utf8"), (await generate()).recipes, "recipes/_recipes.generated.ts is stale: run scripts/build-recipes.ts");
+  const { recipes, basePages } = await generate();
+  assert.equal(readFileSync(RECIPES_FILE, "utf8"), recipes, "recipes/_recipes.generated.ts is stale: run scripts/build-recipes.ts");
+  assert.equal(readFileSync(BASE_PAGES_FILE, "utf8"), basePages, "recipes/_basePages.generated.ts is stale: run scripts/build-recipes.ts");
 
   const broken = source
     .replace(/^version: .*$/m, "version: one")
@@ -123,7 +126,7 @@ test("the Settings table and the actions parse into descriptors and actions, and
 
 test("a deal's fields group into the page's sections, and a custom field lands in More", () => {
   const fields = [...dealFields.filter((f) => f !== "dealType"), "renewalDate"].map((apiName) => ({ apiName }));
-  const groups = groupFields(defaultDealPage(), fields).map((g) => [g.section.title, g.fields.map((f) => f.apiName)]);
+  const groups = groupFields(BASE_PAGES.deal, fields).map((g) => [g.section.title, g.fields.map((f) => f.apiName)]);
   assert.deepEqual(groups, [
     ["Overview", ["name", "companyId", "amount", "currency", "closeDate", "ownerId"]],
     ["Pipeline", ["stage", "lossReason", "probability", "forecastCategory", "nextStep", "isClosed", "isWon"]],

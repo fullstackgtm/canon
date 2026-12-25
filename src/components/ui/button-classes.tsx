@@ -1,0 +1,4 @@
+/** Every Button's base classes, its outline look and its default size. Apart from button.tsx for the error screen, which every page carries and which draws a plain button. */
+export const BUTTON = "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 [:root_&]:aria-invalid:ring-destructive/40 aria-invalid:border-destructive"
+export const OUTLINE = "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [:root_&]:bg-input/30 [:root_&]:border-input [:root_&]:hover:bg-input/50"
+export const DEFAULT_SIZE = "h-9 px-4 py-2 has-[>svg]:px-3"

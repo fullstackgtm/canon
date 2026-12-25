@@ -21,7 +21,7 @@ import { projectedPast } from "../../../convex/lib/objects/views";
 import { REPLY_CLASS_LABEL, type ReplyClass } from "../../../convex/lib/email/replies";
 import type { LinkedinEvent } from "../../../convex/lib/signals/observations";
 import type { MessageText } from "../../../convex/lib/conversations/store";
-import { GROWTH_KINDS, GROWTH_LABEL, type GrowthKind } from "../../../convex/lib/signals/growth";
+import { GROWTH_KINDS, GROWTH_LABEL } from "../../../convex/lib/signals/growth";
 import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem } from "../../../convex/lib/timeline";
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
@@ -46,32 +46,6 @@ export function receivedAs(got: { reply?: string; class?: ReplyClass; hardBounce
   if (got.reply === "bounce") return `${got.hardBounce !== false ? "Bounced" : got.bounceStatus?.startsWith("4") ? "Delivery delayed" : "Not delivered"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`;
   if (got.reply === "auto_reply") return `Out of office${got.returnOn ? ` until ${day(Date.parse(`${got.returnOn}T12:00:00Z`))}` : ""}`;
   return got.class ? REPLY_CLASS_LABEL[got.class] : null;
-}
-
-const TONE: Record<string, string> = { burning: "text-orange-600", warm: "text-amber-600", cool: "text-muted-foreground" };
-const LABEL: Record<string, string> = { burning: "Burning", warm: "Warm", cool: "Cool" };
-
-/** The account's heat from its recent signals (convex/lib/signals/heat.ts), or a dash when it has none. */
-export function HeatBadge({ heat }: { heat?: { score: number; label: string; count: number } }) {
-  if (!heat || heat.label === "none") return <span className="text-muted-foreground">—</span>;
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs", TONE[heat.label])} title={`${heat.count} recent signal${heat.count === 1 ? "" : "s"}, heat ${heat.score} out of 100`}>
-      <span className="w-7 text-right tabular-nums">{heat.score}</span>
-      {LABEL[heat.label]}
-    </span>
-  );
-}
-
-/** How many kinds of growth the account shows (convex/lib/signals/growth.ts), named on hover, or a dash for none. */
-export function GrowthBadge({ growth }: { growth?: readonly string[] }) {
-  if (!growth?.length) return <span className="text-muted-foreground">—</span>;
-  const names = growth.map((g) => GROWTH_LABEL[g as GrowthKind] ?? g).join(", ");
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs" title={names}>
-      <span className="tabular-nums">{growth.length}/{GROWTH_KINDS.length}</span>
-      <span className="max-w-[10rem] truncate text-muted-foreground">{names}</span>
-    </span>
-  );
 }
 
 /** Every growth kind, lit when the account shows it. */

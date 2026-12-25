@@ -24,7 +24,7 @@ import { signed } from "../../../convex/lib/email/compose";
 import { emailParagraphs, type DraftCheck } from "../../../convex/lib/plays/drafts";
 import { DEAL_ROLES, ROLE_LABEL, type DealRole } from "../../../convex/lib/committee";
 import {
-  CHANNEL_LABEL, CONFIDENCE, DEAL_STAGES, HEALTH_LABEL, ITEM_KINDS, ITEM_LABEL, PLAY_CHANNELS, THREAD_LABEL, orgTree, type OrgNode,
+  CHANNEL_LABEL, CONFIDENCE, DEAL_STAGES, HEALTH_LABEL, ITEM_KINDS, ITEM_LABEL, PLAY_CHANNELS, THREAD_LABEL, orgTree, researchAgain, type OrgNode,
   type Channel, type Flag, type ItemKind, type Proposal, type ThreadState,
 } from "../../../convex/lib/plays/model";
 import { recordHref } from "@/components/records/lookup-field";
@@ -48,8 +48,9 @@ import { draftSelected, rankingInput, selectProspects, visibleProspects } from "
 import { specBuyer } from "../../../convex/lib/icps";
 import { isBuyer } from "../../../convex/lib/icpGates";
 import { CENTER_LABEL, employment, PEOPLE_RESEARCH_MAX } from "../../../convex/lib/plays/peopleResearch";
-import { researchAgain } from "../../../convex/lib/plays/runs";
-import { offered, panelActions, sectionActions, showsPart, type ActionId, type Context, type Host, type Offer, type PageAction, type PageSpec, type PlayComponent, type RecordComponent } from "../../../recipes";
+import type { Context, PageSpec, PlayComponent, RecordComponent } from "../../../recipes";
+import { offered, type ActionId, type Host, type Offer, type PageAction } from "../../../recipes/actions";
+import { panelActions, sectionActions, showsPart } from "../../../recipes/page";
 import { PageSections, type Renderers, type SectionOf } from "@/components/records/page-sections";
 
 const head = "text-xs font-medium text-muted-foreground";

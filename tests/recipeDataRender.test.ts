@@ -27,7 +27,7 @@ const stubs: Record<string, unknown> = {
   "./money": { useWorkspaceMoney: () => ({ currency: "EUR", decimals: 2 }) }, "./fields": fields, "../../../convex/lib/pipelines": { dealMoney },
   "@/components/shell/viewer-session": recordViewer(), "./list-operations": {},
   "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
-  "../../../convex/lib/objects/views": {}, "./data-write-section": {}, "convex/react": {}, "../../../convex/_generated/api": {}, "../../../recipes/data": {}, "../../../recipes/relationData": {}, "../../../convex/lib/objects/registry": {},
+  "../../../convex/lib/objects/views": {}, "./data-write-section": {}, "convex/react": {}, "../../../convex/_generated/api": {}, "../../../recipes/dataQuery": {}, "../../../recipes/relationData": {}, "../../../convex/lib/objects/registry": {},
   "@/components/ui/table": Object.fromEntries(Object.entries({ Table: "table", TableHeader: "thead", TableHead: "th", TableBody: "tbody", TableRow: "tr", TableCell: "td" }).map(([k, v]) => [k, tag(v)])),
   "./record-context": { RecordLink: ({ id, children }: { id: string; children: ReactNode }) => createElement("a", { href: `/record/${id}` }, children), RecordQuickView: () => null },
   "../reports/report-chart": {}, "../reports/present": { present },

@@ -3,8 +3,8 @@ import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { createElement, type ReactNode } from "react";
 import ts from "typescript";
-import { LIST_FILTERS } from "../../recipes/blocks.ts";
-import { pageOf, RECIPES, type PageSection } from "../../recipes/index.ts";
+import type { PageSection } from "../../recipes/index.ts";
+import { recipeModules } from "./recipeModules.ts";
 
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../../src/components/records/list-toolbar.tsx", import.meta.url), "utf8");
@@ -29,8 +29,7 @@ const listPage = ts.transpileModule(
 const listStubs: Record<string, unknown> = {
   "convex/react": { useQuery: () => null },
   "../../../convex/_generated/api": { api: { recipeViews: {} } },
-  "../../../recipes/blocks": { LIST_FILTERS },
-  "../../../recipes": { pageOf, RECIPES },
+  ...recipeModules,
   "./list-toolbar": listToolbar,
   "./page-sections": { PageSections: ({ page, renderers }: { page: PageSection[]; renderers: Record<string, (section: PageSection) => ReactNode> }) => renderers[page[0].component](page[0]) },
   "@/components/customize/customize-mode": { useCustomizeMode: () => null },

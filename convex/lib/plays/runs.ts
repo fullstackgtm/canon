@@ -11,7 +11,7 @@ import type { ControlPlane, PlayStep } from "../../dealPlays.ts";
 import { ROLE_LABEL } from "../committee.ts";
 import { DEAL_ROLES } from "../objects/registry.ts";
 import type { DraftInput } from "./drafts.ts";
-import { CONFIDENCE, ITEM_KINDS, PLAY_CHANNELS, type Channel, type Prospect } from "./model.ts";
+import { CONFIDENCE, ITEM_KINDS, PLAY_CHANNELS, researchAgain, type Channel, type Prospect } from "./model.ts";
 
 const DAY = 86_400_000;
 
@@ -95,10 +95,6 @@ export const RESEARCH_STALL_MS = 10 * 60_000;
 const RETRY_FAILED_MS = DAY;
 
 type Run = { status: string; startedAt: number; finishedAt?: number | null };
-
-/** When research that finished at `last` is due again: the recipe's cadence, sooner when the prep asks something it didn't. */
-export const researchAgain = (last: number, newQuestions: boolean, plays: PlaysData) =>
-  last + (newQuestions ? Math.min(plays.research.newQuestionsAfterDays, plays.research.everyDays) : plays.research.everyDays) * DAY;
 
 /**
  * Whether the keeper's daily check researches the account: it never ran, a run failed a day ago or stalled, or it is

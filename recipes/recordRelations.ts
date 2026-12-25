@@ -1,4 +1,3 @@
-import { DATA_QUERIES } from "./data.ts";
 import type { RecordProps } from "./blocks.ts";
 
 type Relation =
@@ -67,15 +66,14 @@ export function parentRecordRelations(source: string, objects: readonly ModelObj
 export function relatedListQuery(relation: RecordRelation, sourceId: string, props: Partial<RecordProps<"relatedList">>, ids?: string[]) {
   const filter: { field: string; op: "eq" | "in"; value: string | string[] }[] = relation.kind === "lookup" ? [{ field: relation.field, op: "eq", value: sourceId }]
     : ids?.length ? [{ field: "id", op: "in", value: ids }] : [];
-  const query = DATA_QUERIES.table.parse({
+  return {
     object: relation.object,
-    ...(relation.kind === "companyDeals" ? { from: "companyDeals" } : {}),
+    ...(relation.kind === "companyDeals" ? { from: "companyDeals" as const } : {}),
     filter,
     columns: props.columns ?? ["recordTitle"],
     sort: props.sort,
     limit: props.limit ?? 5,
-  });
-  return { ...query, filter };
+  };
 }
 
 export const relatedCount = (total: number) => total > 99 ? "99+" : String(total);

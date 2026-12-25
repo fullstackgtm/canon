@@ -23,7 +23,8 @@ import { AiCell, useContactAiFields, useContactAnswers } from "@/components/rese
 import { ContactResearchMenu } from "@/components/research/research-menu";
 import { AiFieldDialog } from "@/components/research/ai-field-dialog";
 import { SelectField } from "@/components/ui/select";
-import { offered, type ActionId, type Context, type Offer, type PageAction } from "../../../recipes";
+import type { Context } from "../../../recipes";
+import { offered, type ActionId, type Offer, type PageAction } from "../../../recipes/actions";
 
 const linkBtn = "py-1 text-xs text-muted-foreground underline hover:text-foreground disabled:opacity-50 sm:py-0";
 

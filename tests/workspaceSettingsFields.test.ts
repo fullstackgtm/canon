@@ -19,10 +19,10 @@ function load<T>(path: string, stubs: Record<string, unknown>): T {
 }
 
 const cn = (...values: unknown[]) => values.filter(Boolean).join(" ");
-const select = load<{
-  SelectField: (props: Record<string, unknown>) => ReactNode;
-  SearchableSelectField: (props: Record<string, unknown>) => ReactNode;
-}>("../src/components/ui/select.tsx", { "@/lib/utils": { cn }, "@/components/ui/composition": {} });
+type Field = { [name: string]: (props: Record<string, unknown>) => ReactNode };
+const parts = { "@/lib/utils": { cn }, "@/components/ui/composition": {} };
+const plainSelect = load<Field>("../src/components/ui/select.tsx", parts);
+const select = { ...plainSelect, ...load<Field>("../src/components/ui/searchable-select.tsx", { ...parts, "@/components/ui/select": plainSelect }) };
 
 const zones = [
   { value: "America/Los_Angeles", label: "America / Los Angeles", group: "America", keywords: ["Pacific Standard Time", "PST"] },

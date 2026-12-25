@@ -36,7 +36,7 @@ test("form renders selected fields, conditions control writes, and board moves c
   let reloads = 0;
   const { DataForm, DataWriteResult } = load("src/components/records/data-write-section.tsx", {
     "@/components/shell/viewer-session": recordViewer(async (...args) => { calls.push(args); return { status: "conflict" }; }),
-    "convex/react": { useQuery: () => undefined }, "../../../convex/_generated/api": { api: { users: { list: "team" }, objects: { writeScoped: "writeScoped" } } }, "../../../recipes/actions": { offered }, "../../../recipes/data": {},
+    "convex/react": { useQuery: () => undefined }, "../../../convex/_generated/api": { api: { users: { list: "team" }, objects: { writeScoped: "writeScoped" } } }, "../../../recipes/actions": { offered }, "../../../recipes/dataQuery": {},
     "./fields": { FieldInput: ({ field, disabled }: { field: { label: string }; disabled: boolean }) => createElement("input", { "aria-label": field.label, disabled }) },
     "./board-view": { BoardView: ({ writable, groupBy, onMove }: { writable: boolean; groupBy: { label: string }; onMove: typeof move }) => { move = onMove; return createElement("div", { role: "group", "aria-label": groupBy.label, "data-writable": writable }); } },
     "./board-move": { saveOf, saveProblem }, "./data-create": {}, "./record-context": {}, "./record-target": {}, "./lookup-field": {}, "./record-edits": { useEditedRow: () => ({}) }, "@/lib/viewer-toast": {}, "@/lib/utils": {}, "./hot-overlay": {}, "./party-edit": {},

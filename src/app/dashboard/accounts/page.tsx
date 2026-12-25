@@ -15,7 +15,7 @@ import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
 import { useDebouncedFilter, useListFilters, useTypedFilter, useVisitFilters } from "@/lib/list-filters";
-import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
+import { GrowthBadge, HeatBadge } from "@/components/crm/signal-badges";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
 import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";

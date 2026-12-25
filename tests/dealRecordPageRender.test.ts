@@ -13,7 +13,7 @@ import * as openedRecord from "../src/components/records/opened-record.ts";
 import * as recipes from "../recipes/index.ts";
 import * as theme from "../recipes/theme.ts";
 import * as nav from "../src/components/shell/nav.ts";
-import { pageKind } from "../recipes/blocks.ts";
+import { recipeModules } from "./support/recipeModules.ts";
 import * as recordTarget from "../src/components/records/record-target.ts";
 
 const require = createRequire(import.meta.url);
@@ -33,7 +33,7 @@ runInNewContext(transpile("../src/components/records/page-sections.tsx"), { expo
   id === "./record-summary" ? recordSummary :
   id === "@/components/shell/nav" ? nav :
   id === "../../../recipes/theme" ? theme :
-  id === "../../../recipes" ? recipes :
+  id in recipeModules ? recipeModules[id] :
   id === "./found-entry" ? NO_ENTRY :
   id === "./shape/shape-mode" ? NO_SHAPE : require(id)) });
 const NO_PLAY = Object.fromEntries(recipes.PLAY_COMPONENTS.map((c) => [c, empty]));
@@ -53,8 +53,7 @@ function element(object: string, status = "active", inDialog = false, recipe: re
         : q === "dealPage" ? dealPage : [],
     },
     "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, recipeViews: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
-    "../../../recipes": recipes,
-    "../../../recipes/blocks": { pageKind },
+    ...recipeModules,
     "./record-summary": recordSummary,
     "./record-blocks": { RecordBlocks: ({ children }: { children: (renderers: object) => ReactNode }) => children({}) },
     "./dropdown-menu": {},

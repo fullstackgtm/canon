@@ -9,7 +9,7 @@ import { api } from "../../../convex/_generated/api";
 import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/registry";
 import { IN_VALUES_MAX, listRowsInMemory, type ListResponse, type RegisterListRow } from "../../../convex/lib/objects/listSpec";
 import { companyDealsData } from "../../../recipes/relationData";
-import { validateQueryFields } from "../../../recipes/data";
+import { validateQueryFields } from "../../../recipes/dataQuery";
 import { relatedListQuery, type ParentRecordRelation, type RecordRelation } from "../../../recipes/recordRelations";
 import type { RecordProps } from "../../../recipes/blocks";
 import type { ObjectDescription } from "./fields";

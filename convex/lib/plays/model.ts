@@ -7,6 +7,7 @@
  * The rules themselves are methodology and live in recipes/.
  * Pure and free of Node imports: the schema, Convex functions and UI share it.
  */
+import type { PlaysData } from "../../../recipes/kernel.ts";
 import type { DealRole } from "../objects/registry.ts";
 import { linkedinEchoes } from "../signals/linkedinEcho.ts";
 
@@ -271,3 +272,7 @@ export function orgTree<T extends { contactId: string; reportsTo: string | null 
   }
   return roots;
 }
+
+/** When research that finished at `last` is due again: the recipe's cadence, sooner when the prep asks something it didn't. */
+export const researchAgain = (last: number, newQuestions: boolean, plays: Pick<PlaysData, "research">) =>
+  last + (newQuestions ? Math.min(plays.research.newQuestionsAfterDays, plays.research.everyDays) : plays.research.everyDays) * DAY;
