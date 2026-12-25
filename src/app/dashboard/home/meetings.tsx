@@ -9,6 +9,7 @@ import { meetingsOn } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
 import { DealNext } from "@/components/crm/what-next";
 import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
+import { WriteTo } from "@/components/crm/write-to";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
@@ -214,6 +215,7 @@ function Answered({ answer: { meeting, went, version, movedTo }, busy, inRow, on
       {movedTo ? <CalendarPanel moved meeting={{ ...meeting, ...movedTo, version }} /> : <>
         {went === "canceled" && <p className="text-muted-foreground">Canon has not told {person?.name ?? "anyone"}. If it is in your calendar, cancel it there too.</p>}
         {went === "completed" && <DealNext {...{ person, company, deal }} />}
+        {went === "completed" && person && <div><WriteTo person={person} dealId={deal?.id} about={meeting.id} /></div>}
         <LogActivity onBusy={onBusy} targets={[...link("contact", person), ...link("account", company), ...link("deal", deal)]}
           composer={{ draftKey: `meeting:${meeting.id}`, controls: NEXT_STEPS, due: tomorrow }} />
       </>}

@@ -11,9 +11,10 @@ import { LocalUserButton } from "@/components/local-auth-controls";
 import { PreviewArrival, PreviewIntentProvider } from "./preview-intent";
 import { viewerObserver, type ViewerAuth } from "./viewer-observer";
 import { useViewerSession, ViewerSessionProvider } from "./viewer-session";
-import { ViewerSnapshot } from "./viewer-snapshot";
+import { useViewerSnapshot, ViewerSnapshot } from "./viewer-snapshot";
 import { ViewerToaster } from "./viewer-toaster";
 import { api } from "../../../convex/_generated/api";
+import { can } from "../../../convex/lib/capabilities";
 import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { SUPPORT_EMAIL } from "@/lib/support";
 import { useOptionalQuery } from "@/lib/use-optional-query";
@@ -67,10 +68,18 @@ function WorkspaceVisit() {
   const session = useViewerSession();
   const pathname = usePathname();
   const org = useOptionalQuery(api.shell.organization);
+  const { me, mine } = useViewerSnapshot();
   useEffect(() => {
     if (!(org?.nightlyEmailOwner || org?.nightlyPeopleOwner) || Date.now() - (org.memberVisitAt ?? 0) < 3_600_000) return;
     void session.run(client => client.mutation(api.nightlyEmails.visit, {}), () => undefined, () => undefined);
   }, [session, pathname, org?.nightlyEmailOwner, org?.nightlyPeopleOwner, org?.memberVisitAt]);
+  // A workspace nobody has chosen a clock or currency for takes them from the browser it is opened in.
+  const undecided = Boolean(org?.regionSource && [org.regionSource.timezone, org.regionSource.currency].includes("default"));
+  useEffect(() => {
+    if (!undecided || mine.preview || !can(me, "workspace.edit")) return;
+    const here = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, languages: [...navigator.languages] };
+    void session.run(client => client.mutation(api.organizations.startInRegion, here), () => undefined, () => undefined);
+  }, [session, undecided, me, mine.preview]);
   return null;
 }
 

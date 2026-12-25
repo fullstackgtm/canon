@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { timezoneOptions } from "../src/lib/timezones.ts";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
@@ -20,12 +21,13 @@ function workspace(role = "admin", timezone = "US/Pacific") {
   const stubs: Record<string, unknown> = {
     react: { ...React, useEffect: () => {}, useState: (initial: unknown) => {
       const index = stateIndex++;
-      if (!(index in states)) states[index] = index === 0 ? { ...org, industry: "", fiscalYearStartMonth: 1, currencyDecimals: 2, syncSchedule: "daily", hierarchySource: "hubspot" } : initial;
+      if (!(index in states)) states[index] = index === 0 ? { ...org, currentUserRole: undefined, industry: "", fiscalYearStartMonth: 1, currencyDecimals: 2, syncSchedule: "daily", hierarchySource: "hubspot" } : initial;
       return [states[index], (next: any) => { states[index] = typeof next === "function" ? next(states[index]) : next; }];
     } },
     "convex/react": { useQuery: (ref: string) => ref === "org" ? { organization: org } : {}, useMutation: () => async (draft: unknown) => { writes.push(draft); } },
     "../../../../convex/_generated/api": { api: { organizations: {}, shell: { organizationContext: "org" }, integrations: {} } },
     "@/lib/currencies": { currencyOptions: () => [] },
+    "@/lib/timezones": { timezoneOptions },
     "@/lib/toast": { toast: { success() {}, error() {} } },
     "@/components/dashboard": { LoadingRows: () => null, StatusBadge: () => null },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
@@ -66,7 +68,7 @@ test("timezone selection preserves IANA values, saves the draft, and honors read
   page.picker().onValueChange("America/New_York");
   page.render();
   await page.save();
-  assert.equal((page.writes[0] as any).timezone, "America/New_York");
+  assert.deepEqual({ ...(page.writes[0] as object) }, { timezone: "America/New_York" }, "only what was edited is saved");
   const reader = workspace("member");
   const html = reader.render();
   assert.equal(reader.picker().disabled, true);

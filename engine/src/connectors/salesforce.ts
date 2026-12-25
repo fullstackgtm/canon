@@ -52,6 +52,8 @@ export type SalesforceWritableConnector = GtmConnector & Required<Pick<GtmConnec
   deletedOpportunityIds(ids: readonly string[]): Promise<string[]>;
   readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]>;
   fetchUsers(): Promise<CanonicalUser[]>;
+  /** The org's own currency (its corporate one when it has several); undefined when it can't be read. */
+  organizationCurrency(): Promise<string | undefined>;
 };
 
 const SYNC_SOBJECT: Record<SalesforceSyncObject, string> = { accounts: "Account", contacts: "Contact", deals: "Opportunity" };
@@ -288,15 +290,20 @@ export function createSalesforceConnector(
       try {
         const describe = await request(`/services/data/${apiVersion}/sobjects/Opportunity/describe`);
         if (describe.fields?.some((f: { name: string }) => f.name === "CurrencyIsoCode")) return { multi: true };
-        const org = (await query("SELECT DefaultCurrencyIsoCode FROM Organization"))[0];
-        const code = org?.DefaultCurrencyIsoCode;
-        return { multi: false, defaultCurrency: typeof code === "string" && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : undefined };
+        return { multi: false, defaultCurrency: await ownCurrency() };
       } catch {
         return { multi: false };
       }
     })();
   }
 
+  async function currencyFrom(soql: string, field: string): Promise<string | undefined> {
+    const code = await query(soql).then((rows) => rows[0]?.[field], () => undefined);
+    return typeof code === "string" && /^[A-Za-z]{3}$/.test(code) ? code.toUpperCase() : undefined;
+  }
+  const ownCurrency = () => currencyFrom("SELECT DefaultCurrencyIsoCode FROM Organization", "DefaultCurrencyIsoCode");
+  /** An org with several currencies keeps its corporate one in CurrencyType, which an org with one doesn't have. */
+  const organizationCurrency = async () => await ownCurrency() ?? currencyFrom("SELECT IsoCode FROM CurrencyType WHERE IsCorporate = true", "IsoCode");
   let accountType: Promise<boolean> | undefined;
   /**
    * The fields a sync reads of an account: the mapped ones and its Type, where Salesforce says who is a customer. Type
@@ -1190,6 +1197,7 @@ export function createSalesforceConnector(
     readAccountsByIds,
     deletedOpportunityIds,
     fetchUsers,
+    organizationCurrency,
     applyOperation,
     applyCreateContactsBatch,
     applyBatch,

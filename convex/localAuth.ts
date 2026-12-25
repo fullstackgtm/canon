@@ -6,6 +6,7 @@ import { can, refusal } from "./lib/capabilities";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { credentialMember, endLocalAccess, revokePairings } from "./lib/membership";
 import { createOrganization } from "./lib/orgKeys";
+import { NOBODY_CHOSE } from "./lib/region";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 
@@ -137,7 +138,7 @@ export const register = mutation({
       if (org) throw new ConvexError("Setup is complete. Ask an admin for an invitation.");
       const orgId = await createOrganization(ctx, {
         clerkOrgId: "local", name: args.workspaceName || "My workspace", slug: "local",
-        fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
+        fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", regionSource: NOBODY_CHOSE, planTier: "free", createdAt: now, updatedAt: now,
       });
       await seedEnablements(ctx, orgId, now);
       await seedDefaultModules(ctx, orgId);

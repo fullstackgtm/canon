@@ -26,6 +26,7 @@ import { crmRegister, linkPeople } from "./crmCompanies";
 import { clientFor, requireCaller } from "./records";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
+import { currencyRead } from "./lib/region";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
 import { fixtureFetch } from "./lib/hubspotFixture";
@@ -603,15 +604,17 @@ async function syncAllForOrg(
     const integration = await ctx.runQuery(internal.hubspot.getIntegration, { orgId });
     const { accessToken, fieldMappings } = await accessTokenForOrg(ctx, orgId);
     const connector = hubspotConnectorFromCredentials(accessToken, fieldMappings);
-    if (!integration?.displayName) {
+    if (!integration?.displayName || !currencyRead(integration)) {
       const accountInfo = await fetchHubSpotAccountInfo(accessToken);
-      await ctx.runMutation(internal.hubspot.updateSyncStatus, {
+      if (!integration?.displayName) await ctx.runMutation(internal.hubspot.updateSyncStatus, {
         orgId,
         status: "in_progress",
         ...(accountInfo
           ? hubspotConnectionMetadata(accountInfo)
           : hubspotFallbackMetadata(integration)),
       });
+      // Before the deals, so their totals are in the workspace's currency from the first sync on.
+      if (integration && accountInfo?.companyCurrency) await ctx.runMutation(internal.organizations.noteCrmCurrency, { integrationId: integration._id, connectedAt: integration.connectedAt, currency: accountInfo.companyCurrency });
     }
     // The window ends when this sync starts: anything modified after is the next sync's.
     const until = Date.now();

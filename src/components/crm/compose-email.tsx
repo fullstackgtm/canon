@@ -24,15 +24,16 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { readRegisterRow } from "@/components/records/list-operations";
 import { SelectField } from "@/components/ui/select";
-import { ANSWER_HASH, LINKEDIN_HASH } from "./buyer-replies";
 import { useEmailDraft } from "./draft-email";
 import { EmailSignature } from "./email-signature";
 import { Words } from "./enquiries";
 import { FailedAddressBox, useFailedAddress } from "./failed-address";
 import { FindContactInfo } from "./find-contact-info";
+import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { notRead, sentOn } from "./unanswered";
 import { useMayWrite } from "./use-may-write";
+import { ANSWER_HASH, LINKEDIN_HASH, useAskedToWrite } from "./write-to";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 
@@ -46,7 +47,7 @@ function arrive(box: HTMLElement | null) {
 }
 
 /** The viewer's latest email, or LinkedIn message, to this person, while it has no answer (convex/unanswered.ts). */
-function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"): [LastEmail | null, () => void, boolean] {
+function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"): [LastEmail | null, () => void] {
   const session = useViewerSession();
   const [answer, setLast] = useState<{ contactId: string; last: LastEmail | null } | null>(null);
   // The page works without it, so a failed first read shows nothing.
@@ -54,7 +55,7 @@ function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"
   useEffect(read, [read]);
   // Another person was picked and their answer isn't here yet: never this one's.
   const known = answer?.contactId === contactId;
-  return [known && answer.last?.channel === channel ? answer.last : null, read, known];
+  return [known && answer.last?.channel === channel ? answer.last : null, read];
 }
 
 /** Says who they are about to write to is a customer. Nothing is held back: someone may well mean to. */
@@ -125,7 +126,7 @@ const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc
 function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
   const canLookUp = useCapability("email.find") === true;
   return (
-    <section className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
+    <section {...(written ? {} : { ref: arrive, id: ANSWER_HASH.slice(1) })} className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       <p className="text-muted-foreground">
         {written ? "No email address yet." : <>{name} has no email address yet, so you can&apos;t write to them.</>} {!mayFillEmail ? "Ask someone who can edit this person to add one."
@@ -156,19 +157,25 @@ function ComposeEmailEnabled(props: {
   deal?: OnDeal;
   /** The box opens on it. */
   start?: Start;
-  /** It went, or they say it did. */
+  /** The call or meeting they came from to write about. */
+  about?: string;
+  /** A message to them went, or they say it did. */
   onSent?: () => void;
+  /** Goes up each time someone asks on this page to write to them. */
+  asked?: number;
 }) {
-  const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, onSent } = props;
+  const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, about, asked = 0, onSent } = props;
   const mine = useQuery(api.emailAccounts.mine);
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
   const returned = useMailboxReturn();
   // The message box is open for someone sent here to write, or on a reply that waits, until the person closes the box or it is sent.
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
-  const [unanswered, readLast, lastKnown] = useLastEmail(contactId);
+  const [unanswered, readLast] = useLastEmail(contactId);
   const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
   const open = Boolean(deal) || (opened ?? (Boolean(reply ?? enquiry ?? start) || arrived() || movedOn(unanswered, email)));
+  const [seen, setSeen] = useState(asked);
+  if (asked !== seen) { setSeen(asked); setOpen(true); }
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
   const [typed, setSubject] = useState<string | null>(subjectOf(start));
   const last = reply || enquiry ? null : unanswered;
@@ -176,9 +183,8 @@ function ComposeEmailEnabled(props: {
   const [typedBody, setBody] = useState<string | null>(start?.body ?? null);
   const [failedAddress, readAddress] = useFailedAddress(contactId, email);
   const [signing, setSigning] = useState(false);
-  const drafted = useEmailDraft({ contactId, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
-  /** A proposal on a deal, a second email after one with no answer, or the answer to a website form is neither a first email nor an answer to a reply. */
-  const canDraft = !last && !deal && Boolean(reply || (lastKnown && !enquiry));
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
+  if (drafted.stale) { drafted.clear(); setSubject(null); setBody(""); }
   /** Whether they write from their own mail program: as they chose here, else when a message is written for them to read, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
 
@@ -260,9 +266,10 @@ function ComposeEmailEnabled(props: {
             {last.failed ? `This one goes to ${email}.`
               : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
           </EarlierEmail>}
+          <LastNote contactId={contactId} dealId={deal?.id} about={about} />
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
-          {canDraft && drafted.connect}
+          {drafted.connect}
           {drafted.note}
           <EmailSignature key={sender._id} account={sender} editing={signing} onEditing={setSigning} />
           {deal?.files(false)}
@@ -271,7 +278,7 @@ function ComposeEmailEnabled(props: {
             <span className="text-xs text-muted-foreground">{sender.sentLastDay} of {mine.dailyCap} sent from {sender.address} in the last 24 hours</span>
             <div className="flex flex-wrap gap-2">
               {!deal && <button type="button" className={btn} onClick={() => setOpen(false)} disabled={sending}>Cancel</button>}
-              {canDraft && drafted.button}
+              {drafted.button}
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
                 <button key={o.action.id} type="button" className={btn} disabled={sending || signing || drafted.drafting || Boolean(held) || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
                   <FileText className="h-3.5 w-3.5" /> {sender.provider === "imap" ? "Save to drafts" : o.label}
@@ -295,14 +302,14 @@ function ComposeEmailEnabled(props: {
  * (convex/unanswered.ts recordSent). With `profile` it is a LinkedIn message or an invitation's note instead, which they
  * paste there themselves.
  */
-function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
+function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
   /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
   profile?: string; /** Not known yet whether they may be written to there. */ barred?: boolean; onClose?: () => void;
 }) {
   const { busy, run, session } = useViewerTask();
   const reply = profile || waiting?.class === "unsubscribe" ? undefined : waiting;
   const enquiry = profile ? undefined : asked;
-  const [unanswered, readLast, lastKnown] = useLastEmail(contactId, profile ? "linkedin" : "email");
+  const [unanswered, readLast] = useLastEmail(contactId, profile ? "linkedin" : "email");
   const last = reply || enquiry ? null : unanswered;
   const [typed, setSubject] = useState<string | null>(subjectOf(start));
   const subject = profile ? "" : typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
@@ -313,8 +320,8 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   /** The message as it last left this page, so it may have been sent. */
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
   const written = Boolean(body.trim());
-  const drafted = useEmailDraft({ contactId, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
-  const canDraft = !last && !deal && Boolean(reply || (lastKnown && !enquiry));
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
+  if (drafted.stale) { drafted.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
@@ -355,11 +362,12 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
             : mailto ? <>Write to {email} here, then send it from your own mail program.</>
             : <>{name} has no email address yet. {mayFillEmail ? "Type it in Details if you know it." : "Ask someone who can edit this person to add one."} You can still write the message and copy it.</>}
         </p>
-        {canDraft && drafted.connect}
+        {drafted.connect}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
         {!deal && <CustomerNote accountId={accountId} />}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
         {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{profile ? "What you write now goes under it in the same LinkedIn conversation." : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
+        <LastNote contactId={contactId} dealId={deal?.id} about={about} />
         {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
         {profile && <p className="text-xs text-muted-foreground" data-testid="linkedin-length">
@@ -371,7 +379,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         <div className="flex flex-wrap justify-end gap-2">
           {onLink && <button type="button" className={btn} disabled={busy} onClick={onLink}>Link a mailbox instead</button>}
           {onClose && <button type="button" className={btn} disabled={busy} onClick={onClose}>Cancel</button>}
-          {canDraft && drafted.button}
+          {drafted.button}
           <button type="button" className={btn} disabled={!written || busy || held} onClick={copy}>
             <Copy className="h-3.5 w-3.5" /> Copy
           </button>
@@ -425,7 +433,7 @@ function WriteOnLinkedin(props: React.ComponentProps<typeof ComposeEmailEnabled>
     {may === "failed" && <div role="alert" className="flex flex-wrap items-center gap-2 border border-border p-4 text-sm">
       Couldn’t check whether {name} may be written to. <button type="button" className={btn} onClick={check}>Try again</button>
     </div>}
-    <HandOff {...props} start={undefined} onSent={undefined} title="LinkedIn" barred={may !== "open"} onClose={email ? () => setOpen(false) : undefined} />
+    <HandOff {...props} start={undefined} title="LinkedIn" barred={may !== "open"} onClose={email ? () => setOpen(false) : undefined} />
   </>;
 }
 
@@ -449,9 +457,12 @@ export function LinkedinLead({ contactId, name, linkedinUrl, version, actions, c
 }
 
 /** Everything a person can be written to with from their page: by email, and on LinkedIn by hand when their profile is on record. */
-export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...props }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
+export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...given }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
+  const { contactId, deal, onSent } = given;
+  const [asked, about, wrote] = useAskedToWrite((to) => !deal && to.contactId === contactId, { contactId });
+  const props = { ...given, asked, about: deal ? given.about : about, onSent: () => { wrote(); onSent?.(); } };
   const profile = writableProfile(linkedinUrl, props.actions, props.ctx);
-  const linkedin = profile && <WriteOnLinkedin {...props} profile={profile} version={version} />;
+  const linkedin = profile && <WriteOnLinkedin {...props} onSent={wrote} profile={profile} version={version} />;
   if (noEmail) return linkedin;
   const email = <IntegrationGate feature={MAILBOX_FEATURES} otherwise={<HandOff {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
   if (!linkedin) return email;

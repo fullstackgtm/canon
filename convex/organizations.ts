@@ -1,11 +1,13 @@
 import { clearHealthCheck } from "./lib/healthCheck";
 import { ConvexError, v } from "convex/values";
 import { can, refusal } from "./lib/capabilities";
-import { query, mutation, internalMutation, internalAction, type MutationCtx } from "./_generated/server";
+import { query, mutation, internalMutation, internalAction, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { getCurrentUser, requireUser } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { createOrganization } from "./lib/orgKeys";
+import { currencyAt, currencyRead, NOBODY_CHOSE } from "./lib/region";
+import { validTimezone } from "./lib/timeZone";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 import { enabledModules } from "./lib/modules/packages";
@@ -76,6 +78,22 @@ export const settingsNeeds = query({
   },
 });
 
+/** The workspace's CRM connections that are on. */
+const crmConnections = async (ctx: QueryCtx, orgId: Id<"organizations">) =>
+  (await Promise.all((["hubspot", "salesforce"] as const).map((provider) =>
+    ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", provider)).first()))).flatMap((row) => (row?.isActive ? [row] : []));
+
+/** A connected CRM's currency that is not the workspace's, while nobody has said which it is: Home asks once. */
+export const otherCurrency = query({
+  args: {},
+  handler: async (ctx) => {
+    const user = await getCurrentUser(ctx);
+    const org = user && await ctx.db.get(user.orgId);
+    if (!org) return null;
+    return (await crmConnections(ctx, org._id)).find((row) => currencyRead(row) && !row.currency!.answered && row.currency!.code !== org.defaultCurrency)?.currency!.code ?? null;
+  },
+});
+
 export const updateSettings = mutation({
   args: {
     name: v.optional(v.string()),
@@ -87,6 +105,8 @@ export const updateSettings = mutation({
     /** The places money shows with: 0 to 4. */
     currencyDecimals: v.optional(v.number()),
     timezone: v.optional(v.string()),
+    /** The currency and time zone the person was shown and kept: theirs from now on, unless one changed meanwhile. */
+    kept: v.optional(v.object({ defaultCurrency: v.optional(v.string()), timezone: v.optional(v.string()) })),
     syncSchedule: v.optional(syncScheduleValidator),
     hierarchySource: v.optional(hierarchySourceValidator),
   },
@@ -97,7 +117,7 @@ export const updateSettings = mutation({
     const org = await ctx.db.get(user.orgId);
     if (!org) throw new ConvexError("Organization not found");
 
-    const updates: Record<string, string | number | undefined> = { updatedAt: Date.now() };
+    const updates: Partial<Doc<"organizations">> = { updatedAt: Date.now() };
 
     if (args.domain !== undefined && args.domain.trim() !== (org.domain ?? "")) {
       if (!args.domain.trim()) {
@@ -154,6 +174,19 @@ export const updateSettings = mutation({
       updates.timezone = timezone;
     }
 
+    const choseCurrency = updates.defaultCurrency !== undefined || args.kept?.defaultCurrency === org.defaultCurrency;
+    const choseTimezone = updates.timezone !== undefined || args.kept?.timezone === org.timezone;
+    if (choseCurrency || choseTimezone) {
+      // A workspace that never said who chose its other value keeps that value as its person's.
+      const source = org.regionSource ?? { currency: "person", timezone: "person" };
+      updates.regionSource = { currency: choseCurrency ? "person" : source.currency, timezone: choseTimezone ? "person" : source.timezone };
+    }
+    if (choseCurrency) {
+      for (const row of await crmConnections(ctx, org._id)) if (row.currency) await ctx.db.patch(row._id, { currency: { ...row.currency, answered: true } });
+    }
+    // A pipeline total a sync kept without its currency was in the one the workspace leaves.
+    if (updates.defaultCurrency && org.crmCounts && !org.crmCounts.currency) updates.crmCounts = { ...org.crmCounts, currency: org.defaultCurrency.toUpperCase() };
+
     if (args.syncSchedule !== undefined) {
       updates.syncSchedule = args.syncSchedule;
     }
@@ -169,6 +202,49 @@ export const updateSettings = mutation({
       await ctx.scheduler.runAfter(0, internal.organizations.pushNameToClerk, { clerkOrgId: org.clerkOrgId, name: updates.name });
     }
     return org._id;
+  },
+});
+
+/**
+ * The clock and languages of the browser a new workspace was opened in, for a time zone and currency nobody chose yet
+ * (lib/region.ts). The first browser with a say answers, and later ones change nothing. One whose clock names no zone
+ * Canon knows still has its languages, and leaves the clock to the next.
+ */
+export const startInRegion = mutation({
+  args: { timezone: v.string(), languages: v.array(v.string()) },
+  handler: async (ctx, { timezone, languages }) => {
+    if (await agentClientOf(ctx)) return null;
+    const user = await requireUser(ctx);
+    const org = await ctx.db.get(user.orgId);
+    if (!org?.regionSource || !can(user, "workspace.edit")) return null;
+    const source = { ...org.regionSource };
+    const known = timezone.length <= 64 && validTimezone(timezone);
+    const updates: Partial<Doc<"organizations">> = {};
+    if (source.timezone === "default" && known) [updates.timezone, source.timezone] = [timezone, "browser"];
+    if (source.currency === "default") [updates.defaultCurrency, source.currency] = [currencyAt(known ? timezone : "", languages.slice(0, 5)), "browser"];
+    if (Object.keys(updates).length) await ctx.db.patch(org._id, { ...updates, regionSource: source, updatedAt: Date.now() });
+    return null;
+  },
+});
+
+/** A connected CRM's own currency, which is the workspace's too unless a person chose one or another connected CRM is in the one it has. */
+export const noteCrmCurrency = internalMutation({
+  args: { integrationId: v.id("integrations"), connectedAt: v.optional(v.number()), currency: v.string() },
+  handler: async (ctx, args) => {
+    const code = args.currency.trim().toUpperCase();
+    const row = await ctx.db.get(args.integrationId);
+    const org = row && await ctx.db.get(row.orgId);
+    // Disconnected, or connected to another account, while the CRM was answering.
+    if (!org || !row.isActive || row.connectedAt !== args.connectedAt || !/^[A-Z]{3}$/.test(code)) return null;
+    if (!currencyRead(row)) await ctx.db.patch(row._id, { currency: { code, connectedAt: row.connectedAt } });
+    const source = org.regionSource;
+    if (!source || source.currency === "person") return null;
+    // What a CRM no longer connected said gives way.
+    const held = (await crmConnections(ctx, org._id)).some((other) => other._id !== row._id && currencyRead(other) && other.currency!.code === org.defaultCurrency);
+    if (!held) {
+      await ctx.db.patch(org._id, { defaultCurrency: code, regionSource: { ...source, currency: "crm" }, updatedAt: Date.now() });
+    }
+    return null;
   },
 });
 
@@ -249,6 +325,7 @@ export const upsertFromClerk = internalMutation({
       fiscalYearStartMonth: 1,
       defaultCurrency: "USD",
       timezone: "America/New_York",
+      regionSource: NOBODY_CHOSE,
       planTier: "free",
       createdAt: now,
       updatedAt: now,

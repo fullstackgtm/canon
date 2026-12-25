@@ -47,6 +47,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.salesforce.disconnectWithRevocation": "an admin revokes the Salesforce OAuth grant",
   "api.salesforceActions.getAuthUrl": "a person signs in to the chosen Salesforce org and grants access",
   "api.leadConversion.convert": "an upsert can reuse a hidden match outside the preview, so agent conversion waits for bound matches (docs/agent-write-parity.md)",
+  "api.organizations.startInRegion": "reads the clock and languages of the browser a new workspace was opened in; an agent sets either with update_settings",
   "api.nightlyEmails.visit": "only a member visiting the dashboard can refresh workspace activity for nightly email searches",
   "api.cliAuth.approve": "a person checks the requesting device and pairing code before granting workspace access",
   "api.claudeAuth.save": "the owner connects their own Claude plan from their signed-in session",

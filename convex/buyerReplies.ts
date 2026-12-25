@@ -135,13 +135,13 @@ const ANSWER_FROM = 10;
  */
 export const toAnswer = internalQuery({
   args: { contactId: v.string() },
-  handler: async (ctx, { contactId }): Promise<{ subject: string; messages: Array<{ from: string; direction: "us" | "them"; text: string }> } | null> => {
+  handler: async (ctx, { contactId }): Promise<{ subject: string; receivedAt: number; inbox: string; messages: Array<{ from: string; direction: "us" | "them"; text: string }> } | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const latest = (await waitingReplies(ctx, user.orgId, user._id)).find((r) => r.contactId === contactId)?.reply;
     if (!latest || latest.class === "unsubscribe") return null;
     const thread = await ownerThreadWith(ctx, user.orgId, user._id, latest.messageId, ANSWER_FROM);
-    return { subject: latest.subject, messages: thread.sort((a, b) => a.at - b.at).map(({ from, direction, text }) => ({ from, direction, text })) };
+    return { subject: latest.subject, receivedAt: latest.receivedAt, inbox: latest.inbox, messages: thread.sort((a, b) => a.at - b.at).map(({ from, direction, text }) => ({ from, direction, text })) };
   },
 });
 

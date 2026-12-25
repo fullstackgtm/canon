@@ -1,3 +1,4 @@
+import { regionSourceValidator } from "./lib/region";
 import { employmentResult } from "./lib/employment";
 import { auditCoverage } from "./lib/workspaceAudit";
 import * as configLedger from "./lib/configLedger/validators";
@@ -81,6 +82,8 @@ export default defineSchema({
     // The places money shows with (0 to 4); absent: 2.
     currencyDecimals: v.optional(v.number()),
     timezone: v.string(),
+    // Who chose those two (lib/region.ts); absent on a workspace made before Canon kept it, whose values stay.
+    regionSource: v.optional(regionSourceValidator),
     outboundEmailPolicy: v.optional(v.object({ postalAddress: v.string(), recipientWeeklyCap: v.number(), updatedAt: v.number(), updatedBy: v.id("users") })),
     signupInvestigation: v.optional(v.union(
       v.object({ state: v.literal("pending"), sessionId: v.id("researchSessions") }),
@@ -1460,6 +1463,9 @@ export default defineSchema({
         oneCursor: v.optional(v.boolean()),
       }),
     ),
+    // The CRM account's own currency, as read on the connection made at `connectedAt`: another connection's says nothing of
+    // this one. `answered`: a person has since said which currency the workspace is in.
+    currency: v.optional(v.object({ code: v.string(), connectedAt: v.optional(v.number()), answered: v.optional(v.boolean()) })),
     // The CRM's calls, meetings, notes, emails, tasks and deal people (convex/crmHistory.ts): who it comes in for with
     // each sync (absent: only when someone asks), and the last read of it.
     historyBy: v.optional(v.id("users")),
