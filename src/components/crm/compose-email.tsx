@@ -24,7 +24,7 @@ import { ANSWER_HASH } from "./buyer-replies";
 import { EmailSignature } from "./email-signature";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
-import { sentOn } from "./unanswered";
+import { notRead, sentOn } from "./unanswered";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 
@@ -53,7 +53,7 @@ function EarlierEmail({ last, children, onUse }: { last: LastEmail; children: st
   return (
     <div className="space-y-2 border border-border bg-muted/30 p-3 text-sm" data-testid="compose-email-earlier">
       <p>{last.failed ? <span className="text-destructive">Your email of {sentOn(last.sentAt)} was not delivered{last.to && ` to ${last.to}`}: the address failed.</span>
-        : <>You wrote on {sentOn(last.sentAt)}. No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</p>
+        : <>You wrote on {sentOn(last.sentAt)}. {last.unread ? notRead(last.unread) : <>No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</>}</p>
       <blockquote className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-xs text-muted-foreground">
         <span className="font-medium">{last.subject || "(No subject)"}</span>{last.body && `\n${last.body}`}
       </blockquote>

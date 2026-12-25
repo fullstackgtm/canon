@@ -254,7 +254,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "email", does: "send one email from a member's linked mailbox",
-    gate: "convex/emailAccounts.ts:146 claimSend (a linked emailAccounts row)",
+    gate: "convex/emailAccounts.ts:177 claimSend (a linked emailAccounts row)",
     arrives: "mailboxes are this deployment's; a send's history needs its mailbox, so it is left out and counted (the email itself moves as the person's email activity)",
     imported: [{ table: "emailSends", index: "by_orgId_and_contactId", open: (r) => r.state === "sending" || r.state === "unknown", checklist: { history: "left out: a send's log stays with its mailbox" } }],
     here: [any("emailAccounts")],
@@ -467,6 +467,8 @@ export const QUIET: Readonly<Record<string, string>> = {
   "internal.apiIdempotency.purgeExpired": "deletes record creates' idempotency keys past their day",
   "internal.memberCredentials.purgeExpiredLocalSessions": "deletes self-hosted sign-in sessions past their expiry",
   "internal.dueTasks.sweep": "tells active members here of their own tasks due today, and emails only who turned that on here",
+  "internal.emailAccounts.sweepStopped": "tells a mailbox's owner here that it stopped; linked mailboxes never move",
+  "internal.chatgptAuth.sweepStopped": "tells a ChatGPT plan's owner here that it stopped; plans never move",
   "internal.staging.expire": "expires fills held for review, which never move",
   "internal.programmaticOnboardingActions.pollXMentions": "polls @canoncrm X mentions for anonymous pre-signup onboarding runs",
   "/clerk-webhook": "sign-in",

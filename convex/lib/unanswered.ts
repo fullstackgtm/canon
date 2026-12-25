@@ -11,6 +11,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { currentContact } from "../dealCommittee";
 import { emailReceivedKey } from "./conversations/intake";
 import { answerSubject } from "./email/replies";
+import { unreadMail, type Unread } from "./connectionStops";
 import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
 
 const DAY = 86_400_000;
@@ -52,10 +53,10 @@ export async function addressFailed(ctx: MutationCtx, orgId: Id<"organizations">
 export const waitingRows = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, now: number, until = Infinity) => ctx.db.query("unansweredEmails")
   .withIndex("by_orgId_and_userId_and_state_and_showAt", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("state", "waiting").gt("showAt", now - LISTED_DAYS * DAY).lte("showAt", until)).order("desc");
 
-export type SentEmail = { row: Doc<"unansweredEmails">; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence };
+export type SentEmail = { row: Doc<"unansweredEmails">; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
 
 /** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself. */
-export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Promise<SentEmail | null> {
+export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<SentEmail | null> {
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
   const event = line?.body.type === "email" ? line.body.event : null;
@@ -67,11 +68,11 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Pr
   const body = event.kind === "message" ? "" : event.body;
   // One a CRM logged went out of the member's own mail program too.
   const own = event.kind === "logged" || (event.kind === "sent" && event.own === true);
-  return { row, to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }) };
+  return { row, to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }, unread) };
 }
 
 /** What came of one email, under the person it is about now. */
-export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string }): Promise<{ contactId: string; silence: Silence }> {
+export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string }, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<Pick<SentEmail, "contactId" | "silence" | "unread">> {
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
   const ids = [...new Set([contactId, row.contactId])];
@@ -82,7 +83,11 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("body.key", emailReceivedKey("")).lt("body.key", emailReceivedKey("\uffff"))).take(SAID_READ),
   ]));
   const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body }));
-  return { contactId, silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  // Null for one sent outside Canon, whose key names no send.
+  const send = ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
+  const accountId = (send && await ctx.db.get(send))?.accountId ?? null;
+  const gapOf = unread ?? await unreadMail(ctx, row.orgId, row.userId);
+  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
 /** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. */
@@ -102,9 +107,10 @@ export async function unansweredBy(ctx: QueryCtx, orgId: Id<"organizations">, us
   const today = new Date(now).toISOString().slice(0, 10);
   const out = new Map<string, SentEmail>();
   let read = 0;
+  const unread = await unreadMail(ctx, orgId, userId);
   for await (const row of waitingRows(ctx, orgId, userId, now, now)) {
     if (++read > ROWS_READ || out.size >= PEOPLE_READ) break;
-    const email = await sentEmail(ctx, row);
+    const email = await sentEmail(ctx, row, unread);
     if (!email || out.has(email.contactId)) continue;
     const { answered, touched, refused, backOn } = email.silence;
     if (answered || touched || refused || (backOn !== null && backOn > today) || await writtenByPlan(ctx, orgId, email.contactId)) continue;

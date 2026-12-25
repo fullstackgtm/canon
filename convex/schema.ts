@@ -1870,7 +1870,9 @@ export default defineSchema({
     resumedUntil: v.optional(v.number()),
     error: v.optional(v.string()),
     updatedAt: v.number(),
-  }).index("by_userId", ["userId"]),
+  })
+    .index("by_userId", ["userId"])
+    .index("by_status", ["status"]),
 
   claudeAuth: defineTable({
     userId: v.id("users"),
@@ -6141,6 +6143,37 @@ export default defineSchema({
     .index("by_userId", ["userId"])
     .index("by_unipileAccountId", ["unipileAccountId"])
     .index("by_status", ["status"]),
+
+  // The one record that a connection needs a person (lib/connectionStops.ts): a member's mailbox or ChatGPT plan, or the
+  // workspace's HubSpot or Salesforce. One row per connection, kept once it works again: `toldAt` limits how often the
+  // bell speaks.
+  connectionStops: defineTable({
+    orgId: v.id("organizations"),
+    // Whose connection it is; unset for a CRM, which belongs to the workspace.
+    userId: v.optional(v.id("users")),
+    kind: v.union(v.literal("mailbox"), v.literal("chatgpt"), v.literal("hubspot"), v.literal("salesforce")),
+    // The connection's own row: an emailAccounts or integrations id, or the member's user id for ChatGPT.
+    ref: v.string(),
+    // A mailbox's address and provider.
+    address: v.optional(v.string()),
+    provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))),
+    // The provider may recover by itself, so a person hears of it only when it has not after a day.
+    passing: v.optional(v.boolean()),
+    // What came in before this is here.
+    since: v.number(),
+    openedAt: v.number(),
+    shownAt: v.optional(v.number()),
+    toldAt: v.optional(v.number()),
+    noticeIds: v.optional(v.array(v.id("notifications"))),
+    endedAt: v.optional(v.number()),
+    // A mailbox's mail still to be read after it came back.
+    missed: v.optional(v.object({ from: v.number(), to: v.number() })),
+    // Days of its mail that could not be read, latest last. `seen`: its owner pressed Got it.
+    lost: v.optional(v.array(v.object({ from: v.number(), to: v.number(), seen: v.optional(v.boolean()) }))),
+  })
+    .index("by_ref", ["ref"])
+    .index("by_userId", ["userId"])
+    .index("by_orgId_and_kind", ["orgId", "kind"]),
 
   // A member's private address for logging email by BCC or forward (convex/emailLog.ts): `log+<token>@` the
   // deployment's EMAIL_LOG_DOMAIN. The token alone says whose mail it is; generating a new one revokes the old

@@ -24,10 +24,19 @@ import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
 import { answerReplies, tellReply } from "./lib/buyerReplies";
+import { forget, restored, stopped } from "./lib/connectionStops";
 import { addressFailed, awaitAnswer, threadOf } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
+const SWEEP_MAX = 500;
+
+/** Tell the one record of broken connections (lib/connectionStops.ts) how this mailbox is now. */
+async function noteStatus(ctx: MutationCtx, account: Doc<"emailAccounts">) {
+  if (account.status === "ok") return restored(ctx, account._id);
+  if (account.status === "disconnected") return forget(ctx, account._id);
+  return stopped(ctx, { orgId: account.orgId, userId: account.userId, kind: "mailbox", ref: account._id, address: account.address, provider: account.provider }, { since: account.updatedAt, passing: account.status === "paused" });
+}
 
 /** Whether Canon's Unipile key is set on this deployment. */
 const configured = () => integrationEnabled("unipile");
@@ -85,6 +94,7 @@ export const disconnect = mutation({
     if (row.userId !== user._id && !can(user, "shared.moderate")) throw new ConvexError(refusal("shared.moderate"));
     if (row.status === "disconnected") return;
     await ctx.db.patch(row._id, { status: "disconnected", statusReason: "Unlinked in Canon", updatedAt: Date.now() });
+    await forget(ctx, row._id);
     await ctx.scheduler.runAfter(0, internal.linkedinActions.deleteRemote, { unipileAccountId: row.unipileAccountId });
   },
 });
@@ -142,6 +152,8 @@ export const connected = internalMutation({
           ? { connectedAt: now, ingest: undefined, ingestSince: undefined, ingestBackfillCursor: undefined, ingestBackfilledAt: undefined, ingestSyncedAt: undefined }
           : {}),
       });
+      await noteStatus(ctx, (await ctx.db.get(existing._id))!);
+      if (fresh.status === "ok" && existing.status !== "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: existing._id });
       return { ok: true };
     }
     await ctx.db.insert("emailAccounts", { orgId: args.orgId, userId: args.userId, ...fresh, connectedAt: now });
@@ -160,6 +172,18 @@ export const applyStatus = internalMutation({
     const reason =
       status === "credentials" ? `${row.provider === "microsoft" ? "Microsoft" : "Google"} needs you to sign in again.` : status === "paused" ? `${row.provider === "microsoft" ? "Outlook" : "Gmail"} connection stopped (${args.message.toUpperCase()}).` : undefined;
     await ctx.db.patch(row._id, { status, statusReason: reason, updatedAt: Date.now() });
+    await noteStatus(ctx, (await ctx.db.get(row._id))!);
+    if (status === "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: row._id });
+  },
+});
+
+/** Mailboxes that stopped before Canon told anyone of it, or whose stop was missed. */
+export const sweepStopped = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    for (const status of ["credentials", "paused"] as const) {
+      for (const row of await ctx.db.query("emailAccounts").withIndex("by_status", (q) => q.eq("status", status)).take(SWEEP_MAX)) await noteStatus(ctx, row);
+    }
   },
 });
 
@@ -329,6 +353,20 @@ export const byUnipileId = internalQuery({
   handler: async (ctx, args) => {
     const row = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", args.unipileAccountId)).first();
     return row && row.status !== "disconnected" ? { accountId: row._id, orgId: row.orgId, userId: row.userId, address: row.address } : null;
+  },
+});
+
+/** This inbox already had this email read, so nothing asks its owner's plan about it again. */
+export const alreadyReceived = internalQuery({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), contactId: v.string(), messageId: v.string() },
+  handler: async (ctx, { orgId, userId, contactId, messageId }) => {
+    const line = await ctx.db.query("observations")
+      .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", orgId).eq("subject.contactId", contactId).eq("body.key", emailReceivedKey(messageId))).first();
+    // A teammate's inbox may have had the same email first: this one's owner still hears of it.
+    if (line?.body.type === "email" && line.body.event.kind === "received" && line.body.event.userId === userId) return true;
+    const told = await ctx.db.query("notifications")
+      .withIndex("by_orgId_and_userId_and_replyMessageId", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("reply.messageId", messageId)).first();
+    return told !== null;
   },
 });
 

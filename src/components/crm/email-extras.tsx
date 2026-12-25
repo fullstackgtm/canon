@@ -32,7 +32,7 @@ export function useDealEmails(dealId: string | undefined): DealEmails | undefine
   return useScopedQuery(api.dealEmails.forDeal, api.dealEmails.forDealScoped, dealId ? { dealId } : "skip", sent) ?? undefined;
 }
 
-const OUTCOME = { answered: "They replied", failed: "Not delivered", waiting: "No reply seen yet" } as const;
+const OUTCOME = { answered: "They replied", failed: "Not delivered", waiting: "No reply seen yet", unread: "The mailbox was not read since, so a reply may be waiting there" } as const;
 
 export const fileSize = (bytes: number) => (bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 

@@ -22,6 +22,9 @@ crons.interval("ensure unipile webhooks", { hours: 24 }, internal.linkedinAction
 crons.interval("refresh linkedin sender feeds", { minutes: 15 }, internal.linkedinFeeds.refreshSenders, {});
 // Conversation intake: re-read each opted-in account's chats, in case a webhook was missed (convex/conversations.ts).
 crons.interval("reconcile linkedin conversation intake", { hours: 24 }, internal.conversations.reconcile, {});
+// Mailboxes and ChatGPT plans that stopped unnoticed (convex/connectionStops.ts).
+crons.interval("find stopped mailboxes", { hours: 24 }, internal.emailAccounts.sweepStopped, {});
+crons.interval("find stopped ChatGPT plans", { hours: 24 }, internal.chatgptAuth.sweepStopped, {});
 // Read email threads and LinkedIn conversations that have been quiet 10 minutes for what they changed (convex/conversationExtract.ts).
 crons.interval("extract quiet conversations", { minutes: 5 }, internal.conversationExtract.startDue, {});
 // Deal plays (docs/deal-plays.md): check each open deal's play once a day as its owner; draft the touches due.

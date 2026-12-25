@@ -24,6 +24,7 @@ import { holdWakes } from "./lib/heldWakes";
 import { unseenDeal } from "./lib/hubspotImport";
 import { connectHistory } from "./lib/crmHistory";
 import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, savedDealHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
+import { forget, restored } from "./lib/connectionStops";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
 const PROVIDER = "hubspot";
@@ -299,6 +300,7 @@ export const storeTokens = internalMutation({
         ...patch, syncConfig,
         ...(!args.externalOrgId || args.externalOrgId !== existing.externalOrgId ? { syncCursors: undefined } : {}),
       });
+      await restored(ctx, existing._id);
       await ctx.scheduler.runAfter(0, internal.hubspotActions.syncAllInternal, {
         orgId: args.orgId,
         trigger: "oauth",
@@ -368,6 +370,7 @@ export const connectFromCli = internalMutation({
         // A paired CLI refreshing its token is not someone connecting.
         ...(existing.isActive && args.externalOrgId && args.externalOrgId === existing.externalOrgId ? {} : connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing.externalOrgId ? existing : null)),
       });
+      await restored(ctx, existing._id);
       // Re-sync on reactivation or to retry a previously failed sync; otherwise
       // a healthy connection isn't re-synced on every paired audit.
       if (!existing.isActive || existing.lastSyncStatus === "error") {
@@ -414,6 +417,7 @@ export const updateTokens = internalMutation({
       updates.refreshToken = await encryptForStorage(args.refreshToken);
     }
     await ctx.db.patch(args.integrationId, updates);
+    await restored(ctx, args.integrationId);
   },
 });
 
@@ -459,6 +463,7 @@ export const updateSyncStatus = internalMutation({
     }
 
     await ctx.db.patch(integration._id, updates);
+    if (args.status === "success" || args.status === "partial") await restored(ctx, integration._id);
   },
 });
 
@@ -523,6 +528,7 @@ export const disconnect = mutation({
 
     if (!integration) throw new ConvexError("No HubSpot integration found");
     await ctx.db.delete(integration._id);
+    await forget(ctx, integration._id);
   },
 });
 

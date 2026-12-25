@@ -37,6 +37,8 @@ export async function chatgptLlmForUser(ctx: ActionCtx, userId: Id<"users">, { r
   const remaining = (row.accessTokenExpiresAt ?? 0) - Date.now();
   if (!refresh && remaining <= 0) return null;
   let accessToken = await decryptFromStorage(row.accessToken);
+  // As stored: whoever acts on this session later names the one it used.
+  let refreshToken = row.refreshToken;
   if (refresh && remaining < REFRESH_MARGIN_MS) {
     try {
       const tokens = await refreshChatgptTokens({
@@ -44,17 +46,19 @@ export async function chatgptLlmForUser(ctx: ActionCtx, userId: Id<"users">, { r
         refreshToken: await decryptFromStorage(row.refreshToken),
         idToken: await decryptFromStorage(row.idToken),
       });
+      const nextRefresh = await encryptForStorage(tokens.refreshToken);
       const saved = await ctx.runMutation(internal.chatgptAuth.saveRefreshed, {
         userId,
         expectedRefreshToken: row.refreshToken,
         accessToken: await encryptForStorage(tokens.accessToken),
-        refreshToken: await encryptForStorage(tokens.refreshToken),
+        refreshToken: nextRefresh,
         idToken: await encryptForStorage(tokens.idToken),
         accessTokenExpiresAt: chatgptIdentity(tokens).accessTokenExpiresAt,
       });
       // Lost the race to a concurrent refresh: its tokens are the live ones.
       if (!saved) return chatgptLlmForUser(ctx, userId);
       accessToken = tokens.accessToken;
+      refreshToken = nextRefresh;
     } catch (error) {
       if (!(error instanceof ChatgptReauthRequired)) throw error;
       await ctx.runMutation(internal.chatgptAuth.markError, {
@@ -70,6 +74,10 @@ export async function chatgptLlmForUser(ctx: ActionCtx, userId: Id<"users">, { r
     apiKey: accessToken,
     chatgptAccountId: row.accountId,
     model: process.env.CHATGPT_MODEL || undefined,
+    // Refused before its time (signed out everywhere, say): ask for a new one now, which finds out whether the plan needs a sign-in.
+    onChatgptRefused: async () => {
+      if (await ctx.runMutation(internal.chatgptAuth.expireSession, { userId, expectedRefreshToken: refreshToken })) await chatgptLlmForUser(ctx, userId);
+    },
   };
 }
 

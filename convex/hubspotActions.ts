@@ -4,6 +4,7 @@ import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { signInRefused, UNAUTHORIZED } from "./lib/signInRefused";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
 import { createHubspotConnector, hubspotTokenScopes, missingHubspotScopes } from "../engine/src/index.ts";
@@ -462,7 +463,9 @@ async function refreshAccessTokenForOrg(
   });
 
   if (!response.ok) {
-    console.error("HubSpot token refresh failed:", await response.text());
+    const body = await response.text();
+    console.error("HubSpot token refresh failed:", body);
+    if (signInRefused(response.status, body)) await ctx.runMutation(internal.connectionStops.crmStopped, { integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
     throw new ConvexError("HubSpot token refresh failed");
   }
 
@@ -1096,11 +1099,20 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   return counts;
 }
 
+/** HubSpot refused the token itself: a new one settles whether the sign-in still stands. A pasted token has no new one. */
+async function settleRefusal(ctx: any, orgId: Id<"organizations">) {
+  const integration = await ctx.runQuery(internal.hubspot.getIntegration, { orgId });
+  if (!integration) return;
+  if (await decryptFromStorage(integration.refreshToken)) await refreshAccessTokenForOrg(ctx, orgId).catch(() => {});
+  else await ctx.runMutation(internal.connectionStops.crmStopped, { integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
+}
+
 async function failSync(ctx: any, syncRunId: Id<"integrationSyncRuns">, orgId: Id<"organizations">, error: any): Promise<never> {
   // A stopped or ended run already says why; a later sync owns the connection's status now.
   if (error instanceof SyncRunEnded || !(await ctx.runQuery(internal.integrations.syncRunLive, { syncRunId }))) throw new ConvexError("Sync stopped");
   const message = error?.message ?? String(error);
   await ctx.runMutation(internal.hubspot.updateSyncStatus, { orgId, status: "error", error: message });
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status: "error", error: message });
+  if (UNAUTHORIZED.test(message)) await settleRefusal(ctx, orgId);
   throw error;
 }

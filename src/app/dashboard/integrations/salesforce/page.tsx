@@ -6,11 +6,12 @@ import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { sfSync } from "@/components/salesforce-sync/data";
 import { Panel, formatTime } from "@/components/salesforce-sync/ui";
-import { CrmSyncPanel, CrmSyncRunsPanel, SalesforceConnectPanel } from "../crm-panels";
+import { CrmSyncPanel, CrmSyncRunsPanel, SalesforceConnectPanel, useStopped } from "../crm-panels";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 
 export default function SalesforceConnectionPage() {
   const connection = sfSync.useConnection();
+  const stop = useStopped("salesforce");
   const disconnect = sfSync.useDisconnect();
   const [confirmDialog, ask] = useConfirm();
   const [busy, setBusy] = useState(false);
@@ -64,7 +65,7 @@ export default function SalesforceConnectionPage() {
           </p>
         )}
       </Panel>
-      {connection !== undefined && !connection?.isActive && <SalesforceConnectPanel />}
+      {connection !== undefined && (stop || !connection?.isActive) && <SalesforceConnectPanel since={connection?.isActive ? stop?.since : undefined} />}
 
       <CrmSyncPanel provider="salesforce" />
       <CrmSyncRunsPanel provider="salesforce" />

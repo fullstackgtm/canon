@@ -361,6 +361,7 @@ export const ARCHIVE_TABLES = {
   conversationMessages: data("by_orgId_and_externalMessageId"),
   conversationContacts: data("by_orgId_and_contactId"),
   emailAccounts: local("mailboxes connected through this deployment's Unipile account"),
+  connectionStops: local("whether this deployment's own connections work"),
   emailLogAddresses: secret("a private logging address's token alone lets mail into the workspace; members make new ones here"),
   emailLogKeys: local("dedupe keys for logged email; the logged messages move as observations"),
   emailSends: data("by_orgId_and_contactId"),

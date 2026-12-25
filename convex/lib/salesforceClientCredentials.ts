@@ -79,6 +79,9 @@ export function clientCredentialsError(status: number, body: string): string {
   return `Salesforce refused the connection (${reason || `HTTP ${status}`}). Check the My Domain URL and the app's OAuth settings.`;
 }
 
+/** Salesforce answered, and refused the app's key. */
+export class SalesforceKeyRefused extends Error {}
+
 /** A fresh access token for the app's run-as user. */
 export async function mintClientCredentialsToken(
   credentials: SalesforceClientCredentials,
@@ -99,7 +102,11 @@ export async function mintClientCredentialsToken(
     throw new Error(`Could not reach ${credentials.domain}. Check the My Domain URL (Setup → My Domain).`);
   }
   const body = await response.text();
-  if (!response.ok) throw new Error(clientCredentialsError(response.status, body));
+  if (!response.ok) {
+    const words = clientCredentialsError(response.status, body);
+    // A busy or failing Salesforce, or a page that is not its token endpoint's answer, says nothing about the key.
+    throw response.status < 500 && response.status !== 408 && response.status !== 429 && /"error"\s*:/.test(body) ? new SalesforceKeyRefused(words) : new Error(words);
+  }
   const token = JSON.parse(body) as { access_token?: string; instance_url?: string; id?: string };
   if (!token.access_token) throw new Error("Salesforce returned no access token.");
   return {

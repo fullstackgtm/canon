@@ -659,21 +659,35 @@ export const reconcile = internalMutation({
   args: {},
   handler: async (ctx) => {
     if (!integrationEnabled("unipile")) return null;
-    const now = Date.now();
     const rows: Found[] = [
       ...(await ctx.db.query("linkedinAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "linkedin" as const, row })),
       ...(await ctx.db.query("emailAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "email" as const, row })),
     ];
-    for (const found of rows) {
-      const { row } = found;
-      if ((row.ingestLeaseUntil ?? 0) > now || (await intakeClosed(ctx, found))) continue;
-      const last = row.ingestBackfilledAt === undefined ? null : row.ingestSyncedAt ?? row.ingestBackfilledAt;
-      const start = Math.floor(Math.random() * RECONCILE_SPREAD_MS);
-      await patchIntake(ctx, found, {
-        ingestLeaseUntil: now + start + LEASE_MS,
-        ...(last === null ? {} : { ingestSince: last - RECONCILE_OVERLAP_MS, ingestBackfillCursor: undefined }),
-      }, last === null ? undefined : null);
-      await scheduleBackfill(ctx, start, found);
-    }
+    for (const found of rows) await startPass(ctx, found, Math.floor(Math.random() * RECONCILE_SPREAD_MS));
+  },
+});
+
+/** Read an account from a little before its last pass, unless it is being read now or its owner turned reading off. */
+async function startPass(ctx: MutationCtx, found: Found, start: number) {
+  const { row } = found;
+  const now = Date.now();
+  if ((row.ingestLeaseUntil ?? 0) > now || (await intakeClosed(ctx, found))) return;
+  const last = row.ingestBackfilledAt === undefined ? null : row.ingestSyncedAt ?? row.ingestBackfilledAt;
+  await patchIntake(ctx, found, {
+    ingestLeaseUntil: now + start + LEASE_MS,
+    ...(last === null ? {} : { ingestSince: last - RECONCILE_OVERLAP_MS, ingestBackfillCursor: undefined }),
+  }, last === null ? undefined : null);
+  await scheduleBackfill(ctx, start, found);
+}
+
+/** Well after the catch-up (emailActions.catchUp) has asked the same service for the same days. */
+const REREAD_AFTER_MS = 15 * 60_000;
+
+/** A mailbox came back: read what arrived meanwhile soon, not at the next daily pass. */
+export const reread = internalMutation({
+  args: { accountId: v.id("emailAccounts") },
+  handler: async (ctx, { accountId }) => {
+    const row = await ctx.db.get(accountId);
+    if (row?.status === "ok") await startPass(ctx, { channel: "email", row }, REREAD_AFTER_MS);
   },
 });

@@ -8,6 +8,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
+import { signInRefused, UNAUTHORIZED } from "./lib/signInRefused";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
 import { createSalesforceConnector } from "../engine/src/index.ts";
@@ -31,6 +32,8 @@ import { createHash, randomBytes } from "crypto";
 import {
   mintClientCredentialsToken,
   myDomainOrigin,
+  salesforceCanRefresh,
+  SalesforceKeyRefused,
   type SalesforceClientCredentials,
 } from "./lib/salesforceClientCredentials";
 import { twinFetch } from "./lib/twins";
@@ -465,6 +468,7 @@ async function refreshAccessTokenForOrg(
       token = await mintClientCredentialsToken(credentials, twinFetch);
     } catch (error) {
       console.error("Salesforce client-credentials token failed:", error);
+      if (error instanceof SalesforceKeyRefused) await ctx.runMutation(internal.connectionStops.crmStopped, { integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
       throw new ConvexError(`Salesforce token refresh failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     await ctx.runMutation(internal.salesforce.updateTokens, {
@@ -473,6 +477,11 @@ async function refreshAccessTokenForOrg(
       tokenExpiresAt: token.expiresAt,
     });
     return { accessToken: token.accessToken, instanceUrl: integration.instanceUrl };
+  }
+
+  if (!salesforceCanRefresh(integration)) {
+    await ctx.runMutation(internal.connectionStops.crmStopped, { integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
+    throw new ConvexError("This Salesforce sign-in has run out, and Canon has no Salesforce app here to renew it with. Connect Salesforce again.");
   }
 
   const response = await twinFetch(SF_TOKEN_URL, {
@@ -489,7 +498,9 @@ async function refreshAccessTokenForOrg(
   });
 
   if (!response.ok) {
-    console.error("Salesforce token refresh failed:", await response.text());
+    const body = await response.text();
+    console.error("Salesforce token refresh failed:", body);
+    if (signInRefused(response.status, body)) await ctx.runMutation(internal.connectionStops.crmStopped, { integrationId: integration._id, tokenExpiresAt: integration.tokenExpiresAt });
     throw new ConvexError("Salesforce token refresh failed");
   }
 
@@ -1237,5 +1248,7 @@ async function failSync(ctx: any, syncRunId: Id<"integrationSyncRuns">, orgId: I
   const message = error?.message ?? String(error);
   await ctx.runMutation(internal.salesforce.updateSyncStatus, { orgId, status: "error", error: message });
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status: "error", error: message });
+  // Salesforce refused the token itself: asking for a new one settles whether the sign-in still stands.
+  if (UNAUTHORIZED.test(message)) await refreshAccessTokenForOrg(ctx, orgId).catch(() => {});
   throw error;
 }
