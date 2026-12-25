@@ -1,4 +1,4 @@
-import { isJsonContentType } from "../../../lib/httpOrigin.ts";
+import { isJsonContentType, publicOrigin } from "../../../lib/httpOrigin.ts";
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -33,8 +33,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   if (process.env.CANON_AUTH !== "local") return new Response(null, { status: 404 });
-  if (!isLocalAuthOriginAllowed(request) ||
-      !isJsonContentType(request)) return new Response(null, { status: 403 });
+  // Someone who kept the old address of an install that has moved lands here.
+  if (!isLocalAuthOriginAllowed(request)) return Response.json({ error: `Canon’s address is ${publicOrigin(request)}. Sign in there.` }, { status: 403 });
+  if (!isJsonContentType(request)) return new Response(null, { status: 403 });
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success && !rateLimit(request, "/api/local-auth/invalid", 15)) return Response.json({ error: "Too many attempts. Try again in a minute." }, { status: 429 });
   if (!parsed.success) return Response.json({ error: "Check what you entered. An email must be complete, and a new password needs at least 12 characters." }, { status: 400 });

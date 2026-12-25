@@ -21,16 +21,35 @@ set -eu
 
 repo=https://github.com/fullstackgtm/canon.git
 registry=ghcr.io/fullstackgtm/canon
-dir=canon port=3000 domain='' release='' image=''
+dir=canon port=3000 domain='' release='' image='' print_https=''
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }
   case "$1" in
     --dir) dir=$2 ;; --port) port=$2 ;; --domain) domain=$2 ;;
     --release) release=$2 ;; --image) image=$2 ;; --repo) repo=$2 ;;
+    --print-https-setup) print_https=$2 ;;
     *) echo "Unknown option $1. Read the top of this script for its options." >&2; exit 2 ;;
   esac
   shift 2
 done
+# The Compose file that puts Caddy in front of Canon. scripts/selfhost/address.sh gets it from here too.
+https_setup() {
+  cat <<EOF
+# Written by scripts/selfhost/install.sh: Caddy serves https://$1 and renews its certificate.
+services:
+  caddy:
+    image: caddy:2.10@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
+    command: caddy reverse-proxy --from $1 --to canoncrm:3000
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: [caddy_data:/data, caddy_config:/config]
+    depends_on: [canoncrm]
+    restart: unless-stopped
+volumes:
+  caddy_data:
+  caddy_config:
+EOF
+}
+[ -z "$print_https" ] || { https_setup "$print_https"; exit; }
 fail() { echo "Stopped: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 
@@ -51,7 +70,7 @@ memory=$(docker info --format '{{.MemTotal}}')
 # A machine sold as 2 GB reports a little less. Canon idles at about 1.25 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
-[ ! -e "$dir" ] || fail "$dir already exists. To update an install, run sh scripts/selfhost/update.sh in it, or see docs/updating.md. To start again, pass another --dir."
+[ ! -e "$dir" ] || fail "$dir already exists. In it, sh scripts/selfhost/update.sh updates that install, and sh scripts/selfhost/address.sh gives it another address. To start again, pass another --dir."
 [ -z "${COMPOSE_PROJECT_NAME+x}${COMPOSE_FILE+x}${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}${CANON_IMAGE+x}" ] ||
   fail "Unset COMPOSE_PROJECT_NAME, COMPOSE_FILE, COMPOSE_ENV_FILES, COMPOSE_DISABLE_ENV_FILE and CANON_IMAGE so Compose uses this install's project and verified image."
 if [ -n "$domain" ]; then
@@ -91,22 +110,7 @@ image=${image:-$registry:${release#release/}}
 step "Writing $dir/.env"
 umask 077
 printf 'COMPOSE_PROJECT_NAME=%s\nCANON_IMAGE=%s\nFRONTEND_PORT=%s\nSITE_URL=%s\n' "$COMPOSE_PROJECT_NAME" "$image" "$port" "$site" > .env
-if [ -n "$domain" ]; then
-  cat > docker-compose.override.yml <<EOF
-# Written by scripts/selfhost/install.sh: Caddy serves https://$domain and renews its certificate.
-services:
-  caddy:
-    image: caddy:2.10@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
-    command: caddy reverse-proxy --from $domain --to canoncrm:3000
-    ports: ["80:80", "443:443", "443:443/udp"]
-    volumes: [caddy_data:/data, caddy_config:/config]
-    depends_on: [canoncrm]
-    restart: unless-stopped
-volumes:
-  caddy_data:
-  caddy_config:
-EOF
-fi
+[ -z "$domain" ] || https_setup "$domain" > docker-compose.override.yml
 
 report_storage_limit() {
   LC_ALL=C grep -Eiq 'ENOSPC|no space left on device|disk quota exceeded|SQLITE_FULL|database or disk is full' || return 1
@@ -200,8 +204,15 @@ Create the owner: open $site/sign-in and enter this setup code:
 The first person to enter it owns this install. It stops working once the owner exists.
 EOF
 [ -n "$domain" ] || cat <<EOF
-Canon listens on 127.0.0.1 only. From another computer, keep a tunnel open:
+Only this computer can open that address. If it is a server you reach by SSH, keep this open on your own computer:
     ssh -N -L $port:127.0.0.1:$port <this server>
+EOF
+# A release from before address.sh doesn't have it.
+[ -n "$domain" ] || [ ! -f scripts/selfhost/address.sh ] || cat <<EOF
+
+To let a teammate or your phone in, point a domain you own at this server, then:
+    cd "$(pwd)" && sh scripts/selfhost/address.sh crm.example.com
+On a laptop, read "Open Canon to a teammate or your phone" in docs/self-hosting.md first.
 EOF
 cat <<EOF
 

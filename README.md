@@ -11,9 +11,7 @@ Canon can send data to that provider.
 ## Deploy
 
 Use a machine with Docker Compose v2.24 or later, Git, and `ssh-keygen`.
-Download and read the installer before you run it. For HTTPS, add
-`--domain crm.example.com` to `sh install.sh`. Use a domain that points to
-your server.
+Download and read the installer before you run it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/install.sh -o install.sh
@@ -32,8 +30,11 @@ workspace owner.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fullstackgtm/canon)
 
-The [self-hosting guide](docs/self-hosting.md) covers Railway, building from
-source, and your own HTTPS setup. Canon sends no telemetry.
+A new install opens only on the computer it runs on. To let a teammate or your
+phone in, [give it a domain](docs/self-hosting.md#open-canon-to-a-teammate-or-your-phone).
+
+The [self-hosting guide](docs/self-hosting.md) covers Railway and building from
+source. Canon sends no telemetry.
 
 ## Track your first deal
 

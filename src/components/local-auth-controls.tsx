@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { LOCAL_LINK_EVENT, type LocalLink } from "@/lib/localLinks";
+import { OnlyThisComputer } from "./only-this-computer";
 import { ChangePasswordDialog } from "./local-password-forms";
 
 /** Shows an admin the link they just made: an invitation, or a member's new password link. */
@@ -25,9 +26,10 @@ export function LocalLinkDialog() {
   if (!shown) return null;
   const { link, resets } = shown;
   return <Dialog open onOpenChange={(open) => { if (!open) setShown(null); }}>
-    <DialogContent><DialogHeader><DialogTitle>{resets ? `New password link for ${resets}` : "Invite your team member"}</DialogTitle><DialogDescription>{resets
+    <DialogContent><DialogHeader><DialogTitle>{resets ? `New password link for ${resets}` : "Invitation link"}</DialogTitle><DialogDescription>{resets
       ? "Send this link to them privately: whoever opens it chooses the password and signs in as them. It expires in 24 hours and can be used once. Creating another link replaces it. Their current password works until then."
-      : "Share this link with the member. It expires in seven days and can be used once. Creating another link replaces it."}</DialogDescription></DialogHeader>
+      : "Canon doesn’t send this for you: share the link with the member yourself. It expires in seven days and can be used once. Creating another link replaces it."}</DialogDescription></DialogHeader>
+      <OnlyThisComputer />
       <input aria-label={resets ? "New password link" : "Invitation link"} className="w-full border border-input bg-background p-2 text-sm" readOnly value={link} onFocus={(event) => event.currentTarget.select()} />
       <Button onClick={async () => { try { await navigator.clipboard.writeText(link); setCopied(true); } catch { setCopied(false); } }}>{copied ? "Copied" : resets ? "Copy new password link" : "Copy invitation link"}</Button>
     </DialogContent>

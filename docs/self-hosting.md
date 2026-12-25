@@ -65,17 +65,88 @@ Options: `--dir <path>`, `--port <n>` (default 3000), `--release <tag>`, and
 `--domain <host>`. Canon listens on `127.0.0.1` only. On a server without a
 domain, reach it through an SSH tunnel, as in
 [Use a remote server privately through SSH](#use-a-remote-server-privately-through-ssh).
-
-With a domain whose DNS points at the server, and ports 80 and 443 open,
-`sh install.sh --domain crm.example.com` also starts Caddy. Caddy obtains and
-renews the TLS certificate, and Canon is at `https://crm.example.com`. The
-setup code still protects the install before you claim it.
+To let teammates and phones in, now or later, see
+[Open Canon to a teammate or your phone](#open-canon-to-a-teammate-or-your-phone).
+The setup code protects an install with a domain until you claim it.
 
 To check the image's build provenance as well, use the GitHub CLI:
 `gh attestation verify oci://ghcr.io/fullstackgtm/canon:<date> --repo fullstackgtm/canon`.
 
 The directory the installer makes is an ordinary checkout of the release. Every
 command in the rest of this guide works in it.
+
+## Open Canon to a teammate or your phone
+
+A new install answers at `http://localhost:3000`, which opens only on the
+computer it runs on. An invitation link made there opens nowhere else. To let
+other people and devices in, give Canon an address of its own.
+
+You need:
+
+- A server with a public address that stays on, such as a small one from a cloud
+  provider, with Canon installed on it. On a laptop, read
+  [From a laptop or an office computer](#from-a-laptop-or-an-office-computer).
+- A domain you own. Add a DNS record of type A for the name you want, such as
+  `crm.example.com`, with the server's public IPv4 address. Add an AAAA record
+  only if the server also has a public IPv6 address.
+- TCP ports 80 and 443 open to the internet in your provider's firewall, and
+  no other web server using them on that machine. If you set up Caddy there
+  yourself from an older version of this guide, stop it first with
+  `sudo systemctl disable --now caddy`.
+
+Then run this in the install directory:
+
+```sh
+sh scripts/selfhost/address.sh crm.example.com
+```
+
+It checks Docker, the domain and the two ports, then starts Caddy and waits for a
+certificate. Only then does it restart Canon at the new address. If something is
+missing, it says what, and Canon keeps its old address. Then open the address on
+your phone: only another device can show that it opens from outside. Caddy renews the
+certificate by itself. `sh install.sh --domain crm.example.com` sets up the same
+thing on a new install. If your install has no `scripts/selfhost/address.sh`,
+[update it](updating.md#update-with-one-command) first.
+
+What stays: records, files, logins, and the tokens of paired agents. Later updates
+and restores keep the address too. What changes:
+
+- Everyone signs in once more, with the email and password they have. After that,
+  signing in works at the new address only.
+- Make invitation and password links that nobody has opened yet again, in
+  **Settings > Team**.
+- Agents on other computers use `https://crm.example.com/mcp` with the token they
+  have. An agent on the server itself can keep `http://localhost:3000/mcp`. The
+  `canon` command keeps a login for each address, so
+  [log in once more](#pair-from-a-private-terminal).
+- If you connected HubSpot, Salesforce, Stripe, GitHub or Google sign-in with an
+  app of your own, change the callback address in that app. Existing connections keep working
+  until you connect again.
+
+To go back to one computer, run `sh scripts/selfhost/address.sh localhost`.
+
+### From a laptop or an office computer
+
+Canon doesn't support opening an install on a laptop or an office computer to other
+devices. Such a computer sleeps, and usually has no public address, so it can't
+get a certificate, and Canon doesn't serve your CRM over a network without one.
+Keep using it there by yourself, or move it to a server with everything in it:
+
+1. On the laptop, [update Canon](updating.md#update-with-one-command). Then, in the
+   install directory, run `node scripts/selfhost/backup.mjs`. It needs Node.js 22.6
+   or newer, and prints where the archive is.
+2. On the server, install Canon with your domain:
+   `sh install.sh --domain crm.example.com`. Don't create an owner there.
+3. Copy the archive to the server. It holds everything Canon knows, including
+   credentials, so use `scp` and delete the copies you don't need.
+4. In the server's install directory, run
+   `node scripts/selfhost/backup.mjs --restore <archive> --replace`. It needs
+   Node.js too.
+5. Copy `.env.integrations` from the laptop's install directory, if there is one,
+   and run `docker compose up -d`.
+6. Sign in at `https://crm.example.com/sign-in` with the email and password you
+   already have. Stop the laptop's install with `docker compose stop`, so nobody
+   works in the old copy.
 
 ## Render
 
@@ -305,47 +376,6 @@ Open `http://localhost:3000/sign-in`. Run verification against
 your machine, use another free port at both ends, update the server's `.env`,
 and run `docker compose up -d` again. For example, use 4317 in both `.env`
 values and `ssh -N -L 4317:127.0.0.1:4317 <host>`.
-
-### Add HTTPS when a domain points at the server
-
-Use this path only when you already control a domain. Point its DNS A record,
-and AAAA record if used, at this host. Allow inbound TCP ports 80 and 443.
-Keep Canon's port bound to `127.0.0.1`. First create the owner through the SSH
-tunnel, then change `.env` on the server:
-
-```dotenv
-FRONTEND_PORT=3000
-SITE_URL=https://crm.example.com
-```
-
-Run `docker compose up -d` to apply the origin change. Install Caddy on the
-host using your distribution's package manager. For Debian or Ubuntu with the
-Caddy package available:
-
-```sh
-sudo apt-get install -y caddy
-```
-
-Add this site to `/etc/caddy/Caddyfile`. Preserve any existing sites:
-
-```caddyfile
-crm.example.com {
-    reverse_proxy 127.0.0.1:3000
-}
-```
-
-Validate and reload:
-
-```sh
-sudo caddy validate --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
-```
-
-Caddy obtains and renews a TLS certificate automatically when DNS and network
-access are ready. It forwards WebSocket upgrades as well as HTTP. No Caddy
-account or certificate credential is required. Use `https://crm.example.com`
-for access and verification after the change. If HTTPS fails, inspect
-`sudo journalctl -u caddy --no-pager -n 100` and check DNS and ports 80 and 443.
 
 ## Verify any installation
 

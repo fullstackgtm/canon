@@ -8,6 +8,11 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- Give an install a domain with one command, `sh scripts/selfhost/address.sh
+  crm.example.com`, so teammates and phones can open it over https. Records and
+  logins stay. If a check fails, Canon keeps its old address.
+- An invitation or password link made on an install at localhost says that
+  it opens only on that computer, and what to do about it.
 - Update with one command, `sh scripts/selfhost/update.sh`. It backs up your
   data first, and puts the old version and data back if the new one doesn't
   start. `--go-back` undoes the last update.

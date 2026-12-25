@@ -187,3 +187,89 @@ else await directoryVolume(${JSON.stringify(join(host, "volume"))}, null).extrac
     rmSync(host, { recursive: true, force: true });
   }
 });
+
+// Docker as address.sh uses it. `answer` is what Caddy says for Canon: nothing until there is a certificate.
+const ADDRESS_DOCKER = `#!/bin/sh
+case "$*" in
+  info*|"rm -f "*|"compose pull "*|"volume rm old") ;;
+  "volume ls "*) echo old ;;
+  "compose version --short") echo v2.30.1 ;;
+  "compose ps "*) echo container ;;
+  "compose rm "*) rm -f "$HOST/caddy" ;;
+  "compose up "*caddy)
+    # Before Canon moves, only 443 may be open: a certificate got through 80 doesn't show that people can get in.
+    if grep -q 80:80 docker-compose.override.yml; then exit 98; fi
+    echo up > "$HOST/caddy" ;;
+  "compose up "*)
+    sed -n 's/^SITE_URL=//p' .env > "$HOST/serves"
+    [ ! -f docker-compose.override.yml ] || echo up > "$HOST/caddy"
+    if [ -e "$HOST/cut" ]; then rm "$HOST/cut"; kill -9 "$(cat .canon/update.lock.*)"; fi ;;
+  "compose logs "*) echo '{"msg":"will retry"}' ;;
+  "compose exec "*) cat "$HOST/answer" ;;
+  "run "*" -e "*) echo "public 203.0.113.10" ;;
+  "run "*) ;;
+  *Config.Image*) echo canon:made-up ;;
+  *Config.Labels*) echo canon-made-up ;;
+  *RestartCount*State*|*State*RestartCount*) echo "running 0 healthy" ;;
+  *RestartCount*) echo 0 ;;
+  *State.Health*) echo "running healthy" ;;
+  *) echo "unexpected docker $*" >&2; exit 99 ;;
+esac
+`;
+
+test("a change of address keeps the old one when there is no certificate or the machine stops part way", () => {
+  const host = realpathSync(mkdtempSync(join(tmpdir(), "selfhost-address-test-")));
+  try {
+    const put = (path: string, text: string) => writeFileSync(join(host, path), text);
+    const file = (path: string) => readFileSync(join(host, path), "utf8");
+    for (const dir of ["bin", "install/.git", "install/scripts/selfhost"]) mkdirSync(join(host, dir), { recursive: true });
+    writeFileSync(join(host, "bin/docker"), ADDRESS_DOCKER, { mode: 0o700 });
+    for (const name of ["address.sh", "update.sh", "install.sh"]) put(`install/scripts/selfhost/${name}`, readFileSync(`scripts/selfhost/${name}`, "utf8"));
+    put("install/docker-compose.yml", "services: {}\n");
+    const env = (site: string) => `CANON_IMAGE=canon:made-up\nFRONTEND_PORT=3100\nSITE_URL=${site}\nCANON_SETUP_CODE=mine\n`;
+    const [local, domain] = ["http://localhost:3100", "https://crm.example.com"];
+    put("install/.env", env(local));
+    const move = (to: string) => {
+      const { SITE_URL: _site, FRONTEND_PORT: _port, ...rest } = process.env;
+      const run = spawnSync("/bin/sh", ["scripts/selfhost/address.sh", to], { cwd: join(host, "install"), encoding: "utf8", env: { ...rest, PATH: `${join(host, "bin")}:${process.env.PATH}`, HOST: host } });
+      return { ...run, said: run.stdout + run.stderr };
+    };
+    const at = (site: string, caddy: boolean) => {
+      assert.equal(file("install/.env"), env(site));
+      assert.deepEqual([existsSync(join(host, "install/docker-compose.override.yml")), existsSync(join(host, "caddy")), existsSync(join(host, "install/.canon/address-state"))], [caddy, caddy, false]);
+      if (caddy) assert.match(file("install/docker-compose.override.yml"), /80:80/);
+    };
+
+    put("answer", "");
+    let run = move("crm.example.com");
+    assert.equal(run.status, 1, run.said);
+    at(local, false);
+
+    put("answer", "400");
+    put("cut", "");
+    assert.equal(move("crm.example.com").signal, "SIGKILL");
+    assert.equal(file("install/.env"), env(domain));
+    put("answer", "");
+    run = move("crm.example.com");
+    assert.equal(run.status, 1, run.said);
+    at(local, false);
+    assert.equal(file("serves").trim(), local);
+
+    put("answer", "400");
+    run = move("crm.example.com");
+    assert.equal(run.status, 0, run.said);
+    at(domain, true);
+
+    put("cut", "");
+    assert.equal(move("localhost").signal, "SIGKILL");
+    run = move("crm.example.com");
+    assert.equal(run.status, 0, run.said);
+    at(domain, true);
+
+    run = move("localhost");
+    assert.equal(run.status, 0, run.said);
+    at(local, false);
+  } finally {
+    rmSync(host, { recursive: true, force: true });
+  }
+});

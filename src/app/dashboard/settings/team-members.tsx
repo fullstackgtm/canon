@@ -79,12 +79,12 @@ export function InviteRowButton({ member }: { member: { _id: Id<"users">; email:
   const { busy, session, run } = useViewerTask();
   if (!invite) return null;
   return (
-    <button type="button" className="text-xs text-primary hover:underline disabled:opacity-50" disabled={busy}
+    <button type="button" className="whitespace-nowrap text-xs text-primary hover:underline disabled:opacity-50" disabled={busy}
       onClick={() => void run((client) => invite(client, member._id), (link) => {
         showInvite(link);
         void viewerToast(session).success(CONVEX_AUTH ? `Invitation enabled for ${member.email}. Ask them to sign in here with Google or an emailed code.` : LOCAL_AUTH ? "Invitation link ready" : `Invite sent to ${member.email}`);
       })}>
-      {busy ? "Sending…" : member.invitedAt ? "Resend invite" : "Invite"}
+      {LOCAL_AUTH ? (busy ? "Making link…" : member.invitedAt ? "New invitation link" : "Invitation link") : busy ? "Sending…" : member.invitedAt ? "Resend invite" : "Invite"}
     </button>
   );
 }
@@ -102,7 +102,7 @@ export function loginOf(member: { clerkUserId: string; lastLoginAt?: number; inv
     label: member.clerkUserId.startsWith("member:") ? "No login" : "CRM owner",
     hint: "Invites are not available in this sign-in mode yet. They sign in as this member with Google or an emailed code, using this same email address. If this install offers password sign-in only, they cannot sign in yet.",
   };
-  if (awaitsLogin(member.clerkUserId) && member.invitedAt) return { label: "Invited", hint: `Invite sent ${new Date(member.invitedAt).toLocaleDateString()}; they sign in as this member when they accept.` };
+  if (awaitsLogin(member.clerkUserId) && member.invitedAt) return { label: "Invited", hint: `${LOCAL_AUTH ? "Invitation link made" : "Invite sent"} ${new Date(member.invitedAt).toLocaleDateString()}; they sign in as this member when they accept.` };
   if (member.clerkUserId.startsWith("member:")) return { label: "No login", hint: "Added in Canon. An invite to this email lets them sign in as this member." };
   if (/^(hubspot|salesforce):/.test(member.clerkUserId)) return { label: "CRM owner", hint: "Synced from the CRM as a deal owner. An invite lets them sign in." };
   return { label: "Signs in", hint: member.lastLoginAt ? `Last signed in ${new Date(member.lastLoginAt).toLocaleDateString()}` : "Has a login" };
@@ -139,7 +139,7 @@ export function NewMemberDialog({ roles, managers, onClose }: {
       showInvite(result.link);
       const toast = viewerToast(session);
       if ("error" in result) void toast.error(`${form.name.trim()} added, but the invite failed: ${result.error}`);
-      else void toast.success(form.name.trim() + (result.invited ? " added and invited" : " added"));
+      else void toast.success(form.name.trim() + (!result.invited ? " added" : result.link ? " added. Share their invitation link with them." : " added and invited"));
       onClose();
     });
   }
@@ -171,7 +171,7 @@ export function NewMemberDialog({ roles, managers, onClose }: {
           </label>
           <DialogFooter>
             <button type="button" className={btn} onClick={onClose} disabled={busy}>Cancel</button>
-            <button type="submit" className={primary} disabled={busy || !ready}>{busy ? "Adding…" : invite && sendInvite ? "Add and invite" : "Add member"}</button>
+            <button type="submit" className={primary} disabled={busy || !ready}>{busy ? "Adding…" : invite && sendInvite ? (LOCAL_AUTH ? "Add and make link" : "Add and invite") : "Add member"}</button>
           </DialogFooter>
         </form>
         {askingAdmin && (

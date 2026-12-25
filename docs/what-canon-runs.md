@@ -63,7 +63,10 @@ the release verification key in `.canon/release-signers`.
 
 The [installer](../scripts/selfhost/install.sh) fetches source from GitHub,
 verifies the release tag, and pulls the image from `ghcr.io`. The `--domain`
-option also pulls Caddy from Docker Hub.
+option also pulls Caddy from Docker Hub, and so does
+[`address.sh`](../scripts/selfhost/address.sh), which gives an existing install a
+domain. Caddy then gets certificates from Let's Encrypt or ZeroSSL, which publish
+the domain's name in the public certificate logs.
 [Updates](updating.md) happen only when you run
 [`update.sh`](../scripts/selfhost/update.sh), which contacts the same two hosts.
 `npm run selfhost:releases` fetches tags.
