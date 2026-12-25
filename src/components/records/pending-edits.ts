@@ -18,9 +18,10 @@ import { RETIRE_AFTER_MS } from "./board-pending.ts";
  * the version it started from. `at` is when it was added (`performance.now()`), `due` when the page next reads the
  * record again if nothing has shown it. `byValue` marks a confirmed edit whose save moved no version (the register
  * alone took it on a worked record, or a lookup answered a value the record already held): a row at that version
- * proves nothing, so only its values, or a newer write, show it.
+ * proves nothing, so only its values, or a newer write, show it. `key` names one save (record-edits.ts): several of a
+ * record can be in flight, each is laid over the ones before it, and an answer settles only its own.
  */
-export type PendingEdit = Timed & { id: string; values: Readonly<Record<string, unknown>>; version: number; byValue?: true; tag?: string };
+export type PendingEdit = Timed & { id: string; values: Readonly<Record<string, unknown>>; version: number; byValue?: true; tag?: string; key?: string };
 
 /**
  * Anything a page holds before its reads show it (an edit, a link change, a merge): added at `at`, read again at `due`,
@@ -46,16 +47,19 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
  * answer out of order never let the older hide the newer, and a save's answer replaces the edit it started in flight.
  * An edit left with no field is dropped. A confirmed edit is first due PENDING_EDIT_MS after it is added; one in flight
  * waits for its answer. `from` is the version the row showed when the save started: a confirmed edit that answers at or
- * below it moved no version, so it is kept `byValue`.
+ * below it moved no version, so it is kept `byValue`. An edit in flight leaves every other one as it is, and only
+ * its own answer (`key`) takes it off: the value an earlier save confirms never covers one typed after it.
  */
 export function addPending(edits: readonly PendingEdit[], edit: Omit<PendingEdit, "due" | "byValue"> & { due?: number; from?: number }): PendingEdit[] {
   const { from, ...given } = edit;
   const byValue = !given.inFlight && from !== undefined && given.version > 0 && given.version <= from;
   const next: PendingEdit = { ...given, due: given.due ?? given.at + (given.inFlight ? PENDING_MAX_MS : PENDING_EDIT_MS), ...(byValue ? { byValue: true as const } : {}) };
-  const newer = edits.filter((e) => e.id === next.id && e.version > next.version);
+  if (next.inFlight) return [...edits, next];
+  const others = edits.filter((e) => !(e.id === next.id && e.inFlight && e.key === next.key));
+  const newer = others.filter((e) => e.id === next.id && !e.inFlight && e.version > next.version);
   const kept = Object.fromEntries(Object.entries(next.values).filter(([field]) => !newer.some((e) => Object.hasOwn(e.values, field))));
-  const rest = edits.flatMap((e) => {
-    if (e.id !== next.id || e.version > next.version) return [e];
+  const rest = others.flatMap((e) => {
+    if (e.id !== next.id || e.inFlight || e.version > next.version) return [e];
     const values = Object.fromEntries(Object.entries(e.values).filter(([field]) => !Object.hasOwn(kept, field)));
     return Object.keys(values).length ? [{ ...e, values }] : [];
   });
@@ -110,13 +114,14 @@ export function afterReadOf<T extends Timed>(items: readonly T[], shown: (item: 
 }
 
 /**
- * `row` with its still-pending edits laid over, oldest first, at the newest version they saved, so the next edit
- * starts from it. `titleField` names the field that titles the record (a company's name, a person's full name), so
+ * `row` with its still-pending edits laid over, oldest first and those in flight last, at the newest version they
+ * saved, so the next edit starts from it. `titleField` names the field that titles the record (a company's name, a person's full name), so
  * the title follows an edit of it. The same row when none applies.
  */
 export function withPending<R extends ShownRow & { title?: string }>(row: R, id: string, edits: readonly PendingEdit[], titleField?: string): R {
-  const mine = edits.filter((e) => e.id === id && !shows(row, e));
-  if (!mine.length) return row;
+  const left = edits.filter((e) => e.id === id && !shows(row, e));
+  if (!left.length) return row;
+  const mine = [...left.filter((e) => !e.inFlight), ...left.filter((e) => e.inFlight)];
   const values = Object.assign({}, row.values, ...mine.map((e) => e.values)) as R["values"];
   const titled = titleField !== undefined && mine.some((e) => Object.hasOwn(e.values, titleField));
   return { ...row, version: Math.max(row.version, ...mine.map((e) => e.version)), values, ...(titled ? { title: String(values[titleField!] ?? "") } : {}) };
@@ -136,17 +141,17 @@ export function withPendingFlat<R extends { id: string; ledgerVersion?: number }
  * page hands it over `inFlight` when the save starts, at the version it started from, then confirms it with the version
  * the save answered, or hands it back `withdrawn` when the save failed.
  */
-export type SavedEdit = { object: string; id: string; values: Readonly<Record<string, unknown>>; version: number; inFlight?: true; withdrawn?: true; stream?: string; tag?: string };
+export type SavedEdit = { object: string; id: string; values: Readonly<Record<string, unknown>>; version: number; inFlight?: true; withdrawn?: true; stream?: string; tag?: string; key?: string };
 
 /** Records an undo brought back (a merge's losers), for a list that held them off when the merge answered. */
 export type Restored = { object: string; ids: readonly string[] };
 /** What a merge or its undo moved, for the list under a quick view: records it took off (`removed`) or brought back. */
 export type Moved = { removed?: Restored; restored?: Restored };
 
-/** The version the in-flight hand-off of `e`'s fields started from, when the list still holds one. */
+/** The version the in-flight hand-off of `e` started from, when the list still holds it. */
 function startedFrom(edits: readonly PendingEdit[], e: SavedEdit): { from?: number } {
-  const started = edits.filter((p) => p.id === e.id && p.inFlight && Object.keys(e.values).some((field) => Object.hasOwn(p.values, field)));
-  return started.length ? { from: Math.max(...started.map((p) => p.version)) } : {};
+  const started = edits.find((p) => p.id === e.id && p.inFlight && p.key === e.key);
+  return started ? { from: started.version } : {};
 }
 
 /**
@@ -155,12 +160,8 @@ function startedFrom(edits: readonly PendingEdit[], e: SavedEdit): { from?: numb
  */
 export function takeSaved(edits: readonly PendingEdit[], saved: readonly SavedEdit[], object: string, at: number): PendingEdit[] {
   return saved.filter((e) => e.object === object).reduce<PendingEdit[]>((all, e) => (e.withdrawn
-    ? all.flatMap((p) => {
-      if (p.id !== e.id || !p.inFlight || p.version !== e.version) return [p];
-      const values = Object.fromEntries(Object.entries(p.values).filter(([field, value]) => !(Object.hasOwn(e.values, field) && same(e.values[field], value))));
-      return Object.keys(values).length ? [{ ...p, values }] : [];
-    })
-    : addPending(all, { id: e.id, values: e.values, version: e.version, at, ...(e.inFlight ? { inFlight: true as const } : startedFrom(all, e)) })), [...edits]);
+    ? all.filter((p) => !(p.id === e.id && p.inFlight && p.key === e.key))
+    : addPending(all, { id: e.id, values: e.values, version: e.version, at, ...(e.key !== undefined ? { key: e.key } : {}), ...(e.inFlight ? { inFlight: true as const } : startedFrom(all, e)) })), [...edits]);
 }
 
 /**

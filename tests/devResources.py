@@ -81,6 +81,46 @@ def legacy():
     assert result.returncode == 0
 
 
+def boat_secrets():
+    """Nothing that looks like a key may leave this machine, whichever command asks (scripts/dev/boat-files.py)."""
+    listing = RUNNER.with_name("boat-files.py")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        git = ["git", "-c", "user.email=t@example.com", "-c", "user.name=t"]
+
+        def sent():
+            result = subprocess.run([sys.executable, str(listing)], cwd=root, capture_output=True)
+            return result.returncode, sorted(filter(None, result.stdout.decode().split("\0"))), result.stderr.decode()
+
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / ".gitignore").write_text("ignored\n")
+        for name in ("app.ts", "ignored", ".env.local", ".env.example"):
+            (root / name).write_text("ordinary")
+        subprocess.run(["git", "add", "app.ts", ".gitignore"], cwd=root, check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], cwd=root, check=True)
+        assert sent()[:2] == (0, [".env.example", ".gitignore", "app.ts"])
+        (root / "credentials.json").write_text("{}")
+        code, files, said = sent()
+        assert code == 1 and not files and "credentials.json" in said
+        (root / "credentials.json").unlink()
+        key = "sk_" + "live_" + "a1" * 12
+        (root / "app.ts").write_text(f"const key = '{key}'")
+        code, files, said = sent()
+        assert code == 1 and not files and "app.ts" in said and key not in said
+        # Committing it does not make it safe to send. Being on main does, and so does a source file that is only about keys.
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, check=True)
+        subprocess.run([*git, "commit", "-qam", "x"], cwd=root, check=True)
+        assert sent()[0] == 1
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, check=True)
+        (root / "credentials.ts").write_text("ordinary")
+        with (root / "app.ts").open("a") as file:
+            file.write("\n// edited")
+        assert sent()[0] == 0
+        (root / "drive.mjs").symlink_to(root / "app.ts")
+        check = [sys.executable, str(listing), "--check", str(root / "drive.mjs")]
+        assert subprocess.run(check, cwd=root, capture_output=True).returncode == 1
+
+
 def boat_checks():
     runner = runpy.run_path(str(RUNNER))
     eligible = runner["offloadable"]
@@ -126,6 +166,9 @@ def boat_checks():
             result = check(kind, *command)
             assert result.returncode == 0 and result.stdout.startswith("remote "), result
             assert "ignoring CANONCRM_OFFLOAD=local" in result.stderr
+        app = lambda *command: subprocess.run([sys.executable, str(RUNNER), "boat", "--", *command], cwd=root, env=env, capture_output=True, text=True)
+        assert app("bash", "scripts/dev/boat-app.sh", "shot", "/x").stdout == "remote --pull .devstack/boat -- bash scripts/dev/boat-app.sh shot /x\n"
+        assert app("bash", "-c", "true").returncode == 2, "only the demo app's own script"
         assert check("check", *typecheck, "--pi-runtime").stdout.startswith("remote ")
         assert check("check", *typecheck, "--local-reason=stack").returncode == 2
         assert check("check", *typecheck, "--unknown").returncode == 2
@@ -553,6 +596,7 @@ if __name__ == "__main__":
             raise SystemExit(143)
         signal.signal(signal.SIGTERM, cancel)
         started = time.monotonic()
+        boat_secrets()
         boat_checks()
         suite()
         print(f"resource runner integration duration {time.monotonic() - started:.3f}s")

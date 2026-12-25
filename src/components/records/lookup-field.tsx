@@ -15,7 +15,7 @@ export { recordHref } from "./record-target";
 import type { FunctionArgs } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { SearchHit } from "../../../convex/lib/objects/listSpec";
-import type { CellValue, FieldDescription } from "./fields";
+import { FieldSaveNote, useFieldSave, type CellValue, type FieldDescription, type FieldSave } from "./fields";
 
 export type ListedObject = FunctionArgs<typeof api.objects.list>["object"];
 export type PickedRecord = { id: string; title: string; domain?: string };
@@ -269,39 +269,45 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
   value: CellValue | undefined;
   version: number;
   readOnly: boolean;
-  onSave: (next: string | null, expectedVersion: number) => Promise<boolean>;
+  /** Saves the value, which the caller shows from the call until the save is refused. */
+  onSave: (next: string | null, expectedVersion: number) => Promise<FieldSave>;
 }) {
-  const session = useViewerSession();
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // The record picked last, whose title is known before a read of it.
+  const [picked, setPicked] = useState<PickedRecord | null>(null);
+  const saves = useFieldSave(field.fieldId, onSave);
   // The version the person saw when they began: a change someone else saved while the picker was open is a conflict.
   const startedAt = useRef(version);
   if (!("lookupTo" in field)) return null;
   const object = field.lookupTo as ListedObject;
   const id = typeof value === "string" && value ? value : null;
 
-  async function save(next: string | null, expected: number) {
-    setSaving(true);
-    const ok = await onSave(next, expected).finally(() => { if (session.isActive()) setSaving(false); });
-    if (session.isActive() && ok) setEditing(false);
+  const start = () => { startedAt.current = version; setEditing(true); };
+  function pick(p: PickedRecord) {
+    setPicked(p);
+    setEditing(false);
+    if (p.id !== id) void saves.commit(p.id, startedAt.current);
   }
 
   if (editing && !readOnly) {
     return (
       <div data-field-editor className="contents" onKeyDown={(event) => { if (event.key === "Escape" && !(event.target as HTMLElement).closest("[data-add-screen]")) setEditing(false); }}>
-        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus allowAdd onCancel={() => setEditing(false)} onPick={(p) => void save(p.id, startedAt.current)} />
+        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus allowAdd onCancel={() => setEditing(false)} onPick={pick} />
       </div>
     );
   }
   return (
-    <div className="flex items-center gap-3">
-      {id ? <LookupLink object={object} id={id} /> : <span className="px-2 py-1 record-value text-muted-foreground">—</span>}
-      {!readOnly && (
-        <>
-          <button type="button" disabled={saving} onClick={() => { startedAt.current = version; setEditing(true); }} className={linkBtn}>{id ? "Change" : "Set"}</button>
-          {id && <button type="button" disabled={saving} onClick={() => void save(null, version)} className={linkBtn}>Clear</button>}
-        </>
-      )}
-    </div>
+    <>
+      <div className="flex items-center gap-3">
+        {id ? <LookupLink object={object} id={id} title={picked?.id === id ? picked.title : undefined} /> : <span className="px-2 py-1 record-value text-muted-foreground">—</span>}
+        {!readOnly && (
+          <>
+            <button type="button" onClick={start} className={linkBtn}>{id ? "Change" : "Set"}</button>
+            {id && <button type="button" onClick={() => void saves.commit(null, version)} className={linkBtn}>Clear</button>}
+          </>
+        )}
+      </div>
+      {!readOnly && <FieldSaveNote save={saves} onEditAgain={start} />}
+    </>
   );
 }
