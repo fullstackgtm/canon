@@ -10,7 +10,7 @@ import { hiddenFields, may } from "./lib/access";
 import { phoneHref } from "./lib/dialer/telnyx";
 import { meetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
-import { touchesFromLog, type Touch } from "./lib/plays/model";
+import { reachedNobody, touchesFromLog, type Touch } from "./lib/plays/model";
 import type { ContactRule } from "./lib/contactRules";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
 import { asListError } from "./objects";
@@ -27,9 +27,6 @@ const HISTORY_DAYS = 365;
 const DAY = 86_400_000;
 /** Pages one link's calls or meetings are read for, so a busy record can't hide when a quiet one was last contacted. */
 const PAGES = 10;
-
-/** A call or meeting that ended so spoke with nobody: whoever it was for still waits. A call shows as a try; a meeting that did not happen as nothing. */
-const NOT_REACHED = new Set(["no_answer", "busy", "wrong_number", "no_show", "canceled", "rescheduled", "left_voicemail", "scheduled"]);
 
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 /** A number a person can press to call: "N/A" in a phone column is not one. */
@@ -130,7 +127,8 @@ export async function contactHistory(ctx: ActionCtx, caller: ActionCaller, clien
             continue;
           }
           // A meeting still marked planned is no sign they came. With no outcome, as a CRM's often are, it counts.
-          const missed = NOT_REACHED.has(String(row.values.outcome)) || (read.object === "meeting" && row.values.outcome === "scheduled");
+          // A call that did not reach them shows as a try; a meeting that did not happen as nothing.
+          const missed = reachedNobody(text(row.values.outcome));
           if (!missed && id) reached.add(id);
           if (!missed || read.object === "call") met(missed ? tried : last, id, at, read.object);
         }

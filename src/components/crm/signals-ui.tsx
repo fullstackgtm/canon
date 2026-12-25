@@ -27,6 +27,7 @@ import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../.
 import { LogActivity, optionLabel, type Save } from "./log-activity";
 import { RecordConversations } from "./conversations";
 import type { Restored, StageMove } from "./deal-email";
+import { useAskedToWrite, type Asked } from "./write-to";
 import { EmailExtras, SentEmails, UnconfirmedEmails, useDealEmails } from "./email-extras";
 import { cameBackFromLink } from "./link-mailbox";
 import type { Context, PageSpec } from "../../../recipes";
@@ -394,7 +395,7 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
   const [opened, setOpened] = useRecordDraft(`follow-up:${dealId}-opened`, false);
   const people = useCompanyPeople(opened ? companyId : null);
   // Closing the box only hides it, so the text and files wait there. Linking a mailbox from it comes back to it.
-  const [email, setEmail] = useState<{ open: boolean; n: number; restored?: Restored } | null>(() => (cameBackFromLink() ? { open: true, n: 0 } : null));
+  const [email, setEmail] = useState<{ open: boolean; n: number; restored?: Restored; asked?: Asked } | null>(() => (cameBackFromLink() ? { open: true, n: 0 } : null));
   const logs = (kind: "task" | "meeting" | "call", within: PageSpec) => Boolean(permissions?.objects[kind]?.create) && within.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
     (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === kind && !offer.disabled)));
   const controls = [
@@ -406,6 +407,16 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
   const emails = useDealEmails(sections.some((s) => s.component === "timeline" || s.component === "activity" || (s.component === "fieldGrid" && !s.collapsed)) ? undefined : dealId);
   // Writing to a buyer needs sight of the deal, as from the person's page, not the right to edit it.
   const writes = !context.deleted;
+  const box = useRef<HTMLDivElement>(null);
+  const writingTo = useRef<string | null>(null);
+  const onWriting = useCallback((contactId: string | null) => { writingTo.current = contactId; }, []);
+  useAskedToWrite((asked) => {
+    if (asked.dealId !== dealId || !writes || permissions?.preview) return false;
+    // Someone else gets a box of their own: never the text, copies and files meant for the person before.
+    const same = writingTo.current === asked.contactId;
+    setEmail((was) => (was && same ? { ...was, open: true, asked } : { open: true, n: (was?.n ?? 0) + 1, asked }));
+    return true;
+  }, { box: () => box.current });
   if (permissions?.preview || (!controls.length && !writes && !emails?.log.length)) return null;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
@@ -414,7 +425,7 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
           before: writes && <button type="button" aria-expanded={Boolean(email?.open)} className={cn(btn, email?.open && "bg-muted")} data-testid="deal-email-open"
             onClick={() => setEmail((was) => (was ? { ...was, open: !was.open } : { open: true, n: 0 }))}><Mail className="h-3 w-3" /> Email</button> }} />
       {writes && <UnconfirmedEmails dealId={dealId} onAgain={(restored) => setEmail((was) => ({ open: true, n: (was?.n ?? 0) + 1, restored }))} />}
-      {writes && email && <div hidden={!email.open}><DealEmail key={email.n} dealId={dealId} companyId={companyId} stages={stages} restored={email.restored} onClose={() => setEmail(null)} /></div>}
+      {writes && email && <div ref={box} className="scroll-mt-20" hidden={!email.open}><DealEmail key={email.n} dealId={dealId} companyId={companyId} stages={stages} restored={email.restored} asked={email.asked} onWriting={onWriting} onClose={() => setEmail(null)} /></div>}
       {emails && <SentEmails emails={emails} />}
     </div>
   );

@@ -18,6 +18,7 @@ import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { WebsiteFormGoal } from "@/components/crm/website-form";
+import { RegionNotice } from "./region-notice";
 import { StoppedConnections } from "./stopped-connections";
 import { DailyBriefs } from "./daily-briefs";
 import { Today } from "./today";
@@ -63,6 +64,7 @@ export default function HomePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           <StoppedConnections />
+          <RegionNotice />
           <Today key={mine.scope} pages={home ? { deals: hrefOf("deals"), people: hrefOf("people"), accounts: hrefOf("accounts"), tasks: hrefOf("my-work") } : undefined}
             setup={next?.href ? { href: next.href, label: next.label, hint: next.hint } : undefined} onOffer={setOffered} />
           {home && <HomeFindings />}

@@ -82,6 +82,10 @@ export function touchesFromLog(contactId: string | null, log: readonly Observati
 const DID_NOT_HAPPEN = new Set(["no_show", "canceled", "rescheduled"]);
 export const didNotHappen = (outcome: string | null | undefined) => typeof outcome === "string" && DID_NOT_HAPPEN.has(outcome);
 
+/** A call or meeting that ended so spoke with nobody, or was never said to have happened. */
+const NOT_REACHED = new Set(["no_answer", "busy", "wrong_number", "left_voicemail", "scheduled", ...DID_NOT_HAPPEN]);
+export const reachedNobody = (outcome: string | null | undefined) => typeof outcome === "string" && NOT_REACHED.has(outcome);
+
 /** The parts of an activity a touch reads (lib/activities.ts). */
 export type ActivityLike = { kind: string; at: number; subject?: string | null; title?: string; outcome?: string | null; targets?: ReadonlyArray<{ object: string; id: string }> };
 

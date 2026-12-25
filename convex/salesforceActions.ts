@@ -22,6 +22,7 @@ import { writeInBatches } from "./lib/batchWrites";
 import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
+import { currencyRead } from "./lib/region";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
 import type { CrmContact } from "./lib/crmLinks";
@@ -670,6 +671,9 @@ async function syncAllForOrg(
     // The window ends when this sync starts: anything modified after is the next sync's.
     const until = Date.now();
     const baseline = await ctx.runQuery(internal.salesforce.syncBaseline, { orgId });
+    // Before the deals, so their totals are in the workspace's currency from the first sync on.
+    const currency = integration && !currencyRead(integration) ? await connector.organizationCurrency() : undefined;
+    if (integration && currency) await ctx.runMutation(internal.organizations.noteCrmCurrency, { integrationId: integration._id, connectedAt: integration.connectedAt, currency });
     const key = mappingsKey({ mappings: fieldMappings ?? null, opportunityCreatedDate: true, accountType: true });
     const plan = planHubspotSync(baseline.cursors, { hasCounts: Boolean(baseline.counts), mappingsKey: key, now: until });
 

@@ -12,7 +12,6 @@ import { useObjectLabels } from "@/components/records/object-labels";
 import { RecordLink } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
-import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useOptionalQuery } from "@/lib/use-optional-query";
@@ -24,14 +23,11 @@ import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
+import { ANSWER_HASH, LINKEDIN_HASH } from "./write-to";
 
 /** What a listed buyer's row logs. */
 export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
 
-/** Where Answer, and Email on Home, land on the person's page: the message box, open, on the reply if one waits (compose-email.tsx). */
-export const ANSWER_HASH = "#answer";
-/** Where a list sends someone to write on LinkedIn: that box, open. Answer lands there too for someone with no address. */
-export const LINKEDIN_HASH = "#linkedin";
 /** The box for how a list says someone can be written to. */
 export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH } as const;
 

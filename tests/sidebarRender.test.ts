@@ -14,6 +14,7 @@ import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel";
 import * as sessionHooks from "../src/components/shell/viewer-session.ts";
 import * as snapshotHooks from "../src/components/shell/viewer-snapshot.ts";
+import { can } from "../convex/lib/capabilities.ts";
 import { viewerObserver } from "../src/components/shell/viewer-observer.ts";
 import { safeInternalPath } from "../src/lib/safeUrl.ts";
 import type { ViewerSession } from "../src/lib/viewer-session.ts";
@@ -200,6 +201,7 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
     "convex/react": { useConvex: () => activeClient, useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }) },
     "./viewer-session": sessionHooks,
     "./viewer-snapshot": snapshotHooks,
+    "../../../convex/lib/capabilities": { can },
     "./viewer-observer": { viewerObserver },
     "./viewer-toaster": { ViewerToaster },
     "@/lib/safeUrl": { safeInternalPath },

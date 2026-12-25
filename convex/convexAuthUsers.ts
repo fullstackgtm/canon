@@ -5,6 +5,7 @@ import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { createOrganization } from "./lib/orgKeys";
+import { NOBODY_CHOSE } from "./lib/region";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 
@@ -48,7 +49,7 @@ export async function createOrUpdateUser(ctx: MutationCtx, args: UserArgs): Prom
   const key = crypto.randomUUID();
   const orgId = await createOrganization(ctx, {
     clerkOrgId: `convex_${key}`, name: "My workspace", slug: `convex-${key}`,
-    fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
+    fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", regionSource: NOBODY_CHOSE, planTier: "free", createdAt: now, updatedAt: now,
   });
   await seedEnablements(ctx, orgId, now);
   await seedDefaultModules(ctx, orgId);

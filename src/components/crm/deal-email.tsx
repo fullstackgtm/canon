@@ -18,6 +18,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { ComposeEmail } from "./compose-email";
 import { announceDealEmail, fileSize } from "./email-extras";
 import { LogActivity } from "./log-activity";
+import type { Asked } from "./write-to";
 import type { PageAction } from "../../../recipes";
 
 /** An email whose sender said it never went, to write again. */
@@ -41,10 +42,10 @@ function peopleOf(data: DealPeople): Person[] {
  * Write to a buyer from their deal: the same message box as on a person's page (ComposeEmail), with people in copy and
  * PDFs. Once it is out it offers the stage that means a proposal is out, and a day to follow up; both can be left.
  */
-export function DealEmail({ dealId, companyId, stages, restored, onClose }: { dealId: string; companyId?: string | null; stages: StageMove | null; restored?: Restored; onClose: () => void }) {
+export function DealEmail({ dealId, companyId, stages, restored, asked, onWriting, onClose }: { dealId: string; companyId?: string | null; stages: StageMove | null; restored?: Restored; /** The person to write to, as asked for elsewhere on the page. */ asked?: Asked; /** Who the message in the box is to, for the page to know; null while there is none. */ onWriting?: (contactId: string | null) => void; onClose: () => void }) {
   const { session } = useViewerTask();
   const [people, setPeople] = useState<Person[] | "failed">();
-  const [picked, setTo] = useState(restored?.contactId ?? "");
+  const [picked, setTo] = useState(asked?.contactId ?? restored?.contactId ?? "");
   const [cc, setCc] = useState<string[]>(restored?.cc ?? []);
   const [typing, setTyping] = useState("");
   const [files, setFiles] = useState<AttachedFile[]>(restored?.files ?? []);
@@ -57,9 +58,14 @@ export function DealEmail({ dealId, companyId, stages, restored, onClose }: { de
     return () => { live = false; };
   }, [session, dealId, round]);
 
+  // Someone asked for by name is never swapped for another.
+  const to = Array.isArray(people) ? people.find((p) => p.id === picked) ?? (picked && picked === asked?.contactId ? undefined : people.find((p) => p.email) ?? people[0]) : undefined;
+  const writing = sent ? null : to?.id ?? null;
+  useEffect(() => { onWriting?.(writing); return () => onWriting?.(null); }, [onWriting, writing]);
+
   if (people === undefined) return <p className={card} role="status">Loading the people on this deal…</p>;
   if (people === "failed") return <p className={card}>Canon couldn’t load the people on this deal. <button type="button" className="underline" onClick={() => { setPeople(undefined); setRound((n) => n + 1); }}>Try again</button></p>;
-  const to = people.find((p) => p.id === picked) ?? people.find((p) => p.email) ?? people[0];
+  if (!to && people.length) return <p className={card} data-testid="deal-email-elsewhere">They aren’t on this deal or at its company. <RecordLink object="contact" id={picked} className="underline underline-offset-2">Write to them from their own page</RecordLink></p>;
   if (!to) return <p className={card} data-testid="deal-email-nobody">There is nobody to write to yet. {companyId ? "Add a person to this deal, or to its company, and come back here." : "Link the deal to a company, or add a person to it, and come back here."}</p>;
 
   if (sent) return <AfterSending key={round} dealId={dealId} companyId={companyId} sent={sent} stages={stages} onDone={() => { setSent(null); onClose(); }} />;
@@ -77,7 +83,7 @@ export function DealEmail({ dealId, companyId, stages, restored, onClose }: { de
             options={people.map((p) => ({ value: p.id, label: [p.name, p.title, !p.email && "no email address"].filter(Boolean).join(" · ") }))} />
         </div>
       )}
-      <ComposeEmail contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`} start={restored}
+      <ComposeEmail contactId={to.id} name={to.name} accountId={null} email={to.email} mayFillEmail={false} onFound={() => undefined} actions={ACTIONS} ctx={{ "contact.email": Boolean(to.email) }} title={`Email ${to.name}`} start={restored} about={asked?.contactId === to.id ? asked.about : undefined}
         deal={{
           id: dealId, cc: copied.cc ?? [], fileIds: files.map((f) => f.id), held,
           copy: <Copied cc={cc} typing={typing} people={people.filter((p) => p.id !== to.id)} onCc={setCc} onTyping={setTyping} />,

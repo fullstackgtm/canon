@@ -737,7 +737,8 @@ async function importSettings(ctx: MutationCtx, imp: Doc<"workspaceImports">, ro
   if (!org) throw new ConvexError("Workspace not found");
   const { orgId: _drop, slug: _slug, clerkOrgId: _clerk, ...settings } = row;
   void _drop; void _slug; void _clerk;
-  await ctx.db.patch(imp.orgId, settings as never);
+  // A workspace from before Canon kept who chose its currency and time zone had them from its people.
+  await ctx.db.patch(imp.orgId, { regionSource: { currency: "person", timezone: "person" }, ...settings } as never);
   await ctx.db.insert("workspaceImportIds", { orgId: imp.orgId, importId: imp._id, table: "organizations#settings", oldId: imp.sourceWorkspaceId, newId: imp.orgId });
 }
 

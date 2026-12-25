@@ -21,6 +21,7 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { useDealStages } from "./deal-stages";
 import { NewDeal } from "./new-deal";
 import { NotedChanges } from "./noted-changes";
+import { WriteTo } from "./write-to";
 
 type Named = { id: string; name: string };
 /** Who it was with, and the deal it was about when that is known. */
@@ -102,8 +103,8 @@ function useDueTasks({ person, company, deal }: About) {
  * What comes after a call was saved: the follow-ups it may have settled, then the deal, `children` (a follow-up, the
  * next meeting) and what its notes would change, or for a call nobody answered, the day to try again. `onDone` takes it away; nothing here has to be answered.
  */
-export function AfterCall({ outcome, about, targets, noted, children, onDone }: {
-  outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; noted?: { callId: string; day: string }; children: ReactNode; onDone: () => void;
+export function AfterCall({ outcome, about, targets, noted, callId, children, onDone }: {
+  outcome: string | null; about: About; targets: ReadonlyArray<{ object: string; id: string }>; noted?: { callId: string; day: string }; callId?: string; children: ReactNode; onDone: () => void;
 }) {
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
@@ -179,6 +180,7 @@ export function AfterCall({ outcome, about, targets, noted, children, onDone }: 
         );
       })}
       {!missed && !wrong && (person || company || deal) && <DealNext {...about} />}
+      {person && !wrong && !mine.preview && <div><WriteTo person={person} dealId={deal?.id} about={callId} /></div>}
       {!missed && children}
       {noted && <NotedChanges {...noted} />}
     </section>

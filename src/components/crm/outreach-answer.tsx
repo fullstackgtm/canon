@@ -16,7 +16,7 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { SelectField } from "@/components/ui/select";
 import { dayOf } from "@/lib/day-words";
 import { cn } from "@/lib/utils";
-import { ANSWER_HASH } from "./buyer-replies";
+import { ANSWER_HASH } from "./write-to";
 
 /** People shown before "Show all". */
 const FIRST = 20;

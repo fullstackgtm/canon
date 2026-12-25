@@ -18,6 +18,7 @@ import { api } from "../../../../convex/_generated/api";
 import { LoadingRows, StatusBadge } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
 import { currencyOptions } from "@/lib/currencies";
+import { timezoneOptions } from "@/lib/timezones";
 import { SearchableSelectField } from "@/components/ui/searchable-select";
 import { SelectField } from "@/components/ui/select";
 import { currencyCode, formatMoney, moneyDecimals } from "../../../../modules/kernel/text";
@@ -42,27 +43,6 @@ export const MONTHS = [
 const FIELD = "grid content-start gap-1.5 text-sm font-medium";
 /** A text input drawn like the select triggers beside it: same height, border, corners and padding. */
 const TEXT_FIELD = "h-8 w-full border border-border bg-background px-2.5 text-sm font-normal text-foreground outline-none transition-[border-color,box-shadow] hover:border-foreground/30 focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50";
-/** Every IANA zone the browser knows, grouped by region (America, Europe, ...), with the saved one kept if it isn't listed. */
-/** What else a zone answers to in search: its raw IANA id and its long and short names ("Pacific Standard Time", "PST"). */
-function zoneKeywords(zone: string): string[] {
-  // January and July, so a zone answers to its standard and its daylight names (PST and PDT).
-  const names = [Date.UTC(2026, 0, 15), Date.UTC(2026, 6, 15)].flatMap((at) => (["long", "short"] as const).map((timeZoneName) => {
-    try {
-      return new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName }).formatToParts(at).find((p) => p.type === "timeZoneName")?.value;
-    } catch {
-      return undefined;
-    }
-  }));
-  return Array.from(new Set([zone, zone.replace(/_/g, " "), ...names.filter((n): n is string => !!n)]));
-}
-function timezoneOptions(current: string) {
-  const zones: string[] = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
-  const all = zones.includes(current) || !current ? zones : [current, ...zones];
-  const region = (zone: string) => (zone.includes("/") ? zone.slice(0, zone.indexOf("/")) : "Other");
-  return [...all]
-    .sort((a, b) => region(a).localeCompare(region(b)) || a.localeCompare(b))
-    .map((zone) => ({ value: zone, label: zone.replace(/_/g, " ").replace(/\//g, " / "), group: region(zone), keywords: zoneKeywords(zone) }));
-}
 const HIERARCHY_SOURCES = ["hubspot", "salesforce", "csv", "manual"] as const;
 const SYNC_SCHEDULES = ["daily", "weekly", "monthly"] as const;
 
@@ -139,9 +119,9 @@ export function WorkspaceForm() {
 
     setSaving(true);
     try {
-      // Send the domain only when edited, so a stale form never clears one saved since it loaded.
-      const { domain: draftDomain, ...rest } = draft;
-      await updateSettings(draftDomain === saved?.domain ? rest : draft);
+      // Only what was edited: a stale form never undoes a value saved since it loaded, and a time zone or currency
+      // Canon chose does not become this person's choice because they renamed the workspace.
+      await updateSettings(Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== saved?.[key as keyof Draft])));
       toast.success("Settings saved");
     } catch (error: any) {
       toast.error(error?.data ?? error?.message ?? "Failed to save settings");

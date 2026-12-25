@@ -610,6 +610,15 @@ test("late Salesforce pages can retry, with a timeout only on retry attempts", a
   assert.equal(calls, 2);
 });
 
+test("an org with several currencies is in its corporate one", async () => {
+  const connector = createSalesforceConnector({
+    getConnection: () => ({ accessToken: "fake", instanceUrl: "https://fake.salesforce.com" }),
+    fetchImpl: async (input) => (new URL(String(input)).searchParams.get("q")!.includes("FROM CurrencyType")
+      ? Response.json({ records: [{ IsoCode: "eur" }] }) : Response.json([{ errorCode: "INVALID_FIELD" }], { status: 400 })),
+  });
+  assert.equal(await connector.organizationCurrency(), "EUR");
+});
+
 test("deal pages read per-opportunity currency or the single-currency org default", async () => {
   for (const multi of [true, false, undefined]) {
     let describes = 0;
