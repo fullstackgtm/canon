@@ -2,7 +2,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { internalMutation, type MutationCtx } from "./_generated/server";
+import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { requireUser } from "./lib";
 import { createOnce, purgeExpiredKeys } from "./lib/idempotency";
 
@@ -32,6 +32,16 @@ export const claim = internalMutation({
       await ctx.db.patch(row!._id, { result: { attempts: [...pending.attempts, args.attempt] } });
     }
     return binding;
+  },
+});
+
+/** Whether a create with this key was started already: a retry, whose own record is no one else's namesake. */
+export const started = internalQuery({
+  args: { key: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { key }): Promise<boolean> => {
+    const user = await requireUser(ctx);
+    return await ctx.db.query("apiIdempotencyKeys").withIndex("by_orgId_and_userId_and_key", q => q.eq("orgId", user.orgId).eq("userId", user._id).eq("key", key)).unique() !== null;
   },
 });
 

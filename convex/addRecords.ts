@@ -30,9 +30,10 @@ import type { Icp } from "../engine/src/icp";
 import { companyMatches, companyName, peoplePage } from "./lib/providers/treg";
 import { emptySpec, MAX_ICPS, specFromIcp } from "./lib/icps";
 import { icpMarketFilter } from "./lib/icpGap";
-import { may, mayUpsertPeople, narrowsReads, refuseNarrowed, seesEveryRecord } from "./lib/access";
+import { hiddenFields, may, mayUpsertPeople, mayWriteField, narrowsReads, refuseNarrowed, seesEveryRecord } from "./lib/access";
 import { companyRow, previewScore } from "./lib/prospectResearch";
-import type { RecordClient } from "./lib/recordClient";
+import { accountNamesFor, type RecordClient } from "./lib/recordClient";
+import { phoneEndings, phoneSpellings, samePhone } from "./lib/dialer/telnyx";
 import type { SharedCompanyDetail } from "./lib/recordContract";
 import { marketView, sharedProspectIndexConfigured } from "./marketSize";
 import { accessFor } from "./permissions";
@@ -49,7 +50,8 @@ import { fakeModel } from "./lib/modules/ai";
 import { fillStatus, MAX_RUNNING, runningFills } from "./lib/fillRecovery";
 import { isFillJob } from "./lib/jobPhases";
 import { knowsExisting } from "./staging";
-import { FILTERS_MAX, IN_VALUES_MAX } from "./lib/objects/listSpec";
+import { FILTERS_MAX, IN_VALUES_MAX, type ListFilter } from "./lib/objects/listSpec";
+import { nameKey } from "./lib/objects/duplicates";
 import { allValuesOf } from "./lib/objects/registry";
 import type { Asked } from "./lib/stagingValidators";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
@@ -92,7 +94,7 @@ export const context = query({
     }
     const canRun = isManager(user) && !access.preview;
     // Choosing what a search found takes seeing every record (staging.ts reviewedRun).
-    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, mayConnectCrm: !access.preview && await mayConnectCrm(ctx, user), icps, start };
+    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), mayPhone: mayWriteField(access, "contact", "phone"), mayCompany: may(access, "account", "create"), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, mayConnectCrm: !access.preview && await mayConnectCrm(ctx, user), icps, start };
   },
 });
 
@@ -186,15 +188,23 @@ const NAME_LOOKUPS = 25;
 /** Domains one lookup names when neither the CRM nor the shared index knows them: a short entry, not a pasted list. */
 const DOMAIN_NAME_LOOKUPS = 3;
 const NAME_MATCHES = 5;
+/** People one lookup finds by name or number: a form's one person, not a list's. */
+const PERSON_LOOKUPS = 3;
 const REGISTER_BATCH = 100;
 
 type KnownCompany = { domain: string; id?: string; name?: string; industry?: string; country?: string; size?: string; icp?: string };
 /** `emails` holds every address the person has: a match may be on one that isn't their main one. */
-type KnownPerson = { id: string; fullName: string; email?: string; emails: string[]; linkedinUrl?: string };
+type KnownPerson = {
+  id: string; fullName: string; email?: string; emails: string[]; linkedinUrl?: string;
+  /** What tells two people of one name apart, where the caller may see it. */
+  title?: string; company?: string; accountId?: string; phones?: string[];
+};
 export type EntryLookup = {
   /** The companies the CRM or the shared index knows; `id` on the CRM's, `icp` the key of an active ICP whose market it is in. */
   companies: KnownCompany[];
-  names: Array<{ name: string; failed: boolean; matches: Array<{ domain: string; name: string; id?: string }> }>;
+  names: Array<{ name: string; failed: boolean; matches: Array<{ domain: string; name: string; id?: string }>;
+    /** The CRM's companies of that name with no website. */
+    unsited?: Array<{ id: string; name: string }> }>;
   people: KnownPerson[];
   /** False when the caller's role hides records: one with no id may still exist. */
   seesAll: boolean;
@@ -203,33 +213,60 @@ export type EntryLookup = {
 const batches = <T>(values: readonly T[], size: number) => Array.from({ length: Math.ceil(values.length / size) }, (_, i) => values.slice(i * size, (i + 1) * size));
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
 
-async function registerRows(client: RecordClient, orgId: string, object: "account" | "contact", field: string, values: readonly string[], size = REGISTER_BATCH) {
+export async function registerRows(client: RecordClient, orgId: string, object: "account" | "contact", field: string, values: readonly string[], size = REGISTER_BATCH) {
   const pages = await Promise.all(batches([...new Set(values)], size).map((value) =>
     client.listRegister(orgId, object, { filter: [{ field, op: "in", value: [...value] }], limit: 200 })));
   return pages.flatMap((page) => page.rows);
 }
 
 /** The ways a source writes one profile's address. The register compares them as written, so the slug goes in both cases it may have. */
-const profileUrls = (url: string) => {
+export const profileUrls = (url: string) => {
   const slug = /linkedin\.com\/in\/([^/?#\s]+)/i.exec(url)?.[1];
   return slug ? ["https://www.", "https://", "http://www.", "http://", ""].flatMap((prefix) =>
     [...new Set([slug, slug.toLowerCase()])].flatMap((s) => [`${prefix}linkedin.com/in/${s}`, `${prefix}linkedin.com/in/${s}/`])) : [];
 };
 
+/** Everyone with that number. Their first is found however it is written, a further one in the usual spellings (phoneSpellings). */
+export async function peopleAt(client: RecordClient, orgId: string, phone: string, seesMore: boolean) {
+  const endings = phoneEndings(phone);
+  if (!endings.length) return [];
+  const filter: ListFilter[] = [...endings.map((value) => ({ field: "phone", op: "contains" as const, value })), ...(seesMore ? [{ field: "additionalPhones", op: "hasAny" as const, value: phoneSpellings(phone) }] : [])].map((f, i) => ({ ...f, orGroup: i + 1 }));
+  const { rows } = await client.listRegister(orgId, "contact", { filter, limit: 200 });
+  return rows.filter((row) => allValuesOf(row.values.phone, row.values.additionalPhones).some((known) => samePhone(known, phone)));
+}
+
+/** Everyone one of these names starts, or who has one of these numbers. A role that can't see numbers finds nobody by one. */
+async function namesakes(client: RecordClient, orgId: string, names: readonly string[], phones: readonly string[], hidden: readonly string[]) {
+  const find = (filter: ListFilter[]) => client.listRegister(orgId, "contact", { filter, limit: 200 }).then((page) => page.rows);
+  const [named, reached] = await Promise.all([
+    Promise.all(names.slice(0, PERSON_LOOKUPS).map((name) => find([{ field: "fullName", op: "startsWith", value: name }]).then((rows) => rows.slice(0, NAME_MATCHES)))),
+    Promise.all(hidden.includes("phone") ? [] : phones.slice(0, PERSON_LOOKUPS).map((phone) => peopleAt(client, orgId, phone, !hidden.includes("additionalPhones")))),
+  ]);
+  return [...named, ...reached].flat();
+}
+
 /** What the CRM, the shared index and (for a name) CompanyEnrich already know about what the user typed. Nothing is written. */
 export const lookup = action({
-  args: { domains: v.array(v.string()), names: v.array(v.string()), emails: v.array(v.string()), linkedinUrls: v.array(v.string()) },
+  args: { domains: v.array(v.string()), names: v.array(v.string()), emails: v.array(v.string()), linkedinUrls: v.array(v.string()),
+    /** One person's name and number as typed, to find them by. */
+    people: v.optional(v.array(v.string())), phones: v.optional(v.array(v.string())) },
   handler: async (ctx, args): Promise<EntryLookup> => {
     const caller = await requireCaller(ctx, { read: true });
     if (Math.max(args.domains.length, args.emails.length, args.linkedinUrls.length) > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Look up at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} records at a time.`);
-    if (!may(caller.access, "account", "create") && !may(caller.access, "contact", "create")) throw new ConvexError("Your role can't add records.");
+    // Someone who may add nothing can still find who is here, to write down what they said.
+    const adds = may(caller.access, "account", "create") || may(caller.access, "contact", "create");
+    if (!adds && ![args.people, args.phones, args.emails, args.linkedinUrls].some((asked) => asked?.length)) throw new ConvexError("Your role can't add records.");
     const client = callerClient(ctx, caller);
     const nameMeta = { customer: caller.orgId, feature: "add_records_name" };
-    const searchable = await tregSet(ctx, caller.orgId);
+    const searchable = adds && await tregSet(ctx, caller.orgId);
+    const hidden = hiddenFields(caller.access, "contact");
 
     const asked = [...new Set(args.names.map((name) => name.trim()).filter((name) => name && name.length <= 120))].slice(0, NAME_LOOKUPS);
+    // "Acme Ltd" finds the "Acme" the CRM has too.
+    const called = (row: { title: string }, name: string) => row.title.toLowerCase().startsWith(name.toLowerCase()) || nameKey(row.title) === nameKey(name);
+    const starts = [...new Set(asked.flatMap((name) => [name, nameKey(name)].filter(Boolean)))];
     const [named, sourced] = await Promise.all([
-      Promise.all(batches(asked, FILTERS_MAX).map((batch) => client.listRegister(caller.orgId, "account", {
+      Promise.all(batches(starts, FILTERS_MAX).map((batch) => client.listRegister(caller.orgId, "account", {
         filter: nameStartsWithAny(batch), limit: 200,
       }))).then((pages) => pages.flatMap((page) => page.rows)),
       Promise.all(asked.map(async (name) => searchable
@@ -238,17 +275,19 @@ export const lookup = action({
         : null)),
     ]);
     const names = asked.map((name, i) => {
-      const own = named.filter((row) => row.title.toLowerCase().startsWith(name.toLowerCase()))
+      const own = named.filter((row) => called(row, name))
         .flatMap((row) => { const domain = text(row.values.domain); return domain ? [{ domain: normDomain(domain), name: row.title }] : []; });
-      return { name, failed: sourced[i] === null, matches: [...new Map([...(sourced[i] ?? []), ...own].map((m) => [m.domain, m])).values()]
+      const unsited = named.filter((row) => !text(row.values.domain) && called(row, name)).slice(0, NAME_MATCHES).map((row) => ({ id: row.id, name: row.title }));
+      return { name, failed: sourced[i] === null, ...(unsited.length ? { unsited } : {}), matches: [...new Map([...(sourced[i] ?? []), ...own].map((m) => [m.domain, m])).values()]
         .sort((a, b) => Number(own.some((o) => o.domain === b.domain)) - Number(own.some((o) => o.domain === a.domain))).slice(0, NAME_MATCHES) };
     });
 
     const domains = [...new Set([...args.domains, ...names.flatMap((n) => n.matches.map((m) => m.domain))].map(normDomain))];
-    const [accounts, byEmail, byProfile, shared, icps] = await Promise.all([
+    const [accounts, byEmail, byProfile, byPerson, shared, icps] = await Promise.all([
       registerRows(client, caller.orgId, "account", "domain", domains),
       registerRows(client, caller.orgId, "contact", "email", args.emails.map((e) => e.toLowerCase())),
       registerRows(client, caller.orgId, "contact", "linkedinUrl", args.linkedinUrls.flatMap(profileUrls), IN_VALUES_MAX),
+      namesakes(client, caller.orgId, (args.people ?? []).map((n) => n.trim()).filter((n) => n.length > 1 && n.length <= 120), args.phones ?? [], hidden),
       // The index is optional: without it the companies are only the CRM's.
       sharedProspectIndexConfigured() && args.domains.length ? clientFor(ctx).lookupShared(args.domains.map(normDomain)).catch((): SharedCompanyDetail[] => []) : [],
       ctx.runQuery(internal.prospectResearch.context, {}),
@@ -276,11 +315,16 @@ export const lookup = action({
         if (name) companies.set(domain, { domain, name });
       }));
     }
-    const people = new Map([...byEmail, ...byProfile].map((row): [string, KnownPerson] => {
+    // Where each works is for the one person being added; a list only asks who is there.
+    const placed = args.people || args.phones ? [...byEmail, ...byProfile, ...byPerson] : [];
+    const at = placed.length ? await accountNamesFor(client, caller.orgId, placed.map((row) => row.accountId ?? "")) : {};
+    const people = new Map([...byEmail, ...byProfile, ...byPerson].map((row): [string, KnownPerson] => {
       const email = text(row.values.email)?.toLowerCase();
       const linkedinUrl = text(row.values.linkedinUrl);
       const emails = allValuesOf(row.values.email, row.values.additionalEmails).map((e) => e.toLowerCase());
-      return [row.id, { id: row.id, fullName: row.title, emails, ...(email ? { email } : {}), ...(linkedinUrl ? { linkedinUrl } : {}) }];
+      return [row.id, { id: row.id, fullName: row.title, emails, ...(email ? { email } : {}), ...(linkedinUrl ? { linkedinUrl } : {}),
+        ...(text(row.values.title) ? { title: text(row.values.title) } : {}), ...(row.accountId && at[row.accountId] ? { company: at[row.accountId], accountId: row.accountId } : {}),
+        ...(!hidden.includes("phone") ? { phones: allValuesOf(row.values.phone, row.values.additionalPhones) } : {}) }];
     }));
     return {
       companies: [...companies.values()],

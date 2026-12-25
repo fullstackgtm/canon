@@ -31,7 +31,8 @@ import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { AllFieldsLink } from "@/components/records/list-links";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { PhoneLink } from "@/components/records/fields";
-import { AddRecordsDialog, useFillTick, warmAddRecords } from "@/components/crm/add-records-dialog";
+import { openAddPerson } from "@/lib/open-add-person";
+import { useFillTick, warmAddRecords } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { LandedBanner } from "@/components/imports/landed-banner";
@@ -167,7 +168,6 @@ function ContactsView() {
   const cancelRequests = useCallback(() => { requestId.current++; }, []);
   const fillTick = useFillTick();
   const [added, setAdded] = useState(0);
-  const [adding, setAdding] = useState(false);
   const aiFields = useContactAiFields();
   const answers = useContactAnswers(rows?.map((row) => row.id), aiFields);
   const visibleRows = contactTableRows(shownRows ?? [], names, aiFields, answers, {
@@ -338,7 +338,7 @@ function ContactsView() {
     <ViewFrame title={plural} actions={[
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
       { id: "people-ai-field", label: "Add AI column / tag", onClick: () => setFieldOpen(true) },
-      { id: "people-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), onReach: warmAddRecords, primary: true },
+      { id: "people-add", label: `Add ${plural.toLowerCase()}`, onClick: () => openAddPerson(viewer), onReach: warmAddRecords, primary: true },
     ]} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search contacts", value: state.q, onChange: (q) => setState({ q }) },
@@ -360,8 +360,6 @@ function ContactsView() {
       })
     )}>
       {importJob ? <LandedBanner jobId={importJob} object="contact" first={visibleRows[0]} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
-      <AddRecordsDialog open={adding} onOpenChange={setAdding} object="contact" onAdded={() => setAdded((n) => n + 1)} />
-
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
       {read.kind === "loading" && <p role="status" className="mb-2 text-xs text-muted-foreground">{rows ? "Updating people…" : "Loading people…"}</p>}
       {read.kind === "failed" && <ReadFailure message={read.message} retry={() => void load(true)} retained={rows !== null} />}

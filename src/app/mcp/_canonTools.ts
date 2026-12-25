@@ -416,7 +416,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_upsert_contacts", title: "Upsert contacts",
     description:
-      "Add up to 100 people to the CRM, attached to a company by accountDomain (add the company first) or accountId. accountId is a company register id; returns person register ids for canon_get_record, canon_update_record and lookup fields. Duplicates are merged; an existing person only gains the fields they lack. A phone goes on afterwards with canon_records update_rows. Pass the same idempotencyKey to retry a batch safely.",
+      "Add up to 100 people to the CRM, attached to a company by accountDomain (add the company first) or accountId. accountId is a company register id; returns person register ids for canon_get_record, canon_update_record and lookup fields. Duplicates are merged; an existing person only gains the fields they lack. A phone goes on afterwards with canon_records update_rows; one person with a phone, or without a company, goes in with canon_records add_person. Pass the same idempotencyKey to retry a batch safely.",
     inputSchema: {
       contacts: z.array(z.object({
         fullName: z.string().min(1), accountDomain: z.string().optional(), accountId: z.string().optional(),

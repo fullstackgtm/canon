@@ -8,7 +8,7 @@
  * record service's projector writes it back.
  */
 import { can, refusal } from "./lib/capabilities";
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -653,6 +653,15 @@ export const count = action({
 /** Records one `upsert` call may add. */
 export const UPSERT_MAX = 100;
 
+const upsertArgs = {
+  object: v.union(v.literal("account"), v.literal("contact")),
+  accounts: v.optional(v.array(upsertAccount)),
+  contacts: v.optional(v.array(upsertContact)),
+  /** The contacts' company, added with them when the register has none at its domain. A write the role refuses leaves neither. */
+  company: v.optional(v.object({ domain: v.string(), name: v.string() })),
+  idempotencyKey: v.string(),
+};
+
 /**
  * Add accounts (keyed by domain) or contacts (deduplicated by the record
  * service) to the register as unworked rows, like a population job does.
@@ -660,86 +669,81 @@ export const UPSERT_MAX = 100;
  * ones it lacks; change values with `edit`, which goes through the ledger.
  */
 export const upsert = action({
-  args: {
-    object: v.union(v.literal("account"), v.literal("contact")),
-    accounts: v.optional(v.array(upsertAccount)),
-    contacts: v.optional(v.array(upsertContact)),
-    /** The contacts' company, added with them when the register has none at its domain. A write the role refuses leaves neither. */
-    company: v.optional(v.object({ domain: v.string(), name: v.string() })),
-    idempotencyKey: v.string(),
-  },
-  handler: async (ctx, args): Promise<UpsertResponse> => {
-    const caller = await requireCaller(ctx);
-    requireRowAccess(caller.access, args.object, "create", null);
-    const records = args.object === "account" ? args.accounts : args.contacts;
-    if (!records?.length) throw new ConvexError(`Pass at least one ${args.object} in ${args.object}s`);
-    if (records.length > UPSERT_MAX) throw new ConvexError(`Add at most ${UPSERT_MAX} records at a time`);
-    const client = clientFor(ctx);
-    // A field the caller's role may not change is not supplied by them either (CP14).
-    for (const r of records) refuseLockedWrite(caller.access, args.object, Object.keys(r).map((k) => k === "accountDomain" ? "accountId" : k));
-    const p = permissionOf(caller.access, "account");
-    const createOnly = !p.edit || p.visibility !== "all" ? { createOnly: true } : {};
-    if (args.object === "contact" && !mayUpsertPeople(caller.access)) throw new ConvexError("Your role can't add people directly. Ask an admin or manager to add them.");
-    const contacts = args.contacts?.map((contact) => ({ ...contact }));
-    let newCompany: typeof args.company;
-    if (args.object === "contact") {
-      const scoped = callerClient(ctx, caller);
-      for (const contact of contacts!) {
-        // Resolve domains through the same scoped register used to admit lookup writes.
-        const accountId = contact.accountId ?? (contact.accountDomain
-          ? (await scoped.listRegister(caller.orgId, "account", { filter: [{ field: "domain", op: "eq", value: normalizeDomain(contact.accountDomain) }], limit: 1 })).rows[0]?.id
-          : undefined);
-        if (!accountId && args.company && contact.accountDomain && normalizeDomain(contact.accountDomain) === normalizeDomain(args.company.domain)) {
-          newCompany = args.company;
-          continue;
-        }
-        const admitted = accountId ? await admitRegisterIds(scoped, caller.orgId, { accountId }) : [];
-        if (!accountId || !admitted.includes(accountId)) throw new ConvexError("Company must name a record you can see");
-        contact.accountId = accountId;
-      }
-    }
-    if (newCompany) {
-      requireRowAccess(caller.access, "account", "create", null);
-      refuseLockedWrite(caller.access, "account", Object.keys(newCompany));
-      // Nobody owns a new company, and a role that wouldn't see it can't put a person there.
-      if (!canSeeRecord(caller.access, "account", true, null)) throw new ConvexError("Company must name a record you can see");
-    }
-    const key = args.idempotencyKey;
-    const attempt = crypto.randomUUID();
-    const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, request: { op: "records.upsert", object: args.object, records, ...(args.company ? { company: args.company } : {}) } });
-    const body = { source: "api", idempotencyKey: `api:${caller.userId}:${key}`, fill: "missing" as const };
-    let result: UpsertResponse;
-    let companyAdded = false;
-    try {
-      if (newCompany) {
-        const added = await client.upsertAccounts(caller.orgId, { ...body, idempotencyKey: `${body.idempotencyKey}:company`, records: [newCompany], ...createOnly });
-        const refused = added.rejected?.[0];
-        if (refused) throw new UpsertRejected(refused.reason);
-        companyAdded = added.created !== 0 && !added.redirected;
-        if (!added.ids[0] || (!companyAdded && !await callerClient(ctx, caller).get(caller.orgId, added.ids[0])))
-          throw new UpsertRejected("Company must name a record you can see");
-        for (const contact of contacts!) contact.accountId ??= added.ids[0];
-      }
-      result = args.object === "contact"
-        ? await client.upsertContacts(caller.orgId, { ...body, records: contacts! })
-        : await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts!, ...createOnly });
-    } catch (error) {
-      // An ambiguous transport failure may already have committed. Keep its binding until expiry.
-      if (error instanceof UpsertRejected) {
-        if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: false });
-        throw new ConvexError(companyAdded ? `${newCompany!.name} was added, but the person wasn't: ${error.message}` : error.message);
-      }
-      throw error;
-    }
-    if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: true });
-    if (companyAdded || (args.object === "account" && result.upserted > 0)) {
-      // The register has already committed. A checklist outage must not report a failed save.
-      await ctx.runMutation(internal.onboarding.markStep, { orgId: caller.orgId, stepId: "add_records" })
-        .catch(() => console.warn("Could not record onboarding progress after an account save"));
-    }
-    return result;
-  },
+  args: upsertArgs,
+  handler: async (ctx, args): Promise<UpsertResponse> => upsertAs(ctx, await requireCaller(ctx), args),
 });
+
+/** `upsert` for a caller an action has admitted already (addPerson.ts). */
+export async function upsertAs(ctx: ActionCtx, caller: ActionCaller, args: ObjectType<typeof upsertArgs>): Promise<UpsertResponse> {
+  requireRowAccess(caller.access, args.object, "create", null);
+  const records = args.object === "account" ? args.accounts : args.contacts;
+  if (!records?.length) throw new ConvexError(`Pass at least one ${args.object} in ${args.object}s`);
+  if (records.length > UPSERT_MAX) throw new ConvexError(`Add at most ${UPSERT_MAX} records at a time`);
+  const client = clientFor(ctx);
+  // A field the caller's role may not change is not supplied by them either (CP14).
+  for (const r of records) refuseLockedWrite(caller.access, args.object, Object.keys(r).map((k) => k === "accountDomain" ? "accountId" : k));
+  const p = permissionOf(caller.access, "account");
+  const createOnly = !p.edit || p.visibility !== "all" ? { createOnly: true } : {};
+  if (args.object === "contact" && !mayUpsertPeople(caller.access)) throw new ConvexError("Your role can't add people directly. Ask an admin or manager to add them.");
+  const contacts = args.contacts?.map((contact) => ({ ...contact }));
+  let newCompany: typeof args.company;
+  if (args.object === "contact") {
+    const scoped = callerClient(ctx, caller);
+    for (const contact of contacts!) {
+      // Resolve domains through the same scoped register used to admit lookup writes.
+      const accountId = contact.accountId ?? (contact.accountDomain
+        ? (await scoped.listRegister(caller.orgId, "account", { filter: [{ field: "domain", op: "eq", value: normalizeDomain(contact.accountDomain) }], limit: 1 })).rows[0]?.id
+        : undefined);
+      if (!accountId && args.company && contact.accountDomain && normalizeDomain(contact.accountDomain) === normalizeDomain(args.company.domain)) {
+        newCompany = args.company;
+        continue;
+      }
+      const admitted = accountId ? await admitRegisterIds(scoped, caller.orgId, { accountId }) : [];
+      if (!accountId || !admitted.includes(accountId)) throw new ConvexError("Company must name a record you can see");
+      contact.accountId = accountId;
+    }
+  }
+  if (newCompany) {
+    requireRowAccess(caller.access, "account", "create", null);
+    refuseLockedWrite(caller.access, "account", Object.keys(newCompany));
+    // Nobody owns a new company, and a role that wouldn't see it can't put a person there.
+    if (!canSeeRecord(caller.access, "account", true, null)) throw new ConvexError("Company must name a record you can see");
+  }
+  const key = args.idempotencyKey;
+  const attempt = crypto.randomUUID();
+  const pending = await ctx.runMutation(internal.apiIdempotency.claim, { key, attempt, request: { op: "records.upsert", object: args.object, records, ...(args.company ? { company: args.company } : {}) } });
+  const body = { source: "api", idempotencyKey: `api:${caller.userId}:${key}`, fill: "missing" as const };
+  let result: UpsertResponse;
+  let companyAdded = false;
+  try {
+    if (newCompany) {
+      const added = await client.upsertAccounts(caller.orgId, { ...body, idempotencyKey: `${body.idempotencyKey}:company`, records: [newCompany], ...createOnly });
+      const refused = added.rejected?.[0];
+      if (refused) throw new UpsertRejected(refused.reason);
+      companyAdded = added.created !== 0 && !added.redirected;
+      if (!added.ids[0] || (!companyAdded && !await callerClient(ctx, caller).get(caller.orgId, added.ids[0])))
+        throw new UpsertRejected("Company must name a record you can see");
+      for (const contact of contacts!) contact.accountId ??= added.ids[0];
+    }
+    result = args.object === "contact"
+      ? await client.upsertContacts(caller.orgId, { ...body, records: contacts! })
+      : await client.upsertAccounts(caller.orgId, { ...body, records: args.accounts!, ...createOnly });
+  } catch (error) {
+    // An ambiguous transport failure may already have committed. Keep its binding until expiry.
+    if (error instanceof UpsertRejected) {
+      if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: false });
+      throw new ConvexError(companyAdded ? `${newCompany!.name} was added, but the person wasn't: ${error.message}` : error.message);
+    }
+    throw error;
+  }
+  if (pending) await ctx.runMutation(internal.apiIdempotency.settle, { ...pending, committed: true });
+  if (companyAdded || (args.object === "account" && result.upserted > 0)) {
+    // The register has already committed. A checklist outage must not report a failed save.
+    await ctx.runMutation(internal.onboarding.markStep, { orgId: caller.orgId, stepId: "add_records" })
+      .catch(() => console.warn("Could not record onboarding progress after an account save"));
+  }
+  return result;
+}
 
 const bulkResult = v.object({
   streamId: v.string(),

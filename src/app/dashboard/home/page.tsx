@@ -12,7 +12,10 @@ import { useIntegrationAvailable } from "@/components/integration-gate";
 import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
+import { warmAddRecords } from "@/components/crm/add-records-dialog";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { openAddPerson } from "@/lib/open-add-person";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
@@ -38,6 +41,7 @@ export default function HomePage() {
   const { sections, tools, home } = useNav();
   const steps = useOnboardingSteps();
   const { me, mine } = useViewerSnapshot();
+  const session = useViewerSession();
   // Today offers the setup step itself once nothing else waits.
   const [offered, setOffered] = useState(false);
   const activity = useQuery(api.activity.background, {});
@@ -61,7 +65,7 @@ export default function HomePage() {
     { title: "Recently completed", entries: recent.filter((entry) => entry.status === "completed") },
   ];
   return (
-    <ViewFrame title="Home" secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
+    <ViewFrame title="Home" actions={[{ id: "home-add-person", label: "Add a person", onClick: () => openAddPerson(session), onReach: warmAddRecords, primary: true }]} secondaryActions={runs && <Link className="view-action" href={runs.href}>View all runs</Link>}>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           <StoppedConnections />

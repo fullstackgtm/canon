@@ -522,6 +522,7 @@ const FIELD_WRITERS: Record<string, "integration" | "person" | "import" | "canon
   "convex/ownership.ts": "person",
   "convex/fieldClaims.ts": "person",
   "convex/deals.ts": "person",
+  "convex/addPerson.ts": "person",
   "convex/objects.ts": "person",
   "convex/callSuggestions.ts": "person",
   "convex/canonGate.ts": "person",

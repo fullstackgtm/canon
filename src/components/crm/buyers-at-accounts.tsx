@@ -5,9 +5,11 @@ import { useState } from "react";
 import { Loader2, Search, UserPlus } from "lucide-react";
 import type { IcpSpec } from "../../../modules/kernel/icpSpec";
 import { useBuyerSearch } from "@/components/icps/find-buyers";
-import { AddRecordsDialog, warmAddRecords } from "@/components/crm/add-records-dialog";
+import { warmAddRecords } from "@/components/crm/add-records-dialog";
 import { Head, pad, quiet, ScreenDialog, textLink } from "@/components/crm/add-records/shell";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { openAddPerson } from "@/lib/open-add-person";
+import { useViewerSession } from "@/components/shell/viewer-session";
 import { lazyPart, PartFailed } from "@/lib/lazy-part";
 import { plural } from "@/lib/plural";
 
@@ -25,7 +27,8 @@ export function BuyersAtAccounts({ ids, label, className = "view-action", spec }
   spec?: IcpSpec;
 }) {
   const search = useBuyerSearch();
-  const [open, setOpen] = useState<"search" | "add" | null>(null);
+  const session = useViewerSession();
+  const [open, setOpen] = useState<"search" | null>(null);
   const { part: buyers, failed } = buyersPart.usePart(open === "search" && search.mayRun);
   const offered = search.on || search.mayRun;
   if (offered ? !ids.length : !search.mayAdd) return null;
@@ -33,7 +36,7 @@ export function BuyersAtAccounts({ ids, label, className = "view-action", spec }
   const warm = offered ? search.mayRun ? buyersPart.warm : undefined : warmAddRecords;
   return (
     <>
-      <button type="button" className={className} onPointerEnter={warm} onFocus={warm} onClick={() => setOpen(offered ? "search" : "add")}>
+      <button type="button" className={className} onPointerEnter={warm} onFocus={warm} onClick={() => (offered ? setOpen("search") : openAddPerson(session))}>
         {offered ? <Search className="size-3.5" /> : <UserPlus className="size-3.5" />}{offered ? label ?? `Find buyers at ${plural(ids.length, "company", "companies")}` : "Add people"}
       </button>
       <ScreenDialog open={open === "search"} onOpenChange={close} purpose="Look for the people to contact at the companies you picked.">
@@ -43,10 +46,9 @@ export function BuyersAtAccounts({ ids, label, className = "view-action", spec }
             : failed ? <PartFailed name="Find buyers" />
             : !buyers ? <div className={pad}><p role="status" className={`mt-2 flex items-center gap-2 ${quiet}`}><Loader2 className="size-3.5 animate-spin" />{search.on ? `Checking ${plural(ids.length, "company", "companies")}…` : "Loading…"}</p></div>
             : <buyers.Buyers on={search.on} ids={ids} spec={spec} onDone={() => setOpen(null)} />}
-          {search.mayAdd && <div className="px-5 pb-4"><button type="button" className={textLink} onClick={() => setOpen("add")}>Add people by hand or from a file</button></div>}
+          {search.mayAdd && <div className="px-5 pb-4"><button type="button" className={textLink} onClick={() => { setOpen(null); openAddPerson(session); }}>Add people by hand or from a file</button></div>}
         </div>
       </ScreenDialog>
-      <AddRecordsDialog open={open === "add"} onOpenChange={close} object="contact" />
     </>
   );
 }

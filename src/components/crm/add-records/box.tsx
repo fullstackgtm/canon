@@ -24,7 +24,8 @@ import { DialogClose } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { TurnOnSearch, WithoutKey } from "../turn-on-search";
 import { CompanyEntry, type Buyers } from "./companies";
-import { PeopleEntry } from "./people";
+import type { Met } from "./met";
+import { CANT_ADD, PeopleEntry } from "./people";
 import { buyersPhrase, countryNames, oneOf } from "./phrases";
 import { count, plural } from "@/lib/plural";
 import { field, Foot, heading, pad, quiet, textLink } from "./shell";
@@ -52,11 +53,13 @@ export type AddProps = {
   /** The box's text was used: clear it and close. */
   picker?: boolean;
   onDone: (picked?: PickedRecord) => void;
+  /** Go on to what the person said. False when the box has moved on to someone else. Absent where the dialog only picks a record. */
+  onMet?: (met: Met) => boolean;
 };
 
 const COPY = {
   account: { one: "Company name or website", many: "Company name, website or a list", label: "Companies to add" },
-  contact: { one: "Name, email or LinkedIn URL", many: "Name, email, LinkedIn URL or a list", label: "People to add" },
+  contact: { one: "Name, number, email or LinkedIn URL", many: "Name, number, email or a list", label: "People to add" },
 };
 const ROWS_MAX = 8;
 
@@ -138,6 +141,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
       ) : <>
         {!rest.picker && entry.kind === "empty" && (
           <div className={pad}>
+            {object === "contact" && ctx.canAddPerson === false && <p className={`${quiet} mb-3`}>{CANT_ADD}</p>}
             {importable && <p className={`${quiet} mb-3`}>A file can be Excel or CSV. From Google Sheets, copy the cells and paste them above, or download the sheet as Excel.</p>}
             {ctx.mayConnectCrm && <p className={`${quiet} mb-3`}>Use HubSpot or Salesforce now? <DialogClose asChild><Link href="/dashboard/integrations" className={textLink}>Connect it</Link></DialogClose> and Canon brings in what is there.</p>}
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}

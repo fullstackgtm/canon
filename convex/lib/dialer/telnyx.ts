@@ -79,6 +79,38 @@ export function toE164(raw: string | null | undefined): string | null {
   return null;
 }
 
+/** Whether two written numbers ring the same phone: "+44 7700 900123" and "07700 900123" do, an extension apart they don't. */
+export function samePhone(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((raw) => { const { main, ext } = splitExtension(raw); return { full: toE164(main), local: main.replace(/\D/g, "").replace(/^0+/, ""), ext: ext ?? "", plus: main.startsWith("+") }; });
+  if (!x.local || !y.local || x.ext !== y.ext) return false;
+  if (x.local === y.local || (x.full && x.full === y.full)) return true;
+  // One written without its country: the rest must match whole, and be long enough to be a number of its own.
+  const [short, long] = x.local.length < y.local.length ? [x, y] : [y, x];
+  return !short.plus && short.local.length >= 8 && long.local.length - short.local.length <= 3 && long.local.endsWith(short.local);
+}
+
+/** The ways a list's text filter finds the end of a number, however it was grouped: "0129", "01 29", "0 129". */
+export function phoneEndings(raw: string): string[] {
+  const end = splitExtension(raw).main.replace(/\D/g, "").slice(-4);
+  return end.length < 4 ? [] : [end, ...[" ", ".", "-"].flatMap((gap) => [`${end.slice(0, 2)}${gap}${end.slice(2)}`, `${end[0]}${gap}${end.slice(1)}`, `${end.slice(0, 3)}${gap}${end[3]}`])];
+}
+
+/** The usual ways a number is written, for a filter that compares whole values: a North American one as people group it, any other with its spaces gone. */
+export function phoneSpellings(raw: string): string[] {
+  const { main } = splitExtension(raw);
+  const digits = main.replace(/\D/g, "");
+  const full = toE164(main);
+  const spelled = [raw.trim(), main, digits, ...(full ? [full] : [])];
+  const us = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(full ?? "");
+  if (us) {
+    const [, a, b, c] = us;
+    for (const local of [`(${a}) ${b}-${c}`, `(${a})${b}-${c}`, `(${a}) ${b} ${c}`, `${a}-${b}-${c}`, `${a}.${b}.${c}`, `${a} ${b} ${c}`, `${a}${b}${c}`]) {
+      spelled.push(...["", "+1 ", "+1-", "+1.", "+1", "1 ", "1-", "1.", "1"].map((country) => country + local));
+    }
+  }
+  return [...new Set(spelled)];
+}
+
 const errorOf = async (response: Response): Promise<{ code: string | null; title: string | null }> => {
   try {
     const body = (await response.json()) as { errors?: { code?: unknown; title?: unknown; detail?: unknown }[] };

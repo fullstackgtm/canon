@@ -25,6 +25,7 @@ const CHECKED = [
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
   "convex/automations.ts#perform", // A create_record checks references; create_task derives its links from the run.
   "convex/activityTargets.ts#logAsUser", // Log activity, POST /api/v1/activities, canon_activities log
+  "convex/addPerson.ts#keepPhone", // a number typed for a person: the phone fields only
   "convex/records.ts#bulkRegister", // a list's bulk edit of companies or people
   "convex/accountHierarchy.ts#changeFields", // an approved account hierarchy field fix, as the approver's own edit
 ];
