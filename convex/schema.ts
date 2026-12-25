@@ -817,9 +817,18 @@ export default defineSchema({
     link: v.optional(v.string()),
     at: v.number(),
     readAt: v.optional(v.number()),
+    // A buyer's reply to this member's linked inbox (convex/buyerReplies.ts): Home lists it while it waits. Never its text.
+    reply: v.optional(v.object({
+      state: v.union(v.literal("waiting"), v.literal("done")),
+      contactId: v.string(), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
+      class: v.optional(observations.replyClassValidator),
+    })),
   })
     .index("by_orgId_userId_at", ["orgId", "userId", "at"])
-    .index("by_orgId_userId_readAt", ["orgId", "userId", "readAt"]),
+    .index("by_orgId_userId_readAt", ["orgId", "userId", "readAt"])
+    .index("by_orgId_and_userId_and_replyState", ["orgId", "userId", "reply.state"])
+    .index("by_orgId_and_userId_and_replyMessageId", ["orgId", "userId", "reply.messageId"])
+    .index("by_orgId_and_replyContactId", ["orgId", "reply.contactId"]),
 
   // How a member wants a module's emailed notices (docs/modules.md, "Outbound"): each one as it happens, one email a
   // day, or none. No row: each one as it happens.

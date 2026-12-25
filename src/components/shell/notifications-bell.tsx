@@ -1,18 +1,40 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { Bell, Check } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { REPLY_CLASS_LABEL } from "../../../convex/lib/email/replies";
 import type { Id } from "../../../convex/_generated/dataModel";
+import type { FunctionReturnType } from "convex/server";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { recordHref } from "@/components/records/record-target";
 import { safeInternalPath } from "@/lib/safeUrl";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
+
+/**
+ * Who each reply notice is about, read when the list opens. The notice names nobody (convex/lib/buyerReplies.ts), so one
+ * about someone the viewer can no longer see, or whose name didn't load, stays "A buyer replied" and opens Home.
+ */
+function useReplyNames(ids: string) {
+  const session = useViewerSession();
+  const [named, setNamed] = useState<FunctionReturnType<typeof api.buyerReplies.named>>([]);
+  useEffect(() => {
+    let current = true;
+    if (ids) void session.run((client) => client.action(api.buyerReplies.named, { ids: ids.split(",") as Id<"notifications">[] }),
+      (next) => { if (current) setNamed(next); }, () => { if (current) setNamed([]); });
+    return () => { current = false; };
+  }, [session, ids]);
+  return new Map(ids ? named.map((r) => [r.id, {
+    subject: `${r.name}${r.company ? ` at ${r.company}` : ""} replied`, badge: r.class ? REPLY_CLASS_LABEL[r.class] : "Reply",
+    message: "Open them to answer, set a follow-up or start a deal.", link: recordHref("contact", r.contactId),
+  }]) : []);
+}
 
 /**
  * The member's in-app notifications (convex/notifications.ts): what a module told them, newest first, each with what
@@ -26,7 +48,9 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
   const { mine } = useViewerSnapshot();
   const [open, setOpen] = useState(false);
   const unread = feed?.unread ?? 0;
-  const items = feed?.items ?? [];
+  const told = feed?.items ?? [];
+  const names = useReplyNames(open ? told.flatMap((n) => (n.reply ? [n.id] : [])).join() : "");
+  const items = told.map((n) => ({ ...n, ...names.get(n.id) }));
   const viewingAs = mine.preview?.asName ?? feed?.preview ?? null;
   function read(id?: Id<"notifications">) {
     if (viewingAs !== null) return;

@@ -13,7 +13,7 @@ import { activityComposerKinds, pageKind } from "../../../recipes/blocks";
 import type { Context } from "../../../recipes/conditions";
 import { ACTIVITY_LABELS, activityComposerOffers, activityKind, activityOwner, activityTimeline, type ActivityItem } from "../../../recipes/recordActivity";
 import { LogActivity, optionLabel } from "@/components/crm/log-activity";
-import { useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
+import { receivedAs, useActivities, useCompanyPeople } from "@/components/crm/signals-ui";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -77,7 +77,8 @@ function activityDetail(item: ActivityItem): string | null {
   if (item.kind === "module") return item.status;
   if (item.kind === "email") {
     const event = item.event;
-    return event.kind === "received" || (event.kind === "message" && event.direction === "in") ||
+    if (event.kind === "received") return ["Received", receivedAs(event)].filter(Boolean).join(" · ");
+    return (event.kind === "message" && event.direction === "in") ||
       (event.kind === "logged" && event.direction === "inbound") ? "Received" : "Sent";
   }
   return null;

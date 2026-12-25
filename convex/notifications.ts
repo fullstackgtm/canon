@@ -19,6 +19,8 @@ function shape(n: Doc<"notifications">) {
   return {
     id: n._id, moduleId: n.source.moduleId ?? null, at: n.at, read: n.readAt !== undefined,
     badge: n.badge ?? null, link: n.link ?? null,
+    /** A buyer's reply: the notice names nobody, and buyerReplies.named says who to a member who still sees them. */
+    reply: n.reply !== undefined,
     subject: risk ? "Forecast needs review" : n.subject ?? null,
     message: risk ? "Open Inspect to review the risks you can see." : n.message,
   };

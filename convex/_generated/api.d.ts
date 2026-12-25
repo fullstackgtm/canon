@@ -44,6 +44,7 @@ import type * as automationAgent from "../automationAgent.js";
 import type * as automations from "../automations.js";
 import type * as backgroundJobs from "../backgroundJobs.js";
 import type * as billing from "../billing.js";
+import type * as buyerReplies from "../buyerReplies.js";
 import type * as calendarEvents from "../calendarEvents.js";
 import type * as callFactActions from "../callFactActions.js";
 import type * as callFacts from "../callFacts.js";
@@ -215,6 +216,7 @@ import type * as lib_automationWebhookRoute from "../lib/automationWebhookRoute.
 import type * as lib_automations from "../lib/automations.js";
 import type * as lib_batchWrites from "../lib/batchWrites.js";
 import type * as lib_boundedRead from "../lib/boundedRead.js";
+import type * as lib_buyerReplies from "../lib/buyerReplies.js";
 import type * as lib_byteLimit from "../lib/byteLimit.js";
 import type * as lib_calendar_events from "../lib/calendar/events.js";
 import type * as lib_calendar_links from "../lib/calendar/links.js";
@@ -833,6 +835,7 @@ declare const fullApi: ApiFromModules<{
   automations: typeof automations;
   backgroundJobs: typeof backgroundJobs;
   billing: typeof billing;
+  buyerReplies: typeof buyerReplies;
   calendarEvents: typeof calendarEvents;
   callFactActions: typeof callFactActions;
   callFacts: typeof callFacts;
@@ -1004,6 +1007,7 @@ declare const fullApi: ApiFromModules<{
   "lib/automations": typeof lib_automations;
   "lib/batchWrites": typeof lib_batchWrites;
   "lib/boundedRead": typeof lib_boundedRead;
+  "lib/buyerReplies": typeof lib_buyerReplies;
   "lib/byteLimit": typeof lib_byteLimit;
   "lib/calendar/events": typeof lib_calendar_events;
   "lib/calendar/links": typeof lib_calendar_links;

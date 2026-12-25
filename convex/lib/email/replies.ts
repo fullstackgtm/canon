@@ -6,9 +6,19 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { SUBJECT_MAX } from "./compose.ts";
 
 export type ReplyClass = "interested" | "not_now" | "not_interested" | "unsubscribe";
 export const REPLY_CLASSES: readonly ReplyClass[] = ["interested", "not_now", "not_interested", "unsubscribe"];
+/** A reply's class as Canon names it to a person. */
+export const REPLY_CLASS_LABEL: Record<ReplyClass, string> = { interested: "Interested", not_now: "Not now", not_interested: "Not interested", unsubscribe: "Asked to unsubscribe" };
+/** The subject an answer starts with: one line a send accepts. */
+export const answerSubject = (subject: string) => {
+  const line = subject.replace(/\s+/g, " ").trim();
+  return (/^re:/i.test(line) ? line : `Re: ${line}`).slice(0, SUBJECT_MAX);
+};
+/** Whether a person's email answers one: it names the message it answers, or its subject says so (Outlook can leave the first out). */
+export const answersAnEmail = (m: { inReplyTo?: string; subject: string }) => Boolean(m.inReplyTo) || /^\s*(re|aw|sv|antw|rif|res|ynt|odp)\s*:/i.test(m.subject);
 /** A body shorter than this ("Thanks!") is never sent to a model. */
 export const MODEL_MIN_CHARS = 12;
 /** The most of a reply's text Canon keeps. */

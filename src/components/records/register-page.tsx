@@ -38,6 +38,7 @@ import { CompanyWebFacts } from "@/components/crm/company-web-facts";
 import { CompanySystems } from "@/components/crm/company-systems";
 import { PeopleAcrossDeals } from "@/components/crm/people-across-deals";
 import { CallContact } from "@/components/crm/call-contact";
+import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
 import { ComposeEmail } from "@/components/crm/compose-email";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
 import { AiFieldsPanel, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -528,6 +529,7 @@ function AccountSections(p: Page) {
 
 function ContactSections(p: Page) {
   const { id, row, team, desc } = p;
+  const replies = useReplies(id);
   const aiFields = useContactAiFields();
   const aiAnswers = useContactAnswers([id], aiFields);
   const fields = desc.fields;
@@ -539,9 +541,12 @@ function ContactSections(p: Page) {
     related: (section) => <ContactRelations key={JSON.stringify([id, row.accountId, row.values.linkedinUrl])} contactId={id} placed={{ actions: sectionActions(section), ctx: p.ctx }} />,
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     // A role that can't see addresses isn't told there is none.
-    composeEmail: (section) => !fields.some((f) => f.apiName === "email") ? null : <ComposeEmail key={id} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
+    composeEmail: (section) => !fields.some((f) => f.apiName === "email") ? null : <ComposeEmail key={id} reply={replies.rows[0]} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
       mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
-  return <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />;
+  return <>
+    {!p.deleted && <BuyerReplies replies={replies} heading="They replied" className="mb-6" />}
+    <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />
+  </>;
 }
