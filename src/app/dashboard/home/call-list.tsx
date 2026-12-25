@@ -6,6 +6,7 @@ import { ArrowRight, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls, CallRow } from "../../../../convex/callList";
+import { homeOrder } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
@@ -45,13 +46,13 @@ function WhoFirst({ deals, people, accounts }: { deals?: string; people?: string
   const { mine } = useViewerSnapshot();
   const replies = useReplies();
   const unanswered = useUnanswered();
-  // Nobody is listed twice: a reply comes before all.
-  const emails: Emails = { replies, unanswered: { ...unanswered, rows: unanswered.rows.filter((row) => !replies.rows.some((r) => r.contactId === row.contactId)) } };
+  const first = homeOrder({ replies: replies.rows, unanswered: unanswered.rows, accounts: accounts?.list?.rows });
+  const emails: Emails = { replies, unanswered: { ...unanswered, rows: first.unanswered } };
   const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
   const seesDeals = reads("deal", "isClosed");
   const href = (seesDeals && deals) || people;
   return <>
-    {accounts && <YourAccounts accounts={accounts} listed={[...replies.rows, ...emails.unanswered.rows].map((r) => r.contactId)} />}
+    {accounts && <YourAccounts accounts={accounts} rows={first.accounts} />}
     {!href || (!seesDeals && !reads("contact", "phone")) ? <OnlyEmails {...emails} />
       : <OpenCalls href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} hasAccounts={Boolean(accounts?.list?.rows.length)} emails={emails} />}
   </>;
@@ -91,15 +92,14 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
   }, [notIn, load]);
 
   if (!description?.readable || list === null) return <OnlyEmails replies={replies} unanswered={unanswered} />;
-  // A follow-up on a listed deal comes before writing again.
-  const silent = unanswered.rows.filter((row) => !list?.rows.some((r) => r.task?.dueDate && r.person?.id === row.contactId));
+  const { unanswered: silent, calls: toCall } = homeOrder({ replies: replies.rows, unanswered: unanswered.rows, calls: list?.rows });
   // With nobody to call, their own accounts above are the next step, not adding records.
   if (hasAccounts && list && !list.rows.length && !replies.rows.length && !replies.failed && !silent.length && !unanswered.failed && !failed) return null;
   const plural = description.pluralLabel.toLowerCase();
   const showsPeople = list?.of === "people" && object === "deal" && !!people;
   const stages = description.fields.find((f) => f.apiName === "stage");
   const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
-  const calls = held.keep(list?.rows.filter((row) => ![...replies.rows, ...silent].some((r) => r.contactId === row.person?.id)) ?? []);
+  const calls = held.keep(toCall);
   const shown = calls.slice(0, all ? undefined : FIRST);
   const shownSilent = silent.slice(0, all ? undefined : FIRST_SILENT);
   const more = calls.length - shown.length + silent.length - shownSilent.length;

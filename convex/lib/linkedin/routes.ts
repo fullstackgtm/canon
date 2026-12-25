@@ -5,18 +5,20 @@ import { ingestLinkedinChat } from "../../conversationActions";
 import { finishEmailConnect } from "../../emailActions";
 import { finishConnect } from "../../linkedinActions";
 import { unipileEnv } from "../providers/linkedin";
-import { mailEventOf } from "../conversations/email";
+import { mailEventOf, sentMailOf } from "../conversations/email";
 import { EMAIL_NOTIFY_PATH } from "../email/state";
 import { emailReplyOf, linkedinMessageOf, linkedinReplyOf } from "./inbound";
 import { NOTIFY_PATH, WEBHOOK_PATH_PREFIX, webhookTokenMatches } from "./state";
 import { accountStatusEvent, notifyEvent } from "./unipile";
 
 const MAX_BODY_BYTES = 64_000;
+/** An email event carries the whole email, its quoted thread included, twice: as HTML and as text. */
+const MAX_EVENT_BYTES = 5_000_000;
 
-async function jsonBody(request: Request): Promise<unknown | undefined> {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) return undefined;
+async function jsonBody(request: Request, max = MAX_BODY_BYTES): Promise<unknown | undefined> {
+  if (Number(request.headers.get("content-length") ?? 0) > max) return undefined;
   const text = await request.text();
-  if (text.length > MAX_BODY_BYTES) return undefined;
+  if (text.length > max) return undefined;
   try {
     return JSON.parse(text);
   } catch {
@@ -70,9 +72,9 @@ export function registerLinkedinRoutes(http: HttpRouter) {
       if (!env) return Response.json({ error: "not configured" }, { status: 503 });
       const token = new URL(request.url).pathname.slice(WEBHOOK_PATH_PREFIX.length);
       if (!(await webhookTokenMatches(env.apiKey, token))) return Response.json({ error: "not found" }, { status: 404 });
-      const body = await jsonBody(request);
+      const body = await jsonBody(request, MAX_EVENT_BYTES);
       const event = accountStatusEvent(body);
-      // One webhook URL serves every source on Canon's key: account status, LinkedIn messages and received mail.
+      // One webhook URL serves every source on Canon's key: account status, LinkedIn messages, and received and sent mail.
       const reply = linkedinReplyOf(body);
       if (reply) {
         await ctx.runMutation(internal.linkedinWorker.inboundReply, {
@@ -102,6 +104,8 @@ export function registerLinkedinRoutes(http: HttpRouter) {
           ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}), ...(mail.at ? { at: mail.at } : {}),
         });
       }
+      const sent = sentMailOf(body);
+      if (sent) await ctx.scheduler.runAfter(0, internal.emailActions.sent, sent);
       if (event) {
         await ctx.runMutation(internal.linkedin.applyStatus, { unipileAccountId: event.accountId, message: event.message });
         await ctx.runMutation(internal.emailAccounts.applyStatus, { unipileAccountId: event.accountId, message: event.message });

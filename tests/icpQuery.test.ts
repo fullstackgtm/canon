@@ -33,6 +33,9 @@ test("every canonical industry and department survives its query spelling", () =
     const { query, errors } = parseQuery(specToQuery({ ...SPEC, market: { ...SPEC.market, industries: [key] }, custom: undefined }), "icp");
     assert.deepEqual([errors, queryToSpec(query).market.industries], [[], [key]], key);
   }
+  // An unknown one is refused with names that would be taken.
+  assert.deepEqual(parseQuery("industry:freight-brokers", "icp").errors, ['industry: no value "freight-brokers". Close to it: freight-and-package-transportation']);
+  assert.deepEqual(parseQuery("industry:wizardry", "icp").errors, ['industry: no value "wizardry"']);
   for (const d of DEPARTMENTS) assert.deepEqual(queryToSpec(parseQuery(`has(dept:${d.replace(/ /g, "-")})`, "icp").query).persona.departments, [d]);
   assert.deepEqual(parseQuery("has(dept:revops)", "icp").query.has[0].clauses, [{ key: "dept", neg: false, values: ["Revenue operations"] }]);
 });

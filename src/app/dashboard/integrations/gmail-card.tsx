@@ -37,7 +37,7 @@ export function GmailControls() {
         <p className="text-sm text-muted-foreground">Linking Gmail and Outlook isn&apos;t set up on this deployment yet.</p>
       ) : (
         <div className="space-y-3">
-          <p className="text-sm text-muted-foreground">Canon caps each account at {mine.dailyCap} emails a day.</p>
+          <p className="text-sm text-muted-foreground">Canon caps each account at {mine.dailyCap} emails a day. For people already in Canon, it notes the subject and time of each email you send them or get from them in these mailboxes. It keeps the text only of what you send from Canon, unless you turn on Read my messages.</p>
           {mine.accounts.map((account) => (
             <div key={account._id} className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3" data-testid="gmail-account">
               <div className="text-sm">

@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
-import { intakeMailOf, mailEventOf, mailVerdict } from "../convex/lib/conversations/email.ts";
+import { intakeMailOf, mailEventOf, mailVerdict, sentMailOf } from "../convex/lib/conversations/email.ts";
 import { contactBySlug } from "../convex/lib/conversations/intake.ts";
 import { readableTexts, readableThread } from "../convex/lib/conversations/store.ts";
 import { conversationRows, type ConversationSummary } from "../convex/lib/conversations/view.ts";
@@ -153,7 +153,7 @@ test("an Outlook email, in the shape Unipile documents for every provider, is re
   const gmail = intakeMailOf({ ...common, id: "g1", type: "GOOGLE_OAUTH", thread_id: "t1", folders: ["INBOX"], headers: [] }, "ada@example.com")!;
   // developer.unipile.com/reference/mailscontroller_getmail: Outlook adds provider_immutable_id and categories; thread_id is optional.
   const outlook = intakeMailOf({ ...common, id: "o1", type: "OUTLOOK", folders: ["Inbox"], provider_immutable_id: "AAkALg-fixture", categories: [] }, "ada@example.com")!;
-  assert.deepEqual({ ...outlook, emailId: "g1", threadId: "t1" }, gmail);
+  assert.deepEqual({ ...outlook, emailId: "g1", providerIds: ["g1"], threadId: "t1" }, gmail);
   assert.deepEqual(mailVerdict(outlook, "ada@example.com", team), mailVerdict(gmail, "ada@example.com", team));
   for (const folder of ["Sent Items", "Deleted Items", "Junk Email", "Drafts"]) {
     const mail = intakeMailOf({ ...common, id: "o2", type: "OUTLOOK", folders: [folder], role: "unknown" }, "ada@example.com");
@@ -271,6 +271,100 @@ test("a buyer's reply is told once to the inbox's owner, and waits on Home until
 
   await M["observations.ts"].eraseContact.handler(ctx, { orgId: "organizations:o", contactId: "contact-grace" });
   assert.deepEqual(db.rows("notifications"), []);
+});
+
+test("an email sent from Gmail itself answers and waits once, whatever else tells Canon of it", async () => {
+  const db = memoryDb({
+    users: members("owner").map((u) => ({ ...u, name: u._id, role: "admin" })),
+    emailAccounts: [{ _id: "emailAccounts:g", orgId: "organizations:o", userId: "users:owner", unipileAccountId: "u-g", address: "ada@acme.com", status: "ok", ingest: true }],
+  });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const now = Date.now(), MIN = 60_000;
+  const receive = (messageId: string, at: number) => M["emailAccounts.ts"].logReceived.handler(ctx, {
+    orgId: "organizations:o", userId: "users:owner", contactId: "contact-grace", from: "grace@hopper.io", to: "ada@acme.com", subject: "Re: Pricing", messageId, at, reply: "reply",
+  });
+  const event = { event: "mail_sent", account_id: "u-g", email_id: "e1", message_id: "<s1@mail>", subject: "Re: Pricing", body: "secret answer", date: new Date(now - 5 * MIN).toISOString(), to_attendees: [{ identifier: "Grace@Hopper.io" }], cc_attendees: [], folders: ["SENT"], role: "sent", origin: "external" };
+  const sent = async (change: Record<string, unknown> = {}, awaits = true, addressed = true) => {
+    const mail = sentMailOf({ ...event, ...change });
+    if (!mail) return;
+    const { accountId: _a, inReplyTo, cc, ...rest } = mail;
+    await M["emailAccounts.ts"].logSent.handler(ctx, { ...rest, to: [...rest.to, ...cc], ...(inReplyTo ? { inReplyTo } : {}), accountId: "emailAccounts:g", people: [{ contactId: "contact-grace", address: "grace@hopper.io", addressed }], awaits });
+  };
+  const waiting = () => db.rows("notifications").flatMap((n) => { const r = n.reply as { state: string; messageId: string }; return r.state === "waiting" ? [r.messageId] : []; });
+  const keys = () => db.rows("observations").map((o) => (o.body as { key: string }).key).filter((k) => !k.startsWith("email:received:"));
+
+  // Canon hears of r1 after the member answered it in Gmail; r2 came later and still waits.
+  await receive("r1", now - 10 * MIN);
+  await receive("r2", now - 2 * MIN);
+  await sent();
+  assert.deepEqual(waiting(), ["r2"]);
+  await receive("r0", now - 8 * MIN);
+  assert.deepEqual(waiting(), ["r2"]);
+  // Conversation intake stores the same email, and the event comes twice, after the member was done with it.
+  await M["conversations.ts"].storeEmail.handler(ctx, {
+    accountId: "emailAccounts:g", threadId: null, subject: "Re: Pricing", counterpart: { email: "grace@hopper.io" }, participants: [], contacts: [{ email: "grace@hopper.io", contactId: "contact-grace" }], live: true,
+    messages: [{ messageId: "s1@mail", direction: "out", at: now - 5 * MIN, from: "ada@acme.com", to: "grace@hopper.io", subject: "Re: Pricing", text: "secret answer", viaCanon: false }],
+  });
+  await db.patch(db.rows("unansweredEmails")[0]._id, { state: "done" });
+  await sent();
+  assert.deepEqual(keys(), ["email:msg:s1@mail"]);
+  assert.equal(db.rows("unansweredEmails")[0].state, "done");
+  assert.doesNotMatch(JSON.stringify(db.rows("observations")), /secret/);
+
+  // Canon's own send raises the event too, before or after Canon has Unipile's id for it, and whatever Unipile calls its origin.
+  await db.insert("emailSends", { orgId: "organizations:o", userId: "users:owner", accountId: "emailAccounts:g", contactId: "contact-grace", to: "grace@hopper.io", subject: "Next steps", state: "sending", at: now - 3000 });
+  await sent({ message_id: "<c1@mail>", subject: "Next steps", date: new Date(now - 1000).toISOString() });
+  await db.insert("emailSends", { orgId: "organizations:o", userId: "users:owner", accountId: "emailAccounts:g", contactId: "contact-grace", to: "old@hopper.io", subject: "Other", state: "sent", providerId: "p9", at: now - 3000 });
+  await sent({ message_id: "<c2@mail>", subject: "Rewritten", provider_id: "p9", date: new Date(now - 1000).toISOString() });
+  assert.deepEqual([keys(), waiting()], [["email:msg:s1@mail"], ["r2"]]);
+  // A draft still in the mailbox is not sent; one Canon saved there and the member sent is, also as Unipile's own.
+  await sent({ message_id: "<d1@mail>", role: "drafts", folders: ["DRAFT"] });
+  await sent({ message_id: "<d1@mail>", subject: "Drafted", origin: "unipile", date: new Date(now - 1000).toISOString() });
+  assert.deepEqual([keys(), waiting()], [["email:msg:s1@mail", "email:msg:d1@mail"], []]);
+  assert.deepEqual(db.rows("unansweredEmails").map((r) => [r.key, r.state]), [["email:msg:d1@mail", "waiting"]]);
+
+  // A send is one email. Once the mailbox has told of it, the member's next one in the thread is theirs, minutes later
+  // or before Canon's own is heard of; intake keeps Canon's off the timeline too, whatever Unipile calls its origin.
+  const before = keys().length;
+  const send = (subject: string, at: number) => db.insert("emailSends", { orgId: "organizations:o", userId: "users:owner", accountId: "emailAccounts:g", contactId: "contact-grace", to: "grace@hopper.io", subject, state: "sent", at });
+  const at = (ms: number) => ({ date: new Date(now + ms).toISOString() });
+  await send("Terms", now - 50 * MIN);
+  await M["conversations.ts"].storeEmail.handler(ctx, {
+    accountId: "emailAccounts:g", threadId: null, subject: "Terms", counterpart: { email: "grace@hopper.io" }, participants: [], contacts: [{ email: "grace@hopper.io", contactId: "contact-grace" }], live: true,
+    messages: [{ messageId: "t1@mail", direction: "out", at: now - 50 * MIN + 2000, from: "ada@acme.com", to: "grace@hopper.io", subject: "Terms", text: "from Canon", viaCanon: false }],
+  });
+  await sent({ message_id: "<t1@mail>", subject: "Terms", ...at(-50 * MIN + 2000) });
+  assert.equal(keys().length, before);
+  await sent({ message_id: "<t2@mail>", subject: "Terms", ...at(-45 * MIN) });
+  assert.deepEqual(keys().slice(before), ["email:msg:t2@mail"]);
+  await send("Re: Dates", now - 30 * MIN);
+  await receive("r3", now - 28 * MIN);
+  await sent({ message_id: "<t3@mail>", subject: "Re: Dates", in_reply_to: { message_id: "<r3>" }, ...at(-26 * MIN) });
+  await sent({ message_id: "<t4@mail>", subject: "Re: Dates", ...at(-30 * MIN + 2000) });
+  assert.deepEqual([keys().slice(before), waiting()], [["email:msg:t2@mail", "email:msg:t3@mail"], []]);
+
+  // The member's second email in the thread, heard of before Canon's own, is theirs by its date.
+  await send("Next", now - 40 * MIN);
+  await sent({ message_id: "<n2@mail>", subject: "Next", ...at(-36 * MIN) });
+  await sent({ message_id: "<n1@mail>", subject: "Next", ...at(-40 * MIN + 2000) });
+  assert.deepEqual(keys().slice(before + 2), ["email:msg:n2@mail"]);
+
+  // Canon writes to one person, so an email to two is the member's own.
+  await send("Plan", now - 20 * MIN);
+  await sent({ message_id: "<t5@mail>", subject: "Plan", cc_attendees: [{ identifier: "cfo@hopper.io" }], ...at(-19 * MIN) }, false);
+  assert.equal(keys().at(-1), "email:msg:t5@mail");
+
+  // An email the person was only copied on answers nothing, whichever Canon hears of first.
+  await sent({ message_id: "<cc@mail>", subject: "Intro", ...at(0) }, false, false);
+  await receive("r4", now - 500);
+  assert.deepEqual([keys().at(-1), waiting()], ["email:msg:cc@mail", ["r4"]]);
+  // One sent to them does, also when intake logs it first and Canon hears of the reply last.
+  await M["conversations.ts"].storeEmail.handler(ctx, {
+    accountId: "emailAccounts:g", threadId: null, subject: "Re: Intro", counterpart: { email: "grace@hopper.io" }, participants: [], contacts: [{ email: "grace@hopper.io", contactId: "contact-grace" }], live: true,
+    messages: [{ messageId: "i1@mail", direction: "out", at: Date.now(), from: "ada@acme.com", to: "grace@hopper.io", direct: ["grace@hopper.io"], subject: "Re: Intro", text: "secret answer", viaCanon: false }],
+  });
+  await receive("r5", now - 400);
+  assert.deepEqual([keys().at(-1), waiting()], ["email:msg:i1@mail", ["r4"]]);
 });
 
 test("two teammates' inboxes keep their own copy of one email, and a live email logs every contact but the sender's", async () => {

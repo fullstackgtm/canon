@@ -20,6 +20,7 @@ import { canonJobTools } from "./_canonJobTools.ts";
 import { canonModuleTools } from "./_canonModuleTools.ts";
 import { canonRelationTools } from "./_canonRelationTools.ts";
 import { canonCreditTools } from "./_canonCreditTools.ts";
+import { canonHomeTool } from "./_canonHomeTool.ts";
 import { canonReportTools } from "./_canonReportTools.ts";
 import { canonCallTool, canonJobTool } from "./_canonCallTool.ts";
 import { explainConvexError } from "../../lib/convexErrorText.ts";
@@ -415,7 +416,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_upsert_contacts", title: "Upsert contacts",
     description:
-      "Add up to 100 people to the CRM, attached to a company by accountDomain (add the company first) or accountId. accountId is a company register id; returns person register ids for canon_get_record, canon_update_record and lookup fields. Duplicates are merged; an existing person only gains the fields they lack. Pass the same idempotencyKey to retry a batch safely.",
+      "Add up to 100 people to the CRM, attached to a company by accountDomain (add the company first) or accountId. accountId is a company register id; returns person register ids for canon_get_record, canon_update_record and lookup fields. Duplicates are merged; an existing person only gains the fields they lack. A phone goes on afterwards with canon_records update_rows. Pass the same idempotencyKey to retry a batch safely.",
     inputSchema: {
       contacts: z.array(z.object({
         fullName: z.string().min(1), accountDomain: z.string().optional(), accountId: z.string().optional(),
@@ -495,4 +496,4 @@ export const canonRecordTools: CanonTool[] = [
   },
 ];
 
-export const canonTools: CanonTool[] = [...canonRecordTools, canonCallTool, canonJobTool, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonCreditTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];
+export const canonTools: CanonTool[] = [canonHomeTool, ...canonRecordTools, canonCallTool, canonJobTool, ...canonJobTools, ...canonSchemaTools, ...canonRelationTools, ...canonReportTools, ...canonCreditTools, ...canonModuleTools, ...canonConversationTools, ...canonLinkedinTools];

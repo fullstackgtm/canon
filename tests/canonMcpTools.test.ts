@@ -11,11 +11,18 @@ import { allMethods, CUSTOM, methodAction } from "../convex/lib/objects/methods.
 import { RETIRED_TOOLS, retiredToolAnswer } from "../convex/lib/objects/retiredTools.ts";
 
 /** Records which Convex functions a tool calls, and how. */
+/** What canon_home reads, in an empty workspace. */
+const HOME: Record<string, unknown> = {
+  "agentIdentityData:whoami": { _id: "u1", orgId: "o1", workspaceName: "Acme" }, "organizations:readiness": { signals: {} }, "permissions:mine": { objects: {} },
+  "icps:list": { icps: [], canEdit: true }, "icpSuggestions:current": null, "emailAccounts:mine": { configured: false, accounts: [] }, "chatgptAuth:status": null,
+  "integrations:readiness": { signals: {} }, "integrationsAvailable:status": {}, "addRecords:recentFills": [], "onboarding:getSteps": [], "unanswered:everSent": false, "addRecords:context": null, "integrations:listSyncRuns": [], "dealReview:list": null, "icps:rankingGaps": { hasIcp: false },
+};
 function fakeConvex(recordRefs?: boolean) {
   const calls: Array<{ kind: string; name: string; args: unknown }> = [];
   const rec = (kind: string) => async (ref: unknown, args: unknown) => {
     calls.push({ kind, name: getFunctionName(ref as never), args });
     if (kind === "query" && getFunctionName(ref as never) === "modules:describe") return recordRefs === undefined ? {} : { recordRefs };
+    if (getFunctionName(ref as never) in HOME) return HOME[getFunctionName(ref as never)];
     if (kind === "query" && ["shell:modules", "users:list"].includes(getFunctionName(ref as never))) return [];
     if (getFunctionName(ref as never) === "records:bulkRegister") return { results: [{ streamId: "acc_1", result: { status: "applied" } }], unprocessed: [] };
     return kind === "query" && getFunctionName(ref as never) === "deals:list"
@@ -48,7 +55,7 @@ const READ_ACTIONS = new Set([
   "recordChanges:list",
   "csvImports:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",
-  "activityTargets:forRecord", "buyerReplies:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "callList:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
+  "activityTargets:forRecord", "buyerReplies:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "suppressions:mayContact", "callList:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",
@@ -274,7 +281,7 @@ test("every grouped action calls its Convex function as the kind it is registere
     for (const action of options ?? []) {
       if (tool.name === "canon_research" && action === "start") continue; // Server route, covered by councilPublicBoundaries.
       const f = fakeConvex();
-      await tool.run(f.client, { action, args: {} });
+      await tool.run(f.client, { action, args: tool.name === "canon_home" ? { today: "2026-12-25" } : {} });
       for (const c of f.calls) {
         kinds.set(c.name, c.kind);
         if (tool.riskFor?.({ action }) === "read") assert.ok(c.kind === "query" || (c.kind === "action" && READ_ACTIONS.has(c.name)), `${tool.name}.${action}: ${c.name}`);

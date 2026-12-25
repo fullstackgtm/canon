@@ -1,6 +1,6 @@
 /**
  * The buyers who never answered (docs/gmail-sending.md, "No reply"): a member's latest email to each person, sent by
- * hand from Canon, recorded as sent from their own mail program, or logged by their CRM. One `unansweredEmails` row per member and person
+ * hand from Canon or their linked mailbox, recorded as sent from their own mail program, or logged by their CRM. One `unansweredEmails` row per member and person
  * says which email, when Home may bring it up, and whether the member is done with them.
  *
  * Whether it is still unanswered is never stored: it is read from the person's log each time (readSilence), so a reply,
@@ -35,8 +35,8 @@ const rowOf = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, c
 export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizations">; userId: Id<"users">; contactId: string; key: string; at: number; copy?: true }): Promise<void> {
   const held = await rowOf(ctx, sent.orgId, sent.userId, sent.contactId);
   const fresh = { key: sent.key, at: sent.at, showAt: sent.at + SILENT_DAYS * DAY, state: "waiting" as const };
-  // Two sends can finish out of order: the later one waits.
-  if (held && held.at > sent.at - (sent.copy ? SAME_EMAIL_MS : 0)) return;
+  // Two sends can finish out of order: the later one waits. One told twice keeps what the member did about it since.
+  if (held && (held.key === sent.key || held.at > sent.at - (sent.copy ? SAME_EMAIL_MS : 0))) return;
   if (held) await ctx.db.patch(held._id, fresh);
   else await ctx.db.insert("unansweredEmails", { orgId: sent.orgId, userId: sent.userId, contactId: sent.contactId, ...fresh });
 }
@@ -54,15 +54,19 @@ export const waitingRows = (ctx: QueryCtx, orgId: Id<"organizations">, userId: I
 
 export type SentEmail = { row: Doc<"unansweredEmails">; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence };
 
-/** One row's email with what came of it, under the person it is about now; null when its text was erased. */
+/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself. */
 export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Promise<SentEmail | null> {
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
   const event = line?.body.type === "email" ? line.body.event : null;
-  if (event?.kind !== "sent" && !(event?.kind === "logged" && event.direction === "outbound")) return null;
-  const { to, subject, body } = event;
+  const out = event?.kind === "sent" || ((event?.kind === "logged" || event?.kind === "message") && (event.direction === "outbound" || event.direction === "out"));
+  if (!event || !out) return null;
+  const { subject } = event;
+  // Conversation intake's line of an email to several people names them all: which one this is about isn't known.
+  const to = event.kind === "message" && event.to.includes(",") ? "" : event.to;
+  const body = event.kind === "message" ? "" : event.body;
   // One a CRM logged went out of the member's own mail program too.
-  const own = event.kind === "logged" || event.own === true;
+  const own = event.kind === "logged" || (event.kind === "sent" && event.own === true);
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
   const ids = [...new Set([contactId, row.contactId])];

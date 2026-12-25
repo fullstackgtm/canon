@@ -1,9 +1,11 @@
 import { CONVEX_AUTH, LOCAL_AUTH } from "./authMode.ts";
 
 /**
- * Copy for agent-driven onboarding: how to connect an agent to Canon's hosted
- * MCP server, and the prompts that set a workspace up from that agent. Tool
- * names match src/app/mcp/_canonTools.ts and _canonJobTools.ts.
+ * Copy for agent-driven onboarding: how to connect an agent to Canon's MCP
+ * server, and the prompts that set a workspace up from that agent. Tool names
+ * match src/app/mcp/_canonTools.ts and _canonJobTools.ts. Only clients known to
+ * connect are listed: ChatGPT adds servers on some plans, but nobody has tried
+ * it against Canon yet, and an own install's paired token has no place there.
  */
 
 export const mcpUrl = (origin: string) => `${origin}/mcp`;
@@ -64,25 +66,32 @@ export function agentClients(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH)
 const domainLine = (domain: string | null) =>
   domain ? `our company domain, ${domain}` : "our company domain (ask me for it)";
 
-/** The one prompt that connects the agent, confirms the ICP, adds sample accounts and starts research. */
-export function starterPrompt(origin: string, domain: string | null, paired = LOCAL_AUTH || CONVEX_AUTH): string {
-  if (paired) return selfHostedStarterPrompt(origin);
+/** How a hosted workspace is connected: the agent does what it can, the person signs in. */
+function hostedConnect(origin: string): string {
   const url = mcpUrl(origin);
-  return `Set me up on Canon, our CRM at ${origin}. Work through these steps in order and stop where I need to confirm something.
-
-1. Connect. Do this first, before reading files or exploring anything. Canon's tools may be listed as canon_whoami or mcp__canon__canon_whoami.
-   - If you have them, go straight to the check below.
+  return `Do this first, before reading files or exploring anything. Canon's tools may be listed as canon_whoami or mcp__canon__canon_whoami.
+   - If you have them, go on to step 2.
    - If you have an mcp__canon__authenticate tool, call it and give me the sign-in link it returns.
-   - Otherwise add the server once. Claude Code: \`claude mcp add --scope user --transport http canon ${url}\` (user scope, so it works in every folder; if it says canon already exists, carry on), then open the browser sign-in yourself: \`claude mcp login canon\` needs a terminal, so run it in the background under one (macOS: \`script -q /dev/null claude mcp login canon\`; Linux: \`script -qc "claude mcp login canon" /dev/null\`) and tell me in one line to finish signing in in the browser tab that opened (the command's output has the link if no tab opened). Claude Code loads a new server only at start, so also tell me to restart with \`claude --continue\` once I've signed in. Codex: \`codex mcp add canon --url ${url}\`, then \`codex mcp login canon\`. Anything else: add a streamable HTTP MCP server named canon at ${url} with OAuth sign-in. Then end your turn; when I say I'm signed in, continue from the check below without repeating this step.
-   Check: call canon_whoami to confirm you're signed in as me, then get_docs, and go straight on to step 2.
+   - Otherwise add the server once. Claude Code: \`claude mcp add --scope user --transport http canon ${url}\` (user scope, so it works in every folder; if it says canon already exists, carry on), then open the browser sign-in yourself: \`claude mcp login canon\` needs a terminal, so run it in the background under one (macOS: \`script -q /dev/null claude mcp login canon\`; Linux: \`script -qc "claude mcp login canon" /dev/null\`) and tell me in one line to finish signing in in the browser tab that opened (the command's output has the link if no tab opened). Claude Code loads a new server only at start, so also tell me to restart with \`claude --continue\` once I've signed in. Codex: \`codex mcp add canon --url ${url}\`, then \`codex mcp login canon\`. Claude app: I add it under Settings, Connectors, Add custom connector, with ${url}. Anything else: add a streamable HTTP MCP server named canon at ${url} with OAuth sign-in. Then end your turn; when I say I'm signed in, go on from step 2 without repeating this one.`;
+}
 
-2. ICP. Check canon_icp (action "tree") and canon_research (action "status"). If nothing has been researched yet, start research on ${domainLine(domain)} with canon_research "start", and poll canon_research "session" until the ICP is ready. Summarize it for me: the companies we sell to (industry, size, region), the buyer roles, and what disqualifies an account. Ask me to confirm or correct it. Then claim the research (canon_research "claim") so its market is imported, and save the confirmed ICP with canon_icp: "import_research" saves the research's ICP, and "update" with its query line corrects it. If I name narrower targets or the people to reach, add them as segments and personas with canon_icp "add_node".
+/** An own install takes paired tokens only, which the person approves. */
+const pairedConnect = (origin: string) =>
+  `If you have Canon's tools (canon_whoami, or mcp__canon__canon_whoami), go on to step 2. If not, point me to ${origin}/auth.md and wait while I pair the device and reconnect you. I check the code and the requester myself. Never approve a pairing for me or ask for, read or print my credentials.`;
 
-3. Sample accounts. Show me the 10 accounts that fit the ICP best (canon_list_records for accounts sorted by fit, highest first), with one line on why each fits. If I name accounts that are missing, add them with canon_upsert_accounts.
+/** The one prompt: from connecting an agent to a first email or call. Where the workspace stands, and so each step after connecting, comes from canon_home (src/app/mcp/_canonHomeTool.ts). */
+export function starterPrompt(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH): string {
+  return `Connect to Canon, our CRM at ${origin}, and get me to a first email or call with a buyer.
 
-4. Research. Propose 2-3 account research questions and 1-2 contact research questions that would tell us which accounts to prioritize and how to approach them. Once I approve, create each with canon_ai_fields "create" (entityType "account" or "contact") and start it on the sample accounts and their contacts with canon_ai_fields "run". Runs use my ChatGPT plan: if one fails because ChatGPT isn't connected, send me to Integrations → ChatGPT in Canon to sign in. Tell me what's running and when to check back.
+1. Connect. ${paired ? pairedConnect(origin) : hostedConnect(origin)}
 
-Ask me before any write I haven't approved. Don't invent facts; anything you add to Canon needs a source.`;
+2. Call canon_whoami and tell me in one line which workspace this is and who you act as.
+
+3. Call canon_home with action "start". It says what is already in the workspace and the one next step. Do that step with me, then call it again, until a first contact is on record. Don't ask me for anything it already tells you. If the workspace is empty, ask whether I have a file, a CRM or nothing yet. Any of them is enough to begin.
+
+4. Ask before you add or change anything I haven't agreed to, and show me every message before it goes. Never send one, or record it as sent, until I say so. If Canon holds a call for approval, give me its link and wait. Don't make up companies, people or addresses: say where each one came from.
+
+5. When the first contact is on record, say in one line what happened, and that from tomorrow I can ask you "What should I do today in Canon?". Answer that with canon_home, action "today" and my calendar day, in the order it gives.`;
 }
 
 /** Follow-up prompts for the agent-driven setup steps, once an agent is connected. */
@@ -94,12 +103,6 @@ export function stepPrompt(stepId: string, domain: string | null): string | null
     return `Using Canon, show me the 10 accounts that fit our ICP best (canon_list_records for accounts sorted by fit, highest first) with one line on why each fits. Then propose 2-3 account research questions and 1-2 contact research questions. Once I approve, create them with canon_ai_fields "create" (entityType "account" or "contact") and run them on those accounts and their contacts with canon_ai_fields "run". Ask before any write I haven't approved.`;
   }
   return null;
-}
-
-export function selfHostedStarterPrompt(origin: string): string {
-  return `Help me set up our CRM at ${origin}. If Canon tools are missing, point me to ${origin}/auth.md and wait while I pair the device and reconnect the client. I will check the code and requester myself. Never approve a pairing for me or ask for, read or print my credentials.
-
-Call canon_whoami and show me the member, role and workspace. Wait for me to confirm them before you continue. Then call get_docs. Ask about our sales process, the records we track, and the fields and pipeline stages we need. Inspect the existing model and list members with canon_members. Propose a small setup before writing anything. After I approve, use canon_data_model to create or edit custom objects, fields and stages, canon_views for useful views, and canon_reports for reports. Data-model changes require an admin member. If Canon holds a change for browser approval, show me the action and the approval link. Wait for my decision, then confirm only the approved request ID with canon_approvals. Propose rules with canon_automations for a person to approve. Report any unavailable tools. Confirm the resulting setup and explain what remains. Ask before any write I have not approved. Do not invent CRM data.`;
 }
 
 export function selfHostedAuthText(origin: string): string {

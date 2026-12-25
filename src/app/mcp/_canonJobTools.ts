@@ -18,8 +18,9 @@ import { allRejected, bulk, mayRefuse, orNothing, plan, ran, savedRows, type Ref
 
 type Ref = FunctionReference<"query" | "mutation" | "action", "public">;
 type ConvexStep = { kind: "query" | "mutation" | "action"; ref: Ref; args: string; fixed?: Record<string, unknown>; result?: (value: unknown) => unknown; refused?: Refusal<never>; risk: ToolRisk };
-/** `local`: answered by this server alone, from what it ships. */
-type LocalStep = { kind: "local"; args: string; risk: "read"; run: (args: Record<string, unknown>) => unknown };
+/** `local`: answered by this server, from what it ships or from several reads. */
+type LocalStep = { kind: "local"; args: string; risk: "read"; run: (args: Record<string, unknown>, convex: ToolClient) => unknown };
+export type ToolClient = Pick<ConvexHttpClient, "query" | "mutation" | "action">;
 type Step = { kind: "server"; args: string; risk: ToolRisk } | LocalStep | ConvexStep;
 
 export const q = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "query", risk: "read", ref, args });
@@ -37,7 +38,7 @@ export const readAction = (ref: Ref, args = "{}"): ConvexStep => ({ kind: "actio
 export const local = (run: LocalStep["run"], args = "{}"): LocalStep => ({ kind: "local", args, risk: "read", run });
 export const dangerous = (step: ConvexStep): ConvexStep => ({ ...step, risk: "dangerous" });
 
-async function call(convex: Pick<ConvexHttpClient, "query" | "mutation" | "action">, step: Step, args: Record<string, unknown>, request?: Request) {
+async function call(convex: ToolClient, step: Step, args: Record<string, unknown>, request?: Request) {
   if (step.kind === "server") {
     if (!request) throw new Error("Research start requires an HTTP request");
     const response = await startResearch(new Request(new URL("/api/lead-magnet/start", request.url), {
@@ -47,7 +48,7 @@ async function call(convex: Pick<ConvexHttpClient, "query" | "mutation" | "actio
     if (!response.ok) throw new Error(out.error ?? "Research request refused");
     return out;
   }
-  if (step.kind === "local") return step.run(args);
+  if (step.kind === "local") return step.run(args, convex);
   if (step.kind === "query") return convex.query(step.ref as never, args as never);
   if (step.kind === "mutation") return convex.mutation(step.ref as never, args as never);
   const value = await convex.action(step.ref as never, args as never);
@@ -83,7 +84,7 @@ export function groupTool(name: string, summary: string, actions: Record<string,
 
 const ICP_SPEC = "{ market: { industries: string[] (Leadsforge values, lowercase), employeeBands: string[] (\"1-10\"…\"10001+\"), countries: string[] (ISO, lowercase; where the company is) }, persona: { levels, departments, titles: string[], countries?: string[] (ISO, lowercase; where the buyer is) }, exclude: { industries, countries, titles: string[] }, custom?: [{ slug (an account AI field), values?: string[] (option keys, \"true\"/\"false\", or exact text), min?, max? }] }";
 const ICP_OFFERING = "offering: { id, name, isDefault (follows the oldest unarchived offering), archived } or null if none is visible";
-const ICP_QUERY = "a query line (docs/icp-tree.md): space-separated key:value,value clauses. Company keys: industry (canonical industry, words joined by -, e.g. software-development), size (\"1-10\"…\"10001+\"), country (ISO, lowercase), field.<account AI field slug>:<answers> or field.<slug>:min..max; -industry and -country exclude. A segment (not an ICP) also takes region (north-america, latin-america, europe, middle-east-africa, asia-pacific; not with country), city, owner (a member id, or none) and revenue (bands: 1m-10m, 50m+); -region and -owner exclude. Person keys, inside has(…) or on a persona: level (cxo, vp, head, director, manager, owner, founder, partner), dept (e.g. sales, revenue-operations), title (a word in the job title; quote phrases: title:\"chief revenue officer\"), -title (never), location. An ICP takes company keys and one has(…), its buyer (none: C-suite to Director). A segment narrows its parent's accounts: company keys, has(…) (someone like this works there) and -has(…) (no one like this does). A persona takes person keys only: the people to reach at its parent's accounts. Example ICP: industry:software-development size:201-500,501-1000 country:us has(level:vp,head dept:revenue-operations -title:intern)";
+const ICP_QUERY = "a query line (docs/icp-tree.md): space-separated key:value,value clauses. Company keys: industry (one of LinkedIn's industry names, words joined by -, e.g. software-development; an unknown one is refused with the closest names), size (\"1-10\"…\"10001+\"), country (ISO, lowercase), field.<account AI field slug>:<answers> or field.<slug>:min..max; -industry and -country exclude. A segment (not an ICP) also takes region (north-america, latin-america, europe, middle-east-africa, asia-pacific; not with country), city, owner (a member id, or none) and revenue (bands: 1m-10m, 50m+); -region and -owner exclude. Person keys, inside has(…) or on a persona: level (cxo, vp, head, director, manager, owner, founder, partner), dept (e.g. sales, revenue-operations), title (a word in the job title; quote phrases: title:\"chief revenue officer\"), -title (never), location. An ICP takes company keys and one has(…), its buyer (none: C-suite to Director). A segment narrows its parent's accounts: company keys, has(…) (someone like this works there) and -has(…) (no one like this does). A persona takes person keys only: the people to reach at its parent's accounts. Example ICP: industry:software-development size:201-500,501-1000 country:us has(level:vp,head dept:revenue-operations -title:intern)";
 const VIEW_SPEC = "{ filter: [{ field, op, value? }] (canon_list_records' grammar), sort?: { field, dir }, columns: [field apiName], layout: \"table\" | \"board\", group?: { field, bucket? } (a table: a picklist, owner, lookup, yes/no field, or a date by bucket \"day\" | \"week\" | \"month\" | \"quarter\" | \"year\"; a board: a picklist, no bucket) }";
 const TAM_FILTER = "filter?: { segmentId?, status?, ownerId?, minFit?, q?, icpId?, industry?: string[], country?: string[], employeeMin?, employeeMax?, sizeBand?: string[], region?: string[], traits?: { <segmentKey>: string[] } }";
 
@@ -219,7 +220,7 @@ export const canonJobTools: CanonTool[] = [
       derive_from_website: a(api.icpActions.deriveFromWebsite, "{ domain } (saved off unless it is the first ICP)", ran),
       import_research: m(api.icps.importFromResearch, "{} (saves the claimed signup research's ICP)"),
       suggestion: q(api.icpSuggestions.current, "{} -> { suggestion: { _id, domain, status: running|ready|failed|accepted|dismissed, name?, summary?, spec?, error? } | null, domain: { domain, source, stored } | null, hasIcps, canEdit, needsChatgpt (connect a ChatGPT plan before suggest) }"),
-      suggest: m(api.icpSuggestions.request, "{ retry?: boolean } -> suggestionId | null (starts a background ICP suggestion from the workspace domain when it has no ICP; poll suggestion)", orNothing("no suggestion started: an ICP already exists, the workspace has no website domain, or your role cannot edit ICPs")),
+      suggest: m(api.icpSuggestions.request, "{ retry?: boolean, domain?: the company's website, saved when the workspace has none } -> suggestionId | null (starts a background ICP suggestion from the workspace domain when it has no ICP; poll suggestion)", orNothing("no suggestion started: an ICP already exists, signup research has one to save (import_research), the workspace has no website domain, no AI plan is connected, or your role cannot edit ICPs")),
       accept_suggestion: m(api.icpSuggestions.accept, "{ suggestionId, name? } -> icpId (saves a ready suggestion; refused once the workspace has an ICP)"),
       dismiss_suggestion: m(api.icpSuggestions.dismiss, "{ suggestionId }"),
       profiles: q(api.icp.listProfiles),
@@ -335,12 +336,12 @@ export const canonJobTools: CanonTool[] = [
     "canon_email",
     "Use your linked mailbox and a visible contact's current email. Check Drafts or Sent before retrying.",
     {
-      accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id"),
-      write_first: a(api.emailDraftActions.firstEmail, "{ contactId } -> { subject, body, read, quote }: a first email written on your ChatGPT plan, with the sentence on their site it is based on. Nothing is saved or sent.", ran),
+      accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id. configured false: no mailbox can be linked here, so your person sends from their own mail program and you record_sent"),
+      write_first: a(api.emailDraftActions.firstEmail, "{ contactId } -> { subject, body, read, quote }: a first email written on your ChatGPT plan (canon_home start says whether one is connected; without it, write the email yourself), with the sentence on their site it is based on. Nothing is saved or sent.", ran),
       draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after? } -> finish in your mailbox", ran),
       send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id) } -> { ok, threaded }: sends now, check contact timeline. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
       last: readAction(api.unanswered.last, "{ contactId } -> { subject, body, to, sentAt, failed, backOn, own, sent: { id, accountId } | null } | null: your person's latest email to them that has no reply seen, to write a second one after"),
-      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body }: your person says they sent this from their own mail program, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent", ran),
+      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body }: your person says they sent this from their own mail program, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent, or one sent from a mailbox linked to Canon, which logs those itself", ran),
     },
   ),
   groupTool(

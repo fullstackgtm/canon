@@ -10,6 +10,7 @@ import { rowsById } from "./associations";
 import { homePeople, type HomePerson } from "./buyerReplies";
 import { agentAttribution, getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, type Access } from "./lib/access";
+import { readableTexts } from "./lib/conversations/store";
 import { ACTIVITY_OBJECTS, linkedActivityPages, type LedgerActivity } from "./lib/activities";
 import { answerReplies } from "./lib/buyerReplies";
 import { overdueFrom } from "./lib/callList";
@@ -21,6 +22,7 @@ import { lowestThrough } from "./lib/collections";
 import { didNotHappen } from "./lib/plays/model";
 import { awaitAnswer, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
 import { asListError } from "./objects";
+import { markOnboardingStep } from "./onboarding";
 import { appendObservations } from "./observations";
 import { accessFor } from "./permissions";
 import { callerClient, clientFor, requireCaller } from "./records";
@@ -43,13 +45,13 @@ type Email = {
   /** Their auto-reply said they are back on this day (YYYY-MM-DD). */
   backOn: string | null;
 };
-export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "phone" | "deals"> & {
+export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "phone" | "personMayCall" | "deals"> & {
   /** They have an address other than the one that failed. */
   newAddress: boolean;
 };
 export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedThrough };
 /** The caller's latest email to one person, while they have not answered. */
-export type LastEmail = Email & { body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
+export type LastEmail = Email & { /** "" for one sent from the mailbox itself, whose text Canon has only when it reads that mailbox. */ body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
 
 /**
  * Each email that waits and when Home may bring it up, and nothing else, so a page notices one sent, put off or done.
@@ -63,6 +65,17 @@ export const waiting = query({
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
     return (await waitingRows(ctx, user.orgId, userId as Id<"users">, Date.now()).take(WAITING_READ)).map((r) => ({ id: r._id, showAt: r.showAt }));
+  },
+});
+
+/** Whether the caller has an email to anyone on record, whatever came of it. */
+export const everSent = query({
+  args: {},
+  handler: async (ctx): Promise<boolean> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return false;
+    const { userId } = await accessFor(ctx, user);
+    return await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", user.orgId).eq("userId", userId as Id<"users">)).first() !== null;
   },
 });
 
@@ -115,10 +128,10 @@ export const forHome = action({
     return {
       projectedThrough: followed.through,
       rows: seen.flatMap(({ to, ...e }, i) => {
-        const { person, company, phone, deals, email } = people.get(e.contactId)!;
+        const { person, company, phone, personMayCall, deals, email } = people.get(e.contactId)!;
         // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
         const barred = [held[2 * i], held[2 * i + 1]].flatMap((h) => Object.values(h)).some((channel) => channel.reasons.some((r) => r.code !== "suppression.bounce"));
-        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()) }];
+        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, ...(personMayCall && { personMayCall }), deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()) }];
       }),
     };
   },
@@ -161,14 +174,17 @@ export const lastOf = internalQuery({
   handler: async (ctx, { contactId }): Promise<LastEmail | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const { userId } = await accessFor(ctx, user);
+    const access = await accessFor(ctx, user);
+    const { userId } = access;
     const row = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", user.orgId).eq("userId", userId as Id<"users">).eq("contactId", contactId)).first();
     const email = row && await sentEmail(ctx, row);
     if (!email || email.silence.answered || email.silence.refused) return null;
     const sendId = email.own ? null : ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
     const send = sendId && await ctx.db.get(sendId);
+    // The text of one sent from the mailbox itself is there only when conversation intake read it.
+    const read = email.body ? undefined : (await readableTexts(ctx, access, user.orgId, [row.key]))[row.key];
     return {
-      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: email.body, to: email.to,
+      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: read && "text" in read ? read.text : email.body, to: email.to,
       sent: send ? { id: send._id, accountId: send.accountId } : null,
     };
   },
@@ -238,5 +254,6 @@ export const saveSent = internalMutation({
     }]);
     await answerReplies(ctx, sent);
     await awaitAnswer(ctx, sent);
+    await markOnboardingStep(ctx, user.orgId, "send_email");
   },
 });

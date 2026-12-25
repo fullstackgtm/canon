@@ -29,7 +29,7 @@ import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
 import { linkPlanned } from "./lib/calendar/links";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
-import { hiddenFields, may, type Access } from "./lib/access";
+import { fieldLevel, hiddenFields, may, type Access } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage";
 import type { AutomationMark } from "./lib/automations";
@@ -103,10 +103,18 @@ export async function logAsCaller(ctx: MutationCtx, user: Doc<"users">, { idempo
   return createOnce(ctx, { orgId: user.orgId, userId: user._id }, idempotencyKey, { op: "activities.log", ...args }, () => logAsUser(ctx, user, args, admitted, scope), createdOrProposed);
 }
 
-async function logAsUser(ctx: MutationCtx, user: Doc<"users">, args: LogInput, admitted: ReadonlySet<string>, scope?: RuleScope) {
+/** What the log form always sends and an agent leaves out: an activity is its author's, and a call without a time was just made. */
+function withDefaults(user: Doc<"users">, access: Access, { object, values }: LogInput): Record<string, unknown> {
+  const defaults: Record<string, unknown> = { ownerId: user._id, ...(object === "call" ? { callAt: Date.now() } : {}) };
+  return { ...Object.fromEntries(Object.entries(defaults).filter(([field]) => fieldLevel(access, object, field) === "editable")), ...values };
+}
+
+async function logAsUser(ctx: MutationCtx, user: Doc<"users">, input: LogInput, admitted: ReadonlySet<string>, scope?: RuleScope) {
   {
     // Every record the activity is about must be one the caller sees; a hidden one reads as missing (CP14).
     const access = scope?.access ?? await accessFor(ctx, user);
+    // A rule logs for no one in particular.
+    const args = scope?.automation ? input : { ...input, values: withDefaults(user, access, input) };
     await requireWritable(ctx, user, access, args.object, "create", undefined, args.values);
     const judge = sightJudge(ctx, [access], admitted);
     if (args.targets.some((t) => !isStandardTarget(t.object) && !isCustomObjectName(t.object))) throw new ConvexError("Unsupported activity target");

@@ -8,8 +8,7 @@ import type { OnboardingStep } from "@/components/shell/onboarding-checklist";
 import type { NavItem } from "@/components/shell/nav";
 import { useOrigin } from "@/components/shell/agent-onboarding";
 import { useNav } from "@/components/shell/use-nav-sections";
-import { mcpUrl, selfHostedStarterPrompt, stepPrompt } from "@/lib/agentOnboarding";
-import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
+import { starterPrompt, stepPrompt } from "@/lib/agentOnboarding";
 import { api } from "../../convex/_generated/api";
 
 type Steps = FunctionReturnType<typeof api.onboarding.getSteps>;
@@ -31,6 +30,7 @@ const HINTS: Partial<Record<Steps[number]["id"], string>> = {
   link_mailbox: "Canon reads your Gmail or Outlook and suggests the companies, people and deals in it.",
   connect_chatgpt: "Canon's AI runs on it: it suggests who to sell to, reads company websites and drafts emails.",
   triage_tam: "Give the ones you'll go after an owner or a status.",
+  connect_agent: "Copy the prompt into Claude, Codex or Cursor. It connects, brings in who you sell to and gets you to a first email or call.",
   send_email: "Open an account, find a person there, then email them from their page.",
 };
 const HANDOFF = { label: "Write your first email", hint: "Open an account, open or add a person there, then draft the email on their page and send it from your own mail program." };
@@ -40,11 +40,6 @@ const FIND = {
   records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or CSV." },
 };
 const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a CSV." : csv ? "Choose Add, then type its name or website, or choose a CSV of the companies, people and deals you have." : "Choose Add, then type its name or website.");
-
-function connectionPrompt(origin: string) {
-  if (LOCAL_AUTH || CONVEX_AUTH) return selfHostedStarterPrompt(origin);
-  return `Connect to Canon at ${mcpUrl(origin)} using MCP with OAuth. Give me the sign-in link if needed. Call canon_whoami and confirm which workspace I'm connected to. Ask before making changes.`;
-}
 
 /** A register-only account can predate checklist marks. Never carry its count into another workspace. */
 function useExistingAccounts(scope?: string) {
@@ -128,7 +123,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     }
     if (id === "triage_tam" && task && /^\/dashboard\/accounts\?segment=[^&#]+$/.test(task.href)) href = task.href;
 
-    const prompt = id === "connect_agent" ? connectionPrompt(origin)
+    const prompt = id === "connect_agent" ? starterPrompt(origin)
       : id === "research_accounts" && agent?.connected ? stepPrompt(id, agent.domain) : null;
     result.push({
       id, label,

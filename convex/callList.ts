@@ -9,14 +9,13 @@ import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { asListError, readStore } from "./objects";
-import { companiesSeen, contactHistory, dialable, IDS_PER_READ, inBatches, latestOf, peopleOnDeals } from "./contactHistory";
-import { agentClientOf } from "./lib";
+import { companiesSeen, contactHistory, dialable, latestOf, peopleOnDeals } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
-import { splitExtension } from "./lib/dialer/telnyx";
+import { contactRules, type ContactRule } from "./lib/contactRules";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
@@ -44,6 +43,8 @@ export type CallRow = {
   person: { id: string; name: string; title: string | null } | null;
   /** `company`: the company's own number, as nobody there has one. */
   phone: { number: string; of: "person" | "company" } | null;
+  /** The caller is an agent and there is a number only its person may call: it is on Home, not here. */
+  personMayCall?: true;
   amount: number | null; currency: string | null; stage: string | null; closeDate: string | null;
   task: CallFacts["task"];
   lastContact: Whom & { channel: Touch["channel"] } | null;
@@ -106,8 +107,6 @@ export const forHome = action({
     const now = Date.now();
     // Whose list it is: under "View as", the member being viewed.
     const memberId = caller.access.userId;
-    // The same rule as a call: an agent also leaves out anyone who unsubscribed or replied.
-    const purpose = await agentClientOf(ctx) ? "automated_outreach" as const : "manual_action" as const;
     const seesPeople = may(caller.access, "contact", "read");
     const hiddenOnPeople = new Set(hiddenFields(caller.access, "contact"));
     const seesDeals = may(caller.access, "deal", "read") && !hidden.has("isClosed");
@@ -168,15 +167,11 @@ export const forHome = action({
         ]);
         through.push(...history.through);
 
-        const blocked = new Map<string, boolean>();
         const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
         const officeOf = (id: string) => text(companyFor(id)?.values.phone);
         const numbers = [...new Set(first.flatMap((d, i) => [...peopleOf[i].map(phoneOf), officeOf(d.id)]).filter((p) => p !== null))];
-        await Promise.all(inBatches(numbers, IDS_PER_READ).map(async (batch) => {
-          // The number a link dials: an extension is not part of what the do-not-call list holds.
-          const found = await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId, purpose, identifiers: batch.map((n) => ({ phone: splitExtension(n).main })) });
-          batch.forEach((n, j) => blocked.set(n, found[j].voice.blocked));
-        }));
+        const rules = await contactRules(ctx, orgId, "phone", numbers);
+        const ruleOf = new Map<string, ContactRule>(numbers.map((n, i) => [n, rules[i]!]));
 
         // Nobody is chased over a deal that is lost: they are back once someone speaks with them again, plans to, or a task names them.
         const quiet = people ? first.filter((d) => !history.ahead.get(d.id)?.length && !taskOf.has(d.id)) : [];
@@ -196,7 +191,7 @@ export const forHome = action({
           const whom = ({ id, at }: { id: string; at: number }): Whom => ({
             at, onDeal: !people && id === d.id, with: id === personId ? null : contacts.get(id)?.title || (personId && id === company?.id && company.title) || null,
           });
-          const barred = (phone: string | null) => phone !== null && blocked.get(phone) === true;
+          const barred = (phone: string | null) => phone !== null && ruleOf.get(phone) === "barred";
           const callable = (phone: string | null) => dialable(phone) && !barred(phone);
           const withPhone = peopleOf[i].find((id) => callable(phoneOf(id)));
           const office = people ? null : officeOf(d.id);
@@ -204,6 +199,7 @@ export const forHome = action({
           const personId = withPhone ?? peopleOf[i].find((id) => !barred(phoneOf(id))) ?? (callable(office) ? null : peopleOf[i][0] ?? null);
           const person = personId ? contacts.get(personId)! : null;
           const phone: CallRow["phone"] = withPhone ? { number: phoneOf(withPhone)!, of: "person" } : callable(office) ? { number: office!, of: "company" } : null;
+          const personMayCall = phone !== null && ruleOf.get(phone.number) === "person";
           const facts = factsOf(row, noteTimes[d.id]);
           return [{
             ...facts, task: d.task, lastContactAt: last?.at ?? null, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
@@ -214,7 +210,7 @@ export const forHome = action({
               stage: people ? null : text(row.values.stage), closeDate: people ? null : text(row.values.closeDate),
               company: company ? { id: company.id, name: company.title || company.id } : null,
               person: person ? { id: person.id, name: person.title || person.id, title: text(person.values.title) } : null,
-              phone, task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
+              ...(personMayCall ? { phone: null, personMayCall } : { phone }), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
               meeting: next && whom(next),
             },
@@ -239,15 +235,16 @@ export const forHome = action({
     }
 
     const ofDeals = deals && await listOf(deals, false);
+    const canCall = (list: CallList | null) => list?.rows.some((r) => r.phone || r.personMayCall);
     // Deals nobody can call are not who to call, while there are people with a number.
-    if (ofDeals?.rows.some((r) => r.phone) || !seesNumbers) return ofDeals;
+    if (canCall(ofDeals) || !seesNumbers) return ofDeals;
     const peopleOf = async (everyone: boolean) => listOf(await asListError(() => theirsFirst((filter) =>
       client.listRegister(orgId, "contact", { filter: [{ field: "phone", op: "notEmpty" }, ...filter], limit: LIST_LIMIT_MAX }), memberId, everyone)), true);
     let ofPeople = await peopleOf(hiddenOnPeople.has("ownerId"));
     // Their own people first, unless none of those can be called.
-    if (ofPeople.whose === "mine" && !ofPeople.rows.some((r) => r.phone)) {
+    if (ofPeople.whose === "mine" && !canCall(ofPeople)) {
       const everyones = await peopleOf(true);
-      if (everyones.rows.some((r) => r.phone)) ofPeople = everyones;
+      if (canCall(everyones)) ofPeople = everyones;
     }
     if (!ofDeals?.rows.length) {
       if (ofPeople.rows.length || !may(caller.access, "account", "read")) return ofPeople;
@@ -256,6 +253,6 @@ export const forHome = action({
     }
     // The answer rests on both reads.
     const projectedThrough = lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]);
-    return ofPeople.rows.some((r) => r.phone) ? { ...ofPeople, deals: ofDeals.ranked, projectedThrough } : { ...ofDeals, projectedThrough };
+    return canCall(ofPeople) ? { ...ofPeople, deals: ofDeals.ranked, projectedThrough } : { ...ofDeals, projectedThrough };
   },
 });

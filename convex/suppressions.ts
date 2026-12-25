@@ -1,11 +1,15 @@
 /** Canonical org suppressions. Public administration derives the workspace and requires an actual admin. */
 import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { requireUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
+import { splitExtension } from "./lib/dialer/telnyx";
 import { accessFor } from "./permissions";
-import { normalizeSuppression, SUPPRESSION_KINDS, SUPPRESSION_PURPOSES, SUPPRESSION_SOURCES } from "./lib/suppressions/domain";
+import { callerClient, requireCaller } from "./records";
+import { normalizeSuppression, SUPPRESSION_KINDS, SUPPRESSION_PURPOSES, SUPPRESSION_SOURCES, type SuppressionSource } from "./lib/suppressions/domain";
 import { migrateDncRow, setSuppression, suppressionFor, suppressionRow } from "./lib/suppressions/store";
 
 const kindV = v.union(...SUPPRESSION_KINDS.map((x) => v.literal(x)));
@@ -62,6 +66,34 @@ export const lift = mutation({
     if (!row || row.orgId !== user.orgId) throw new ConvexError("Suppression not found in this workspace.");
     const identity = "number" in row ? { kind: "phone" as const, value: row.number, source: "dnc" as const } : { kind: row.kind, value: row.value, source: row.source };
     await setSuppression(ctx, { orgId: user.orgId, actor: user._id, ...identity, state: "lifted", reason: a.reason });
+  },
+});
+
+/** `why`: what stands in the way, such as unsubscribe or reply. A barred address or number is left out. */
+type Way = { to: string | null; may: "open" | "person" | "barred" | "none"; why?: SuppressionSource[] };
+/**
+ * Whether the caller may email or call a person they see, asked before anyone writes or dials. A send or a call from
+ * Canon checks it again; one from their own mail program or phone is checked nowhere else. `person`: they may decide
+ * to, and an agent may not do it for them. `none`: there is no address or number they can see.
+ */
+export const mayContact = action({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<{ email: Way; phone: Way }> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
+    if (!contact) throw new ConvexError("Contact not found");
+    const [email, phone] = [contact.email?.trim() || null, contact.phone?.trim() || null];
+    const identifiers = [{ ...(email && { email }), ...(phone && { phone: splitExtension(phone).main }) }];
+    const [[byHand], [byAgent]] = await Promise.all((["manual_action", "automated_outreach"] as const).map((purpose) =>
+      ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose, identifiers })));
+    const way = (to: string | null, channel: "email" | "voice"): Way => {
+      if (!to) return { to, may: "none" };
+      const reasons = byAgent![channel].reasons;
+      if (!reasons.length) return { to, may: "open" };
+      const barred = byHand![channel].blocked;
+      return { to: barred ? null : to, may: barred ? "barred" : "person", why: reasons.map((r) => r.code.slice("suppression.".length) as SuppressionSource) };
+    };
+    return { email: way(email, "email"), phone: way(phone, "voice") };
   },
 });
 

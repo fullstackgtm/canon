@@ -377,7 +377,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         {!gate.locked && <CommandPalette />}
         {!gate.locked && <AskCanon />}
       </div>
-      {gate.locked && <AgentOnboardingOverlay domain={gate.domain} />}
+      {gate.locked && <AgentOnboardingOverlay />}
       {LOCAL_AUTH && <LocalLinkDialog />}
     </>
   );

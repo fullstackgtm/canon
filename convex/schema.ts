@@ -6179,6 +6179,8 @@ export default defineSchema({
     receiptRevision: v.optional(v.number()),
     error: v.optional(v.string()),
     providerId: v.optional(v.string()),
+    /** The Message-ID of the email this send became, once the mailbox tells Canon of it (lib/email/canonSends.ts). */
+    messageId: v.optional(v.string()),
     at: v.number(),
   })
     .index("by_accountId_and_at", ["accountId", "at"])

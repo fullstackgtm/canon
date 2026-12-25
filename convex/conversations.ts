@@ -19,6 +19,7 @@ import { INTAKE_CONSENT } from "./lib/conversations/consent";
 import { BACKFILL_DAYS, EXTRACT_QUIET_MS, emailMessageKey, emailReceivedKey, messageKey, replyKey, slugOf } from "./lib/conversations/intake";
 import { advanceIntakeJob, finishIntakeJob, startIntakeJob } from "./lib/conversations/intakeJob";
 import { accountCopy, eraseConversation, firstCopy, linkContacts, storedInOrg } from "./lib/conversations/store";
+import { sentByCanon } from "./lib/email/canonSends";
 import { emailThreadKey, messageIdForms } from "./lib/email/messageIds";
 import { loggingMember } from "./emailLog";
 import { markOnboardingStep } from "./onboarding";
@@ -342,17 +343,19 @@ const linkedinTimeline: TimelineOf = (m) => ({
  * An email's line, from the inbox owner's side. An email Canon sent is on the timeline already, and so is a received
  * one the reply path logs (`email:received:<id>`). A webhook's received email (`live`, `fresh`) is that path's to log
  * on its sender's contact (emailActions.receive), so only that contact skips it; the other contacts on it get it here.
- * `senders` maps an address to the contact it matched.
+ * `senders` maps an address to the contact it matched; `answers` holds the emails the owner sent to a contact directly.
  */
-const emailTimeline = (userId: Id<"users">, live: boolean, senders: ReadonlyMap<string, string> = new Map()): TimelineOf => (m, fresh, contactId) => {
+const emailTimeline = (userId: Id<"users">, live: boolean, senders: ReadonlyMap<string, string> = new Map(), answers: ReadonlySet<string> = new Set()): TimelineOf => (m, fresh, contactId) => {
   if (m.viaCanon || (fresh && live && m.direction === "in" && senders.get(m.from.toLowerCase()) === contactId)) return null;
   const key = emailMessageKey(m.externalMessageId);
   return {
     // Either form of the id: a line written before ids were stored bare kept its angle brackets.
     seen: messageIdForms(m.externalMessageId).flatMap((id) => [emailMessageKey(id), emailReceivedKey(id)]),
-    body: { type: "email", key, event: { kind: "message", direction: m.direction, userId, from: m.from, to: m.to ?? "", subject: m.subject ?? "" } },
+    body: { type: "email", key, event: { kind: "message", direction: m.direction, userId, from: m.from, to: m.to ?? "", subject: m.subject ?? "", ...(answers.has(answerOf(m.externalMessageId, contactId)) ? { addressed: true } : {}) } },
   };
 };
+
+const answerOf = (messageId: string, contactId: string | undefined) => `${messageId} ${contactId}`;
 
 /**
  * A conversation intake matched to no one whose counterpart was found later (extraction reads the register again):
@@ -466,7 +469,7 @@ async function emailThreadOf(ctx: MutationCtx, owner: { orgId: Id<"organizations
  * Store one email thread's messages, once each by Message-ID in this inbox, and log each on the timeline of the
  * contacts it is with (`contacts`, by address), without its text. A received email the inbox's reply path logs
  * (`email:received:<id>`) is not logged again; `live` marks a webhook's delivery, whose received email that path logs
- * itself on the sender's contact. An email Canon sent is already on the timeline. A thread without Unipile's id joins
+ * itself on the sender's contact. An email Canon sent is already on the timeline (sentByCanon). A thread without Unipile's id joins
  * the one its In-Reply-To names in this inbox, or starts its own.
  */
 export const storeEmail = internalMutation({
@@ -480,6 +483,8 @@ export const storeEmail = internalMutation({
     live: v.boolean(),
     messages: v.array(v.object({
       messageId: v.string(), inReplyTo: v.optional(v.string()), references: v.optional(v.array(v.string())), direction, at: v.number(), from: v.string(), to: v.string(), subject: v.string(), text: v.string(), viaCanon: v.boolean(),
+      /** The addresses on its To alone, and the ids Unipile gives it. */
+      direct: v.optional(v.array(v.string())), providerIds: v.optional(v.array(v.string())),
     })),
   },
   handler: async (ctx, args): Promise<number> => {
@@ -487,13 +492,24 @@ export const storeEmail = internalMutation({
     if (!account || !args.messages.length) return 0;
     const at = await emailThreadOf(ctx, account, account.accountId, args.messages[0], args.threadId);
     const senders = new Map(args.contacts.map((c) => [c.email.toLowerCase(), c.contactId]));
+    // Unipile's word for where an email came from is a hint; Canon's own record of the send decides.
+    const inbox = account.address.toLowerCase();
+    const messages: Incoming[] = [];
+    const answers = new Set<string>();
+    for (const { inReplyTo, references: _f, direct, providerIds, ...m } of args.messages) {
+      const own = m.direction === "out" && m.from.toLowerCase() === inbox;
+      if (own) for (const address of direct ?? []) answers.add(answerOf(m.messageId, senders.get(address.toLowerCase())));
+      const ours = own
+        && await sentByCanon(ctx, { _id: args.accountId, orgId: account.orgId, userId: account.userId }, { ...m, to: m.to.toLowerCase().split(", "), inReplyTo, providerIds });
+      messages.push({ ...m, viaCanon: m.viaCanon || ours });
+    }
     return storeThread(
       ctx, { orgId: account.orgId, userId: account.userId, accountRef: at.accountRef, channel: "email" },
       {
         threadId: at.threadId, counterpart: args.counterpart, contactIds: [...new Set(args.contacts.map((c) => c.contactId))], subject: args.subject, participants: args.participants,
-        messages: args.messages.map(({ inReplyTo: _r, references: _f, ...m }) => m),
+        messages,
       },
-      emailTimeline(account.userId, args.live, senders),
+      emailTimeline(account.userId, args.live, senders, answers),
     );
   },
 });

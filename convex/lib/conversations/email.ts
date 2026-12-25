@@ -10,7 +10,7 @@
 import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { domainOfEmail } from "../calls/granola.ts";
 import { isOurSide, type Team } from "../calls/suggestions.ts";
-import { stripQuoted } from "../email/replies.ts";
+import { autoReplyOf, stripQuoted } from "../email/replies.ts";
 import { bareMessageId, headerIds } from "../email/messageIds.ts";
 import { plainOf } from "../linkedin/inbound.ts";
 import { timeOf } from "../linkedin/unipile.ts";
@@ -32,6 +32,10 @@ export type IntakeMail = {
   from: MailPerson;
   /** To and Cc. */
   recipients: MailPerson[];
+  /** The addresses on its To alone. */
+  to: string[];
+  /** The ids Unipile gives it, one of which a send from Canon kept. */
+  providerIds: string[];
   subject: string;
   /** The text above the quoted history. */
   text: string;
@@ -60,6 +64,15 @@ function personOf(raw: unknown): MailPerson | null {
   return name && name.toLowerCase() !== email ? { email, name: name.slice(0, 200) } : { email };
 }
 
+/** The addresses on a To or Cc, once each. */
+const emailsOf = (list: unknown) => [...new Set((Array.isArray(list) ? list : []).flatMap((p) => personOf(p)?.email ?? []))];
+/** Every id of an email a send from Canon may have kept (unipile.ts sendEmail). */
+const providerIdsOf = (r: Record<string, unknown>) => [r.provider_id, r.tracking_id, r.email_id, r.id].flatMap((x) => str(x) ?? []);
+
+/** A draft, or mail in the trash or spam. Outlook's folders are "Deleted Items" and "Junk Email"; Unipile's `role` names them for every provider. */
+const isSetAside = (r: Record<string, unknown>) => SKIPPED_ROLES.has(str(r.role)?.toLowerCase() ?? "") ||
+  (Array.isArray(r.folders) ? r.folders : []).some((f) => /DRAFT|TRASH|SPAM|DELETED|JUNK/i.test(String(f)));
+
 /** Whether headers or the sender's address say a machine or a mailing list sent it. */
 export function isAutomated(headers: ReadonlyMap<string, string>, from: string): boolean {
   if (headers.has("list-unsubscribe") || headers.has("list-id")) return true;
@@ -77,8 +90,7 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   const at = timeOf(r.date);
   const role = str(r.role)?.toLowerCase() ?? "";
   const folders = Array.isArray(r.folders) ? r.folders.map((f) => String(f).toUpperCase()) : [];
-  // Outlook's folders are "Deleted Items" and "Junk Email"; Unipile's `role` names them for every provider.
-  if (!emailId || !from || !at || SKIPPED_ROLES.has(role) || folders.some((f) => /DRAFT|TRASH|SPAM|DELETED|JUNK/.test(f))) return null;
+  if (!emailId || !from || !at || isSetAside(r)) return null;
   const headers = new Map<string, string>();
   for (const h of Array.isArray(r.headers) ? r.headers : []) {
     const name = str(rec(h).name)?.toLowerCase();
@@ -89,6 +101,7 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   for (const p of [...(Array.isArray(r.to_attendees) ? r.to_attendees : []), ...(Array.isArray(r.cc_attendees) ? r.cc_attendees : [])].map(personOf)) {
     if (p && !recipients.has(p.email)) recipients.set(p.email, p);
   }
+  const to = emailsOf(r.to_attendees);
   const me = inbox.toLowerCase();
   const out = from.email === me || role === "sent" || folders.some((f) => f.includes("SENT"));
   return {
@@ -101,6 +114,8 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
     at,
     from,
     recipients: [...recipients.values()],
+    to,
+    providerIds: providerIdsOf(r),
     subject: (str(r.subject) ?? "").slice(0, 300),
     text: stripQuoted(str(r.body_plain) ?? plainOf(str(r.body) ?? "")),
     viaCanon: str(r.origin) === "unipile",
@@ -139,4 +154,29 @@ export function mailEventOf(body: unknown): { accountId: string; emailId: string
   const accountId = str(b.account_id);
   const emailId = str(b.email_id) ?? str(b.id);
   return accountId && emailId ? { accountId, emailId } : null;
+}
+
+/** An email sent from a linked inbox, as its `mail_sent` webhook tells it: who and what, never the text. */
+export type SentMail = {
+  accountId: string; messageId: string; inReplyTo: string | null; subject: string; at: number;
+  /** The addresses on its To and its Cc. */
+  to: string[]; cc: string[];
+  /** The ids Unipile gives it, one of which a send from Canon kept. */
+  providerIds: string[];
+};
+
+/** An email that went out from a linked inbox, from Canon or from Gmail or Outlook itself; null for anything else, and for an out-of-office the mailbox sent by itself. */
+export function sentMailOf(body: unknown): SentMail | null {
+  const b = rec(body);
+  const accountId = str(b.account_id);
+  const id = str(b.message_id) ?? str(b.email_id);
+  const subject = (str(b.subject) ?? "").slice(0, 300);
+  if (b.event !== "mail_sent" || !accountId || !id || isSetAside(b) || (!/^re:/i.test(subject) && autoReplyOf(subject, "", 0))) return null;
+  const to = emailsOf(b.to_attendees);
+  const parent = str(rec(b.in_reply_to).message_id);
+  return {
+    accountId, messageId: bareMessageId(id).slice(0, 300), inReplyTo: parent ? bareMessageId(parent).slice(0, 300) : null, subject, at: timeOf(b.date) ?? Date.now(),
+    to, cc: emailsOf(b.cc_attendees).filter((email) => !to.includes(email)),
+    providerIds: providerIdsOf(b),
+  };
 }

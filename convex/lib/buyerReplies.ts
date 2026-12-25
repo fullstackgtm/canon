@@ -4,8 +4,9 @@
  * text. It names nobody, because a notice outlives the member's sight of the person: whoever shows one asks
  * buyerReplies.named or .forHome, which read the names with the member's access as it is then.
  *
- * One rule takes a reply off Home: the member emails the person from Canon, or presses Done. Reading the notice or
- * opening the person doesn't, since neither answers anyone; nor does a sequence's own next email (finishSend).
+ * One rule takes a reply off Home: the member emails the person, from Canon or from the linked mailbox itself, or
+ * presses Done. Reading the notice or opening the person doesn't, since neither answers anyone; nor does a sequence's
+ * own next email (finishSend).
  */
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
@@ -18,6 +19,8 @@ import { noticeRecipient, writeNotice } from "./notifications";
 const WAITING_READ = 100;
 /** Emails to a person read to tell whether this member wrote to them first. */
 const SENDS_READ = 50;
+/** Entries on a person's log read since their reply, to tell whether this member answered it already. */
+const LOG_READ = 50;
 
 export type ReceivedReply = {
   orgId: Id<"organizations">; userId: Id<"users">; contactId: string; from: string; to: string; subject: string; messageId: string; at: number;
@@ -46,6 +49,15 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
       ...(m.class ? { class: m.class } : {}),
     },
   });
+  // They may have answered from the mailbox before Canon heard of the reply. An email they were only copied on answers nothing.
+  const receivedAt = Math.min(m.at, Date.now());
+  const since = await ctx.db.query("observations")
+    .withIndex("by_orgId_subjectContactId_observedAt", (q) => q.eq("orgId", m.orgId).eq("subject.contactId", m.contactId).gte("observedAt", receivedAt)).order("desc").take(LOG_READ);
+  const answered = since.some(({ body, occurredAt, observedAt }) => body.type === "email" && body.event.kind === "message" && body.event.addressed
+    && body.event.userId === m.userId && (occurredAt ?? observedAt) >= receivedAt);
+  if (!answered) return;
+  const notice = (await waitingNotices(ctx, m.orgId, m.userId)).find((n) => n.reply?.messageId === m.messageId);
+  if (notice) await finishReply(ctx, notice, Date.now());
 }
 
 /** A member's notices of replies that wait, newest first. */
@@ -68,9 +80,14 @@ export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">
   await ctx.db.patch(notice._id, { reply: { ...notice.reply, state: "done" }, readAt: notice.readAt ?? now });
 }
 
-/** The member emailed the person from Canon: every reply that had arrived by then is answered. */
-export async function answerReplies(ctx: MutationCtx, send: Pick<Doc<"emailSends">, "orgId" | "userId" | "contactId" | "at">): Promise<void> {
-  for (const { notice, contactId } of await waitingReplies(ctx, send.orgId, send.userId)) {
-    if (contactId === send.contactId && notice.at <= send.at) await finishReply(ctx, notice, Date.now());
+/**
+ * The member emailed the person: every reply that had arrived by then is answered. By Canon's clock for an email sent
+ * here; `fromMailbox`, for one sent from the mailbox itself, goes by the emails' own dates, since they may answer there
+ * before Canon hears of the reply, and by the message it names as the one it answers.
+ */
+export async function answerReplies(ctx: MutationCtx, send: Pick<Doc<"emailSends">, "orgId" | "userId" | "contactId" | "at">, fromMailbox?: { inReplyTo?: string }): Promise<void> {
+  for (const { notice, reply, contactId } of await waitingReplies(ctx, send.orgId, send.userId)) {
+    const had = fromMailbox ? reply.receivedAt <= send.at || reply.messageId === fromMailbox.inReplyTo : notice.at <= send.at;
+    if (contactId === send.contactId && had) await finishReply(ctx, notice, Date.now());
   }
 }

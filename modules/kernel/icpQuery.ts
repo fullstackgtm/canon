@@ -19,7 +19,7 @@
  */
 import { COUNTRIES, DEPARTMENTS, EMPLOYEE_BANDS, LEVELS, canonDepartments } from "./icpVocabulary.ts";
 import type { IcpSpec } from "./icpSpec.ts";
-import { canonIndustry } from "./industries.ts";
+import { INDUSTRIES, canonIndustry, normIndustry } from "./industries.ts";
 import { REGIONS } from "./dimensions.ts";
 
 export type NodeKind = "icp" | "segment" | "persona";
@@ -50,6 +50,13 @@ const BAND_SET = new Set<string>(EMPLOYEE_BANDS);
 const REGION_KEYS = new Set<string>(REGIONS.map((r) => r.key).filter((k) => k !== "other"));
 /** An annual revenue band, "1m-10m" or "50m+". */
 export const REVENUE = /^(\d+(?:\.\d+)?)([kmb]?)(?:-(\d+(?:\.\d+)?)([kmb]?)|\+)$/;
+
+/** The canonical industries that share a word with a value no table names, as a query spells them. */
+function industriesLike(raw: string): string[] {
+  const words = (name: string) => normIndustry(name).split(" ").map((w) => w.replace(/s$/, "")).filter((w) => w.length > 3 && w !== "service");
+  const asked = new Set(words(raw));
+  return INDUSTRIES.flatMap(({ key }) => (words(key).some((w) => asked.has(w)) ? [slugOf(key)] : [])).slice(0, 8);
+}
 
 /** A value in its stored spelling, or null when the key's vocabulary has no such value. */
 function canonValue(key: ListKey, raw: string): string | null {
@@ -134,8 +141,10 @@ function parseClause(token: string, errors: string[]): Clause | null {
   const values: string[] = [];
   for (const raw of splitValues(rest)) {
     const v = canonValue(key as ListKey, raw);
-    if (v === null) errors.push(`${key}: no value "${raw}"`);
-    else if (!values.includes(v)) values.push(v);
+    if (v === null) {
+      const near = key === "industry" ? industriesLike(raw) : [];
+      errors.push(`${key}: no value "${raw}"${near.length ? `. Close to it: ${near.join(", ")}` : ""}`);
+    } else if (!values.includes(v)) values.push(v);
   }
   if (!values.length) { if (!errors.length) errors.push(`${key} needs a value`); return null; }
   return { key: key as ListKey, neg, values: values.slice(0, MAX_VALUES) };

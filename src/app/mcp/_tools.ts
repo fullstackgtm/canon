@@ -52,6 +52,16 @@ tools can propose field changes; a person, a rule or a standing grant
 approves them, and the record's history keeps what was accepted. CanonCRM never
 writes to a connected CRM without an explicitly approved plan.
 
+## First contact, and every day after
+
+canon_home start reads where the workspace stands and gives the one next step
+towards a first email or call: bringing in a file, a CRM or companies found for
+them, who they sell to, a person to write to, then the email or call itself. Do
+the step, then call it again. canon_home today, with the person's calendar day, is what they should do now,
+in the order Canon's Home shows it: meetings, tasks due, deals
+that need a decision, accounts to start, buyers who replied, people who never answered, then calls. Use it for "What
+should I do today?" and keep its order.
+
 ## Setting up a workspace
 
 Use canon_data_model to define objects, fields and pipeline stages (admin role).
