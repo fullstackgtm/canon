@@ -22,7 +22,8 @@ import { fromStored, toStored } from "./lib/objects/validators";
 import { ID } from "./lib/canon/identity";
 import { asEntry, asState, loadDef } from "./objects";
 import { crmEmail, logCrmEmails } from "./lib/crmEmails";
-import { bringsHistory, historyFinished } from "./lib/crmHistory";
+import { bringsHistory, crmConnection, historyFinished } from "./lib/crmHistory";
+import { arrived, ownEntry } from "./lib/crmEntryQueue";
 import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
 import { fieldValue, picklistOption } from "./lib/objects/validators";
@@ -535,7 +536,15 @@ export const writeActivities = internalMutation({
     // Activities and their links must allocate ledger positions from the same shard-head cache.
     const store = edgeStore(ctx);
     const out = { created: 0, updated: 0, unchanged: 0, failed: [] as Array<{ ref: string; message: string }> };
+    const portal = (await crmConnection(ctx, a.orgId, "hubspot"))?.externalOrgId;
     for (const r of a.rows) {
+      // Canon wrote it there: the entry is here already, and stays as it is here, deleted ones too.
+      const own = await ownEntry(ctx, a.orgId, portal, r.object, r.hubspotId, r.values[r.object === "note" ? "body" : "notes"]);
+      if (own) {
+        if (own !== "moved" && own.state !== "written") await arrived(ctx, store, own, r.hubspotId);
+        out.unchanged++;
+        continue;
+      }
       const def = await loadDef(ctx, a.orgId, r.object);
       const provider = engagementProvider(r.object);
       const found = await store.findByExternalId(a.orgId, provider, r.hubspotId);
@@ -572,7 +581,7 @@ export const writeEmails = internalMutation({
   handler: async (ctx, a) => ({ logged: await logCrmEmails(ctx, a.orgId, "hubspot", a.rows) }),
 });
 
-/** What Canon holds for these engagements: each activity's values and targets, or each email's logged people. */
+/** What Canon holds for these engagements: each activity's values and targets, or each email's logged people. `own` ones Canon wrote to HubSpot itself. */
 export const engagementRows = internalQuery({
   args: { orgId: v.id("organizations"), object: v.string(), items: v.array(v.object({ id: v.string(), contactIds: v.array(v.string()) })) },
   handler: async (ctx, a) => {
@@ -587,7 +596,9 @@ export const engagementRows = internalQuery({
       }));
     }
     const def = await loadDef(ctx, a.orgId, a.object);
+    const portal = (await crmConnection(ctx, a.orgId, "hubspot"))?.externalOrgId;
     return Promise.all(a.items.map(async ({ id }) => {
+      if (await ownEntry(ctx, a.orgId, portal, a.object, id, null)) return { id, row: null, own: true };
       const ext = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", a.orgId).eq("provider", engagementProvider(a.object)).eq("externalId", id)).first();
       if (!ext) return { id, row: null };
       const entries = await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", ext.entityId)).take(200);

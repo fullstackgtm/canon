@@ -24,6 +24,7 @@ import type { MessageText } from "../../../convex/lib/conversations/store";
 import { GROWTH_KINDS, GROWTH_LABEL } from "../../../convex/lib/signals/growth";
 import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem } from "../../../convex/lib/timeline";
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
+import { CrmEntryStatuses } from "./crm-entry-status";
 import { MeetingCalls } from "./meeting-calls";
 import { OfferedTimes } from "./offer-times";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
@@ -488,6 +489,7 @@ function TimelineSection({ here, items, loaded, userName, cadences, children, mo
       {items.length === 0 ? (
         <p className="record-value text-muted-foreground">{loaded ? "Nothing yet." : "Loading…"}</p>
       ) : (
+        <CrmEntryStatuses items={items.slice(0, limit)}>
         <ul className="space-y-2 record-value">
           {items.slice(0, limit).map((item, index) => (
             <li key={`${item.kind}-${item.at}-${index}`} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 border-b border-border pb-2 last:border-b-0">
@@ -496,6 +498,7 @@ function TimelineSection({ here, items, loaded, userName, cadences, children, mo
             </li>
           ))}
         </ul>
+        </CrmEntryStatuses>
       )}
       {items.length > limit && (
         <Button size="xs" variant="ghost" className="mt-2" onClick={() => setLimit(limit + PAGE)}>Show more</Button>

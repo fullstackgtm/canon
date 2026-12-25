@@ -58,7 +58,7 @@ export type HubspotTokenSet = {
  * The scopes HubSpot says a private-app token has, or null when it won't say: HubSpot documents this only for private
  * apps, not for service keys.
  */
-async function privateAppScopes(token: string, fetchImpl: typeof fetch): Promise<string[] | null> {
+export async function privateAppScopes(token: string, fetchImpl: typeof fetch): Promise<string[] | null> {
   try {
     const response = await fetchImpl(`${HS_API_URL}/oauth/v2/private-apps/get/access-token-info`, {
       method: "POST",

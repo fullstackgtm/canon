@@ -328,7 +328,7 @@ export function HubspotConnectPanel({ since }: { since?: number }) {
         }}
       >
         <p className="text-sm text-muted-foreground">
-          {oauth ? "Or connect with a service key you make in HubSpot." : "Connect with a service key you make in HubSpot, once."} The sync only reads: nothing is written to HubSpot.
+          {oauth ? "Or connect with a service key you make in HubSpot." : "Connect with a service key you make in HubSpot, once."} The sync only reads: it writes nothing to HubSpot.
         </p>
         {oauth ? (
           <details>

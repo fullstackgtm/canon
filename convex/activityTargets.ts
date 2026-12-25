@@ -25,6 +25,7 @@ import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivit
 import type { ListResponse, ProjectedThrough } from "./lib/objects/listSpec";
 import type { ListBatchItem } from "./lib/recordClient";
 import { lowestThrough } from "./lib/collections";
+import { queueEntry } from "./lib/crmEntryQueue";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
 import { linkPlanned } from "./lib/calendar/links";
@@ -150,6 +151,7 @@ async function logAsUser(ctx: MutationCtx, user: Doc<"users">, input: LogInput, 
     const owned = scope?.automation ? {} : { ownerId: user._id };
     const result = await saveAsCaller(ctx, user, args.object, { op: "create", values: { ...owned, ...args.values, ...lookups } }, { references: admitted, access, automation: scope?.automation });
     if (result.status === "applied" || result.status === "proposed") await attachTargets(ctx, user, result.streamId, targets.map((t) => t.id));
+    if (result.status === "applied" && !scope?.automation) await queueEntry(ctx, user, args.object, result.streamId, args.values);
     const { startAt, outcome } = args.values;
     const people = targets.filter((t) => t.object === "contact").map((t) => t.id);
     // Planned, as meetingState has it: a role that can't set the outcome plans one too.

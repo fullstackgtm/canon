@@ -23,6 +23,8 @@ export type TwinFault = {
   headers?: Record<string, string>;
   /** Artificial latency in ms before answering. */
   delayMs?: number;
+  /** Serve the request first, then answer this: the work is done, but the caller never hears so. */
+  after?: boolean;
   /** Number of times this fault fires before expiring; omit for unlimited. */
   remaining?: number;
 };

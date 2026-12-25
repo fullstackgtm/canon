@@ -27,7 +27,7 @@ export function convexSiteUrl(): string | null {
  * A purpose-bound key derived from TOKEN_ENCRYPTION_KEY, so BugDrop and agent
  * grants need no extra shared secrets. Distinct labels give independent keys.
  */
-export async function derivedSecret(purpose: "bugdrop-token" | "bugdrop-provenance" | "agent-grant" | "module-grant" | "outbound-mailbox-grant.v1" | "outbound-unsubscribe.v1" | "module-file-download.v1"): Promise<string | null> {
+export async function derivedSecret(purpose: "bugdrop-token" | "bugdrop-provenance" | "agent-grant" | "module-grant" | "crm-entry-grant.v1" | "outbound-mailbox-grant.v1" | "outbound-unsubscribe.v1" | "module-file-download.v1"): Promise<string | null> {
   const root = process.env.TOKEN_ENCRYPTION_KEY;
   if (!root) return null;
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(root), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);

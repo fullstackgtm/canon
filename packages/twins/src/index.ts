@@ -454,9 +454,14 @@ export class Twins {
     await this.waitBarrierIfNeeded(service, method, path);
     const fault = await this.consumeFault(service, method, path);
     if (fault) {
+      if (fault.after) await this.serve({ ...req, res: { writeHead() {}, end() {} } as unknown as ParsedRequest["res"] });
       return sendJson(res, fault.status, fault.body ?? { error: `Injected fault ${fault.status}` }, fault.headers ?? {});
     }
+    return this.serve(req);
+  }
 
+  private async serve(req: ParsedRequest): Promise<number> {
+    const { service, res } = req;
     switch (service) {
       case "hubspot":
         return this.hubspot.handle(req);

@@ -6,6 +6,7 @@ import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { ActivityObject } from "../../../convex/lib/activities";
+import { CrmEntryStatus } from "@/components/crm/crm-entry-status";
 import { markWords, TEXT_FIELDS } from "../../../convex/lib/objects/textSearch";
 
 /** The entry the page was opened for (record-target.ts foundHref): an activity's id, or `field:<apiName>` for the record's own text. */
@@ -47,7 +48,8 @@ const READER = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 /** A timeline line, and under it, when the page was opened for it, everything written in it with the words marked. */
 export function FoundActivity({ id, kind, children }: { id: string; kind: ActivityObject; children: ReactNode }) {
   const { entry, words } = useFoundEntry();
-  return entry === id ? <InView key={`${entry} ${words}`}>{children}<FoundText id={id} kind={kind} words={words} /></InView> : children;
+  const line = <>{children}<CrmEntryStatus id={id} /></>;
+  return entry === id ? <InView key={`${entry} ${words}`}>{line}<FoundText id={id} kind={kind} words={words} /></InView> : line;
 }
 
 function FoundText({ id, kind, words }: { id: string; kind: ActivityObject; words: string }) {
