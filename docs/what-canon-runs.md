@@ -64,7 +64,17 @@ the release verification key in `.canon/release-signers`.
 The [installer](../scripts/selfhost/install.sh) fetches source from GitHub,
 verifies the release tag, and pulls the image from `ghcr.io`. The `--domain`
 option also pulls Caddy from Docker Hub.
-[Updates](updating.md) are manual. `npm run selfhost:releases` fetches tags.
+[Updates](updating.md) happen only when you run
+[`update.sh`](../scripts/selfhost/update.sh), which contacts the same two hosts.
+`npm run selfhost:releases` fetches tags.
+
+**Release check.** When an admin opens Settings, Canon asks `github.com` for the
+list of release tags and `api.github.com` for the ten newest tags, at most once a
+day (once an hour after a failure). The [check](../src/lib/releaseCheck.ts)
+sends no information about your install, its version or its data. GitHub sees your server's IP address, as with any request. Canon shows
+only tags signed with the release key it shipped with, and shows nothing about
+newer releases when it can't connect. To switch it off, set
+`CANON_UPDATE_CHECK=off` in `.env` and run `docker compose up -d`.
 
 [Building from source](../Dockerfile.selfhost) uses `ghcr.io`, `public.ecr.aws`,
 Docker Hub, Debian and Ubuntu package mirrors, and `registry.npmjs.org`.

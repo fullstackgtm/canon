@@ -29,8 +29,8 @@ to, and every integration stays off until you add its key
 ## One command on a machine you have
 
 This works on a Linux server, and on macOS or Windows with Docker Desktop. It
-needs Docker with Compose v2.24 or later, git, and 2 GiB of memory for Docker. To back up and
-update it later, the machine also needs Node.js 22.6 or newer. On a Debian or
+needs Docker with Compose v2.24 or later, git, and 2 GiB of memory for Docker. To back it
+up between updates, the machine also needs Node.js 22.6 or newer. On a Debian or
 Ubuntu server, [Prepare the machine](#prepare-the-machine) installs these.
 
 Download the installer, read it, then run it:
@@ -56,6 +56,10 @@ Docker. In order, it:
 
 Open the address it prints, followed by `/sign-in`, enter the setup code, and
 create the owner. Then take a first backup with the command it prints.
+
+To move to a newer release, run `sh scripts/selfhost/update.sh` in the install
+directory. It backs up first and goes back if the new version doesn't start
+([updating.md](updating.md#update-with-one-command)).
 
 Options: `--dir <path>`, `--port <n>` (default 3000), `--release <tag>`, and
 `--domain <host>`. Canon listens on `127.0.0.1` only. On a server without a

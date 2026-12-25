@@ -51,7 +51,7 @@ memory=$(docker info --format '{{.MemTotal}}')
 # A machine sold as 2 GB reports a little less. Canon idles at about 1.25 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
-[ ! -e "$dir" ] || fail "$dir already exists. To update an install, follow docs/updating.md. To start again, pass another --dir."
+[ ! -e "$dir" ] || fail "$dir already exists. To update an install, run sh scripts/selfhost/update.sh in it, or see docs/updating.md. To start again, pass another --dir."
 [ -z "${COMPOSE_PROJECT_NAME+x}${COMPOSE_FILE+x}${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}${CANON_IMAGE+x}" ] ||
   fail "Unset COMPOSE_PROJECT_NAME, COMPOSE_FILE, COMPOSE_ENV_FILES, COMPOSE_DISABLE_ENV_FILE and CANON_IMAGE so Compose uses this install's project and verified image."
 if [ -n "$domain" ]; then
@@ -205,7 +205,12 @@ Canon listens on 127.0.0.1 only. From another computer, keep a tunnel open:
 EOF
 cat <<EOF
 
-Back up once the owner exists, and before every update (docs/updating.md):
-    cd $(pwd) && node scripts/selfhost/backup.mjs
+Back up once the owner exists (docs/updating.md):
+    cd "$(pwd)" && node scripts/selfhost/backup.mjs
 EOF
-[ "$node_ok" = yes ] || echo "    The backup, update and verify commands need Node.js 22.6 or newer, which this machine lacks."
+[ "$node_ok" = yes ] || echo "    The backup command needs Node.js 22.6 or newer, which this machine lacks. Updating does not."
+cat <<EOF
+
+Move to a newer release later. It backs up first, and goes back if the new version doesn't start:
+    cd "$(pwd)" && sh scripts/selfhost/update.sh
+EOF

@@ -20,6 +20,7 @@ function renderSettingsPage(features: Record<string, boolean> = { billing: true,
     "@/components/dashboard": { ViewFrame: ({ title, secondaryActions, children }: { title: string; secondaryActions?: ReactNode; children: ReactNode }) => createElement("div", null, createElement("h1", null, title), secondaryActions, children) },
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.filter(Boolean).join(" ") },
     "./catalog": catalog,
+    "./installed-release": { InstalledReleaseSection: () => null },
     "./settings-ui": {
       useSettingsViewer: () => ({ isAdmin: true, features, needed: (key: string) => needed.includes(key) }),
       useSettingsSummaries: () => Object.fromEntries(catalog.SETTINGS_AREAS.map((area) => [area.key, { value: "Ready", facts: [] }])),

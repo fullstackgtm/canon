@@ -28,8 +28,7 @@ workspace owner.
 1. Open the printed address with `/sign-in` at the end.
 2. Enter the code, your workspace name, your name, your email, and a password
    of at least 12 characters. Select **Create owner account**.
-3. [Back up your installation](docs/updating.md#back-up-and-restore) now and
-   before each update.
+3. [Back up your installation](docs/updating.md#back-up-and-restore).
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fullstackgtm/canon)
 
@@ -116,10 +115,25 @@ Keep tokens out of commands and chat. Reconnect the client and ask it to call
 
 ## Updates
 
-Releases are signed `release/<date>` tags. `npm run selfhost:releases` lists
-the ones newer than your checkout, counting only tags signed with the release
-key. [docs/updating.md](docs/updating.md) is the upgrade guide, for you or your
-agent. It also covers merging a release into your own changes.
+Settings tells an admin when a newer signed release is out and what it brings.
+To move to it, run this in your install directory:
+
+```sh
+sh scripts/selfhost/update.sh
+```
+
+It needs only what the installer needed. It checks the release's signature,
+backs up your data, starts the new version, and puts the old version and data
+back if that fails. If your install doesn't have the file yet, download it the
+way you did the installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/update.sh -o update.sh
+sh update.sh
+```
+
+[docs/updating.md](docs/updating.md) has the details, for you or your agent. It
+also covers Canon built from source and merging a release into your own changes.
 
 ## Build a module
 

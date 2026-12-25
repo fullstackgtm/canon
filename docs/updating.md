@@ -3,6 +3,63 @@
 This is for you or your agent, when updating a Canon installation to a newer
 release. Installing is in [self-hosting.md](self-hosting.md).
 
+## Update with one command
+
+For an install made with `install.sh`, without changes of your own. In the
+install directory:
+
+```sh
+sh scripts/selfhost/update.sh
+```
+
+It needs Docker, git and `ssh-keygen`, as the installer did, and no Node.js on
+the host. If your install has no `scripts/selfhost/update.sh` yet, download it
+into the install directory, read it, and run it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fullstackgtm/canon/main/scripts/selfhost/update.sh -o update.sh
+sh update.sh
+```
+
+The script you have, or downloaded, only finds and checks the release. The
+release's own signed copy then does the rest.
+
+In order, it:
+
+1. Finds the newest release your data can move to, checks its signature against
+   the key pinned in `.canon/release-signers`, and shows its notes.
+2. Checks for room on both disks: three times the size of your data plus
+   512 MiB in the backup directory and in Docker, and in Docker about 3 GiB more
+   for the image.
+3. Pulls the image and checks that its revision label is the release's commit.
+4. Stops Canon, writes a backup to `../canon-backups` (`--backups <dir>` picks
+   another place) and checks every file in it. Until here nothing has changed.
+5. Moves the checkout and `CANON_IMAGE` in `.env` to the release and starts it.
+   The container runs the migrations the release lists before it is healthy.
+
+Canon is unavailable from step 4 until the new version is healthy, usually a
+few minutes. If step 4 or 5 fails or you press Ctrl-C, the old version starts
+again with the data from the backup. What the new version's data held by then is
+in a second backup. If that backup can't be made, nothing is replaced: Canon
+stays stopped, and the script says what to fix. If the machine stops part way, run the
+same command again. It finishes or undoes the earlier update first.
+
+To undo an update later, run `sh scripts/selfhost/update.sh --go-back`. It
+returns to the version and the data from before the update. What you added since
+is no longer in Canon, but is kept in a new backup. If the older version has no
+such script, download it again as above before your next update.
+
+Backups and earlier images stay until you delete them. Keep the last backup and
+the last image if you may want to go back.
+
+The script stops, and points to the sections below, when you built the image
+yourself or your copy has commits of its own.
+
+Settings shows an admin the version that runs and any newer signed release. Set
+`CANON_UPDATE_CHECK=off` in `.env` and run `docker compose up -d` to switch
+that check off. [What Canon runs](what-canon-runs.md#installation-and-updates)
+says what it contacts.
+
 ## Releases
 
 A release is a tag named `release/<date>` on the public repository, signed with
@@ -26,6 +83,9 @@ publisher. Tags without a valid signature from the pinned key are counted and
 ignored.
 
 ## Update an installation without changes of your own
+
+These are the steps by hand, for an image you build from the checkout, or to see
+each step the command above takes.
 
 1. Run `npm run selfhost:releases` and read the notes of each release you are
    about to take. Stop and ask if a release looks unfinished or mentions a step
@@ -55,8 +115,8 @@ ignored.
    `SELFHOST_SMOKE_EMAIL` and `SELFHOST_SMOKE_PASSWORD`. This checks sign-in,
    the dashboard, the WebSocket, deal pipelines, and the account register
    without creating CRM records.
-6. Once the container is healthy, it runs any migrations the release listed, in
-   order, and then records the volume's new data epoch. Its log says which
+6. Before the container becomes healthy, it runs any migrations the release listed,
+   in order, and then records the volume's new data epoch. Its log says which
    migration failed, if one did; restarting the container runs them again.
    After they ran, record that the checkout's data is current:
    `node scripts/selfhost/releases.mjs --no-fetch --mark-data-current`.
