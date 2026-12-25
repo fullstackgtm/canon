@@ -195,6 +195,45 @@ test("classifyMarket: persistent verification failure stores nothing and names t
   );
 });
 
+test("classifyMarket: vendors answered out of order are stored in order, and one that fails ends the rest", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fsgtm-caps-"));
+  const vendors = Array.from({ length: 9 }, (_, i) => ({ id: `v${i}`, name: `Vendor ${i}`, urls: { home: `https://v${i}.test/`, pricing: null, product: [] } }));
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(vendors.map(({ id, urls }): CaptureEntry => (
+    { runLabel: "run-1", vendorId: id, kind: "home", url: urls.home, fetchedAt: "2026-06-11T00:00:00.000Z", httpStatus: 200, captureHash: `hash-${id}`, textChars: 20 }))));
+  for (const { id } of vendors) writeFileSync(join(dir, `hash-${id}.txt`), `Shipping by ${id}`);
+  const classify = async (broken?: number) => {
+    const asked: number[] = [];
+    const answered: number[] = [];
+    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const vendor = Number(/Vendor: Vendor (\d)/.exec(String(init?.body))![1]);
+      asked.push(vendor);
+      // Within each four, the first asked answers last. Beside a broken one, none ever answers.
+      init!.signal!.throwIfAborted();
+      await new Promise((resolve, reject) => {
+        if (vendor === broken || broken === undefined) setTimeout(resolve, 5 * (4 - (vendor % 4)));
+        init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason));
+      });
+      answered.push(vendor);
+      if (vendor === broken) return new Response("bad request", { status: 400 });
+      return anthropicToolResponse({ readings: config().claims.map(({ id }) => ({
+        claimId: id, intensity: "loud", confidence: "high", reason: "Hero.", evidence: [{ quote: `Shipping by v${vendor}`, url: `https://v${vendor}.test/` }],
+      })) });
+    }) as typeof fetch;
+    const result = classifyMarket({ ...config(), vendors }, { llm: { provider: "anthropic", apiKey: "sk-ant-test", fetchImpl }, runLabel: "run-1", capturesDir: dir });
+    return { asked, answered, outcome: await result.then((r) => r.set, (error: Error) => error.message) };
+  };
+
+  const { asked, answered, outcome } = await classify();
+  assert.equal(asked.length, 9);
+  assert.notDeepEqual(answered, asked);
+  assert.deepEqual((outcome as ObservationSet).observations.map((o) => [o.vendorId, o.claimId, o.evidence[0].text]),
+    vendors.flatMap(({ id }) => config().claims.map((claim) => [id, claim.id, `Shipping by ${id}`])));
+
+  const failed = await classify(1);
+  assert.match(String(failed.outcome), /400/);
+  assert.ok(failed.asked.length < vendors.length);
+});
+
 test("classifyMarket: missing claims in the response trigger the retry", async () => {
   const dir = writeCaptures(mkdtempSync(join(tmpdir(), "fsgtm-caps-")));
   const partial = {

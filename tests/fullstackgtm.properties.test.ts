@@ -20,6 +20,7 @@ import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { forcedToolCall } from "../engine/src/llm.ts";
+import { callGate } from "../engine/src/callGate.ts";
 import { auditSnapshot, defaultPolicy } from "../engine/src/audit.ts";
 import { buildBulkUpdatePlan } from "../engine/src/bulkUpdate.ts";
 import { applyPatchPlan } from "../engine/src/connector.ts";
@@ -31,6 +32,7 @@ import { bookingDeal, buildRevenueContracts, type StripeRevenueInvoice, type Str
 import { escapeSoqlString, soqlField } from "../engine/src/mappings.ts";
 import { renderManagedBlock, type ScheduleEntry } from "../engine/src/schedule.ts";
 import { verifyEvidenceSpans, type MarketObservation } from "../engine/src/market.ts";
+import { deriveWebsiteIcp, IcpEvidenceError } from "../engine/src/icpDerive.ts";
 import type { CanonicalGtmSnapshot, GtmConnector, PatchOperation, PatchPlan } from "../engine/src/types.ts";
 import { listRowsInMemory, listViewDef, registerListDef, registerListRow, type ListRow } from "../convex/lib/objects/listSpec.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
@@ -178,6 +180,50 @@ test("Claude tool calls reject schema violations and retry once", async () => {
     if (recovers) assert.deepEqual(await result, { answer });
     else await assert.rejects(result, /invalid structured response/);
     assert.equal(attempts, 2);
+  }, settings);
+});
+
+test("Model calls sharing a plan stay within their limit, and each caller gets its own answer", async () => {
+  await hegel.testAsync(async (tc) => {
+    const provider = tc.draw(gs.sampledFrom(["openai", "claude-code"] as const));
+    const limit = tc.draw(gs.integers({ minValue: 1, maxValue: 5 }));
+    const outcome = gs.sampledFrom(["answers", "answers", "refused", "breaks"]);
+    // What each call meets the first time, the second, and any time after.
+    const plans = tc.draw(gs.arrays(gs.tuples(outcome, outcome, outcome, gs.integers({ minValue: 1, maxValue: 6 })), { maxSize: 12 }));
+    const gate = callGate({ provider }, limit, { pauseMs: 0 });
+    const runs = plans.map(() => 0);
+    const begun: number[] = [];
+    let active = 0;
+    let refused = false;
+    let answeredSince = true;
+    let usedUp = false;
+    const results = await Promise.allSettled(plans.map(([first, second, later, ticks], i) => gate(async () => {
+      const attempt = runs[i]++;
+      if (!attempt) begun.push(i);
+      active++;
+      assert.ok(active <= (refused || provider === "claude-code" ? 1 : limit));
+      for (let tick = 0; tick < ticks; tick++) await new Promise((resolve) => setImmediate(resolve));
+      active--;
+      const outcome = [first, second, later][Math.min(attempt, 2)];
+      if (outcome === "answers") {
+        answeredSince = true;
+        return i;
+      }
+      if (outcome === "breaks") throw new Error(`broke ${i}`);
+      if (attempt && !answeredSince) usedUp = true;
+      refused = true;
+      answeredSince = false;
+      throw new Error(`OpenAI API error 429: ${i}`);
+    })));
+    assert.deepEqual(begun, plans.map((_, i) => i));
+    results.forEach((result, i) => {
+      const met = [...plans[i].slice(0, 2), ...Array(12).fill(plans[i][2])].slice(0, runs[i]);
+      const last = met.pop();
+      assert.ok(met.every((outcome) => outcome === "refused"), "only a refused call is made again");
+      if (last === "answers") assert.deepEqual(result, { status: "fulfilled", value: i });
+      else assert.match(String((result as PromiseRejectedResult).reason), new RegExp(` ${i}$`));
+      if (last === "refused") assert.ok(usedUp, "a refusal is final only once the plan answers nothing between two of them");
+    });
   }, settings);
 });
 
@@ -406,6 +452,28 @@ test("verified evidence is non-trivial, verbatim and attributed to its vendor", 
     assert.equal(verifyEvidenceSpans([{ ...observation, vendorId: `${vendorId}-other` }], captures).length, 1);
     const short = { ...observation, evidence: [{ ...observation.evidence[0], text: quote.slice(0, tc.draw(gs.integers({ minValue: 0, maxValue: 7 }))) }] };
     assert.equal(verifyEvidenceSpans([short], captures).length, 1);
+  }, settings);
+});
+
+test("an ICP is backed by two different quotes from the site or fails, and a repair keeps its first answer", async () => {
+  const real = ["Dispatch software for freight brokers.", "Built for operations managers.", "Priced per truck each month."];
+  const quotes = gs.arrays(gs.sampledFrom([...real, "Dispatch software for freight", "Dispatch tools for brokers.", "Loved by every carrier.", "Built for"]), { maxSize: 4 });
+  await hegel.testAsync(async (tc) => {
+    const [first, second] = [tc.draw(quotes), tc.draw(quotes)];
+    const rows = (list: string[]) => list.map((quote) => ({ label: "Offer", quote, source: "homepage" }));
+    let asked = 0;
+    const result = await deriveWebsiteIcp({
+      domain: "acme.example", apiKey: "test", sources: [{ id: "homepage", url: "https://acme.example/", text: real.join(" ") }],
+      derive: async () => ++asked === 1 ? { companyName: "Acme", industries: ["freight"], titleKeywords: ["operations manager"], evidence: rows(first) } : { companyName: "Other", industries: ["retail"], evidence: rows(second) },
+    }).catch((error: unknown) => { if (error instanceof IcpEvidenceError) return null; throw error; });
+    // "Dispatch software for freight" is part of the first real quote, so the two count once.
+    const passages = (list: string[]) => new Set(list.map((q) => real.findIndex((r) => q.length >= 12 && r.includes(q))).filter((i) => i >= 0)).size;
+    const passes = passages(first) >= 2;
+    assert.equal(asked, passes ? 1 : 2);
+    assert.equal(result !== null, passes || passages([...first, ...second]) >= 2);
+    if (!result) return;
+    assert.equal(passages(result.evidence.map((e) => e.excerpt)), result.evidence.length);
+    assert.deepEqual([result.company.name, result.icp.firmographics.industries], ["Acme", ["freight"]]);
   }, settings);
 });
 

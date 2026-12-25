@@ -4,6 +4,7 @@ import { closeActionCache, invalidateActionCache } from "./action-cache.ts";
 
 /** Actions known to be strictly read-only; every other action invalidates the session's ActionCache (fail-closed). */
 const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+  "accountHandovers:toStart",
   "activityTargets:forRecord",
   "addRecords:lookup",
   "addRecords:marketSizes",
@@ -12,6 +13,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "associations:relatedBatch",
   "audienceActions:exportViewCsv",
   "audienceActions:previewDefinition",
+  "buyerReplies:forHome",
   "callList:forHome",
   "companyPeople:read",
   "companySystems:cachedForAccount",
@@ -54,6 +56,8 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "salesforceImport:spotCheck",
   "signals:heatByDomainScoped",
   "stageHistory:run",
+  "unanswered:forHome",
+  "unanswered:last",
 ]);
 
 function actionName(ref: unknown): string {

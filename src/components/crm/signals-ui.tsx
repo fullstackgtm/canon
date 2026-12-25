@@ -196,7 +196,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <span className="font-medium">{item.event.kind === "received" || (item.event.kind === "logged" && item.event.direction === "inbound") || (item.event.kind === "message" && item.event.direction === "in") ? "Email received" : "Email sent"}: {item.event.subject || "(no subject)"}</span>
           {what && <span className="ml-2 border border-border px-1.5 py-0.5 text-xs">{what}</span>}
           <span className="ml-2 text-xs text-muted-foreground">
-            {[via ? `${member || "A teammate"}, through ${via.name}` : member, `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && "logged in HubSpot"].filter(Boolean).join(" · ")}
+            {[via ? `${member || "A teammate"}, through ${via.name}` : member, item.event.kind === "sent" && item.event.own ? "sent from their own mail program" : `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && "logged in HubSpot"].filter(Boolean).join(" · ")}
           </span>
           <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} missing={got && got.reply !== "bounce" ? <ReplyTextNote to={got.to} /> : null} />
         </>

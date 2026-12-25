@@ -10,6 +10,7 @@ import { promoteContacts } from "./lib/recordPromotion";
 import { saveCrmAccount, saveCrmContact, saveDeal, saveDealValues, SYNCED_DEAL_ATTRIBUTES } from "./canon";
 import { applyAccount } from "./signals";
 import { invalidateFit } from "./lib/fitInvalidation";
+import { createOrganization } from "./lib/orgKeys";
 import { modelSettings } from "./lib/recipes";
 import { rescoreOrg } from "./icps";
 import { saveDealAsCaller } from "./objects";
@@ -69,7 +70,7 @@ async function ensureOrganization(ctx: MutationCtx, now: number) {
     return existing._id;
   }
 
-  return ctx.db.insert("organizations", {
+  return createOrganization(ctx, {
     clerkOrgId: DEV_ORG_CLERK_ID,
     name: "CanonCRM Demo",
     slug: DEV_ORG_SLUG,

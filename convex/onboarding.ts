@@ -81,6 +81,9 @@ function invitesEnabled() {
 async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizations">) {
   const access = await accessFor(ctx, user);
   if (access.preview) return null;
+  // The checklist sets the workspace up, and its skips and marks count for everyone. A member who can change none of
+  // that, such as a rep on their first day, starts from Home instead (accountHandovers.toStart).
+  if (!can(user, "strategy.edit") && !can(user, "imports.run") && !can(user, "integrations.manage")) return null;
 
   const account = permissionOf(access, "account");
   const manual = canSeeRecord(access, "account", true, null) && account.create && !account.fields.domain && !account.fields.name;

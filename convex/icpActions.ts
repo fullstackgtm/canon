@@ -5,7 +5,6 @@
  */
 import { requireWritableAgent } from "./agentIdentityData";
 import { forcedToolCall } from "../engine/src/llm.ts";
-import { WEBSITE_ICP_DERIVE_SCHEMA } from "../engine/src/portable/icpDeriveContract.ts";
 import { DEFAULT_ICP_DERIVATION_MODEL, OPENROUTER_API_BASE } from "../engine/src/icpDerive.ts";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
@@ -34,10 +33,10 @@ async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users
   }
   try {
     return await deriveWebsiteIcp({ domain, ...(llm ? { llm } : { apiKey }), fetchPages: memoFetcher(ctx, orgId, "icp_derive"),
-      derive: async (prompt, model) => {
+      derive: async (prompt, model, tool) => {
         let hit = false;
         try {
-          const result = await forcedToolCall(prompt, "derive_website_icp", WEBSITE_ICP_DERIVE_SCHEMA, model || DEFAULT_ICP_DERIVATION_MODEL, llm ?? { provider: "openai", apiKey: apiKey!, openaiBaseUrl: OPENROUTER_API_BASE });
+          const result = await forcedToolCall(prompt, tool.name, tool.schema, model || DEFAULT_ICP_DERIVATION_MODEL, llm ?? { provider: "openai", apiKey: apiKey!, openaiBaseUrl: OPENROUTER_API_BASE });
           hit = true;
           return result as Record<string, unknown>;
         } finally {

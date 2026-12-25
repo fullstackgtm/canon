@@ -17,6 +17,7 @@ import type { ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEV_ORG_CLERK_ID, getCurrentUser, requireCap } from "./lib";
+import { createOrganization } from "./lib/orgKeys";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import {
   importMetadataCore, objectDef, soql, TYPED_OBJECTS, type FieldMeta, type SfConn,
@@ -193,7 +194,7 @@ export const devSeedTokens = internalMutation({
         (await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", DEV_ORG_CLERK_ID)).first()) ??
         (await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", SF_TEST_ORG_CLERK_ID)).first());
       const now = Date.now();
-      orgId = org?._id ?? (await ctx.db.insert("organizations", {
+      orgId = org?._id ?? (await createOrganization(ctx, {
         clerkOrgId: SF_TEST_ORG_CLERK_ID, name: "Phase 1b Salesforce Sync Test", slug: "p1b-sf-sync-test", fiscalYearStartMonth: 1,
         defaultCurrency: "USD", timezone: "America/Los_Angeles", planTier: "free", createdAt: now, updatedAt: now,
       }));

@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { accessOf } from "../convex/lib/access.ts";
+import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
+import type { ContactRow } from "../convex/lib/recordContract.ts";
+import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
+import { loadConvex, memoryDb } from "./convexHandlers.ts";
+
+const DAY = 86_400_000;
+const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
+const M = loadConvex(["unanswered.ts", "emailAccounts.ts", "observations.ts"], { "lib.ts": as });
+const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
+
+/** One member who emailed four days ago, a teammate, and what Home would bring up for each. */
+async function workspace() {
+  const orgId = "organizations:o";
+  const user = (name: string) => ({ _id: `users:${name}`, orgId, email: `${name}@acme.example`, name, role: "admin", isActive: true });
+  const db = memoryDb({ organizations: [{ _id: orgId }], users: [user("ada"), user("bob")], emailAccounts: [{ _id: "emailAccounts:a", orgId, userId: "users:ada", unipileAccountId: "local-a", address: "ada@acme.example", status: "ok" }] });
+  const ctx = (name = "ada") => ({ db, user: db.rows("users").find((u) => u.name === name), auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => {} } });
+  const send = async (contactId: string, daysAgo = 4) => {
+    const at = Date.now() - daysAgo * DAY;
+    const sendId = await db.insert("emailSends", { orgId, userId: "users:ada", accountId: "emailAccounts:a", contactId, to: `${contactId}@buyer.example`, subject: "Pricing", state: "sending", at });
+    await M["emailAccounts.ts"].finishSend.handler(ctx(), { sendId, ok: true, body: "Hello", providerId: "p1" });
+    // Logged when it went out, not when this test runs.
+    await db.patch(db.rows("observations").at(-1)!._id, { observedAt: at });
+    return sendId;
+  };
+  const receive = (contactId: string, messageId: string, extra: Record<string, unknown> = {}) => M["emailAccounts.ts"].logReceived.handler(ctx(), {
+    orgId, userId: "users:ada", contactId, from: `${contactId}@buyer.example`, to: "ada@acme.example", subject: "Re: Pricing", messageId, at: Date.now() - DAY, reply: "reply", ...extra,
+  });
+  const listed = async (name = "ada") => (plain(await M["unanswered.ts"].unanswered.handler(ctx(name), { now: Date.now() })) as Array<{ id: string; contactId: string; failed: boolean }>);
+  const who = async (name?: string) => (await listed(name)).map((r) => r.contactId).sort();
+  return { db, orgId, ctx, send, receive, listed, who };
+}
+
+test("Home brings up only the member's own emails that nobody answered, and nobody who asked not to be written to", async () => {
+  const w = await workspace();
+  for (const c of ["silent", "answered", "bounced", "away", "back", "later", "intake", "enrolled", "colleague", "inbox"]) await w.send(c);
+  await w.send("recent", 2);
+  await w.receive("answered", "m1", { class: "interested" });
+  await w.receive("bounced", "m2", { reply: "bounce", hardBounce: true });
+  // An auto-reply is not an answer, but nobody is chased before the day they are back.
+  await w.receive("away", "m3", { reply: "auto_reply", returnOn: "2999-01-01" });
+  await w.receive("back", "m4", { reply: "auto_reply", returnOn: "2001-01-01" });
+  await w.db.insert("sequenceEnrollments", { orgId: w.orgId, contactId: "enrolled", state: "active" });
+  // A teammate's own email counts, even with the same subject minutes later.
+  await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId: "colleague" }, observedAt: Date.now() - 4 * DAY + 600_000, body: { type: "email", key: "email:bob", event: { kind: "sent", userId: "users:bob", from: "", to: "", subject: "Pricing", body: "" } } });
+  // Conversation intake reads the member's own copy, which is the same email, and a colleague's follow-up, which is not.
+  for (const [contactId, userId] of [["silent", "users:ada"], ["inbox", "users:bob"]])
+    await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: Date.now(), occurredAt: Date.now() - 4 * DAY + 600_000, body: { type: "email", key: `email:msg:${userId}`, event: { kind: "message", direction: "out", userId, from: "", to: "", subject: "Pricing" } } });
+  // Both said not now before the last email to them; conversation intake logged one of them first, without its class.
+  await w.receive("later", "m5", { class: "not_now", at: Date.now() - 6 * DAY });
+  await w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId: "intake" }, observedAt: 1, occurredAt: Date.now() - 6 * DAY, body: { type: "email", key: "email:msg:m6", event: { kind: "message", direction: "in", userId: "users:ada", from: "", to: "", subject: "" } } });
+  await w.receive("intake", "m6", { class: "not_now", at: Date.now() - 6 * DAY });
+
+  assert.deepEqual(await w.who(), ["back", "bounced", "silent"]);
+  assert.deepEqual((await w.listed()).filter((r) => r.failed).map((r) => r.contactId), ["bounced"]);
+  assert.deepEqual(await w.who("bob"), []);
+  // An address that fails is said at once, not after the wait, also when its mail server dates the notice a moment before the email.
+  const failed = () => w.receive("recent", "m7", { reply: "bounce", hardBounce: true, at: Date.now() - 2 * DAY - 900 });
+  await failed();
+  const recent = (await w.listed()).find((r) => r.contactId === "recent")!;
+  assert.equal(recent.failed, true);
+  // The same notice delivered twice does not undo putting them off.
+  await M["unanswered.ts"].putOff.handler(w.ctx(), { id: recent.id });
+  await failed();
+  assert.ok(!(await w.who()).includes("recent"));
+});
+
+test("putting someone off or being done holds, is the member's alone, and lasts until they email that person again", async () => {
+  const w = await workspace();
+  await w.send("silent");
+  await w.send("later");
+  const id = async (contactId: string) => (await w.listed()).find((r) => r.contactId === contactId)!.id;
+  const [silent, later] = [await id("silent"), await id("later")];
+  await assert.rejects(M["unanswered.ts"].done.handler(w.ctx("bob"), { id: silent }));
+  await M["unanswered.ts"].done.handler(w.ctx(), { id: silent });
+  // An open page is told when each comes due: a live query does not run again because time passed.
+  await w.send("fresh", 1);
+  const waiting = plain(await M["unanswered.ts"].waiting.handler(w.ctx(), {})) as Array<{ showAt: number }>;
+  assert.ok(waiting.length === 2 && waiting.some((r) => r.showAt > Date.now()));
+  await M["unanswered.ts"].putOff.handler(w.ctx(), { id: later });
+  assert.deepEqual(await w.who(), []);
+  await w.send("silent", 3.5);
+  assert.deepEqual(await w.who(), ["silent"]);
+  assert.equal(w.db.rows("unansweredEmails").length, 3);
+  await M["observations.ts"].eraseContact.handler(w.ctx(), { orgId: w.orgId, contactId: "silent" });
+  assert.deepEqual(w.db.rows("unansweredEmails").map((r) => r.contactId), ["later", "fresh"]);
+});
+
+test("a second email joins a thread only from the same mailbox, to the same address, under its subject", async () => {
+  const w = await workspace();
+  const after = await w.send("silent");
+  const next = { userId: "users:ada", orgId: w.orgId, accountId: "emailAccounts:a", to: "silent@buyer.example", subject: "Re: Pricing", after };
+  const joins = async (change: Record<string, unknown> = {}) => (await M["emailAccounts.ts"].draftAccount.handler(w.ctx(), { ...next, ...change })).replyTo;
+  await w.db.insert("emailAccounts", { _id: "emailAccounts:b", orgId: w.orgId, userId: "users:ada", unipileAccountId: "local-b", address: "ada@other.example", status: "ok" });
+  await w.db.insert("emailAccounts", { _id: "emailAccounts:bob", orgId: w.orgId, userId: "users:bob", unipileAccountId: "local-c", address: "bob@acme.example", status: "ok" });
+  assert.deepEqual([await joins(), await joins({ subject: "Pricing" })], ["p1", "p1"]);
+  assert.deepEqual([await joins({ subject: "Something else" }), await joins({ to: "new@buyer.example" }), await joins({ accountId: "emailAccounts:b" }), await joins({ userId: "users:bob", accountId: "emailAccounts:bob" })], [null, null, null, null]);
+});
+
+test("a do-not-contact number leaves a person out even when the member's role hides it", async () => {
+  const store = createMemoryRecordStore();
+  await store.putContacts("org", ["free", "barred"].map((id, i) => ({ id, fullName: id, email: `${id}@buyer.example`, phone: `+1 415 555 012${i}`, ownerId: "u", status: "new", updatedAt: 1 }) as ContactRow));
+  const access = accessOf({ userId: "u", role: "rep", rules: [{ object: "contact", fields: [{ apiName: "phone", level: "hidden" }] }, { object: "call", fields: [{ apiName: "contactId", level: "hidden" }] }] });
+  const empty = async (_ws: string, queries: readonly { object: string }[]) => queries.map(() => ({ rows: [], total: 0, nextCursor: null, projectedThrough: {} })) as never;
+  const all = { ...createFakeRecordClient({ store }), listBatch: empty };
+  const H = loadConvex(["unanswered.ts", "suppressions.ts"], {
+    "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), clientFor: () => all, callerClient: () => scopedRecordClient(all, [access], async () => null) }),
+  });
+  const db = memoryDb({ dialerDoNotCall: [{ _id: "dialerDoNotCall:1", orgId: "org", number: "+14155550121", addedAt: 1 }] });
+  const runQuery = async (ref: unknown, args: unknown) => {
+    const name = String(ref);
+    if (name.endsWith("checkIdentifiers")) return H["suppressions.ts"].checkIdentifiers.handler({ db }, args);
+    if (name.endsWith("unanswered.unanswered")) return ["free", "barred"].map((id) => ({ id, contactId: id, subject: "Pricing", sentAt: 1, own: false, failed: false, backOn: null, to: `${id}@buyer.example` }));
+    return name.endsWith("targetsOf") ? {} : [];
+  };
+  const { rows } = plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {}));
+  assert.deepEqual(rows.map((r: { contactId: string; phone: string | null }) => [r.contactId, r.phone]), [["free", null]]);
+  assert.doesNotMatch(JSON.stringify(rows), /415/);
+});

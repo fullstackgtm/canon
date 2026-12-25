@@ -129,6 +129,8 @@ export default defineSchema({
     })),
     nightlyEmailRun: v.optional(v.object({
       startedAt: v.number(), lookups: v.number(), found: v.number(), failures: v.optional(v.number()), reason: v.optional(v.string()),
+      // The workspace's first search, started when its first people arrived. The next night carries on from these counts.
+      early: v.optional(v.boolean()),
     })),
     // The month's free allowance (FREE_CREDITS_PER_MONTH for the workspace), spent before purchased credits.
     freeCreditsMonth: v.optional(v.string()),
@@ -178,6 +180,10 @@ export default defineSchema({
     .index("by_clerkOrgId", ["clerkOrgId"])
     .index("by_slug", ["slug"])
     .index("by_stripeCustomerId", ["stripeCustomerId"]),
+
+  // Which workspace each sign-in organization is, apart from the row above, which credits and syncs keep writing
+  // (convex/lib/orgKeys.ts): a copy of organizations.clerkOrgId, one row each.
+  orgKeys: defineTable({ clerkOrgId: v.string(), orgId: v.id("organizations") }).index("by_clerkOrgId", ["clerkOrgId"]),
 
   // Each change to a workspace's settings for one recipe (docs/recipes.md, R2). Rows are never rewritten except
   // to supersede: the one `current` row per org and recipe is in force, and none means the recipe's defaults.
@@ -467,6 +473,31 @@ export default defineSchema({
     // The one-minute sweep's walk over every workspace's installed modules (convex/moduleJobs.ts).
     .index("by_status", ["status"]),
 
+  // What the one-minute sweep needs of each installed module, without its manifest (convex/lib/modules/wakes.ts, the
+  // only file that writes it). No `plan`: the package is new or changed, and the next sweep reads it and plans again.
+  moduleWakes: defineTable({
+    orgId: v.id("organizations"),
+    moduleId: v.string(),
+    packageId: v.id("modulePackages"),
+    plan: v.optional(v.object({
+      // wakes.ts WAKE_VERSION; a plan of another version is made again.
+      version: v.number(),
+      // An upgrade holds the module's background work until its new version serves, which drops this plan.
+      held: v.boolean(),
+      // Whether it reads deal history, and whether it has any background work.
+      history: v.boolean(),
+      work: v.boolean(),
+      watches: v.boolean(),
+      // The manifest's `server`: such a module runs only where the recipe runtime does.
+      server: v.optional(v.string()),
+      schedules: v.record(v.string(), v.object({ everyMinutes: v.optional(v.number()), dailyAt: v.optional(v.string()) })),
+      feeds: v.record(v.string(), v.object({ feed: v.string() })),
+      // Where a timed transition's due docs sit (scope.ts TimedAt).
+      timed: v.array(v.object({ collection: v.string(), slot: v.number(), ms: v.boolean(), from: v.array(v.string()) })),
+    })),
+  }).index("by_packageId", ["packageId"]),
+  // One row: when every installed package was last walked to its moduleWakes row, and under which WAKE_VERSION.
+  moduleWakeWalks: defineTable({ version: v.number(), at: v.number() }),
   moduleActivityAdoption: defineTable({ cursor: v.union(v.string(), v.null()) }),
   moduleActivityHeads: defineTable({
     orgId: v.id("organizations"), version: v.literal(1), committedOrdinal: v.number(), publishedOrdinal: v.number(),
@@ -823,6 +854,8 @@ export default defineSchema({
       contactId: v.string(), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
       class: v.optional(observations.replyClassValidator),
     })),
+    // Accounts a teammate gave this member (convex/accountHandovers.ts): who by and which, so the count stays right.
+    handover: v.optional(v.object({ by: v.id("users"), accountIds: v.array(v.string()) })),
   })
     .index("by_orgId_userId_at", ["orgId", "userId", "at"])
     .index("by_orgId_userId_readAt", ["orgId", "userId", "readAt"])
@@ -4225,6 +4258,8 @@ export default defineSchema({
       v.literal("ready"),
       v.literal("failed"),
     ),
+    // The name in the homepage's own markup, shown until companyFinding arrives.
+    siteName: v.optional(v.string()),
     companyFinding: v.optional(companyFindingValidator),
     companySummaryEdit: v.optional(v.string()),
     brief: v.optional(briefValidator),
@@ -6096,6 +6131,21 @@ export default defineSchema({
     at: v.number(),
   })
     .index("by_accountId_and_at", ["accountId", "at"])
+    .index("by_orgId_and_contactId", ["orgId", "contactId"]),
+
+  // A member's latest email to a person, written by hand, until it is answered (lib/unanswered.ts). `key` is its line on
+  // the person's timeline, which holds the text. Home brings it up from `showAt`; "done" says never for this email.
+  unansweredEmails: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    contactId: v.string(),
+    key: v.string(),
+    at: v.number(),
+    showAt: v.number(),
+    state: v.union(v.literal("waiting"), v.literal("done")),
+  })
+    .index("by_orgId_and_userId_and_contactId", ["orgId", "userId", "contactId"])
+    .index("by_orgId_and_userId_and_state_and_showAt", ["orgId", "userId", "state", "showAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]),
 
   sequenceRecipientChecks: defineTable({

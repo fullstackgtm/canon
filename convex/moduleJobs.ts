@@ -22,7 +22,7 @@ import { retainedSourcePublication } from "./lib/modules/activityCapture";
 import { exactJobLease, finishOwnedJob, jobLeaseV, jobSourceOf, scheduleNameOf, waitForJobPublication, type JobSource, type JobLease, type PublicationWait } from "./lib/modules/jobs";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { admitV, stageAndApply, withProposedRows, written } from "./modules";
 import { statesAround } from "./automations";
 import { loadDef } from "./objects";
@@ -32,14 +32,16 @@ import { outwardBody } from "./lib/objects/registerKept";
 import { fromStored } from "./lib/objects/validators";
 import type { EntryBody } from "./lib/objects/fold";
 import { nextStartShard, shardOrder } from "./lib/objects/shardOrder";
-import { installedModule, manifestOf } from "./lib/modules/packages";
+import { installedModule, isEnabled, manifestOf } from "./lib/modules/packages";
+import { dropWakePlan, keepWakePlan, wakePlanOf, walkDue, walked, type WakePlan } from "./lib/modules/wakes";
+import { wakeJobs } from "./lib/modules/jobs";
 import { initializeProjection, projectionOf, sameProjection } from "./lib/modules/projection";
-import { systemScope, type Admit, type AppliedIntent, type BulkMove, type ModuleScope, type Snapshot } from "./lib/modules/scope";
+import { anyTimedDue, systemScope, type Admit, type AppliedIntent, type BulkMove, type ModuleScope, type Snapshot } from "./lib/modules/scope";
 import { clientFor } from "./records";
 import type { RecordClient } from "./lib/recordClient";
 import { MODULE_SYNC_BYTES, MODULE_SYNC_MAX, type ModuleDocRow, type ModuleProjection, type ModuleProjectionWork } from "./lib/objects/moduleReport";
 import { projectedCollections } from "../modules/kernel/reports.ts";
-import { BULK_JOB, REPORT_JOB, advanceConnectorFeed, connectorFeedPlan, connectorFeedStatus, advanceCursors, cursorsOf, dueSchedules, feedStartOf, ensureCursors, failKey, finishKey, chargeLeaseRows, claimRunSlot, hasKeys, holdsRunSlot, leaseKeys, markDirty, releaseRunSlot, projectionLeased, rebaseProjection, releaseKey, stillLeased, stopKey, type Leased, type ConnectorFeedPlan } from "./lib/modules/jobs";
+import { BULK_JOB, REPORT_JOB, advanceConnectorFeed, connectorFeedPlan, connectorFeedStatus, advanceCursors, cursorsOf, dueSchedules, feedStartOf, ensureCursors, failKey, finishKey, chargeLeaseRows, claimRunSlot, hasKeys, holdsRunSlot, leaseKeys, leaveToRun, markDirty, releaseRunSlot, projectionLeased, rebaseProjection, releaseKey, stillLeased, stopKey, type Leased, type ConnectorFeedPlan } from "./lib/modules/jobs";
 import { isSuperseded, moduleErrorMessage, superseded } from "./lib/modules/revision";
 import { isMissingBundle, runModuleCall } from "./lib/recipeRuntime";
 import { historyState } from "./dealHistory";
@@ -109,7 +111,10 @@ export const lease = internalMutation({
     const pkg = (await installedModule(ctx, a.orgId, scope.moduleId))!;
     const source = jobSourceOf(pkg);
     // Its keys wait while an upgrade migrates its docs, and run under the new version.
-    if (scope.migrating) return { epoch: scope.epoch, source, manifest: scope.manifest, projection: null, batches: [] };
+    if (scope.migrating) {
+      if (a.token !== undefined) await releaseRunSlot(ctx, a.orgId, scope.moduleId, a.token);
+      return { epoch: scope.epoch, source, manifest: scope.manifest, projection: null, batches: [] };
+    }
     const projection = await initializeProjection(ctx, pkg, scope.manifest);
     const meter = { rows: 0 };
     const batches = await leaseKeys(ctx, a.orgId, scope.moduleId, scope.manifest, Date.now(), undefined, !!await retainedSourcePublication(ctx, pkg), meter);
@@ -142,6 +147,7 @@ export const applyKey = internalMutation({
     if (schedule !== null && scope.manifest.schedules?.[schedule]?.call !== a.call) return { status: "stale", writes: 0, retired: [] };
     const wait = await waitForJobPublication(ctx, owned);
     if (wait) return { status: "waiting", wait };
+    await leaveToRun(ctx, a.orgId, scope.moduleId);
     const out = await written(scope, scope.apply(a.call, a.intents as AppliedIntent[]));
     await finishOwnedJob(ctx, owned);
     return { status: "applied", writes: out.writes, retired: out.retired };
@@ -159,6 +165,7 @@ export const stageKey = internalMutation({
     if (schedule !== null && scope.manifest.schedules?.[schedule]?.call !== a.call) return { status: "stale" };
     const wait = await waitForJobPublication(ctx, owned);
     if (wait) return { status: "waiting", wait };
+    await leaveToRun(ctx, a.orgId, scope.moduleId);
     return { status: "staged", count: await written(scope, scope.stage(a.call, a.collection, a.parentKey, a.gen, a.docs, a.offset)) };
   },
 });
@@ -213,6 +220,7 @@ export const bulkBatch = internalMutation({
     const wait = await waitForJobPublication(ctx, owned);
     if (wait) return { status: "waiting", wait };
     const move = a.move as BulkMove;
+    await leaveToRun(ctx, a.orgId, scope.moduleId);
     const out = await scope.bulkStep(move);
     if (out.state === "stopped") {
       const named = out.refused.slice(0, 3).map((r) => `${r.key}: ${r.message}`).join("; ");
@@ -276,6 +284,7 @@ export const projectDone = internalMutation({
     const scope = await scopeIn(ctx, a.orgId, a.moduleId);
     const pkg = scope && await installedModule(ctx, a.orgId, scope.moduleId);
     if (!scope || scope.migrating || !pkg || !sameProjection(projectionOf(pkg, scope.manifest), a.projection)) return null;
+    await leaveToRun(ctx, a.orgId, scope.moduleId);
     for (const k of a.keys) {
       if (!(await projectionLeased(ctx.db, a.orgId, scope.moduleId, k.key, k.id, k.seq))) continue;
       if (a.retryAfter !== undefined) { await rebaseProjection(ctx, a.orgId, scope.moduleId, k.key, k.id, k.seq, a.retryAfter); continue; }
@@ -457,8 +466,8 @@ async function runBatch(ctx: ActionCtx, orgId: Id<"organizations">, moduleId: st
 
 /**
  * Run a module's waiting keys until none may run, for at most a minute, then hand on to a fresh run when some are
- * left. One run per module at a time (the run slot, lib/modules/jobs.ts): every dirty and every sweep schedules a
- * run, and the ones that find the slot held end at once. A group never runs two of its keys at once.
+ * left. One run per module at a time (the run slot, lib/modules/jobs.ts): every dirty from outside a run and every
+ * sweep schedules a run, and the ones that find the slot held end at once. A group never runs two of its keys at once.
  */
 export const run = internalAction({
   args: { orgId: org, moduleId: v.string(), token: v.optional(v.string()) },
@@ -852,13 +861,16 @@ export const timed = internalAction({
 
 // ── The sweep ──
 
-/** Installed modules one sweep page visits. */
+/** Modules one sweep page visits, and the most bytes of packages one page of the daily walk reads. */
 const SWEEP_PAGE = 25;
+const WALK_BYTES = 4_000_000;
+const WALK_EVERY_MS = 86_400_000;
 
 /**
- * Each minute: every installed module that is on gets its feed's cursors, its due schedules and timed transitions,
- * a run when it has keys waiting (a lost wake-up, an expired lease, a retry's wait over) and a feed pass when its
- * watches are behind the ledger.
+ * Each minute: every installed module that is on gets its due schedules and timed transitions, a run when it has keys
+ * waiting (a lost wake-up, an expired lease, a retry's wait over) and a feed pass. What a module has to check is its
+ * wake row's plan (lib/modules/wakes.ts). A row without one is planned in a transaction of its own (sweepModule), as
+ * a page of whole manifests could pass what one transaction may read.
  */
 export const sweep = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())) },
@@ -868,37 +880,87 @@ export const sweep = internalMutation({
       await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.wake, {});
       const adoption = await ctx.db.query("moduleActivityAdoption").unique();
       if (adoption?.cursor !== null) await ctx.scheduler.runAfter(0, internal.moduleActivityPublications.adopt, {});
+      if (await walkDue(ctx, now - WALK_EVERY_MS)) await ctx.scheduler.runAfter(0, internal.moduleJobs.walkWakes, {});
     }
-    // A page of installed modules per mutation, each page scheduling the next: no workspace waits behind a global cap.
-    const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
-    const pkgs = page.page;
-    const feeds = new Set<Id<"organizations">>();
-    const histories = new Set<Id<"organizations">>();
-    const connectorOrgs = new Set<Id<"organizations">>();
-    for (const pkg of pkgs) {
-      const m = manifestOf(pkg);
-      // A module that reads deal history needs its workspace's history folded: the first fold is its backfill.
-      if (readsDealHistory(m) && !histories.has(pkg.orgId) && !(await historyState(ctx, pkg.orgId)).built && (await scopeIn(ctx, pkg.orgId, pkg.moduleId))) {
-        histories.add(pkg.orgId);
-        await ctx.scheduler.runAfter(0, internal.dealHistory.step, { orgId: pkg.orgId });
-      }
-      const timedOnes = Object.values(m.machines ?? {}).some((mc) => Object.values(mc.transitions).some((t) => t.at !== undefined));
-      if (!m.jobs && !m.watches && !m.feeds && !m.schedules && !timedOnes && !projectedCollections(m).size) continue;
-      const scope = await scopeIn(ctx, pkg.orgId, pkg.moduleId);
-      // An upgrade migrating its docs holds the module's background work until the new version serves.
-      if (!scope || scope.migrating) continue;
-      await initializeProjection(ctx, pkg, m);
-      await ensureCursors(ctx, pkg.orgId, pkg.moduleId, m, m);
-      if (!moduleRuntimeAvailable(m)) continue;
-      if (m.watches?.length) feeds.add(pkg.orgId);
-      if ((await connectorFeedStatus(ctx.db, pkg.orgId, pkg.moduleId, m)).some((f) => f.behind > 0 || f.backfill)) connectorOrgs.add(pkg.orgId);
-      await dueSchedules(ctx, pkg.orgId, pkg.moduleId, m, now);
-      if (timedOnes && (await scope.timedDue(now, 1)).length) await ctx.scheduler.runAfter(0, internal.moduleJobs.timed, { orgId: pkg.orgId, moduleId: pkg.moduleId });
-      if (await hasKeys(ctx.db, pkg.orgId, pkg.moduleId)) await ctx.scheduler.runAfter(0, internal.moduleJobs.run, { orgId: pkg.orgId, moduleId: pkg.moduleId });
+    // A page of modules per mutation, each page scheduling the next: no workspace waits behind a global cap.
+    const page = await ctx.db.query("moduleWakes").paginate({ numItems: SWEEP_PAGE, cursor: cursor ?? null });
+    const started = new Set<string>();
+    for (const wake of page.page) {
+      if (!(await isEnabled(ctx, wake.orgId, wake.moduleId))) continue;
+      const plan = wakePlanOf(wake);
+      if (plan) await startDue(ctx, wake, plan, now, started);
+      else await ctx.scheduler.runAfter(0, internal.moduleJobs.sweepModule, { wake: wake._id });
     }
-    for (const orgId of connectorOrgs) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId });
-    for (const orgId of feeds) await ctx.scheduler.runAfter(0, internal.moduleJobs.feed, { orgId });
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.moduleJobs.sweep, { cursor: page.continueCursor });
     return null;
   },
 });
+
+/** Start what is due for a module now; `started` names the workspace-wide passes this transaction has started. */
+async function startDue(ctx: MutationCtx, { orgId, moduleId }: Doc<"moduleWakes">, plan: WakePlan, now: number, started: Set<string>) {
+  const first = (pass: string) => !started.has(`${pass}:${orgId}`) && !!started.add(`${pass}:${orgId}`);
+  // A module that reads deal history needs its workspace's history folded: the first fold is its backfill.
+  if (plan.history && first("history") && !(await historyState(ctx, orgId)).built) await ctx.scheduler.runAfter(0, internal.dealHistory.step, { orgId });
+  if (!plan.work || plan.held || !moduleRuntimeAvailable(plan)) return;
+  if (plan.watches && first("feed")) await ctx.scheduler.runAfter(0, internal.moduleJobs.feed, { orgId });
+  if ((await connectorFeedStatus(ctx.db, orgId, moduleId, plan)).some((f) => f.behind > 0 || f.backfill) && first("feedItems")) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId });
+  await dueSchedules(ctx, orgId, moduleId, plan, now);
+  if (await anyTimedDue(ctx.db, orgId, moduleId, plan.timed, now)) await ctx.scheduler.runAfter(0, internal.moduleJobs.timed, { orgId, moduleId });
+  // A due schedule above has started a run in this transaction already.
+  if (await hasKeys(ctx.db, orgId, moduleId)) await wakeJobs(ctx, orgId, moduleId);
+}
+
+/** Read one module's package, start its cursors and report projection, keep its plan, and start what is due. */
+export const sweepModule = internalMutation({
+  args: { wake: v.id("moduleWakes") },
+  handler: async (ctx, a) => {
+    const wake = await ctx.db.get(a.wake);
+    if (!wake || !(await isEnabled(ctx, wake.orgId, wake.moduleId))) return null;
+    let plan = wakePlanOf(wake);
+    if (!plan) {
+      const pkg = await ctx.db.get(wake.packageId);
+      if (!pkg) { await ctx.db.delete(wake._id); return null; }
+      const m = manifestOf(pkg);
+      plan = planOf(m, await scopeIn(ctx, wake.orgId, wake.moduleId));
+      if (plan.work && !plan.held) {
+        await initializeProjection(ctx, pkg, m);
+        await ensureCursors(ctx, wake.orgId, wake.moduleId, m, m);
+      }
+      await keepWakePlan(ctx, wake, plan);
+    }
+    await startDue(ctx, wake, plan, Date.now(), new Set());
+    return null;
+  },
+});
+
+/**
+ * Once a day, and first when Canon's WAKE_VERSION moves: every installed package gets its row, its plan dropped, and
+ * the module is swept. It adds the rows of packages installed before moduleWakes, and bounds to a day whatever a
+ * release that kept no plans (a revert) left missing or stale.
+ */
+export const walkWakes = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, { cursor }) => {
+    const page = await ctx.db.query("modulePackages").withIndex("by_status", (q) => q.eq("status", "installed")).paginate({ numItems: SWEEP_PAGE, maximumBytesRead: WALK_BYTES, cursor: cursor ?? null });
+    for (const pkg of page.page) await ctx.scheduler.runAfter(0, internal.moduleJobs.sweepModule, { wake: await dropWakePlan(ctx, pkg) });
+    if (page.isDone) await walked(ctx, Date.now());
+    else await ctx.scheduler.runAfter(0, internal.moduleJobs.walkWakes, { cursor: page.continueCursor });
+    return null;
+  },
+});
+
+/** What the sweep checks for a module, from its manifest and Canon's scope on it (null while an upgrade cuts over). */
+function planOf(m: ModuleManifest, scope: ModuleScope | null): WakePlan {
+  const timed = Object.values(m.machines ?? {}).some((mc) => Object.values(mc.transitions).some((t) => t.at !== undefined));
+  return {
+    // An upgrade migrating its docs holds the module's background work until the new version serves.
+    held: !scope || !!scope.migrating,
+    history: !!scope && readsDealHistory(m),
+    work: !!(m.jobs || m.watches || m.feeds || m.schedules || timed || projectedCollections(m).size),
+    watches: !!m.watches?.length,
+    ...(m.server ? { server: m.server } : {}),
+    schedules: Object.fromEntries(Object.entries(m.schedules ?? {}).map(([name, { everyMinutes, dailyAt }]) => [name, { everyMinutes, dailyAt }])),
+    feeds: Object.fromEntries(Object.entries(m.feeds ?? {}).map(([name, { feed }]) => [name, { feed }])),
+    timed: scope?.timedAt().map(({ collection, slot, ms, from }) => ({ collection, slot, ms, from })) ?? [],
+  };
+}

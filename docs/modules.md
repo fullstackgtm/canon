@@ -1713,7 +1713,9 @@ close declare it, so nothing locks numbers a deal edit hasn't reached yet:
 **Running it.** A dirty key wakes a run, and a ledger entry wakes the feed,
 right after the transaction. A one-minute sweep (`convex/moduleJobs.ts`) starts
 the feeds' cursors, due schedules and timed transitions, and restarts runs a
-lost wake-up or a dead action left. The Customization page shows each module's keys
+lost wake-up or a dead action left. It reads a small row per module
+(`convex/lib/modules/wakes.ts`), and the module's package only after that package
+changed. The Customization page shows each module's keys
 waiting, running and retrying, its last run, how far its feed is behind and the
 keys that stopped with their errors. Each connector feed shows its lag,
 pending backfill and cursor error.

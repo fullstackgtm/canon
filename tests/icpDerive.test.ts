@@ -92,7 +92,7 @@ test("investment firms derive an executable investment thesis", async () => {
   assert.ok(result.icp.investment?.thesisKeywords?.includes("AI agents"));
 });
 
-test("a thin homepage is derived from the key pages it links to, and a paraphrased quote gets one retry", async () => {
+test("a thin homepage is derived from the key pages it links to, and only a paraphrased quote is asked for again", async () => {
   // google.com's homepage is a search box: ~130 characters of text, no /llms.txt.
   const homepage = `<html><head><title>Google</title></head><body><a href="https://accounts.google.com/ServiceLogin">Sign in</a>
     <a href="/intl/en/ads/">Advertising</a> <a href="/services/">Business Solutions</a> <a href="/intl/en/policies/privacy/">Privacy</a>
@@ -100,13 +100,13 @@ test("a thin homepage is derived from the key pages it links to, and a paraphras
   const ads = "<title>Google Ads</title><p>Get your business in front of customers searching on Google. Reach people when they search for what you offer.</p>";
   const services = "<p>Grow your business with Google: tools for advertisers, retailers and app developers of every size.</p>";
   const fetched: string[] = [];
-  const prompts: string[] = [];
+  const prompts: string[] = [], tools: string[] = [];
   const quote = (text: string) => ({ label: "Offer", quote: text, source: "page-2" });
   const answer = (evidence: unknown[]) => ({
     companyName: "Google", summary: "Ads", industries: ["retail"], employeeBands: [], geos: [], technologies: [], jobLevels: ["vp"],
     departments: ["marketing"], titleKeywords: ["head of marketing"], intentTopics: [], confidence: 0.7, traceSummary: [], evidence,
   });
-  const result = await deriveWebsiteIcp({
+  const derive = (repaired: unknown[]) => deriveWebsiteIcp({
     apiKey: "test-key", domain: "google.com",
     fetchPages: async (url) => {
       fetched.push(url);
@@ -115,16 +115,21 @@ test("a thin homepage is derived from the key pages it links to, and a paraphras
       if (url.endsWith("/services/")) return { text: services, finalUrl: url };
       return null;
     },
-    derive: async (prompt) => {
+    derive: async (prompt, _model, tool) => {
       prompts.push(prompt);
-      return prompts.length === 1
+      tools.push(tool.name);
+      return tool.name === "derive_website_icp"
         ? answer([quote("Put your business in front of searching customers."), quote("Reach people when they search for what you offer.")])
-        : answer([quote("Get your business in front of customers searching on Google."), { ...quote("tools for advertisers, retailers and app developers"), source: "homepage" }]);
+        : { evidence: repaired };
     },
   });
+  const result = await derive([{ ...quote("tools for advertisers, retailers and app developers"), source: "homepage" }]);
   assert.deepEqual(fetched.sort(), ["https://google.com/", "https://google.com/intl/en/ads/", "https://google.com/llms.txt", "https://google.com/services/"]);
   assert.match(prompts[0], /<source id="page-1" url="https:\/\/google.com\/services\/">/);
-  assert.equal(prompts.length, 2);
+  assert.deepEqual(tools, ["derive_website_icp", "quote_website"]);
   assert.match(prompts[1], /Put your business in front of searching customers/);
+  // The profile is the first answer's, and the quote that already matched is kept.
+  assert.deepEqual(result.icp.firmographics.industries, ["retail"]);
+  assert.deepEqual(result.evidence.map((e) => e.excerpt), ["Reach people when they search for what you offer.", "tools for advertisers, retailers and app developers"]);
   assert.deepEqual(result.evidence.map((e) => e.sourceUrl), ["https://google.com/intl/en/ads/", "https://google.com/services/"]);
 });

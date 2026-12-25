@@ -43,11 +43,12 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
 
 
 const READ_ACTIONS = new Set([
+  "accountHandovers:toStart",
   "dataHealth:read", "employmentChecks:forPerson", "employmentChecks:suggestions",
   "recordChanges:list",
   "csvImports:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",
-  "activityTargets:forRecord", "buyerReplies:forHome", "buyerReplies:named", "callList:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
+  "activityTargets:forRecord", "buyerReplies:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "callList:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal",

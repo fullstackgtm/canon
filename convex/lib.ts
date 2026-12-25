@@ -4,6 +4,7 @@ import { ConvexError } from "convex/values";
 import { isBuiltInRole } from "./lib/roles";
 import { can, refusal } from "./lib/capabilities";
 import { activeRoleIn, credentialMember, scopedMember } from "./lib/membership";
+import { orgIdOf } from "./lib/orgKeys";
 import type { Capability } from "../modules/kernel/capabilities.ts";
 import { ActionCtx, QueryCtx, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
@@ -55,7 +56,9 @@ export function activeClerkOrgIdFromIdentity(
  * OrganizationSwitcher selected. Fail-closed: an active org we can't map to a
  * mirrored org row, or one the user is not an active member of (their home org
  * included: lib/membership.ts credentialMember), yields null (deny), never another
- * org's data. Read budget: at most 2 point lookups.
+ * org's data. Once the workspace has its key it never reads the workspace's own
+ * row, where every credit charge would run the caller's open queries again
+ * (lib/orgKeys.ts).
  */
 export async function scopeUserToActiveOrg(
   ctx: QueryCtx | MutationCtx,
@@ -66,12 +69,8 @@ export async function scopeUserToActiveOrg(
   if (activeOrgId) return credentialMember(ctx, user, activeOrgId);
   if (!activeClerkOrgId) return credentialMember(ctx, user, user.orgId);
 
-  const org = await ctx.db
-    .query("organizations")
-    .withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", activeClerkOrgId))
-    .first();
-  if (!org) return null;
-  return credentialMember(ctx, user, org._id);
+  const orgId = await orgIdOf(ctx, activeClerkOrgId);
+  return orgId && credentialMember(ctx, user, orgId);
 }
 
 /**

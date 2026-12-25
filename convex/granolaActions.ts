@@ -36,7 +36,7 @@ const GRANOLA_NOTE_ATTEMPTS = 3;
 const MATCH_MAX = 50;
 
 type Trigger = "manual" | "scheduled" | "oauth" | "system";
-type SyncState = { apiKey: string; baseUrl: string | null; cursor: string | null; window: number; lookbackDays: number; folderIds: string[]; suggestVersion: number; connectedBy: Id<"users"> | null; members: Array<{ userId: Id<"users">; email: string }> };
+type SyncState = { apiKey: string; baseUrl: string | null; cursor: string | null; window: number; lookbackDays: number; folderIds: string[]; suggestVersion: number; timingsDone: boolean; connectedBy: Id<"users"> | null; members: Array<{ userId: Id<"users">; email: string }> };
 export type GranolaSyncResult = { calls: number; insights: number; meetingsLogged: number; linkedToDeals: number };
 
 /** The register's contacts with these emails and companies with these domains (or theirs), as the writer sees them. */
@@ -167,7 +167,7 @@ async function syncGranola(ctx: ActionCtx, orgId: Id<"organizations">, trigger: 
     progress.flush();
     // A full page of notes means more are waiting (a backfill, or a busy day): read on shortly instead of in 15 minutes.
     const more = !stoppedEarly && refs.length === GRANOLA_NOTES_PER_POLL;
-    if (!stoppedEarly && !more) await restoreTimings(ctx, orgId, state.window, granola);
+    if (!stoppedEarly && !more && !state.timingsDone) await restoreTimings(ctx, orgId, state.window, granola);
     await ctx.runMutation(internal.granola.setCatchingUp, { orgId, catchingUp: more, imported: result.calls, ...(stoppedEarly ? { stopped: stoppedEarly } : {}) });
     if (more) await ctx.scheduler.runAfter(CATCH_UP_DELAY_MS, internal.granolaActions.syncOrg, { orgId, trigger: "system" });
     stoppedEarly ??= skipped;
@@ -244,9 +244,12 @@ const TIMINGS_PER_POLL = 10;
 /**
  * Meetings imported before Canon kept each line's side and times get them from Granola, a few each quiet poll,
  * newest first. A refused key or throttling stops it until the next poll; any other failure marks the call done.
+ * Finding the ones left reads up to 200 whole recordings, so the poll that finds none marks the workspace done:
+ * every import since keeps its times.
  */
 async function restoreTimings(ctx: ActionCtx, orgId: Id<"organizations">, window: number, granola: GranolaClient) {
   const targets: Array<{ callId: Id<"callRecordings">; noteId: string }> = await ctx.runQuery(internal.granola.timingTargets, { orgId, limit: TIMINGS_PER_POLL });
+  if (!targets.length) await ctx.runMutation(internal.granola.markTimingsDone, { orgId, version: TIMINGS_VERSION });
   for (const t of targets) {
     let meeting: GranolaMeeting | null = null;
     try {

@@ -4,6 +4,7 @@ import { requireUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { credentialMember } from "./lib/membership";
+import { createOrganization } from "./lib/orgKeys";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 
@@ -79,7 +80,7 @@ export const register = mutation({
     } else {
       const org = await ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", "local")).unique();
       if (org) throw new ConvexError("Setup is complete. Ask an admin for an invitation.");
-      const orgId = await ctx.db.insert("organizations", {
+      const orgId = await createOrganization(ctx, {
         clerkOrgId: "local", name: args.workspaceName || "My workspace", slug: "local",
         fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
       });

@@ -14,7 +14,7 @@ export const MESSAGE_MAX = 300;
 export const SUBJECT_MAX = 120;
 export const BADGE_MAX = 30;
 
-type Notice = Pick<Doc<"notifications">, "source" | "message" | "link" | "subject" | "badge" | "reply">;
+type Notice = Pick<Doc<"notifications">, "source" | "message" | "link" | "subject" | "badge" | "reply" | "handover">;
 
 /** Check both inserts and updates to a member's existing notice. */
 export async function noticeRecipient(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">) {
@@ -35,6 +35,6 @@ export function writeNotice(ctx: MutationCtx, orgId: Id<"organizations">, userId
   const link = safeInternalPath(n.link);
   return ctx.db.insert("notifications", {
     orgId, userId, source: n.source, message: n.message.slice(0, MESSAGE_MAX), ...(link ? { link } : {}), at: Date.now(),
-    ...(n.subject?.trim() ? { subject: n.subject.trim().slice(0, SUBJECT_MAX) } : {}), ...(n.badge?.trim() ? { badge: n.badge.trim().slice(0, BADGE_MAX) } : {}), ...(n.reply ? { reply: n.reply } : {}),
+    ...(n.subject?.trim() ? { subject: n.subject.trim().slice(0, SUBJECT_MAX) } : {}), ...(n.badge?.trim() ? { badge: n.badge.trim().slice(0, BADGE_MAX) } : {}), ...(n.reply ? { reply: n.reply } : {}), ...(n.handover ? { handover: n.handover } : {}),
   });
 }

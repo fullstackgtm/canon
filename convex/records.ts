@@ -73,6 +73,7 @@ import { admitRegisterIds } from "./lib/recordReferences";
 import { icpGateValidator } from "./lib/scoreHistory";
 import { ACTIVITY_OBJECT } from "../modules/kernel/reportLanguage";
 import type { ActivityReportContext } from "./moduleActivities";
+import { handingOver } from "./lib/accountHandovers";
 
 // ───────────────────────────── Fake store (Convex tables) ─────────────────────────────
 //
@@ -590,6 +591,8 @@ export const listContacts = action({
     column: v.optional(v.object({ field: contactColumn, contains: v.string(), missing: v.boolean() })),
     sort: v.optional(v.object({ field: contactColumn, descending: v.boolean() })),
     accountId: v.optional(v.string()),
+    /** The people at any of these companies, at most 200. */
+    accountIds: v.optional(v.array(v.string())),
     q: v.optional(v.string()),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
@@ -600,7 +603,7 @@ export const listContacts = action({
     const caller = await requireCaller(ctx, { read: true });
     const client = callerClient(ctx, caller);
     const page = await client.listContacts(caller.orgId, {
-      filter: { accountId: args.accountId, q: args.q },
+      filter: { accountId: args.accountId, ...(args.accountIds ? { accountIds: args.accountIds } : {}), q: args.q },
       column: args.column, sort: args.sort,
       cursor: args.cursor,
       limit: Math.min(args.limit ?? 50, 200),
@@ -746,6 +749,10 @@ export const bulkRegister = action({
     ids: v.array(v.string()),
     values: v.optional(v.record(v.string(), fieldValue)),
     batchKey: v.string(),
+    /** What fields an update sets must still hold, so a change someone made since the caller read them is kept. */
+    expect: v.optional(v.record(v.string(), v.union(v.string(), v.null()))),
+    /** This update puts back what an earlier one changed: nobody is told accounts are theirs. */
+    undo: v.optional(v.boolean()),
     /** One record's archive or restore only: the version it must be at, 0 for a row with no stream yet. */
     expectedVersion: v.optional(v.number()),
   },
@@ -753,9 +760,15 @@ export const bulkRegister = action({
   handler: async (ctx, args) => {
     if (args.ids.length > BULK_MAX) throw new ConvexError(`Save at most ${BULK_MAX} records at a time`);
     if (args.op === "update" && !args.values) throw new ConvexError("An update needs values");
+    if (args.expect && args.op !== "update") throw new ConvexError("expect applies to an update");
     if (args.expectedVersion !== undefined && (args.op === "update" || args.ids.length !== 1)) throw new ConvexError("expectedVersion applies to one record's archive or restore");
     const caller = await requireCaller(ctx);
     requireRowAccess(caller.access, args.object, args.op === "update" ? "edit" : "delete", null);
+    // Whether a record holds an expected value is an answer about that field: only for one this update may set, refused before any row is read.
+    if (args.expect) {
+      if (Object.keys(args.expect).some((field) => !Object.hasOwn(args.values!, field))) throw new ConvexError("expect names only fields the update sets");
+      refuseLockedWrite(caller.access, args.object, Object.keys(args.expect));
+    }
     if (args.op !== "update" && !can(caller, "deals.write")) {
       throw new ConvexError(`Only admins and managers can ${args.op === "delete" ? "archive" : "restore"} ${args.object === "account" ? "companies" : "people"}`);
     }
@@ -772,12 +785,13 @@ export const bulkRegister = action({
     // The register row each write must read first (objects.rowsNeeded), in one query for the whole selection: a row
     // nobody has worked, which its stream starts from, or one whose owner only the register knows.
     const { needs, access } = await ctx.runQuery(internal.objects.rowsNeeded, { orgId, userId: caller.userId as Id<"users">, object: args.object, ids });
+    const saved = await handingOver(ctx, caller, { object: args.object, ids, values: args.op === "update" ? args.values : undefined, tell: !args.undo });
     const results: Array<Infer<typeof bulkResult>> = [];
     let unsettled = false;
     for (const [i, id] of ids.entries()) {
       try {
         if (args.op === "update") {
-          const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}` }, "edit", { needsRow: needs[i] ?? null, access, handedOver });
+          const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}`, ...(args.expect ? { expect: args.expect } : {}) }, "edit", { needsRow: needs[i] ?? null, access, handedOver });
           unsettled ||= !out.settled;
           results.push({ streamId: id, result: { status: "applied" } });
           continue;
@@ -788,9 +802,10 @@ export const bulkRegister = action({
       } catch (cause) {
         const data: unknown = cause instanceof ConvexError ? cause.data : null;
         const errors = data && typeof data === "object" && Array.isArray((data as { errors?: unknown }).errors) ? (data as { errors: Array<{ field: string; message: string }> }).errors : null;
-        results.push({ streamId: id, result: { status: "invalid", errors: errors ?? [{ field: "", message: typeof data === "string" ? data : "Could not save this record" }] } });
+        results.push({ streamId: id, result: { status: "invalid", errors: errors ?? [{ field: "", message: typeof data === "string" ? data : cause instanceof EditConflictError ? "Someone changed it since" : "Could not save this record" }] } });
       }
     }
+    await saved(results.flatMap((r) => (r.result.status === "applied" ? [r.streamId] : [])));
     // The projector writes each entry back to its row; wait for it once, so the list the caller reloads is current.
     // The writes are committed: a wait that fails is logged, and the results still answer.
     if (args.op !== "update" || unsettled) {

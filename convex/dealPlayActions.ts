@@ -14,6 +14,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { callGate } from "../engine/src/callGate.ts";
 import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
@@ -39,6 +40,8 @@ import { runPlays } from "./lib/recipeRuntime";
 /** Items one call may add, and pages it reads at once to check them. */
 const ADD_MAX = 25;
 const FETCH_CONCURRENCY = 4;
+/** Web searches one research run makes at once. */
+const SEARCHES_AT_ONCE = 4;
 /** One run's ceiling, inside Convex's 10-minute action limit. */
 const RUN_MS = 5 * 60_000;
 
@@ -168,6 +171,8 @@ export const runResearch = internalAction({
         questions,
       };
 
+      // Read while the model plans the searches; nothing in the plan depends on it.
+      const home = fetchPage(`https://${domain}/`, signal).catch(() => null);
       const now = new Date();
       const [planPrompt] = await runPlays(ctx, loaded.recipe, [{ fn: "research.planPrompt", input: [subject, now.getUTCFullYear()] }], orgId);
       const plays = playsFor(loaded.recipe);
@@ -183,23 +188,38 @@ export const runResearch = internalAction({
         seen.add(p.url);
         pages.push(p);
       };
-      keep(await fetchPage(`https://${domain}/`).catch(() => null));
-      let searches = 0;
-      for (const q of queries) {
-        if (signal.aborted) break;
-        searches++;
+      keep(await home);
+      // A page two searches find is read once. One that couldn't be read is tried again if a later search finds it too.
+      const reads = new Map<string, Promise<FetchedPage | null>>();
+      const read = (url: string) => {
+        if (!reads.has(url)) reads.set(url, fetchPage(url, signal).catch(() => null));
+        return reads.get(url)!;
+      };
+      const unread = (urls: string[]) => urls.filter((url) => !seen.has(url)).slice(0, limits.readsPerSearch);
+      const gate = callGate(llm, SEARCHES_AT_ONCE, { signal });
+      const search = async (q: string): Promise<{ snippets: FetchedPage[]; urls: string[] }> => {
         if (google) {
-          const rows = await google(q.slice(0, 200)).catch(() => []);
+          const rows = await google(q);
           // Google's own snippet of a result counts as evidence like a page, as research agents read it.
-          for (const r of rows) if (r.snippet) keep({ url: r.url, text: `${r.title} ${r.snippet}`.trim(), links: [], snippet: true });
-          continue;
+          return { snippets: rows.filter((r) => r.snippet).map((r) => ({ url: r.url, text: `${r.title} ${r.snippet}`.trim(), links: [], snippet: true })), urls: [] };
         }
-        if (llm.provider !== "chatgpt") continue;
-        const hits = await chatgptWebSearch(q.slice(0, 200), model, { ...llm, signal }).catch(() => []);
+        if (llm.provider !== "chatgpt") return { snippets: [], urls: [] };
+        const hits = await chatgptWebSearch(q, model, { ...llm, signal });
+        const urls = hits.filter((h) => !unreadable(h.url)).map((h) => h.url);
+        for (const url of unread(urls)) void read(url);
         // A result's title is the search engine's own words about the page: kept as a snippet, as research agents do.
-        for (const h of hits) if (h.title && unreadable(h.url)) keep({ url: h.url, text: h.title, links: [], snippet: true });
-        const readable = hits.filter((h) => !unreadable(h.url) && !seen.has(h.url)).slice(0, limits.readsPerSearch);
-        for (const page of await Promise.all(readable.map((h) => fetchPage(h.url).catch(() => null)))) keep(page);
+        return { snippets: hits.filter((h) => h.title && unreadable(h.url)).map((h) => ({ url: h.url, text: h.title, links: [], snippet: true })), urls };
+      };
+      // The searches run side by side; their pages are kept in the plan's order, so the page limit keeps the same ones.
+      const searches = queries.map((q) => gate(() => search(q.slice(0, 200))).catch(() => ({ snippets: [], urls: [] })));
+      for (const found of searches) {
+        const { snippets, urls } = await found;
+        if (signal.aborted) break;
+        snippets.forEach(keep);
+        if (pages.length >= limits.pages) continue;
+        const wanted = unread(urls);
+        const got = await Promise.all(wanted.map(read));
+        got.forEach((page, i) => (page ? keep(page) : reads.delete(wanted[i])));
       }
       if (!pages.length) return await fail("Canon couldn't read the company's site or any search result.");
 
@@ -213,7 +233,7 @@ export const runResearch = internalAction({
         items: screened.items,
         people: screened.people.map((p) => ({ ...p, suggestedRole: roleOf.has(p.contactId) ? undefined : p.suggestedRole ?? undefined })),
         steps: screened.steps,
-        stats: { searches, pages: pages.length, dropped: screened.dropped },
+        stats: { searches: queries.length, pages: pages.length, dropped: screened.dropped },
         answers: screened.answers,
       });
       // Research on Canon's model costs one credit when it found something; a run that failed or kept nothing is free.

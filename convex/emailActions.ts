@@ -16,7 +16,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
-import { createUnipileClient, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
+import { createUnipileClient, inThread, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
 import { twinFetch, twinsE2eMode } from "./lib/twins";
@@ -99,10 +99,16 @@ function sendError(cause: unknown): string {
   return cause.message;
 }
 
-/** Send one email to a contact from one of the caller's linked Gmail or Outlook accounts. The contact's address is read from Canon, not taken from the client. */
+/** The caller's earlier send to this contact that the new email follows (unanswered.last). It joins that email's thread where it can (lib/unanswered.ts threadOf). */
+const after = v.optional(v.id("emailSends"));
+
+/**
+ * Send one email to a contact from one of the caller's linked Gmail or Outlook accounts. The contact's address is read
+ * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
+ */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string() },
-  handler: async (ctx, args): Promise<{ ok: true }> => {
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after },
+  handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");
@@ -111,29 +117,34 @@ export const sendToContact = action({
     const problem = composeProblem({ to, subject, body: args.body });
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
 
-    const { sendId, account } = await ctx.runMutation(internal.emailAccounts.claimSend, {
+    const { sendId, account, replyTo } = await ctx.runMutation(internal.emailAccounts.claimSend, {
       userId: caller.userId as Id<"users">,
       orgId: caller.orgId as Id<"organizations">,
       accountId: args.accountId,
       contactId: args.contactId,
       to,
       subject,
+      after: args.after,
     });
     const body = args.body.replace(/\r\n?/g, "\n").trim();
     let providerId: string | null = null;
+    let threaded = false;
     try {
       if (account.unipileAccountId.startsWith("local-")) {
         // The seeded stand-in: a local stack records the send and nothing leaves Canon.
         if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
         providerId = `local-${sendId}`;
+        threaded = replyTo !== null;
       } else {
         if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
-        ({ providerId } = await clientOrThrow().client.sendEmail(account.unipileAccountId, {
+        const { client } = clientOrThrow();
+        ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
           to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
           subject,
           html: bodyHtml(body),
-          idempotencyKey: sendId,
-        }));
+          idempotencyKey: `${sendId}${attempt}`,
+          replyTo,
+        })));
       }
     } catch (cause) {
       const error = cause instanceof ConvexError ? String(cause.data) : sendError(cause);
@@ -141,7 +152,7 @@ export const sendToContact = action({
       throw new ConvexError(error);
     }
     await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: true, body, ...(providerId ? { providerId } : {}) });
-    return { ok: true };
+    return { ok: true, threaded };
   },
 });
 
@@ -150,7 +161,7 @@ export const sendToContact = action({
  * sent and nothing goes on the timeline: Canon sees the email only if it's sent from Canon.
  */
 export const draftToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string() },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after },
   handler: async (ctx, args): Promise<{ ok: true; address: string }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -160,7 +171,7 @@ export const draftToContact = action({
     const problem = composeProblem({ to, subject, body: args.body });
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
-      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId,
+      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, to, subject, after: args.after,
     });
     if (account.unipileAccountId.startsWith("local-")) {
       // The seeded stand-in: a local stack pretends the draft was saved and nothing leaves Canon.
@@ -169,11 +180,13 @@ export const draftToContact = action({
     }
     if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
     try {
-      await clientOrThrow().client.createDraft(account.unipileAccountId, {
+      const { client } = clientOrThrow();
+      await inThread(account.replyTo, (replyTo) => client.createDraft(account.unipileAccountId, {
         to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
         subject,
         html: bodyHtml(args.body.replace(/\r\n?/g, "\n").trim()),
-      });
+        replyTo,
+      }));
     } catch (cause) {
       throw new ConvexError(cause instanceof ConvexError ? String(cause.data) : sendError(cause));
     }

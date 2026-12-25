@@ -168,6 +168,9 @@ export const eraseContact = internalMutation({
     // Notices that they replied name them.
     const notices = await ctx.db.query("notifications").withIndex("by_orgId_and_replyContactId", (q) => q.eq("orgId", args.orgId).eq("reply.contactId", args.contactId)).take(ERASE_BATCH);
     for (const notice of notices) await ctx.db.delete(notice._id);
+    // One row per member who wrote to them.
+    const unanswered = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
+    for (const row of unanswered) await ctx.db.delete(row._id);
     const log = contactLog(ctx, args.orgId);
     // The messages conversation intake read from them go with the observations that point at them.
     for (const row of await log.unerased(args.contactId, ERASE_BATCH)) await eraseMessageOfKey(ctx, args.orgId, row.body.key);
@@ -177,7 +180,7 @@ export const eraseContact = internalMutation({
       left -= await eraseConversation(ctx, link.conversationId, left);
       if (left <= 0) break;
     }
-    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
+    if (erased === ERASE_BATCH || notices.length === ERASE_BATCH || unanswered.length === ERASE_BATCH || left <= 0) await ctx.scheduler.runAfter(0, internal.observations.eraseContact, args);
     return erased;
   },
 });

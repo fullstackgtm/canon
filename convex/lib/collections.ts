@@ -25,3 +25,9 @@ export function countBy<T, K extends string>(rows: T[], key: (row: T) => K | und
   }
   return counts;
 }
+
+/** Per shard, the lowest cursor of several reads: together they reflect every save at or below it (listSpec.ts ProjectedThrough). */
+export function lowestThrough(all: readonly Readonly<Record<string, number>>[]): Record<string, number> {
+  const shards = new Set(all.flatMap((p) => Object.keys(p)));
+  return Object.fromEntries([...shards].map((s) => [s, Math.min(...all.map((p) => p[s] ?? 0))]));
+}

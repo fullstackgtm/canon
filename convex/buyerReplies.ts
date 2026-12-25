@@ -5,7 +5,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { currentContact } from "./dealCommittee";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
@@ -99,40 +99,57 @@ export const toldOf = internalQuery({
 
 export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => waitingFor(ctx, await getCurrentUser(ctx)) });
 
+/** What Home says of a person it lists, as the caller may see it. */
+export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "deals"> & {
+  /** Open deals they are on themselves. */
+  onDeals: string[];
+  email: string | null;
+};
+
+/** These people as Home lists them, in the order asked for, at most PEOPLE_MAX of them. Someone the caller can't see now is left out. */
+export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, contactIds: string[]): Promise<Map<string, HomePerson>> {
+  if (!contactIds.length || !may(caller.access, "contact", "read")) return new Map();
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  const { contacts, companyOf } = await seenNow(client, caller.access, orgId, contactIds);
+  const seen = contactIds.filter((id) => contacts.has(id)).slice(0, PEOPLE_MAX);
+  const readsDeals = may(caller.access, "deal", "read");
+  const byCompany = readsDeals && !hiddenFields(caller.access, "deal").includes("companyId");
+  const textOf = (contactId: string, field: string) => { const x = contacts.get(contactId)!.values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
+  const phones = seen.map((id) => textOf(id, "phone"));
+  // The same check as the rest of Home's call list (callList.forHome).
+  const calls = await ctx.runQuery(internal.suppressions.checkIdentifiers, {
+    orgId, purpose: await agentClientOf(ctx) ? "automated_outreach" : "manual_action", identifiers: phones.map((p) => (p ? { phone: splitExtension(p).main } : {})),
+  });
+  return new Map(await Promise.all(seen.map(async (contactId, i): Promise<[string, HomePerson]> => {
+    const company = companyOf(contactId);
+    const own = readsDeals ? (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId, access: caller.access })).filter((d) => d.outcome === "open") : [];
+    const domain = company?.values.domain;
+    const theirs = own.length || !byCompany || !company ? [] : (await ctx.runQuery(internal.deals.forCompanyAdmitted, {
+      orgId, companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof domain === "string" && domain ? { domain } : {}), access: caller.access,
+    })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ streamId: d.streamId as string, name: d.name }]));
+    return [contactId, {
+      person: { name: contacts.get(contactId)!.title || "This person", title: textOf(contactId, "title") },
+      company: company ? { id: company.id, name: company.title || company.id } : null,
+      phone: phones[i] && !calls[i].voice.blocked ? phones[i] : null,
+      deals: [...own, ...theirs].slice(0, DEALS_MAX).map((d) => ({ id: d.streamId, name: d.name })),
+      onDeals: own.map((d) => d.streamId),
+      email: textOf(contactId, "email"),
+    }];
+  })));
+}
+
 export const forHome = action({
   /** One person's, for their page. */
   args: { contactId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<HomeReply[]> => {
     const caller = await requireCaller(ctx, { read: true });
     const rows = (await ctx.runQuery(internal.buyerReplies.waitingInFull, {})).filter((r: WaitingReply) => !args.contactId || r.contactId === args.contactId);
-    if (!rows.length || !may(caller.access, "contact", "read")) return [];
-    const orgId = caller.orgId as Id<"organizations">;
-    const client = callerClient(ctx, caller);
-    const { contacts, companyOf } = await seenNow(client, caller.access, orgId, rows.map((r) => r.contactId));
-    const seen = rows.filter((r) => contacts.has(r.contactId)).slice(0, PEOPLE_MAX);
-    const readsDeals = may(caller.access, "deal", "read");
-    const byCompany = readsDeals && !hiddenFields(caller.access, "deal").includes("companyId");
-    const phones = seen.map((r) => { const x = contacts.get(r.contactId)!.values.phone; return typeof x === "string" && x.trim() ? x.trim() : null; });
-    // The same check as the rest of Home's call list (callList.forHome).
-    const calls = await ctx.runQuery(internal.suppressions.checkIdentifiers, {
-      orgId, purpose: await agentClientOf(ctx) ? "automated_outreach" : "manual_action", identifiers: phones.map((p) => (p ? { phone: splitExtension(p).main } : {})),
+    const people = await homePeople(ctx, caller, rows.map((r) => r.contactId));
+    return rows.flatMap((r) => {
+      const p = people.get(r.contactId);
+      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, deals: p.deals }] : [];
     });
-    return Promise.all(seen.map(async (r, i): Promise<HomeReply> => {
-      const contact = contacts.get(r.contactId)!;
-      const company = companyOf(r.contactId);
-      const own = readsDeals ? (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId: r.contactId, access: caller.access })).filter((d) => d.outcome === "open") : [];
-      const domain = company?.values.domain;
-      const theirs = own.length || !byCompany || !company ? [] : (await ctx.runQuery(internal.deals.forCompanyAdmitted, {
-        orgId, companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof domain === "string" && domain ? { domain } : {}), access: caller.access,
-      })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ streamId: d.streamId as string, name: d.name }]));
-      return {
-        ...r,
-        person: { name: contact.title || "This person", title: typeof contact.values.title === "string" && contact.values.title ? contact.values.title : null },
-        company: company ? { id: company.id, name: company.title || company.id } : null,
-        phone: phones[i] && !calls[i].voice.blocked ? phones[i] : null,
-        deals: [...own, ...theirs].slice(0, DEALS_MAX).map((d) => ({ id: d.streamId, name: d.name })),
-      };
-    }));
   },
 });
 

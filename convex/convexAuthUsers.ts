@@ -4,6 +4,7 @@ import type { ConvexAuthConfig } from "@convex-dev/auth/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { awaitsLogin } from "./lib/clerkRoles";
+import { createOrganization } from "./lib/orgKeys";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 
@@ -45,7 +46,7 @@ export async function createOrUpdateUser(ctx: MutationCtx, args: UserArgs): Prom
     throw new ConvexError("A valid CANON_SETUP_CODE is required for the first owner");
   }
   const key = crypto.randomUUID();
-  const orgId = await ctx.db.insert("organizations", {
+  const orgId = await createOrganization(ctx, {
     clerkOrgId: `convex_${key}`, name: "My workspace", slug: `convex-${key}`,
     fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", planTier: "free", createdAt: now, updatedAt: now,
   });

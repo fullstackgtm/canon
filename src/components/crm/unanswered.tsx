@@ -1,0 +1,125 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Check, Clock, Phone } from "lucide-react";
+import { api } from "../../../convex/_generated/api";
+import type { HomeUnanswered } from "../../../convex/unanswered";
+import { SILENT_DAYS } from "../../../convex/lib/email/silence";
+import { PhoneLink } from "@/components/records/fields";
+import { RecordLink } from "@/components/records/record-context";
+import { recordHref } from "@/components/records/record-target";
+import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { useOptionalQuery } from "@/lib/use-optional-query";
+import { cn, getErrorMessage } from "@/lib/utils";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { viewerToast } from "@/lib/viewer-toast";
+import { ANSWER_HASH, LOG, OpenDeals } from "./buyer-replies";
+import { LogActivity, type Save } from "./log-activity";
+import { tomorrow } from "./signals-ui";
+import { readPast, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
+
+const idsOf = (row: HomeUnanswered) => [row.id];
+const read = async (client: ViewerClient, saves: readonly Save[], current: () => boolean) => (await readPast(client, saves, async () => {
+  const next = await client.action(api.unanswered.forHome, {});
+  // Nobody to look up: there is no save to wait for.
+  return next.rows.length || Object.keys(next.projectedThrough).length ? next : null;
+}, current))?.rows ?? [];
+/** How often an open page checks whether someone came due. */
+const DUE_CHECK_MS = 60_000;
+/** How often it reads who is still listed: someone met, written to, unsubscribed or back from leave changes no id it watches. */
+const STILL_LISTED_MS = 5 * 60_000;
+
+/** People the viewer emailed by hand and heard nothing from (convex/unanswered.ts). */
+export function useUnanswered(): WaitingRows<HomeUnanswered> {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), DUE_CHECK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  const waiting = useOptionalQuery(api.unanswered.waiting, {}) ?? [];
+  const ids = waiting.filter((w) => w.showAt <= now).map((w) => w.id);
+  const rows = useWaitingRows(ids, read, idsOf);
+  const { reload } = rows;
+  const due = ids.length > 0;
+  useEffect(() => {
+    if (!due) return;
+    const again = () => { if (document.visibilityState === "visible") void reload(); };
+    const timer = setInterval(again, STILL_LISTED_MS);
+    document.addEventListener("visibilitychange", again);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", again); };
+  }, [due, reload]);
+  return rows;
+}
+
+/** Who is listed, as Home says it. */
+export const WHO_IS_SILENT = `people you emailed ${SILENT_DAYS} or more days ago with no reply seen, and any whose address failed`;
+
+export const sentOn = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** On their own, for someone who has no call list to put them in. */
+export function Unanswered({ unanswered }: { unanswered: WaitingRows<HomeUnanswered> }) {
+  if (!unanswered.rows.length && !unanswered.failed) return null;
+  return (
+    <section aria-label="No reply seen" className="min-w-0">
+      <h2 className="text-sm font-medium">No reply seen</h2>
+      <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {WHO_IS_SILENT}.</p>
+      <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
+      {unanswered.rows.length > 0 && <ul className="divide-y divide-border border border-border">
+        {unanswered.rows.map((row) => <UnansweredRow key={row.id} row={row} />)}
+      </ul>}
+    </section>
+  );
+}
+
+/** One person who never answered: what was sent and when, and what to do about it. `place` is its number in Home's call list. */
+export function UnansweredRow({ row, place }: { row: HomeUnanswered; place?: number }) {
+  const { busy, run, session } = useViewerTask();
+  const { mine } = useViewerSnapshot();
+  const { person, company, deals } = row;
+  const subject = row.subject || "(No subject)";
+  const canWrite = !row.failed || row.newAddress;
+  const failed = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
+  return (
+    <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
+      {place !== undefined && <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>}
+      <div className="min-w-0 space-y-1">
+        <p className="break-words">
+          <RecordLink object="contact" id={row.contactId} className="font-medium hover:underline">{person.name}</RecordLink>
+          {(person.title || company) && <span className="text-muted-foreground"> · {[person.title, company?.name].filter(Boolean).join(", ")}</span>}
+        </p>
+        <p className="break-words">
+          {row.failed ? <><span className="text-destructive">Not delivered: their address failed.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
+            : <>You emailed them on {sentOn(row.sentAt)}, no reply seen since: {subject}</>}
+        </p>
+        <p className="break-words text-xs text-muted-foreground">
+          {[row.failed ? row.newAddress && "They have another address now." : row.own ? "You sent it from your own mail program, where Canon can’t see an answer. Press Done if they replied." : "Press Done if they answered somewhere else.",
+            row.backOn && `Their auto-reply said they were back ${sentOn(Date.parse(`${row.backOn}T00:00:00`))}.`].filter(Boolean).join(" ")}
+          {deals.length > 0 && <> <OpenDeals deals={deals} /></>}
+        </p>
+        <div className="flex flex-wrap items-start gap-2 pt-1">
+          <Link className="view-action" href={recordHref("contact", row.contactId) + (canWrite ? ANSWER_HASH : "")}>{canWrite ? "Write again" : "Fix the address"}</Link>
+          <LogActivity
+            targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
+            composer={{ draftKey: `unanswered:${row.contactId}`, controls: LOG, due: tomorrow }} />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
+        {row.phone && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone} className="font-medium tabular-nums" />
+        </span>}
+        {!mine.preview && <>
+          <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Put off ${person.name} for ${SILENT_DAYS} days`}
+            onClick={() => void run((client) => client.mutation(api.unanswered.putOff, { id: row.id }), () => { void viewerToast(session).success(`${person.name} comes back in ${SILENT_DAYS} days`); }, failed)}>
+            <Clock className="size-3" /> In {SILENT_DAYS} days
+          </button>
+          <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Done with ${person.name}`}
+            onClick={() => void run((client) => client.mutation(api.unanswered.done, { id: row.id }), () => undefined, failed)}>
+            <Check className="size-3" /> Done
+          </button>
+        </>}
+      </div>
+    </li>
+  );
+}

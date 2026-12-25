@@ -24,7 +24,7 @@ import {
 import { integrationEnabled, isSelfHost } from "./lib/integrationsAvailable";
 import { buildStartingPlan, companyFindingValidator, teamShapeValidator, crmValue, sellersValue, evidenceValidator, type OnboardingAnswers } from "./lib/startingPlan";
 
-import { briefValidator } from "./lib/onboardingBrief";
+import { briefPageValidator, briefValidator } from "./lib/onboardingBrief";
 import { createFromResearch } from "./offerings";
 import { accessFor } from "./permissions";
 import { may, refuseNarrowed } from "./lib/access";
@@ -458,6 +458,7 @@ export const patchFromPipeline = internalMutation({
   args: {
     sessionId: v.id("researchSessions"),
     status: v.optional(statusValidator),
+    siteName: v.optional(v.string()),
     companyFinding: v.optional(companyFindingValidator),
     teamShape: v.optional(teamShapeValidator),
     event: v.optional(v.object({ kind: v.string(), text: v.string(), evidence: v.optional(v.array(evidenceValidator)) })),
@@ -471,9 +472,11 @@ export const patchFromPipeline = internalMutation({
     tam: v.optional(v.array(v.any())),
     marketSegments: v.optional(marketSegmentsValidator),
     error: v.optional(v.string()),
+    /** With status "ready": the pages the run read, passed on to the brief and not stored on the session. */
+    briefPages: v.optional(v.array(briefPageValidator)),
   },
   handler: async (ctx, args) => {
-    const { sessionId, event, ...patch } = args;
+    const { sessionId, event, briefPages, ...patch } = args;
     const session = await ctx.db.get(sessionId);
     if (!session) return { claimed: false };
     if (session.status === "ready" || session.status === "failed") return { claimed: false };
@@ -502,7 +505,7 @@ export const patchFromPipeline = internalMutation({
     if (prepareTam) {
       await ctx.scheduler.runAfter(0, internal.recordActions.prepareSession, { sessionId });
     }
-    if (patch.status === "ready") await ctx.scheduler.runAfter(0, internal.researchSessionActions.buildBrief, { sessionId });
+    if (patch.status === "ready") await ctx.scheduler.runAfter(0, internal.researchSessionActions.buildBrief, { sessionId, ...(briefPages ? { pages: briefPages } : {}) });
     if (patch.status === "ready" || patch.status === "failed") {
       await scheduleOnboardingRunSync(ctx, sessionId);
     }

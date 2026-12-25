@@ -6,6 +6,7 @@
  */
 import type { ListResponse, ListRow, ProjectedThrough } from "./objects/listSpec";
 import type { FieldValue } from "./objects/registry";
+import { lowestThrough } from "./collections.ts";
 import type { ListBatchItem, RecordClient } from "./recordClient";
 import type { ModuleActivity as DeclaredModuleActivity } from "../../modules/kernel/activities.ts";
 
@@ -38,7 +39,7 @@ export type Activity =
   | (Common & { kind: "note"; body: string })
   | (Common & { kind: "task"; subject: string; dueDate: string | null; status: string | null })
   | (Common & { kind: "call"; subject: string | null; outcome: string | null })
-  | (Common & { kind: "meeting"; title: string; startAt: number });
+  | (Common & { kind: "meeting"; title: string; startAt: number; outcome?: string });
 export type LedgerActivity = Exclude<Activity, ModuleActivity>;
 
 const text = (v: FieldValue | undefined) => (typeof v === "string" && v !== "" ? v : null);
@@ -56,15 +57,10 @@ export function activityOf(object: ActivityObject, row: ListRow): LedgerActivity
       return { ...common, kind: "call", at: time(v.callAt) ?? row.createdAt, subject: text(v.subject), outcome: text(v.outcome) };
     case "meeting": {
       const startAt = time(v.startAt) ?? row.createdAt;
-      return { ...common, kind: "meeting", at: startAt, title: text(v.title) ?? row.title, startAt };
+      const outcome = text(v.outcome);
+      return { ...common, kind: "meeting", at: startAt, title: text(v.title) ?? row.title, startAt, ...(outcome ? { outcome } : {}) };
     }
   }
-}
-
-/** Per shard, the lowest cursor of the lists: the activities reflect every save at or below it. */
-function lowestThrough(pages: readonly ListResponse[]): ProjectedThrough {
-  const shards = new Set(pages.flatMap((p) => Object.keys(p.projectedThrough)));
-  return Object.fromEntries([...shards].map((s) => [s, Math.min(...pages.map((p) => p.projectedThrough[s] ?? 0))]));
 }
 
 /** How to find activities: by a lookup naming a record, or by their own ids. `id` is a register id, a deal's stream id, or a list of them. */
@@ -77,7 +73,7 @@ const activityFields: Record<ActivityObject, string[]> = {
   note: ["body"],
   task: ["subject", "dueDate", "status"],
   call: ["callAt", "subject", "outcome"],
-  meeting: ["startAt", "title"],
+  meeting: ["startAt", "title", "outcome"],
 };
 
 function activityQueries(link: ActivityLink): ListBatchItem[] {
@@ -92,20 +88,27 @@ function activityQueries(link: ActivityLink): ListBatchItem[] {
 function activityPage(pages: ListResponse[]): { activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean } {
   const rows = ACTIVITY_OBJECTS.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
   const lookups = Object.fromEntries(rows.map(({ row }) => [row.id, (["accountId", "contactId", "dealId"] as const).flatMap((f) => text(row.values[f]) ?? [])]));
-  return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages), lookups, truncated: pages.some((p) => p.nextCursor || p.rows.length >= ACTIVITIES_PER_OBJECT || p.total > p.rows.length) };
+  return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages.map((p) => p.projectedThrough)), lookups, truncated: pages.some((p) => p.nextCursor || p.rows.length >= ACTIVITIES_PER_OBJECT || p.total > p.rows.length) };
 }
 
-/** Keep one page per link so each lookup retains its own per-object limit and projection cursor. */
-export async function linkedActivityPages(client: Pick<RecordClient, "listBatch">, ws: string, links: ActivityLink[]) {
+/**
+ * The lists that find `links`' activities, and how to read their pages, for a caller that sends them in a batch with
+ * others. One page per link, so each lookup retains its own per-object limit and projection cursor.
+ */
+export function activityReads(links: ActivityLink[]) {
   const groups = links.map(activityQueries);
-  const queries = groups.flat();
-  const pages = queries.length ? await client.listBatch(ws, queries) : [];
-  let offset = 0;
-  return groups.map((group) => {
-    const start = offset;
-    offset += group.length;
-    return activityPage(pages.slice(start, offset));
-  });
+  return {
+    queries: groups.flat(),
+    pagesOf(pages: ListResponse[]) {
+      let offset = 0;
+      return groups.map((group) => activityPage(pages.slice(offset, offset += group.length)));
+    },
+  };
+}
+
+export async function linkedActivityPages(client: Pick<RecordClient, "listBatch">, ws: string, links: ActivityLink[]) {
+  const reads = activityReads(links);
+  return reads.pagesOf(reads.queries.length ? await client.listBatch(ws, reads.queries) : []);
 }
 
 export async function linkedActivities(client: Pick<RecordClient, "listObjects">, ws: string, link: ActivityLink) {

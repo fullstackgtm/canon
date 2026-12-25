@@ -176,6 +176,13 @@ test("every lookup of a credential or a signed-in member goes through a gate or 
   assert.deepEqual(Object.keys(NOT_A_CREDENTIAL).filter((k) => present(k) && !seen.has(k)).sort(), [], "a judged lookup is gone: remove it from the census");
 });
 
+test("only lib/orgKeys.ts makes a workspace or writes its key, and no write moves one to another sign-in organization", () => {
+  const writes = (pattern: RegExp) => files("convex").filter((f) => pattern.test(read(f)));
+  assert.deepEqual(writes(/insert\(\s*["'](?:organizations|orgKeys)["']/), ["convex/lib/orgKeys.ts"], "make a workspace with createOrganization (lib/orgKeys.ts), so its sessions find it by key");
+  assert.deepEqual(writes(/["']orgKeys["']/), ["convex/lib/orgKeys.ts"], "only lib/orgKeys.ts may touch a key: one that names another workspace sends a member of both to the wrong one");
+  assert.deepEqual(writes(/db\.(?:patch|replace)\([^;]*\bclerkOrgId\b|\.clerkOrgId\s*=(?!=)/), [], "a workspace's clerkOrgId never changes: its key would name the wrong one");
+});
+
 /** Each stored field holding a credential Canon reads back: sealed, or why it is kept as it is. */
 const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "integrations.accessToken": "sealed",

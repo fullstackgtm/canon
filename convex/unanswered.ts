@@ -1,0 +1,237 @@
+/**
+ * The buyers who never answered an email the caller sent by hand, for Home's "Who to call first" (lib/unanswered.ts),
+ * and the record of an email sent from the caller's own mail program. It needs no AI plan and sends nothing.
+ */
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx } from "./_generated/server";
+import { rowsById } from "./associations";
+import { homePeople, type HomePerson } from "./buyerReplies";
+import { agentAttribution, getCurrentUser, requireUser } from "./lib";
+import { hiddenFields, type Access } from "./lib/access";
+import { ACTIVITY_OBJECTS, linkedActivityPages, type LedgerActivity } from "./lib/activities";
+import { answerReplies } from "./lib/buyerReplies";
+import { splitExtension } from "./lib/dialer/telnyx";
+import { BODY_MAX, SUBJECT_MAX } from "./lib/email/compose";
+import { SILENT_DAYS } from "./lib/email/silence";
+import type { ProjectedThrough } from "./lib/objects/listSpec";
+import { lowestThrough } from "./lib/collections";
+import { awaitAnswer, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
+import { asListError } from "./objects";
+import { appendObservations } from "./observations";
+import { accessFor } from "./permissions";
+import { callerClient, clientFor, requireCaller } from "./records";
+
+const DAY = 86_400_000;
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+/** Waiting emails a page watches. */
+const WAITING_READ = 1000;
+/** People whose activities one read covers, so a busy one can't crowd out the rest. */
+const PEOPLE_PER_READ = 10;
+/** Activities read from the people's own links. */
+const EDGE_ACTIVITIES = 200;
+/** A meeting that ended so never happened. */
+const NOT_MET = new Set(["no_show", "canceled", "rescheduled"]);
+
+type Email = {
+  id: Id<"unansweredEmails">; contactId: string; subject: string; sentAt: number;
+  /** Sent from the caller's own mail program, as they recorded: Canon sees no reply to it. */
+  own: boolean;
+  /** The address it went to failed. */
+  failed: boolean;
+  /** Their auto-reply said they are back on this day (YYYY-MM-DD). */
+  backOn: string | null;
+};
+export type HomeUnanswered = Email & Pick<HomePerson, "person" | "company" | "phone" | "deals"> & {
+  /** They have an address other than the one that failed. */
+  newAddress: boolean;
+};
+export type Unanswered = { rows: HomeUnanswered[]; projectedThrough: ProjectedThrough };
+/** The caller's latest email to one person, while they have not answered. */
+export type LastEmail = Email & { body: string; to: string; /** The mailbox and send a new email in the same thread follows; null for one sent elsewhere. */ sent: { id: Id<"emailSends">; accountId: Id<"emailAccounts"> } | null };
+
+/**
+ * Each email that waits and when Home may bring it up, and nothing else, so a page notices one sent, put off or done.
+ * The page compares the times itself: a query runs again when its data changes, not when time passes. Who they are
+ * comes from forHome, with the caller's access as it is then.
+ */
+export const waiting = query({
+  args: {},
+  handler: async (ctx): Promise<Array<{ id: Id<"unansweredEmails">; showAt: number }>> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return [];
+    const { userId } = await accessFor(ctx, user);
+    return (await waitingRows(ctx, user.orgId, userId as Id<"users">, Date.now()).take(WAITING_READ)).map((r) => ({ id: r._id, showAt: r.showAt }));
+  },
+});
+
+const emailV = v.object({
+  id: v.id("unansweredEmails"), contactId: v.string(), subject: v.string(), sentAt: v.number(), own: v.boolean(), failed: v.boolean(), backOn: v.union(v.string(), v.null()), to: v.string(),
+});
+
+export const unanswered = internalQuery({
+  // The caller's clock, so an answer kept from an earlier moment is not used again.
+  args: { now: v.number() },
+  returns: v.array(emailV),
+  handler: async (ctx, { now }) => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return [];
+    const { userId } = await accessFor(ctx, user);
+    return (await unansweredBy(ctx, user.orgId, userId as Id<"users">, now)).map((e) => ({
+      id: e.row._id, contactId: e.contactId, subject: e.subject, sentAt: e.row.at, own: e.own, failed: e.silence.failed, backOn: e.silence.backOn, to: e.to,
+    }));
+  },
+});
+
+/** Everyone the caller should hear is silent, minus those called or met since, or with a follow-up planned. */
+export const forHome = action({
+  args: {},
+  handler: async (ctx): Promise<Unanswered> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const emails = await ctx.runQuery(internal.unanswered.unanswered, { now: Date.now() });
+    const orgId = caller.orgId as Id<"organizations">;
+    const people = await homePeople(ctx, caller, emails.map((e) => e.contactId));
+    const seen = emails.filter((e) => people.has(e.contactId));
+    if (!seen.length) return { rows: [], projectedThrough: {} };
+    // Everything on file, also what the caller's role hides: it only decides who is left out, and is never returned.
+    const onFile = await rowsById(clientFor(ctx), orgId, "contact", seen.map((e) => e.contactId));
+    const [followed, held] = await Promise.all([
+      followedUp(ctx, caller, seen, people),
+      ctx.runQuery(internal.suppressions.checkIdentifiers, {
+        // Writing again unasked is outreach: unsubscribes count, whoever asks.
+        orgId, purpose: "automated_outreach",
+        // Under the address they have now, and the one the email went to.
+        identifiers: seen.flatMap((e) => {
+          const { email, phone, linkedinUrl } = onFile.get(e.contactId)?.values ?? {};
+          return [{ ...(text(email) ? { email: text(email) } : {}), ...(text(phone) ? { phone: splitExtension(text(phone)).main } : {}), ...(text(linkedinUrl) ? { linkedinUrl: text(linkedinUrl) } : {}) }, e.to ? { email: e.to } : {}];
+        }),
+      }),
+    ]);
+    return {
+      projectedThrough: followed.through,
+      rows: seen.flatMap(({ to, ...e }, i) => {
+        const { person, company, phone, deals, email } = people.get(e.contactId)!;
+        // On any do-not-contact list. A failed address is what the row says, not a reason to hide it.
+        const barred = [held[2 * i], held[2 * i + 1]].flatMap((h) => Object.values(h)).some((channel) => channel.reasons.some((r) => r.code !== "suppression.bounce"));
+        return barred || followed.ids.has(e.contactId) ? [] : [{ ...e, person, company, phone, deals, newAddress: Boolean(email && to && email.toLowerCase() !== to.toLowerCase()) }];
+      }),
+    };
+  },
+});
+
+/** Which of these people were called or met since their email, or have a meeting or a dated task ahead, on them or on a deal they are on. */
+async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, emails: ReadonlyArray<{ contactId: string; sentAt: number }>, people: ReadonlyMap<string, HomePerson>) {
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  const contactIds = emails.map((e) => e.contactId);
+  const batches = Array.from({ length: Math.ceil(contactIds.length / PEOPLE_PER_READ) }, (_, i) => contactIds.slice(i * PEOPLE_PER_READ, (i + 1) * PEOPLE_PER_READ));
+  const dealIds = [...new Set(contactIds.flatMap((id) => people.get(id)!.onDeals))];
+  const edgeIds = await ctx.runQuery(internal.activityTargets.aboutRecords, { orgId, toIds: contactIds, limit: EDGE_ACTIVITIES });
+  // A list may not filter on a field the caller's role hides.
+  const reads = (field: "contactId" | "dealId") => !ACTIVITY_OBJECTS.some((object) => hiddenFields(caller.access, object).includes(field));
+  const pages = await asListError(() => linkedActivityPages(client, orgId, [
+    ...(reads("contactId") ? batches.map((id) => ({ field: "contactId" as const, id })) : []),
+    ...(reads("dealId") ? [{ field: "dealId" as const, id: dealIds }] : []),
+    { field: "id", id: edgeIds },
+  ]));
+  const activities = [...new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a])).values()];
+  const named: Record<string, string[]> = Object.assign({}, ...pages.map((p) => p.lookups));
+  const linked = await ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: activities.map((a) => a.id) });
+  const about = new Map(activities.map((a) => [a.id, new Set([...(named[a.id] ?? []), ...(linked[a.id] ?? [])])]));
+  const follows = (a: LedgerActivity, sentAt: number) => a.kind === "call" ? a.at >= sentAt
+    : a.kind === "meeting" ? a.startAt >= sentAt && !NOT_MET.has(a.outcome ?? "")
+      : a.kind === "task" && a.status !== "completed" && a.dueDate !== null;
+  const ids = new Set(emails.filter(({ contactId, sentAt }) => activities.some((a) => {
+    if (!follows(a, sentAt)) return false;
+    const on = about.get(a.id)!;
+    // What is planned on their deal is about them, unless it names someone else on it.
+    return on.has(contactId) || (a.kind === "task" && people.get(contactId)!.onDeals.some((id) => on.has(id)) && ![...on].some((id) => id.startsWith("con_")));
+  })).map((e) => e.contactId));
+  return { ids, through: lowestThrough(pages.map((p) => p.projectedThrough).filter((p) => Object.keys(p).length > 0)) };
+}
+
+export const lastOf = internalQuery({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<LastEmail | null> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return null;
+    const { userId } = await accessFor(ctx, user);
+    const row = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", user.orgId).eq("userId", userId as Id<"users">).eq("contactId", contactId)).first();
+    const email = row && await sentEmail(ctx, row);
+    if (!email || email.silence.answered || email.silence.refused) return null;
+    const sendId = email.own ? null : ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
+    const send = sendId && await ctx.db.get(sendId);
+    return {
+      id: row._id, contactId, subject: email.subject, sentAt: row.at, own: email.own, failed: email.silence.failed, backOn: email.silence.backOn, body: email.body, to: email.to,
+      sent: send ? { id: send._id, accountId: send.accountId } : null,
+    };
+  },
+});
+
+/** The caller's latest unanswered email to a person, to have in view while they write again. */
+export const last = action({
+  args: { contactId: v.string() },
+  handler: async (ctx, args): Promise<LastEmail | null> => {
+    const caller = await requireCaller(ctx, { read: true });
+    return (await sees(ctx, caller, args.contactId)) ? ctx.runQuery(internal.unanswered.lastOf, args) : null;
+  },
+});
+
+const sees = async (ctx: ActionCtx, caller: { orgId: string; access: Access }, contactId: string) => (await rowsById(callerClient(ctx, caller), caller.orgId, "contact", [contactId])).has(contactId);
+
+async function ownRow(ctx: Parameters<typeof requireUser>[0], id: Id<"unansweredEmails">): Promise<Doc<"unansweredEmails">> {
+  const user = await requireUser(ctx);
+  const row = await ctx.db.get(id);
+  if (!row || row.orgId !== user.orgId || row.userId !== user._id) throw new ConvexError("That email isn't on your list.");
+  return row;
+}
+
+/** Ask again in a few days. */
+export const putOff = mutation({
+  args: { id: v.id("unansweredEmails") },
+  handler: async (ctx, { id }): Promise<null> => {
+    await ctx.db.patch((await ownRow(ctx, id))._id, { showAt: Date.now() + SILENT_DAYS * DAY });
+    return null;
+  },
+});
+
+/** The caller is done with this person: Home stays quiet until they email them again. */
+export const done = mutation({
+  args: { id: v.id("unansweredEmails") },
+  handler: async (ctx, { id }): Promise<null> => {
+    await ctx.db.patch((await ownRow(ctx, id))._id, { state: "done" });
+    return null;
+  },
+});
+
+/** The caller says they sent this email from their own mail program: it goes on the person's timeline and waits for an answer like one sent from Canon. */
+export const recordSent = action({
+  args: { contactId: v.string(), subject: v.string(), body: v.string() },
+  handler: async (ctx, args): Promise<{ ok: true }> => {
+    const caller = await requireCaller(ctx);
+    const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
+    if (!contact) throw new ConvexError("Contact not found");
+    const subject = args.subject.replace(/\s+/g, " ").trim();
+    const body = args.body.replace(/\r\n?/g, "\n").trim();
+    if (!body) throw new ConvexError("Write a message.");
+    if (subject.length > SUBJECT_MAX || body.length > BODY_MAX) throw new ConvexError("That email is too long to record.");
+    await ctx.runMutation(internal.unanswered.saveSent, { contactId: args.contactId, to: contact.email?.trim().toLowerCase() ?? "", subject, body });
+    return { ok: true };
+  },
+});
+
+export const saveSent = internalMutation({
+  args: { contactId: v.string(), to: v.string(), subject: v.string(), body: v.string() },
+  handler: async (ctx, { contactId, ...email }): Promise<void> => {
+    const user = await requireUser(ctx);
+    const agent = await agentAttribution(ctx);
+    const at = Date.now();
+    const sent = { orgId: user.orgId, userId: user._id, contactId, key: `email:own:${at}`, at };
+    await appendObservations(ctx, user.orgId, { object: "contact", contactId }, { kind: "user", ref: user._id }, [{
+      observedAt: at, body: { type: "email", key: sent.key, event: { kind: "sent", userId: user._id, ...(agent && { via: agent.via }), own: true, from: "", ...email } },
+    }]);
+    await answerReplies(ctx, sent);
+    await awaitAnswer(ctx, sent);
+  },
+});

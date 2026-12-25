@@ -24,6 +24,7 @@ function publicView(session: Doc<"researchSessions">) {
     token: session.token,
     status: session.status,
     domain: session.domain,
+    siteName: session.siteName ?? null,
     companyFinding: session.companyFinding ?? null,
     brief: session.brief ?? null,
     briefStatus: session.briefStatus ?? null,

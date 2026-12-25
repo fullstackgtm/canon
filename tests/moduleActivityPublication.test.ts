@@ -753,15 +753,20 @@ test("durable schedule slots survive pin waits and consume genuine failures only
   const h = fixture(undefined, undefined, true, "normal", (m) => { m.calls!.edit.system = true; m.schedules = { hourly: { label: "Hourly", call: "edit", everyMinutes: 60 } }; }, clock, { RECIPE_RUNTIME_URL: "https://runtime.test", RECIPE_RUNTIME_SECRET: "test-runtime-secret" });
   const sys = { orgId: "org", moduleId: ID };
   const slot = () => structuredClone(h.db.rows("moduleJobs").find((row) => row.job === "#schedule:hourly")!);
+  // A minute's sweep, with the package walk and the plan it starts.
+  const sweep = async () => {
+    await h.call("sweep", {}, "moduleJobs.ts");
+    for (let i; (i = h.scheduled.findIndex((t) => /\.(walkWakes|sweepModule)$/.test(t.ref))) >= 0;) { const [next] = h.scheduled.splice(i, 1); await h.call(next.ref.split(".").pop()!, next.args, "moduleJobs.ts"); }
+  };
   const grant = async () => {
     const g = await h.call("lease", sys, "moduleJobs.ts"), key = g.batches.flat().find((row: { job: string }) => row.job === "#schedule:hourly");
     return key ? { ...sys, job: key.job, key: key.key, seq: key.seq, lease: key.lease, source: g.source, epoch: g.epoch, call: "edit", admit: [] } : null;
   };
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   const first = await grant();
   assert.ok(first);
   const registered = structuredClone(slot());
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   assert.deepEqual(slot(), registered, "a second dispatch cannot overwrite the same leased occurrence");
   await h.call("op", { module: ID, op: "update", key: "one", expect: 1, data: { title: "Pin before schedule apply" } });
   const waiting = await h.call("applyKey", { ...first, intents: [{ op: "patch", collection: "standalone", key: "one", data: { title: "Scheduled" } }] }, "moduleJobs.ts");
@@ -771,7 +776,7 @@ test("durable schedule slots survive pin waits and consume genuine failures only
   assert.equal(slot().dirtySeq, registered.dirtySeq);
   assert.equal((await h.call("installed")).modules[0].jobs.schedules[0].state, "waiting");
   clock.now += 2 * 60 * 60_000;
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   assert.deepEqual(slot().payload, registered.payload, "missed periods cannot replace a waiting occurrence");
   assert.equal(await grant(), null);
   await h.drain();
@@ -784,7 +789,7 @@ test("durable schedule slots survive pin waits and consume genuine failures only
   assert.equal(duplicate.status, "stale");
   assert.equal((h.db.rows("moduleDocs")[0].data as Record<string, unknown>).title, "Scheduled");
   await h.drain();
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   const next = await grant();
   assert.ok(next);
   await h.call("failed", { ...next, error: "Genuine schedule runtime failure" }, "moduleJobs.ts");
@@ -792,11 +797,11 @@ test("durable schedule slots survive pin waits and consume genuine failures only
   assert.equal(failed.attempts, 1);
   assert.equal(failed.leaseSeq, undefined);
   assert.equal((await h.call("installed")).modules[0].jobs.schedules[0].state, "failed");
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   assert.deepEqual(slot(), failed);
   assert.equal(await grant(), null, "the failed occurrence must not retry its semantics");
   clock.now += 60 * 60_000;
-  await h.call("sweep", {}, "moduleJobs.ts");
+  await sweep();
   assert.equal(slot().attempts, 0);
   assert.notDeepEqual(slot().payload, failed.payload);
   const current = await grant();

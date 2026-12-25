@@ -13,7 +13,7 @@ const SECRET = `whsec_${Buffer.from("canon-clerk-webhook-test-secret").toString(
 process.env.CLERK_WEBHOOK_SECRET = SECRET;
 
 const ADA = { _id: "ada", orgId: "acme", clerkUserId: "user_ada", email: "ada@acme.test", name: "Ada", role: "admin", isActive: true };
-const M = loadConvex(["http.ts", "approvalNotices.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts", "lib/membership.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
+const M = loadConvex(["http.ts", "approvalNotices.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts", "orgKeys.ts", "lib.ts", "lib/membership.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
 
 /** Enough reps that a deletion takes more than one page. */
 const REPS = Array.from({ length: 30 }, (_, i) => `rep${i}`);
@@ -141,4 +141,56 @@ test("Clerk deleting an organization turns its members off, revokes their creden
   await send(db, "organizationMembership.created", membership("dee"));
   assert.deepEqual(await active(db, "cy"), [false, false]);
   assert.equal(db.rows("users").some((u) => u.clerkUserId === "user_dee"), false);
+});
+
+/** Who a session is in each organization it could name, as `workspace:role`, and the tables answering took. */
+async function sessions(db: Db, subject: string, orgs: string[]) {
+  const read = new Set<string>();
+  const byId = (id: string) => (db.rows("organizations").some((o) => o._id === id) && read.add("organizations"), db.get(id));
+  const spy = new Proxy(db, { get: (t, k) => (k === "get" ? byId : k === "query" ? (table: string) => (read.add(table), t.query(table)) : Reflect.get(t, k)) });
+  const seen: Record<string, string | null> = {};
+  for (const org_id of orgs) {
+    const ctx = { db: spy, auth: { getUserIdentity: async () => ({ subject, tokenIdentifier: `clerk|${subject}`, issuer: "clerk", org_id }) } };
+    const me = await (M["lib.ts"]!.getCurrentUser as unknown as (c: unknown) => Promise<{ orgId: string; role: string } | null>)(ctx);
+    seen[org_id] = me && `${me.orgId}:${me.role}`;
+  }
+  return { seen, read };
+}
+
+test("a session reaches only the workspace it names, with or without that workspace's key", async () => {
+  const orgs = ["org_acme", "org_beta", "org_unknown"];
+  const db = workspace();
+  const fill = () => M["orgKeys.ts"]!.backfill!.handler({ db }, {});
+  const keys = () => db.rows("orgKeys").map((k) => [k.clerkOrgId, k.orgId]);
+  // Before the keys are filled in, then after: the same answers, the second time without reading the workspace's row.
+  for (const filled of [false, true]) {
+    if (filled) await fill();
+    const bo = await sessions(db, "user_bo", orgs), cy = await sessions(db, "user_cy", orgs);
+    assert.deepEqual(bo.seen, { org_acme: "acme:manager", org_beta: "beta:admin", org_unknown: null });
+    assert.deepEqual(cy.seen, { org_acme: "acme:rep", org_beta: null, org_unknown: null });
+    assert.equal((await sessions(db, "user_bo", ["org_acme", "org_beta"])).read.has("organizations"), !filled);
+  }
+  assert.deepEqual(keys(), [["org_acme", "acme"], ["org_beta", "beta"]]);
+
+  // A new workspace has its key from the start, and a rename moves nothing.
+  await send(db, "organizationMembership.created", { ...membership("bo", "admin"), organization: { id: "org_new", name: "New", slug: "new" } });
+  await send(db, "organization.updated", { id: "org_new", name: "Renamed", slug: "renamed" });
+  const created = db.rows("organizations").find((o) => o.clerkOrgId === "org_new")!;
+  assert.deepEqual(keys().at(-1), ["org_new", created._id]);
+  assert.deepEqual((await sessions(db, "user_bo", ["org_new"])).seen, { org_new: `${created._id}:admin` });
+
+  // A key that names the wrong workspace lets in nobody who isn't a member there, though it takes Bo, a member of both,
+  // to the wrong one. That is why only lib/orgKeys.ts writes keys (credentialResolution.test.ts). The fill puts it right.
+  await db.patch(db.rows("orgKeys")[0]!._id, { orgId: "beta" });
+  assert.deepEqual((await sessions(db, "user_cy", ["org_acme"])).seen, { org_acme: null });
+  assert.deepEqual((await sessions(db, "user_bo", ["org_acme"])).seen, { org_acme: "beta:admin" });
+  await fill();
+  assert.deepEqual((await sessions(db, "user_cy", ["org_acme"])).seen, { org_acme: "acme:rep" });
+  assert.deepEqual((await sessions(db, "user_bo", ["org_acme"])).seen, { org_acme: "acme:manager" });
+  assert.deepEqual(keys(), [["org_acme", "acme"], ["org_beta", "beta"], ["org_new", created._id]]);
+
+  // Clerk deletes Acme: nobody gets in, and Bo keeps the other two.
+  await send(db, "organization.deleted", { id: "org_acme", deleted: true });
+  assert.deepEqual((await sessions(db, "user_cy", orgs)).seen, { org_acme: null, org_beta: null, org_unknown: null });
+  assert.deepEqual((await sessions(db, "user_bo", [...orgs, "org_new"])).seen, { org_acme: null, org_beta: "beta:admin", org_unknown: null, org_new: `${created._id}:admin` });
 });

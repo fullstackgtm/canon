@@ -7,15 +7,16 @@ import type { JevAsk } from "./marketSegments";
 
 export const JEV_MODEL = "jev-1.13.0"; // pinned: thresholds are tuned per version
 
+/** Lone surrogates -> U+FFFD (String.prototype.toWellFormed, without relying on the lib target). Convex and Jev both refuse them. */
+export const wellFormed = (text: string) => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+
 /**
  * Jev rejects "invalid Unicode text". Truncated site text can end in half of a
  * surrogate pair (emoji), and scraped pages carry control characters.
  */
 export function cleanForJev(value: unknown): unknown {
   if (typeof value === "string") {
-    // Lone surrogates -> U+FFFD (String.prototype.toWellFormed, without relying on the lib target).
-    const wellFormed = value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
-    return wellFormed.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ");
+    return wellFormed(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ");
   }
   if (Array.isArray(value)) return value.map(cleanForJev);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanForJev(v)]));

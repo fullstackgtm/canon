@@ -65,7 +65,7 @@ const stubClient = {
 /** A module's plain function (not a registered Convex function), as the loader exposes it. */
 type Fn = (...args: unknown[]) => Promise<any>;
 
-const M = loadConvex(["objects.ts", "records.ts", "canon.ts", "ledgerFeed.ts", "moduleRecords.ts"], {
+const M = loadConvex(["objects.ts", "records.ts", "canon.ts", "ledgerFeed.ts", "moduleRecords.ts", "accountHandovers.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
   "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => stubClient }),
 }, { Date: TickingDate });
@@ -528,6 +528,29 @@ test("through records.bulkRegister a team member edits their team's companies, a
   assert.deepEqual(plain(out.results.map((r: any) => r.result.errors?.[0]?.message ?? r.result.status)), ["applied", "Account not found"]);
   const locked = await w.bulk({ op: "update", ids: ["acc_ana"], values: { country: "US" }, batchKey: "c" });
   assert.match(locked.results[0].result.errors[0].message, /country is read-only/);
+});
+
+test("a hand-over tells its new owner once however many saves it takes, follows accounts that move on, and is kept from a role that can't see them", async () => {
+  const w = await world({ members: [{ id: "users:sam", role: "rep" }, { id: "users:kim", role: "blind", rules: [{ object: "account", fields: [{ apiName: "ownerId", level: "hidden" }] }] }] });
+  for (const id of ["acc_a", "acc_b", "acc_c"]) w.company(id);
+  const give = (ids: string[], ownerId: string | null, batchKey: string, rest: Record<string, unknown> = {}) => w.bulk({ op: "update", ids, values: { ownerId }, batchKey, ...rest });
+  const told = () => plain(w.db.rows("notifications").map((n: any) => [n.userId, n.handover.accountIds]));
+  await give(["acc_a", "acc_b"], "users:sam", "1");
+  await give(["acc_c"], "users:sam", "2");
+  await give(["acc_c"], "users:sam", "3");
+  assert.deepEqual(told(), [["users:sam", ["acc_a", "acc_b", "acc_c"]]]);
+  // One account named by its stream, as its own page saves it, leaves the notice too.
+  await w.writeScoped({ id: await w.streamOf("account", "acc_b"), values: { ownerId: "users:kim" }, idempotencyKey: "4" });
+  assert.deepEqual(told(), [["users:sam", ["acc_a", "acc_c"]]]);
+  // An Undo keeps the account someone else moved since, and withdraws what it takes back.
+  const undone = await give(["acc_a", "acc_b", "acc_c"], null, "5", { expect: { ownerId: "users:sam" }, undo: true });
+  assert.deepEqual(plain(undone.results.map((r: any) => r.result.status)), ["applied", "invalid", "applied"]);
+  assert.equal((await w.hot("account", "acc_b")).values.ownerId, "users:kim");
+  assert.deepEqual(told(), []);
+  // `expect` answers whether a record holds a value: never for a field hidden from the caller, or one the update doesn't set.
+  await w.as("users:kim");
+  await assert.rejects(give(["acc_b"], "users:kim", "6", { expect: { ownerId: "users:kim" } }), /hidden/);
+  await assert.rejects(w.bulk({ op: "update", ids: ["acc_b"], values: { industry: "Fintech" }, batchKey: "7", expect: { ownerId: "users:kim" } }), /only fields the update sets/);
 });
 
 test("a row the register links to a stream its id does not name yet is written on that stream, with no second one", async () => {

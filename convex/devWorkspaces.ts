@@ -6,6 +6,7 @@
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { DEV_USER_CLERK_ID, isDevAuthBypassEnabled } from "./lib";
+import { createOrganization } from "./lib/orgKeys";
 
 export const moveDevUser = internalMutation({
   args: { to: v.optional(v.id("organizations")) },
@@ -14,7 +15,7 @@ export const moveDevUser = internalMutation({
     const user = await ctx.db.query("users").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", DEV_USER_CLERK_ID)).first();
     if (!user) throw new ConvexError("Run devSeed:ensureWorkspace first");
     const now = Date.now();
-    const to = args.to ?? (await ctx.db.insert("organizations", {
+    const to = args.to ?? (await createOrganization(ctx, {
       clerkOrgId: `dev_import_${now}`, name: "Imported workspace", slug: `imported-${now}`, fiscalYearStartMonth: 1, defaultCurrency: "USD", timezone: "UTC", onboardingCompletedAt: now, createdAt: now, updatedAt: now,
     }));
     await ctx.db.patch(user._id, { orgId: to });

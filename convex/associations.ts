@@ -21,6 +21,7 @@ import { asEntry, convexObjectStore, registerIdOf } from "./objects";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { callerClient, requireCaller, waitForProjector, type ActionCaller } from "./records";
 import { may } from "./lib/access";
+import { chunk } from "./lib/collections";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
 import type { AssociationName, DealRole } from "./lib/objects/registry";
 import type { RecordClient } from "./lib/recordClient";
@@ -315,6 +316,13 @@ export async function rowsById(client: RecordClient, orgId: string, object: "acc
   return new Map(page.rows.map((r) => [r.id, r]));
 }
 
+/** A company and its family's live rows, in one list. The family is capped as rowsById caps it, apart from the company itself. */
+async function companyAndFamily(client: RecordClient, orgId: string, id: string, family: readonly string[]): Promise<Map<string, RegisterListRow>> {
+  const ids = [...new Set([id, ...[...new Set(family)].slice(0, EDGES_PER_RECORD_MAX)])];
+  const pages = await Promise.all(chunk(ids, EDGES_PER_RECORD_MAX).map((part) => rowsById(client, orgId, "account", part)));
+  return new Map(pages.flatMap((rows) => [...rows]));
+}
+
 const text = (v: unknown) => (typeof v === "string" && v ? v : null);
 
 /**
@@ -399,9 +407,16 @@ export const setParent = action({
   handler: (ctx, args): Promise<EdgeResult> => change(ctx, { op: "setParent", accountId: args.accountId, parentId: args.parentId }),
 });
 
-export const crmParents = internalQuery({
-  args: { orgId: v.id("organizations"), accountId: v.string(), current: v.union(v.string(), v.null()) },
-  handler: (ctx, args) => crmParentsOf(ctx, args.orgId, args.accountId, args.current),
+/** A company's parent and child links, and the CRM parents that differ from its parent in Canon, in one snapshot. */
+export const family = internalQuery({
+  args: { orgId: v.id("organizations"), accountId: v.string() },
+  handler: async (ctx, args) => {
+    const [parents, children] = await Promise.all([
+      edgesOf(ctx, args.orgId, "account_parent", "from", args.accountId), edgesOf(ctx, args.orgId, "account_parent", "to", args.accountId),
+    ]);
+    const parentIds = parents.active.map((e) => e.toId);
+    return { parentIds, childIds: children.active.map((e) => e.fromId), crmParents: await crmParentsOf(ctx, args.orgId, args.accountId, parentIds[0] ?? null) };
+  },
 });
 
 /** What CRMs say about links from one record, where a person's choice held against them (EdgeWriter.crm). */
@@ -530,11 +545,14 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
   if (tooMany && primaryPeople.nextCursor) throw new ConvexError(tooMany);
   // A worked person's edges stand over the register, which trails a change until the record service writes it back:
   // one who left this company or moved their primary elsewhere shows so from the change's commit on.
-  const links = new Map<string, { worked: boolean; primary: boolean | null }>();
-  for (let i = 0; i < primaryPeople.rows.length; i += LINKS_PAGE) {
-    const contactIds = primaryPeople.rows.slice(i, i + LINKS_PAGE).map(c => c.id);
-    for (const l of await ctx.runQuery(internal.associations.linksTo, { orgId, accountId, contactIds })) links.set(l.id, l);
-  }
+  const ids = primaryPeople.rows.map((c) => c.id);
+  const listed = new Set(ids);
+  const others = inbound.active.filter((e) => !listed.has(e.fromId));
+  const [linkPages, otherRows] = await Promise.all([
+    Promise.all(chunk(ids, LINKS_PAGE).map((contactIds) => ctx.runQuery(internal.associations.linksTo, { orgId, accountId, contactIds }))),
+    rowsById(client, orgId, "contact", others.map((e) => e.fromId)),
+  ]);
+  const links = new Map(linkPages.flat().map((l) => [l.id, l]));
   const people = new Map<string, RelatedPerson>(primaryPeople.rows.flatMap((c) => {
     const link = links.get(c.id);
     if (link?.worked && link.primary === null) return [];
@@ -542,8 +560,6 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
       id: c.id, name: c.fullName || c.id, title: c.title || null, email: c.email || null, phone: c.phone || null, linkedinUrl: c.linkedinUrl || null, primary: link?.worked ? link.primary === true : true,
     }] as const];
   }));
-  const others = inbound.active.filter((e) => !people.has(e.fromId));
-  const otherRows = await rowsById(client, orgId, "contact", others.map((e) => e.fromId));
   for (const e of others) {
     const row = otherRows.get(e.fromId);
     if (!row) continue;
@@ -582,8 +598,6 @@ export const related = action({
     // The record and every related one as the caller sees them (CP14).
     const client = callerClient(ctx, caller);
     const orgId = caller.orgId as Id<"organizations">;
-    const edgesOf = (association: "contact_account" | "account_parent", side: "from" | "to") =>
-      ctx.runQuery(internal.associations.edges, { orgId, association, side, id: args.id });
 
     if (args.object === "contact") {
       const [contacts, deals, kept] = await Promise.all([
@@ -605,27 +619,24 @@ export const related = action({
       };
     }
 
-    const [accounts, people, parents, children] = await Promise.all([
-      rowsById(client, caller.orgId, "account", [args.id]),
+    // The company and its family are one list; its people are read beside them.
+    const [people, { parentIds, childIds, crmParents, companies }] = await Promise.all([
       peopleOfCompany(ctx, client, orgId, args.id),
-      edgesOf("account_parent", "from"),
-      edgesOf("account_parent", "to"),
+      ctx.runQuery(internal.associations.family, { orgId, accountId: args.id }).then(async (f) => ({ ...f, companies: await companyAndFamily(client, caller.orgId, args.id, [
+        ...f.parentIds, ...f.childIds, ...f.crmParents.flatMap((d) => (d.parentId ? [d.parentId] : [])),
+      ]) })),
     ]);
-    if (!accounts.has(args.id)) return null;
-    const disagreements = await ctx.runQuery(internal.associations.crmParents, { orgId, accountId: args.id, current: parents.active[0]?.toId ?? null });
-    const family = await rowsById(client, caller.orgId, "account", [
-      ...parents.active.map((e) => e.toId), ...children.active.map((e) => e.fromId), ...disagreements.flatMap((d) => (d.parentId ? [d.parentId] : [])),
-    ]);
-    const parent = parents.active.map((e) => family.get(e.toId)).find((r) => r !== undefined);
+    if (!companies.has(args.id)) return null;
+    const parent = parentIds.map((id) => companies.get(id)).find((r) => r !== undefined);
     return {
       object: "account",
       people,
       parent: parent ? companyOf(parent, false) : null,
-      children: children.active.flatMap((e) => (family.has(e.fromId) ? [companyOf(family.get(e.fromId)!, false)] : [])),
+      children: childIds.flatMap((id) => (companies.has(id) ? [companyOf(companies.get(id)!, false)] : [])),
       // A CRM parent the caller cannot see is left out, as every related record is.
-      crmParents: disagreements.flatMap((d) => {
-        if (d.parentId && !family.has(d.parentId)) return [];
-        return [{ provider: d.provider, ref: d.ref, parent: d.parentId ? companyOf(family.get(d.parentId)!, false) : null, seenAt: d.seenAt }];
+      crmParents: crmParents.flatMap((d) => {
+        if (d.parentId && !companies.has(d.parentId)) return [];
+        return [{ provider: d.provider, ref: d.ref, parent: d.parentId ? companyOf(companies.get(d.parentId)!, false) : null, seenAt: d.seenAt }];
       }),
     };
   },

@@ -168,6 +168,7 @@ export const storeKey = internalMutation({
     const existing = await granolaIntegration(ctx, args.orgId);
     const config = { ...(existing?.syncConfig ?? {}) } as Record<string, unknown>;
     delete config.granolaRescoping; // a re-scope a disconnect cut short does not hold a reconnect's polls
+    delete config.granolaTimings; // look once more for meetings without segment times
     // A first connection starts its window here; a reconnect keeps where its polls got to, and looks further back only if asked to.
     const days = lookbackOf(args.lookbackDays ?? config.granolaLookbackDays);
     const window = rewoundWindow(config, days, now);
@@ -478,6 +479,7 @@ export const syncState = internalQuery({
       lookbackDays: lookbackOf(integration.syncConfig?.granolaLookbackDays),
       folderIds: foldersOf(integration.syncConfig).map((f) => f.id),
       suggestVersion: typeof integration.syncConfig?.granolaSuggestVersion === "number" ? (integration.syncConfig.granolaSuggestVersion as number) : 1,
+      timingsDone: integration.syncConfig?.granolaTimings === TIMINGS_VERSION,
       connectedBy: integration.connectedBy ?? null,
       members: active.map((m) => ({ userId: m._id, email: m.email.toLowerCase() })),
     };
@@ -517,6 +519,16 @@ export const markSuggestVersion = internalMutation({
     const integration = await granolaIntegration(ctx, args.orgId);
     if (!integration) return;
     await ctx.db.patch(integration._id, { syncConfig: { ...(integration.syncConfig ?? {}), granolaSuggestVersion: args.version } });
+  },
+});
+
+/** No imported meeting lacks its segment times under this version (lib/calls/granola.ts TIMINGS_VERSION): polls stop looking. */
+export const markTimingsDone = internalMutation({
+  args: { orgId: v.id("organizations"), version: v.number() },
+  handler: async (ctx, args) => {
+    const integration = await granolaIntegration(ctx, args.orgId);
+    if (!integration) return;
+    await ctx.db.patch(integration._id, { syncConfig: { ...(integration.syncConfig ?? {}), granolaTimings: args.version } });
   },
 });
 

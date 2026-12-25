@@ -3,11 +3,13 @@ import { publicHttpGet } from "./publicHttp.ts";
 import type { Icp } from "./icp.ts";
 import {
   buildWebsiteIcpPrompt,
-  buildWebsiteIcpRepairPrompt,
+  buildWebsiteIcpQuotePrompt,
   IcpEvidenceError,
   normalizeWebsiteIcpModelResult,
   WEBSITE_ICP_DERIVE_SCHEMA,
+  WEBSITE_ICP_QUOTES_SCHEMA,
   websiteIcpTraceSummaries,
+  withRepairedQuotes,
   type WebsiteIcpDerivation,
   type WebsiteSource,
 } from "./portable/icpDeriveContract.ts";
@@ -65,17 +67,22 @@ export async function websiteSources(domain: string, fetchPage = fetchPublicText
   return sources;
 }
 
+/** The structured answer one model call must give. */
+export type IcpDeriveTool = { name: string; schema: object };
+
 export async function deriveWebsiteIcp(args: {
   domain: string;
+  /** The site's pages when the caller has read them (`websiteSources`); otherwise they are fetched here. */
+  sources?: WebsiteSource[];
   apiKey?: string;
   llm?: LlmCallOptions;
   model?: string;
   fetchPages?: (url: string) => Promise<{ text: string; finalUrl: string } | null>;
-  derive?: (prompt: string, model: string) => Promise<Record<string, unknown>>;
+  derive?: (prompt: string, model: string, tool: IcpDeriveTool) => Promise<Record<string, unknown>>;
   onProgress?: (event: IcpDerivationProgress) => void;
 }): Promise<WebsiteIcpDerivation> {
   const target = normalizeCompanyWebsite(args.domain);
-  const sources = await websiteSources(args.domain, args.fetchPages, args.onProgress);
+  const sources = args.sources ?? await websiteSources(args.domain, args.fetchPages, args.onProgress);
   const totalChars = sources.reduce((sum, source) => sum + source.text.length, 0);
   const llm = args.llm ?? (args.apiKey ? { provider: "openai" as const, apiKey: args.apiKey, openaiBaseUrl: OPENROUTER_API_BASE } : undefined);
   if (!llm) throw new Error("icp derive: no LLM credential was provided.");
@@ -83,31 +90,27 @@ export async function deriveWebsiteIcp(args: {
   const model = args.model ?? llm.model ?? (isOpenRouter ? DEFAULT_ICP_DERIVATION_MODEL : DEFAULT_MODELS[llm.provider]);
   args.onProgress?.({ stage: "model", message: `Submitting ${totalChars.toLocaleString("en-US")} characters to ${model} with the structured ICP schema` });
   args.onProgress?.({ stage: "model", message: `${model} is analyzing offers, target accounts, buyer roles, timing signals, and exact supporting quotes` });
-  const prompt = buildWebsiteIcpPrompt({ domain: target.domain, sources });
-  const ask = async (text: string) => {
-    const raw = args.derive
-      ? await args.derive(text, model)
-      : await forcedToolCall(text, "derive_website_icp", WEBSITE_ICP_DERIVE_SCHEMA, model, {
-        ...llm,
-        model,
-        ...(isOpenRouter ? {
-          onReasoningSummary: (summary: string) => args.onProgress?.({ stage: "model", message: `${model} reasoning summary: ${summary.slice(0, 240)}` }),
-          onReasoningPhase: (phase: string) => args.onProgress?.({ stage: "model", message: `${model}: ${phase}` }),
-        } : {}),
-      }) as Record<string, unknown>;
-    for (const summary of websiteIcpTraceSummaries(raw)) {
-      args.onProgress?.({ stage: "model", message: `${model}: ${summary.slice(0, 220)}` });
-    }
-    return normalizeWebsiteIcpModelResult({ domain: target.domain, sources, raw, model });
-  };
+  const ask = async (prompt: string, tool: IcpDeriveTool, options: Partial<LlmCallOptions> = {}) => args.derive
+    ? args.derive(prompt, model, tool)
+    : await forcedToolCall(prompt, tool.name, tool.schema, model, { ...llm, model, ...options }) as Record<string, unknown>;
+  const raw = await ask(buildWebsiteIcpPrompt({ domain: target.domain, sources }), { name: "derive_website_icp", schema: WEBSITE_ICP_DERIVE_SCHEMA }, isOpenRouter ? {
+    onReasoningSummary: (summary) => args.onProgress?.({ stage: "model", message: `${model} reasoning summary: ${summary.slice(0, 240)}` }),
+    onReasoningPhase: (phase) => args.onProgress?.({ stage: "model", message: `${model}: ${phase}` }),
+  } : {});
+  for (const summary of websiteIcpTraceSummaries(raw)) {
+    args.onProgress?.({ stage: "model", message: `${model}: ${summary.slice(0, 220)}` });
+  }
+  const check = (answer: Record<string, unknown>) => normalizeWebsiteIcpModelResult({ domain: target.domain, sources, raw: answer, model });
   let result: WebsiteIcpDerivation;
   try {
-    result = await ask(prompt);
+    result = check(raw);
   } catch (error) {
-    // Models paraphrase quotes now and then; one retry that names the failed quotes usually fixes it.
+    // Models paraphrase quotes now and then. Ask once more, for those quotes only, and check them the same way.
     if (!(error instanceof IcpEvidenceError)) throw error;
-    args.onProgress?.({ stage: "verify", message: `${error.verified} quote${error.verified === 1 ? "" : "s"} matched the site; asking ${model} again for exact quotes` });
-    result = await ask(buildWebsiteIcpRepairPrompt(prompt, error.rejected));
+    const { matched, rejected } = error;
+    args.onProgress?.({ stage: "verify", message: `${matched.length} quote${matched.length === 1 ? "" : "s"} matched the site; asking ${model} again for exact quotes` });
+    const repaired = await ask(buildWebsiteIcpQuotePrompt({ domain: target.domain, sources, answer: raw, matched, rejected }), { name: "quote_website", schema: WEBSITE_ICP_QUOTES_SCHEMA });
+    result = check(withRepairedQuotes(raw, error, repaired));
   }
   args.onProgress?.({ stage: "verify", message: `Verified ${result.evidence.length} verbatim evidence quotes against fetched source text` });
   return result;

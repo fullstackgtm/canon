@@ -157,6 +157,26 @@ export function BrandImage({
   );
 }
 
+function Identity({ session, reduced }: { session: ResearchSession; reduced: boolean }) {
+  const company = session.companyFinding;
+  const name = company?.name ?? session.siteName ?? session.domain;
+  return (
+    <header className="research-identity">
+      <BrandImage
+        shared
+        reduced={reduced}
+        name={name}
+        src={company?.brand?.logoUrl}
+        domain={session.domain}
+      />
+      <div>
+        <h2 className="research-record">{name}</h2>
+        <p className="research-meta">{session.domain}</p>
+      </div>
+    </header>
+  );
+}
+
 export function CompanyStage({
   session,
   reduced,
@@ -171,19 +191,7 @@ export function CompanyStage({
   const quotes = company?.evidence ?? [];
   return (
     <div className="research-sections">
-      <header className="research-identity">
-        <BrandImage
-          shared
-          reduced={reduced}
-          name={company?.name ?? session.domain}
-          src={company?.brand?.logoUrl}
-          domain={session.domain}
-        />
-        <div>
-          <h2 className="research-record">{company?.name ?? session.domain}</h2>
-          <p className="research-meta">{session.domain}</p>
-        </div>
-      </header>
+      <Identity session={session} reduced={reduced} />
       <section>
         <h3>What you sell</h3>
         <p className="research-lead">
@@ -650,12 +658,17 @@ const PENDING: Record<Exclude<ScreenId, "waitlist">, string[]> = {
 export function PendingStage({
   screen,
   waiting,
+  session,
+  reduced,
 }: {
   screen: Exclude<ScreenId, "waitlist">;
   waiting: boolean;
+  session?: ResearchSession;
+  reduced: boolean;
 }) {
   return (
     <div className="research-sections research-pending">
+      {screen === "offer" && session?.siteName && <Identity session={session} reduced={reduced} />}
       {PENDING[screen].map((label) => (
         <section key={label}>
           <h3>{label}</h3>

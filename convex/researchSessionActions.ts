@@ -7,7 +7,7 @@ import type { FunctionArgs } from "convex/server";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 // Node-free module imports (never the package barrel) — established pattern.
-import { deriveWebsiteIcp, websiteText, websiteSources, DEFAULT_ICP_DERIVATION_MODEL, OPENROUTER_API_BASE } from "../engine/src/icpDerive.ts";
+import { deriveWebsiteIcp, websiteText, websiteSources, DEFAULT_ICP_DERIVATION_MODEL, OPENROUTER_API_BASE, type IcpDerivationProgress } from "../engine/src/icpDerive.ts";
 import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { createMemoryRecordStore, recordClient } from "./lib/recordClient";
 import { icpGeosToCountries, ResearchFailure, runResearchPipeline, type ResearchStatus } from "./lib/researchPipeline";
@@ -16,10 +16,10 @@ import { jevAsk } from "./lib/segments/jev";
 import { paidCallsAllowed } from "./lib/treg";
 import { marketSegments } from "./lib/segments/marketSegments";
 import { fetchHomepage } from "./lib/homepageFetch";
-import { discoverBrand } from "./lib/onboardingBrand";
+import { discoverBrand, siteName } from "./lib/onboardingBrand";
 import { researchTeamShape } from "./lib/teamShape";
 import { forcedToolCall } from "../engine/src/llm";
-import { briefPrompt, briefToolSchema, buyerTargets, exampleAccounts, verifyBrief } from "./lib/onboardingBrief";
+import { briefPages, briefPageValidator, type BriefSource, briefPrompt, briefToolSchema, buyerTargets, exampleAccounts, verifyBrief } from "./lib/onboardingBrief";
 
 /** Same fetch as icpDerive's default. */
 const directFetch = (url: string) =>
@@ -94,9 +94,11 @@ export const run = internalAction({
       if (finished) return;
       await patchSession(patch, { skipIfFinished: true });
     };
+    /** The pages this run read, handed to the brief so it doesn't fetch the site again. */
+    let pages: BriefSource[] | undefined;
     const homepage = apiKey ? fetchPage(`https://${session.domain}/`) : Promise.resolve(null);
     const teamPromise = apiKey
-      ? researchTeamShape({ domain: session.domain, homepage, fetchPage: directFetch }).then(async (teamShape) => {
+      ? researchTeamShape({ domain: session.domain, homepage, fetchPage }).then(async (teamShape) => {
           if (finished) return;
           const own = await client.searchShared({ q: session.domain }, 5).catch(() => null);
           if (finished) return;
@@ -127,14 +129,20 @@ export const run = internalAction({
           if (!apiKey) throw new Error("icp derive: OPENROUTER_API_KEY is not configured.");
           let lastStage = "";
           let progressWrites = Promise.resolve();
-          const derived = await deriveWebsiteIcp({ domain, apiKey, fetchPages: fetchPage, onProgress: (event) => {
+          let named: string | undefined;
+          void homepage.then((page) => { named = page ? siteName(page.text, domain) : undefined; });
+          const onProgress = (event: IcpDerivationProgress) => {
             if (event.stage === lastStage && event.stage !== "fetch") return;
             lastStage = event.stage;
             const text = event.stage === "fetch" ? event.message : event.stage === "model" ? "Identifying what you sell and who buys it." : "Checking the findings against quotes from your website.";
             progressWrites = progressWrites.then(async () => {
-              await finding({ sessionId: args.sessionId, event: { kind: event.stage, text } });
+              await finding({ sessionId: args.sessionId, ...(named ? { siteName: named } : {}), event: { kind: event.stage, text } });
             }).catch(() => undefined);
-          } }).finally(() => progressWrites);
+          };
+          const derived = await websiteSources(domain, fetchPage, onProgress).then((sources) => {
+            pages = briefPages(sources);
+            return deriveWebsiteIcp({ domain, apiKey, sources, onProgress });
+          }).finally(() => progressWrites);
           const page = await homepage;
           const brand = page ? await discoverBrand(page, directFetch).catch(() => undefined) : undefined;
           await finding({ sessionId: args.sessionId, companyFinding: {
@@ -160,6 +168,7 @@ export const run = internalAction({
             sessionId: args.sessionId,
             status,
             ...patch,
+            ...(status === "ready" && pages ? { briefPages: pages } : {}),
             event: { kind: status, text: status === "deriving" ? `Reading ${session.domain}` : status === "building_tam" ? "Finding companies that match your buyers." : status === "sampling_contacts" ? `Found ${patch?.tamTotal?.toLocaleString() ?? "matching"} companies. Scoring fit and sizing segments.` : "Your workspace setup is ready." },
           });
         },
@@ -182,8 +191,9 @@ export const run = internalAction({
 });
 
 export const buildBrief = internalAction({
-  args: { sessionId: v.id("researchSessions") },
-  handler: async (ctx, args) => {
+  /** `pages`: what the research run just read. Without them (a reused session with no brief) the site is fetched. */
+  args: { sessionId: v.id("researchSessions"), pages: v.optional(v.array(briefPageValidator)) },
+  handler: async (ctx, { pages, ...args }) => {
     if (!(await ctx.runMutation(internal.researchSessions.reserveBrief, args)))
       return null;
     try {
@@ -193,7 +203,7 @@ export const buildBrief = internalAction({
       );
       if (!session?.companyFinding || !process.env.OPENROUTER_API_KEY)
         throw new Error("Brief research is unavailable.");
-      const sources = (await websiteSources(session.domain, memoFetcher(ctx, `research:${args.sessionId}`, "onboarding_brief"))).map(
+      const sources = pages ?? (await websiteSources(session.domain, memoFetcher(ctx, `research:${args.sessionId}`, "onboarding_brief"))).map(
         ({ url, text }) => ({ url, text }),
       );
       const targets = buyerTargets(

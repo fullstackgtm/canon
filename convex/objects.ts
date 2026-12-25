@@ -74,6 +74,7 @@ import { replaceLines, amountFromLines, type InputLine } from "./dealLineItems";
 import { peopleCapCredits, readRun, startPeopleAs } from "./companyPeople";
 import { keptPerson } from "./lib/tam/companyPeopleValidator";
 import { stateRunOf, stateSummaryValidator } from "./lib/plays/state";
+import { handingOver } from "./lib/accountHandovers";
 
 /** Entries `get` folds for a record with no hot row. */
 export const GET_FOLD_CAP = 1000;
@@ -1016,8 +1017,11 @@ export const writeScoped = action({
     const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
     // Read whole: the mutation judges the caller by it.
     const row = target?.rowId ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, target.rowId) : undefined;
-    const out = await ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
-    return out.status === "deferred" ? writeDeferred(ctx, { orgId: caller.orgId, userId: caller.userId }, args.object as Party, out, args.values as RecordPatch) : out;
+    const saved = await handingOver(ctx, caller, { object: args.object, ids: id ? [id] : [], values: args.values, tell: true });
+    const wrote = await ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
+    const out = wrote.status === "deferred" ? await writeDeferred(ctx, { orgId: caller.orgId, userId: caller.userId }, args.object as Party, wrote, args.values as RecordPatch) : wrote;
+    if (id && out.status === "applied") await saved([id]);
+    return out;
   },
 });
 
@@ -1084,7 +1088,7 @@ export async function methodMember(ctx: QueryCtx, user: Caller & { capabilities?
   return (await memberInOrg(ctx, access.preview.asUserId as Id<"users">, user.orgId)) ?? { role: access.role, capabilities: [] };
 }
 
-async function partyRegisterId(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
+export async function partyRegisterId(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
   if (targetObjectOf(id) === object) return id;
   const named = ctx.db.normalizeId("canonEntities", id);
   if (!named) return null;
@@ -1106,7 +1110,7 @@ export const resolvePartyTarget = internalQuery({
   },
 });
 
-async function partyOwnerOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
+export async function partyOwnerOf(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string): Promise<string | null> {
   const streamId = await registerStreamOf(ctx, orgId, object, id);
   if (!streamId) return null;
   const record = await view(ctx, orgId, streamId, GET_FOLD_CAP, new Map(), true);
