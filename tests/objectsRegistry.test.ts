@@ -141,9 +141,9 @@ test("coerce rejects each class of bad input and stores nothing", () => {
   assert.deepEqual(errors(account, { employees: "1,200" }), ["employees: Employees must be a number"]);
   assert.deepEqual(errors(account, { name: 42 }), ["name: Account name must be text"]);
   assert.deepEqual(errors(account, { "custom.is_partner": "yes" }), ["custom.is_partner: Partner must be true or false"]);
-  assert.deepEqual(errors(account, { "custom.tier": "platinum" }), ["custom.tier: Tier: \"platinum\" is not an option"]);
-  assert.deepEqual(errors(account, { "custom.tier": "legacy" }), ["custom.tier: Tier: \"legacy\" is no longer an active option"]);
-  assert.deepEqual(errors(account, { "custom.regions": ["NA", "MARS"] }), ["custom.regions: Regions: \"MARS\" is not an option"]);
+  assert.deepEqual(errors(account, { "custom.tier": "platinum" }), ["custom.tier: Tier: \"platinum\" is not an option; options: gold, silver"]);
+  assert.deepEqual(errors(account, { "custom.tier": "legacy" }), ["custom.tier: Tier: \"legacy\" is no longer an active option; options: gold, silver"]);
+  assert.deepEqual(errors(account, { "custom.regions": ["NA", "MARS"] }), ["custom.regions: Regions: \"MARS\" is not an option; options: NA (North America), EMEA, APAC"]);
   assert.deepEqual(errors(account, { "custom.renewal_date": "2026-02-30" }), ["custom.renewal_date: Renewal date must be a date (YYYY-MM-DD)"]);
   assert.deepEqual(errors(account, { "custom.renewal_date": "12/01/2026" }), ["custom.renewal_date: Renewal date must be a date (YYYY-MM-DD)"]);
   assert.deepEqual(errors(meeting, { startAt: "2026-10-06T12:00:00" }), ["startAt: Start time must be a date and time with a timezone, or epoch milliseconds"]);

@@ -307,8 +307,13 @@ test("REST and MCP can confirm each other's held calls once, only as the same ag
     assert.ok((await w.tool("canon_approvals", confirm)).error);
     assert.deepEqual(w.ran, []);
     as("first");
-    assert.equal((await w.tool("canon_approvals", confirm)).status, "applied");
+    const ran = await w.tool("canon_approvals", confirm);
+    assert.equal(ran.status, "applied");
+    // Sent again, it runs nothing and answers what it answered; another agent is still refused.
+    assert.deepEqual(await w.tool("canon_approvals", confirm), { alreadyRan: true, result: ran });
+    as("second");
     assert.ok((await w.tool("canon_approvals", confirm)).error);
+    as("first");
     const { pendingActionId } = await w.tool("canon_call", merge);
     const rest = async () => {
       const request = new Request("http://localhost/api/v1/tools/canon_approvals", { method: "POST", body: JSON.stringify({ action: "confirm", args: { id: pendingActionId } }) });
@@ -318,7 +323,7 @@ test("REST and MCP can confirm each other's held calls once, only as the same ag
     await assert.rejects(rest);
     as("first");
     assert.equal((await rest()).status, 200);
-    await assert.rejects(rest);
+    assert.deepEqual((await rest()).body, { status: "ran", tool: "canon_approvals", value: { alreadyRan: true, result: { status: "applied", id: "con_a" } } });
     assert.deepEqual(w.ran, [merge, merge]);
   } finally { await w.close(); }
 }));
@@ -345,7 +350,8 @@ test("workspace approval holds outbound actions and paid runs before execution",
 
 test("a workspace that holds canon_duplicates.merge holds merge through canon_call: pending, not run, and confirm runs only the stored call once", () => withServiceIssuer(async () => {
   const w = await mcpWorkspace({ "canon_duplicates.merge": "agent", "canon_duplicates.undo": "agent", "canon_associations.unlink": "agent" },
-    (args) => ({ status: "applied", id: args.id, ...(args.method === "merge" ? { value: { mergeId: "m1", survivorId: args.id } } : {}) }));
+    (args) => (args.id === "acc_9" ? { status: "conflict", id: args.id, errors: [{ message: "Changed since" }] }
+      : { status: "applied", id: args.id, ...(args.method === "merge" ? { value: { mergeId: "m1", survivorId: args.id } } : {}) }));
   try {
     const merge = { object: "account", id: "acc_1", method: "merge", args: { loserIds: ["acc_3"], picks: {} } };
     const held = await w.tool("canon_call", merge);
@@ -372,7 +378,18 @@ test("a workspace that holds canon_duplicates.merge holds merge through canon_ca
     assert.deepEqual(w.ran, [merge]);
     // Still true past the deadline: "submit a new call" would repeat a merge that ran.
     await w.db.patch(held.pendingActionId, { expiresAt: 0 });
+    assert.equal((await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } })).alreadyRan, true);
+    // Its answer was lost with the request that ran it: still refused, as it may or may not have applied.
+    await w.db.patch(held.pendingActionId, { result: "Execution claimed; result not yet available." });
+    assert.match((await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } })).error, /already used[\s\S]*not yet available/);
+    // An answer an older version saved indented, and cut before its `refused` field, cannot say it was a refusal.
+    await w.db.patch(held.pendingActionId, { result: '{\n  "status": "invalid",\n  "errors": [' });
     assert.match((await w.tool("canon_approvals", { action: "confirm", args: { id: held.pendingActionId } })).error, /already used/);
+    // A confirm sent again never turns a refusal into a success.
+    const refused = await w.tool("canon_call", { ...merge, id: "acc_9" });
+    for (let i = 0; i < 2; i++) assert.match((await w.tool("canon_approvals", { action: "confirm", args: { id: refused.pendingActionId } })).error, /Changed since/);
+    assert.deepEqual(w.ran, [merge, { ...merge, id: "acc_9" }]);
+    w.ran.length = 1;
     // A stored call whose arguments changed after the hold fails its integrity check and runs nothing.
     const again = await w.tool("canon_call", merge);
     await w.db.patch(again.pendingActionId, { args: { ...merge, args: { loserIds: ["acc_2"], picks: {} } } });

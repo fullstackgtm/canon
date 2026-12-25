@@ -93,7 +93,7 @@ export function answerOf(tool: CanonTool, args: Record<string, unknown>, answer:
 }
 
 export function toolResultText(tool: Pick<CanonTool, "name" | "risk" | "riskFor">, args: Record<string, unknown>, result: unknown): string {
-  return JSON.stringify(toolResultValue(tool, args, result), null, 2);
+  return JSON.stringify(toolResultValue(tool, args, result));
 }
 
 export function structuredResult(value: unknown): Record<string, unknown> {

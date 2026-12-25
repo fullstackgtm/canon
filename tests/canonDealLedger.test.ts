@@ -245,7 +245,7 @@ test("a CRM's own stage names are registered as options; an unregistered value i
   const m = memory();
   const d = await newDeal(m);
   const out = await sync(m, d, { stage: "Verbal", amount: 7 }, "2026-09-01T00:00:00Z", 1000);
-  assert.deepEqual(out.rejected, [{ field: "stage", message: 'Stage: "Verbal" is not an option' }]);
+  assert.deepEqual(out.rejected, [{ field: "stage", message: 'Stage: "Verbal" is not an option; options: prospecting, qualification, proposal, negotiation, closed_won, closed_lost, Discovery, Negotiation, Closed Won' }]);
   assert.deepEqual(m.facts.map((f) => f.attribute), ["amount"]);
   assert.equal(m.rows.get("deal1")?.amount, 7);
 });

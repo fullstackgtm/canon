@@ -30,7 +30,7 @@ const approvals: CanonTool = {
   name: "canon_approvals", title: "Agent approvals", risk: "write",
   actionRisks: { get: "read", list: "read", confirm: "write" },
   riskFor: args => args.action === "confirm" ? "write" : "read",
-  description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once, after human approval in browser mode. Confirm takes only the id, never replacement arguments.",
+  description: "get [read] or list [read] your pending actions; confirm [write] executes the stored call once, after human approval in browser mode; sent again, it runs nothing and answers alreadyRan with the saved result. Confirm takes only the id, never replacement arguments.",
   inputSchema: { action: z.enum(["get", "list", "confirm"]), args: z.object({ id: z.string().optional() }).strict() },
   // `confirm` runs in execute: its outcome is the stored call's.
   refused: ran,
@@ -99,12 +99,39 @@ export async function executeCall(convex: ToolClient, tool: CanonTool, args: Arg
   return run(convex, tool, args, options);
 }
 
+/**
+ * What a call that already ran answered, for a confirm sent again (its first answer timed out or was lost). Nothing runs.
+ * Null when no answer was kept: the call never ran, is still running, or failed part way.
+ */
+async function savedOutcome(convex: ToolClient, id: Id<"pendingActions">): Promise<Outcome | null> {
+  const row = await convex.query(api.mcpApprovals.get, { id }).catch(() => null);
+  if (row?.status !== "executed" || !row.result) return null;
+  let result: unknown;
+  try {
+    result = JSON.parse(row.result);
+  } catch {
+    // A sentence says the call failed or its answer was lost. An indented object is one an older version cut, which cannot
+    // say whether it was a refusal. Anything else is an answer cut to fit the stored row.
+    if (!/^(\[|"|\{")/.test(row.result)) throw new Error(`This approval was already used, so nothing more will run. ${row.result}`);
+    const refused = row.result.startsWith('{"refused":"') ? "the stored call was refused; resultText says why" : null;
+    return { value: { alreadyRan: true, truncated: true, ...(refused ? { refused } : {}), resultText: row.result }, refused };
+  }
+  const refused = result && typeof result === "object" && "refused" in result && typeof result.refused === "string" ? result.refused : null;
+  return { value: { alreadyRan: true, ...(refused ? { refused } : {}), result }, refused };
+}
+
 /** Run a stored call once. Its answer is the stored tool's, read as that tool reads it. */
 async function confirm(convex: ToolClient, id: Id<"pendingActions">, options: Options): Promise<Outcome> {
   const { dangerousTools = true, requestedMode = "automatic", continuation } = options;
   const answered = continuation ? { continuationHash: continuation.continuationHash, approve: continuation.approve } : {};
   if (!dangerousTools) throw new Error("Dangerous calls are disabled by dangerous_tools=false.");
-  const stored = await convex.mutation(api.mcpApprovals.claim, { id, requested: requestedMode, ...answered });
+  const stored = await convex.mutation(api.mcpApprovals.claim, { id, requested: requestedMode, ...answered }).catch(async (error: unknown) => {
+    // A form's answer is good once (its token is spent), so sending it again stays refused.
+    const again = continuation ? null : await savedOutcome(convex, id);
+    if (!again) throw error;
+    return { again };
+  });
+  if (stored && "again" in stored) return stored.again;
   if (!stored) return { value: { status: "denied", pendingActionId: id, refused: "the person denied this call" }, refused: "the person denied this call" };
   // Claim already consumed the call. Losing the session while recording its receipt cannot change the outcome.
   const finish = (result: string) => convex.mutation(api.mcpApprovals.finish, { id, result })
@@ -119,7 +146,8 @@ async function confirm(convex: ToolClient, id: Id<"pendingActions">, options: Op
   try {
     if (digest(approvalArgsJson(stored.args)) !== stored.argsHash) throw new Error("Stored arguments failed integrity verification.");
     const out = await run(convex, target, parseToolArgs(target, stored.args), options);
-    await finish(JSON.stringify(out.value, null, 2));
+    // A refusal goes first, so a stored answer cut to fit still says it was one (savedOutcome).
+    await finish(JSON.stringify(out.refused === null ? out.value : { refused: out.refused, ...(out.value as object) }));
     return out;
   } catch (error) {
     await finish(`Execution failed: ${error instanceof Error ? error.message : String(error)}`);
