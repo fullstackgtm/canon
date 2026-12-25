@@ -6,9 +6,8 @@ import { keepOrgKey } from "./lib/orgKeys";
 const PAGE = 50;
 
 /**
- * Give each workspace made before `orgKeys` existed its key, a page at a time. Nothing runs this by itself: a person does,
- * on each deployment (docs/agent-coordination.md §4). Reads work without a key (lib/orgKeys.ts orgIdOf), so nothing waits
- * for it, but until then a credit charge there still runs almost every open query again. Running it again writes nothing.
+ * Give each workspace made before `orgKeys` existed its key, a page at a time. A daily cron runs it, first at deploy. Reads
+ * work without a key (lib/orgKeys.ts orgIdOf), so nothing waits for it. Running it again writes nothing.
  */
 export const backfill = internalMutation({
   args: { cursor: v.optional(v.union(v.string(), v.null())), written: v.optional(v.number()) },

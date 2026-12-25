@@ -17,9 +17,9 @@ const orgRow = (ctx: Pick<QueryCtx, "db">, clerkOrgId: string) =>
   ctx.db.query("organizations").withIndex("by_clerkOrgId", (q) => q.eq("clerkOrgId", clerkOrgId)).first();
 
 /**
- * The workspace of a sign-in organization, or null. A workspace made before keys were has none until a person runs
- * orgKeys:backfill there, and is found by its row. Keep that lookup: nothing makes an install run the fill, and a
- * workspace with neither would lock its members out.
+ * The workspace of a sign-in organization, or null. A workspace made before keys were has none until
+ * orgKeys:backfill reaches it, and is found by its row. Keep that lookup: without it, its members would be locked out
+ * until then.
  */
 export async function orgIdOf(ctx: Pick<QueryCtx, "db">, clerkOrgId: string): Promise<Id<"organizations"> | null> {
   const key = await keyRow(ctx, clerkOrgId);

@@ -6,7 +6,8 @@ import { holdWakes } from "./lib/heldWakes";
 import { connectRequired } from "./lib/connectRequired";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { type MutationCtx, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import type { FunctionReturnType } from "convex/server";
+import { type MutationCtx, internalAction, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
@@ -32,6 +33,8 @@ import { scheduleNudge } from "./ledgerFeed";
 import { saveDealLifecycle, saveDealValues, saveParty, survivorOf } from "./canon";
 import { activeParty } from "./crmCompanies";
 import type { DealValues } from "./lib/canon/dealLedger";
+import { groupFields, isPersonFact, winningFact } from "./lib/canon/personHold";
+import { mappedField, normalizeFieldMappings } from "./lib/crmMappings";
 
 /** A run whose heartbeat is older than this stopped (its step failed or was lost); it may be resumed. */
 const STALE_MS = 10 * 60 * 1000;
@@ -304,6 +307,94 @@ export const writeStageNames = internalMutation({
     const next = nameStages(options, new Map(a.names.map((n) => [n.id, n.stage])));
     if (row && next) await ctx.db.patch(row._id, { picklistOptions: toStored({ ...ext?.picklistOptions, stage: next }), updatedAt: Date.now() });
     return null;
+  },
+});
+
+const BUILT_IN_STAGES = new Set(STANDARD_OBJECTS.deal.fields.flatMap((f) => (f.apiName === "stage" && "options" in f ? f.options.map((o) => o.value) : [])));
+const stageKey = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * Until #2228 a HubSpot stage id Canon did not have yet joined a stage whose name reads the same, such as another
+ * pipeline's "Contract Sent" for `contractsent`. Says whether that happened to a live deal: `misfiled`, or why a deal
+ * that looks like it is not one. A person's stage stays, a built-in stage was renamed to HubSpot's name on purpose,
+ * and `unclear` is a stage whose record does not say HubSpot set it. Null: the deal does not look like it.
+ */
+async function stageMatchedByName(ctx: QueryCtx, deal: Doc<"deals">, options: Awaited<ReturnType<typeof stageOptions>>["options"]) {
+  const raw = deal.rawData?.properties?.dealstage;
+  if (deal.crmProvider !== "hubspot" || deal.archivedAt !== undefined || typeof raw !== "string" || !deal.stage) return null;
+  const wanted = stageKey(raw);
+  const option = options.find((o) => o.value === deal.stage);
+  if (!wanted || !option || stageKey(option.value) === wanted || stageKey(option.label) !== wanted) return null;
+  const found = { from: option.value, name: option.label, to: raw.trim() };
+  if (BUILT_IN_STAGES.has(option.value)) return { ...found, verdict: "renamedBuiltIn" as const };
+  const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
+  const row = entity && await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", deal.orgId).eq("streamId", entity._id)).first();
+  const state = row && asState(row);
+  const fact = (field: string) => winningFact(state?.fields[field]?.candidates ?? []);
+  // A person holds the stage with the fields that move with it (lib/canon/personHold.ts FIELD_GROUPS).
+  if (groupFields("deal", "stage").some((f) => { const w = fact(f); return w !== null && isPersonFact(w); })) return { ...found, verdict: "setByPerson" as const };
+  const stage = fact("stage");
+  return { ...found, verdict: stage && (stage.sourceKind === "hubspot" || stage.sourceRef.startsWith("hubspot-history:")) ? "misfiled" as const : "unclear" as const };
+}
+
+/** One page of every workspace's deals for countMisfiledStages. Reads only. */
+export const misfiledStagesPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { cursor }) => {
+    // Rows carry rawData, and each deal found reads its record too: the caps keep a page well under a query's read limit.
+    const page = await ctx.db.query("deals").paginate({ cursor, numItems: 100, maximumBytesRead: 2_000_000 });
+    const stagesOf = new Map<Id<"organizations">, { options: Awaited<ReturnType<typeof stageOptions>>["options"]; mapped: boolean }>();
+    const found = [];
+    let checked = 0;
+    for (const deal of page.page) {
+      if (deal.crmProvider !== "hubspot" || deal.archivedAt !== undefined) continue;
+      if (!stagesOf.has(deal.orgId)) {
+        const mappings = normalizeFieldMappings((await hubspotOf(ctx, deal.orgId))?.fieldMappings);
+        stagesOf.set(deal.orgId, { options: (await stageOptions(ctx, deal.orgId)).options, mapped: mappedField(mappings, "deals", "stage", "dealstage") !== "dealstage" });
+      }
+      const { options, mapped } = stagesOf.get(deal.orgId)!;
+      checked++;
+      const match = await stageMatchedByName(ctx, deal, options);
+      // Where the workspace now reads its stage from another HubSpot property, `dealstage` does not say the stage is wrong.
+      if (match) found.push({ orgId: deal.orgId, dealId: deal._id, ...match, ...(mapped && match.verdict === "misfiled" ? { verdict: "stageFromAnotherProperty" as const } : {}) });
+    }
+    return { checked, found, cursor: page.isDone ? null : page.continueCursor };
+  },
+});
+
+type MisfiledMove = { verdict: "misfiled" | "unclear" | "stageFromAnotherProperty"; workspace: Id<"organizations">; from: string; name: string; to: string; deals: number; example: Id<"deals"> };
+type MisfiledCount = { checked: number; stageFromAnotherProperty: number; misfiled: number; setByPerson: number; renamedBuiltIn: number; unclear: number; moves: MisfiledMove[]; continueFrom: string | null };
+/** The count stops here, inside the 10-minute action limit, and says where to go on from. */
+const COUNT_MS = 8 * 60 * 1000;
+
+/**
+ * How many deals an earlier HubSpot sync filed under another pipeline's stage of the same name (stageMatchedByName),
+ * and from which stage to which, per workspace. Changes nothing. Run by hand: `convex run hubspotImport:countMisfiledStages`.
+ * When `continueFrom` is not null, run it again with that as `cursor` and add the two up.
+ */
+export const countMisfiledStages = internalAction({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, a): Promise<MisfiledCount> => {
+    const until = Date.now() + COUNT_MS;
+    const out: MisfiledCount = { checked: 0, stageFromAnotherProperty: 0, misfiled: 0, setByPerson: 0, renamedBuiltIn: 0, unclear: 0, moves: [], continueFrom: null };
+    const moves = new Map<string, MisfiledMove>();
+    let cursor: string | null = a.cursor ?? null;
+    do {
+      const page: FunctionReturnType<typeof internal.hubspotImport.misfiledStagesPage> = await ctx.runQuery(internal.hubspotImport.misfiledStagesPage, { cursor });
+      out.checked += page.checked;
+      for (const d of page.found) {
+        out[d.verdict]++;
+        if (d.verdict === "setByPerson" || d.verdict === "renamedBuiltIn") continue;
+        const key = JSON.stringify([d.verdict, d.orgId, d.from, d.to]);
+        const move = moves.get(key) ?? { verdict: d.verdict, workspace: d.orgId, from: d.from, name: d.name, to: d.to, deals: 0, example: d.dealId };
+        move.deals++;
+        moves.set(key, move);
+      }
+      cursor = page.cursor;
+    } while (cursor !== null && Date.now() < until);
+    out.continueFrom = cursor;
+    out.moves = [...moves.values()].sort((a, b) => b.deals - a.deals);
+    return out;
   },
 });
 
