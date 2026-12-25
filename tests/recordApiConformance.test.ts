@@ -35,7 +35,7 @@ const PROJECT: OrgObjectExtension & { apiName: string } = {
 };
 
 let user = ADMIN;
-const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
+const FILES = ["mcpApprovals.ts", "ledgerFeed.ts", "objects.ts", "automations.ts", "records.ts", "deals.ts", "customObjects.ts", "permissions.ts", "canon.ts", "activityTargets.ts", "apiIdempotency.ts", "onboarding.ts", "leadConversion.ts", "callSuggestions.ts", "companyPeople.ts", "associations.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "dealLineItems.ts", "marketActions.ts", "offerings.ts", "recordChanges.ts"];
 const websitePriceQuote = "USD 49 per month";
 let websitePlanConnected = false;
 const M = loadConvex(FILES, {
@@ -275,7 +275,7 @@ test("every described operation answers as the document says, through the real r
   await call(both, "post", "/tools/canon_approvals", { body: { action: "list", args: {} } });
   const objects = (await call(both, "get", "/objects")).body as { data: Array<{ object: string; fields: Array<{ apiName: string }>; methods: Array<{ name: string; allowed: boolean }> }> };
   assert.ok(objects.data.find((o) => o.object === "custom_project")!.fields.some((f) => f.apiName === "custom.budget"));
-  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true], ["activities", true]]);
+  assert.deepEqual(objects.data.find((o) => o.object === "deal")!.methods.map((m) => [m.name, m.allowed]), [["setRole", true], ["removeRole", true], ["logActivity", true], ["regenerateState", true], ["roles", true], ["replaceLineItems", true], ["applyLineItemsAmount", true], ["activities", true], ["duplicates", true], ["dismissDuplicates", true], ["merge", true], ["undoMerge", true]]);
 
   // A ledger object, every verb.
   const lead = await call(both, "post", "/records/lead", { body: { values: { lastName: "Rivera", company: "Acme", status: "new" } } });
@@ -425,7 +425,7 @@ test("every described operation answers as the document says, through the real r
   assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/explode`, { body: {}, invalid: true })).status, 404);
   // A read method answers done; a method on the object takes no id, and one on several records takes ids in the body.
   assert.equal((await call(both, "post", `/records/deal/${dealId}/methods/roles`, { body: {} })).status, 200);
-  for (const object of ["account", "contact"]) assert.equal((await call(both, "post", `/records/${object}/methods/duplicates`, { body: {} })).status, 200);
+  for (const object of ["account", "contact", "deal"]) assert.equal((await call(both, "post", `/records/${object}/methods/duplicates`, { body: {} })).status, 200);
   assert.equal((await call(both, "post", "/records/account/methods/previewMerge", { body: {}, invalid: true })).status, 400);
   assert.equal((await call([], "post", "/records/deal/methods/setRole", { body: { args: { contactId: personId, role: "champion" } } })).status, 405);
   // The workspace's first offering, from the research its creator claimed at signup; a second call finds it there.

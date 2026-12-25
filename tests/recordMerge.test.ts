@@ -421,3 +421,22 @@ test("a child company moved from the survivor to its duplicate keeps a parent th
   await unmergeParties(m.s, { orgId: ORG, userId: "u1", now: 2_000, mergeId: "m1", undo });
   assert.deepEqual(parents(), before);
 });
+
+test("a deal joined, taken apart and joined again gets the other's people each time, in no role someone there holds", async () => {
+  const m = memory();
+  m.s.edges.disagreements = { of: async () => [], put: async () => {}, remove: async () => {} };
+  await applyEdgeCommand(m.s.edges, user(1), { op: "setRole", dealId: "own", contactId: "con_a", role: "champion" });
+  await applyEdgeCommand(m.s.edges, crm(2), { op: "setRole", dealId: "twin", contactId: "con_b", role: "champion" });
+  await applyEdgeCommand(m.s.edges, crm(3), { op: "setRole", dealId: "twin", contactId: "con_c", role: "signer" });
+  const at = (now: number, what: string) => ({ ...user(now), source: { kind: "import" as const, ref: `user:u1:${what}:m${now}` } });
+  const join = (now: number) => repointEdges(m.s.edges, at(now, "merge"), { object: "deal", survivorId: "own", loserIds: ["twin"], seeds: [], activityIds: [] });
+  const people = () => [...m.edges.values()].filter((e) => e.active && e.fromId === "own").map((e) => `${e.toId}:${e.label}`).sort();
+  const first = await join(1000);
+  assert.deepEqual(people(), ["con_a:champion", "con_b:involved", "con_c:signer"]);
+  assert.deepEqual(await restoreEdges(m.s.edges, at(2000, "unmerge"), first), []);
+  assert.deepEqual(people(), ["con_a:champion"]);
+  const second = await join(3000);
+  assert.deepEqual(people(), ["con_a:champion", "con_b:involved", "con_c:signer"]);
+  await restoreEdges(m.s.edges, at(4000, "unmerge"), second);
+  assert.deepEqual(people(), ["con_a:champion"]);
+});

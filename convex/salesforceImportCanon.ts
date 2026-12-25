@@ -15,7 +15,7 @@ import { holdWakes } from "./lib/heldWakes";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { readDealDef, saveDealValues } from "./canon";
+import { readDealDef, saveDealValues, survivorOf } from "./canon";
 import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { edgeStore } from "./associations";
 import { ACTIVITY_TARGETS_MAX, applyEdgeCommand, seedDealRoles } from "./lib/objects/associations";
@@ -99,7 +99,12 @@ const syncBrings = (sfId: string) => /^00[136]/.test(sfId);
 
 async function canonIdOf(ctx: MutationCtx, orgId: Id<"organizations">, sfId: string, known?: Known): Promise<string | null> {
   const row = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", (q) => q.eq("orgId", orgId).eq("sfId", sfId)).first();
-  if (!row) return known?.[sfId] ?? (sfId.startsWith("006") ? dealStreamOf(ctx, orgId, sfId) : null);
+  // The deal that carries the opportunity's id now, whatever was joined or taken apart since it was remembered (dealTwins.ts).
+  const carries = sfId.startsWith("006") ? await dealStreamOf(ctx, orgId, sfId) : null;
+  if (carries) return carries;
+  if (!row) return known?.[sfId] ?? null;
+  const deal = row.object === "Opportunity" ? ctx.db.normalizeId("canonEntities", row.canonId) : null;
+  if (deal) return survivorOf(ctx, deal);
   let party = await mergedParty(ctx, row);
   if (!party) return row.canonId;
   const seen = new Set<string>();

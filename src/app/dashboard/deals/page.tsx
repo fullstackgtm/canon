@@ -14,6 +14,7 @@ import type { ListResponse, ListRow } from "../../../../convex/lib/objects/listS
 import { indexObjectDef, type ObjectDef } from "../../../../convex/lib/objects/registry";
 import type { ViewGroup } from "../../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../../modules/kernel/reportValidators";
+import { DealTwinsNotice } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ReadFailure, ViewFrame } from "@/components/dashboard";
 import { CsvImport } from "@/components/records/csv-import";
 import { AllFieldsLink } from "@/components/records/list-links";
@@ -529,6 +530,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
         ],
       })
     )}>
+      <DealTwinsNotice className="mb-2" />
       <CallSuggestions className="mb-2" />
 
       {listBlocks.chart(overview?.count ? <UniverseChart

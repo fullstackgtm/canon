@@ -12,7 +12,7 @@ import { accessOf, canSeeRecord, type ObjectRule } from "../convex/lib/access.ts
 import { describeObject } from "../convex/lib/objects/describe.ts";
 import { admitMethod, admitRecord, CORE_METHODS, CUSTOM, methodsOf } from "../convex/lib/objects/methods.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
-import { DEAL, OWNER, world } from "./objectMethodsWorld.ts";
+import { DEAL, OWNER, TWIN, world } from "./objectMethodsWorld.ts";
 
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 400), seed: 7 };
 /** The standard objects with methods; a custom object's are tested in objectMethods.test.ts, with an object made there. */
@@ -59,11 +59,14 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
         w.as(SETUP);
         offering = (await w.fn("objects.write", { object, values: { name: "Atlas", website: "https://atlas.example" } })).streamId;
       }
+      // A deal is joined with the copy a connected CRM brought (a data precondition, not access).
+      if (object === "deal" && ["dismissDuplicates", "merge", "undoMerge"].includes(name)) await w.crmTwin(ownsDeal ? ME : OWNER);
       // undoMerge undoes a merge into the record: one an admin made first (a data precondition, not access).
       let mergeId: string | undefined;
       if (name === "undoMerge") {
         w.as(SETUP);
-        mergeId = (await w.fn("recordMerges.merge", { object, survivorId: object === "account" ? "acc_1" : "con_1", loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} })).mergeId;
+        mergeId = object === "deal" ? (await w.fn("dealTwins.join", { pairs: [{ own: DEAL, twin: TWIN }] })).joined[0]!.mergeId
+          : (await w.fn("recordMerges.merge", { object, survivorId: object === "account" ? "acc_1" : "con_1", loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} })).mergeId;
       }
       w.as(ME, agent);
       const caller = { access: accessOf({ userId: ME, role, rules }), member: { role, ...(capabilities ? { capabilities } : {}) }, agent };
@@ -80,13 +83,13 @@ test("a call on a record that passes admitRecord runs exactly when describe allo
       if (key === "account.merge" && !canSeeRecord(caller.access, "contact", true, null)) return;
       const allowed = (await w.describe(object)).methods.find((m: { name: string }) => m.name === name).allowed;
       const id = offering ?? (object === "deal" ? DEAL : object === "account" ? "acc_1" : object === "lead" ? lead! : "con_1");
-      const target = decl.target === "record" ? { id } : decl.target === "records" ? { ids: object === "account" ? ["acc_1", "acc_2"] : ["con_1", "con_2"] } : {};
+      const target = decl.target === "record" ? { id } : decl.target === "records" ? { ids: object === "deal" ? [DEAL, TWIN] : object === "account" ? ["acc_1", "acc_2"] : ["con_1", "con_2"] } : {};
       const args = ({
         logActivity: { kind: "note", values: { body: "Called" } }, setRole: { contactId: "con_1", role: "champion" }, removeRole: { contactId: "con_1" },
         findPeople: { maxCredits: 1000 }, findBuyers: { levels: ["vp"] }, findEmail: { accountId: "acc_1" }, findPhone: { accountId: "acc_1" },
         setAutomaticMerges: { enabled: false }, replaceLineItems: { expected: [], lines: [] },
         linkAccount: { accountId: "acc_3" }, unlinkAccount: { accountId: "acc_1" }, makePrimaryAccount: { accountId: "acc_1" }, setParent: { parentId: "acc_3" },
-        merge: { loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} }, undoMerge: { mergeId },
+        merge: object === "deal" ? { loserIds: [TWIN] } : { loserIds: [object === "account" ? "acc_3" : "con_2"], picks: {} }, undoMerge: { mergeId },
       } as Record<string, Record<string, unknown>>)[name];
       const ran = await w.callScoped({ object, ...target, method: name, ...(args ? { args } : {}) }).then((answer: { status: string }) => answer.status !== "invalid", () => false);
       assert.equal(ran, allowed, `${role} ${JSON.stringify(rules)} ${object}.${name} owns=${ownsDeal}`);

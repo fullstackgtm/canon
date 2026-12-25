@@ -195,6 +195,8 @@ export const linkDeals = internalAction({
     if (at) await ctx.scheduler.runAfter(0, internal.crmCompanies.linkDeals, { orgId, provider, cursor: at, tried, missed });
     // From the start: the deals linked so far are no longer waiting.
     else if (missed && tried < RETRY_MS.length) await ctx.scheduler.runAfter(RETRY_MS[tried], internal.crmCompanies.linkDeals, { orgId, provider, tried: tried + 1 });
+    // Its deals are at their companies, as far as they can be: which of them the workspace had already can be told now.
+    if (!at) await ctx.scheduler.runAfter(0, internal.dealTwins.count, { orgId });
     return null;
   },
 });

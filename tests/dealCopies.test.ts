@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { twinsOf, type TwinDeal } from "../convex/lib/dealTwins.ts";
 import { createHubspotImportClient } from "../engine/src/sync/hubspotImport/client.ts";
 
 const { "dealCopies.ts": copies, "hubspot.ts": hubspot } = loadConvex(["dealCopies.ts", "hubspot.ts"]);
@@ -78,4 +79,22 @@ test("the opportunity ids HubSpot holds are read in batches; a deal without one 
   const got = await client.propertyOf("deals", Array.from({ length: 101 }, (_, i) => String(i)), "opp");
   assert.deepEqual([got.size, got.get("100"), got.has("7")], [100, "sf100", false]);
   assert.deepEqual(sent.map((b) => [b.properties, b.inputs.length]), [[["opp"], 100], [["opp"], 1]]);
+});
+
+test("a deal here before its CRM was connected is a clear match only when nothing else could be meant", () => {
+  const own: TwinDeal = { id: "own", name: "Rollout", companyId: "acc_1", amount: 500, currency: "USD", closeDate: "2026-12-01", isClosed: false, isWon: false };
+  const crm = (over: Partial<TwinDeal> = {}): TwinDeal => ({ ...own, id: "crm", amount: 900, closeDate: "2026-12-20", ...over });
+  const match = (deals: TwinDeal[], rivals = 0, ids?: Parameters<typeof twinsOf>[3]) => twinsOf(own, deals, rivals, ids).map((t) => [t.deal.id, t.clear]);
+  assert.deepEqual(match([crm({ name: "rollout" })]), [["crm", true]], "one name, one company");
+  assert.deepEqual(match([crm({ companyId: undefined })]), [["crm", false]], "a name alone");
+  assert.deepEqual(match([crm({ companyId: "acc_2" })]), [["crm", false]], "a name at another company");
+  assert.deepEqual(match([crm(), crm({ id: "crm2" })]), [["crm", false], ["crm2", false]], "two there with the name");
+  assert.deepEqual(match([crm()], 1), [["crm", false]], "two here with the name");
+  assert.deepEqual(match([crm({ isClosed: true, isWon: true })]), [["crm", false]], "won there, open here");
+  assert.deepEqual(match([crm({ closeDate: "2027-12-01" })]), [["crm", false]], "a year apart: a renewal");
+  assert.deepEqual(match([crm({ name: "Seats" })]), [], "only the company");
+  assert.deepEqual(match([crm({ name: "Seats", amount: 500 })]), [["crm", false]], "the company and the money");
+  // The id a file from that CRM gave it decides: renamed, it is still the one, and the namesake is not.
+  assert.deepEqual(match([crm(), crm({ id: "same", name: "Renamed", companyId: "acc_9" })], 1, (d) => (d.id === "same" ? "same" : "other")), [["same", true]]);
+  assert.deepEqual(match([crm()], 0, () => "other"), [["crm", false]], "the file gave it another id");
 });

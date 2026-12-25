@@ -6,9 +6,11 @@ import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/reac
 import { Copy, GitMerge, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { DuplicateCard, DuplicatesView } from "../../../../convex/duplicates";
+import { DealTwins } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { MergeDialog } from "@/components/records/merge-dialog";
 import { RecordLink } from "@/components/records/record-context";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useHeldRemovals } from "@/components/records/use-related-changes";
 import { toast } from "@/lib/toast";
 import { useUrlState } from "@/lib/url-state";
@@ -27,9 +29,10 @@ const REASON_LABEL: Record<string, string> = {
   domain_family: "Same domain family",
 };
 
-const TABS: ReadonlyArray<{ object: PartyObject; label: string }> = [
+const TABS: ReadonlyArray<{ object: PartyObject | "deal"; label: string }> = [
   { object: "account", label: "Companies" },
   { object: "contact", label: "People" },
+  { object: "deal", label: "Opportunities" },
 ];
 
 function MergePeople({ ids, labels, past }: { ids: string[]; labels: string[]; past?: boolean }) {
@@ -119,8 +122,39 @@ function AutomaticMerges({ reload }: { reload: () => Promise<void> }) {
 
 function DuplicatesPage() {
   const names = useObjectLabels();
+  const { mine } = useViewerSnapshot();
   const [url, setUrl] = useUrlState({ object: "account" });
-  const object: PartyObject = url.object === "contact" ? "contact" : "account";
+  const tabs = TABS.filter((t) => t.object !== "deal" || mine.objects.deal?.read);
+  const object = tabs.find((t) => t.object === url.object)?.object ?? "account";
+  return (
+    <ViewFrame
+      title="Duplicates"
+      actions={[{ id: "data-health", label: "Data health", href: "/dashboard/data-health" }]}
+      description={object === "deal" ? "What you already had next to what your CRM brought. Join the two when they are one, or say they are different and Canon won't ask again."
+        : "Records that look like the same company or person, strongest match first. Merge a group into one record, or mark it as not duplicates and it stays out of this list."}
+      controls={
+        <div role="tablist" aria-label="Duplicates of" className="flex">
+          {tabs.map((t) => (
+            <button
+              key={t.object}
+              type="button"
+              role="tab"
+              aria-selected={object === t.object}
+              onClick={() => setUrl({ object: t.object })}
+              className={cn("px-4 py-2 text-xs font-medium", object === t.object ? "border-b-2 border-primary text-foreground" : "text-muted-foreground hover:text-foreground")}
+            >
+              {names(t.object)?.pluralLabel ?? t.label}
+            </button>
+          ))}
+        </div>
+      }
+    >
+      {object === "deal" ? <DealTwins key={mine.scope} /> : <PartyDuplicates object={object} />}
+    </ViewFrame>
+  );
+}
+
+function PartyDuplicates({ object }: { object: PartyObject }) {
   const list = useAction(api.duplicates.list);
   const dismiss = useAction(api.duplicates.dismiss);
   const [view, setView] = useState<DuplicatesView | null>(null);
@@ -174,27 +208,7 @@ function DuplicatesPage() {
 
   const noun = object === "account" ? "companies" : "people";
   return (
-    <ViewFrame
-      title="Duplicates"
-      actions={[{ id: "data-health", label: "Data health", href: "/dashboard/data-health" }]}
-      description="Records that look like the same company or person, strongest match first. Merge a group into one record, or mark it as not duplicates and it stays out of this list."
-      controls={
-        <div role="tablist" aria-label="Duplicates of" className="flex">
-          {TABS.map((t) => (
-            <button
-              key={t.object}
-              type="button"
-              role="tab"
-              aria-selected={object === t.object}
-              onClick={() => setUrl({ object: t.object })}
-              className={cn("px-4 py-2 text-xs font-medium", object === t.object ? "border-b-2 border-primary text-foreground" : "text-muted-foreground hover:text-foreground")}
-            >
-              {names(t.object)?.pluralLabel ?? t.label}
-            </button>
-          ))}
-        </div>
-      }
-    >
+    <>
       {object === "contact" && <AutomaticMerges reload={load} />}
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
@@ -258,7 +272,7 @@ function DuplicatesPage() {
           }}
         />
       )}
-    </ViewFrame>
+    </>
   );
 }
 
