@@ -38,6 +38,7 @@ const sorted = (o: Record<string, string>) => Object.keys(o).filter((k) => exist
 
 /** Who appends an entry to a stream (ObjectStore.appendEntry), and who stores it. */
 const APPENDS: Record<string, string> = {
+  "convex/lib/importReceipts.ts#ImportRecorder": "a spreadsheet import's receipt of each entry save appends, passed through to the store",
   "convex/lib/objects/write.ts#append": "save's one append, after every rule",
   "convex/lib/objects/write.ts#appendHistory": "a history copied verbatim (below)",
 };

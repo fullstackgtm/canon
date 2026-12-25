@@ -22,6 +22,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Local auth broker only: requireBroker checks local mode, the service issuer and the dedicated broker subject; reads login credentials or registers a member, never returns CRM records": [
     "localAuth.credential", "localAuth.register",
   ],
+  "Import undo numbers: its scope query refuses a member who sees only part of the workspace (requireImportAccess), and the answer is counts by object and reason": [
+    "importUndo.preview",
+  ],
   "Visitor link handshake: signed visitorScope accepts a self-declared label and returns only public grant metadata, never Canon records": [
     "visits.visitOpen",
   ],

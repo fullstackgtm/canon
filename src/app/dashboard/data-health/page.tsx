@@ -32,7 +32,7 @@ function Row({ value, children }: { value: string | number; children: ReactNode 
 function Counts({ imports, checks, emails, duplicates }: NonNullable<Report>) {
   const merges = duplicates?.merges;
   return <div className="max-w-2xl divide-y divide-border text-sm [&_a]:underline [&_a]:underline-offset-4">
-    <Section title="Imports, last 30 days" link={<Link href="/dashboard/runs">View imports in Runs</Link>}>
+    <Section title="Imports, last 30 days" link={<Link href="/dashboard/imports">Past imports</Link>}>
       {!imports ? unavailable : "moreThan" in imports ? `More than ${number(imports.moreThan)} jobs. Import totals unavailable.`
         : imports.found + imports.empty + imports.failed + imports.stopped + imports.unsaved === 0 ? "No finished imports in the last 30 days." : <>
           <Row value={imports.found}>Finished with people or companies</Row>

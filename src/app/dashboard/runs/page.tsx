@@ -124,6 +124,7 @@ export default function RunsPage() {
   return (
     <ViewFrame
       title="Runs"
+      actions={[{ id: "past-imports", label: "Past imports", href: "/dashboard/imports" }]}
       controls={
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1">

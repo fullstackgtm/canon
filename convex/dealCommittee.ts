@@ -22,6 +22,7 @@ import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, peopleOfCompany, rowsById } from "./associations";
 import { survivorOf } from "./canon";
 import { registerIdOf, registerStreamOf } from "./objects";
+import { undoRemoved } from "./lib/importUndo";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, seedDealRoles, type EdgeResult, type LegacyDealRole, type StoredDisagreement } from "./lib/objects/associations";
 import { DEAL_ROLES, type DealRole } from "./lib/objects/registry";
@@ -314,7 +315,11 @@ export async function setDealRoles(
   await seedDealRoles(store, orgId, streamId, (await legacyRows(ctx, deal._id)).map(asLegacy));
   const edgeCtx = { orgId, source: { kind: "user" as const, ref: `user:${userId}` }, actor: { kind: "user" as const, id: userId }, now: Date.now() };
   // A spreadsheet row that only names a person never undoes a role someone set, or a removal.
-  const linked = members.some((m) => m.keep) ? new Set((await store.edgesFrom(orgId, "deal_contact", streamId, EDGES_PER_RECORD_MAX)).map((e) => e.toId)) : new Set<string>();
+  const linked = new Set<string>();
+  for (const e of members.some((m) => m.keep) ? await store.edgesFrom(orgId, "deal_contact", streamId, EDGES_PER_RECORD_MAX) : []) {
+    // A removal an import's undo made is nobody's.
+    if (e.active || !await undoRemoved(store, e.streamId)) linked.add(e.toId);
+  }
   let changed = 0;
   for (const m of members) {
     if (m.keep && linked.has(m.contactId)) continue;

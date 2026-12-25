@@ -174,7 +174,7 @@ test("a stale register match cannot split values and company links across two pe
       { kind: "create", row: 2, key: person.values.email, values: { fullName: "Other person", email: person.values.email } },
     ] });
     assert.equal(holder.created, 1);
-    const businessRows = () => db.checkpoint().entries.filter(([, e]) => !["backgroundJobs", "csvUploads", "csvFailurePages"].includes(e.table));
+    const businessRows = () => db.checkpoint().entries.filter(([, e]) => !["backgroundJobs", "csvUploads", "csvFailurePages", "csvImportRuns"].includes(e.table));
     const before = businessRows();
     const plan = await preview("contact");
     assert.equal(plan.counts.error, 1);
@@ -1197,7 +1197,8 @@ test("a stale register row with no stream cannot link an archived contact or com
     const streamId = await db.insert("canonEntities", { orgId: "org", entityType: object, projectionId: identity === "projection" ? id : "csv:old:2" });
     if (identity === "record") await db.insert("canonExternalIds", { orgId: "org", provider: "record:" + object, externalId: id, entityId: streamId });
     await db.insert("recordRows", { orgId: "org", object, streamId, lifecycle: { status: "deleted" } });
-    assert.match(String((await run("contact", ["email", "companies"]))?.detail), /1 failed.*no longer active/, object + identity);
+    assert.match(String((await run("contact", ["email", "companies"]))?.detail), /1 failed/, object + identity);
+    assert.match(JSON.stringify(db.rows("csvFailurePages")), /is archived in Canon|no longer active/, object + identity);
     assert.deepEqual(db.rows("associations"), []);
     assert.deepEqual(db.rows("ledgerEntries"), []);
   }
@@ -1317,6 +1318,7 @@ test("a concurrent list completion on the same column still allows an explicit C
   assert.match(String((await run("contact", ["email", "companies"], false))?.detail), /0 failed/);
   const primary = () => db.rows("associations").filter(e => e.primary).map(e => e.toId);
   assert.deepEqual(primary(), [prior.id]);
+  await db.patch(db.rows("backgroundJobs")[0]._id, { status: "processing" });
   assert.deepEqual(structuredClone(await resume()), { failed: [] });
   assert.deepEqual(primary(), [company.id]);
   assert.match(String((await run("contact", ["email", "company"], false))?.detail), /0 failed/);
@@ -1346,6 +1348,7 @@ test("a late list receipt for another email column cannot veto this contact's Co
   assert.match(String((await run("contact", [null, "email", null, "companies"], false))?.detail), /0 failed/);
   const primary = (id: string) => db.rows("associations").filter(e => e.fromId === id && e.primary).map(e => e.toId);
   assert.deepEqual(primary(other.id), [prior.id]);
+  await db.patch(db.rows("backgroundJobs")[0]._id, { status: "processing" });
   assert.deepEqual(structuredClone(await resume()), { failed: [] });
   assert.match(String((await run("contact", mapping, false))?.detail), /0 failed/);
   assert.deepEqual(primary(other.id), [prior.id]);

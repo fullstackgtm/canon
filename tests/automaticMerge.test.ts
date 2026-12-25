@@ -11,7 +11,7 @@ test("every contact reference has an automatic merge check or an explicit exclus
   const tables = Object.entries(schema.default.tables)
     .filter(([, t]) => /"(?:contactIds?|recordId|objectId|matchId|subjectId|toId|fromId|args|data)":/i.test(JSON.stringify(t.validator.json))).map(([table]) => table);
   assert.ok(tables.includes("dealContacts"));
-  const source = ["convex/lib/automaticMergeFacts.ts", "convex/nightlyMerges.ts"].map(p => readFileSync(p, "utf8")).join("\n");
+  const source = ["convex/lib/automaticMergeFacts.ts", "convex/lib/contactWork.ts", "convex/nightlyMerges.ts"].map(p => readFileSync(p, "utf8")).join("\n");
   const checked = new Set(Array.from(source.matchAll(/\.query\("([^"]+)"\)/g), m => m[1]));
   if (source.includes("contactHasShare(")) checked.add("moduleShareGrants");
   if (source.includes("checkPersonReferences(")) checked.add("moduleDocs");

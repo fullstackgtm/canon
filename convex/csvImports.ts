@@ -14,7 +14,7 @@ import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
 import { addNoLoginMember, MEMBER_EMAIL } from "./users";
 import { may, refuseNarrowed, type Access } from "./lib/access";
@@ -22,9 +22,11 @@ import { autoCompanyError, canImportDeals, importPermissions, importWriteError, 
 import { abandonedOutcome, importAbandoned, importOf, importSaved, LISTS_BEHIND, LISTS_CLOSE_MS, LISTS_UPDATING } from "./lib/csvImportJob";
 import { markOnboardingStep } from "./onboarding";
 import { clientFor } from "./records";
-import { partyStores, partySyncHasBudget, survivorOf } from "./canon";
+import { dealDef, dealStores, partyStores, partySyncHasBudget, survivorOf } from "./canon";
 import { insertDeal, saveDealEdit } from "./deals";
 import { setDealRoles } from "./dealCommittee";
+import { matched, recorded, restoreFor, revive, undoneReceipts, undoRemoved, undoRunning, undoStores, releaseUnique, rowLost, withoutLost, type UndoStores } from "./lib/importUndo";
+import type { ImportRecorder } from "./lib/importReceipts";
 import { displayedCompanyEdge, edgeStore } from "./associations";
 import { loadDef } from "./objects";
 import { orgPipelines } from "./pipelines";
@@ -35,9 +37,9 @@ import { ID, normalizeDomain, normalizeEmail } from "./lib/canon/identity";
 import { findEntity } from "./lib/canon/ledger";
 import { referenceErrors } from "./lib/recordReferences";
 import { mergedAwayMessage } from "./lib/mergedAway";
-import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
+import { resubmitUnprocessed, syncPartyBatch, type PartyObject, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
-  autoMap, cellDomain, classify, classifyDeals, columnsFor, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
+  archivedMessage, autoMap, cellDomain, classify, classifyDeals, columnsFor, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
   importRowIdentity, IMPORT_OBJECTS, memberNamed, nameAt, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
   type CompanyInstruction, type CompanyLink, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
@@ -147,7 +149,15 @@ export const dealsNamed = internalQuery({
   handler: async (ctx, args) => {
     const found = await Promise.all(args.names.map((name) =>
       ctx.db.query("deals").withIndex("by_orgId_name", (q) => q.eq("orgId", args.orgId).eq("name", name)).take(DEALS_PER_NAME)));
-    return found.flat().map((d) => ({ name: d.name, dealId: d._id, companyId: d.companyId ?? null, crmAccount: d.accountId !== undefined }));
+    // An archived deal is not one a row can mean: the row makes a new deal, and says so unless an undo did the archiving.
+    const deals = await Promise.all(found.flat().map(async (d) => {
+      if (d.archivedAt !== undefined) {
+        const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", args.orgId).eq("projectionId", d._id)).first();
+        if (entity && await undoneReceipts(ctx, args.orgId, entity._id)) return null;
+      }
+      return { name: d.name, dealId: d._id, companyId: d.companyId ?? null, crmAccount: d.accountId !== undefined, ...(d.archivedAt !== undefined ? { archived: true as const } : {}) };
+    }));
+    return deals.filter((d) => d !== null);
   },
 });
 
@@ -166,9 +176,9 @@ export const dealsByRef = internalQuery({
       if (entity && entity.orgId === args.orgId && entity.projectionTable === "deals") {
         const dealId = ctx.db.normalizeId("deals", entity.projectionId);
         const deal = dealId ? await ctx.db.get(dealId) : null;
-        return deal ? [{ cell, streamId: entity._id as string, companyId: deal.companyId ?? null }] : [];
+        return deal && deal.archivedAt === undefined ? [{ cell, streamId: entity._id as string, companyId: deal.companyId ?? null }] : [];
       }
-      const deals = await ctx.db.query("deals").withIndex("by_orgId_name", (q) => q.eq("orgId", args.orgId).eq("name", cell)).take(DEALS_PER_NAME);
+      const deals = (await ctx.db.query("deals").withIndex("by_orgId_name", (q) => q.eq("orgId", args.orgId).eq("name", cell)).take(DEALS_PER_NAME)).filter((d) => d.archivedAt === undefined);
       const streams = await Promise.all(deals.map((d) => streamOf(d._id)));
       return deals.flatMap((d, i) => (streams[i] ? [{ cell, streamId: streams[i] as string, companyId: d.companyId ?? null }] : []));
     }));
@@ -228,14 +238,18 @@ export const importClaims = internalQuery({
     const matches = await Promise.all(keys.map(key => ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId",
       q => q.eq("orgId", orgId).eq("provider", perCompany ? `${provider}.${key}` : provider).eq("externalId", perCompany ? "0" : key)).first()));
     const claims = matches.flatMap((m, i) => m ? [{ key: keys[i], stream: m.entityId }] : []);
-    if (perCompany) return Promise.all(claims.map(c => liveCompanyClaim(ctx, orgId, c.key, c.stream)));
-    return claims;
+    if (perCompany) return (await Promise.all(claims.map(c => liveCompanyClaim(ctx, orgId, c.key, c.stream)))).flat();
+    // A row whose record an undo archived is not imported yet.
+    const kinds = await Promise.all(claims.map(c => matched(ctx, orgId, c.stream)));
+    return claims.filter((_, i) => kinds[i].kind !== "free");
   },
 });
 
 async function liveCompanyClaim(ctx: QueryCtx, orgId: Id<"organizations">, key: string, stream: string) {
+  // A company an undo archived, or a person did (its Company cell is explained by name), is no earlier answer to this cell.
+  if ((await matched(ctx, orgId, stream)).kind !== "live") return [];
   const unavailable = await unavailableParty(ctx, orgId, "account", [stream]);
-  return { key, stream: unavailable ? null : stream };
+  return [{ key, stream: unavailable ? null : stream }];
 }
 
 /** Old writes recorded the first source row, not the cell. The original label identifies its company. */
@@ -256,7 +270,7 @@ export const legacyCompanyClaims = internalQuery({
       }
       return liveCompanyClaim(ctx, orgId, companyKey(label), claim.entityId);
     }));
-    return { rows, next: claims.length === SEEN_BATCH ? claims[claims.length - 1].externalId : null };
+    return { rows: rows.flat(), next: claims.length === SEEN_BATCH ? claims[claims.length - 1].externalId : null };
   },
 });
 
@@ -307,8 +321,17 @@ function partyLookup(ctx: QueryCtx, orgId: Id<"organizations">) {
   };
 }
 
-async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, importId: string, row: PartyKey) {
-  const lookup = partyLookup(ctx, orgId);
+async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, importId: string, row: PartyKey): Promise<{ stream: string | null; conflict: boolean; archived?: string }> {
+  const ids = partyLookup(ctx, orgId);
+  // A record an undo archived answers to nothing: the row that names it is new.
+  const live = async (found: Promise<string | null>) => {
+    const id = await found;
+    return id && (await matched(ctx, orgId, id)).kind === "free" ? null : id;
+  };
+  const lookup: typeof ids = {
+    findEntityByExternalId: (...args) => live(ids.findEntityByExternalId(...args)) as ReturnType<typeof ids.findEntityByExternalId>,
+    findEntityByProjection: (...args) => live(ids.findEntityByProjection(...args)) as ReturnType<typeof ids.findEntityByProjection>,
+  };
   const holder = row.stream && row.key
     ? await lookup.findEntityByExternalId(orgId, object === "contact" ? ID.email : ID.domain, row.key)
     : await findEntity(lookup, { orgId, ...importRowIdentity(object, importId, { ...row, kind: "create", values: {} }) });
@@ -323,18 +346,41 @@ async function partyIdentity(ctx: QueryCtx, orgId: Id<"organizations">, object: 
     const other = await lookup.findEntityByExternalId(orgId, ID.email, alias);
     if (other && other !== stream) return { stream, conflict: true };
   }
-  return { stream, conflict: false };
+  const state = stream ? await matched(ctx, orgId, stream) : null;
+  return { stream, conflict: false, ...(state?.kind === "archived" ? { archived: state.name } : {}) };
 }
 
 export const existingParties = internalQuery({
   args: { orgId: v.id("organizations"), object: partyArg, importId: v.string(), rows: v.array(partyKey) },
-  handler: async (ctx, { orgId, object, importId, rows }): Promise<{ edits: number[]; conflicts: number[]; resolved: Array<{ row: number; stream: string }> }> => {
+  handler: async (ctx, { orgId, object, importId, rows }): Promise<{ edits: number[]; conflicts: number[]; resolved: Array<{ row: number; stream: string }>; archived: Array<{ row: number; name: string }> }> => {
     const matches = await Promise.all(rows.map(row => partyIdentity(ctx, orgId, object, importId, row)));
     return {
       resolved: matches.flatMap(({ stream, conflict }, i) => stream && !conflict ? [{ row: rows[i].row, stream }] : []),
       edits: rows.filter((row, i) => !row.recordId && matches[i].stream).map(row => row.row),
       conflicts: rows.filter((_, i) => matches[i].conflict).map(row => row.row),
+      archived: matches.flatMap(({ archived }, i) => archived !== undefined ? [{ row: rows[i].row, name: archived }] : []),
     };
+  },
+});
+
+/**
+ * The archived companies among these: by domain, which the register's lists leave out, so a Company cell would only say
+ * that nothing matches; and by stream, for a list that has not caught up with an archive. No name: an import's undo
+ * archived it, so the cell is new again.
+ */
+export const archivedCompanies = internalQuery({
+  args: { orgId: v.id("organizations"), domains: v.array(v.string()), streams: v.array(v.string()) },
+  handler: async (ctx, { orgId, domains, streams }): Promise<Array<{ of: string; name: string | null }>> => {
+    const lookup = partyLookup(ctx, orgId);
+    const nameOf = async (stream: string | null) => {
+      const state = stream ? await matched(ctx, orgId, stream) : null;
+      return state?.kind === "archived" ? state.name : state?.kind === "free" ? null : undefined;
+    };
+    const found = await Promise.all([
+      ...domains.map(async (of) => ({ of, name: await nameOf(await lookup.findEntityByExternalId(orgId, ID.domain, of)) ?? undefined })),
+      ...streams.map(async (of) => ({ of, name: await nameOf(of) })),
+    ]);
+    return found.flatMap(({ of, name }) => name === undefined ? [] : [{ of, name }]);
   },
 });
 
@@ -493,7 +539,7 @@ async function lookupMatches(client: RecordClient, ws: string, object: PartyObje
           ambiguous.delete(key);
         } else if (previous) continue;
         out.set(key, {
-          recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r),
+          recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r), shown: r.values,
           ...(object === "contact" && r.accountId ? { priorAccountId: r.accountId } : {}),
         });
       }
@@ -520,7 +566,7 @@ async function lookupDeals(ctx: ActionCtx, orgId: Id<"organizations">, names: re
   const out = new Map<string, DealMatch[]>();
   for (let i = 0; i < names.length; i += DEAL_NAMES_BATCH) {
     for (const d of await ctx.runQuery(internal.csvImports.dealsNamed, { orgId, names: names.slice(i, i + DEAL_NAMES_BATCH) })) {
-      out.set(d.name, [...(out.get(d.name) ?? []), { dealId: d.dealId, companyId: d.companyId, crmAccount: d.crmAccount }]);
+      out.set(d.name, [...(out.get(d.name) ?? []), { dealId: d.dealId, companyId: d.companyId, crmAccount: d.crmAccount, ...(d.archived ? { archived: true as const } : {}) }]);
     }
   }
   return out;
@@ -669,7 +715,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
   }
 }
 
-type PlanBase = { nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
+type PlanBase = { archived: Map<string, string>; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; invitations: Map<string, OwnerRequest> }
@@ -681,6 +727,8 @@ type PlanArgs = {
   kind?: string;
   /** Import an activity row that matches no company, person or deal. */
   allowUntargeted?: boolean;
+  /** Restore the archived companies and people the file's rows match, and import the rows. */
+  restoreArchived?: boolean;
   /** Skip a deal row whose Owner cell names no member (else the importer owns it). */
   skipUnknownOwners?: boolean;
   addOwners?: string[];
@@ -786,7 +834,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const outcomes = classifyRecords(read, defs, {
       members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies: matchCompanies(keys.companies, companyRows, false), people: people.ids, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
-    return { nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
+    return { archived: new Map(), nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
   }
 
   const def = await defOf(ctx, a.orgId, a.object);
@@ -837,11 +885,14 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   let matches = new Map<string, ImportMatch>();
   const resolved = new Map<number, string>();
   const again = new Set<number>();
+  /** What a person archived and this file names, by record: the review step offers to restore it. */
+  const archived = new Map<string, string>();
   if (target.kind === "party") {
     const keys = read.flatMap(r => r.kind === "read" ? [partyKeyOf(target.object, r)] : []);
     const names = new Set(keys.flatMap(r => r.key ? [r.key, ...r.aliases] : r.aliases));
     matches = await lookupMatches(client, a.orgId, target.object, [...names], contact ? ambiguous : undefined);
     const conflicts = new Set<number>();
+    const archivedRows = new Map<number, string>();
     for (const row of keys) {
       const match = row.key && matches.get(row.key);
       if (match) {
@@ -856,9 +907,13 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       for (const { row, stream } of found.resolved) resolved.set(row, stream);
       for (const row of found.edits) again.add(row);
       for (const row of found.conflicts) conflicts.add(row);
+      for (const { row, name } of found.archived) archivedRows.set(row, name);
     }
-    if (conflicts.size || shared.size) read = read.map(r => {
-      const message = shared.has(r.row) ? sharedAddress : conflicts.has(r.row) ? changedParty : null;
+    for (const [row, name] of archivedRows) archived.set(resolved.get(row) ?? String(row), name);
+    if (conflicts.size || shared.size || archivedRows.size) read = read.map(r => {
+      const name = archivedRows.get(r.row);
+      const message = shared.has(r.row) ? sharedAddress : conflicts.has(r.row) ? changedParty
+        : name !== undefined && !a.restoreArchived ? archivedMessage(name) : null;
       return message && r.kind === "read" ? { ...r, identityError: message } : r;
     });
   }
@@ -887,6 +942,24 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const accounts = cells.length ? await lookupCompanies(client, a.orgId, cells) : [];
   const companies = matchCompanies(cells, accounts, a.createCompanies ?? false);
   const companyStreams = new Map(accounts.flatMap(c => c.stream ? [[c.id, c.stream] as const] : []));
+  const askedAs = (cell: string) => {
+    const match = companies.get(cell);
+    return match?.kind === "linked" ? companyStreams.get(match.companyId) : match?.kind === "created" || match?.kind === "unmatched" ? cellDomain(cell) : null;
+  };
+  const cellsAs = new Map<string, string[]>();
+  for (const cell of cells) {
+    const of = askedAs(cell);
+    if (of) cellsAs.set(of, [...cellsAs.get(of) ?? [], cell]);
+  }
+  const streams = new Set(companyStreams.values());
+  const asked = [...cellsAs.keys()];
+  for (let i = 0; i < asked.length; i += SEEN_BATCH) {
+    const some = asked.slice(i, i + SEEN_BATCH);
+    for (const { of, name } of await ctx.runQuery(internal.csvImports.archivedCompanies, { orgId: a.orgId, domains: some.filter(of => !streams.has(of)), streams: some.filter(of => streams.has(of)) })) {
+      if (name !== null) archived.set(of, name);
+      for (const cell of cellsAs.get(of)!) companies.set(cell, name === null ? { kind: a.createCompanies ? "created" : "unmatched", cell } : a.restoreArchived && cellDomain(cell) ? { kind: "created", cell } : { kind: "archived", name });
+    }
+  }
   if (cells.length) {
     const claimed = new Map<string, string | null>();
     const remember = (key: string, stream: string | null) => {
@@ -903,7 +976,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     // Keep the row intact so classification reserves the first occurrence of each contact email.
     for (const [cell, match] of companies) {
       const stream = claimed.get(companyKey(cell));
-      if (stream !== undefined && (!stream || match.kind !== "linked" || stream !== companyStreams.get(match.companyId))) {
+      if (stream !== undefined && match.kind !== "archived" && (!stream || match.kind !== "linked" || stream !== companyStreams.get(match.companyId))) {
         companies.set(cell, { kind: "displaced" });
       }
     }
@@ -930,7 +1003,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     read = read.map((r): ReadRow => known.has(unkeyed.get(r.row) ?? "")
       ? { kind: "skip", row: r.row, reason: "Already in Canon. Add its website to update it from a file." } : r);
   }
-  const base = { nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
+  const base = { archived, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
     const names = read.flatMap(r => r.kind === "read" && r.person?.name ? [r.person.name] : []);
@@ -1026,6 +1099,7 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
   const plan = await planFile(ctx, { ...args, orgId: initial.orgId }, scope);
   const rights = await ctx.runQuery(internal.csvImports.importer, actor);
   const { orgId, userId, access } = rights;
+  if (args.restoreArchived && plan.archived.size && !(may(access, "account", "delete") && may(access, "contact", "delete"))) throw new ConvexError("Your role cannot restore archived companies and people");
   if (orgId !== initial.orgId || userId !== initial.userId) throw new ConvexError("The importing member changed. Review the file again.");
   const checked = <T extends { row: number }>(row: T, message: string | null) =>
     message ? { kind: "error" as const, row: row.row, errors: [{ field: "permission", message }] } : row;
@@ -1070,6 +1144,8 @@ async function alsoIn(ctx: ActionCtx, plan: Plan): Promise<Array<{ object: Impor
 }
 
 const reviewArgs = {
+  /** Restore the archived companies and people the file names (preview's `archived`), and import their rows. */
+  restoreArchived: v.optional(v.boolean()),
   /** `to` is an option's value or label; empty leaves the cell out (a deal with that stage is not imported). */
   valueMap: v.optional(v.array(v.object({ field: v.string(), from: v.string(), to: v.string() }))),
   stageMap: v.optional(v.record(v.string(), v.string())),
@@ -1082,14 +1158,16 @@ export const preview = action({
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; also: Array<{ object: ImportObject; columns: number[] }>; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them."
       : undefined;
     const summary = summarize(plan.outcomes);
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
-    return { ...summary, problems, also: await alsoIn(ctx, plan), encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
+    const { access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object });
+    const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
+    return { ...summary, archived, problems, also: await alsoIn(ctx, plan), encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
   },
 });
 
@@ -1097,6 +1175,8 @@ const startArgs = {
   object: objectArg, storageId: v.id("_storage"), mapping: mappingArg, createCompanies: v.optional(v.boolean()),
   kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()),
   ...reviewArgs, addOwners: v.optional(v.array(v.string())),
+  /** What the person calls the file, shown under Past imports. */
+  fileName: v.optional(v.string()),
 };
 
 export const start = action({
@@ -1138,6 +1218,7 @@ export const enqueue = internalMutation({
         });
       }
     }
+    if (await undoRunning(ctx, who.orgId)) throw new ConvexError("An import is being undone. Start this one when that finishes.");
     const label = args.object === ACTIVITY ? "activities" : STANDARD_OBJECTS[args.object as StandardObjectName].pluralLabel.toLowerCase();
     const now = Date.now();
     const jobId = await ctx.db.insert("backgroundJobs", {
@@ -1145,8 +1226,16 @@ export const enqueue = internalMutation({
       href: target.kind === "deal" ? "/dashboard/deals" : `/dashboard/records/${args.object === ACTIVITY ? args.kind ?? "task" : args.object}`,
       phases: [{ key: "rows", label: "Rows", status: "processing" }], status: "processing", startedAt: now, updatedAt: now,
     });
-    const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, orgId: who.orgId, userId: who._id });
+    // One file taken through companies, people and deals is one entry under Past imports, so its content names it.
+    const fileId = (await ctx.db.system.get(args.storageId))?.sha256 ?? args.storageId;
+    const runId = await ctx.db.insert("csvImportRuns", {
+      orgId: who.orgId, jobId, userId: who._id, object: args.object, fileId, ...(args.fileName?.trim() ? { fileName: args.fileName.trim().slice(0, 200) } : {}),
+      reading: importIdOf(args.object, JSON.stringify([args.kind ?? null, args.mapping, args.valueMap ?? [], args.stageMap ?? [], args.defaults ?? null])),
+      startedAt: now, membersAdded: 0, created: {}, changed: {},
+    });
+    const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, runId, orgId: who.orgId, userId: who._id });
     await ctx.db.patch(claim._id, { jobId, scheduledId });
+    await ctx.db.patch(runId, { scheduledId });
     return { jobId };
   },
 });
@@ -1180,8 +1269,9 @@ export const waitForLists = internalMutation({
   },
 });
 
-const matchArg = v.object({ recordId: v.string(), stream: v.union(v.string(), v.null()), snapshot: v.record(v.string(), v.union(v.string(), v.number())) });
 const values = v.record(v.string(), fieldValue);
+// `prior`: what the register showed for the fields the row writes, by API name.
+const matchArg = v.object({ recordId: v.string(), stream: v.union(v.string(), v.null()), snapshot: v.record(v.string(), v.union(v.string(), v.number())), prior: v.optional(values) });
 const sourceArg = v.object({ company: v.string(), companies: v.string() });
 const instruction = v.union(
   v.object({ field: v.literal("company"), op: v.literal("promote"), targets: v.array(v.string()) }),
@@ -1241,6 +1331,8 @@ export const resolveOwners = internalMutation({
       }
     }
     const added = a.previouslyAdded + resolved.filter(owner => owner.added).length;
+    const run = await ctx.db.query("csvImportRuns").withIndex("by_jobId", q => q.eq("jobId", a.jobId)).unique();
+    if (run && added > run.membersAdded) await ctx.db.patch(run._id, { membersAdded: added });
     await ctx.db.patch(a.jobId, {
       detail: `Resolved ${a.offset + resolved.length} of ${a.total} owners. Added ${added} ${added === 1 ? "member" : "members"} without login. Preparing deals.`,
       updatedAt: Date.now(),
@@ -1296,11 +1388,19 @@ function dealWire(o: Extract<DealOutcome, { kind: "create" | "update" }>, compan
 
 type PlannedParty = Extract<RowOutcome, { kind: "create" | "update" }>;
 
+/** Fields the ledger settles with an address, whichever of them the file has. */
+const ADDRESS_FIELDS = ["email", "additionalEmails", "emailStatus", "phone", "additionalPhones"];
+
 function wire(row: PlannedParty): typeof writeRow.type {
   const values = toStored(row.values);
+  const shown = row.kind === "update" ? row.match.shown ?? {} : {};
+  const prior = Object.fromEntries([...new Set([...Object.keys(row.values), ...ADDRESS_FIELDS])].flatMap((field) => {
+    const value = shown[field];
+    return value === undefined || value === null || value === "" ? [] : [[field, value]];
+  }));
   return row.kind === "create"
     ? { kind: "create", row: row.row, key: row.key, values }
-    : { kind: "update", row: row.row, key: row.key, values, match: { recordId: row.match.recordId, stream: row.match.stream, snapshot: { ...row.match.snapshot } } };
+    : { kind: "update", row: row.row, key: row.key, values, match: { recordId: row.match.recordId, stream: row.match.stream, snapshot: { ...row.match.snapshot }, prior: toStored(prior) } };
 }
 
 function resolveLinks(links: readonly CompanyInstruction<CompanyLink>[], created: ReadonlyMap<string, string>): (typeof instruction.type)[] | null {
@@ -1355,6 +1455,12 @@ async function pendingChecks(ctx: MutationCtx, orgId: Id<"organizations">, row: 
 
 const checkCost = (fields: FieldCheck[]) => fields.reduce((sum, f) => sum + f.targets.length + f.streams.length, 0);
 
+/** What every write of a started import carries: the run its receipts belong to, and whether it restores what it matches. */
+const duringArgs = { runId: v.optional(v.id("csvImportRuns")), restoreArchived: v.optional(v.boolean()) };
+type During = { runId?: Id<"csvImportRuns">; restoreArchived?: boolean };
+type ImportRun = ImportScope & During;
+const during = (a: During): During => ({ ...(a.runId ? { runId: a.runId } : {}), ...(a.restoreArchived ? { restoreArchived: true } : {}) });
+
 const autoRow = v.object({
   row: v.number(), cell: v.string(),
   origin: v.union(
@@ -1365,7 +1471,7 @@ const autoRow = v.object({
 const companyKey = (cell: string) => importIdOf("company", cellDomain(cell) ?? cell);
 
 /** A spreadsheet row can create several companies. Bind each cell to the stream actually accepted for its name or domain. */
-async function createCompanies(ctx: ActionCtx, client: RecordClient, a: ImportScope, plan: Plan) {
+async function createCompanies(ctx: ActionCtx, client: RecordClient, a: ImportRun, plan: Plan) {
   const ids = new Map<string, string>();
   const failures = new Map<number, string>();
   const completed = { company: new Set<number>(), companies: new Set<number>() };
@@ -1394,7 +1500,7 @@ async function createCompanies(ctx: ActionCtx, client: RecordClient, a: ImportSc
     const chunk = batch.filter(r => !accepted.has(companyKey(r.cell)));
     if (!chunk.length) continue;
     await resubmitUnprocessed(chunk, async rows => {
-      const out = await ctx.runMutation(internal.csvImports.writeAutoCompanies, { orgId: a.orgId, userId: a.userId, importId: plan.importId, rows });
+      const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeAutoCompanies, { orgId: a.orgId, userId: a.userId, importId: plan.importId, rows, ...during(a) }));
       for (const { row, field } of out.completed) completed[field].add(row);
       for (const { row, streamId } of out.streams) accepted.set(companyKey(requests[row].cell), streamId);
       for (const { row, message } of out.failed) failures.set(requests[row].origin.input.row, message);
@@ -1422,8 +1528,8 @@ async function createCompanies(ctx: ActionCtx, client: RecordClient, a: ImportSc
 
 /** Check the originating row in the transaction that can create its company. An existing account is never edited here. */
 export const writeAutoCompanies = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(autoRow) },
-  handler: async (ctx, a) => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(autoRow), ...duringArgs },
+  handler: (ctx, a) => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, a.rows.some(r => r.origin.object === "deal") ? "deal" : "contact", a);
     const { access } = rights;
     const pipelines = a.rows.some(r => r.origin.object === "deal") ? await orgPipelines(ctx, a.orgId) : [];
@@ -1447,13 +1553,14 @@ export const writeAutoCompanies = internalMutation({
         }
         if (!pending.some(f => f.field === origin.field)) continue;
         const match = input.kind === "update" ? input.match : undefined;
-        const { stream, conflict } = await partyIdentity(ctx, a.orgId, "contact", a.importId, partyKeyOf("contact", input, match));
+        const { stream, conflict, archived } = await partyIdentity(ctx, a.orgId, "contact", a.importId, partyKeyOf("contact", input, match));
+        const restoring = archived !== undefined && a.restoreArchived;
         const fields = Object.keys(input.values);
         denied ??= importWriteError(access, "contact", match || stream ? "edit" : "create", fields)
           ?? ownershipError(rights, "contact", fields) ?? linkError(rights);
         if (pending.some(f => f.create.some(cell => cellDomain(cell)))) denied ??= importWriteError(access, "account", "create", ["domain"]) ?? ownershipError(rights, "account", ["domain"]);
         if (conflict) denied ??= changedParty;
-        denied ??= await unavailableParty(ctx, a.orgId, "contact", [...(match ? [match.recordId] : []), ...(stream ? [stream] : [])]);
+        denied ??= await unavailableParty(ctx, a.orgId, "contact", [...(match ? [match.recordId] : []), ...(stream && !restoring ? [stream] : [])]);
         denied ??= await unavailableParty(ctx, a.orgId, "account", pending.flatMap(f => [...f.targets, ...f.streams]));
       }
       if (denied) {
@@ -1464,10 +1571,10 @@ export const writeAutoCompanies = internalMutation({
       const domain = cellDomain(cell);
       rows.push({ kind: "create", row, key: domain, createOnce: key, values: domain ? { name: cell, domain } : { name: cell } });
     }
-    const out = await writePartyBatch(ctx, { orgId: a.orgId, userId: a.userId, object: "account", importId, rows }, access);
+    const out = await writePartyBatch(ctx, { orgId: a.orgId, userId: a.userId, object: "account", importId, rows, ...during(a) }, access, rec);
     out.failed.push(...failed);
     return { ...out, completed };
-  },
+  }),
 });
 
 /** Ask the projector to catch up and check its reply against the same snapshot, even if other writes arrive. */
@@ -1503,7 +1610,7 @@ type PendingLink = SavedParty & { email: string | null; name: string; recordId?:
 
 /** An email, or the name of someone with none, locates candidates. Only the stream the party writer accepted can receive the links. */
 async function linkCompanies(
-  ctx: ActionCtx, client: RecordClient, a: ImportScope, plan: PartyPlan,
+  ctx: ActionCtx, client: RecordClient, a: ImportRun, plan: PartyPlan,
   rows: PendingLink[], companies: Awaited<ReturnType<typeof createCompanies>> | null, fail: (row: number, message: string) => void,
 ) {
   if (!rows.length) return;
@@ -1590,7 +1697,7 @@ async function linkCompanies(
     for (const group of batchesByCost(admitted, r => r.links.reduce((n, l) => n + l.targets.length, 0))) {
       const rows = await verifySeeds(client, a.orgId, group, automatic, fail);
       if (!rows.length) continue;
-      const out = await ctx.runMutation(internal.csvImports.writeCompanyLinks, { orgId: a.orgId, userId: a.userId, sources, rows, history: plan.history });
+      const out = await ctx.runMutation(internal.csvImports.writeCompanyLinks, { orgId: a.orgId, userId: a.userId, ...(a.runId ? { runId: a.runId } : {}), sources, rows, history: plan.history });
       for (const f of out.failed) fail(f.row, f.message);
     }
   }
@@ -1598,7 +1705,7 @@ async function linkCompanies(
 
 export const run = internalAction({
   args: {
-    jobId: v.id("backgroundJobs"), orgId: v.id("organizations"), userId: v.id("users"), ...startArgs,
+    jobId: v.id("backgroundJobs"), orgId: v.id("organizations"), userId: v.id("users"), runId: v.optional(v.id("csvImportRuns")), ...startArgs,
   },
   handler: async (ctx, a) => {
     // Leave 30 seconds of the action's ten minutes to record the outcome and release the upload.
@@ -1702,7 +1809,7 @@ export const run = internalAction({
         const membersOf = new Map(plan.outcomes.flatMap((o) => ((o.kind === "create" || o.kind === "update") && o.members ? [[o.row, o.members] as const] : [])));
         for (let i = 0; i < rows.length; i += WRITE_BATCH) {
           const batch = rows.slice(i, i + WRITE_BATCH);
-          const out = await ctx.runMutation(internal.csvImports.writeDeals, { orgId: a.orgId, userId: a.userId, importId: plan.importId, rows: batch });
+          const out = await withoutLost(batch, (rows) => ctx.runMutation(internal.csvImports.writeDeals, { orgId: a.orgId, userId: a.userId, runId: a.runId, importId: plan.importId, rows }));
           tally(out);
           // The people on a deal's Contacts cell, in their roles, once its stream exists.
           const people = out.streams.flatMap(({ row, streamId }) => {
@@ -1710,7 +1817,7 @@ export const run = internalAction({
             if (!members?.length) return [];
             return [{ row, streamId, members: members.map(m => ({ ...m, contactStream: plan.contactStreams.get(m.contactId) })) }];
           });
-          if (people.length) for (const f of (await ctx.runMutation(internal.csvImports.writeDealMembers, { orgId: a.orgId, userId: a.userId, rows: people })).failed) fail(f.row, f.message);
+          if (people.length) for (const f of (await ctx.runMutation(internal.csvImports.writeDealMembers, { orgId: a.orgId, userId: a.userId, runId: a.runId, rows: people })).failed) fail(f.row, f.message);
           done += batch.length;
           written += batch.length;
           await progress({ detail: detail(), done, total });
@@ -1720,13 +1827,11 @@ export const run = internalAction({
         for (let i = 0; i < creates.length; i += RECORD_BATCH) {
           const batch = creates.slice(i, i + RECORD_BATCH);
           const admitted = Object.fromEntries(await registerTargets(client, a.orgId, batch.flatMap(o => o.targets)));
-          tally(await ctx.runMutation(internal.csvImports.writeRecords, {
-            orgId: a.orgId, userId: a.userId, importId: plan.importId, admitted,
-            rows: batch.map((o) => ({
-              row: o.row, object: o.object, createdAt: o.createdAt, targets: o.targets,
-              values: Object.fromEntries(Object.entries(o.values).map(([k, x]) => [k, typeof x === "object" && x !== null ? [...x] : x])),
-            })),
+          const rows = batch.map((o) => ({
+            row: o.row, object: o.object, createdAt: o.createdAt, targets: o.targets,
+            values: Object.fromEntries(Object.entries(o.values).map(([k, x]) => [k, typeof x === "object" && x !== null ? [...x] : x])),
           }));
+          tally(await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeRecords, { orgId: a.orgId, userId: a.userId, runId: a.runId, importId: plan.importId, admitted, rows })));
           done += batch.length;
           written += batch.length;
           await progress({ detail: detail(), done, total });
@@ -1758,7 +1863,7 @@ export const run = internalAction({
         const pending: PendingLink[] = [];
         for (const chunk of batchesByCost(writes, row => row.link ? checkCost(row.link.fields) : 1)) {
           await resubmitUnprocessed(chunk, async rows => {
-            const out = await ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows });
+            const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows, ...during(a) }));
             tally(out);
             for (const saved of out.streams) {
               const accepted = originals.get(saved.row);
@@ -1838,7 +1943,7 @@ export const run = internalAction({
 });
 
 type PartyRow = typeof writeRow.type;
-type PartyBatch = ImportScope & {
+type PartyBatch = ImportRun & {
   object: PartyObject;
   importId: string;
   rows: Array<Extract<PartyRow, { kind: "update" }> | (Extract<PartyRow, { kind: "create" }> & { createOnce?: string })>;
@@ -1846,14 +1951,24 @@ type PartyBatch = ImportScope & {
 type SavedParty = { row: number; streamId: string; seed?: string; unlinked?: boolean };
 type PartyTally = Tally & { unprocessed: number[]; streams: SavedParty[] };
 
-export async function writePartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access): Promise<PartyTally> {
+export async function writePartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access, rec: ImportRecorder | null = null): Promise<PartyTally> {
   refuseNarrowed(access, "a company or person import");
   if (access.userId !== a.userId) throw new ConvexError("The import reviewer changed");
-  return persistPartyBatch(ctx, a, access);
+  return persistPartyBatch(ctx, a, access, rec);
 }
 
-async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access | null): Promise<PartyTally> {
-  const s = partyStores(ctx);
+type Written = Pick<PartyWriteResult, "result" | "rejected">;
+const problemsOf = ({ result, rejected }: Written) => result.status === "invalid" ? result.errors : rejected;
+/** Whether nothing of a row was saved. */
+const unsaved = (res: Written) => ["invalid", "conflict"].includes(res.result.status) || (res.result.status === "unchanged" && res.rejected.length > 0);
+
+async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access | null, rec: ImportRecorder | null): Promise<PartyTally> {
+  // Bringing an archived record back and writing the row take ledger positions from one store.
+  const edges = edgeStore(ctx);
+  const s = partyStores(ctx, undefined, edges);
+  const stores: UndoStores = { edges, party: s, deal: dealStores(ctx, edges) };
+  const unique = a.object === "contact" ? ID.email : ID.domain;
+  const partyDef = access ? await s.defWith(a.orgId, a.object, {}) : null;
   let accountSaved = false;
   const out: PartyTally = { created: 0, updated: 0, unchanged: 0, failed: [], unprocessed: [], streams: [] };
   const { unprocessed } = await syncPartyBatch(a.rows, {
@@ -1869,6 +1984,11 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
       const entity = linked ? await ctx.db.get(linked) : null;
       const streamId = entity && entity.orgId === a.orgId && entity.entityType === a.object ? entity._id : undefined;
       let edit = row.kind === "update";
+      /** The stream an undo or a person had archived, brought back for this row. */
+      let back: Id<"canonEntities"> | undefined;
+      let wasArchived = false;
+      // Whether the row changed a record before its own values are saved: then it is saved, or all of it goes.
+      let touched = false;
       if (access) {
         if (row.kind === "update") {
           const { recordId, stream } = row.match;
@@ -1885,23 +2005,69 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
           if (!target || target.orgId !== a.orgId || target.entityType !== a.object || target.mergedInto) {
             return fail("The matched record is no longer available");
           }
+          const state = await matched(ctx, a.orgId, found);
           const hot = await s.objects.getHotRow(found);
-          if (hot && hot.lifecycle.status !== "active") return fail("The matched record is no longer active");
-          if (once) {
-            if (!hot || target.projectionId !== identity.projectionId) {
+          if (state.kind === "live" && hot && hot.lifecycle.status !== "active") return fail("The matched record is no longer active");
+          if (state.kind !== "live") {
+            const restores = state.kind === "archived";
+            if (restores && !(a.restoreArchived && may(access, a.object, "delete"))) return fail(archivedMessage(state.name));
+            const refused = importWriteError(access, a.object, restores ? "edit" : "create", Object.keys(row.values));
+            if (refused) return fail(refused);
+            back = state.streamId;
+            wasArchived = restores;
+            rec?.begin();
+            const subject = { streamId: state.streamId, object: a.object };
+            if (state.kind === "free") {
+              await revive(ctx, stores, a.orgId, a.userId, subject, state.receipts);
+            } else await restoreFor(stores, { orgId: a.orgId, userId: a.userId, ...subject, now: Date.now() });
+            touched = true;
+            const claim = { provider: `csv:${importId}`, externalId: String(outcome.row) };
+            if ((await s.objects.findByExternalId(a.orgId, claim.provider, claim.externalId)) === null) await s.objects.addExternalId(a.orgId, back, claim.provider, claim.externalId);
+          }
+          if (once && wasArchived) {
+            // The row only names this company. Restoring it is all there is to do: its own values stand.
+            await rec?.mark(found, a.object, { wasArchived });
+            out.updated++;
+            out.streams.push({ row: row.row, streamId: found });
+            return;
+          }
+          if (once && !back) {
+            if (!hot || (target.projectionId !== identity.projectionId
+              && await s.objects.findByExternalId(a.orgId, `csv:${importId}`, String(outcome.row)) !== found)) {
               return fail("A different record matched. Review it again.");
             }
             out.unchanged++;
             out.streams.push({ row: row.row, streamId: found });
             return;
           }
-          edit = true;
+          edit = !back || wasArchived;
         }
         const message = importWriteError(access, a.object, edit ? "edit" : "create", Object.keys(row.values));
-        if (message) return fail(message);
+        if (message) {
+          if (touched) throw rowLost(row.row, message);
+          return fail(message);
+        }
+        // An address an undone record still holds is free for this one.
+        const addresses = a.object === "contact" ? partyKeyOf("contact", row).aliases.concat(row.key ?? []) : row.key ? [row.key] : [];
+        for (const address of addresses) {
+          const holder = await s.objects.findByExternalId(a.orgId, unique, address);
+          const held = holder && holder !== found && holder !== back ? await matched(ctx, a.orgId, holder) : null;
+          if (held?.kind !== "free") continue;
+          await revive(ctx, stores, a.orgId, a.userId, { streamId: held.streamId, object: a.object }, held.receipts, a.object === "contact" ? "email" : "domain");
+          touched = true;
+        }
+        if (await releaseUnique(ctx, s.objects, { orgId: a.orgId, userId: a.userId, def: partyDef!, object: a.object, values: row.values, own: back ?? found, stores: () => stores })) touched = true;
       }
-      const res = await writeImportRow(s, { orgId: a.orgId, object: a.object, importId, actorId: a.userId, now: Date.now(), outcome, ...(streamId ? { streamId } : {}) });
-      const problems = res.result.status === "invalid" ? res.result.errors : res.rejected;
+      const prior = row.kind === "update" ? row.match.prior : undefined;
+      const def = rec && prior ? await s.defWith(a.orgId, a.object, {}) : null;
+      rec?.begin(def ? { prior: Object.fromEntries(Object.entries(prior!).map(([name, value]) => [def.byApiName.get(name)?.fieldId ?? name, value])) } : {});
+      const res = await writeImportRow(s, { orgId: a.orgId, object: a.object, importId, actorId: a.userId, now: Date.now(), outcome, ...(back ?? streamId ? { streamId: back ?? streamId } : {}) });
+      if (touched && unsaved(res)) throw rowLost(row.row, problemsOf(res).map((p) => p.message).join("; ") || "The record could not be saved. Review it again.");
+      await rec?.mark(res.entityId, a.object, {
+        created: !edit && res.result.status === "applied", wasArchived,
+        ...(res.result.status === "deferred" ? { blocked: "Its history is too long to put back" } : {}),
+      });
+      const problems = problemsOf(res);
       if (problems.length) return fail(problems.map((p) => p.message).join("; "));
       if (access && (res.result.status === "conflict" || (once && res.result.status !== "applied"))) {
         return fail("The record could not be saved. Review it again.");
@@ -1914,7 +2080,10 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
         const provider = `csv:${importId}:unlinked:${row.row}:${importIdOf("email", row.key)}`;
         const prior = await s.firstUnder(a.orgId, provider);
         if (prior?.entityId === res.entityId) unlinked = true;
-        else if (!prior && !seed) await s.objects.addExternalId(a.orgId, res.entityId, provider, "none");
+        else if (!prior && !seed) {
+          await s.objects.addExternalId(a.orgId, res.entityId, provider, "none");
+          await rec?.claim(res.entityId, a.object, { stream: res.entityId, provider, externalId: "none" });
+        }
       }
       out.streams.push({ row: row.row, streamId: res.entityId, ...(seed ? { seed } : {}), ...(unlinked ? { unlinked } : {}) });
       if (res.result.status === "unchanged") out.unchanged++;
@@ -1931,8 +2100,8 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
 
 /** Write up to WRITE_BATCH planned company or person rows. Rows past the transaction's read budget come back to resubmit. */
 export const writeBatch = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow) },
-  handler: async (ctx, a) => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow), ...duringArgs },
+  handler: (ctx, a) => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, a.object, a);
     const rows: (typeof writeRow.type)[] = [];
     const failed: Tally["failed"] = [];
@@ -1958,10 +2127,13 @@ export const writeBatch = internalMutation({
       if (denied) failed.push({ row: row.row, message: denied });
       else rows.push(row);
     }
-    const out = await writePartyBatch(ctx, { ...a, rows }, rights.access);
+    const out = await writePartyBatch(ctx, { ...a, rows }, rights.access, rec);
     return { ...out, failed: [...failed, ...out.failed] };
-  },
+  }),
 });
+
+/** What only the deals row holds, so an undo puts it back itself. */
+const DEAL_ROW_ONLY = ["contractLengthMonths", "products", "revenueType", "closedAt", "primaryRepId"] as const;
 
 /**
  * Write up to WRITE_BATCH planned deal rows as their importer, through the
@@ -1969,11 +2141,13 @@ export const writeBatch = internalMutation({
  * importer), a matched one as a record edit changes it.
  */
 export const writeDeals = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow) },
-  handler: async (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow), runId: v.optional(v.id("csvImportRuns")) },
+  handler: (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, "deal", a);
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
     const pipelines = await orgPipelines(ctx, a.orgId);
+    const def = await dealDef(ctx, a.orgId);
+    const reads = edgeStore(ctx);
     for (const row of a.rows) {
       const message = dealWriteError(rights, pipelines, row)
         ?? await unavailableParty(ctx, a.orgId, "account", [row.companyId, row.companyStream].flatMap(id => id ? [id] : []));
@@ -1988,14 +2162,18 @@ export const writeDeals = internalMutation({
         out.failed.push({ row: row.row, message: departedOwner });
         continue;
       }
+      const release = () => releaseUnique(ctx, reads, { orgId: a.orgId, userId: a.userId, def, object: "deal", values: row.values, own: null, stores: () => undoStores(ctx) });
+      let released = false;
       const vals: Record<string, FactValue> = { ...row.values, ...(row.companyId ? { companyId: row.companyId } : {}), ...(owner ? { ownerId: owner._id } : {}) };
       let res;
+      let before: Doc<"deals"> | null = null;
       if (row.kind === "create") {
         const plan = planDealCreate(pipelines, dealCreateInput(row.values, row.columns));
         if (!plan.ok) {
           out.failed.push({ row: row.row, message: plan.error });
           continue;
         }
+        released = await release();
         res = await insertDeal(ctx, { orgId: a.orgId, repId: owner?._id ?? a.userId, plan, values: { ...vals, ...plan.deal }, source });
         // Revenue type went in with the plan; contract length and products go on the new row.
         const { contractLengthMonths, products } = row.columns ?? {};
@@ -2003,16 +2181,18 @@ export const writeDeals = internalMutation({
       } else {
         const dealId = ctx.db.normalizeId("deals", row.dealId);
         const deal = dealId ? await ctx.db.get(dealId) : null;
-        if (!deal || deal.orgId !== a.orgId) {
+        if (!deal || deal.orgId !== a.orgId || deal.archivedAt !== undefined) {
           out.failed.push({ row: row.row, message: "Deal not found" });
           continue;
         }
+        before = deal;
         if ((row.values.name !== undefined && row.values.name !== deal.name) || (row.companyId !== null && row.companyId !== deal.companyId)) {
           out.failed.push({ row: row.row, message: "The deal no longer matches this row" });
           continue;
         }
         delete vals.name;
         delete vals.companyId;
+        released = await release();
         res = await saveDealEdit(ctx, deal, source, vals);
         // The row's own columns change on the row; a change to one alone still counts as an update.
         const changed = Object.fromEntries(Object.entries(row.columns ?? {}).filter(([k, x]) => JSON.stringify(deal[k as keyof typeof deal]) !== JSON.stringify(x)));
@@ -2021,7 +2201,14 @@ export const writeDeals = internalMutation({
           if (res.result.status === "unchanged") res = { ...res, result: { ...res.result, status: "applied" } } as typeof res;
         }
       }
-      const problems = res.result.status === "invalid" ? res.result.errors : res.rejected;
+      const problems = problemsOf(res);
+      if (released && unsaved(res)) throw rowLost(row.row, problems.map((p) => p.message).join("; ") || "The deal could not be saved");
+      const after = before && await ctx.db.get(before._id);
+      await rec?.mark(res.entityId, "deal", {
+        created: row.kind === "create",
+        ...(before && after ? { columns: DEAL_ROW_ONLY.flatMap((column) => JSON.stringify(before[column]) === JSON.stringify(after[column]) ? [] : [{ column, before: before[column] ?? null, after: after[column] ?? null }]) } : {}),
+        ...(res.result.status === "deferred" ? { blocked: "Its history is too long to put back" } : {}),
+      });
       if (problems.length) out.failed.push({ row: row.row, message: problems.map((p) => p.message).join("; ") });
       else {
         out.streams.push({ row: row.row, streamId: res.entityId });
@@ -2030,16 +2217,16 @@ export const writeDeals = internalMutation({
       }
     }
     return out;
-  },
+  }),
 });
 
 /** Put the people a deal's Contacts cell names on the deals just written, in their roles (`deal_contact` edges). */
 export const writeDealMembers = internalMutation({
   args: {
-    orgId: v.id("organizations"), userId: v.id("users"),
+    orgId: v.id("organizations"), userId: v.id("users"), runId: v.optional(v.id("csvImportRuns")),
     rows: v.array(v.object({ row: v.number(), streamId: v.string(), members: v.array(v.object({ contactId: v.string(), contactStream: v.optional(v.string()), role: v.string(), keep: v.optional(v.literal(true)) })) })),
   },
-  handler: async (ctx, a) => {
+  handler: (ctx, a) => recorded(ctx, a.runId, async () => {
     const { access } = await requireImporter(ctx, "deal", a);
     if (!may(access, "deal", "edit")) throw new ConvexError("Your role cannot add people to deals");
     const failed: Array<{ row: number; message: string }> = [];
@@ -2055,20 +2242,20 @@ export const writeDealMembers = internalMutation({
       if (res.error) failed.push({ row: r.row, message: res.error });
     }
     return { failed };
-  },
+  }),
 });
 
 /** Link people to their companies with `contact_account` edges, as the person's page does (see `linkCompanies`). */
 export const writeCompanyLinks = internalMutation({
   args: {
-    orgId: v.id("organizations"), userId: v.id("users"), sources: sourceArg,
+    orgId: v.id("organizations"), userId: v.id("users"), runId: v.optional(v.id("csvImportRuns")), sources: sourceArg,
     history: linkHistory,
     rows: v.array(v.object({
       inferred: v.optional(v.boolean()), missing: v.optional(v.array(v.string())),
       row: v.number(), populated: v.string(), contactId: v.string(), streamId: v.string(), seed: v.optional(v.string()), via: v.optional(v.string()), seedVisible: v.optional(v.boolean()), accountStreams: v.record(v.string(), v.string()), links: v.array(instruction),
     })),
   },
-  handler: async (ctx, a) => {
+  handler: (ctx, a) => recorded(ctx, a.runId, async (rec) => {
     const denied = linkError(await importRights(ctx, "contact", a));
     if (denied) return { failed: a.rows.map(r => ({ row: r.row, message: denied })) };
     const store = edgeStore(ctx);
@@ -2091,6 +2278,7 @@ export const writeCompanyLinks = internalMutation({
     const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now: Date.now() };
     const failed: Tally["failed"] = [];
     for (const r of a.rows) {
+      rec?.subject(r.contactId, r.streamId);
       const externalId = String(r.row);
       const pending = [];
       for (const link of r.links) {
@@ -2154,7 +2342,9 @@ export const writeCompanyLinks = internalMutation({
       for (const { link, primary } of writes) {
         for (const toId of link.targets) {
           // A removed edge on a legacy mixed row is a seller decision. Only a fresh singular instruction can restore it.
-          if (!primary && linkTo(toId)) continue;
+          // One an undo removed is nobody's decision.
+          const had = linkTo(toId);
+          if (!primary && had && (had.active || !await undoRemoved(store, had.streamId))) continue;
           const res = await applyEdgeCommand(current, edgeCtx, { op: "link", fromId: r.contactId, toId, primary }, seed && (r.via ?? seed));
           if (res.status === "invalid") throw new ConvexError(res.message);
           const edge = linkTo(toId);
@@ -2163,10 +2353,11 @@ export const writeCompanyLinks = internalMutation({
         if (link.op === "promote" && !primary) continue;
         const first = linkTo(link.targets[0])!;
         await store.addExternalId(a.orgId, first.streamId, a.sources[link.field], externalId);
+        await rec?.claim(r.streamId, "contact", { stream: first.streamId, provider: a.sources[link.field], externalId });
       }
     }
     return { failed };
-  },
+  }),
 });
 
 /**
@@ -2177,15 +2368,16 @@ export const writeCompanyLinks = internalMutation({
  */
 export const writeRecords = internalMutation({
   args: {
-    orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), admitted: v.record(v.string(), v.union(v.string(), v.null())),
+    orgId: v.id("organizations"), userId: v.id("users"), runId: v.optional(v.id("csvImportRuns")), importId: v.string(), admitted: v.record(v.string(), v.union(v.string(), v.null())),
     rows: v.array(v.object({ row: v.number(), object: v.string(), values, createdAt: v.union(v.number(), v.null()), targets: v.array(v.string()) })),
   },
-  handler: async (ctx, a): Promise<Tally> => {
+  handler: (ctx, a): Promise<Tally> => recorded(ctx, a.runId, async (rec) => {
     const { access } = await requireImporter(ctx, undefined, a);
     const admitted = new Set(Object.keys(a.admitted));
     const out: Tally = { created: 0, updated: 0, unchanged: 0, failed: [] };
     // Records and their links must allocate ledger positions from the same shard-head cache.
     const store = edgeStore(ctx);
+    const stores: UndoStores = { edges: store, party: partyStores(ctx, undefined, store), deal: dealStores(ctx, store) };
     const defs = new Map<string, ResolvedObjectDef>();
     const fail = (row: number, message: string) => out.failed.push({ row, message });
     for (const r of a.rows) {
@@ -2206,7 +2398,13 @@ export const writeRecords = internalMutation({
         alwaysKeepHotRow: def.residency === "all",
       };
       const found = await store.findByExternalId(a.orgId, provider, String(r.row));
-      const message = recordWriteError(access, r, !!found);
+      const undone = found ? await matched(ctx, a.orgId, found) : null;
+      const isNew = !found || undone?.kind === "free";
+      if (undone?.kind === "archived") {
+        fail(r.row, archivedMessage(undone.name));
+        continue;
+      }
+      const message = recordWriteError(access, r, !isNew);
       if (message) {
         fail(r.row, message);
         continue;
@@ -2231,18 +2429,19 @@ export const writeRecords = internalMutation({
         fail(r.row, errors.map(e => e.message).join("; "));
         continue;
       }
+      if (undone?.kind === "free") await revive(ctx, stores, a.orgId, a.userId, { streamId: undone.streamId, object: r.object }, undone.receipts);
+      const touched = await releaseUnique(ctx, store, { orgId: a.orgId, userId: a.userId, def, object: r.object, values: r.values, own: found, stores: () => stores }) || undone?.kind === "free";
       const cmd: SaveCommand = found
         ? { op: "update", streamId: found, values: r.values }
         : { op: "create", values: r.values, externalId: { provider, externalId: String(r.row) }, ...(r.createdAt !== null ? { createdAt: r.createdAt } : {}) };
       const res = await save(store, saveCtx, cmd);
-      if (res.status === "invalid") {
-        fail(r.row, res.errors.map((e) => e.message).join("; "));
+      if (res.status === "invalid" || res.status === "conflict") {
+        const why = res.status === "invalid" ? res.errors.map((e) => e.message).join("; ") : "The record changed while it was imported";
+        if (touched) throw rowLost(r.row, why);
+        fail(r.row, why);
         continue;
       }
-      if (res.status === "conflict") {
-        fail(r.row, "The record changed while it was imported");
-        continue;
-      }
+      if (isNew) await rec?.mark(res.streamId, r.object, { created: true });
       let changed = res.status !== "unchanged";
       if (r.targets.length) {
         const edgeCtx = { orgId: a.orgId, source: { kind: "user" as const, ref: `user:${a.userId}` }, actor: { kind: "user" as const, id: a.userId }, now };
@@ -2251,8 +2450,8 @@ export const writeRecords = internalMutation({
         changed ||= edge.status === "applied";
       }
       if (!changed) out.unchanged++;
-      else out[found ? "updated" : "created"]++;
+      else out[isNew ? "created" : "updated"]++;
     }
     return out;
-  },
+  }),
 });

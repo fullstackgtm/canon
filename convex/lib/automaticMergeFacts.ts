@@ -7,7 +7,7 @@ import { shardHeads } from "../ledgerFeed";
 import { registerStreamOf, view } from "../objects";
 import { checkDismissals, DismissedPair } from "../recordMerges";
 import { ID, normalizeEmail } from "./canon/identity";
-import { contactHasShare } from "./modules/visitors";
+import { contactWork } from "./contactWork";
 import { mergedAwayEntity } from "./mergedAway";
 import { MergeError } from "./objects/associations";
 import { linkedinKey } from "./objects/duplicates";
@@ -37,32 +37,13 @@ const fill = /^(?:pdl|quickenrich|leadsforge|icypeas|prospeo|crustdata|company_p
 async function references(ctx: QueryCtx, orgId: OrgId, id: string) {
   const db = ctx.db;
   return (await Promise.all([
+    ...contactWork(ctx, orgId, id).map(w => w.found),
     db.query("sfConflicts").withIndex("by_orgId_and_recordId_and_field_and_status", q => q.eq("orgId", orgId).eq("recordId", id)).first(),
     db.query("workspaceProposals").withIndex("by_orgId_sourceRecord", q => q.eq("orgId", orgId).eq("sourceContext.recordId", id)).first(),
     db.query("patchOperations").withIndex("by_orgId_objectId", q => q.eq("orgId", orgId).eq("objectId", id)).first(),
     db.query("callSuggestions").withIndex("by_orgId_matchId", q => q.eq("orgId", orgId).eq("matchId", id)).first(),
     db.query("callSuggestions").withIndex("by_orgId_recordId", q => q.eq("orgId", orgId).eq("recordId", id)).first(),
-    db.query("dealContacts").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dealPlayPeople").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("audienceMembers").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("audienceAdditions").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("sequenceRecipientChecks").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dialerDoNotCall").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dialerQueueItems").withIndex("by_orgId_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dialerCalls").withIndex("by_orgId_and_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("emailSends").withIndex("by_orgId_and_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("linkedinEnrollments").withIndex("by_orgId_and_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("conversationContacts").withIndex("by_orgId_and_contactId", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dealPlaySteps").withIndex("by_orgId_and_contactId_and_state", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("sequenceEnrollments").withIndex("by_orgId_and_contactId_and_state", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("suppressions").withIndex("by_orgId_and_contactId_and_state", q => q.eq("orgId", orgId).eq("contactId", id)).first(),
-    db.query("dealPlayPeople").withIndex("by_orgId_reportsTo", q => q.eq("orgId", orgId).eq("reportsTo", id)).first(),
-    contactHasShare(ctx, orgId, id),
     db.query("agentTurns").withIndex("by_orgId_routing_contactId", q => q.eq("orgId", orgId).eq("routing.contactId", id)).first(),
-    db.query("outboundMessages").withIndex("by_orgId_mailboxContact", q => q.eq("orgId", orgId).eq("mailbox.prepared.recipient.contactId", id)).first(),
-    db.query("outboundMessages").withIndex("by_orgId_refusedContact", q => q.eq("orgId", orgId).eq("mailboxRefusal.recipient.contactId", id)).first(),
-    db.query("outboxRequests").withIndex("by_orgId_frozen_contactId", q => q.eq("orgId", orgId).eq("frozen.contactId", id)).first(),
-    db.query("dealPlaySteps").withIndex("by_orgId_draft_contactId", q => q.eq("orgId", orgId).eq("draft.contactId", id)).first(),
     db.query("observations").withIndex("by_orgId_subjectContactId_observedAt", q => q.eq("orgId", orgId).eq("subject.contactId", id)).first(),
     ...["deal_contact", "activity_target"].map(a => db.query("associations").withIndex("by_orgId_association_toId",
       q => q.eq("orgId", orgId).eq("association", a).eq("toId", id)).first()),

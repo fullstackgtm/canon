@@ -121,7 +121,7 @@ test("a deal import waits for its writes and stays completed if the list is stil
       return Response.json({ projectedThrough: caughtUp ? heads : {} });
     } });
     const ctx = {
-      db, client, runQuery: invoke, runMutation: invoke,
+      db: { ...db, system: { get: async () => null } }, client, runQuery: invoke, runMutation: invoke,
       storage: { get: async () => new Blob([file]), delete: async () => {} },
       scheduler: { runAfter: async (_ms: number, _ref: unknown, args: unknown) => { scheduled = args; return "scheduled"; } },
     };

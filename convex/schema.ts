@@ -6540,7 +6540,7 @@ export default defineSchema({
     csvObject: v.optional(v.string()),
     csvFailuresIncomplete: v.optional(v.boolean()),
     orgId: v.id("organizations"),
-    kind: v.union(v.literal("contact_sweep"), v.literal("conversation_intake"), v.literal("meeting_import"), v.literal("deal_gaps"), v.literal("field_consolidation"), v.literal("unique_field")),
+    kind: v.union(v.literal("contact_sweep"), v.literal("conversation_intake"), v.literal("meeting_import"), v.literal("deal_gaps"), v.literal("field_consolidation"), v.literal("unique_field"), v.literal("import_undo")),
     // Shown only to this member (reading their own messages); unset is the whole workspace's.
     userId: v.optional(v.id("users")),
     title: v.string(),
@@ -6611,6 +6611,81 @@ export default defineSchema({
     orgId: v.id("organizations"),
     storageId: v.id("_storage"),
   }).index("by_storageId", ["storageId"]),
+
+  // One started spreadsheet import and what it did, so it can be taken back (docs/import-undo.md).
+  csvImportRuns: defineTable({
+    orgId: v.id("organizations"),
+    jobId: v.id("backgroundJobs"),
+    userId: v.id("users"),
+    object: v.string(),
+    // The file's SHA-256: one file taken through companies, people and deals is one file with three runs.
+    fileId: v.string(),
+    fileName: v.optional(v.string()),
+    // How the file was read. The same object read another way starts a new taking of the file (importUndo.takings).
+    reading: v.string(),
+    scheduledId: v.optional(v.id("_scheduled_functions")),
+    startedAt: v.number(),
+    membersAdded: v.number(),
+    // Records by object. A record the run created and then changed counts once, as created.
+    created: v.record(v.string(), v.number()),
+    changed: v.record(v.string(), v.number()),
+    // The last undo that took this run, and what it left behind.
+    undoId: v.optional(v.id("csvImportUndos")),
+    undoneAt: v.optional(v.number()),
+    kept: v.optional(v.number()),
+  }).index("by_jobId", ["jobId"])
+    .index("by_orgId_and_startedAt", ["orgId", "startedAt"])
+    .index("by_orgId_and_userId_and_startedAt", ["orgId", "userId", "startedAt"])
+    .index("by_orgId_and_fileId", ["orgId", "fileId"]),
+
+  // What one run did to one record, written with the record (convex/lib/importReceipts.ts).
+  csvImportReceipts: defineTable({
+    orgId: v.id("organizations"),
+    runId: v.id("csvImportRuns"),
+    streamId: v.id("canonEntities"),
+    object: v.string(),
+    // The order an undo works in: activities and other records 0, deals 1, people 2, companies 3.
+    rank: v.number(),
+    name: v.string(),
+    created: v.boolean(),
+    // A person had archived it and the import was told to restore it.
+    wasArchived: v.optional(v.boolean()),
+    // JSON of ReceiptUndo.
+    undo: v.string(),
+    // Why it can't be taken back at all.
+    blocked: v.optional(v.string()),
+    state: v.union(v.literal("active"), v.literal("undone"), v.literal("kept")),
+    // The undo that last judged it, why it was kept, and the stream's version once archived.
+    undoId: v.optional(v.id("csvImportUndos")),
+    reason: v.optional(v.string()),
+    detail: v.optional(v.string()),
+    archivedVersion: v.optional(v.number()),
+  }).index("by_runId_and_state_and_rank", ["runId", "state", "rank"])
+    .index("by_runId_and_streamId", ["runId", "streamId"])
+    .index("by_orgId_and_streamId", ["orgId", "streamId"]),
+
+  csvImportUndos: defineTable({
+    orgId: v.id("organizations"),
+    // The background job the activity tray shows it as.
+    jobId: v.id("backgroundJobs"),
+    userId: v.id("users"),
+    runIds: v.array(v.id("csvImportRuns")),
+    state: v.union(v.literal("running"), v.literal("done"), v.literal("stopped")),
+    // The one worker that may write: a name each is given when it starts.
+    worker: v.string(),
+    // How many receipts were done when it started: one that adds none is stopped rather than replaced.
+    from: v.number(),
+    startedAt: v.number(),
+    // Set once what an earlier undo kept is up for this one again.
+    opened: v.optional(v.boolean()),
+    // Receipts, not records. No total when an earlier undo already took some.
+    total: v.optional(v.number()),
+    done: v.number(),
+    archived: v.record(v.string(), v.number()),
+    restored: v.record(v.string(), v.number()),
+    kept: v.number(),
+    error: v.optional(v.string()),
+  }).index("by_orgId_and_state", ["orgId", "state"]),
 
   employmentChecks: defineTable({
     orgId: v.id("organizations"), contactId: v.string(), at: v.number(),
