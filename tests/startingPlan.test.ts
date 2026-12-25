@@ -148,7 +148,7 @@ test("team signals use public pricing and each ATS API, with quotes; missing sta
 });
 
 test("session edits survive findings, cached visitors do not inherit answers, and claim applies the plan without confirmation", async () => {
-  const user = { _id: "u", orgId: "org" };
+  const user = { _id: "u", orgId: "org", role: "admin" };
   const loaded = loadConvex(["researchSessions.ts", "onboarding.ts"], {
     "moduleDefaults.ts": (r) => ({ ...r, applyStartingPlan: async () => {} }),
     "recipes.ts": (r) => ({ ...r, requireDecider: async () => user }),

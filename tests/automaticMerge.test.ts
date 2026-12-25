@@ -94,7 +94,8 @@ test("the notice limits the first run and the weekly limit counts only merges st
   await nightly.admit.handler({ db }, { orgId, startedAt: t + 1, plans: [pair], people: 100, skipped: 0, failed: 0, partial: false });
   assert.ok(state().notice!.after > Date.now() + 2 * 86_400_000);
   assert.equal(db.rows("notifications").length, 1);
-  const memberOrg = await modules["organizations.ts"].current.handler({ db }, {});
+  const auth = { getUserIdentity: async () => ({ subject: "rep", email: "rep@example.test", emailVerified: true }) };
+  const memberOrg = await modules["organizations.ts"].current.handler({ db, auth }, {});
   assert.ok(memberOrg && !("automaticMerges" in memberOrg));
   await scan(t + 2, { ...state(), notice: { ...state().notice, after: t } });
   assert.deepEqual(await admit(t + 2), [pair]);

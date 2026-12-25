@@ -22,6 +22,8 @@ const require = createRequire(import.meta.url);
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 const empty = () => null;
 const stubs: Record<string, unknown> = {
+  "../../../convex/_generated/api": { api },
+  "@/components/shell/viewer-snapshot": snapshotHooks,
   "@/components/integration-gate": { IntegrationGate: childrenOnly },
   "@/lib/authMode": { LOCAL_AUTH: false, CONVEX_AUTH: false },
   "@/components/convex-sign-in": { ConvexUserButton: empty },
@@ -189,7 +191,6 @@ test("the live shell isolates batched viewer and auth changes and delivers only 
     },
     "next/navigation": { usePathname: () => "/dashboard", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push: (url: string) => pushes.push(url) }) },
     "convex/react": { useConvex: () => activeClient, useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }) },
-    "../../../convex/_generated/api": { api },
     "./viewer-session": sessionHooks,
     "./viewer-snapshot": snapshotHooks,
     "./viewer-observer": { viewerObserver },

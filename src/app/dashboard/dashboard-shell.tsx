@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { UserButton } from "@clerk/nextjs";
+import { api } from "../../../convex/_generated/api";
+import { useOptionalQuery } from "@/lib/use-optional-query";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { ViewerGate } from "@/components/shell/viewer-gate";
 import { ChevronRight, LifeBuoy, Menu, PanelLeftClose, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -78,6 +81,21 @@ function ShellUserButton({ collapsed }: { collapsed?: boolean }) {
 function ShellOrgSwitcher({ collapsed }: { collapsed?: boolean }) {
   if (LOCAL_AUTH || CONVEX_AUTH) return <LocalOrgSwitcher collapsed={collapsed} />;
   return DEV_MODE ? <DevOrgSwitcher collapsed={collapsed} /> : <OrgSwitcher collapsed={collapsed} />;
+}
+
+function ResearchInvitation() {
+  const { mine } = useViewerSnapshot();
+  const org = useOptionalQuery(api.shell.organization);
+  const invitation = useOptionalQuery(api.researchSessions.myInvitation, org?.hasResearchInvitation && !mine.preview ? {} : "skip");
+  if (!invitation) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted px-4 py-2 text-sm print:hidden">
+      Your signup research is ready.
+      <Link className="font-medium underline underline-offset-4" prefetch={false} href={`/start/${encodeURIComponent(invitation.token)}/claim`}>
+        Choose a workspace for your buyer segments
+      </Link>
+    </div>
+  );
 }
 
 /** Hosted only: whoever runs a self-hosted install supports it. */
@@ -186,10 +204,11 @@ function SidebarNav({ collapsed }: { collapsed: boolean }) {
   );
 }
 
+const viewerMode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "dev" : "clerk";
+
 export function DashboardShell({ children }: { children: React.ReactNode }) {
-  const mode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "dev" : "clerk";
   return (
-    <ViewerGate mode={mode}>
+    <ViewerGate mode={viewerMode}>
       <CommandScope><RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></RecordInspection></CommandScope>
     </ViewerGate>
   );
@@ -349,6 +368,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         <main className="dashboard-ui relative outline-none mt-14 flex-1 overflow-y-auto bg-background md:mb-20 md:mt-0 print:m-0 print:overflow-visible" id="main" tabIndex={-1}>
           <WorkspaceTheme />
           <AccessPreviewBanner />
+          {viewerMode === "clerk" && !gate.locked && <ResearchInvitation />}
           {pathname !== "/dashboard/home" && <OvernightBanner />}
           {children}
         </main>
