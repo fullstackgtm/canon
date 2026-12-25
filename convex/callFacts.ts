@@ -78,7 +78,7 @@ export const context = internalQuery({
       summary: typeof metadata.summary === "string" ? metadata.summary : null,
       transcript: call.transcriptText,
       buyerText: thesisEnabled ? (await ctx.db.query("callTranscriptSegments").withIndex("by_callId", q => q.eq("callId", call._id)).take(2000)).filter(s => s.speakerRole === "customer").map(s => s.text).join("\n") : "",
-      deal: seen ? { id: seen._id, name: seen.name, stage: seen.stage ?? null, nextStep: seen.nextStep ?? null, closeDate: seen.closeDate || null } : null,
+      deal: seen ? { id: seen._id, name: seen.name, stage: seen.stage ?? null, nextStep: seen.nextStep ?? null, closeDate: seen.closeDate || null, isClosed: seen.isClosed } : null,
       contactIds,
       attendees: participants.flatMap((p) => (p.role === "attendee" && typeof p.email === "string" ? [{ email: p.email, name: typeof p.name === "string" ? p.name : null }] : [])),
       define: (await modelSettings(ctx, args.orgId, "calls.model")).define,
@@ -122,9 +122,9 @@ export const submit = internalMutation({
     // The contacts were matched through this person's scoped client when the meeting was logged.
     const result = await proposeConversationFacts(ctx, { ...args, kind: "call", title: call.title });
     const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
+    // `updatedAt` stays: being read is not a change to the call, and a deal's state hashes it (dealGaps.ts).
     await ctx.db.patch(call._id, {
       sourceMetadata: { ...metadata, callFacts: { patchPlanId: result.patchPlanId, proposed: result.proposed, rejected: result.rejected.length } },
-      updatedAt: Date.now(),
     });
     return { proposed: result.proposed, rejected: result.rejected.length };
   },
