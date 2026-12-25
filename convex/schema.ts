@@ -1447,6 +1447,8 @@ export default defineSchema({
     ),
     lastSyncError: v.optional(v.string()),
     lastSyncDealCount: v.optional(v.number()),
+    // How many of the workspace's own deals look like one this CRM has, as last counted (convex/dealTwins.ts).
+    dealTwins: v.optional(v.object({ count: v.number(), at: v.number() })),
     syncCursor: v.optional(v.string()),
     syncCursors: v.optional(
       v.object({
@@ -5474,13 +5476,13 @@ export default defineSchema({
     }),
   }).index("by_orgId", ["orgId"]),
 
-  // A merge of duplicate companies or people (CP15a, lib/canon/partyMerge.ts): its survivor, the records
-  // merged into it, and what undoing it needs. The ledger entries are the record; this is their undo.
+  // A merge of duplicate companies or people (CP15a, lib/canon/partyMerge.ts), or a deal joined with its CRM's
+  // (convex/dealTwins.ts, where both ids are streams): its survivor, the records merged into it, and what undoing it needs. The ledger entries are the record; this is their undo.
   recordMerges: defineTable({
     orgId: v.id("organizations"),
     /** Names the merge in the entries it wrote (`absorb`, `revert`) and in the picked values' source. */
     mergeId: v.string(),
-    object: v.union(v.literal("account"), v.literal("contact")),
+    object: v.union(v.literal("account"), v.literal("contact"), v.literal("deal")),
     survivorStream: v.id("canonEntities"),
     survivorId: v.string(),
     losers: v.array(v.object({ stream: v.id("canonEntities"), recordId: v.string(), title: v.string() })),
@@ -5500,11 +5502,11 @@ export default defineSchema({
     .index("by_orgId_and_survivorStream", ["orgId", "survivorStream"])
     .index("by_orgId_survivorStream_undoneAt", ["orgId", "survivorStream", "undoneAt"]),
 
-  // A pair of companies or people someone marked "not duplicates" (CP15b): the duplicates view never offers
+  // A pair of companies, people or deals someone marked "not duplicates" (CP15b): the duplicates view never offers
   // the pair again. `a` and `b` are record ids with a < b, so a pair has one row whichever order it was seen in.
   duplicateDismissals: defineTable({
     orgId: v.id("organizations"),
-    object: v.union(v.literal("account"), v.literal("contact")),
+    object: v.union(v.literal("account"), v.literal("contact"), v.literal("deal")),
     a: v.string(),
     b: v.string(),
     dismissedBy: v.id("users"),

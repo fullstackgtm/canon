@@ -206,6 +206,24 @@ const undoMerge: MethodDecl = {
   args: { type: "object", value: { mergeId: field({ type: "string" }, "The merge's id, from merge") } },
 };
 
+/** Deals a workspace had before it connected the CRM that has them too (dealTwins.ts). */
+const dealDuplicates: MethodDecl = {
+  ...duplicates, since: "2026-12-25",
+  description: "Deals that came from a file or were typed in (own), each with the deals a connected HubSpot or Salesforce brought that may be the same one (twins), why they look alike, and whether the match is clear. Until they are settled, totals can count them twice. canAct says whether you may merge and dismiss.",
+};
+const dismissDealTwins: MethodDecl = {
+  ...dismissDuplicates, since: "2026-12-25", ids: { min: 2, max: 2 },
+  label: "Say two deals are different",
+  description: "Mark the two deals named in ids, one of the workspace's own and one a CRM brought, as different. They are not offered again, whatever a later sync brings.",
+};
+const mergeCrmDeal: MethodDecl = {
+  ...writeOne, since: "2026-12-25", capability: "cleanup.run", risk: "dangerous",
+  access: { may: "edit", row: "visible", unlocked: "all", writes: { object: "deal", may: ["delete"] } },
+  label: "Join the CRM's copy of this deal",
+  description: "Make this deal, which came from a file or was typed in, and the CRM's copy named in loserIds one deal. This one stays with its notes, calls, tasks, people and next step, and follows the CRM from then on; a value changed here since it was added stays. duplicates lists the pairs. Answers the merge's mergeId, which undoMerge takes.",
+  args: { type: "object", value: { loserIds: field({ type: "array", value: { type: "ref", to: "deals" } }, "The CRM's copy: one deal") } },
+};
+
 /** The kinds of job a `job` method starts, each read by objects.job from the store it already writes. */
 export const JOB_KINDS = ["companyPeople", "dealState", "automationRun"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
@@ -295,7 +313,7 @@ export const CORE_METHODS = {
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. For lookups a person starts, workspaces with a connected Deepline account use Deepline first. A person who already has an email answers it without a lookup, unless an email to it failed: then it is looked up again and a hit replaces it."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
   },
-  deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities },
+  deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities, duplicates: dealDuplicates, dismissDuplicates: dismissDealTwins, merge: mergeCrmDeal, undoMerge: { ...undoMerge, since: "2026-12-25", access: mergeCrmDeal.access } },
   offering: { fillFromResearch, refreshFromWebsite },
   // An activity about a lead names it by its edge alone; activityTargets.logAs checks that the caller sees the lead.
   lead: { logActivity: logActivityOn("read"), activities },

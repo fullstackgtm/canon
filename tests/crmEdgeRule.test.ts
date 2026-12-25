@@ -245,6 +245,7 @@ const LINK_WRITERS: Record<string, "person" | "integration" | "writer" | "port">
   "convex/associations.ts": "person",
   "convex/accountHierarchy.ts": "person",
   "convex/dealCommittee.ts": "person",
+  "convex/dealTwins.ts": "person",
   "convex/csvImports.ts": "person",
   "convex/leadConversion.ts": "person",
   "convex/dealGaps.ts": "person",

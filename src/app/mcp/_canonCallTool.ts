@@ -56,6 +56,10 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "contact.merge": api.recordMerges.merge,
   "account.undoMerge": api.recordMerges.undo,
   "contact.undoMerge": api.recordMerges.undo,
+  "deal.duplicates": api.dealTwins.list,
+  "deal.dismissDuplicates": api.dealTwins.dismiss,
+  "deal.merge": api.dealTwins.join,
+  "deal.undoMerge": api.recordMerges.undo,
   "account.activities": api.activityTargets.forRecord,
   "contact.activities": api.activityTargets.forRecord,
   "deal.activities": api.activityTargets.forRecord,
@@ -76,7 +80,7 @@ export const COVERED_OBJECTS: Readonly<Record<string, readonly string[]>> = {
   "duplicates:dismiss": ["account", "contact"],
   "recordMerges:preview": ["account", "contact"],
   "recordMerges:merge": ["account", "contact"],
-  "recordMerges:undo": ["account", "contact"],
+  "recordMerges:undo": ["account", "contact", "deal"],
   "activityTargets:forRecord": [...ACTIVITY_TARGET_OBJECTS, CUSTOM],
 };
 

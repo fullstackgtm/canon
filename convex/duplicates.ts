@@ -88,7 +88,7 @@ const mayAct = (who: { role: string; capabilities?: readonly string[] }) => can(
 
 /** Store the pairs of a dismissed group. */
 export const record = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), object, ids: v.array(v.string()) },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), object: v.union(object, v.literal("deal")), ids: v.array(v.string()) },
   returns: v.null(),
   handler: async (ctx, a) => {
     for (const key of pairKeys(a.ids)) {

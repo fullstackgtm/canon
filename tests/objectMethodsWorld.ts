@@ -10,6 +10,8 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 export const ORG = "organizations:o";
 export const DEAL = "canonEntities:deal";
 export const OWNER = "users:owner";
+/** HubSpot's copy of the deal, once `crmTwin` has brought it. */
+export const TWIN = "canonEntities:twin";
 /**
  * A member: a built-in role, or a workspace role (based on rep) holding `capabilities`; `rules` are its role's record
  * rules, and `hides` the register ids their scoped client does not return.
@@ -88,7 +90,7 @@ function withListBatch<C extends SingleLists>(client: C) {
   return { ...client, listBatch: (ws: string, queries: ListBatchQuery[]) => Promise.all(queries.map((q) => q.kind === "register" ? client.listRegister(ws, q.object, q.body) : client.listObjects(ws, q.object, q.body))) };
 }
 
-const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "moduleActivities.ts", "addRecords.ts", "suppressions.ts", "populateActions.ts"], {
+const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "addRecords.ts", "suppressions.ts", "populateActions.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => signedIn.user?.orgId === orgId ? signedIn.user : null, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,
@@ -175,6 +177,12 @@ export function world(members: readonly Member[]) {
     async leadOf(owner: string) {
       this.as(owner);
       return (await run("api.objects.write", { object: "lead", values: { lastName: "Byron", company: "Analytical", ownerId: owner } })).streamId as string;
+    },
+    /** Connect HubSpot, which has the deal too, for `owner`. */
+    async crmTwin(owner: string) {
+      await db.insert("integrations", { orgId: ORG, provider: "hubspot", isActive: true });
+      await db.insert("deals", { _id: "deals:twin", orgId: ORG, name: "Atlas renewal", primaryRepId: owner, crmId: "9001", crmProvider: "hubspot", currency: "USD" });
+      await db.insert("canonEntities", { _id: TWIN, orgId: ORG, entityType: "opportunity", projectionTable: "deals", projectionId: "deals:twin" });
     },
     /** Run any Convex function as the signed-in member, by its name in the api: "dealLineItems.replace". */
     fn: (name: string, args: Record<string, unknown>) => run(`api.${name}`, args),

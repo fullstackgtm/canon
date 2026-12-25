@@ -448,6 +448,10 @@ runs on the record that survives, with `{"loserIds": [...], "picks": {...}}`
 as `previewMerge` shows them, and `undoMerge` on the same record with the
 `mergeId` its answer gave. Each answers when its change commits.
 
+A deal's `merge` joins a deal that came from a file or was typed in with the
+CRM's copy of it: `{"loserIds": [the copy]}`, no `picks`. `duplicates` on deals
+lists the pairs, and `dismissDuplicates` takes one pair.
+
 A lead's and a custom object's records take `logActivity` too, with the same
 arguments as a company's. Every one of them, and every company, person and deal,
 reads its activities with `activities`.

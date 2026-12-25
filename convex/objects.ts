@@ -1266,6 +1266,7 @@ const party = (call: Run) => call.object as Party;
  */
 type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | "account.findBuyersCheck" | "account.findBuyers" | `${Exclude<MethodObject, "offering">}.activities`
   | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
+  | `deal.${"duplicates" | "dismissDuplicates" | "merge" | "undoMerge"}`
   | "contact.setAutomaticMerges" | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
 const duplicates: Runner = async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.duplicates.list, { object: party(call) }) });
@@ -1400,6 +1401,19 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   "contact.merge": merge,
   "account.undoMerge": undoMerge,
   "contact.undoMerge": undoMerge,
+  "deal.duplicates": async (ctx) => ({ status: "done", value: await ctx.runAction(api.dealTwins.list, {}) }),
+  "deal.dismissDuplicates": async (ctx, call) => {
+    const [own, twin] = call.ids ?? [];
+    await ctx.runAction(api.dealTwins.dismiss, { pairs: [{ own, twin }] });
+    return { status: "applied" };
+  },
+  "deal.merge": async (ctx, call) => {
+    const id = recordOf(call), [twin, ...more] = call.args.loserIds as string[];
+    if (more.length) return { status: "invalid", id, errors: [{ field: "loserIds", message: "Name one deal: the CRM's copy of this one" }] };
+    const { joined: [done], failed } = await ctx.runAction(api.dealTwins.join, { pairs: [{ own: id, twin }] });
+    return done ? { status: "applied", id, value: { mergeId: done.mergeId, survivorId: id } } : { status: "invalid", id, errors: failed.map((f) => ({ message: f.reason })) };
+  },
+  "deal.undoMerge": undoMerge,
   "account.activities": activities,
   "contact.activities": activities,
   "deal.activities": activities,

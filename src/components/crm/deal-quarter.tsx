@@ -21,6 +21,7 @@ import { formatWholeDealAmount } from "@/lib/deal-money";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { useDealStages } from "./deal-stages";
 import { useDealNames, why } from "./deal-review";
+import { DealTwinsNotice } from "./deal-twins";
 
 /** Deals shown before "Show all". */
 const FIRST = 10;
@@ -31,7 +32,7 @@ const FIRST_NAMED = 5;
 export function DealQuarterAnswer({ onChange }: { /** The amounts changed: something beside the answer may want to read them again. */ onChange?: () => void }) {
   const { mine } = useViewerSnapshot();
   const names = useDealNames();
-  return mine.objects.deal?.read ? <Answer onChange={onChange} /> : <p className="text-sm text-muted-foreground">Your role does not see {names.pluralLabel.toLowerCase()}.</p>;
+  return mine.objects.deal?.read ? <><DealTwinsNotice className="mb-5 max-w-4xl" /><Answer onChange={onChange} /></> : <p className="text-sm text-muted-foreground">Your role does not see {names.pluralLabel.toLowerCase()}.</p>;
 }
 
 function Answer({ onChange }: { onChange?: () => void }) {

@@ -56,6 +56,7 @@ const STORES_FACTS: Record<string, string> = {
   "convex/devSeed.ts#seedDealProspectsDb": "the local stack's seed",
 };
 const INSERTS_FACTS: Record<string, string> = {
+  "convex/dealTwins.ts#settleFacts": "the mirror of the folds a deal's join or its undo puts back whole, through save's revert",
   "convex/lib/canon/ledger.ts#ingestObservations": "a source's values for a record with no stream yet, and agent proposals",
   "convex/lib/canon/streamLedger.ts#mirrorAppended": "the mirror of an entry save appended",
 };

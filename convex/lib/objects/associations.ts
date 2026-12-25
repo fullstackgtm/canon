@@ -181,7 +181,7 @@ export type TouchedEdge = {
 };
 
 export type RepointInput = {
-  object: "account" | "contact";
+  object: "account" | "contact" | "deal";
   survivorId: string;
   loserIds: readonly string[];
   /** Contacts whose company nobody has worked yet, with the company the register lists: seeded as their first edge first. */
@@ -228,7 +228,9 @@ export async function checkRepointSize(store: EdgeStore, org: string, m: Repoint
   };
   if (m.object === "contact") await countCompanies(m.survivorId);
   for (const id of m.loserIds) {
-    if (m.object === "account") {
+    if (m.object === "deal") {
+      singles += active(await store.edgesFrom(org, DEAL_CONTACT, id, limit)).length;
+    } else if (m.object === "account") {
       pairs += active(await store.edgesTo(org, ACCOUNT_PARENT, id, limit)).length;
       singles += active(await store.edgesFrom(org, ACCOUNT_PARENT, id, limit)).length;
     } else {
@@ -251,7 +253,8 @@ export async function checkRepointSize(store: EdgeStore, org: string, m: Repoint
  * needs no compensating edges and cannot reverse later edits. The loser's parent becomes
  * the survivor's when it has none; the loser's child companies move under the survivor. For people: each of
  * the loser's companies is the survivor's too, primary only when the survivor has none. Activities about a
- * loser are about the survivor too. A loser's own edges stay: reads hide edges whose other end is deleted,
+ * loser are about the survivor too. For deals: the loser's people are on the survivor too, in the role they had unless
+ * someone there holds it already. A loser's own edges stay: reads hide edges whose other end is deleted,
  * and undoing the merge shows them again. Returns every edge stream it wrote, with its state before.
  */
 export async function repointEdges(store: EdgeStore, ctx: EdgeContext, m: RepointInput): Promise<TouchedEdge[]> {
@@ -482,6 +485,25 @@ class EdgeWriter {
           await this.write({ op: "delete", streamId: child.streamId }, this.carried(await this.linkOwner(child)));
           // Moving the child from the survivor to this duplicate once removed its link here. It still needs a parent.
           await this.copyLink(child, child.fromId, s, false, false);
+        }
+      }
+    } else if (m.object === "deal") {
+      for (const loser of m.loserIds) {
+        for (const e of this.active(await this.store.edgesFrom(this.ctx.orgId, DEAL_CONTACT, loser, EDGES_PER_RECORD_MAX + 1))) {
+          const ours = this.active(await this.store.edgesFrom(this.ctx.orgId, DEAL_CONTACT, s, EDGES_PER_RECORD_MAX + 1));
+          const taken = DEAL_SINGLE_ROLES.has(e.label as DealRole) && ours.some((x) => x.label === e.label && x.toId !== e.toId);
+          if (!taken) await this.copyLink(e, s, e.toId);
+          else {
+            const there = await this.store.findEdge(this.ctx.orgId, DEAL_CONTACT, s, e.toId);
+            const link = this.carried(await this.linkOwner(e));
+            const values = { label: "involved" satisfies DealRole, reason: null };
+            if (!there) await this.write({ op: "create", values: { association: DEAL_CONTACT, fromId: s, toId: e.toId, ...values } }, link);
+            // Taken off by an undone merge, they come back, in no role another person has since.
+            else if (!there.active) {
+              const back = await this.ensure(DEAL_CONTACT, s, e.toId, false, link, there);
+              if (back.active && back.label !== values.label) await this.write({ op: "update", streamId: back.streamId, values }, link);
+            }
+          }
         }
       }
     } else {

@@ -14,7 +14,9 @@ import { action, internalMutation, internalQuery, query, type ActionCtx, type Mu
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
-import { accessFor, sightJudge } from "./permissions";
+import { accessFor, dealVisible, sightJudge } from "./permissions";
+import { dealOfStream } from "./dealCommittee";
+import { joinRefusal, split } from "./dealTwins";
 import { visibleIds } from "./lib/scopedRecordClient";
 import { FACTS_PER_ATTRIBUTE, dealDef, dealEntity, dealStores, identitySeed, partyStores } from "./canon";
 import { edgeStore, settleAfterCommit } from "./associations";
@@ -43,6 +45,8 @@ import type { AccountRow, ContactRow } from "./lib/recordContract";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 
 const object = v.union(v.literal("account"), v.literal("contact"));
+/** What a merge here may be of: a deal joined with its CRM's too (dealTwins.ts), undone from the same place. */
+const mergedObject = v.union(object, v.literal("deal"));
 type PartyObject = "account" | "contact";
 /** People checked for visibility per losing company. */
 const PEOPLE_PER_COMPANY = 200;
@@ -169,7 +173,7 @@ async function moveDealCompany(
   return factId;
 }
 
-async function dismissed(ctx: QueryCtx, orgId: Id<"organizations">, object: PartyObject, left: string, right: string) {
+async function dismissed(ctx: QueryCtx, orgId: Id<"organizations">, object: Doc<"recordMerges">["object"], left: string, right: string) {
   const [a, b] = [left, right].sort();
   return ctx.db.query("duplicateDismissals").withIndex("by_orgId_object_pair", (q) =>
     q.eq("orgId", orgId).eq("object", object).eq("a", a).eq("b", b)).unique();
@@ -304,7 +308,7 @@ export const survivorOf = internalQuery({
 /** Undo a merge in one transaction. Names the fields, links and work that could not be put back. */
 export const revert = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), mergeId: v.string() },
-  returns: v.object({ kept: v.array(v.string()), object }),
+  returns: v.object({ kept: v.array(v.string()), object: mergedObject }),
   handler: async (ctx, a) => asMergeError(async () => {
     const merge = await mergeOf(ctx, a.orgId, a.mergeId);
     if (!merge) throw new MergeError("Merge not found");
@@ -312,20 +316,10 @@ export const revert = internalMutation({
     // Its survivor merged into another record since: that merge comes off first, or this one would restore records
     // around a survivor that is itself gone.
     if ((await ctx.db.get(merge.survivorStream))?.mergedInto) throw new MergeError(`${merge.survivorId} was merged into another record since; undo that merge first`);
-    const undo = JSON.parse(merge.undo) as StoredUndo;
-    const enrollment = undo.enrollment && await moveEnrollment(ctx, a.orgId, a.userId, [merge.survivorId], undo.enrollment.contactId, undo.enrollment);
-    const { kept } = await unmergeParties(mergeStores(ctx, a.orgId, merge), { orgId: a.orgId, userId: a.userId, now: Date.now(), mergeId: a.mergeId, undo });
-    if (undo.enrollment && (!enrollment || enrollment.keptPaused)) {
-      kept.push(`enrollment:${undo.enrollment.id}`);
-    }
-    for (const step of undo.steps ?? []) {
-      const row = await ctx.db.get(step.id);
-      if (row?.orgId === a.orgId && row.contactId === merge.survivorId && row.state === "planned" && row.queuedAt === undefined) {
-        await ctx.db.patch(step.id, { contactId: step.contactId });
-      } else kept.push(`step:${step.id}`);
-    }
+    const kept = merge.object === "deal" ? await split(ctx, merge, a.userId) : await unmerge(ctx, merge, a.userId);
     const ids = [merge.survivorId, ...merge.losers.map((l) => l.recordId)].sort();
-    for (const [i, left] of ids.entries()) for (const right of ids.slice(i + 1)) {
+    // Two deals again count twice again, so they are back to settle: joined another way, or said to be different (dealTwins.ts).
+    if (merge.object !== "deal") for (const [i, left] of ids.entries()) for (const right of ids.slice(i + 1)) {
       if (!await dismissed(ctx, a.orgId, merge.object, left, right)) {
         await ctx.db.insert("duplicateDismissals", { orgId: a.orgId, object: merge.object, a: left, b: right, dismissedBy: a.userId, dismissedAt: Date.now() });
       }
@@ -334,6 +328,23 @@ export const revert = internalMutation({
     return { kept, object: merge.object };
   }),
 });
+
+/** Undo a merge of companies or people, with the outreach and deal steps it moved. Names what could not be put back. */
+async function unmerge(ctx: MutationCtx, merge: Doc<"recordMerges">, userId: Id<"users">): Promise<string[]> {
+  const undo = JSON.parse(merge.undo) as StoredUndo;
+  const enrollment = undo.enrollment && await moveEnrollment(ctx, merge.orgId, userId, [merge.survivorId], undo.enrollment.contactId, undo.enrollment);
+  const { kept } = await unmergeParties(mergeStores(ctx, merge.orgId, merge), { orgId: merge.orgId, userId: userId, now: Date.now(), mergeId: merge.mergeId, undo });
+  if (undo.enrollment && (!enrollment || enrollment.keptPaused)) {
+    kept.push(`enrollment:${undo.enrollment.id}`);
+  }
+  for (const step of undo.steps ?? []) {
+    const row = await ctx.db.get(step.id);
+    if (row?.orgId === merge.orgId && row.contactId === merge.survivorId && row.state === "planned" && row.queuedAt === undefined) {
+      await ctx.db.patch(step.id, { contactId: step.contactId });
+    } else kept.push(`step:${step.id}`);
+  }
+  return kept;
+}
 
 /** Whether a member (with the capabilities of a workspace role, lib.ts withRole) holds cleanup.run. */
 const mayMerge = (who: { role: string; capabilities?: readonly string[] }) => can(who, "cleanup.run");
@@ -492,12 +503,16 @@ export async function mergeAs(
   return { mergeId, survivorId: a.survivorId };
 }
 
-async function undoTarget(ctx: ActionCtx, caller: ActionCaller, mergeId: string): Promise<{ object: PartyObject; survivorId: string }> {
+async function undoTarget(ctx: ActionCtx, caller: ActionCaller, mergeId: string): Promise<{ object: Doc<"recordMerges">["object"]; survivorId: string }> {
   if (!mayMerge(caller)) throw new ConvexError("Only admins and managers can undo a merge");
   if (caller.access.preview) throw new ConvexError(`You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview`);
   // Undo restores the losers: only a merge whose survivor the caller sees (CP14).
   const merge = await ctx.runQuery(internal.recordMerges.survivorOf, { orgId: caller.orgId as Id<"organizations">, mergeId });
-  if (!merge || !(await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId)) throw new ConvexError("Merge not found");
+  const sees = merge && (merge.object === "deal" ? await ctx.runQuery(internal.dealTwins.seen, { ids: [merge.survivorId] })
+    : (await visibleIds(callerClient(ctx, caller), caller.orgId, merge.object, [merge.survivorId])).has(merge.survivorId));
+  if (!merge || !sees) throw new ConvexError("Merge not found");
+  const refusal = merge.object === "deal" && joinRefusal(caller, caller.access);
+  if (refusal) throw new ConvexError(refusal);
   if (merge.undone) throw new ConvexError("This merge was already undone");
   return { object: merge.object, survivorId: merge.survivorId };
 }
@@ -505,11 +520,11 @@ async function undoTarget(ctx: ActionCtx, caller: ActionCaller, mergeId: string)
 /** Resolve an undo for approval with the same scoped record-service visibility as execution. */
 export const prepareUndo = action({
   args: { mergeId: v.string(), id: v.optional(v.string()) },
-  returns: v.object({ object, survivorId: v.string() }),
-  handler: async (ctx, { mergeId, id }): Promise<{ object: PartyObject; survivorId: string }> => {
+  returns: v.object({ object: mergedObject, survivorId: v.string() }),
+  handler: async (ctx, { mergeId, id }): Promise<{ object: Doc<"recordMerges">["object"]; survivorId: string }> => {
     const target = await undoTarget(ctx, await requireCaller(ctx), mergeId);
-    if (id !== undefined && id.trim() !== target.survivorId &&
-      await ctx.runQuery(internal.objects.resolvePartyTarget, { object: target.object, id: id.trim() }) !== target.survivorId) throw new ConvexError("Merge not found");
+    if (id !== undefined && id.trim() !== target.survivorId && (target.object === "deal" ||
+      await ctx.runQuery(internal.objects.resolvePartyTarget, { object: target.object, id: id.trim() }) !== target.survivorId)) throw new ConvexError("Merge not found");
     return target;
   },
 });
@@ -528,6 +543,7 @@ export const undo = action({
 export async function undoAs(ctx: ActionCtx, caller: ActionCaller, mergeId: string, opts: { settle?: boolean } = {}): Promise<{ kept: string[] }> {
   const merge = await undoTarget(ctx, caller, mergeId);
   const out = await ctx.runMutation(internal.recordMerges.revert, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, mergeId });
+  if (merge.object === "deal") await ctx.scheduler.runAfter(0, internal.dealTwins.count, { orgId: caller.orgId as Id<"organizations"> });
   if (opts.settle) await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
   return { kept: out.kept.filter((field) => !hiddenFields(caller.access, merge.object).includes(field)) };
 }
@@ -541,10 +557,12 @@ export const get = query({
     if (!user || !merge) return null;
     // A merge names its losers: only for a caller whose role sees the survivor without an action (CP14). Unused by the
     // app; a role that sees only some companies or people reads it as missing.
-    if (!sightJudge(ctx, [await accessFor(ctx, user)]).record(merge.object, merge.survivorId)) return null;
+    const access = await accessFor(ctx, user);
+    const deal = merge.object === "deal" ? await dealOfStream(ctx, user.orgId, merge.survivorId) : null;
+    if (merge.object === "deal" ? !deal || !dealVisible(access, deal) : !sightJudge(ctx, [access]).record(merge.object, merge.survivorId)) return null;
     return {
       object: merge.object, survivorId: merge.survivorId, losers: merge.losers.map((l) => ({ recordId: l.recordId, title: l.title })),
-      mergedAt: merge.mergedAt, automatic: merge.automatic && { rule: merge.automatic.rule }, undoneAt: merge.undoneAt ?? null, mayUndo: mayMerge(user),
+      mergedAt: merge.mergedAt, automatic: merge.automatic && { rule: merge.automatic.rule }, undoneAt: merge.undoneAt ?? null, mayUndo: merge.object === "deal" ? !joinRefusal(user, access) : mayMerge(user),
     };
   },
 });

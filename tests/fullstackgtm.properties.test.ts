@@ -49,7 +49,9 @@ import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
 import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
-import { fold, type LedgerEntry } from "../convex/lib/objects/fold.ts";
+import { crmSays, joinFields, splitFields } from "../convex/lib/canon/dealJoin.ts";
+import { groupFields, groupOf, isPersonFact, winningFact, type FieldClaim } from "../convex/lib/canon/personHold.ts";
+import { fold, type Fact, type FieldFold, type LedgerEntry } from "../convex/lib/objects/fold.ts";
 import { recordPool } from "../convex/lib/research/recordPool.ts";
 
 const settings = { profile: "ci", testCases: Number(process.env.CANONCRM_HEGEL_CASES ?? 150), seed: 42 };
@@ -1446,6 +1448,60 @@ test("A research run saves each record once, and its place moves only past pages
       assert.equal(passed, pages.length);
     } else if (outcome === "a record broke" && !over) assert.equal(saved.length, worked.length - 1);
     else assert.ok(over);
+  }, settings);
+});
+
+test("a deal joined with its CRM's copy keeps every person's edit and every value, follows the CRM, and splits back as it was", () => {
+  const def = resolveObjectDef(STANDARD_OBJECTS.deal);
+  const crm = { provider: "hubspot" as const, ref: "hubspot:1" };
+  const values: Record<string, readonly (string | number | boolean)[]> = {
+    name: ["A", "B", "C"], nextStep: ["call", "send"], amount: [1, 2, 3], currency: ["USD", "EUR"], stage: ["new", "late"], isClosed: [true, false],
+  };
+  const CREATED = 10;
+  hegel.test((tc) => {
+    let made = 0;
+    const fact = (fieldId: string, sourceKind: "import" | "user" | "hubspot", at: number, empties: boolean, by = "user:u"): Fact => ({
+      factId: `f${made++}`, fieldId: fieldId as Fact["fieldId"], sourceKind, sourceRef: sourceKind === "user" ? by : sourceKind === "hubspot" ? crm.ref : "import:row",
+      value: empties && tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) === 0 ? null : tc.draw(gs.sampledFrom([...values[fieldId]])), observedAt: at, confidence: 1,
+    });
+    const when = () => tc.draw(gs.integers({ minValue: CREATED, maxValue: 20 }));
+    const side = (kind: "import" | "hubspot") => Object.fromEntries(Object.keys(values).flatMap((f): Array<[string, FieldFold]> => {
+      const has = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
+      const candidates = [...(has & 1 ? [fact(f, kind, when(), kind === "hubspot")] : []), ...(has & 2 ? [fact(f, "user", when(), false, kind === "import" ? tc.draw(gs.sampledFrom(["user:u", "automation:r", "intake:m"])) : undefined)] : [])];
+      return candidates.length ? [[f, { candidates, pending: [], observed: candidates.filter((c) => c.sourceKind === "hubspot").map((c) => ({ sourceKind: c.sourceKind, sourceRef: c.sourceRef, value: c.value })) }]] : [];
+    }));
+    const own = { streamId: "own", createdAt: CREATED, fields: side("import") }, twin = { streamId: "twin", createdAt: CREATED, fields: side("hubspot") };
+    const shown = (fields: Record<string, FieldFold>, f: string) => winningFact(fields[f]?.candidates ?? [])?.value ?? null;
+    const edited = (fields: Record<string, FieldFold>, group: string) => Math.max(-1, ...groupFields("deal", group).flatMap((f) => { const w = winningFact(fields[f]?.candidates ?? []); return w && isPersonFact(w) ? [w.observedAt] : []; }));
+    // What a person typed while adding the deal is where it started, not an edit.
+    const typed = (group: string) => groupFields("deal", group).every((f) => (own.fields[f]?.candidates ?? []).every((c) => !isPersonFact(c) || c.observedAt <= CREATED));
+
+    const { fields: joined, says } = joinFields(def, own, twin, [], crm);
+    const now: Record<string, FieldFold> = { ...own.fields, ...Object.fromEntries(joined.map((j) => [j.fieldId, j.after])) };
+    const said = crmSays(twin.fields, [], crm);
+    for (const f of Object.keys(values)) {
+      const group = groupOf("deal", f), mine = typed(group) ? -1 : edited(own.fields, group), theirs = edited(twin.fields, group);
+      if (mine >= 0 && mine >= theirs) assert.equal(shown(now, f), shown(own.fields, f), `${f}: a person's edit stays`);
+      else if (theirs < 0) {
+        if (shown(own.fields, f) !== null) assert.notEqual(shown(now, f), null, `${f}: no value is lost`);
+        if (edited(own.fields, group) < 0 && said.get(group) != null && said.get(f) != null) assert.equal(shown(now, f), said.get(f), `${f}: the CRM is followed`);
+      }
+      // What the CRM says is on the joined deal already, so the next sync that says the same writes nothing.
+      const known = crmSays(now, Object.entries(says).map(([field, v]) => ({ id: field, recordId: "own", field, provider: crm.provider, ref: crm.ref, value: v[field] ?? null, values: v, seenAt: 0 })) as FieldClaim[], crm);
+      if (said.has(f) && !(mine >= 0 && mine >= theirs)) assert.equal(known.get(f) ?? null, said.get(f) ?? null, `${f}: a sync brings no news`);
+    }
+
+    // Someone goes on working on it, and it is taken apart: that edit stays on the deal they edited, all else is as it was.
+    const late = tc.draw(gs.sampledFrom([null, ...Object.keys(values)]));
+    if (late) {
+      const edit = fact(late, "user", 30, false);
+      now[late] = { ...(now[late] ?? { pending: [], observed: [] }), candidates: [edit, ...(now[late]?.candidates ?? []).filter((c) => c.sourceKind !== "user")] };
+    }
+    const back = splitFields(def, { streamId: "own", fields: now }, joined, twin, [], crm, "undo");
+    const after = { ...now, ...Object.fromEntries(back.own.map((r) => [r.fieldId, r.fold!])) };
+    for (const f of Object.keys(values)) assert.equal(shown(after, f), f === late ? shown(now, f) : shown(own.fields, f), `${f} after the undo`);
+    assert.ok(Object.values(after).every((x) => x.candidates.every((c) => c.sourceKind !== "hubspot")), "nothing of the CRM's stays");
+    assert.deepEqual([back.twin, back.says], [[], {}], "the CRM's deal is as it was");
   }, settings);
 });
 
