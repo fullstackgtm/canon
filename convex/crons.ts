@@ -11,6 +11,9 @@ crons.cron("find verified emails for ICP buyers", "0 0 * * *", internal.nightlyE
 
 crons.interval("recover stalled event turns", { minutes: 5 }, internal.agentTurns.sweepStale, {});
 // Deal page edits on /operatortools (convex/lib/pageEditsDashboard.ts); a refusal or error also refreshes it at once.
+// Workspaces made before orgKeys existed get theirs on the first run, at deploy. It stays: a self-hosted install may skip
+// any number of releases, so no release can count on an earlier one having run it.
+crons.interval("give each workspace its key", { hours: 24 }, internal.orgKeys.backfill, {});
 crons.interval("seed default modules", { hours: 1 }, internal.moduleDefaults.sweep, {});
 // Audiences move into a module: copy each workspace's audiences into it wherever it is on (convex/audienceImport.ts).
 crons.interval("copy audiences into their module", { minutes: 15 }, internal.audienceImport.sweep, {});
