@@ -11,8 +11,9 @@ export type SectionOf<K extends PageComponent> = Extract<PageSection, { componen
 /**
  * How each kernel component of a page draws its section. `held` is the section it holds, already drawn, to place
  * inside it (HOLDS); `within` is the component holding this one, when one does; `stage` is the stage the page shows.
+ * `loading`: the page is drawn again once its play loads, so a form drawn now would lose what it holds.
  */
-export type Inner = { held?: ReactNode; within?: PageComponent; stage?: DealStage | null };
+export type Inner = { held?: ReactNode; within?: PageComponent; stage?: DealStage | null; loading?: boolean };
 export type Renderers<C extends PageComponent = ComponentOf<"deal">> = { [K in C]: (section: SectionOf<K>, inner: Inner) => ReactNode };
 
 type Entry = { section: PageSection; held: PageSection | null };

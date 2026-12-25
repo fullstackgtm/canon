@@ -32,7 +32,7 @@ import {
 
 const LABELS: Record<ScreenId, string> = {
   ...CARD_LABELS,
-  waitlist: "Your next step",
+  waitlist: "Your first email",
 };
 const DESCRIPTIONS: Record<ScreenId, string> = {
   offer: "What your website says you sell, in your own words.",
@@ -41,7 +41,7 @@ const DESCRIPTIONS: Record<ScreenId, string> = {
   team: "Review the public findings and adjust your CRM or seller count.",
   plan: "A point of view on positioning, with the quotes behind it.",
   waitlist:
-    "Canon opens by invitation. Join the waitlist and we’ll open your workspace with this research.",
+    "Choose a buyer and write an email. Join the waitlist to save your research.",
 };
 
 /** Small screens and short desktop windows show fewer items per stage instead of scrolling. */
@@ -89,6 +89,7 @@ function SessionProgress({ token }: { token: string }) {
   );
   const compact = useCompact();
   const screen = flow.screen;
+  const [message, setMessage] = useState({ role: "", body: "" });
   const [requestedDraft, setDraftIndex] = useState(0);
   const draftIndex = availableDraft(
     requestedDraft,
@@ -118,10 +119,13 @@ function SessionProgress({ token }: { token: string }) {
       ? company.brand.color
       : "var(--primary)";
   const shown = screen === "waitlist" || flow.revealed.includes(screen);
+  const checkingPlan = !failed && !flow.revealed.includes("plan");
   const activity = failed
     ? "Research stopped. Earlier findings stay here."
     : !shown
-      ? narration(screen, flow.elapsed)
+      ? screen === "plan"
+        ? "Checking positioning and email sources."
+        : narration(screen, flow.elapsed)
       : (flow.events.at(-1)?.text ?? "Starting research.");
 
   if (session === null)
@@ -195,20 +199,20 @@ function SessionProgress({ token }: { token: string }) {
                 <li
                   key={id}
                   data-state={
-                    id === screen ? "now" : flow.available.includes(id) ? "done" : "next"
+                    id === screen ? "now" : (id === "waitlist" ? flow.available.includes(id) : flow.revealed.includes(id)) ? "done" : "next"
                   }
                 >
                   <button
                     type="button"
                     disabled={!flow.available.includes(id)}
-                    aria-label={`${index + 1}. ${LABELS[id]}`}
+                    aria-label={`${index + 1}. ${LABELS[id]}${id === "plan" && checkingPlan ? " (checking sources)" : ""}`}
                     aria-current={screen === id ? "step" : undefined}
                     onClick={() => flow.navigate(id)}
                   >
                     <span className="research-step-mark" aria-hidden>
                       {id !== "waitlist" && flow.revealed.includes(id) ? <Check size={13} /> : index + 1}
                     </span>
-                    <span className="research-step-label">{LABELS[id]}</span>
+                    <span className="research-step-label">{LABELS[id]}{id === "plan" && checkingPlan && " · Checking sources"}</span>
                   </button>
                 </li>
               ))}
@@ -224,7 +228,9 @@ function SessionProgress({ token }: { token: string }) {
                   ? "Your invitation is ready."
                   : screen === "waitlist" && session?.waitlisted
                     ? "Your research is saved."
-                    : DESCRIPTIONS[screen]}
+                    : screen === "offer" && !shown && !failed
+                      ? "We’re reading your site. You can review other findings as they arrive."
+                      : DESCRIPTIONS[screen]}
               </p>
             </header>
             <div
@@ -280,10 +286,10 @@ function SessionProgress({ token }: { token: string }) {
                       ease: "easeOut",
                     }}
                   >
-                    {!shown && !failed && (
+                    {!shown && !failed && screen !== "plan" && (
                       <PendingStage screen={screen} waiting={flow.elapsed >= 30000} />
                     )}
-                    {shown && session && (
+                    {(shown || screen === "plan") && session && (
                       <>
                         {screen === "offer" && (
                           <CompanyStage session={session} reduced={flow.reduced} compact={compact} />
@@ -310,6 +316,8 @@ function SessionProgress({ token }: { token: string }) {
                               reduced={flow.reduced}
                               selected={draftIndex}
                               onSelect={selectDraft}
+                              message={message}
+                              onMessage={setMessage}
                             />
                             <Recap session={session} />
                           </>
@@ -363,7 +371,7 @@ function SessionProgress({ token }: { token: string }) {
                     onClick={() => flow.move("ArrowRight")}
                     aria-label="Next stage"
                   >
-                    <span>Next</span>
+                    <span>{flow.available[selected + 1] === "waitlist" ? "Start email" : "Next"}</span>
                     <ChevronRight size={16} aria-hidden />
                   </button>
                 )}
@@ -373,7 +381,7 @@ function SessionProgress({ token }: { token: string }) {
         </div>
         <p className="sr-only" aria-live="polite" aria-atomic="true">
           {screen === "waitlist"
-            ? "Your next step."
+            ? "Your first email."
             : `${LABELS[screen]}. ${shown ? "Findings are ready." : failed ? "Research stopped." : "Research in progress."}`}
         </p>
       </main>

@@ -21,9 +21,19 @@ export type ResearchEvent = { at: number; kind: string; text: string };
 export const SCREENS = [...CARD_IDS, "waitlist"] as const;
 export type ScreenId = (typeof SCREENS)[number];
 
-export function availableScreens(ready: readonly CardId[]): ScreenId[] {
+export function availableScreens(
+  ready: readonly CardId[],
+  failed = false,
+): ScreenId[] {
   return ready.length
-    ? [...CARD_IDS.filter((id) => ready.includes(id)), "waitlist"]
+    ? [
+        ...CARD_IDS.filter(
+          (id) =>
+            ready.includes(id) ||
+            (!failed && (id === "offer" || id === "plan")),
+        ),
+        "waitlist",
+      ]
     : [];
 }
 

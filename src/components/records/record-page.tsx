@@ -19,10 +19,10 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { FIELD_EDITOR, InlineField, type CellValue, type FieldDescription, type ObjectDescription, type TeamMember } from "./fields";
-import { DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
+import { DealFollowUp, DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
 import { DealPlay, NO_PLAY, type RecordRenderers } from "@/components/crm/deal-play";
-import { DEAL_FRAME, DEFAULT_DEAL_PAGE, groupFields, isFieldsSection, offered, sectionActions, type PageSection, type PageSpec } from "../../../recipes";
-import { PageSections } from "./page-sections";
+import { DEAL_FRAME, DEFAULT_DEAL_PAGE, groupFields, isFieldsSection, offered, sectionActions, shows, type PageSection, type PageSpec } from "../../../recipes";
+import { PageSections, type Inner } from "./page-sections";
 import { ConvertLeadDialog } from "./convert-lead";
 import { saveOf, saveProblem } from "./list-view";
 import { LookupField } from "./lookup-field";
@@ -237,7 +237,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     );
   };
   const version = <p className="record-meta">Version {record.version}</p>;
-  const timeline = object === "deal" ? <DealTimeline dealId={id} companyId={typeof record.values.companyId === "string" ? record.values.companyId : null} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} />
+  const dealCompanyId = object === "deal" && typeof record.values.companyId === "string" ? record.values.companyId : null;
+  const timeline = object === "deal" ? <DealTimeline dealId={id} companyId={dealCompanyId} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} />
     : object === "lead" ? <LeadTimeline leadId={id} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} /> : null;
   const history = <History streamId={streamId} fields={fields} team={[...(team ?? []), ...(splitTeam ?? [])]} />;
   const related = object === "deal" ? <DealRelations streamId={streamId} /> : null;
@@ -269,12 +270,14 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     </details>
   ) : body;
   const context = { canEdit: writable, canDelete: canArchive, deleted };
+  const followUp = (stage: Inner["stage"]) => object === "deal" && active && <div className="mb-6 empty:hidden"><DealFollowUp key={id} dealId={id} companyId={dealCompanyId} sections={page.filter((s) => shows(s, stage ?? null))} context={context} /></div>;
   const recordSections: Omit<RecordRenderers, keyof typeof import("../../../recipes/blocks").RECORD_PROPS> = {
     ...dataRenderers({ id, values: record.values }, desc.fields, "deal", { canEdit: writable, deleted, stage: typeof record.values.stage === "string" ? record.values.stage : "in" }),
     // A deal's header offers the archive and restore its recipe lists, in its order.
-    header: (section, { stage }) => <>
+    header: (section, { stage, loading }) => <>
       {header(sectionActions(section).flatMap((a) => offered([a], "header", [a.runs], { canEdit: writable, canDelete: canArchive, deleted, ...(stage ? { stage } : {}) }, {}, "deal").map((o) =>
         a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
+      {!loading && followUp(stage)}
       {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
       {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={() => {}} /></div>}
     </>,
@@ -333,6 +336,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       {object === "lead" && (
         <ConvertLeadDialog leadId={id} open={converting} onClose={() => setConverting(false)} onConverted={() => inDialog?.onSaved([])} />
       )}
+      {!page.some((s) => s.component === "header") && followUp(null)}
       {shape.provider(<RecordBlocks
         data={{ object, id, title: record.title, values: { ...record.values, ...computed }, desc, version: record.version, team, splitTeam,
           ...(object === "deal" && typeof record.values.companyId === "string" ? { companyId: record.values.companyId } : {}) }}

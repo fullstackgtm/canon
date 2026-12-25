@@ -3,9 +3,10 @@
 import { IntegrationGate } from "@/components/integration-gate";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { RecordLink } from "@/components/records/record-context";
+import { RecordLink, useRecordDraft, useRecordsSaved } from "@/components/records/record-context";
 import { waitForList } from "@/components/records/list-operations";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
 import Link from "next/link";
 import { useQuery } from "convex/react";
@@ -20,7 +21,9 @@ import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem }
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
 import { RecordConversations } from "./conversations";
-import { offered, type Context, type PageAction } from "../../../recipes";
+import { offered, type Context, type PageAction, type PageSpec } from "../../../recipes";
+import { activityComposerOffers } from "../../../recipes/recordActivity";
+import { localDay } from "@/lib/my-tasks";
 import { Button } from "@/components/ui/button";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useDeadlinePassed } from "@/lib/use-deadline";
@@ -249,17 +252,17 @@ function ActivityLine({ item, title, detail, userName }: { item: Activity; title
 
 const CATCH_UP_MS = 10_000;
 
-/** A record's activities. After a save, re-read until the projection shows it, or show what there is after CATCH_UP_MS. */
+/** A record's activities. After an activity is saved anywhere on the page, re-read until the projection shows it, or show what there is after CATCH_UP_MS. */
 export function useActivities({ object, id }: { object: string; id: string }) {
   const session = useViewerSession();
   const [activities, setActivities] = useState<Activity[] | undefined>(undefined);
   const [moduleActivityUnavailable, setModuleActivityUnavailable] = useState(false);
-  const refresh = useCallback(async (save?: Save) => {
+  const refresh = useCallback(async (saves?: readonly Save[]) => {
     await session.run(async (client) => {
       const started = Date.now();
       for (;;) {
         const page = await client.action(api.activityTargets.forRecord, { object, id });
-        if (!save || projectedPast(page.projectedThrough, [save]) || Date.now() - started > CATCH_UP_MS) return page;
+        if (!saves?.length || projectedPast(page.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return page;
         await waitForList(client, 500);
       }
     }, (page) => {
@@ -273,14 +276,16 @@ export function useActivities({ object, id }: { object: string; id: string }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  return { activities, refresh, moduleActivityUnavailable };
+  // Every composer's save, and a task changed in its own dialog. Saves that name only other objects are skipped.
+  useRecordsSaved((saves) => void refresh(saves), { object: "task" });
+  return { activities, moduleActivityUnavailable };
 }
 
 /** How a record page names each kind of activity it logs, or null when the page logs none. */
 type LogLabel = ((kind: ActivityObject) => string) | null;
 
 /** The account's field changes, signal events, activities (useActivities) and deal creations, newest first, with the page's control to log an activity. */
-export function AccountTimeline({ accountId, domain, stream, contacts, fieldHistory, activities, refresh, moduleActivityUnavailable, userName, log: logLabel, title }: {
+export function AccountTimeline({ accountId, domain, stream, contacts, fieldHistory, activities, moduleActivityUnavailable, userName, log: logLabel, title }: {
   accountId: string;
   domain: string;
   stream?: string;
@@ -288,7 +293,6 @@ export function AccountTimeline({ accountId, domain, stream, contacts, fieldHist
   fieldHistory: readonly FieldChange[];
   activities: Activity[] | undefined;
   moduleActivityUnavailable?: boolean;
-  refresh: (save?: Save) => Promise<void>;
   userName: (id: string) => string;
   log: LogLabel;
   title?: string;
@@ -310,7 +314,7 @@ export function AccountTimeline({ accountId, domain, stream, contacts, fieldHist
   return (
     <WithConversations object="account" id={accountId} activities={activities} userName={userName}>
       <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={accountId} items={items} loaded={Boolean(log && activities && deals)} userName={userName} cadences={{}} title={title}>
-        {logLabel && <LogActivity targets={[{ object: "account", id: accountId }]} contacts={contacts} label={logLabel} onLogged={(save) => void refresh(save)} />}
+        {logLabel && <LogActivity targets={[{ object: "account", id: accountId }]} contacts={contacts} label={logLabel} />}
       </TimelineSection>
     </WithConversations>
   );
@@ -319,13 +323,13 @@ export function AccountTimeline({ accountId, domain, stream, contacts, fieldHist
 /** The contact's LinkedIn events, hot-lead replies and activities, newest first, with the page's control to log one about the contact and its company. */
 export function ContactTimeline({ contactId, accountId, userName, log, title }: { contactId: string; accountId?: string | null; userName: (id: string) => string; log: LogLabel; title?: string }) {
   const data = useScopedQuery(api.observations.forContact, api.observations.forContactScoped, { contactId });
-  const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "contact", id: contactId });
+  const { activities, moduleActivityUnavailable } = useActivities({ object: "contact", id: contactId });
   const items = useMemo(() => recordTimeline([], data?.log ?? [], activities ?? []), [data, activities]);
   return (
     <WithConversations object="contact" id={contactId} activities={activities} userName={userName}>
       <MessageTexts.Provider value={data?.texts ?? {}}>
         <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={contactId} items={items} loaded={Boolean(data && activities)} userName={userName} cadences={data?.cadences ?? {}} title={title}>
-          {log && <LogActivity targets={[{ object: "contact", id: contactId }, ...(accountId ? [{ object: "account" as const, id: accountId }] : [])]} label={log} onLogged={(save) => void refresh(save)} />}
+          {log && <LogActivity targets={[{ object: "contact", id: contactId }, ...(accountId ? [{ object: "account" as const, id: accountId }] : [])]} label={log} />}
         </TimelineSection>
       </MessageTexts.Provider>
     </WithConversations>
@@ -334,15 +338,36 @@ export function ContactTimeline({ contactId, accountId, userName, log, title }: 
 
 /** The deal's activities, newest first, with a control to log one about the deal, its company and one of the company's people. */
 export function DealTimeline({ dealId, companyId, userName }: { dealId: string; companyId?: string | null; userName: (id: string) => string }) {
-  const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "deal", id: dealId });
+  const { activities, moduleActivityUnavailable } = useActivities({ object: "deal", id: dealId });
   const people = useCompanyPeople(companyId);
   const items = useMemo(() => recordTimeline([], [], activities ?? []), [activities]);
   return (
     <WithConversations object="deal" id={dealId} activities={activities} userName={userName}>
       <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={dealId} items={items} loaded={Boolean(activities)} userName={userName} cadences={{}}>
-        <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people} onLogged={(save) => void refresh(save)} />
+        <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people} />
       </TimelineSection>
     </WithConversations>
+  );
+}
+
+const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
+
+/**
+ * A task about the deal, from the top of its page: the timeline that also logs one can be screens below on a phone.
+ * Offered when `sections`, the page's sections showing now, log tasks and the viewer can create one. Due tomorrow
+ * unless changed, since Home shows a task only once it is due.
+ */
+export function DealFollowUp({ dealId, companyId, sections, context }: { dealId: string; companyId?: string | null; sections: PageSpec; context: Context }) {
+  const { mine: permissions } = useViewerSnapshot();
+  // Kept with the draft, so a quick view reopened on an open form still offers the people.
+  const [opened, setOpened] = useRecordDraft(`follow-up:${dealId}-opened`, false);
+  const people = useCompanyPeople(opened ? companyId : null);
+  const logsTasks = sections.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
+    (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === "task" && !offer.disabled)));
+  if (!logsTasks || permissions?.preview || !permissions?.objects.task?.create) return null;
+  return (
+    <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people}
+      composer={{ draftKey: `follow-up:${dealId}`, controls: [{ kind: "task", label: "Follow up", disabled: false }], due: tomorrow, onOpen: () => setOpened(true) }} />
   );
 }
 
@@ -358,28 +383,31 @@ function WithConversations({ children, ...record }: Parameters<typeof RecordConv
 
 /** The lead's activities, newest first, with a control to log one about the lead. A conversion makes them the person's too. */
 export function LeadTimeline({ leadId, userName }: { leadId: string; userName: (id: string) => string }) {
-  const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "lead", id: leadId });
+  const { activities, moduleActivityUnavailable } = useActivities({ object: "lead", id: leadId });
   const items = useMemo(() => recordTimeline([], [], activities ?? []), [activities]);
   return (
     <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={leadId} items={items} loaded={Boolean(activities)} userName={userName} cadences={{}}>
-      <LogActivity targets={[{ object: "lead", id: leadId }]} onLogged={(save) => void refresh(save)} />
+      <LogActivity targets={[{ object: "lead", id: leadId }]} />
     </TimelineSection>
   );
 }
 
+const NO_PEOPLE: ReadonlyArray<{ id: string; fullName: string }> = [];
+
 /** The people on a company, for choosing who an activity was with. */
 export function useCompanyPeople(companyId: string | null | undefined) {
   const session = useViewerSession();
-  const [people, setPeople] = useState<Array<{ id: string; fullName: string }>>([]);
+  const [found, setFound] = useState<{ companyId: string; people: Array<{ id: string; fullName: string }> } | null>(null);
   useEffect(() => {
     if (!companyId) return;
     let live = true;
     void session.run((client) => client.action(api.associations.related, { object: "account", id: companyId }), (r) => {
-      if (live && r?.object === "account") setPeople(r.people.map((p) => ({ id: p.id, fullName: p.name })));
+      if (live && r?.object === "account") setFound({ companyId, people: r.people.map((p) => ({ id: p.id, fullName: p.name })) });
     }, () => undefined);
     return () => { live = false; };
   }, [session, companyId]);
-  return people;
+  // Never another company's people, once the record is linked elsewhere or to none.
+  return found && found.companyId === companyId ? found.people : NO_PEOPLE;
 }
 
 function TimelineSection({ here, items, loaded, userName, cadences, children, moduleActivityUnavailable, title = "Timeline" }: {

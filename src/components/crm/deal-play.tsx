@@ -180,7 +180,7 @@ export function DealPlay({ streamId, amount, currency, team, page, record }: { s
   }, [load, session]);
 
   // While the play loads, the page's header still says which deal this is.
-  if (data === undefined) return <><PageSections object="deal" page={page.filter((s) => s.component === "header")} stage={null} renderers={{ ...NO_PLAY, ...record }} /><div className="my-4 border border-border bg-card p-4 text-sm text-muted-foreground">Loading the play…</div></>;
+  if (data === undefined) return <><PageSections object="deal" page={page.filter((s) => s.component === "header")} stage={null} renderers={{ ...NO_PLAY, ...record, header: (section, inner) => record.header(section, { ...inner, loading: true }) }} /><div className="my-4 border border-border bg-card p-4 text-sm text-muted-foreground">Loading the play…</div></>;
   const recordOnly = <PageSections object="deal" page={page} stage={null} renderers={{ ...NO_PLAY, ...record }} />;
   if (failed) return <><div role="alert" className="mb-6 border border-destructive/50 bg-card p-4 text-sm text-destructive">The play couldn&apos;t load. {failed}</div>{recordOnly}</>;
   if (data === null) return recordOnly;

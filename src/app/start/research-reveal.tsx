@@ -22,7 +22,7 @@ export function useResearchReveal(
   failed = false,
   events: ResearchEvent[] = [],
 ) {
-  const available = availableScreens(completions);
+  const available = availableScreens(completions, failed);
   const [presentation, setPresentation] = useState<Presentation | null>(null);
   const selection = presentation?.screen;
   const editingSetup = presentation?.mode === "setup";
@@ -35,7 +35,7 @@ export function useResearchReveal(
       : (available[0] ?? "offer");
   const next = available[available.indexOf(screen) + 1];
   const touring = presentation?.mode === "tour" && !failed && Boolean(next);
-  const pending = !failed && !available.length;
+  const pending = !failed && screen !== "waitlist" && !completions.includes(screen);
   useEffect(() => {
     if (!pending || createdAt === undefined) return;
     const update = () => setElapsed(Math.max(0, Date.now() - createdAt));

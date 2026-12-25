@@ -23,6 +23,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { crmHeadline } from "../../../convex/lib/crmFingerprints";
 import { personaTitles, shortList } from "./research-scene-model";
@@ -477,7 +478,7 @@ export function TeamStage({
                 )}
               </>
             ) : (
-              <Unknown>No CRM code found on your homepage</Unknown>
+              <Unknown>CRM unconfirmed</Unknown>
             )}
           </dd>
         </div>
@@ -485,7 +486,9 @@ export function TeamStage({
           <dt>Sales motion</dt>
           <dd>
             {motionValue === "unknown" ? (
-              <Unknown>No pricing page found</Unknown>
+              <Unknown>
+                Your site didn’t give us enough evidence to tell how you sell.
+              </Unknown>
             ) : (
               <>
                 <p className="research-strong">{MOTION[motionValue]}</p>
@@ -517,7 +520,7 @@ export function TeamStage({
                 )}
               </>
             ) : (
-              <Unknown>No public job board found</Unknown>
+              <Unknown>Open roles unconfirmed</Unknown>
             )}
           </dd>
         </div>
@@ -532,7 +535,7 @@ export function TeamStage({
                 <span className="research-source">From the prospect index</span>
               </>
             ) : (
-              <Unknown>Not in the prospect index</Unknown>
+              <Unknown>Company size unconfirmed</Unknown>
             )}
           </dd>
         </div>
@@ -558,9 +561,10 @@ export function PositioningStage({
     return (
       <div className="research-sections">
         <Unknown>
-          {session.briefStatus === "unavailable"
+          {session.briefStatus === "unavailable" ||
+          session.briefStatus === "ready"
             ? "No positioning brief could be verified against your website. The rest of your research is unaffected."
-            : "Checking the positioning brief against its sources."}
+            : "We’re checking the positioning and email against your website. Continue to write your own email while you wait."}
         </Unknown>
       </div>
     );
@@ -710,12 +714,18 @@ function TypedEmail({
   );
 }
 
+type Message = { role: string; body: string };
+
 export function FinalStage({
   session,
   reduced,
   selected,
   onSelect,
+  message,
+  onMessage,
 }: {
+  message: Message;
+  onMessage: (message: Message) => void;
   session: ResearchSession;
   reduced: boolean;
   selected: number;
@@ -815,18 +825,110 @@ export function FinalStage({
           </Dialog>
         </article>
       ) : (
-        <Unknown>
+        <p role="status" className="research-meta">
           {session.status === "failed"
             ? "Research stopped before a draft was ready."
             : session.briefStatus === "pending" || !session.briefStatus
-            ? "Drafting a first email from your research. It appears here once its quotes are checked."
-            : session.briefStatus === "unavailable"
-              ? "No draft could be verified against your sources, so none is shown."
-              : "No example account matched a buyer segment, so no draft was written."}
-        </Unknown>
+              ? "We’re checking sources. A verified draft will appear here if available."
+              : "We couldn’t verify an email from your sources."}
+        </p>
       )}
+      <MessageEditor
+        session={session}
+        roles={session.icpSource === "heuristic" ? [] : roles}
+        message={message}
+        onMessage={onMessage}
+        hasDraft={Boolean(draft)}
+      />
       <WaitlistForm session={session} />
     </div>
+  );
+}
+
+function MessageEditor({
+  session,
+  roles,
+  message,
+  onMessage,
+  hasDraft,
+}: {
+  session: ResearchSession;
+  roles: string[];
+  message: Message;
+  onMessage: (message: Message) => void;
+  hasDraft: boolean;
+}) {
+  const [copied, setCopied] = useState("");
+  const evidence = session.companyFinding?.evidence ?? [];
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(message.body);
+      setCopied("Copied");
+    } catch {
+      setCopied("Select the message and copy it manually.");
+    }
+  }
+  return (
+    <Dialog>
+      <DialogTrigger className="research-text-button">
+        {message.body ? "Continue your email" : "Write your own email"}
+      </DialogTrigger>
+      <DialogContent className="research-draft-dialog">
+        <DialogTitle>Write your own email</DialogTitle>
+        <DialogDescription>
+          {hasDraft && "Close this window to see the verified draft. "}
+          Nothing is sent or saved. Copy your message before leaving this page.
+        </DialogDescription>
+        {roles.length > 0 ? (
+          <label>
+            Suggested buyer role
+            <select
+              className="block w-full border p-2"
+              value={message.role || roles[0]}
+              onChange={(event) =>
+                onMessage({ ...message, role: event.target.value })
+              }
+            >
+              {roles.map((role) => (
+                <option key={role}>{role}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p>No buyer role confirmed. Choose who you want to reach.</p>
+        )}
+        {evidence.length > 0 && (
+          <section>
+            <h3>From {session.domain}</h3>
+            {evidence.slice(0, 2).map((item, index) => (
+              <Quote key={index} evidence={item} />
+            ))}
+          </section>
+        )}
+        <label>
+          Your message
+          <textarea
+            className="block w-full border p-2"
+            rows={5}
+            value={message.body}
+            placeholder="What would you like to ask this buyer?"
+            onChange={(event) => {
+              setCopied("");
+              onMessage({ ...message, body: event.target.value });
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="research-cta"
+          disabled={!message.body.trim()}
+          onClick={copy}
+        >
+          Copy message
+        </button>
+        <span role="status">{copied}</span>
+      </DialogContent>
+    </Dialog>
   );
 }
 

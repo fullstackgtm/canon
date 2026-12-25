@@ -464,7 +464,7 @@ function MergeButton({ page: p, label, disabled, menu }: { menu?: boolean; page:
 function useCompany(id: string, live: boolean, rowKey: string) {
   const session = useViewerSession();
   const [data, setData] = useState<GetResponse | null | undefined>(undefined);
-  const { activities, refresh, moduleActivityUnavailable } = useActivities({ object: "account", id });
+  const { activities, moduleActivityUnavailable } = useActivities({ object: "account", id });
   const versions = useQuery(api.icpVersions.list);
   const icps = useQuery(api.icpsInterface.list)?.icps;
   const citations = useScopedQuery(api.canonEntities.fitCitations, api.canonEntities.fitCitationsScoped, { recordId: id });
@@ -478,7 +478,7 @@ function useCompany(id: string, live: boolean, rowKey: string) {
   const icpName = (icpId: string) => icps?.find((i) => i.key === icpId)?.name ?? "an ICP";
   const account = data?.account;
   const explanation = account && active ? (active.gates ? explainGates(account, active.gates, account.fit, icpName) : explainFit(account, active.weights, account.fit)) : null;
-  return { data, activities, refresh, moduleActivityUnavailable, versions, citations, explanation };
+  return { data, activities, moduleActivityUnavailable, versions, citations, explanation };
 }
 
 function AccountSections(p: Page) {
@@ -512,7 +512,7 @@ function AccountSections(p: Page) {
     scoreHistory: (section, { within }) => within ? scoreHistory(section.title) : data ? <section className="border border-border bg-card p-4">{scoreHistory(section.title)}</section> : null,
     timeline: (section) => data ? (
       <AccountTimeline accountId={id} domain={data.account.domain} stream={data.account.stream} contacts={data.contacts} fieldHistory={data.history} activities={company.activities}
-        refresh={company.refresh} moduleActivityUnavailable={company.moduleActivityUnavailable} userName={userName(team)} log={logLabel(p, section)} title={section.title} />
+        moduleActivityUnavailable={company.moduleActivityUnavailable} userName={userName(team)} log={logLabel(p, section)} title={section.title} />
     ) : null,
     topSignals: (section) => data ? (
       <TopSignals domain={data.account.domain} title={section.title}>
