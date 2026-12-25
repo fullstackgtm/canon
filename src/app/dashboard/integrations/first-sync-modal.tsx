@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { useQuery } from "convex/react";
-import { AlertTriangle } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { ProgressChip, StageTimeline } from "@/components/dashboard";
 import { CRM_SYNC_STAGES } from "../../../../engine/src/progress";
 import { cn } from "@/lib/utils";
 import { chipProgress, SyncObjectBars } from "./sync-object-bars";
+import { ImportNote, SyncResult } from "./sync-result";
 
 /** After the first OAuth connect of a CRM: live progress, then how many fixes Canon found. Shown once per run. */
 export function FirstSyncModal() {
@@ -62,15 +62,14 @@ export function FirstSyncModal() {
         <h1 className="mt-3 break-words text-2xl font-bold sm:text-3xl">
           {displayName}
         </h1>
-        {(run.status === "success" || partial) && run.provider === "hubspot" && run.counts && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            HubSpot records synced · Companies {run.counts.accounts} · Contacts {run.counts.contacts} · Deals {run.counts.deals}
-            <br />Companies that share a domain can appear as one account in Canon.
-          </p>
+        {!syncing && candidateProvider && (
+          <>
+            {failed && <p className="mt-3 text-sm text-muted-foreground">The connection is saved. Sync now is in the sync settings.</p>}
+            <SyncResult run={run} provider={candidateProvider} className="mt-3" />
+            {!failed && <ImportNote provider={candidateProvider} className="mt-2" />}
+          </>
         )}
-        {partial && <p className="mt-3 text-sm text-warning">{run.error ?? "Some records could not be synced."}</p>}
-        {failed && <p className="mt-3 text-muted-foreground">The connection is saved. Check the details below, then open sync settings and choose Sync now.</p>}
-        <div className="mt-6 rounded-xl border border-border bg-background/60 p-4">
+        {!failed && <div className="mt-6 rounded-xl border border-border bg-background/60 p-4">
           {run.status === "in_progress" ? (
             <>
               <ProgressChip status={run.status} progress={chipProgress(run.progress, run.objects, candidateProvider ?? "hubspot")} startedAt={run.startedAt} />
@@ -78,16 +77,6 @@ export function FirstSyncModal() {
                 {run.objects?.length ? <SyncObjectBars objects={run.objects} provider={candidateProvider ?? "hubspot"} /> : <StageTimeline progress={run.progress} stages={CRM_SYNC_STAGES} />}
               </div>
             </>
-          ) : failed ? (
-            <div className="flex gap-3 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div>
-                <div className="font-medium">First sync did not complete.</div>
-                <p className="mt-1 text-destructive/90">
-                  {run.error ?? "Retry the sync after checking scopes, permissions, and provider availability."}
-                </p>
-              </div>
-            </div>
           ) : summary === undefined ? (
             <div className="h-16 animate-pulse rounded-lg bg-muted" />
           ) : summary && !summary.complete ? (
@@ -105,7 +94,7 @@ export function FirstSyncModal() {
             <p className="text-sm text-muted-foreground">Your accounts are ready to explore.</p>
           )}
           {!partial && summary?.complete && summary.notes?.map(note => <p key={note} className="mt-2 text-sm text-muted-foreground">{note}</p>)}
-        </div>
+        </div>}
         <div className="mt-6 flex flex-wrap justify-end gap-3">
           <button onClick={dismiss} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-muted">Dismiss</button>
           <button

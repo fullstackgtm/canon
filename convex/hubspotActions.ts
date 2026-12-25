@@ -19,8 +19,10 @@ import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
-import { crmContactLinks, crmStreams, linkCrmContacts } from "./lib/crmLinks";
-import { clientFor, requireCaller, waitForProjector } from "./records";
+import type { CrmContact } from "./lib/crmLinks";
+import { leftOutDeals, NAMED_MAX } from "./lib/crmSyncNotes";
+import { crmRegister, linkPeople } from "./crmCompanies";
+import { clientFor, requireCaller } from "./records";
 import { goneDealsMax } from "./lib/hubspotImport";
 import { mirrorAccount, mirrorContact, mirrorDeal } from "./lib/hubspotMirror";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
@@ -65,6 +67,8 @@ type SyncCounts = {
   createdDeals: number;
   updatedDeals: number;
   skippedDeals: number;
+  /** Names of the first few left out. */
+  leftOut?: string[];
   /** Whether this sync read every record or only those modified since the last. */
   mode?: "full" | "incremental";
   /** The sync goes on in scheduled steps; its run shows the progress. */
@@ -518,6 +522,7 @@ const syncStateValidator = v.object({
     createdDeals: v.number(),
     updatedDeals: v.number(),
     skippedDeals: v.number(),
+    skippedNames: v.optional(v.array(v.string())),
     pendingCompanyLinks: v.optional(v.number()),
   }),
   step: v.number(),
@@ -764,7 +769,7 @@ async function runSyncLane(
   const object = HUBSPOT_OBJECT[lane.object];
   // Where the step's time went, logged when the lane stops: HubSpot reads or the writes.
   const time = { pages: 0, readMs: 0, writeMs: 0, rows: 0, started: Date.now() };
-  const links = { accounts: new Set<string>(), contacts: [] as LinkContact[] };
+  const links = { accounts: new Set<string>(), contacts: [] as CrmContact[] };
   // A full sync reads a large object in id ranges at once (lib/hubspotSlices.ts); an incremental one, in one cursor.
   const slices: Array<SyncSlice | SyncLane> = lane.slices ? lane.slices.filter((s) => !s.done) : [lane];
   const ranged = slices.length > 1;
@@ -828,7 +833,7 @@ async function runSyncLane(
               if (c.accountId) links.accounts.add(c.accountId);
               links.contacts.push({ crmId: c.crmId ?? c.id, email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
             }
-            if (links.contacts.length >= LINK_FLUSH) await linkPeople(ctx, state, links, writeSlot);
+            if (links.contacts.length >= LINK_FLUSH) await linkSyncedPeople(ctx, state, links, writeSlot);
           }
         },
         commit: (page) => {
@@ -848,7 +853,7 @@ async function runSyncLane(
     // Rejected only once every range has stopped writing.
     const failed = (await Promise.allSettled(slices.map(readCursor))).find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) throw failed.reason;
-    if (links.contacts.length) await linkPeople(ctx, state, links, writeSlot);
+    if (links.contacts.length) await linkSyncedPeople(ctx, state, links, writeSlot);
   } finally {
     const perPage = time.pages ? Math.round(time.readMs / time.pages) : 0;
     const limit = connector.rateLimitSeen();
@@ -860,7 +865,6 @@ async function runSyncLane(
   }
 }
 
-type LinkContact = { crmId: string; email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
 
 /** Run an upsert once no earlier one holds any of `shards` (none named: any shard, so every earlier one). */
 type WriteSlot = <T>(task: () => Promise<T>, shards?: readonly number[]) => Promise<T>;
@@ -915,6 +919,7 @@ async function writeSyncPage(ctx: any, state: SyncState, object: SyncObject, row
         totals.createdDeals += result.created as number;
         totals.updatedDeals += result.updated as number;
         totals.skippedDeals += result.skipped as number;
+        totals.skippedNames = [...(totals.skippedNames ?? []), ...result.skippedNames].slice(0, NAMED_MAX);
       },
     });
   }
@@ -967,20 +972,14 @@ async function changedRows<R extends { crmId: string }>(ctx: any, rows: R[], unc
   return rows.filter((r) => !same.has(r.crmId));
 }
 
-async function linkPeople(ctx: ActionCtx, state: SyncState, links: { accounts: Set<string>; contacts: LinkContact[] }, writeSlot: WriteSlot) {
+async function linkSyncedPeople(ctx: ActionCtx, state: SyncState, links: { accounts: Set<string>; contacts: CrmContact[] }, writeSlot: WriteSlot) {
   const contacts = links.contacts.splice(0);
   const crmIds = [...links.accounts];
   links.accounts.clear();
   if (!crmIds.length) return;
   const { orgId } = state;
   const client = clientFor(ctx);
-  try {
-    const accounts = await ctx.runQuery(internal.hubspot.accountsByCrmIds, { orgId, crmIds });
-    const streams = await crmStreams(contacts, (ids) => ctx.runQuery(internal.canon.crmContactStreams, { orgId, provider: "hubspot", crmIds: ids }));
-    await linkCrmContacts(client, orgId, "hubspot", state.syncRunId, crmContactLinks(accounts, contacts, streams));
-  } catch (cause) {
-    console.warn(`hubspot sync: linking contacts to companies in the register failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-  }
+  await linkPeople(ctx, { orgId, provider: "hubspot" }, state.syncRunId, () => ctx.runQuery(internal.hubspot.accountsByCrmIds, { orgId, crmIds }), contacts);
 
   const associated = contacts.flatMap(c => c.accountCrmId ? [{ ref: c.crmId, account: c.accountCrmId }] : []);
   try {
@@ -994,22 +993,7 @@ async function linkPeople(ctx: ActionCtx, state: SyncState, links: { accounts: S
 }
 
 async function movePrimaryCompanies(ctx: ActionCtx, client: ReturnType<typeof clientFor>, orgId: Id<"organizations">, associated: { ref: string; account: string }[], writeSlot: WriteSlot) {
-  const signal = AbortSignal.timeout(30_000);
-  let projection: Promise<void> | undefined;
-  async function registerIds(object: "contact" | "account", ids: string[]) {
-    const streams = new Map<string, Id<"canonEntities">>();
-    for (const batch of chunk([...new Set(ids)], PARTY_SYNC_BATCH)) {
-      const refs = await ctx.runQuery(internal.hubspotImport.partyRefs, { orgId, object, crmIds: batch });
-      for (const ref of refs) if (ref.streamId) streams.set(ref.crmId, ref.streamId);
-    }
-    const wanted = [...new Set(streams.values())];
-    let rows = await client.registerIds(orgId, object, wanted, signal);
-    if (rows.size < wanted.length) {
-      await (projection ??= waitForProjector(ctx, client, orgId, signal));
-      rows = await client.registerIds(orgId, object, wanted, signal);
-    }
-    return new Map([...streams].map(([crmId, stream]) => [crmId, { id: rows.get(stream) ?? null, stream }]));
-  }
+  const registerIds = crmRegister(ctx, client, { orgId, provider: "hubspot" }, AbortSignal.timeout(30_000));
   const [people, companies] = await Promise.all([
     registerIds("contact", associated.map(c => c.ref)),
     registerIds("account", associated.map(c => c.account)),
@@ -1043,6 +1027,7 @@ function syncCounts(state: SyncState): SyncCounts {
     createdDeals: t.createdDeals,
     updatedDeals: t.updatedDeals,
     skippedDeals: t.skippedDeals,
+    ...(t.skippedNames?.length ? { leftOut: t.skippedNames } : {}),
     mode: state.mode,
   };
 }
@@ -1068,9 +1053,9 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
     cursor = page.cursor;
   } while (cursor);
   const issues = [];
-  if (totals.skippedDeals) issues.push(`${totals.skippedDeals} deal rows skipped (owner belongs to another org)`);
-  if (totals.pendingCompanyLinks) issues.push(`${totals.pendingCompanyLinks} contact company links pending retry`);
-  const error = issues.join("; ") || undefined;
+  if (totals.skippedDeals) issues.push(leftOutDeals(totals.skippedDeals, { one: "deal", many: "deals" }));
+  if (totals.pendingCompanyLinks) issues.push(`${totals.pendingCompanyLinks} ${totals.pendingCompanyLinks === 1 ? "contact is" : "contacts are"} not linked to their company yet. Choose Sync now to finish.`);
+  const error = issues.join(" ") || undefined;
   const status = error ? "partial" : "success";
   await ctx.runMutation(internal.hubspot.updateSyncStatus, { orgId, status, error, dealCount: deals.deals });
   await ctx.runMutation(internal.organizations.updateCrmCounts, {
@@ -1088,6 +1073,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   if (sync && gone.length > goneDealsMax(deals.deals)) console.warn(`hubspot sync: ${gone.length} of ${deals.deals} deals were not in HubSpot's list; none archived`);
   else if (sync) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.archiveGone, { orgId, crmIds: gone, sync });
   await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
+  await ctx.scheduler.runAfter(0, internal.crmCompanies.linkDeals, { orgId, provider: "hubspot" });
   await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId });
   progress.flush();
 

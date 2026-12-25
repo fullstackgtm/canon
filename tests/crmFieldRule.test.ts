@@ -18,7 +18,7 @@ class TickingDate extends Date {
 }
 /** The member a public function runs as. */
 let signedIn: unknown = null;
-const files = loadConvex(["hubspot.ts", "salesforce.ts", "salesforceImportCanon.ts", "canon.ts", "fieldClaims.ts", "ownership.ts", "objects.ts", "canonGate.ts", "crmDisagreements.ts", "recordMerges.ts"], {
+const files = loadConvex(["hubspot.ts", "salesforce.ts", "salesforceImportCanon.ts", "canon.ts", "fieldClaims.ts", "ownership.ts", "objects.ts", "canonGate.ts", "crmDisagreements.ts", "recordMerges.ts", "crmCompanies.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
 }, { Date: TickingDate });
 const canon = files["canon.ts"] as any;
@@ -231,6 +231,43 @@ test("Salesforce's company holds against a person's company and clear, and follo
   await w.write({ companyId: null });
   await w.crm.salesforceImport("ana", "001A");
   assert.deepEqual([(await w.deal()).companyId, w.claims()], [undefined, ["companyId:salesforce:acc_a"]]);
+});
+
+test("a sync links a deal to its CRM account's company, follows a move, and leaves a person's company alone", async () => {
+  for (const provider of ["hubspot", "salesforce"] as const) {
+    const w = world();
+    const { upsertDeals, upsertAccounts } = files[`${provider}.ts`] as any;
+    const org = { orgId: "org", ...(provider === "salesforce" ? { instanceUrl: "https://sf.test" } : {}) };
+    await upsertAccounts.handler(w.ctx(), { ...org, accounts: ["A", "B", "C"].map((crmId) => ({ crmId, name: crmId, rawData: {} })) });
+    const companies = new Map((await (canon as any).crmPartyRefs.handler(w.ctx(), { orgId: "org", provider, object: "account", crmIds: ["A", "B", "C"] })).map((r: any) => [r.crmId, r.streamId]));
+    let merged = false;
+    /** One sync: the deal's write, then the linking that follows it. */
+    let changedAt = Date.UTC(2026, 9, 1);
+    const sync = async (accountCrmId: string) => {
+      await upsertDeals.handler(w.ctx(), { ...org, deals: [{ crmId: "D1", accountCrmId, rawData: { [provider === "salesforce" ? "SystemModstamp" : "updatedAt"]: (changedAt += 1000) }, name: "Big deal", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false }] });
+      const { dealsAwaitingCompany, setDealCompanies } = files["crmCompanies.ts"] as any;
+      const { deals } = await dealsAwaitingCompany.handler(w.ctx(), { orgId: "org", provider, cursor: null });
+      merged = await setDealCompanies.handler(w.ctx(), { orgId: "org", deals: deals.map((d: any) => ({ dealId: d.dealId, accountId: d.accountId, companyId: `acc_${d.accountCrmId}`, stream: companies.get(d.accountCrmId) })) });
+      return (await w.deal()).companyId;
+    };
+    assert.deepEqual([await sync("A"), await sync("A"), await sync("B")], ["acc_A", "acc_A", "acc_B"], provider);
+    // Merged away between the read and the write: the deal still waits, for the company that was kept.
+    await w.db.patch(companies.get("C") as any, { mergedInto: companies.get("A") } as any);
+    assert.deepEqual([await sync("C"), merged], [undefined, true], provider);
+    // The link counts as of the CRM's change, not of when it was made, so Import reading a later change still lands.
+    if (provider === "salesforce") {
+      await w.crm.salesforceImport("ana", "001A", { modifiedAt: (changedAt += 1000) });
+      assert.equal((await w.deal()).companyId, "acc_a");
+      await sync("A");
+    }
+    await w.write({ companyId: "acc_mine" });
+    assert.deepEqual([await sync("B"), await sync("A")], ["acc_mine", "acc_mine"], provider);
+    await w.write({ companyId: null });
+    assert.deepEqual([await sync("A"), await sync("B")], [undefined, undefined], provider);
+    const facts = w.facts("companyId");
+    await sync("B");
+    assert.equal(w.facts("companyId"), facts, `${provider}: a held clear is not written again`);
+  }
 });
 
 test("a write reports the fields a person holds as held, not rejected", async () => {
@@ -477,6 +514,7 @@ const FIELD_WRITERS: Record<string, "integration" | "person" | "import" | "canon
   "convex/canon.ts": "writer",
   "convex/hubspot.ts": "integration",
   "convex/salesforce.ts": "integration",
+  "convex/crmCompanies.ts": "integration",
   "convex/salesforceImportCanon.ts": "integration",
   "convex/hubspotImport.ts": "integration",
   // The Salesforce register sync writes companies and people through canon.saveSyncedRecordPatch.

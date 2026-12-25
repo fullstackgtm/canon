@@ -4,6 +4,8 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { withoutNames } from "./lib/crmSyncNotes";
+import { unrestrictedUser } from "./permissions";
 import { normalizeFieldMappings } from "./lib/crmMappings";
 import { salesforceCanRefresh } from "./lib/salesforceClientCredentials";
 
@@ -70,6 +72,13 @@ function publicConnection(integration: any) {
   };
 }
 
+/** Sync runs as a member reads them. The names of deals a sync left out are only for who manages integrations and reads every record, and never shown while viewing as a member. */
+async function publicRuns(ctx: QueryCtx, user: Doc<"users">, runs: Doc<"integrationSyncRuns">[]) {
+  if (!runs.some((run) => run.counts?.leftOut)) return runs;
+  if (can(user, "integrations.manage") && await unrestrictedUser(ctx)) return runs;
+  return runs.map((run) => ({ ...run, counts: withoutNames(run.counts) }));
+}
+
 /** Integration rows that are not a CRM: no scheduled sync, no default schedule. */
 const NOT_SYNCED = ["stripe", "instantly", "emailbison", "smartlead", "slack", "explee", "deepline"] as const;
 type Provider = Doc<"integrations">["provider"];
@@ -108,7 +117,7 @@ export const context = query({
       readiness: integrationReadinessFromRows(integrations, syncRuns),
       // Never the stored credentials: the encrypted tokens stay on the server.
       integrations: integrations.map(publicConnection),
-      syncRuns,
+      syncRuns: await publicRuns(ctx, user, syncRuns),
       hubspot: publicConnection(integrations.find((integration) => integration.provider === "hubspot")),
       salesforce: publicConnection(integrations.find((integration) => integration.provider === "salesforce")),
       stripe: publicConnection(integrations.find((integration) => integration.provider === "stripe")),
@@ -184,20 +193,20 @@ export const listSyncRuns = query({
 
     const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
     if (args.provider) {
-      return ctx.db
+      return publicRuns(ctx, user, await ctx.db
         .query("integrationSyncRuns")
         .withIndex("by_orgId_provider_startedAt", (q) =>
           q.eq("orgId", user.orgId).eq("provider", args.provider!),
         )
         .order("desc")
-        .take(limit);
+        .take(limit));
     }
 
-    return ctx.db
+    return publicRuns(ctx, user, await ctx.db
       .query("integrationSyncRuns")
       .withIndex("by_orgId", (q) => q.eq("orgId", user.orgId))
       .order("desc")
-      .take(limit);
+      .take(limit));
   },
 });
 
