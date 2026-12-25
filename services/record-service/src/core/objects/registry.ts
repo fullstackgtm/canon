@@ -288,6 +288,7 @@ export const STANDARD_OBJECTS = {
         options: options(["new_business", "New business"], ["expansion", "Expansion"], ["renewal", "Renewal"], ["one_time", "One time"]),
       },
       { apiName: "nextStep", label: "Next step", type: "text" },
+      { apiName: "lossReason", label: "Loss reason", type: "text" },
       { apiName: "splitAllocations", label: "Credit splits", type: "splits" },
       { apiName: "description", label: "Description", type: "text" },
       ...TIMESTAMPS,

@@ -70,6 +70,27 @@ export function announceRecordsSaved(session: ViewerSession, saves: readonly Sav
     restored?.ids.length ? { restored } : {}, removed?.ids.length ? { removed } : {}) }));
 }
 
+const DEAL_STAGE_SAVED = "canon:deal-stage-saved";
+/** The deal fields whose edit can close or reopen a deal. */
+export const STAGE_FIELDS: readonly string[] = ["stage", "forecastCategory", "isClosed", "isWon"];
+export type DealStageSave = { streamId: string; version: number };
+
+/** Say that a person's edit may have moved a deal's stage, so a deal it closed is asked about once (deal-closed.tsx). `version`: the save's. */
+export function announceDealStage(session: ViewerSession, streamId: string, version: number | undefined) {
+  if (version !== undefined) dispatchSaveEvent(session, new CustomEvent<DealStageSave>(DEAL_STAGE_SAVED, { detail: { streamId, version } }));
+}
+
+export function useDealStageSaved(onSaved: (save: DealStageSave) => void) {
+  const session = useViewerSession();
+  const latest = useRef(onSaved);
+  useLayoutEffect(() => { latest.current = onSaved; }, [onSaved]);
+  useEffect(() => {
+    const listener = (event: Event) => { if (event instanceof CustomEvent && isCurrentSave(session, event)) latest.current(event.detail as DealStageSave); };
+    window.addEventListener(DEAL_STAGE_SAVED, listener);
+    return () => window.removeEventListener(DEAL_STAGE_SAVED, listener);
+  }, [session]);
+}
+
 /**
  * Run `onSaved` after records are saved anywhere on the page. With `object`, a save that names only other objects is
  * skipped; one that names none (an older caller) still counts, so nothing misses a change it shows.

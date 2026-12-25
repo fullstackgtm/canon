@@ -31,15 +31,25 @@ export const INTERFACES = {
       sequence: { type: "string", required: true, label: "The provider's own reference to the plan the task belongs to" },
     },
   },
+  /** Read by Canon itself: what marking a deal lost offers (convex/dealClosing.ts). */
+  "dealReasons.v1": {
+    label: "Reasons a deal was won or lost",
+    kind: "list",
+    args: {},
+    fields: {
+      label: { type: "string", required: true, label: "The reason, as a person picks it" },
+      applies: { type: "string", required: true, label: "What it explains: win, loss or both" },
+    },
+  },
 } as const satisfies Record<string, SharedInterface>;
 export type InterfaceName = keyof typeof INTERFACES;
 export const isInterface = (name: string): name is InterfaceName => Object.hasOwn(INTERFACES, name);
 export const interfaceOf = (name: InterfaceName): SharedInterface => INTERFACES[name];
 
-/** The scalar a doc's field holds, or null for one no contract can name. A ref reads as the id it holds. */
+/** The scalar a doc's field holds, or null for one no contract can name. A ref reads as the id it holds, a choice as its value. */
 function scalarOf(spec: FieldSpec): InterfaceField["type"] | null {
   const t = spec.fieldType;
-  if (t.type === "string" || t.type === "ref") return "string";
+  if (t.type === "string" || t.type === "ref" || (t.type === "union" && t.value.every((v) => v.type === "literal" && typeof v.value === "string"))) return "string";
   return t.type === "number" || t.type === "boolean" ? t.type : null;
 }
 

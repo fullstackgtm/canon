@@ -25,6 +25,7 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireUser } from "./lib";
+import { saveDealEdit } from "./deals";
 import { convexLedgerStore, crmPartyTakenValues, crmTakenValues, customAttributesOf, factResolution, flushPartyMirror, mirrorDecidedFacts, mirrorGateProposal, normalizeProposal, orgOwnership, saveDealValues, saveParty } from "./canon";
 import { decideFacts, ensureEntity, ingestObservations, type LedgerStore } from "./lib/canon/ledger";
 import { deciderOf } from "./lib/canon/decider";
@@ -490,7 +491,7 @@ export const verifyProposals = internalAction({
     if (!candidates.length) return { verified: 0 };
     const key = integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
     if (!key) return { verified: 0, skipped: "JEV_API_KEY is not set; facts stay proposed" };
-    const ask = jevAsk(key);
+    const ask = jevAsk(key, { feature: "verify_facts" });
     const scores: Array<{ factId: Id<"facts">; score: number }> = [];
     for (const c of candidates) {
       try {
@@ -719,7 +720,7 @@ async function resolveAs(ctx: MutationCtx, factId: Id<"facts">, admitted: Readon
       // A CRM's value takes its whole group, so the reviewer may edit every field of it, not only the one they picked.
       const values = crm ? await crmTakenValues(ctx, deal, crm.provider, crm.crmId, { [fact.attribute]: fact.value }) : { [fact.attribute]: fact.value };
       if (crm) refuseLockedWrite(await accessFor(ctx, user), "deal", Object.keys(values));
-      const out = await saveDealValues(ctx, deal, source, values, { evidence });
+      const out = crm ? await saveDealValues(ctx, deal, source, values, { evidence }) : await saveDealEdit(ctx, deal, source, values, { evidence });
       if (crm && out.result.status === "deferred") throw new ConvexError("This deal's history is still being converted. Try again in a minute.");
       return out.resolved[fact.attribute] ?? (await factResolution(ctx, entity._id, fact.attribute));
     }

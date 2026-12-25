@@ -84,7 +84,7 @@ export const run = internalAction({
       const questions: Record<string, SystemOneQuestion> = Object.fromEntries(proposals.map((p, i) => [`s${i}`, questionFor(p)]));
       const answers = await pool(sample, JEV_CONCURRENCY, async (row) => {
         try {
-          const res = await jevSystemOne(jevKey, evidenceState({ ...row, siteText: texts[normalizeDomain(row.domain)] ?? null }), questions);
+          const res = await jevSystemOne(jevKey, evidenceState({ ...row, siteText: texts[normalizeDomain(row.domain)] ?? null }), questions, { feature: "tam_suggest" });
           return res.answers;
         } catch (error) {
           console.warn(`tamSuggest: jev failed for ${row.domain}: ${error instanceof Error ? error.message : error}`);

@@ -10,6 +10,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import type { ViewerClient } from "@/lib/viewer-session";
+import { announceDealStage } from "@/components/records/record-context";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -139,7 +140,7 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
           <span className="flex shrink-0 items-center gap-1">
             <button type="button" disabled={Boolean(busy) || !data.canEditStage} title={data.canEditStage ? undefined : "Only admins and managers change a deal's stage"}
               onClick={() => run(stage.id, (client) => client.mutation(api.stageSuggestions.accept, { id: stage.id as Id<"callSuggestions"> }), (r) => {
-                if (r.moved) void toast.success(`Moved to ${r.stage}`);
+                if (r.moved) { void toast.success(`Moved to ${r.stage}`); announceDealStage(session, r.dealId, r.version); }
                 else void toast.error(r.reason);
                 onChanged(false);
               })}

@@ -92,7 +92,11 @@ export const forHome = action({
     const emails = await ctx.runQuery(internal.unanswered.unanswered, { now: Date.now() });
     const orgId = caller.orgId as Id<"organizations">;
     const people = await homePeople(ctx, caller, emails.map((e) => e.contactId));
-    const seen = emails.filter((e) => people.has(e.contactId));
+    const known = [...people].map(([contactId, p]) => ({ contactId, ...(p.companyRef ? { company: p.companyRef } : {}) }));
+    const lostAt = known.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, { orgId, people: known, access: caller.access }) : [];
+    const lost = new Map(known.map((k, i) => [k.contactId, lostAt[i] ?? 0]));
+    // An email about a deal lost since no longer waits for an answer. One sent after the loss does.
+    const seen = emails.filter((e) => people.has(e.contactId) && lost.get(e.contactId)! <= e.sentAt);
     if (!seen.length) return { rows: [], projectedThrough: {} };
     // Everything on file, also what the caller's role hides: it only decides who is left out, and is never returned.
     const onFile = await rowsById(clientFor(ctx), orgId, "contact", seen.map((e) => e.contactId));

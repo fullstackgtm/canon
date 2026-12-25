@@ -9,7 +9,6 @@ import type { Capability } from "../modules/kernel/capabilities.ts";
 import { ActionCtx, QueryCtx, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 
-export const DEV_ORG_CLERK_ID = "dev_org_fullstackgtm";
 export const DEV_ORG_SLUG = "dev-organization";
 export const DEV_USER_CLERK_ID = "dev_user_fullstackgtm";
 

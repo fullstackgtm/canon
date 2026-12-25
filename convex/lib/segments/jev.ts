@@ -3,6 +3,7 @@
  * Onboarding makes a handful of requests per domain, so there is no pacing;
  * 429 and 5xx are retried with backoff. The key is never logged.
  */
+import { loggedModelCall } from "../../../engine/src/modelCallLog.ts";
 import type { JevAsk } from "./marketSegments";
 
 export const JEV_MODEL = "jev-1.13.0"; // pinned: thresholds are tuned per version
@@ -32,15 +33,25 @@ export type SystemOneAnswer =
   | { type: "choice"; choice: string; probabilities: Record<string, number>; confidence: number };
 export type SystemOneResponse = { model: string; answers: Record<string, SystemOneAnswer>; usage?: { input_tokens: number; output_tokens: number } };
 
+/** `feature` names the asker in the model-call log. */
+export type JevOptions = { fetch?: typeof fetch; model?: string; feature?: string };
+
 /** One systemOne request with typed answers and token usage. */
 export async function jevSystemOne(
   apiKey: string,
   state: unknown,
   questions: Record<string, SystemOneQuestion>,
-  opts: { fetch?: typeof fetch; model?: string } = {},
+  opts: JevOptions = {},
 ): Promise<SystemOneResponse> {
-  const f = opts.fetch ?? fetch;
-  const body = JSON.stringify(cleanForJev({ model: opts.model ?? JEV_MODEL, state, questions }));
+  const model = opts.model ?? JEV_MODEL;
+  return loggedModelCall({ feature: opts.feature ?? "jev", provider: "typesafe", model }, async (count) => {
+    const answer = await ask(apiKey, JSON.stringify(cleanForJev({ model, state, questions })), opts.fetch ?? fetch);
+    count(answer.usage);
+    return answer;
+  });
+}
+
+async function ask(apiKey: string, body: string, f: typeof fetch): Promise<SystemOneResponse> {
   for (let attempt = 0; ; attempt++) {
     const res = await f("https://api.typesafe.ai/v1/systemone", {
       method: "POST",
@@ -56,7 +67,7 @@ export async function jevSystemOne(
   }
 }
 
-export function jevAsk(apiKey: string, opts: { fetch?: typeof fetch; model?: string } = {}): JevAsk {
+export function jevAsk(apiKey: string, opts: JevOptions = {}): JevAsk {
   return async (state, questions) => {
     const json = await jevSystemOne(apiKey, state, questions, opts);
     return Object.fromEntries(Object.entries(json.answers).map(([k, a]) => [k, "noul" in a ? a.noul : 0]));

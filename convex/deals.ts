@@ -31,6 +31,8 @@ import { dealCreateArgs } from "./lib/objects/createArgs";
 import { orgPipelines } from "./pipelines";
 import { currentPeriod } from "./targets";
 import { planDealCreate, withStageOutcome } from "./lib/pipelines";
+import { closeDeal, type Closing } from "./lib/dealClosing";
+import { localTime, zoneOf } from "./lib/timeZone";
 import type { AutomationMark } from "./lib/automations";
 import type { DealValues } from "./lib/canon/dealLedger";
 import type { FactValue } from "./lib/canon/policy";
@@ -668,24 +670,48 @@ export async function insertDeal(
 /**
  * Edit a deal's values from `source`: a stage sets its pipeline's probability
  * and forecast category, and the category sets closed and won
- * (withStageOutcome). A change stamps the row, as the Deals page's own edits
+ * (withStageOutcome). An edit made in Canon that closes or reopens the deal
+ * sets its close date too (lib/dealClosing.ts); a file's row keeps its own. A change stamps the row, as the Deals page's own edits
  * do (hygiene falls back to updatedAt for freshness). Record edits and CSV
  * imports edit deals this one way.
  */
-export async function saveDealEdit(ctx: MutationCtx, deal: Doc<"deals">, source: DealSource, edited: Record<string, FactValue>) {
-  const out = await saveDealValues(ctx, deal, source, withStageOutcome(await orgPipelines(ctx, deal.orgId), edited));
+export async function saveDealEdit(ctx: MutationCtx, deal: Doc<"deals">, source: DealSource, edited: Record<string, FactValue>, opts: { evidence?: string } = {}) {
+  const outcome: Record<string, FactValue> = withStageOutcome(await orgPipelines(ctx, deal.orgId), edited);
+  const { values, closing } = source.kind === "user" ? await closingOf(ctx, deal, edited, outcome) : { values: outcome, closing: undefined };
+  const out = await saveDealValues(ctx, deal, source, values, opts);
+  await stampDealEdit(ctx, deal, out, closing);
   if (out.result.status === "applied" || out.result.status === "deferred") {
     // The deal lost its company: Canon looks for one again (convex/dealGaps.ts).
     if ("companyId" in edited && !edited.companyId && deal.companyId) {
       const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", deal.orgId).eq("projectionId", deal._id)).first();
       if (stream) await ctx.scheduler.runAfter(GAP_CHECK_DELAY_MS, internal.dealGapActions.check, { orgId: deal.orgId, streamId: stream._id });
     }
-    // closedAt follows the closed state the ledger resolved, which a lower-ranked source (an import) may not have changed.
-    const after = await ctx.db.get(deal._id);
-    const closedAt = after?.isClosed ? after.closedAt ?? Date.now() : undefined;
-    await ctx.db.patch(deal._id, { updatedAt: Date.now(), closedAt });
   }
   return out;
+}
+
+const closingOf = async (ctx: MutationCtx, deal: Doc<"deals">, edited: Record<string, FactValue>, outcome: Record<string, FactValue>) =>
+  closeDeal(deal, edited, outcome, localTime(Date.now(), zoneOf(await ctx.db.get(deal.orgId))).date);
+
+/** The row's own marks of an edit that landed: when, when it closed, and what the edit that closed it changed. */
+async function stampDealEdit(ctx: MutationCtx, deal: Doc<"deals">, out: Awaited<ReturnType<typeof saveDealValues>>, closing: Closing | null | undefined) {
+  if (out.result.status !== "applied" && out.result.status !== "deferred") return;
+  // closedAt follows the closed state the ledger resolved, which a lower-ranked source (an import) may not have changed.
+  const after = await ctx.db.get(deal._id);
+  const now = Date.now(), closedAt = after?.isClosed ? after.closedAt ?? now : undefined;
+  const asked = closing && { ...closing, at: now, ...(out.result.status === "applied" ? { version: out.result.version } : {}) };
+  await ctx.db.patch(deal._id, { updatedAt: now, closedAt, ...(closing !== undefined ? { closing: asked ?? undefined } : {}) });
+}
+
+/**
+ * The rest of an accepted proposal that moved a deal's stage or category: what the same edit by a person would have set
+ * beside it. `before` is the deal as the decision found it, `decided` what the decision changed, `userId` who accepted it.
+ */
+export async function followDealDecision(ctx: MutationCtx, before: Doc<"deals">, decided: Record<string, FactValue>, userId: string) {
+  const { values, closing } = await closingOf(ctx, before, decided, withStageOutcome(await orgPipelines(ctx, before.orgId), decided));
+  const rest = Object.fromEntries(Object.entries(values).filter(([f, value]) => !(f in decided) || decided[f] !== value));
+  const deal = await ctx.db.get(before._id);
+  if (deal && Object.keys(rest).length) await stampDealEdit(ctx, deal, await saveDealValues(ctx, deal, { kind: "user", userId }, rest), closing);
 }
 
 /**
@@ -788,16 +814,6 @@ export const updateForecast = mutation({
     }
     requireDealEdit(await requireWriteAccess(ctx, user), deal, ["forecastCategory"]);
 
-    const isWon = args.forecastCategory === "closed_won";
-    const isClosed = isWon || args.forecastCategory === "closed_lost";
-    await ctx.db.patch(args.dealId, {
-      forecastCategory: args.forecastCategory,
-      isClosed,
-      isWon,
-      closedAt: isClosed ? deal.closedAt ?? Date.now() : undefined,
-      updatedAt: Date.now(),
-    });
-    const updated = await ctx.db.get(args.dealId);
-    if (updated) await saveDeal(ctx, updated, { kind: "user", userId: user._id }, ["forecastCategory", "isClosed", "isWon"]);
+    await saveDealEdit(ctx, deal, { kind: "user", userId: user._id }, { forecastCategory: args.forecastCategory });
   },
 });

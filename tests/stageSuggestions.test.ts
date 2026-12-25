@@ -84,8 +84,9 @@ test("a seller reply leaves the original loss actionable once through the deal w
   assert.deepEqual(structuredClone(row.values), { stage: "closed_lost", name: "Closed lost" });
   assert.equal(row.status, "pending");
   await s.message(200, thread[2]!.text, "out");
-  assert.deepEqual(structuredClone(await s.accept(row._id)), { moved: true, stage: "Closed lost" });
+  assert.deepEqual(structuredClone(await s.accept(row._id)), { moved: true, stage: "Closed lost", dealId: s.streamId, version: (s.deal.closing as { version: number }).version });
   assert.equal(s.deal.stage, "closed_lost");
+  assert.equal(s.deal.closeDate, new Date().toISOString().slice(0, 10), "it closed today, not on the day it was expected to");
   assert.equal(row.status, "created");
   const facts = s.db.rows("facts").length;
   await assert.rejects(s.accept(row._id), /gone or already handled/);

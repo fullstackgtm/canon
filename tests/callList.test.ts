@@ -60,8 +60,8 @@ async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
   const { M, runQuery } = await load(options);
   return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
 }
-async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
+async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -98,6 +98,7 @@ async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tas
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
+    if (name.endsWith("lostAtOf")) return (args as { people: Array<{ contactId: string }> }).people.map((p) => (onLost.includes(p.contactId) ? Date.now() - DAY : null));
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     return name.endsWith("forPeople") ? [] : name.endsWith("noteTimes") ? {} : null;
@@ -173,6 +174,12 @@ test("deals already handled don't hide the one still waiting", async () => {
 test("with no deals, a list of people still says who to call, without a made-up reason", async () => {
   const out = await home({ deals: [] });
   assert.deepEqual([out.of, out.rows.map((r) => [r.object, r.id, r.reason, r.phone?.number])], ["people", [["contact", "p29", "none", "+1 415 555 0129"]]]);
+});
+
+test("nobody is listed over a lost deal until someone speaks with them again", async () => {
+  const lost = { deals: [], onLost: ["p29"] };
+  assert.deepEqual((await home(lost)).rows, []);
+  assert.deepEqual((await home({ ...lost, calls: [{ contactId: "p29", callAt: Date.now() - 1000, outcome: "connected" }] })).rows.map((r) => r.id), ["p29"]);
 });
 
 test("whoever can't see deals gets their people instead, and nothing without a number to see", async () => {

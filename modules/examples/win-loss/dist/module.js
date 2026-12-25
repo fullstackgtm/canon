@@ -15,6 +15,7 @@ var DEFAULT_REASONS = [
   { code: "security", label: "Security and compliance", category: "security", applies: "both", description: "Security review, compliance and data residency." },
   { code: "implementation_risk", label: "Implementation risk", category: "product", applies: "both", description: "The effort and risk of rolling it out." }
 ];
+
 function segmentOf(employees) {
   if (typeof employees !== "number" || !Number.isFinite(employees) || employees <= 0) return void 0;
   return employees < 200 ? "SMB" : employees < 1e3 ? "Mid-market" : "Enterprise";

@@ -10,7 +10,7 @@ import type { FunctionReturnType } from "convex/server";
 import { Building2, Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
-import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordContract";
+import type { AccountRow, AccountsListResponse, AccountStatus } from "../../../../convex/lib/recordContract";
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
@@ -37,6 +37,8 @@ import {
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
+import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords } from "@/lib/action-cache";
+import { narrowed } from "../../../../convex/lib/accountSearch";
 import { getErrorMessage } from "@/lib/utils";
 import { DEFAULT_PV, parsePivot, pivotFilter, serializePivot } from "@/lib/tam-levels";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -113,6 +115,7 @@ function AccountsView() {
   const plural = useObjectLabels()("account")!.pluralLabel;
   const viewer = useViewerSession();
   const { me, mine } = useViewerSnapshot();
+  const cacheable = viewerHasUnrestrictedRecords(mine);
   const params = useSearchParams();
   // After a review: only the companies it added, on filters of their own, so remembered ones can't hide them.
   const importJob = params.get("import");
@@ -264,6 +267,10 @@ function AccountsView() {
   // same filters whose total moved. A new filter's first total doesn't: the chart already reads that filter.
   const [chartTick, setChartTick] = useState(0);
   const listedTotal = useRef<number | null>(null);
+  const countAs = (matches: number) => {
+    setTotal(matches);
+    if (!importJob && !Object.keys(request().filter).length && !request().lines) setAllTotal(matches);
+  };
   /** Read the list; `quiet` (a held edit's re-read) shows no "Updating…". Answers the rows it set, null when it set none. */
   async function load(refresh: boolean, quiet = false, after?: (rows: AccountRow[]) => void): Promise<AccountRow[] | null> {
     if (!viewer.isActive()) return null;
@@ -272,20 +279,23 @@ function AccountsView() {
     if (!quiet) setPending(true);
     setError("");
     let shown: AccountRow[] | null = null;
+    const cache = actionCacheFor(viewer);
+    const token = cache.begin();
     await viewer.run(
       client => client.action(api.records.list, request(undefined, inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50)),
       page => {
         if (id !== requestId.current) return;
         const sameRequest = loadedFor.current === request;
         loadedFor.current = request;
+        // Not a refresh: the read that follows a save can come before the register has it.
+        if (cacheable && !refresh && page.rows.length <= 50) cache.set(pageKey(q), page, token);
         if (sameRequest && listedTotal.current !== null && listedTotal.current !== page.total) setChartTick((n) => n + 1);
         listedTotal.current = page.total;
         const next = inPlace
           ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
           : { rows: page.rows, cursor: page.nextCursor };
         setRows(next.rows);
-        setTotal(page.total);
-        if (!importJob && !Object.keys(request().filter).length && !request().lines) setAllTotal(page.total);
+        countAs(page.total);
         setCursor(next.cursor);
         setError("");
         setPending(false);
@@ -301,13 +311,30 @@ function AccountsView() {
     return shown;
   }
 
-  const refreshList = useEffectEvent((inPlace: boolean) => { void load(inPlace); });
+  const pageKey = (search: string) => actionKey("records.list", { ...request(), ...listed(search) });
+  const refreshList = useEffectEvent((inPlace: boolean) => {
+    // Coming back to a list, or typing on once every match is here, draws what the session holds while the read below decides.
+    const cache = actionCacheFor(viewer);
+    const held = (search: string) => cache.get<AccountsListResponse>(pageKey(search));
+    const first = !inPlace && cacheable ? held(q) ?? narrowed(q, held) : undefined;
+    if (first) {
+      setRows(first.rows);
+      countAs(first.total);
+      // "Load more" waits for the read below, whose cursor it needs.
+      setCursor(null);
+    }
+    void load(inPlace);
+  });
   useEffect(() => { refreshList(false); return cancelRequests; }, [request, cancelRequests]);
   // The chart draws every account the filters match, not the loaded page: fit across, heat or size up, folded into
   // bubbles on the server (records.chart). Up is heat once a tenth of them show some; before that, company size.
   const [fitChart, setFitChart] = useState<FunctionReturnType<typeof api.records.chart> | null>(null);
   const [chartError, setChartError] = useState(false);
   useRecordsSaved(() => setChartTick((n) => n + 1));
+  const drawHeldChart = useEffectEvent((key: string) => {
+    const held = cacheable ? actionCacheFor(viewer).get<FunctionReturnType<typeof api.records.chart>>(key) : undefined;
+    if (held) setFitChart(held);
+  });
   useEffect(() => {
     if (importJob) return;
     let on = true;
@@ -321,9 +348,13 @@ function AccountsView() {
     if (pivotSize) filter.sizeBand = pivotSize;
     if (state.minFit) filter.minFit = Number(state.minFit) / 100;
     else delete filter.minFit;
+    const args = { filter, ...(lines ? { lines } : {}) };
+    const cache = actionCacheFor(viewer), key = actionKey("records.chart", args), token = cache.begin();
+    drawHeldChart(key);
     void viewer.run(
-      client => client.action(api.records.chart, { filter, ...(lines ? { lines } : {}) }),
+      client => client.action(api.records.chart, args),
       result => {
+        if (cacheable) cache.set(key, result, token);
         if (!on) return;
         setChartError(false);
         setFitChart(result);
@@ -336,7 +367,16 @@ function AccountsView() {
       },
     );
     return () => { on = false; };
-  }, [viewer, listed, chartQ, state.minFit, pathFilterKey, chartTick, fillTick, importStatus, importJob]);
+  }, [viewer, listed, chartQ, state.minFit, pathFilterKey, chartTick, importJob, cacheable]);
+  // A fill or an import moving on redraws the chart; learning where they stand, as the page opens, does not.
+  const stands = fillTick === undefined || session === undefined ? undefined : JSON.stringify([fillTick, importStatus]);
+  const seenStands = useRef<string | undefined>(undefined);
+  const redrawChart = useEffectEvent(() => setChartTick((n) => n + 1));
+  useEffect(() => {
+    if (stands === undefined || stands === seenStands.current) return;
+    if (seenStands.current !== undefined) redrawChart();
+    seenStands.current = stands;
+  }, [stands]);
   // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
   // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
   // follows a save can come first, and a company the filters or search no longer match stays only until then.
@@ -530,7 +570,7 @@ function AccountsView() {
       )}
 
       {/* Counts the whole workspace: after the first rows, and again only when the workspace changes, never for a filter. */}
-      {!importing && !importJob && rows && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
+      {!importing && !importJob && rows && <RankingGaps tick={`${chartTick}:${added}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
 
       {!importJob && listBlocks.chart(<UniverseChart
         object="account"

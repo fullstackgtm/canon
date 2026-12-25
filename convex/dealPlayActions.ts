@@ -361,7 +361,7 @@ export const finishPeopleResearch = internalAction({
       else {
         await pool(rows.filter((r) => r.title || r.goal), 4, async (r) => {
           const out = await jevSystemOne(key, { title: r.title, goal: r.goal }, { center: spec.center }, {
-            fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) }),
+            feature: "buyer_center", fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(15_000) }),
           }).catch(() => null);
           const a = out?.answers.center;
           if (a?.type === "choice" && (a.choice === "innovation" || a.choice === "stability")) centers.set(r.contactId, { center: a.choice, confidence: a.confidence });
@@ -378,7 +378,7 @@ export const finishPeopleResearch = internalAction({
       else if (researched.length && !llm) notes.push("Sign in with ChatGPT under Integrations → ChatGPT to get each person's new capability.");
       else if (llm) {
         const [prompt] = await runPlays(ctx, plane.recipe, [{ fn: "people.capability.prompt", input: [{ company: plane.deal.companyName ?? "the account", product, people: researched }] }], orgId);
-        const raw = await forcedToolCall(prompt, spec.capability.tool, spec.capability.schema, llm.model ?? DEFAULT_MODELS[llm.provider], llm).catch((cause) => {
+        const raw = await forcedToolCall(prompt, spec.capability.tool, spec.capability.schema, llm.model ?? DEFAULT_MODELS[llm.provider], { ...llm, feature: "deal_capability" }).catch((cause) => {
           notes.push(`The capability step failed: ${cause instanceof Error ? cause.message.slice(0, 200) : String(cause)}.`);
           return null;
         });

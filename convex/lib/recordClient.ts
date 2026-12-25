@@ -15,6 +15,7 @@
 import { ConvexError } from "convex/values";
 import { fnv1a32 } from "../../engine/src/portable/hash.ts";
 import { LEGACY_CSV_WRITE_BATCH, CsvCompanyLookup, CsvCompanyReply, csvCompanyBatchIds } from "../../services/record-service/src/csvCompanyContacts.ts";
+import { accountFound } from "./accountSearch.ts";
 import { showsNewAddress } from "./canon/policy.ts";
 import { matchInbound, type InboundMatch } from "./objects/inboundMatch.ts";
 import type { InboundMatchInput } from "../../modules/kernel/inboundMatchInput.ts";
@@ -270,10 +271,7 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
   if (filter.scope && !ownerAdmitted(filter.scope, r.ownerId)) return false;
   if (filter.minFit !== undefined && (r.fit ?? 0) < filter.minFit) return false;
   if (filter.maxFit !== undefined && (r.fit ?? 0) >= filter.maxFit) return false;
-  if (filter.q) {
-    const q = filter.q.toLowerCase();
-    if (!lower(row.name).includes(q) && !lower(row.domain).includes(q)) return false;
-  }
+  if (filter.q && !accountFound(row, filter.q)) return false;
   if (filter.industry?.length) {
     const keys = industryFilterKeys(filter.industry);
     if (!keys.includes(row.industry?.trim() ? industryKey(row.industry) : NONE)) return false;

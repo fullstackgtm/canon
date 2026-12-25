@@ -53,6 +53,7 @@ import { project } from "./lib/objects/fold";
 import { coerce, customFieldType, resolveObjectDef, STANDARD_OBJECTS, withCustomField, matchPicklistOption, withPicklistOption, type CoerceError, type OrgObjectExtension, type ResolvedObjectDef } from "./lib/objects/registry";
 import { accountSnapshot, contactSnapshot, fromStored, toStored as storedShape } from "./lib/objects/validators";
 import { afterDealWrite, projectedStage } from "./lib/agents/crmEvents";
+import { followDealDecision } from "./deals";
 import { asState, convexObjectStore, readStore, recordLabel } from "./objects";
 
 /** Facts read per (entity, attribute) when resolving; the write rule keeps this small. */
@@ -311,6 +312,8 @@ export async function saveDealValues(
     const followed = await transactionFollows(ctx, deal.orgId, deal.crmProvider);
     if (Object.keys(values).some((f) => followed.has(groupOf("deal", f)))) await ctx.db.patch(deal._id, { syncHash: undefined });
   }
+  // A CRM or a file reopened a deal closed in Canon: what that close kept to put back (lib/dealClosing.ts) is over.
+  if (deal.closing && source.kind !== "user" && !(await ctx.db.get(deal._id))?.isClosed) await ctx.db.patch(deal._id, { closing: undefined });
   // A stage change wakes event agents listening for it (lib/agents/crmEvents.ts). A dated past value from an import is
   // history, not a move happening now, so it never wakes them.
   if (before && !isHistoricalSource(source) && out.result.status === "applied") await afterDealWrite(ctx, deal, entityId, before, out.result.version);
@@ -369,6 +372,13 @@ async function dealOfEntity(ctx: MutationCtx, entityId: string) {
   return deal ? { entity, deal } : null;
 }
 
+/** The person behind an accepted deal fact: who accepted it, or who set the rule that did. A standing grant covers no deal fields. */
+async function acceptedBy(ctx: MutationCtx, orgId: Id<"organizations">, decider: Decider): Promise<string | null> {
+  if (decider.kind !== "rule") return decider.kind === "user" ? decider.userId : null;
+  const rules = await ctx.db.query("canonAutoAcceptRules").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(500);
+  return rules.find((r) => r.enabled && (r.entityType ?? "opportunity") === "opportunity" && (r.attribute === "stage" || r.attribute === "forecastCategory"))?.updatedBy ?? null;
+}
+
 /** Apply the gate's decisions to each decided deal's stream and re-project its row. Facts about accounts and contacts are skipped. */
 async function mirrorDealDecisions(ctx: MutationCtx, decided: readonly StoredFact[], decider: Decider, at: number) {
   const byEntity = new Map<string, StoredFact[]>();
@@ -376,11 +386,15 @@ async function mirrorDealDecisions(ctx: MutationCtx, decided: readonly StoredFac
   for (const [entityId, facts] of byEntity) {
     const target = await dealOfEntity(ctx, entityId);
     if (!target) continue;
+    const before = { ...target.deal };
     const patch = await mirrorDecisions(dealStores(ctx), {
       orgId: target.deal.orgId, def: await dealDef(ctx, target.deal.orgId), dealId: target.deal._id, streamId: entityId, decided: facts, decider, at,
     });
     // A proposal can name a stage removed since: the deal is in it now, so it returns to its pipeline rather than hide the deal.
     if (typeof patch.stage === "string") await dealDef(ctx, target.deal.orgId, patch.stage);
+    const decided = Object.fromEntries(facts.flatMap((f) => (f.attribute in patch ? [[f.attribute, (patch[f.attribute] ?? null) as FactValue]] : [])));
+    const by = "stage" in decided || "forecastCategory" in decided ? await acceptedBy(ctx, target.deal.orgId, decider) : null;
+    if (by) await followDealDecision(ctx, before, decided, by);
   }
 }
 
@@ -389,8 +403,8 @@ export async function factResolution(ctx: MutationCtx, entityId: string, attribu
   return resolveAttribute(await convexLedgerStore(ctx).factsFor(entityId, attribute));
 }
 
-/** Attributes a provider deal sync sets (nextStep is not synced in P0). */
-export const SYNCED_DEAL_ATTRIBUTES: readonly DealAttribute[] = DEAL_ATTRIBUTES.filter((a) => a !== "nextStep" && a !== "splitAllocations");
+/** Attributes a provider deal sync sets (nextStep and lossReason are not synced). */
+export const SYNCED_DEAL_ATTRIBUTES: readonly DealAttribute[] = DEAL_ATTRIBUTES.filter((a) => a !== "nextStep" && a !== "lossReason" && a !== "splitAllocations");
 
 /** Record existing deals' values as `import` facts; reschedules itself until done. */
 export const backfillDeals = internalMutation({

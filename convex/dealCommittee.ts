@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { dealsOfCompany } from "./deals";
 import { callerClient, requireCaller } from "./records";
-import { isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
+import { hiddenFields, isRestricted, may, ownerScope, refuseHiddenUse, type Access } from "./lib/access";
 import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
 import { edgeStore, peopleOfCompany, rowsById } from "./associations";
 import { survivorOf } from "./canon";
@@ -32,6 +32,12 @@ import { PEOPLE_FILTER_DEAL_BATCH } from "./lib/peopleFilterClient";
 const LEGACY_MAX = 50;
 /** Legacy rows one migration batch reads. */
 const MIGRATE_BATCH = 100;
+
+/**
+ * When a deal was lost. Closed in Canon: when someone last said how it closed. Otherwise `closedAt` is when Canon heard
+ * of it, which for an imported deal can be years after its close date; the two days cover any time zone.
+ */
+const lostWhen = (d: Doc<"deals">) => d.closing?.at ?? Math.min(d.closedAt ?? 0, (Date.parse(d.closeDate) || Infinity) + 2 * 86_400_000);
 
 const roleValidator = v.union(...DEAL_ROLES.map((r) => v.literal(r)));
 const outcomeOf = (d: Doc<"deals">) => (d.isClosed ? (d.isWon ? "won" : "lost") : "open") as "open" | "won" | "lost";
@@ -173,6 +179,46 @@ export const dealsOfContact = internalQuery({
       return deal && deal.archivedAt === undefined && sees(args.access, deal) ? [{ streamId: e.fromId, name: deal.name, stage: deal.stage ?? null, outcome: outcomeOf(deal), role: e.label as DealRole }] : [];
     }));
     return rows.flat();
+  },
+});
+
+/**
+ * When each of these people's last deal was lost, for whoever has no open deal, their own or their company's, and won
+ * none since. Their deals are the ones they are on, and those of their company that name nobody: a colleague's deal is
+ * not theirs, and a company that has bought is not given up on for one that names nobody.
+ */
+export const lostAtOf = internalQuery({
+  args: {
+    orgId: v.id("organizations"), access: v.any(),
+    people: v.array(v.object({ contactId: v.string(), company: v.optional(v.object({ companyId: v.string(), domain: v.optional(v.string()), stream: v.optional(v.string()) })) })),
+  },
+  returns: v.array(v.union(v.number(), v.null())),
+  handler: async (ctx, { orgId, access, people }): Promise<Array<number | null>> => {
+    const hidden = hiddenFields(access as Access, "deal");
+    if (!may(access as Access, "deal", "read") || hidden.includes("isClosed") || hidden.includes("isWon")) return people.map(() => null);
+    /** A company's lost deals that name nobody; "open" while one of its deals is. */
+    const lostBy = async (company: { companyId: string; domain?: string; stream?: string }): Promise<Doc<"deals">[] | "open"> => {
+      const deals = (await dealsOfCompany(ctx, orgId, company, access as Access)).filter((d) => sees(access, d));
+      if (deals.some((d) => !d.isClosed)) return "open";
+      if (deals.some((d) => d.isWon)) return [];
+      return (await Promise.all(deals.map(async (d) => {
+        const stream = await streamOfDeal(ctx, orgId, d._id);
+        return stream && (await membersOf(ctx, orgId, d, stream)).length ? [] : [d];
+      }))).flat();
+    };
+    const companies = new Map<string, ReturnType<typeof lostBy>>();
+    return Promise.all(people.map(async ({ contactId, company }) => {
+      if (company && !hidden.includes("companyId") && !companies.has(company.companyId)) companies.set(company.companyId, lostBy(company));
+      const [edges, theirs = []] = await Promise.all([
+        ctx.db.query("associations").withIndex("by_orgId_association_toId", (q) => q.eq("orgId", orgId).eq("association", "deal_contact").eq("toId", contactId)).take(EDGES_PER_RECORD_MAX),
+        company && companies.get(company.companyId),
+      ]);
+      if (theirs === "open") return null;
+      const own = (await Promise.all(edges.filter((e) => e.active).map((e) => dealOfStream(ctx, orgId, e.fromId)))).flatMap((d) => (d && d.archivedAt === undefined && sees(access, d) ? [d] : []));
+      if (own.some((d) => !d.isClosed)) return null;
+      const last = [...own, ...theirs].sort((a, b) => lostWhen(b) - lostWhen(a))[0];
+      return last && !last.isWon ? lostWhen(last) : null;
+    }));
   },
 });
 

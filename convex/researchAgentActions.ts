@@ -472,7 +472,7 @@ async function slice(ctx: ActionCtx, runId: Id<"researchRuns">): Promise<null> {
     // with what Jev read as its evidence; the write gate still decides, as for a quoted answer.
     if (jevQuestion && jevKey && (probe || f.status !== "answered") && jevGrounded(row.subject, r.pages)) {
       try {
-        const res = await withDeadline(allowed(), () => jevSystemOne(jevKey, jevStateFor(row.subject, r.pages), { field: jevQuestion }), stopped);
+        const res = await withDeadline(allowed(), () => jevSystemOne(jevKey, jevStateFor(row.subject, r.pages), { field: jevQuestion }, { feature: "research_agent" }), stopped);
         if (res.answers.field) outcome.jev = jevReadOf(res.answers.field);
       } catch (error) {
         console.warn(`research: jev read of ${row.label} failed: ${error instanceof Error ? error.message : error}`);

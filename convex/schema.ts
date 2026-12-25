@@ -2100,6 +2100,16 @@ export default defineSchema({
     competitorMentioned: v.optional(v.array(v.string())),
     rawData: v.optional(v.any()),
     nextStep: v.optional(v.string()),
+    // Why a lost deal was lost: a reason's label (convex/dealClosing.ts) or the person's own words.
+    lossReason: v.optional(v.string()),
+    // What the last edit in Canon that closed the deal changed (lib/dealClosing.ts), to ask about it once and to undo it.
+    closing: v.optional(v.object({
+      at: v.optional(v.number()), version: v.optional(v.number()), openCloseDate: v.optional(v.string()),
+      from: v.object({
+        stage: v.optional(v.string()), forecastCategory: v.optional(v.string()), probability: v.optional(v.number()),
+        amount: v.optional(v.number()), closeDate: v.optional(v.string()), lossReason: v.optional(v.string()),
+      }),
+    })),
     isClosed: v.boolean(),
     isWon: v.boolean(),
     closedAt: v.optional(v.number()),

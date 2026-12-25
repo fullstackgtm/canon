@@ -160,7 +160,7 @@ async function jevRoute(key: string, layout: Layout, target: SectionRef, request
   if (section.actions.length) questions.button = { type: "choice", instructions: "Which of this section's buttons does the instruction name?", criteria: Object.fromEntries(section.actions.map((a) => [a.id, a.label.replace(/<n>/g, "N")])) };
   if (section.addable.length) questions.addable = { type: "choice", instructions: "Which action should be added?", criteria: Object.fromEntries(section.addable.map((a) => [a.runs, `${a.runs.split(".")[1]}: ${KERNEL_ACTIONS[a.runs as ActionId].gate}`])) };
 
-  const out = await jevSystemOne(key, { section: section.title, pointedAt: pointed, buttons: section.actions.map((a) => a.label), instruction: request }, questions, { fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8_000) }) });
+  const out = await jevSystemOne(key, { section: section.title, pointedAt: pointed, buttons: section.actions.map((a) => a.label), instruction: request }, questions, { feature: "page_customize", fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(8_000) }) });
   const kind = out.answers.kind;
   // A control the component draws itself (the browser says so) has nothing in the recipe to change: say so, and don't
   // let a model change the section in its place.

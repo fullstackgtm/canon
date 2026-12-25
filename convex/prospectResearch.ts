@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { api, internal } from "./_generated/api";
-import { getCurrentUser, isDevAuthBypassEnabled, DEV_ORG_CLERK_ID } from "./lib";
+import { DEV_ORG_CLERK_ID } from "./lib/demoOrg";
+import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
 import { callerClient, requireCaller } from "./records";
 import { readIcps } from "./lib/icpsInterface";
 import { modelSettings } from "./lib/recipes";

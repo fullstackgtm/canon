@@ -9,6 +9,7 @@ import ts from "typescript";
 import { listPageBlocks } from "./support/listToolbar.ts";
 import * as contactTable from "../src/lib/contact-table.ts";
 import { SAFE_STUBS } from "./support/safeStubs.ts";
+import * as actionCache from "../src/lib/action-cache.ts";
 import * as hotOverlay from "../src/components/records/hot-overlay.ts";
 import * as pendingEdits from "../src/components/records/pending-edits.ts";
 import * as bulkReveal from "../src/lib/bulkReveal.ts";
@@ -48,6 +49,7 @@ const stubs: Record<string, unknown> = {
   },
   "@/components/shell/viewer-session": { useViewerSession: () => ({ isActive: () => true, run: assert.fail }) },
   "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: { _id: "member" } }) },
+  "@/lib/action-cache": actionCache,
   "@/lib/viewer-toast": {},
   "@/lib/utils": { getErrorMessage: String },
   "@/components/records/list-page-blocks": listPageBlocks,

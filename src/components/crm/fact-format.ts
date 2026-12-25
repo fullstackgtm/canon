@@ -3,7 +3,7 @@ import type { FactValue } from "../../../convex/lib/canon/policy";
 const ATTRIBUTE_LABEL: Record<string, string> = {
   name: "Name", amount: "Amount", currency: "Currency", closeDate: "Close date", stage: "Stage",
   forecastCategory: "Forecast", probability: "Probability", isClosed: "Closed", isWon: "Won",
-  crmOwnerId: "Owner", dealType: "Type", nextStep: "Next step",
+  crmOwnerId: "Owner", dealType: "Type", nextStep: "Next step", lossReason: "Loss reason",
   domain: "Domain", industry: "Industry", employees: "Employees", annualRevenue: "Revenue", country: "Country",
   linkedinUrl: "LinkedIn", ownerId: "Owner", fullName: "Name", title: "Title", email: "Email", phone: "Phone",
 };

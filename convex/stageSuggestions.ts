@@ -86,7 +86,7 @@ async function currentEvidence(ctx: QueryCtx, access: Access, suggestion: Doc<"c
 /** Move the deal to the suggested stage, as the caller's own edit. */
 export const accept = mutation({
   args: { id: v.id("callSuggestions") },
-  handler: async (ctx, args): Promise<{ moved: true; stage: string } | { moved: false; reason: string }> => {
+  handler: async (ctx, args): Promise<{ moved: true; stage: string; dealId: string; version: number } | { moved: false; reason: string }> => {
     const user = await requireUser(ctx);
     const access = await requireWriteAccess(ctx, user);
     const s = await ctx.db.get(args.id);
@@ -110,6 +110,6 @@ export const accept = mutation({
       throw new ConvexError(result.status === "invalid" ? result.errors.map((e) => e.message).join("; ") : "The deal changed meanwhile; try again");
     }
     await ctx.db.patch(s._id, { status: "created", recordId: s.dealId, decidedAt: now });
-    return { moved: true, stage: s.values.name ?? s.values.stage };
+    return { moved: true, stage: s.values.name ?? s.values.stage, dealId: s.dealId, version: result.version };
   },
 });

@@ -222,9 +222,9 @@ const activityCommon = {
 };
 const activity = v.union(
   v.object({ ...activityCommon, kind: v.literal("note"), body: v.string() }),
-  v.object({ ...activityCommon, kind: v.literal("task"), subject: v.string(), dueDate: nullableString, status: nullableString }),
+  v.object({ ...activityCommon, kind: v.literal("task"), subject: v.string(), dueDate: nullableString, status: nullableString, version: v.optional(v.number()) }),
   v.object({ ...activityCommon, kind: v.literal("call"), subject: nullableString, outcome: nullableString }),
-  v.object({ ...activityCommon, kind: v.literal("meeting"), title: v.string(), startAt: v.number(), outcome: v.optional(v.string()) }),
+  v.object({ ...activityCommon, kind: v.literal("meeting"), title: v.string(), startAt: v.number(), outcome: v.optional(v.string()), version: v.optional(v.number()) }),
   v.object({ ...activityCommon, kind: v.literal("module"), activityKind: v.string(), subject: v.string(), status: nullableString, dueDate: nullableString, date: v.optional(v.string()),
     source: v.object({ moduleId: v.string(), collection: v.string(), key: v.string(), href: v.string() }) }),
 );

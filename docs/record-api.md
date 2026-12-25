@@ -310,6 +310,40 @@ create takes `fullName`, and optionally `accountDomain` or `accountId`,
 `title`, `email` and `linkedinUrl`. The OpenAPI document below names every
 object's fields.
 
+## Closing a deal
+
+A deal closes or reopens by its `stage` (`isClosed` and `isWon` follow it). A
+person, an agent and an automation go by the same rules, and so does an agent's
+proposed stage once it is accepted:
+
+- **Won or lost.** The close date becomes today, in the workspace's time zone.
+  Send `closeDate` in the same write to say another day. The day it was
+  expected to close stays in the record's history.
+- **Won to lost, or back.** The day it closed stays.
+- **Reopened.** The close date goes back to the day it was expected. Back in
+  the stage it left, a deal has the probability and forecast it had there; in
+  any other, that stage's.
+- **Not lost.** Only a lost deal has a `lossReason`. Reopening a deal or
+  marking it won clears it.
+- **`lossReason`** is a short text. The app offers Canon's reasons
+  (`modules/kernel/dealReasons.ts`), or those of the module that keeps the
+  workspace's own (`dealReasons.v1`, Win-loss); any words are accepted.
+
+A deal closed in HubSpot or Salesforce keeps the close date that CRM gives it,
+and one closed by a CSV import or a Stripe contract keeps the date in the file
+or contract. Reopening one of those in Canon leaves that date: Canon does not
+hold the day it was expected. Deals closed before this rule keep their dates.
+A role that may change the stage but not the close date or loss reason still
+closes and reopens deals by these rules, as the stage already sets the forecast.
+
+```sh
+curl -X PATCH -H "@$HOME/.canon/record-api.headers" -H "Content-Type: application/json" "$BASE/api/v1/records/deal/$ID" \
+  -d '{"values":{"stage":"closed_lost","lossReason":"Price"}}'
+```
+
+A date to try again is an ordinary task on the deal: `POST` one through
+activities, below.
+
 ## Merges, links, deal roles and activities (CP16d)
 
 The writes a record page makes, over the same Convex functions the dashboard

@@ -103,6 +103,11 @@ export const toldOf = internalQuery({
   },
 });
 
+/** How a deals read names a company: its register id, and what finds its CRM accounts. */
+export const companyRef = (company: RegisterListRow) => ({
+  companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof company.values.domain === "string" && company.values.domain ? { domain: company.values.domain } : {}),
+});
+
 /** The open deals the person is on that the caller sees (`own`), else their company's. */
 export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; access: Access }, contactId: string | null, company: RegisterListRow | undefined): Promise<{ own: boolean; deals: Array<{ id: string; name: string }> }> {
   const none = { own: false, deals: [] };
@@ -111,9 +116,8 @@ export async function openDealsOf(ctx: ActionCtx, caller: { orgId: string; acces
   const own = contactId ? (await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId, access: caller.access })).filter((d) => d.outcome === "open") : [];
   if (own.length) return { own: true, deals: own.map((d) => ({ id: d.streamId, name: d.name })) };
   if (!company || hiddenFields(caller.access, "deal").includes("companyId")) return none;
-  const domain = company.values.domain;
   return { own: false, deals: (await ctx.runQuery(internal.deals.forCompanyAdmitted, {
-    orgId, companyId: company.id, ...(company.stream ? { stream: company.stream } : {}), ...(typeof domain === "string" && domain ? { domain } : {}), access: caller.access,
+    orgId, ...companyRef(company), access: caller.access,
   })).flatMap((d) => (d.isClosed || !d.streamId ? [] : [{ id: d.streamId as string, name: d.name }])) };
 }
 
@@ -123,6 +127,8 @@ export const waitingInFull = internalQuery({ args: {}, handler: async (ctx) => w
 export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "deals"> & {
   /** Open deals they are on themselves. */
   onDeals: string[];
+  /** Their company, for another read of its deals. */
+  companyRef: ReturnType<typeof companyRef> | null;
   email: string | null;
 };
 
@@ -148,6 +154,7 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
       phone: phones[i] && !calls[i].voice.blocked ? phones[i] : null,
       deals: deals.slice(0, DEALS_MAX),
       onDeals: own ? deals.map((d) => d.id) : [],
+      companyRef: company ? companyRef(company) : null,
       email: textOf(contactId, "email"),
     }];
   })));

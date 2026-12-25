@@ -559,7 +559,7 @@ export const rankProspects = action({
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new Error("Comparison budget exhausted");
         const person = (p: Prospect) => ({ name: p.name, title: p.title, evidence: p.why });
-        const result = await jevSystemOne(key, { product, left: person(a), right: person(b) }, { fit: playsFor(plane.recipe).people.fit }, { fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(Math.min(15_000, remaining)) }) });
+        const result = await jevSystemOne(key, { product, left: person(a), right: person(b) }, { fit: playsFor(plane.recipe).people.fit }, { feature: "rank_buyers", fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(Math.min(15_000, remaining)) }) });
         const answer = result.answers.fit;
         if (answer?.type !== "choice" || !["left", "right", "tie"].includes(answer.choice)) throw new Error("Invalid comparison");
         return answer.choice !== "right";

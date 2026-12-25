@@ -35,7 +35,7 @@ import { RecordSummary } from "./record-summary";
 import { RecordBoundary } from "./record-boundary";
 import { CRM_NAME, CrmFieldNote } from "./crm-note";
 import { groupOf } from "../../../convex/lib/canon/personHold";
-import { RecordLink } from "./record-context";
+import { announceDealStage, RecordLink, STAGE_FIELDS } from "./record-context";
 import { RegisterRecordPage } from "./register-page";
 import { DealProducts } from "./deal-products";
 import { dealStagePath } from "./deal-stage-path";
@@ -154,7 +154,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const writable = desc.writable && record.lifecycle.status === "active" && record.complete;
   const fields = (desc as ObjectDescription).fields;
   const splitField = object === "deal" ? fields.find((f) => f.apiName === "splitAllocations" && !f.hidden) : undefined;
-  const shownFields = fields.filter((f) => !f.hidden && f !== splitField);
+  // Why a deal was lost is a question only for a lost one.
+  const noLoss = object === "deal" && !shown.values.lossReason && !(shown.values.isClosed === true && shown.values.isWon !== true);
+  const shownFields = fields.filter((f) => !f.hidden && f !== splitField && !(noLoss && f.apiName === "lossReason"));
   // A deal's money is in its own currency; any other record's in the workspace's.
   const money = typeof shown.values.currency === "string" && shown.values.currency && object === "deal" ? { ...workspaceMoney, currency: shown.values.currency } : workspaceMoney;
 
@@ -178,6 +180,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     if (problem) return refused(problem);
     if (out.status === "proposed") void viewerToast(session).success(`${field.label} change proposed for review`);
     inDialog?.onSaved(saveOf(out), [object]);
+    if (landed(out) && object === "deal" && STAGE_FIELDS.includes(field.apiName)) announceDealStage(session, streamId, "version" in out ? out.version : undefined);
     if (landed(out) && object === "deal" && field.apiName === "companyId") refreshRelations(!!value);
     return { problem: null };
   }

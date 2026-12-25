@@ -7,6 +7,7 @@ import { useObjectLabels } from "@/components/records/object-labels";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { Users } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -18,6 +19,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { useLookupLimitToast } from "@/components/crm/lookup-limit";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
+import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords } from "@/lib/action-cache";
 import { getErrorMessage } from "@/lib/utils";
 import { emailLookupLabel, lookedUp, type RevealOutcome } from "@/lib/bulkReveal";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
@@ -70,7 +72,8 @@ function ContactsView() {
   const plural = useObjectLabels()("contact")!.pluralLabel;
   const viewer = useViewerSession();
   const sayLimit = useLookupLimitToast();
-  const { me } = useViewerSnapshot();
+  const { me, mine } = useViewerSnapshot();
+  const cacheable = viewerHasUnrestrictedRecords(mine);
   // After a review: only the people it added, on filters of their own, so remembered ones can't hide them.
   const importJob = useSearchParams().get("import");
   const kept = useListFilters("contacts", me?._id, DEFAULT_FILTERS, FILTER_OPTIONS);
@@ -99,6 +102,7 @@ function ContactsView() {
     ...(importJob ? { importJob: importJob as Id<"backgroundJobs"> } : {}),
   };
   const searchKey = JSON.stringify(request);
+  const pageKey = actionKey("records.listContacts", request);
 
   // One lookup, shared by the row button and the bulk run: shows its answer on the row at once and returns what happened.
   async function lookUp(c: { id: string; accountId: string; ledgerVersion?: number }, name?: string): Promise<RevealOutcome | null> {
@@ -202,11 +206,15 @@ function ContactsView() {
     const inPlace = refresh && loadedFor.current === searchKey;
     if (!quiet) setRead({ kind: "loading" });
     let shown: ContactRow[] | null = null;
+    const cache = actionCacheFor(viewer);
+    const token = cache.begin();
     await viewer.run(
       client => client.action(api.records.listContacts, { ...request, levels: true, limit: inPlace ? refreshLimit(loaded.current?.length ?? 0) : 50 }),
       page => {
         if (id !== requestId.current) return;
         loadedFor.current = searchKey;
+        // Not a refresh: the read that follows a save can come before the register has it.
+        if (cacheable && !refresh && page.rows.length <= 50) cache.set(pageKey, page, token);
         const next = inPlace
           ? refreshRows(loaded.current, page.rows, { current: cursorRef.current, fresh: page.nextCursor })
           : { rows: page.rows, cursor: page.nextCursor };
@@ -229,8 +237,16 @@ function ContactsView() {
   const refreshList = useEffectEvent((inPlace: boolean) => {
     if (!inPlace) {
       loadedFor.current = null;
-      setRows(null);
+      // Coming back to a list draws what the session holds while the read below decides.
+      const held = cacheable ? actionCacheFor(viewer).get<FunctionReturnType<typeof api.records.listContacts>>(pageKey) : undefined;
+      setRows(held?.rows ?? null);
+      // "Load more" waits for the read below, whose cursor it needs.
       setCursor(null);
+      if (held) {
+        setNames(held.accountNames);
+        setTotal(held.total);
+        setLevels(held.levels ?? null);
+      }
     }
     void load(inPlace);
   });

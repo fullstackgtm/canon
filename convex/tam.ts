@@ -458,7 +458,7 @@ async function runSlice(ctx: ActionCtx, jobId: Id<"tamJobs">): Promise<null> {
       const texts: Record<string, string> = await ctx.runAction(internal.tamFetch.homepages, { domains });
       const answers = await pool(todo, JEV_CONCURRENCY, async (row) => {
         try {
-          const res = await jevSystemOne(apiKey, evidenceState({ ...row, siteText: texts[normalizeDomain(row.domain)] ?? null }), { q: question });
+          const res = await jevSystemOne(apiKey, evidenceState({ ...row, siteText: texts[normalizeDomain(row.domain)] ?? null }), { q: question }, { feature: "tam_question" });
           tokens += res.usage?.input_tokens ?? 0;
           return res.answers.q ?? null;
         } catch (error) {

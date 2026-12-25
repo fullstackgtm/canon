@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
-import { internalAction, internalMutation } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { DEV_USER_CLERK_ID, isDevAuthBypassEnabled } from "./lib";
+import { DEV_ORG_CLERK_ID } from "./lib/demoOrg";
 import { clientFor } from "./records";
 import { accountExternalIds, contactExternalIds } from "./lib/canon/identity";
 import { saveDealValues, saveDeal, SYNCED_DEAL_ATTRIBUTES, saveParty } from "./canon";
@@ -66,3 +67,43 @@ export const seedDb = internalMutation({
     return { accountId, contactId: contactIds[0], accountStream: account.entityId, contactStream, dealId, domain: DOMAIN };
   },
 });
+
+/**
+ * Local stack only: let a production build, which has no demo bypass, sign in as the demo admin through self-hosted
+ * auth (scripts/perf-impact-app.ts). Self-hosted auth knows one workspace, "local", so the stack's demo workspace is
+ * made under that name (lib/demoOrg.ts), and no other stack's is. Each call makes the admin someone new to Convex, which has no cached
+ * answer for them.
+ */
+export const signIn = internalMutation({
+  args: { tokenHash: v.string() },
+  handler: async (ctx, { tokenHash }) => {
+    localStackOnly();
+    if (DEV_ORG_CLERK_ID !== "local") throw new ConvexError("Only a stack made for measuring can do this");
+    // The admin still has the name of the run before.
+    for (const session of await ctx.db.query("localSessions").take(100)) {
+      await ctx.db.patch(session.userId, { clerkUserId: DEV_USER_CLERK_ID });
+      await ctx.db.delete(session._id);
+    }
+    const user = await ctx.db.query("users").withIndex("by_clerkUserId", (q) => q.eq("clerkUserId", DEV_USER_CLERK_ID)).unique();
+    if (!user) throw new Error("Seed the demo workspace first");
+    await ctx.db.patch(user._id, { clerkUserId: `local_${crypto.randomUUID()}` });
+    await ctx.db.insert("localSessions", { tokenHash, userId: user._id, expiresAt: Date.now() + 86_400_000 });
+    return null;
+  },
+});
+
+/** Jobs the scheduler has not finished, so a measurement can say what an action left for later. */
+export const unfinishedJobs = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    localStackOnly();
+    const jobs = await ctx.db.system.query("_scheduled_functions").order("desc").take(1000);
+    return jobs.filter((job) => job.state.kind === "pending" || job.state.kind === "inProgress")
+      .map((job) => ({ id: job._id, name: job.name, at: job.scheduledTime }));
+  },
+});
+
+/** Not guard(): demo sign-in is off while a production build is being served. */
+function localStackOnly() {
+  if (process.env.CANONCRM_LOCAL_STACK !== "true") throw new ConvexError("Only a local stack can do this");
+}

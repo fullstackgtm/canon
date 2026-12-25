@@ -31,8 +31,8 @@ import { heuristicIcp } from "./lib/researchPipeline";
 import { FREE_CREDITS_PER_MONTH, MICRO } from "./lib/creditPacks";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { ActionCtx, MutationCtx } from "./_generated/server";
+import { DEV_ORG_CLERK_ID } from "./lib/demoOrg";
 import {
-  DEV_ORG_CLERK_ID,
   DEV_ORG_SLUG,
   DEV_USER_CLERK_ID,
   isDevAuthBypassEnabled,

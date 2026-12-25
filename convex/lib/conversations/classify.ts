@@ -98,7 +98,7 @@ export async function classifyConversation(
 
 /** `ask` over Jev's System One API. */
 export const jevClassifier = (apiKey: string, opts?: { fetch: typeof fetch }) => async (state: unknown, questions: Record<string, SystemOneQuestion>) => {
-  const a = (await jevSystemOne(apiKey, state, questions, opts)).answers.kind;
+  const a = (await jevSystemOne(apiKey, state, questions, { ...opts, feature: "conversation_class" })).answers.kind;
   return a?.type === "choice" ? { choice: a.choice, confidence: a.confidence } : null;
 };
 

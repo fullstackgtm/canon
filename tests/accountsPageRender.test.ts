@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import * as accountSearch from "../convex/lib/accountSearch.ts";
+import * as actionCache from "../src/lib/action-cache.ts";
 import * as pendingEdits from "../src/components/records/pending-edits.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -27,6 +29,7 @@ function renderAccounts(query = "") {
     "../../../../convex/_generated/api": { api: {
       objects: { describe: "describe" }, records: {}, researchView: {}, icpVersions: {}, icpsInterface: {}, onboarding: {}, users: {}, signals: {}, shell: {},
     } },
+    "../../../../convex/lib/accountSearch": accountSearch,
     "../../../../convex/lib/fitExplain": {},
     "../../../../convex/lib/signalBacktest": { priorityTier: () => "nurture", TIER_PLAY: {} },
     "../../../../convex/lib/signals/heat": { heatChunks: () => [] },
@@ -68,6 +71,7 @@ function renderAccounts(query = "") {
     "@/components/crm/crm-ui": { ACCOUNT_STATUSES: [], PdlAttribution: empty },
     "@/components/shell/viewer-session": { useViewerSession: () => ({ isActive: () => true, run: assert.fail }) },
     "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ me: { _id: "member" }, mine: { objects: {}, preview: null } }) },
+    "@/lib/action-cache": actionCache,
     "@/lib/viewer-toast": {},
     "@/lib/utils": {},
     "@/lib/tam-levels": { DEFAULT_PV: "", parsePivot: () => ({}), pivotFilter: () => ({}) },
