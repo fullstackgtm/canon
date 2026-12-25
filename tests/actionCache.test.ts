@@ -4,7 +4,7 @@ import test from "node:test";
 import { getFunctionName } from "convex/server";
 import type { Id } from "../convex/_generated/dataModel";
 import { dashboardRun } from "../src/components/reports/dashboard-run.ts";
-import { ActionCache, actionCacheFor, actionKey, invalidateActionCache, viewerHasUnrestrictedRecords } from "../src/lib/action-cache.ts";
+import { ActionCache, actionCacheFor, actionKey, invalidateActionCache, takeHanded, viewerHasUnrestrictedRecords } from "../src/lib/action-cache.ts";
 import { createViewerSession, type ViewerTransport } from "../src/lib/viewer-session.ts";
 
 test("the least recently used answer leaves first", () => {
@@ -42,6 +42,17 @@ test("invalidating forgets answers and refuses reads that started before it", ()
   assert.equal(cache.get("late"), "fresh");
   cache.invalidate();
   assert.equal(cache.size, 0);
+});
+
+test("an answer that came with another read stands in for one read, and for none after a write", () => {
+  const cache = new ActionCache();
+  const handed = (key: string) => ({ key, value: 1, at: performance.now(), token: cache.begin() });
+  const first = handed("k"), stale = handed("k");
+  assert.equal(takeHanded(first, "another filter", cache), undefined);
+  assert.equal(takeHanded(first, "k", cache), first);
+  assert.equal(takeHanded(first, "k", cache), undefined, "a refresh reads again");
+  cache.invalidate();
+  assert.equal(takeHanded(stale, "k", cache), undefined, "it was read before the write");
 });
 
 const transport = (): ViewerTransport => ({

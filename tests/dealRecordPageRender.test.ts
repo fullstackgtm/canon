@@ -73,6 +73,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./lookup-field": { useLookupTitles: empty },
     "./record-edits": { useEditedRow: (_o: string, _id: string, row: unknown) => ({ shown: row }) },
     "./money": { useWorkspaceMoney: () => ({ currency: "USD", decimals: 2 }) },
+    "./record-opening": {},
     "./related-lists": { DealRelations: () => createElement("section", null, "Committee sentinel") },
     "./register-page": {},
     "../modules/module-panels": { ModulePanels: empty },

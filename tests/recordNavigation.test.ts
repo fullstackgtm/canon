@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import * as openedRecord from "../src/components/records/opened-record.ts";
 import * as recordTarget from "../src/components/records/record-target.ts";
 import * as views from "../convex/lib/objects/views.ts";
 import * as boardPending from "../src/components/records/board-pending.ts";
@@ -33,7 +34,10 @@ function load(file: string, stubs: Record<string, unknown>) {
 test("a record link navigates to the record's page, and only Quick view opens the inspection", () => {
   let inspection: { open: (target: recordTarget.RecordTarget) => void } | null = null;
   const Link = () => null;
+  const viewer = recordViewer();
   const { RecordLink, RecordQuickView } = load("record-context", {
+    "@/components/shell/viewer-session": viewer,
+    "./opened-record": openedRecord,
     react: { ...React, useContext: () => inspection },
     "next/link": { default: Link },
     "lucide-react": { Eye: "svg" },
@@ -58,6 +62,17 @@ test("a record link navigates to the record's page, and only Quick view opens th
   let stopped = 0;
   (button.props.onClick as (event: { stopPropagation: () => void }) => void)({ stopPropagation: () => { stopped++; } });
   assert.equal(stopped, 1);
+
+  // The clicked name heads only that record's page, for that viewer, for the moment it loads.
+  const { openedName, OPENED_FOR_MS } = openedRecord;
+  assert.equal(openedName(viewer.session, "contact", "con 1"), "Ada");
+  (RecordLink({ object: "deal", id: "d1", recordName: "Expansion", children: "Deal" })!.props.onClick as (event: object) => void)({});
+  assert.equal(openedName(viewer.session, "deal", "d1"), "Expansion");
+  assert.equal(openedName(viewer.session, "contact", "con 1"), null);
+  assert.equal(openedName(viewer.session, "deal", "d1", performance.now() + OPENED_FOR_MS), null, "it may have been renamed by then");
+  assert.equal(openedName(recordViewer().session, "deal", "d1"), null);
+  viewer.revoke();
+  assert.equal(openedName(viewer.session, "deal", "d1"), null);
   assert.deepEqual(opened.map((target) => ({ ...target })), [{ object: "contact", id: "con 1" }]);
 
   inspection = null;

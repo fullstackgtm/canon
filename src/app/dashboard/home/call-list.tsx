@@ -162,8 +162,8 @@ function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: nu
       <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>
       <div className="min-w-0 space-y-1">
         <p className="break-words">
-          {row.person ? <RecordLink object="contact" id={row.person.id} className="font-medium hover:underline">{row.person.name}</RecordLink>
-            : row.company ? <RecordLink object="account" id={row.company.id} className="font-medium hover:underline">{row.company.name}</RecordLink> : <span className="text-muted-foreground">No person or company linked</span>}
+          {row.person ? <RecordLink object="contact" id={row.person.id} recordName={row.person.name} className="font-medium hover:underline">{row.person.name}</RecordLink>
+            : row.company ? <RecordLink object="account" id={row.company.id} recordName={row.company.name} className="font-medium hover:underline">{row.company.name}</RecordLink> : <span className="text-muted-foreground">No person or company linked</span>}
           {row.person && who && <span className="text-muted-foreground"> · {who}</span>}
         </p>
         {row.reason === "due" && due && <p className={due < today ? "text-destructive" : undefined}>Follow-up due {due === today ? "today" : dayOf(due)}: {row.task!.subject}</p>}
@@ -173,7 +173,7 @@ function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: nu
         {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
         {row.reason === "none" && !row.tried && <p className="text-muted-foreground">{row.object === "deal" ? "No amount, note or contact" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
         {(row.object === "deal" || facts) && <p className="break-words text-xs text-muted-foreground">
-            {row.object === "deal" && <RecordLink object="deal" id={row.id} className="underline hover:text-foreground">{row.title}</RecordLink>}
+            {row.object === "deal" && <RecordLink object="deal" id={row.id} recordName={row.title} className="underline hover:text-foreground">{row.title}</RecordLink>}
             {facts && (row.object === "deal" ? ` · ${facts}` : facts)}
             {late && <> · <span className="text-destructive">Close date passed {dayOf(row.closeDate!)}</span></>}
           </p>}

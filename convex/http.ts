@@ -55,11 +55,7 @@ http.route({
 
       case "organization.created":
       case "organization.updated": {
-        await ctx.runMutation(internal.organizations.upsertFromClerk, {
-          clerkOrgId: event.data.id,
-          name: event.data.name,
-          slug: event.data.slug ?? event.data.id,
-        });
+        await upsertOrganization(ctx, event.data);
         break;
       }
 
@@ -72,11 +68,7 @@ http.route({
       case "organizationMembership.created":
       case "organizationMembership.updated": {
         // Ensure org row exists before inserting user — orgId is required.
-        await ctx.runMutation(internal.organizations.upsertFromClerk, {
-          clerkOrgId: event.data.organization.id,
-          name: event.data.organization.name,
-          slug: event.data.organization.slug ?? event.data.organization.id,
-        });
+        await upsertOrganization(ctx, event.data.organization);
 
         const pud = event.data.public_user_data;
         const name =
@@ -158,6 +150,16 @@ async function verifyClerkWebhook(request: Request): Promise<ClerkEvent | null> 
   }
 }
 
+/**
+ * The workspace row, and for one created for signup research (researchSessions.createWorkspace) its place on the
+ * research. Before the member's row, which a claim needs, so a claim always finds it even if Clerk's reply was lost.
+ */
+async function upsertOrganization(ctx: ActionCtx, org: ClerkOrganizationData) {
+  await ctx.runMutation(internal.organizations.upsertFromClerk, { clerkOrgId: org.id, name: org.name, slug: org.slug ?? org.id });
+  const sessionId = org.public_metadata?.researchSession;
+  if (sessionId) await ctx.runMutation(internal.researchSessions.recordCreatedWorkspace, { sessionId, workspace: org.id });
+}
+
 function primaryEmail(data: ClerkUserData): string {
   const primary =
     data.email_addresses?.find((e) => e.id === data.primary_email_address_id) ??
@@ -179,7 +181,7 @@ type ClerkEvent =
   | { type: "user.deleted" | "organization.deleted"; data: { id?: string } }
   | {
       type: "organization.created" | "organization.updated";
-      data: { id: string; name: string; slug?: string };
+      data: ClerkOrganizationData;
     }
   | {
       type:
@@ -187,17 +189,20 @@ type ClerkEvent =
         | "organizationMembership.updated";
       data: {
         role: string;
-        organization: { id: string; name: string; slug?: string };
+        organization: ClerkOrganizationData;
         public_user_data: ClerkPublicUserData;
       };
     }
   | {
       type: "organizationMembership.deleted";
       data: {
-        organization: { id: string; name: string; slug?: string };
+        organization: ClerkOrganizationData;
         public_user_data: ClerkPublicUserData;
       };
     };
+
+/** Only Clerk's Backend API can write public_metadata, so a member can't claim the research made their workspace. */
+type ClerkOrganizationData = { id: string; name: string; slug?: string; public_metadata?: { researchSession?: string } | null };
 
 type ClerkUserData = {
   id: string;

@@ -14,7 +14,6 @@ import { Archive, Undo2, UserCheck } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { ModulePanels } from "../modules/module-panels";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { LoadingCards } from "@/components/dashboard";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -31,6 +30,7 @@ import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
 import { DealGaps } from "@/components/crm/deal-gaps";
 import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from "./record-parts";
+import { RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { RecordSummary } from "./record-summary";
 import { RecordBoundary } from "./record-boundary";
@@ -146,7 +146,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const recipeMarkdown = useQuery(api.workspaceRecipes.markdown, shapeRecipeId && !custom && engaged ? { recipeId: shapeRecipeId } : "skip");
   const shape = useShapeMode({ object, layoutTree: layout?.layoutTree ?? (custom ? customLayout?.layoutTree : recipe?.layoutTree), base: layout?.page ?? (custom ? customLayout?.sections ?? RECORD_PAGE : recipe?.sections ?? RECORD_PAGE), markdown: shapeRecipeId ? recipeMarkdown?.markdown ?? null : null, recipeId: shapeRecipeId, revision: recipeMarkdown?.revision ?? null, recipeTitle: custom ? customLayout?.recipeTitle ?? desc?.label : recipe?.title });
 
-  if (desc === undefined || record === undefined || (object === "deal" && !layout && recipe === undefined)) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
+  if (desc === undefined || record === undefined || (object === "deal" && !layout && recipe === undefined)) return <RecordOpening object={object} id={id} inDialog={inDialog} />;
   if (desc === null || record === null || record.object !== object) {
     return (
       <div className="p-4 sm:p-8">

@@ -74,7 +74,7 @@ function DayList({ object, filter, field, kind, day, zone, onClose }: { object: 
         {error && <p className="text-xs text-destructive">{error}</p>}
         <ul className="flex flex-col divide-y divide-border border border-border">
           {rows?.map((row) => (
-            <li key={row.id} className="px-3 py-2 text-sm"><RecordLink object={object} id={row.id} className="record-name hover:underline">{row.title || "Untitled"}</RecordLink></li>
+            <li key={row.id} className="px-3 py-2 text-sm"><RecordLink object={object} id={row.id} recordName={row.title} className="record-name hover:underline">{row.title || "Untitled"}</RecordLink></li>
           ))}
         </ul>
         {hasMore && <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="text-left text-xs text-primary hover:underline disabled:opacity-50">{loadingMore ? "Loading…" : `Show more (${rows?.length ?? 0} of ${total})`}</button>}
@@ -134,6 +134,7 @@ export function CalendarView({
       key={row.id}
       object={object}
       id={row.id}
+      recordName={row.title}
       draggable={writable}
       onDragStart={(e) => { e.dataTransfer.setData(ROW_TYPE, JSON.stringify(row)); e.dataTransfer.effectAllowed = "move"; }}
       className="block truncate border border-border bg-card px-1.5 py-0.5 text-xs hover:border-primary/50 hover:underline"

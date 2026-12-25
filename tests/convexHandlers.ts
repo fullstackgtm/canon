@@ -118,6 +118,12 @@ export function memoryDb(tables: Record<string, Array<Record<string, unknown>>>)
         fn?.(q);
         return chain;
       },
+      /** Rows whose field holds the words, in table order: Convex ranks them, and matches by word. */
+      withSearchIndex(_name: string, fn: (q: unknown) => unknown) {
+        const q = { search: (k: string, words: string) => (ranges.push((row) => String(at(row, k) ?? "").toLowerCase().includes(words.toLowerCase())), q), eq: (k: string, v: unknown) => (where.push([k, v]), q) };
+        fn(q);
+        return chain;
+      },
       order(dir: "asc" | "desc") { desc = dir === "desc"; return chain; },
       take: async (n: number) => all().slice(0, n),
       first: async () => all()[0] ?? null,

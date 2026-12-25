@@ -12,6 +12,7 @@ const modules = loadConvex(["researchSessions.ts", "tamInvestigations.ts", "mark
   "lib/treg.ts": (real) => ({ ...real, paidCallsAllowed: () => false }),
   "records.ts": (real) => ({ ...real, clientFor: () => ({ list: async () => ({ rows: [{ name: "Django shop", domain: "shop.example" }] }) }) }),
   "moduleDefaults.ts": (real) => ({ ...real, applyStartingPlan: async () => undefined }),
+  "lib/clerkPost.ts": (real) => ({ ...real, clerkPost: async (path: string, body: object) => { assert.deepEqual([path, plain(body)], ["/organizations", { name: "vendor.example", created_by: "user_ryan", public_metadata: { researchSession: "first" } }]); return { id: "org_made" }; } }),
 });
 
 function fixture(existing = false, noIcp = false) {
@@ -46,6 +47,43 @@ test("claim schedules exactly one signup investigation after import, including s
   assert.equal(runs.length, 1);
   assert.deepEqual([runs[0].trigger, runs[0].status, runs[0].capCredits, runs[0].freeOnly], ["signup", "planning", 500, true]);
   assert.deepEqual(plain((await db.get("org"))!.signupInvestigation), { state: "started", sessionId: "first", investigationId: runs[0]._id });
+});
+
+test("only the workspace the invitation created gets signup setup, whichever way the person reaches it", async () => {
+  const fresh = async () => {
+    const f = fixture();
+    await f.db.patch("org", { clerkOrgId: "org_made" });
+    const fn = f.modules["researchSessions.ts"];
+    const create = (identity: object | null = { subject: "user_ryan", email: "ryan@vendor.example", emailVerified: true }) => {
+      const ctx = { ...f.ctx, auth: { getUserIdentity: async () => identity } };
+      const run = (ref: unknown, args: object) => fn[String(ref).split(".").at(-1)!].handler(ctx, args);
+      return fn.createWorkspace.handler({ ...ctx, runQuery: run, runMutation: run }, { token: "first" });
+    };
+    return { ...f, create, claim: (args: object) => fn.claim.handler(f.ctx, { token: "first", ...args }) };
+  };
+  // The claim failed after the workspace was made, and the person came back and picked it from their workspaces.
+  const made = await fresh();
+  assert.equal(await made.create(), "org_made");
+  await made.claim({ existingWorkspace: true });
+  assert.equal((await made.claim({ existingWorkspace: true })).alreadyClaimed, true);
+  assert.deepEqual(plain((await made.db.get("org"))!.signupInvestigation), { state: "pending", sessionId: "first" });
+  assert.equal((await made.db.get("org"))!.domain, "vendor.example");
+  assert.equal(made.scheduled.filter((s) => s.ref === "internal.recordActions.importSession").length, 1);
+
+  // A workspace made after the research by other means: an old tab can't say so and is refused, and choosing it changes no settings.
+  const other = await fresh();
+  const before = plain(await other.db.get("org"));
+  await assert.rejects(other.claim({}), /out of date/);
+  assert.equal((await other.db.get("first"))!.claimedByOrgId, undefined);
+  await other.claim({ existingWorkspace: true });
+  assert.deepEqual(plain(await other.db.get("org")), before);
+  assert.equal(other.scheduled.filter((s) => s.ref === "internal.recordActions.importSession").length, 1);
+
+  // Nobody but the invited person can have one created.
+  const guarded = await fresh();
+  for (const identity of [null, { email: "other@vendor.example", emailVerified: true }, { email: "ryan@vendor.example", emailVerified: false }])
+    await assert.rejects(guarded.create(identity), /verified email/);
+  assert.equal((await guarded.db.get("first"))!.createdWorkspaces, undefined);
 });
 
 test("existing workspaces are excluded and a missing ICP records one event without a run", async () => {

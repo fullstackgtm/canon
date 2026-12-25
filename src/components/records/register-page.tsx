@@ -30,7 +30,7 @@ import type { RegisterListRow } from "../../../convex/lib/objects/listSpec";
 import type { AccountStatus, GetResponse } from "../../../convex/lib/recordContract";
 import { explainFit, explainGates } from "../../../convex/lib/fitExplain";
 import { groupOf } from "../../../convex/lib/canon/personHold";
-import { LoadingCards, ReadFailure } from "@/components/dashboard";
+import { ReadFailure } from "@/components/dashboard";
 import { FitBar, StatusSelect, WhyThisFit } from "@/components/crm/crm-ui";
 import { AccountTimeline, ContactTimeline, ScoreHistory, SignalsStatus, TopSignals, useActivities } from "@/components/crm/signals-ui";
 import { CompanyDeals } from "@/components/crm/company-deals";
@@ -60,6 +60,7 @@ import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
 import { useRecordInspection } from "./record-context";
 import { recordHref, recordListOf } from "./record-target";
+import { RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
 import { addPending, afterRead, nextExpiry, releaseTagged, type Moved, type SavedEdit } from "./pending-edits";
@@ -198,7 +199,7 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }, [session, fieldIds, object, id, setPending]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
-  if (desc === undefined || row === undefined || layout === undefined) return <div className="p-4 sm:p-8"><LoadingCards /></div>;
+  if (desc === undefined || row === undefined || layout === undefined) return <RecordOpening object={object} id={id} inDialog={inDialog} />;
   if (desc === null || row === null || layout === null) {
     return (
       <div className="p-4 sm:p-8">

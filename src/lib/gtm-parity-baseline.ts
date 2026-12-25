@@ -6,8 +6,8 @@ export const gtmParityBaseline: Readonly<Record<string, "read">> = {
   // A record's conversations; their /mcp tools are docs/conversation-intake.md CI5.
   "api.conversationView.forRecord": "read",
   // The Opportunities page's totals, charts and account search; agents read the same deals with canon_reports and list filters.
-  "api.deals.accountMatches": "read",
   "api.deals.overview": "read",
+  "api.deals.search": "read",
   "api.hubspotImportActions.portalCounts": "read",
   "api.icps.sizes": "read",
   "api.leadConversion.preview": "read",

@@ -184,7 +184,7 @@ export function ContactRelations({ contactId, placed }: { contactId: string; pla
             {deals.map((d) => (
               <li key={d.streamId} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="flex items-baseline gap-2">
-                  <RecordLink object={"deal"} id={d.streamId} className="underline">{d.name}</RecordLink>
+                  <RecordLink object={"deal"} id={d.streamId} recordName={d.name} className="underline">{d.name}</RecordLink>
                   <span className="text-xs text-muted-foreground">{d.outcome === "open" ? d.stage ?? "Open" : OUTCOME[d.outcome]}</span>
                 </span>
                 <span className="border border-border px-1.5 py-0.5 text-xs font-medium">{ROLE_LABEL[d.role]}</span>
@@ -238,7 +238,7 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
       )}
       {linkOffer && related?.object === "contact" && related.crmCompanies.map((c) => {
         const crm = CRM_NAME[c.provider];
-        const company = <RecordLink object="account" id={c.company.id} className="underline">{c.company.name}</RecordLink>;
+        const company = <RecordLink object="account" id={c.company.id} recordName={c.company.name} className="underline">{c.company.name}</RecordLink>;
         return (
           <CrmNote key={c.id} action={c.primary ? `Use ${crm}'s primary company` : `Add ${crm}'s company`} take={(client) => client.action(api.associations.useCrmCompany, { id: c.id })}
             done={`${c.company.name} now follows ${crm}`} onUsed={() => void run(async () => undefined)}>
@@ -310,7 +310,7 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
                 const remove = p.pending ? null : offer("kernel.unlink", row);
                 return (
                 <tr key={p.id} className="border-t border-border">
-                  <td className="py-2"><RecordLink object={"contact"} id={p.id} className="underline">{p.name}</RecordLink></td>
+                  <td className="py-2"><RecordLink object={"contact"} id={p.id} recordName={p.name} className="underline">{p.name}</RecordLink></td>
                   <td className="py-2">{p.title ?? "—"}</td>
                   <td className="py-2">{seniorityLabel(p.title ?? undefined) || "—"}</td>
                   {(["email", "phone"] as const).map((kind) => {
@@ -411,7 +411,7 @@ export function DealRelations({ streamId, domain, members, onChanged }: { member
             <tbody>
               {data.members.map((m) => (
                 <tr key={m.contactId} className="border-t border-border">
-                  <td className="py-2"><RecordLink object={"contact"} id={m.contactId} className="underline">{m.name}</RecordLink>
+                  <td className="py-2"><RecordLink object={"contact"} id={m.contactId} recordName={m.name} className="underline">{m.name}</RecordLink>
                     <EmploymentCheck contactId={m.contactId} /></td>
                   <td className="py-2">{m.title ?? "—"}</td>
                   <td className="py-2">

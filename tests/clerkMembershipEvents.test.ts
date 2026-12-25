@@ -13,7 +13,7 @@ const SECRET = `whsec_${Buffer.from("canon-clerk-webhook-test-secret").toString(
 process.env.CLERK_WEBHOOK_SECRET = SECRET;
 
 const ADA = { _id: "ada", orgId: "acme", clerkUserId: "user_ada", email: "ada@acme.test", name: "Ada", role: "admin", isActive: true };
-const M = loadConvex(["http.ts", "approvalNotices.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts", "orgKeys.ts", "lib.ts", "lib/membership.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
+const M = loadConvex(["http.ts", "approvalNotices.ts", "users.ts", "organizations.ts", "clerkOrgDeletion.ts", "orgKeys.ts", "researchSessions.ts", "lib.ts", "lib/membership.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ADA }) });
 
 /** Enough reps that a deletion takes more than one page. */
 const REPS = Array.from({ length: 30 }, (_, i) => `rep${i}`);
@@ -80,6 +80,15 @@ const membership = (userId: string, role = "rep") => ({
   public_user_data: { user_id: `user_${userId}`, identifier: `${userId}@acme.test`, first_name: userId },
 });
 const active = async (db: Db, id: string) => [(await db.get(id))!.isActive, (await db.get(`m-${id}`))!.isActive];
+
+test("a workspace created for signup research is recorded from Clerk's events, in case Clerk's reply was lost", async () => {
+  const db = workspace();
+  const sessionId = await db.insert("researchSessions", { token: "t", domain: "acme.test", status: "ready" });
+  const organization = { id: "org_made", name: "Made", slug: "made", public_metadata: { researchSession: sessionId } };
+  assert.equal(await send(db, "organizationMembership.created", { ...membership("bo", "admin"), organization }), 200);
+  assert.equal(await send(db, "organization.created", organization), 200);
+  assert.deepEqual([...(await db.get(sessionId))!.createdWorkspaces as string[]], ["org_made"]);
+});
 
 test("a member turned off in Canon stays off through Clerk's events until a person in Canon turns them on", async () => {
   const db = workspace();

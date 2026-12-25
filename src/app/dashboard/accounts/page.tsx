@@ -626,7 +626,7 @@ function AccountsView() {
                     {/* One line each with an ellipsis (the full name in the title), pinned while the columns scroll. */}
                     <td className={`${STICKY} ${STICKY_CELL} ${selectable ? "left-10" : "left-0"} min-w-48 max-w-52 px-3 py-2 ${scrolled ? "shadow-[1px_0_0_var(--border)]" : ""}`}>
                       <div className="min-w-0">
-                        <RecordLink object="account" id={row.id} title={row.name} className="record-name block truncate underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
+                        <RecordLink object="account" id={row.id} recordName={row.name} title={row.name} className="record-name block truncate underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
                           {row.name}
                         </RecordLink>
                         <div className="truncate text-xs text-muted-foreground" title={row.domain}>{row.domain}</div>

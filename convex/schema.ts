@@ -4268,6 +4268,8 @@ export default defineSchema({
     firstResultAt: v.optional(v.number()),
     waitlistedAt: v.optional(v.number()),
     invitedEmail: v.optional(v.string()),
+    // Clerk ids of the workspaces created for this research (createWorkspace); only these get new-workspace setup.
+    createdWorkspaces: v.optional(v.array(v.string())),
     teamShape: v.optional(teamShapeValidator),
     onboardingAnswers: v.optional(onboardingAnswersValidator),
     startingPlan: v.optional(startingPlanValidator),

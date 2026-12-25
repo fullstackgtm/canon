@@ -10,7 +10,7 @@ import { useRecordsSaved } from "@/components/records/record-context";
 import type { Save } from "@/components/records/use-object-list";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import { actionCacheFor, actionKey, viewerHasUnrestrictedRecords } from "@/lib/action-cache";
+import { actionCacheFor, actionKey, takeHanded, viewerHasUnrestrictedRecords, type HandedRead } from "@/lib/action-cache";
 import { getErrorMessage } from "@/lib/utils";
 
 /** As use-object-list: how long a read waits for the projector to pass a save, and how often the page reads again. */
@@ -20,30 +20,37 @@ const REFRESH_MS = 30_000;
 
 type Args = FunctionArgs<typeof api.deals.overview>;
 
-/** The overview of `args`, or while it is read, the last one shown; `shown` says which arguments it answers. Null args read nothing. */
-export function useDealOverview(args: Args | null): { data: DealOverview | null; shown: Args | null; error: string; reload: () => void } {
+/** How an overview's answer is known, here and by whoever hands one over. */
+export const overviewKey = (args: Args) => actionKey("deals:overview", args);
+
+/**
+ * The overview of `args`, or while it is read, the last one shown; `shown` says which arguments it answers. Null args
+ * read nothing. `handed`: an answer that came with another read, taken in place of the first read of its arguments.
+ */
+export function useDealOverview(args: Args | null, handed?: HandedRead<DealOverview> | null): { data: DealOverview | null; shown: Args | null; error: string; reload: () => void } {
   const session = useViewerSession();
   const { mine: viewer } = useViewerSnapshot();
   const cacheable = viewerHasUnrestrictedRecords(viewer);
-  const key = args ? actionKey("deals:overview", args) : "";
+  const key = args ? overviewKey(args) : "";
   const [state, setState] = useState<{ key: string; shown: Args | null; data: DealOverview | null; error: string }>({ key: "", shown: null, data: null, error: "" });
   const [ask, setAsk] = useState<{ n: number; saves: readonly Save[] }>({ n: 0, saves: [] });
-  const latest = useRef(args);
-  useEffect(() => { latest.current = args; });
+  const latest = useRef({ args, handed });
+  useEffect(() => { latest.current = { args, handed }; });
   // An overview seen moments ago draws at once, and is read again below.
   if (args && state.key !== key) {
     const hit = cacheable ? actionCacheFor(session).get<DealOverview>(key) : undefined;
     if (hit) setState({ key, shown: args, data: hit, error: "" });
   }
   useEffect(() => {
-    const wanted = latest.current;
+    const wanted = latest.current.args;
     if (!key || !wanted) return;
     let on = true;
     const cache = actionCacheFor(session);
     const token = cache.begin();
+    const given = takeHanded(latest.current.handed, key, cache);
     void session.run(async (client) => {
       const started = Date.now();
-      let data = await client.action(api.deals.overview, wanted);
+      let data = given ? given.value : await client.action(api.deals.overview, wanted);
       while (on && !projectedPast(data.projectedThrough, ask.saves) && Date.now() - started < CATCH_UP_MS) {
         await waitForList(client, CATCH_UP_POLL_MS);
         data = await client.action(api.deals.overview, wanted);

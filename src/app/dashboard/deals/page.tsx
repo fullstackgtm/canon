@@ -4,12 +4,13 @@ import { useObjectLabels } from "@/components/records/object-labels";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useQueries, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
-import type { ValuePart } from "../../../../convex/lib/dealOverview";
-import type { ListRow } from "../../../../convex/lib/objects/listSpec";
+import type { DealOverview, ValuePart } from "../../../../convex/lib/dealOverview";
+import { dealSearchFilter, type DealSearch } from "../../../../convex/lib/dealSearch";
+import type { ListResponse, ListRow } from "../../../../convex/lib/objects/listSpec";
 import { indexObjectDef, type ObjectDef } from "../../../../convex/lib/objects/registry";
 import type { ViewGroup } from "../../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../../modules/kernel/reportValidators";
@@ -18,7 +19,7 @@ import { CsvImport } from "@/components/records/csv-import";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { DealGapScan } from "@/components/crm/deal-gaps";
-import { useDealOverview } from "@/components/crm/use-deal-overview";
+import { overviewKey, useDealOverview } from "@/components/crm/use-deal-overview";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import type { FieldDescription, ObjectDescription, TeamMember } from "@/components/records/fields";
 import { GroupedRows } from "@/components/records/grouped-list";
@@ -26,17 +27,17 @@ import { useLookupTitles } from "@/components/records/lookup-field";
 import { saveOf } from "@/components/records/board-move";
 import { announceRecordsSaved, RecordLink, RecordQuickView, useRecordInspection, useRecordsSaved } from "@/components/records/record-context";
 import { UniverseChart, type LaneBin, type UniverseRing } from "@/components/records/universe-chart";
-import { useObjectList, type Save } from "@/components/records/use-object-list";
+import { listQueryKey, PAGE, useObjectList, type ListQuery, type Save } from "@/components/records/use-object-list";
 import {
   DEAL_FILTER_DEFAULTS, DEAL_STATUSES, dealListFilter, dealListSort, dealStageText, isDefaultDealFilter, NO_OWNER, STAGE_NAMED,
-  type DealSearch, type DealSortKey,
+  type DealSortKey,
 } from "@/lib/deal-filter";
 import { dealMoney, formatWholeDealAmount } from "@/lib/deal-money";
 import { dealValueChart, type Grain } from "@/lib/deal-value-chart";
 import { EXPORT_ROWS_MAX } from "@/lib/list-csv";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import { viewerHasUnrestrictedRecords } from "@/lib/action-cache";
+import { actionCacheFor, viewerHasUnrestrictedRecords, type HandedRead } from "@/lib/action-cache";
 import { viewerToast } from "@/lib/viewer-toast";
 import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
 import { cn } from "@/lib/utils";
@@ -122,20 +123,45 @@ function useDealDetails(rows: readonly ListRow[]): ReadonlyMap<string, DealDetai
   }, [queries, results]);
 }
 
-/** The search box's words with the accounts they match; the last answer's until the next is in (null before the first). */
-function useDealSearch(q: string): { search: DealSearch | null; partial: boolean } {
+const NO_SEARCH: DealSearch = { q: "", companyIds: [], dealIds: [] };
+type SearchAnswer = { search: DealSearch; partial: boolean; list?: HandedRead<ListResponse> | null; overview?: HandedRead<DealOverview> | null };
+/** What the page asks for under a filter: the list, null when its rows are grouped, and the overview. */
+type DealReads = { filter: ViewFilter[]; list: ((filter: ViewFilter[]) => ListQuery) | null; overview: (filter: ViewFilter[]) => FunctionArgs<typeof api.deals.overview> };
+
+/**
+ * The search box's words with the accounts they match (null until they are in), and the first page and overview that
+ * came with them for the other filters as they stood when it was asked. A filter changed since reads its own.
+ */
+function useDealSearch(q: string, reads: DealReads): Omit<SearchAnswer, "search"> & { search: DealSearch | null } {
   const session = useViewerSession();
-  const [found, setFound] = useState<DealSearch & { partial: boolean }>({ q: "", companyIds: [], dealIds: [], partial: false });
+  const [found, setFound] = useState<SearchAnswer>({ search: NO_SEARCH, partial: false });
+  const latest = useRef(reads);
+  useEffect(() => { latest.current = reads; });
   useEffect(() => {
     if (!q) return;
     let on = true;
-    void session.run((client) => client.action(api.deals.accountMatches, { q }), (m) => { if (on) setFound({ q, ...m }); },
+    const { filter, list, overview } = latest.current;
+    const { today, grain, split } = overview(filter);
+    const sort = list?.(filter).sort;
+    const asked = { at: performance.now(), token: actionCacheFor(session).begin() };
+    void session.run((client) => client.action(api.deals.search, {
+      q, filter, overview: { today, grain, split }, ...(list ? { list: { ...(sort ? { sort } : {}), limit: PAGE } } : {}),
+    }), (m) => {
+      if (!on) return;
+      const search = { q, companyIds: m.companyIds, dealIds: m.dealIds };
+      const matched = [...filter, ...dealSearchFilter(search) as ViewFilter[]];
+      setFound({
+        search, partial: m.partial,
+        list: list && m.list && { ...asked, key: listQueryKey(list(matched)), value: m.list },
+        overview: m.overview && { ...asked, key: overviewKey({ ...overview(matched), today }), value: m.overview },
+      });
+    }, () => {
       // Without the accounts, the search still finds deals by name.
-      () => { if (on) setFound({ q, companyIds: [], dealIds: [], partial: true }); });
+      if (on) setFound({ search: { ...NO_SEARCH, q }, partial: true });
+    });
     return () => { on = false; };
   }, [q, session]);
-  const none = useMemo(() => ({ q: "", companyIds: [], dealIds: [] }), []);
-  return q ? { search: found.q === q ? found : null, partial: found.q === q && found.partial } : { search: none, partial: false };
+  return !q ? { search: NO_SEARCH, partial: false } : found.search.q === q ? found : { search: null, partial: false };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -268,17 +294,20 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
 
   // The filters, as the server takes them: the list, its groups, the totals and the charts all read this one.
   const q = useDebouncedFilter(state.q.trim());
-  const { search, partial } = useDealSearch(q);
-  const filterKey = search && JSON.stringify(dealListFilter({ ...state, status }, search,
-    pipelines.flatMap((p) => p.stages.map((st) => ({ value: st.value, label: stageLabel(st.value), pipeline: p.name }))), visible));
-  const filter = useMemo(() => (filterKey ? JSON.parse(filterKey) as ViewFilter[] : null), [filterKey]);
   const sort = dealListSort(state.sort, visible);
   const grain = GRAINS.some((g) => g.value === state.grain) && state.grain ? state.grain as Grain : "month";
-  const { data: overview, shown, error: overviewError, reload: reloadOverview } = useDealOverview(filter && { filter, today: localDay(), grain, split: split.field });
+  const grouping = GROUPS.find((g) => g.value === state.group && visible(g.group.field));
+  const filterFor = (search: DealSearch) => dealListFilter({ ...state, status }, search,
+    pipelines.flatMap((p) => p.stages.map((st) => ({ value: st.value, label: stageLabel(st.value), pipeline: p.name }))), visible) as ViewFilter[];
+  const listOf = grouping ? null : (filter: ViewFilter[]): ListQuery => ({ object: "deal", filter, ...(sort ? { sort } : {}) });
+  const overviewOf = (filter: ViewFilter[]) => ({ filter, today: localDay(), grain, split: split.field });
+  const { search, partial, list: firstPage, overview: firstOverview } = useDealSearch(q, { filter: filterFor(NO_SEARCH), list: listOf, overview: overviewOf });
+  const filterKey = search && JSON.stringify(filterFor(search));
+  const filter = useMemo(() => (filterKey ? JSON.parse(filterKey) as ViewFilter[] : null), [filterKey]);
+  const { data: overview, shown, error: overviewError, reload: reloadOverview } = useDealOverview(filter && overviewOf(filter), firstOverview);
   // The chart on screen reads by the split and period it was asked for, until the next one arrives.
   const drawnSplit = SPLITS.find((x) => x.field === shown?.split) ?? split, drawnGrain = shown?.grain ?? grain;
-  const grouping = GROUPS.find((g) => g.value === state.group && visible(g.group.field));
-  const list = useObjectList(filter && !grouping ? { object: "deal", filter, ...(sort ? { sort } : {}) } : null, { watch: WATCH });
+  const list = useObjectList(filter && listOf ? listOf(filter) : null, { watch: WATCH, first: firstPage });
   // A new filter keeps the rows on screen, dimmed, until its own arrive. Only for a role that sees every record: these
   // rows are no longer followed live, so one a restricted reader just lost would stay in view. Held outside state: the list's rows can be a new
   // array on every render, so storing them in state would render forever.
@@ -638,7 +667,7 @@ function DealRows({ rows, companyField, badgesOf, stageText, stageStyles, ownerN
         {/* One line with an ellipsis; the full name is the link's title. On row hover or focus it reads as a link. */}
         <td className={cn("w-[36%] max-w-0 py-2 record-name", CELL_X)}>
           <div className="flex min-w-0 items-center gap-1">
-            <RecordLink object="deal" id={d.id} title={d.title} className="line-clamp-2 min-w-0 underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
+            <RecordLink object="deal" id={d.id} recordName={d.title} title={d.title} className="line-clamp-2 min-w-0 underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
               {d.title}
             </RecordLink>
             <RecordQuickView object="deal" id={d.id} label={d.title} className={ROW_ICON} />
@@ -656,7 +685,7 @@ function DealRows({ rows, companyField, badgesOf, stageText, stageStyles, ownerN
         {/* Account gives its width to the deal name: one line, the full text in the title. */}
         <td className={cn("w-[16%] max-w-0 truncate py-2", CELL_X)} title={account || undefined}>
           {companyId ? (
-            <RecordLink className="hover:underline" object="account" id={companyId}>{account || "—"}</RecordLink>
+            <RecordLink className="hover:underline" object="account" id={companyId} recordName={companies[companyId]}>{account || "—"}</RecordLink>
           ) : more?.accountDomain ? (
             <Link className="hover:underline" href={`/dashboard/accounts?q=${encodeURIComponent(more.accountDomain)}`}>{account || more.accountDomain}</Link>
           ) : account || <span className="text-muted-foreground">—</span>}

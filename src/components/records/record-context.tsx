@@ -9,6 +9,7 @@ import Link from "next/link";
 import type { ComponentProps } from "react";
 import { Eye } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { rememberOpened } from "./opened-record";
 import { recordHref, type RecordTarget } from "./record-target";
 import type { Save } from "./use-object-list";
 import { savedEventReaches, type Moved, type Restored, type SavedEdit } from "./pending-edits";
@@ -19,18 +20,21 @@ export const RecordDraftContext = createContext<Map<string, unknown> | null>(nul
 
 export function useRecordInspection() { return useContext(RecordInspectionContext); }
 
-export function RecordLink({ object, id, ...props }: { object: string; id: string } & Omit<ComponentProps<typeof Link>, "href">) {
-  return <Link {...props} href={recordHref(object, id)} />;
+/** `recordName`: the record's name as this link shows it, which heads its page until the page has read the record. */
+export function RecordLink({ object, id, recordName, onClick, ...props }: { object: string; id: string; recordName?: string } & Omit<ComponentProps<typeof Link>, "href">) {
+  const session = useViewerSession();
+  return <Link {...props} href={recordHref(object, id)} onClick={recordName ? (event) => { rememberOpened(session, object, id, recordName); onClick?.(event); } : onClick} />;
 }
 
 /** `name`: the button's tooltip and accessible name, for a list that says what it previews ("Preview account"). */
 export function RecordQuickView({ object, id, label, name: named, className }: RecordTarget & { label: string; name?: string; className?: string }) {
+  const session = useViewerSession();
   const inspection = useRecordInspection();
   if (!inspection) return null;
   const name = named ?? `Quick view ${label}`;
   return (
     <button type="button" aria-label={name} title={name} aria-haspopup="dialog"
-      onClick={(event) => { event.stopPropagation(); inspection.open({ object, id }); }}
+      onClick={(event) => { event.stopPropagation(); rememberOpened(session, object, id, label); inspection.open({ object, id }); }}
       className={cn("inline-flex size-6 shrink-0 items-center justify-center text-muted-foreground hover:bg-muted hover:text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", className)}>
       <Eye className="size-3.5" aria-hidden="true" />
     </button>
