@@ -42,7 +42,7 @@ function useReplyNames(ids: string) {
  * Mark read, or Mark all read (decision 2026-10-18); opening the list marks nothing. In an admin's "view as" preview it
  * lists the member previewed's, and marks nothing read.
  */
-export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
+export function NotificationsBell({ collapsed, side = "right" }: { collapsed?: boolean; side?: "right" | "bottom" }) {
   const feed = useOptionalQuery(api.notifications.list, {});
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
@@ -72,7 +72,7 @@ export function NotificationsBell({ collapsed }: { collapsed?: boolean }) {
           {unread > 0 && <span className={cn("bg-primary px-1.5 font-mono text-[10px] text-primary-foreground tabular-nums", collapsed && "absolute top-0.5 right-1")}>{unread > 98 ? "99+" : unread}</span>}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="right" className="w-[min(24rem,calc(100vw-2rem))] rounded-none p-0">
+      <PopoverContent align="start" side={side} className="w-[min(24rem,calc(100vw-2rem))] rounded-none p-0">
         <div className="flex items-center justify-between border-b border-border px-3 py-2">
           <p className="text-xs font-medium">Notifications{unread > 0 ? <span className="font-normal text-muted-foreground tabular-nums"> · {unread} unread</span> : null}</p>
           {unread > 0 && viewingAs === null && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => read()}>Mark all read</button>}

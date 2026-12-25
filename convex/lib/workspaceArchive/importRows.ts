@@ -426,6 +426,7 @@ export const SKIPPED = "\u0000skipped";
 
 /** The module that owns an archived row, when its table's `module` names one: null for a row no module owns. */
 export function moduleOf(table: string, raw: Record<string, unknown>): string | null {
+  // The choice about due tasks (TASK_SOURCE) stays out: it is off until turned on, and nothing sends after an import until then.
   if (table === "notificationEmail" && (raw.moduleId === APPROVAL_SOURCE || raw.moduleId === IMPORT_SOURCE)) return null;
   const m = IMPORT_TABLES[table]?.module;
   if (!m || Object.entries(m.when ?? {}).some(([k, v]) => raw[k] !== v)) return null;

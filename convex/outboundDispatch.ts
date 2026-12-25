@@ -159,7 +159,7 @@ export const claim = internalMutation({
   },
 });
 
-/** For an approval or daily import email. A previous job can stall after claim. Read the current address and eligibility together at this job's turn. */
+/** For an approval or morning email. A previous job can stall after claim. Read the current address and eligibility together at this job's turn. */
 export const prepareApproval = internalMutation({
   args: { id: v.id("outboundMessages") },
   handler: async (ctx, { id }): Promise<Job | null> => {

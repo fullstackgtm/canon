@@ -4,7 +4,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { ownedTasks, taskListFor } from "@/components/tasks/task-list";
 
-import { useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from "react";
 import { useQuery } from "convex/react";
 import Link from "next/link";
 import { CheckSquare } from "lucide-react";
@@ -13,6 +13,9 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import type { ListRow } from "../../../convex/lib/objects/listSpec";
 import { EmptyState, LoadingRows, ViewFrame, ReadFailure } from "@/components/dashboard";
 import type { TeamMember } from "@/components/records/fields";
+import { EmailSwitch } from "@/components/shell/email-switch";
+import { useOutboundAvailable } from "@/hooks/use-outbound-available";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { RecordPicker, useLookupTitles, type PickedRecord } from "@/components/records/lookup-field";
 import { dispatchSaveEvent, RecordLink } from "@/components/records/record-context";
 import { useObjectList, type Save } from "@/components/records/use-object-list";
@@ -56,6 +59,14 @@ export function MyTasks({ dueOnly = false }: { dueOnly?: boolean }) {
   const groups = useMemo(() => (tasks ? groupTasks(tasks.map((t) => t.task), today) : null), [tasks, today]);
   const byId = useMemo(() => new Map((tasks ?? []).map((t) => [t.row.id, t])), [tasks]);
   const titles = useLookupTitles(desc?.fields.filter((f) => LINKS.some(([key, target]) => key === f.apiName && viewer.mine.objects[target]?.read)) ?? [], rows);
+
+  const outbound = useOutboundAvailable();
+  const emailChoice = useOptionalQuery(api.dueTasks.emailChoice, outbound && !dueOnly ? {} : "skip");
+  // A reminder links to #today, which is there only once the tasks are.
+  const loaded = !dueOnly && groups !== null;
+  useEffect(() => {
+    if (loaded && window.location.hash === "#today") document.getElementById("today")?.scrollIntoView();
+  }, [loaded]);
 
   async function save(row: (Pick<ListRow, "id" | "version"> & Partial<Pick<ListRow, "values">>) | null, values: Record<string, string | null>, onSaved?: () => void) {
     if (row ? !writable : !canCreate) return;
@@ -101,7 +112,7 @@ export function MyTasks({ dueOnly = false }: { dueOnly?: boolean }) {
         dueOnly ? <p className="text-sm text-muted-foreground">No tasks due today or overdue.</p> : <EmptyState icon={CheckSquare} title="No open tasks" description="Log a task from an account page, or add one above." />
       ) : (
         visibleGroups.map((key) => (
-          <section key={key} className="mb-6" aria-label={GROUP_LABELS[key]}>
+          <section key={key} id={dueOnly ? undefined : key} className="mb-6 scroll-mt-4" aria-label={GROUP_LABELS[key]}>
             <h3 className={cn("mb-1 text-xs font-medium", key === "overdue" ? "text-destructive" : "text-muted-foreground")}>
               {GROUP_LABELS[key]} · {groups[key].length}
             </h3>
@@ -140,6 +151,7 @@ export function MyTasks({ dueOnly = false }: { dueOnly?: boolean }) {
       {canCreate && <NewTask inputRef={subjectInput} meId={request.ownerId} team={team} onCreate={(values, done) => save(null, values, done)} />}
 
       {content}
+      {ready && !request.preview && emailChoice && <EmailSwitch choice={emailChoice} className="mt-6" label="Email me in the morning when tasks are due that day" />}
     </ViewFrame>
   );
 }

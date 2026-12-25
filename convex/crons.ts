@@ -129,6 +129,9 @@ crons.interval(
 // The outbox: send what is due, and settle sends that died mid-flight (convex/outboundDispatch.ts).
 crons.interval("dispatch outbound messages", { minutes: 1 }, internal.outboundDispatch.tick, {});
 
+// Tasks due today: tell each owner at 8:00 in their workspace's time zone (convex/dueTasks.ts).
+crons.interval("tell people of tasks due today", { minutes: 15 }, internal.dueTasks.sweep, {});
+
 // Dialer: hang up and close sessions past their two hours, freeing their numbers (convex/dialer.ts).
 crons.interval(
   "reap expired dialer sessions",

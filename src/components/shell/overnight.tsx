@@ -4,13 +4,9 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { X } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import { Switch } from "@/components/ui/switch";
+import { EmailSwitch } from "@/components/shell/email-switch";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { useOptionalQuery } from "@/lib/use-optional-query";
-import { getErrorMessage } from "@/lib/utils";
-import { viewerToast } from "@/lib/viewer-toast";
-import { useViewerSession } from "./viewer-session";
-import { useViewerSnapshot } from "./viewer-snapshot";
 
 /** When a search runs, in the reader's own time. */
 export const searchTime = (at: number) =>
@@ -57,24 +53,6 @@ export function OvernightBanner() {
   );
 }
 
-function EmailSwitch({ choice }: { choice: { moduleId: string; on: boolean } }) {
-  const session = useViewerSession();
-  const { mine } = useViewerSnapshot();
-  return (
-    <label className="flex items-center gap-3 px-4 py-3 text-xs text-muted-foreground">
-      <Switch checked={choice.on} disabled={!!mine.preview} aria-label="Email me when an import waits for me" onCheckedChange={(on) => {
-        if (mine.preview) return;
-        void session.run(
-          (client) => client.mutation(api.outbound.setEmailChoice, { moduleId: choice.moduleId, mode: on ? "digest" : "off" }),
-          () => {},
-          (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
-        );
-      }} />
-      Email me when an import waits for me, at most once a day
-    </label>
-  );
-}
-
 /** Home's list of the same items, with the choice to get them by email. Someone who gets the email always finds the switch. */
 export function DailyImports() {
   const items = useOptionalQuery(api.shell.overnight, {});
@@ -92,7 +70,7 @@ export function DailyImports() {
             <Link className="view-action shrink-0" href={item.href}>{item.action}</Link>
           </div>
         ))}
-        {choice && <EmailSwitch choice={choice} />}
+        {choice && <EmailSwitch choice={choice} className="px-4 py-3" label="Email me when an import waits for me" />}
       </div>
     </section>
   );

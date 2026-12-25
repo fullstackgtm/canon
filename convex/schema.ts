@@ -840,6 +840,9 @@ export default defineSchema({
     at: v.number(),
   }).index("by_orgId_and_userId_and_moduleId", ["orgId", "userId", "moduleId"]),
 
+  // The last day each workspace's members were told of their due tasks (convex/dueTasks.ts).
+  dueTaskDays: defineTable({ orgId: v.id("organizations"), day: v.string() }).index("by_orgId", ["orgId"]),
+
   // Every change to a workspace's prepaid credits, in USD millionths (signed).
   // `ref` makes each change happen once: a Checkout Session for a purchase,
   // a provider call for a spend.
@@ -5543,8 +5546,13 @@ export default defineSchema({
     updatedAt: v.number(),
     lastReadAt: v.number(),
     parentStreamId: v.optional(v.id("canonEntities")),
+    // A task's day and owner, copied from `values`, which no index can reach into. The day is null once it is done or
+    // archived. Absent on a task last saved before this field; dueTasks.sweep fills those in.
+    due: v.optional(v.object({ day: v.union(v.string(), v.null()), ownerId: v.union(v.string(), v.null()) })),
   }).index("by_orgId_streamId", ["orgId", "streamId"])
-    .index("by_orgId_object_parentStreamId_lifecycleStatus", ["orgId", "object", "parentStreamId", "lifecycle.status"]),
+    .index("by_orgId_object_parentStreamId_lifecycleStatus", ["orgId", "object", "parentStreamId", "lifecycle.status"])
+    // Tasks due on a day, by workspace and owner (convex/dueTasks.ts).
+    .index("by_object_and_dueDay_and_orgId_and_dueOwnerId", ["object", "due.day", "orgId", "due.ownerId"]),
 
   // One row per edge stream (CP3, lib/objects/associations.ts): the edge as its
   // stream projects it, written with each of its entries, so a record's edges are
