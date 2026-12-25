@@ -57,6 +57,7 @@ const stubs: Record<string, unknown> = {
   "@/components/research/research-menu": { ContactResearchMenu: empty },
   "@/components/research/ai-field-dialog": { AiFieldDialog: empty },
   "@/lib/contact-table": contactTable,
+  "@/components/crm/find-contact-info": { EmailOnFile: ({ email }: { email: string }) => email },
   "@/components/crm/lookup-limit": { useLookupLimitToast: () => empty },
   "./bulk-reveal-dialog": { BulkRevealDialog: empty },
   "@/components/records/archive-records": { ArchiveSelected: empty, ArchivedLink: empty },

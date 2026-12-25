@@ -45,6 +45,7 @@ export function suppressionKeys(ids: SuppressionIdentifiers): Array<{ kind: Supp
   return out;
 }
 
+const FAILED_ADDRESS = "An earlier email to this address was not delivered, so Canon won't send there. Find another address, or say on the person's page that this one works.";
 const TEXT: Record<SuppressionSource, string> = {
   unsubscribe: "Automated outreach is blocked by an unsubscribe.",
   reply: "Automated outreach is blocked after a reply.",
@@ -66,7 +67,7 @@ export function suppressionVerdict(causes: readonly SuppressionCause[], purpose:
       if (cause.source !== source || cause.state !== "active") continue;
       const channel = result[cause.kind === "phone" ? "voice" : cause.kind === "linkedin" ? "linkedin" : "email"];
       if (channel.reasons.some((r) => r.code === `suppression.${source}`)) continue;
-      const reason: SuppressionReason = { code: `suppression.${source}`, text: TEXT[source] };
+      const reason: SuppressionReason = { code: `suppression.${source}`, text: source === "bounce" && cause.kind === "email" ? FAILED_ADDRESS : TEXT[source] };
       channel.reasons.push(reason);
       if (!channel.blocked) Object.assign(channel, { blocked: true, code: reason.code, text: reason.text });
     }

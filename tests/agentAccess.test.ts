@@ -52,7 +52,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
       "canonGate.myBatchStatusScoped", "canonGate.reviewQueueScoped", "companyPeople.read",
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
       "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal", "dealEmails.forDealScoped", "dealEmails.openFile",
-      "dealPlays.get", "dealPlays.list", "dealQuarter.outlook", "dealReview.list", "duplicates.list", "employmentChecks.forPerson", "employmentChecks.suggestions", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
+      "dealPlays.get", "dealPlays.list", "dealQuarter.outlook", "dealReview.list", "duplicates.list", "employmentChecks.forPerson", "employmentChecks.suggestions", "failedEmails.instead", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
       "icpWinners.read", "icps.rankingGaps", "icps.stats", "importUndo.preview", "linkedinCadences.previewEnroll", "linkedinCadences.segments",
       "marketSources.read", "meetings.about", "meetings.forHome", "modules.pacing", "modules.previewInstall", "modules.readiness", "modules.records",
       "modules.stageHistory", "objects.groups", "objects.historyScoped", "objects.job", "objects.list",

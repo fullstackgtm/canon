@@ -17,7 +17,7 @@ import { RecordPicker, type PickedRecord } from "./lookup-field";
 import { withChanges, type RelatedChange } from "./pending-edits";
 import { useRelatedChanges, type ChangeOf, type RelatedLists } from "./use-related-changes";
 import { CRM_NAME, CrmNote, CrmParentNote, CrmRoleNotes } from "./crm-note";
-import { FindContactInfo } from "@/components/crm/find-contact-info";
+import { EmailOnFile, FindContactInfo } from "@/components/crm/find-contact-info";
 import { FIND_PEOPLE_ID } from "@/components/crm/company-people";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactResearchMenu } from "@/components/research/research-menu";
@@ -318,7 +318,7 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
                     const find = p.pending ? null : offer(kind === "email" ? "kernel.findEmail" : "kernel.findPhone", row);
                     return (
                       <td key={kind} className="py-2">
-                        {p[kind] ?? (find
+                        {kind === "email" && p.email ? <EmailOnFile email={p.email} status={p.emailStatus} /> : p[kind] ?? (find
                           ? <FindContactInfo kind={kind} label={find.label} disabled={find.disabled} accountId={accountId} contactId={p.id} name={p.name} onFound={() => run(async () => undefined)} />
                           : <span className="text-muted-foreground">—</span>)}
                       </td>

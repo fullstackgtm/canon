@@ -51,6 +51,8 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/leadConversion.ts#convert": "conversion writes the records it created or matched itself",
   "convex/lib/researchEnrich.ts#writeAndCharge": "a research run's answer",
   "convex/companyBasics.ts#save": "values a person kept from a website read: industry, country and employees only, no record references",
+  "convex/records.ts#findEmailAs": "a lookup's answer over an address an email failed at: email and its status only, no record references",
+  "convex/failedEmails.ts#sayOnPerson": "whether a person's address works: the email status only, no record references",
   "convex/lib/researchEnrich.ts#saveDeparture": "a job change check's answer",
   "convex/moduleRecords.ts#applyMeeting": "a module proposal a person approved",
   "convex/moduleRecords.ts#applyRecordRows": "a module proposal a person approved",

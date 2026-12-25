@@ -509,7 +509,7 @@ export type RelatedCompany = { id: string; name: string; domain: string | null; 
 export type CrmParent = { provider: "salesforce" | "hubspot"; ref: string; parent: RelatedCompany | null; seenAt: number };
 /** What a CRM record says about a person's company, where it differs from what a person chose in Canon: that they are at it, or (`primary`) that it is their primary company. */
 export type CrmCompany = { id: string; provider: "salesforce" | "hubspot"; company: RelatedCompany; primary: boolean };
-export type RelatedPerson = { id: string; name: string; title: string | null; email: string | null; phone: string | null; linkedinUrl: string | null; primary: boolean };
+export type RelatedPerson = { id: string; name: string; title: string | null; email: string | null; /** `invalid`: it doesn't work. */ emailStatus?: string | null; phone: string | null; linkedinUrl: string | null; primary: boolean };
 export type Related =
   | { object: "contact"; companies: RelatedCompany[]; deals: ContactDeal[]; crmCompanies: CrmCompany[] }
   | { object: "account"; people: RelatedPerson[]; parent: RelatedCompany | null; children: RelatedCompany[]; crmParents: CrmParent[] };
@@ -557,14 +557,14 @@ export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgI
     const link = links.get(c.id);
     if (link?.worked && link.primary === null) return [];
     return [[c.id, {
-      id: c.id, name: c.fullName || c.id, title: c.title || null, email: c.email || null, phone: c.phone || null, linkedinUrl: c.linkedinUrl || null, primary: link?.worked ? link.primary === true : true,
+      id: c.id, name: c.fullName || c.id, title: c.title || null, email: c.email || null, emailStatus: c.emailStatus || null, phone: c.phone || null, linkedinUrl: c.linkedinUrl || null, primary: link?.worked ? link.primary === true : true,
     }] as const];
   }));
   for (const e of others) {
     const row = otherRows.get(e.fromId);
     if (!row) continue;
     people.set(row.id, {
-      id: row.id, name: row.title || row.id, title: text(row.values.title), email: text(row.values.email), phone: text(row.values.phone), linkedinUrl: text(row.values.linkedinUrl), primary: e.primary,
+      id: row.id, name: row.title || row.id, title: text(row.values.title), email: text(row.values.email), emailStatus: text(row.values.emailStatus), phone: text(row.values.phone), linkedinUrl: text(row.values.linkedinUrl), primary: e.primary,
     });
   }
   return [...people.values()].sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));

@@ -26,6 +26,7 @@ export const BODY_MAX = 10_000;
 /** An out-of-office reply with no return date holds this long. */
 export const OOO_DEFAULT_DAYS = 7;
 
+/** `hard`: the address itself is dead. A full mailbox, a refused message or a delay is a bounce too, and leaves the address as it was. */
 export type Bounce = { hard: boolean; status: string | null; recipient: string | null };
 export type AutoReply = { returnOn: string };
 
@@ -44,19 +45,37 @@ export function stripQuoted(text: string): string {
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
 /**
- * A delivery failure notice: from a mail daemon or with a failure subject. A `5.x.x` status (or none, from a daemon
- * whose subject says it failed) is hard; `4.x.x` is a delay. The recipient is the report's `Final-Recipient` or
+ * Statuses that say the address can't receive mail (RFC 3463): no such mailbox or domain, or one switched off.
+ * `5.1.7` to `5.1.9` are about the sender's address, and 5.4.1 is how Microsoft 365 refuses an address it doesn't have.
+ */
+const DEAD_STATUS = /^5\.(1\.(?![789]$)\d+|2\.1|4\.(1|4|310))$/;
+/** Statuses that say something else about the message: a full mailbox, its size, its content or a policy. */
+const OTHER_STATUS = /^5\.(1\.[789]|2\.[234]|3\.4|6\.\d+|7\.\d+)$/;
+const SAYS_OTHER = /mailbox (is )?full|over ?quota|quota exceeded|out of storage|storage space|too large|spam|blocked|will (keep|continue) (trying|to try)|will retry|still being retried/i;
+const SAYS_DEAD = /address (was )?not found|address (could ?n[o']t|couldn\W?t) be found|no such (user|mailbox|recipient|address|person)|unknown (user|recipient|mailbox|address)|(user|mailbox|recipient|address|account)( \S+){0,4} (unknown|not found|does(n\W?t| not) exist|is (disabled|inactive|no longer (valid|active|in use)))/i;
+/** Whether a failure's status alone says the address is dead; null when the status doesn't say. */
+export const deadByStatus = (status: string | null | undefined): boolean | null =>
+  !status ? null : DEAD_STATUS.test(status) ? true : !status.startsWith("5") || OTHER_STATUS.test(status) ? false : null;
+
+/**
+ * A delivery failure notice: from a mail daemon or with a failure subject. Its status says whether the address is dead,
+ * and where the status is missing or general (`5.0.0`) the notice's own words do. The recipient is the report's `Final-Recipient` or
  * `Original-Recipient`, else the first address in the text that isn't the inbox's own.
  */
 export function bounceOf(from: string, subject: string, body: string, inbox: string): Bounce | null {
   const daemon = /^(mailer-daemon|postmaster|mail-daemon)@/i.test(from);
   const failed = /(undeliver|delivery status notification|mail delivery (failed|subsystem)|returned mail|delivery (has )?failed|failure notice|could not be delivered)/i.test(subject);
   if (!daemon && !failed) return null;
-  const status = body.match(/\b([245])\.\d{1,3}\.\d{1,3}\b/)?.[0] ?? null;
-  const reported = body.match(/(?:final|original)-recipient:\s*(?:rfc822;\s*)?<?([^\s<>;]+@[^\s<>;]+)>?/i)?.[1] ?? null;
+  // An email to several people has one report with a block for each: what one says holds for its own recipient only.
+  const blocks = body.split(/(?=final-recipient:)/i).filter((b) => /^final-recipient:/i.test(b));
+  const several = blocks.length > 1;
+  const about = several ? blocks.find((b) => /^\s*action:\s*failed/im.test(b)) ?? blocks[0] : body;
+  const status = about.match(/(?<![\d.])([245])\.\d{1,3}\.\d{1,3}(?!\.?\d)/)?.[0] ?? null;
+  const reported = about.match(/(?:final|original)-recipient:\s*(?:rfc822;\s*)?<?([^\s<>;]+@[^\s<>;]+)>?/i)?.[1] ?? null;
   const own = inbox.toLowerCase();
-  const fallback = [...body.matchAll(new RegExp(EMAIL, "g"))].map((m) => m[0].toLowerCase()).find((a) => a !== own && !/^(mailer-daemon|postmaster|mail-daemon)@/.test(a)) ?? null;
-  return { hard: status === null ? failed || daemon : status.startsWith("5"), status, recipient: (reported ?? fallback)?.toLowerCase() ?? null };
+  const fallback = [...about.matchAll(new RegExp(EMAIL, "g"))].map((m) => m[0].toLowerCase()).find((a) => a !== own && !/^(mailer-daemon|postmaster|mail-daemon)@/.test(a)) ?? null;
+  const said = several ? about : `${subject}\n${body}`;
+  return { hard: deadByStatus(status) ?? (SAYS_DEAD.test(said) && !SAYS_OTHER.test(said)), status, recipient: (reported ?? fallback)?.toLowerCase() ?? null };
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

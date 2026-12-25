@@ -67,7 +67,7 @@ const stubClient = {
   }),
 };
 
-const M = loadConvex(["sequenceVariables.ts", "credits.ts", "objects.ts", "records.ts", "canon.ts", "recordMerges.ts", "ledgerFeed.ts"], {
+const M = loadConvex(["sequenceVariables.ts", "credits.ts", "objects.ts", "records.ts", "canon.ts", "recordMerges.ts", "ledgerFeed.ts", "failedEmails.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn, requireUser: async () => signedIn }),
   "lib/recordClient.ts": (real) => ({ ...real, recordClient: () => stubClient }),
   "lib/providers/emailFind.ts": (real) => ({ ...real, verifyExistingEmail: async () => {
@@ -203,6 +203,45 @@ test("Find email on a worked person writes the email and its verdict in one tran
   assert.deepEqual(service.edits, [], "an owning record service is sent nothing");
   const source = (w.db.rows("ledgerEntries").at(-1) as unknown as { source: { kind: string } }).source;
   assert.equal(source.kind, "enrichment");
+});
+
+test("Find email replaces an address an email failed at, a CRM's or a person's included, and a miss changes nothing", async () => {
+  const w = await world();
+  await w.person("con_ada");
+  await w.writeScoped({ id: "con_ada", values: { email: "ada@old.example" }, idempotencyKey: "typed" });
+  await w.db.insert("suppressions", { orgId: ORG, kind: "email", value: "ada@old.example", source: "bounce", state: "active", updatedAt: 1 });
+  const entries = w.entries();
+  const miss = await w.findEmail("con_ada");
+  assert.deepEqual([miss.status, miss.email, w.entries(), lookup.calls.length], ["not_found", null, entries, 1]);
+  lookup.email = "ada@atlas.example";
+  const out = await w.findEmail("con_ada");
+  const row = await w.hot("con_ada");
+  assert.deepEqual([out.status, out.email, row.values.email, row.values.emailStatus], ["found", "ada@atlas.example", "ada@atlas.example", "valid"]);
+  // The new address is free of the mark, so it is answered without a lookup.
+  assert.equal((await w.findEmail("con_ada")).status, "already_has_email");
+  assert.equal(lookup.calls.length, 2);
+});
+
+test("saying an email came back marks the address of someone the caller may edit, never any other address", async () => {
+  const own = { object: "contact", visibility: "all" };
+  const w = await world({ members: [{ id: "users:cy", role: "viewer", rules: [{ ...own, edit: false }] }, { id: "users:dee", role: "statusLocked", rules: [{ ...own, fields: [{ apiName: "emailStatus", level: "readOnly" }] }] }] });
+  await w.person("con_ada", { email: "ada@old.example" });
+  const sent = async (userId: string, to: string) => {
+    const key = `email:msg:${userId}:${to}`;
+    await w.db.insert("observations", { orgId: ORG, subject: { object: "contact", contactId: "con_ada" }, observedAt: 1000, body: { type: "email", key, event: { kind: "sent", userId, from: "", to, subject: "Hi", body: "Hi", own: true } } });
+    return { id: await w.db.insert("unansweredEmails", { orgId: ORG, userId, contactId: "con_ada", key, at: 1000, showAt: 0, state: "waiting" }), sentAt: 1000 };
+  };
+  const cameBack = (args: Record<string, unknown>) => M["failedEmails.ts"]!.cameBack!.handler(w.ctx, args);
+  for (const member of ["users:cy", "users:dee"]) {
+    await w.as(member);
+    await assert.rejects(cameBack(await sent(member, "ada@old.example")), /role can't change/, member);
+  }
+  await w.as(ADMIN);
+  // Anyone can record an email to any address: it says nothing about an address this person doesn't have.
+  await assert.rejects(cameBack(await sent(ADMIN, "ceo@elsewhere.example")), /another address/);
+  assert.deepEqual(w.db.rows("suppressions"), []);
+  assert.equal((await cameBack(await sent(ADMIN, "ada@old.example"))).address, "ada@old.example");
+  assert.deepEqual([w.db.rows("suppressions").map((r) => r.value), (await w.hot("con_ada")).values.emailStatus], [["ada@old.example"], "invalid"]);
 });
 
 test("a paid lookup the write refuses after the provider answered (an email another person took) shows an error naming what it found, and writes neither the email nor its verdict", async () => {

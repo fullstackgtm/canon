@@ -10,6 +10,7 @@ const read = (from: string, subject: string, body: string) => readReceived({ fro
 test("a received email reads as a bounce, an auto-reply or a reply with its class", () => {
   const cases: Array<[string, ReturnType<typeof read>, unknown]> = [
     ["hard bounce for the reported recipient", read("mailer-daemon@googlemail.com", "Delivery Status Notification (Failure)", "Final-Recipient: rfc822; c07@northwind.test\nStatus: 5.1.1"), { kind: "bounce", bounce: { hard: true, status: "5.1.1", recipient: "c07@northwind.test" } }],
+    ["of several recipients, the one it failed for", read("mailer-daemon@x.test", "Undeliverable: Pricing", "Final-Recipient: rfc822; c05@northwind.test\nAction: delivered\nStatus: 2.0.0\n\nFinal-Recipient: rfc822; c06@northwind.test\nAction: failed\nStatus: 5.1.1"), { kind: "bounce", bounce: { hard: true, status: "5.1.1", recipient: "c06@northwind.test" } }],
     ["a delay is not hard", read("postmaster@x.test", "Delivery delayed", "Status: 4.4.7 to c08@northwind.test"), { kind: "bounce", bounce: { hard: false, status: "4.4.7", recipient: "c08@northwind.test" } }],
     ["OOO with its return date, quotes cut", read("c09@northwind.test", "Automatic reply: Q4 planning", "I'm out of the office and back on Monday, November 9.\n\nOn Mon, Nov 2 Avery wrote:\n> hi"), { kind: "auto_reply", auto: { returnOn: "2026-11-09" }, body: "I'm out of the office and back on Monday, November 9." }],
     ["OOO with no date holds 7 days", read("c10@northwind.test", "Out of Office", "I am currently away with limited access to email."), { kind: "auto_reply", auto: { returnOn: "2026-11-10" }, body: "I am currently away with limited access to email." }],
@@ -21,6 +22,17 @@ test("a received email reads as a bounce, an auto-reply or a reply with its clas
     ["a short reply never does", read("c17@northwind.test", "Re: Q4", "Thanks!"), { kind: "reply", body: "Thanks!", class: null, askModel: false }],
   ];
   for (const [name, got, want] of cases) assert.deepEqual(got, want, name);
+});
+
+// A hard bounce marks the address for the whole workspace, so only a dead address may read as one.
+test("a notice is hard only where the address itself is dead", () => {
+  const hard = (body: string) => (read("postmaster@northwind.test", "Undeliverable: Pricing", body) as { bounce: { hard: boolean } }).bounce.hard;
+  assert.deepEqual([
+    "Status: 5.1.10 c07@northwind.test", "550 5.4.1 Recipient address rejected: Access denied c07@northwind.test", "Your message to c07@northwind.test failed: no such user here", "Status: 5.0.0 The account c07@northwind.test does not exist",
+  ].map(hard), [true, true, true, true]);
+  assert.deepEqual([
+    "Status: 5.2.2 The mailbox of c07@northwind.test is full", "Status: 5.7.1 c07@northwind.test Message blocked", "Status: 5.1.8 Bad sender address, for c07@northwind.test", "Your message to c07@northwind.test failed: mailbox is full", "Status: 5.0.0 for c07@northwind.test", "Delivery from 10.5.1.1 to c07@northwind.test is taking longer",
+  ].map(hard), [false, false, false, false, false, false]);
 });
 
 test("the webhook's mail carries the plain body and the Message-ID it answers", () => {

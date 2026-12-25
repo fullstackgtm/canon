@@ -43,7 +43,7 @@ import { safeInternalPath } from "@/lib/safeUrl";
 
 /** What a received email turned out to be, when Canon could tell: a bounce, an out of office, or a reply's class. */
 export function receivedAs(got: { reply?: string; class?: ReplyClass; hardBounce?: boolean; bounceStatus?: string; returnOn?: string }): string | null {
-  if (got.reply === "bounce") return `${got.hardBounce === false ? "Delivery delayed" : "Bounced"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`;
+  if (got.reply === "bounce") return `${got.hardBounce !== false ? "Bounced" : got.bounceStatus?.startsWith("4") ? "Delivery delayed" : "Not delivered"}${got.bounceStatus ? ` (${got.bounceStatus})` : ""}`;
   if (got.reply === "auto_reply") return `Out of office${got.returnOn ? ` until ${day(Date.parse(`${got.returnOn}T12:00:00Z`))}` : ""}`;
   return got.class ? REPLY_CLASS_LABEL[got.class] : null;
 }

@@ -8,7 +8,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const DAY = 86_400_000;
 const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
-const M = loadConvex(["unanswered.ts", "emailAccounts.ts", "observations.ts"], { "lib.ts": as });
+const M = loadConvex(["unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts"], { "lib.ts": as });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 /** One member who emailed four days ago, a teammate, and what Home would bring up for each. */
@@ -28,7 +28,7 @@ async function workspace() {
   const receive = (contactId: string, messageId: string, extra: Record<string, unknown> = {}) => M["emailAccounts.ts"].logReceived.handler(ctx(), {
     orgId, userId: "users:ada", contactId, from: `${contactId}@buyer.example`, to: "ada@acme.example", subject: "Re: Pricing", messageId, at: Date.now() - DAY, reply: "reply", ...extra,
   });
-  const listed = async (name = "ada") => (plain(await M["unanswered.ts"].unanswered.handler(ctx(name), { now: Date.now() })) as Array<{ id: string; contactId: string; failed: boolean }>);
+  const listed = async (name = "ada") => (plain(await M["unanswered.ts"].unanswered.handler(ctx(name), { now: Date.now() })) as Array<{ id: string; contactId: string; sentAt: number; failed: boolean; returned: boolean }>);
   const who = async (name?: string) => (await listed(name)).map((r) => r.contactId).sort();
   return { db, orgId, ctx, send, receive, listed, who };
 }
@@ -57,17 +57,53 @@ test("Home brings up only the member's own emails that nobody answered, and nobo
   await w.receive("intake", "m6", { class: "not_now", at: Date.now() - 6 * DAY });
 
   assert.deepEqual(await w.who(), ["back", "bounced", "gmail", "silent"]);
-  assert.deepEqual((await w.listed()).filter((r) => r.failed).map((r) => r.contactId), ["bounced"]);
+  // Turned away, but nothing marked its address as dead, so nobody is told that it is.
+  assert.deepEqual((await w.listed()).filter((r) => r.failed || r.returned).map((r) => [r.contactId, r.failed]), [["bounced", false]]);
   assert.deepEqual(await w.who("bob"), []);
-  // An address that fails is said at once, not after the wait, also when its mail server dates the notice a moment before the email.
+  // A late notice about an address they had before says nothing about this email.
+  await w.receive("recent", "m0", { reply: "bounce", hardBounce: true, bounceStatus: "5.1.1", bounced: "old@buyer.example" });
+  assert.ok(!(await w.who()).includes("recent"));
+  await w.receive("silent", "m8", { reply: "bounce", hardBounce: true, bounceStatus: "5.1.1", bounced: "old@buyer.example" });
+  assert.equal((await w.listed()).find((r) => r.contactId === "silent")!.returned, false);
+  // An email that comes back is said at once, not after the wait, also when its mail server dates the notice a moment before the email.
   const failed = () => w.receive("recent", "m7", { reply: "bounce", hardBounce: true, at: Date.now() - 2 * DAY - 900 });
   await failed();
   const recent = (await w.listed()).find((r) => r.contactId === "recent")!;
-  assert.equal(recent.failed, true);
+  assert.equal(recent.returned, true);
   // The same notice delivered twice does not undo putting them off.
   await M["unanswered.ts"].putOff.handler(w.ctx(), { id: recent.id });
   await failed();
   assert.ok(!(await w.who()).includes("recent"));
+});
+
+test("a dead address is marked for the workspace only on a notice about an email its owner sent there, and a person can take the mark off", async () => {
+  const w = await workspace();
+  await w.send("gone");
+  const F = M["failedEmails.ts"];
+  const address = "gone@buyer.example";
+  const notice = (to: string, at = Date.now() - DAY, orgId = w.orgId) => F.fromNotice.handler(w.ctx(), { orgId, userId: "users:ada", accountId: "emailAccounts:a", address: to, status: "5.1.1", at, contactIds: ["gone"] });
+  const failed = (orgId = w.orgId) => F.failed.handler(w.ctx(), { orgId, email: "Gone@Buyer.example" });
+  // Anyone can write a notice, so one about an address nobody here had written to by then is no proof.
+  assert.deepEqual([await notice("ceo@buyer.example"), await notice(address, Date.now() - 6 * DAY), await notice(address)], [false, false, true]);
+  assert.deepEqual([await failed(), await failed("organizations:other")], [true, false]);
+  // The mark is the address's, never the person's: a rule with a contactId bars them at every address.
+  assert.deepEqual(w.db.rows("suppressions").map((r) => [r.kind, r.value, r.source, r.contactId]), [["email", address, "bounce", undefined]]);
+  await F.clear.handler(w.ctx(), { orgId: w.orgId, userId: "users:ada", address });
+  // An old notice delivered again changes nothing.
+  assert.deepEqual([await notice(address), await failed()], [false, false]);
+
+  // One from their own mail program: only the person whose email it is can say that it came back.
+  await w.send("told");
+  const id = (await w.listed()).find((r) => r.contactId === "told")!.id;
+  const sentAt = (await w.listed()).find((r) => r.contactId === "told")!.sentAt;
+  await assert.rejects(F.reportBack.handler(w.ctx("bob"), { id, sentAt }));
+  // The row moves on to the next email to them, so an open page can't mark that one.
+  await assert.rejects(F.reportBack.handler(w.ctx(), { id, sentAt: sentAt - 1 }), /written to them again/);
+  await F.reportBack.handler(w.ctx(), { id, sentAt });
+  assert.equal((await w.listed()).find((r) => r.contactId === "told")!.failed, true);
+  // It works after all, so the row no longer asks for another address.
+  await F.clear.handler(w.ctx(), { orgId: w.orgId, userId: "users:ada", address: "told@buyer.example" });
+  assert.equal((await w.listed()).find((r) => r.contactId === "told")!.failed, false);
 });
 
 test("putting someone off or being done holds, is the member's alone, and lasts until they email that person again", async () => {
@@ -193,7 +229,7 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return H["suppressions.ts"].checkIdentifiers.handler({ db }, args);
-    if (name.endsWith("unanswered.unanswered")) return ["free", "barred"].map((id) => ({ id, contactId: id, subject: "Pricing", sentAt: 1, own: false, failed: false, backOn: null, to: `${id}@buyer.example` }));
+    if (name.endsWith("unanswered.unanswered")) return ["free", "barred"].map((id) => ({ id, contactId: id, subject: "Pricing", sentAt: 1, own: false, failed: false, returned: false, backOn: null, to: `${id}@buyer.example` }));
     return name.endsWith("targetsOf") ? { t: ["free"] } : name.endsWith("aboutRecords") ? ["t"] : [];
   };
   const { rows } = plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {}));

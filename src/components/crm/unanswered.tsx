@@ -2,11 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Check, Clock, Phone } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { HomeUnanswered } from "../../../convex/unanswered";
 import type { Unread } from "../../../convex/lib/connectionStops";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
+import { useCapability } from "@/components/integration-gate";
 import { PhoneLink } from "@/components/records/fields";
 import { RecordLink } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
@@ -18,6 +20,8 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LOG, OpenDeals, WRITE_HASH } from "./buyer-replies";
+import { OtherWays } from "./failed-address";
+import { FindContactInfo } from "./find-contact-info";
 import { LogActivity } from "./log-activity";
 import { useHeld, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 import { DealNext } from "./what-next";
@@ -103,7 +107,12 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
   const { mine } = useViewerSnapshot();
   const { person, company, deals } = row;
   const subject = row.subject || "(No subject)";
-  const canWrite = !row.failed || row.newAddress;
+  const router = useRouter();
+  const canLookUp = useCapability("email.find") === true && company !== null && !mine.preview;
+  const [ways, setWays] = useState(false);
+  const [missed, setMissed] = useState(false);
+  // At the message box, which has the earlier message ready for the new address.
+  const write = recordHref("contact", row.contactId) + WRITE_HASH[row.channel];
   const linkedin = row.channel === "linkedin";
   const [answered, setAnswered] = useState(false);
   const failed = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
@@ -119,21 +128,26 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
           {answered ? <>They answered on LinkedIn. What’s next?</>
             : linkedin ? <>You wrote to them on LinkedIn on {sentOn(row.sentAt)}. Did they answer, or accept your invitation?</>
             : row.failed ? <><span className="text-destructive">Not delivered: their address failed.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
+            : row.returned ? <><span className="text-destructive">Not delivered: their mail system turned it away.</span> You emailed them on {sentOn(row.sentAt)}: {subject}</>
             : row.unread ? <>You emailed them on {sentOn(row.sentAt)}: {subject}. {notRead(row.unread)}</>
             : <>You emailed them on {sentOn(row.sentAt)}, no reply seen since: {subject}</>}
         </p>
         <p className="break-words text-xs text-muted-foreground">
-          {[linkedin ? !answered && "You sent it yourself, so Canon may not see an answer." : row.failed ? row.newAddress && "They have another address now." : row.own ? "You sent it from your own mail program, where Canon can’t see an answer. Press Done if they replied." : "Press Done if they answered somewhere else.",
+          {[linkedin ? !answered && "You sent it yourself, so Canon may not see an answer." : row.failed ? row.newAddress && !row.addressFailed && "They have another address now." : row.returned ? "Their mailbox may be full, a rule there may have stopped it, or the address may be wrong." : row.own ? "You sent it from your own mail program, where Canon can’t see an answer. Press Done if they replied." : "Press Done if they answered somewhere else.",
             row.backOn && `Their auto-reply said they were back ${sentOn(Date.parse(`${row.backOn}T00:00:00`))}.`].filter(Boolean).join(" ")}
           {!answered && deals.length > 0 && <> <OpenDeals deals={deals} /></>}
         </p>
         <div className="flex flex-wrap items-start gap-2 pt-1">
-          <Link className="view-action" href={recordHref("contact", row.contactId) + (canWrite ? WRITE_HASH[row.channel] : "")}>{answered ? "Write back" : canWrite ? "Write again" : "Fix the address"}</Link>
+          {!row.addressFailed ? <Link className="view-action" href={write}>{answered ? "Write back" : "Write again"}</Link> : <>
+            {canLookUp && !missed && <FindContactInfo kind="email" label="Find another address" className="view-action border-0" accountId={company.id} contactId={row.contactId} name={person.name} onFound={() => router.push(write)} onMiss={() => { setMissed(true); setWays(true); }} />}
+            <button type="button" className="view-action" aria-expanded={ways} onClick={() => setWays(!ways)}>Other ways to reach them</button>
+          </>}
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
             onBusy={onBusy}
             composer={{ draftKey: `unanswered:${row.contactId}`, controls: LOG, due: tomorrow }} />
         </div>
+        {ways && row.addressFailed && <OtherWays missed={missed} contactId={row.contactId} name={person.name} onFixed={() => router.push(write)} onWorks={() => router.push(write)} />}
         {answered && <DealNext person={{ id: row.contactId, name: person.name }} company={company} deal={null} />}
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">

@@ -59,7 +59,7 @@ test("review replies require a signed full name and preserve the owner's quote",
   assert.deepEqual(signedReviewReplies([{ text: "We appreciate it!\nJane Brown", url: "https://maps.google.com/review" }, { text: "Thank you for visiting", url: "https://maps.google.com/review" }, { text: "Thanks!\nJane", url: "https://maps.google.com/review" }]), [{ fullName: "Jane Brown", title: "Owner", url: "https://maps.google.com/review", quote: "We appreciate it!\nJane Brown" }]);
 });
 /** A treg fake for the email waterfall: verifier verdicts by address, the free finder's answer, and Hunter's. */
-function emailLookup(script: { known?: EmailPattern; verify?: Record<string, string>; bounceban?: Record<string, string>; getleads?: string | null | "down" | "cut off"; hunter?: { email: string; status?: string } | null; free?: boolean; paid?: boolean }) {
+function emailLookup(script: { known?: EmailPattern; verify?: Record<string, string>; bounceban?: Record<string, string>; getleads?: string | null | "down" | "cut off"; hunter?: { email: string; status?: string } | null; free?: boolean; paid?: boolean; failed?: string }) {
   const calls: string[] = [], learned: string[] = [], receipts: Array<[string, number | null, boolean | undefined]> = [];
   const fetchImpl = (async (url: string | URL | Request) => {
     const u = new URL(String(url)), endpoint = u.pathname.split("/call/")[1], email = u.searchParams.get("email") ?? "";
@@ -77,7 +77,7 @@ function emailLookup(script: { known?: EmailPattern; verify?: Record<string, str
     return Response.json({ data: { email: script.hunter.email, verification: script.hunter.status ? { status: script.hunter.status } : null } }, { headers: { "X-Treg-Cost-Micro": "24500" } });
   }) as typeof fetch;
   const run = (background = false) => findVerifiedWorkEmail({ beforeCall: background ? async () => {} : undefined, token: "fixture", fullName: "Jane Brown", domain: "paving.example", meta: { customer: "org" }, knownPattern: script.known, fetchImpl,
-    learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => script.free ?? true, allowPaidFinder: async () => script.paid ?? true,
+    learn: async (p) => { learned.push(p); }, allowFreeFinder: async () => script.free ?? true, failed: async (email) => email === script.failed, allowPaidFinder: async () => script.paid ?? true,
     receipt: async (endpoint, r, hit) => { receipts.push([endpoint.split(".")[0], r.costMicro, hit]); } });
   return { run, calls, learned, receipts };
 }
@@ -130,6 +130,14 @@ test("without a pattern nothing is guessed: the free finder's answer is verified
     }
     if (verdict === "down") await assert.rejects(emailLookup({ ...script, hunter: null }).run(), /unavailable/, "an outage is no miss");
   }
+}));
+
+test("an address an email already failed at is never checked or answered, whichever source gives it", () => withPaidCalls(async () => {
+  const failed = "jbrown@paving.example";
+  const lookup = emailLookup({ known: "flast", failed, verify: { [failed]: "ok" }, getleads: failed, hunter: { email: failed, status: "valid" } });
+  assert.equal((await lookup.run()).email, null);
+  assert.deepEqual(lookup.calls, ["getleadsio", "hunter"]);
+  assert.equal((await emailLookup({ known: "flast", failed, getleads: failed, hunter: { email: "jane@paving.example", status: "valid" } }).run()).email, "jane@paving.example");
 }));
 
 test("Hunter's own verdict stands; only an answer without one is verified", () => withPaidCalls(async () => {

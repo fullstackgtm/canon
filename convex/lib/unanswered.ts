@@ -47,9 +47,11 @@ export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizat
 export const ownLinkedinKey = (at: number) => `linkedin:own:${at}`;
 const onLinkedin = (row: Pick<Doc<"unansweredEmails">, "key">) => row.key.startsWith("linkedin:");
 
-/** The address failed: that is not silence, so Home says it now rather than in a few days. */
-export async function addressFailed(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string): Promise<void> {
+/** The email was not delivered: that is not silence, so Home says it now rather than in a few days. */
+export async function notDelivered(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string, address?: string): Promise<void> {
   const row = await rowOf(ctx, orgId, userId, contactId);
+  const to = row && address ? (await sentEmail(ctx, row))?.to : null;
+  if (to && to.toLowerCase() !== address!.toLowerCase()) return;
   const now = Date.now();
   if (row?.state === "waiting" && row.showAt > now && !onLinkedin(row)) await ctx.db.patch(row._id, { showAt: now });
 }
@@ -67,7 +69,7 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unr
   if (line?.body.type === "linkedin" && line.body.event.kind === "sent") {
     const { contactId, silence } = await silenceOf(ctx, { ...row, subject: "" }, unread);
     // An email of theirs that bounced, or a mailbox Canon couldn't read, says nothing about their LinkedIn.
-    return { row, channel: "linkedin", to: "", subject: "", body: line.body.event.body, own: true, contactId, unread: null, silence: { ...silence, failed: false } };
+    return { row, channel: "linkedin", to: "", subject: "", body: line.body.event.body, own: true, contactId, unread: null, silence: { ...silence, failed: false, returned: false } };
   }
   const event = line?.body.type === "email" ? line.body.event : null;
   const out = event?.kind === "sent" || ((event?.kind === "logged" || event?.kind === "message") && (event.direction === "outbound" || event.direction === "out"));
@@ -78,11 +80,11 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unr
   const body = event.kind === "message" ? "" : event.body;
   // One a CRM logged went out of the member's own mail program too.
   const own = event.kind === "logged" || (event.kind === "sent" && event.own === true);
-  return { row, channel: "email", to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }, unread) };
+  return { row, channel: "email", to, subject, body, own, ...await silenceOf(ctx, { ...row, subject, to }, unread) };
 }
 
 /** What came of one email, under the person it is about now. */
-export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string }, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<Pick<SentEmail, "contactId" | "silence" | "unread">> {
+export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string; to?: string }, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<Pick<SentEmail, "contactId" | "silence" | "unread">> {
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
   const ids = [...new Set([contactId, row.contactId])];
@@ -97,7 +99,7 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
   const send = ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
   const accountId = (send && await ctx.db.get(send))?.accountId ?? null;
   const gapOf = unread ?? await unreadMail(ctx, row.orgId, row.userId);
-  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  return { contactId, unread: gapOf({ sentAt: row.at, accountId }), silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId, to: row.to }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
 /** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. The step the message itself did is not next (plays/model.ts touchDoing). */
