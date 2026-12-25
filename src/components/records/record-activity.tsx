@@ -93,8 +93,13 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
 }) {
   const { composer, filter: initialFilter = {}, group = "none", limit = 10 } = section.props;
   const { entry } = useFoundEntry();
-  // The page's own filter could leave out the entry search opened it for.
+  // The page's own filter, or one the reader set, could leave out the entry search opened it for.
   const [filter, setFilter] = useState(entry ? {} : initialFilter);
+  const [openedFor, setOpenedFor] = useState(entry);
+  if (entry !== openedFor) {
+    setOpenedFor(entry);
+    if (entry) setFilter({});
+  }
   const [paged, setVisible] = useState(limit);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
