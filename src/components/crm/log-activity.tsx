@@ -21,6 +21,7 @@ import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { CallFields, useCallLog } from "./call-form";
 import { CalendarPanel, MeetingFields, useMeetingPlan, useWhoAbout, type SavedMeeting } from "./meeting-plan";
+import { useStaysInCanon } from "./stays-in-canon";
 import type { About } from "./what-next";
 
 export type Save = { shard: number; seq: number };
@@ -109,6 +110,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
   const callWho = useWhoAbout({ source, open: active === "call", contactId: contactId || composer?.contactId, dealId: aboutDeal, chosen: call.draft, may: call.may });
   const plan = useMeetingPlan({ draftKey: prefix, source, open: active === "meeting", contactId: contactId || undefined, dealId: aboutDeal, title: text });
   const loading = plan.loading || callWho.loading;
+  const stays = useStaysInCanon(active !== null && active !== "email");
   const typed = Boolean(text.trim() && text !== composer?.text) || ((kind ?? folded) === "meeting" && plan.typed) || ((kind ?? folded) === "call" && call.typed);
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
 
@@ -168,6 +170,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
         const save = { shard: r.shard, seq: r.seq };
         if (r.status === "proposed") void viewerToast(session).success(`${KIND_LABEL[kind]} proposed for review`);
         else {
+          stays.done();
           void viewerToast(session).success(`${KIND_LABEL[kind]} saved`);
           const meeting = kind === "meeting" ? plan.saved(r.streamId, r.version) : null;
           if (meeting) setCalendar(meeting);
@@ -209,6 +212,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
             <input aria-label={kind === "meeting" ? "Title" : "Subject"} placeholder={kind === "meeting" ? plan.titleHint : "Subject"} required={kind === "task"} autoFocus value={text} onChange={(e) => setText(e.target.value)} className={fieldClass} />
           )}
           {kind === "meeting" && <MeetingFields plan={plan} fieldClass={fieldClass} />}
+          {stays.note}
           <div className="flex flex-wrap gap-2">
             {kind === "task" && permissions.objects.task?.fields.dueDate === undefined && <input type="date" aria-label="Due date" value={date} onChange={(e) => setDate(e.target.value)} className={cn(fieldClass, "w-auto")} />}
             {kind !== "meeting" && kind !== "call" && contacts.length > 0 && (

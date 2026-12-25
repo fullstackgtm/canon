@@ -100,6 +100,7 @@ import type * as convexAuthUsers from "../convexAuthUsers.js";
 import type * as credits from "../credits.js";
 import type * as crmCompanies from "../crmCompanies.js";
 import type * as crmDisagreements from "../crmDisagreements.js";
+import type * as crmEntries from "../crmEntries.js";
 import type * as crmHistory from "../crmHistory.js";
 import type * as crmMoves from "../crmMoves.js";
 import type * as crons from "../crons.js";
@@ -984,6 +985,7 @@ declare const fullApi: ApiFromModules<{
   credits: typeof credits;
   crmCompanies: typeof crmCompanies;
   crmDisagreements: typeof crmDisagreements;
+  crmEntries: typeof crmEntries;
   crmHistory: typeof crmHistory;
   crmMoves: typeof crmMoves;
   crons: typeof crons;
