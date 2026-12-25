@@ -24,6 +24,7 @@ set -eu
 state=.canon/update-state
 last=.canon/last-update
 lock=.canon/update.lock
+address_state=.canon/address-state
 failure_log=.canon/update-failed.log
 edits=.canon/update-edits.diff
 guide=docs/updating.md
@@ -80,9 +81,9 @@ check_machine() {
   [ "$(id -u)" -ne 0 ] || [ "$(ls -ldn .git | awk '{ print $3 }')" = 0 ] || fail "Run this as the user who installed Canon, without sudo."
 }
 
-is_update() { # whether process $1 still runs an update: after a restart of the machine its number can be another's
+is_update() { # whether process $1 still runs an update or a change of address: after a restart of the machine its number can be another's
   if process=$(ps -ww -o args= -p "$1" 2>/dev/null); then
-    case "$process" in *update.sh*) return 0 ;; *) return 1 ;; esac
+    case "$process" in *update.sh*|*address.sh*) return 0 ;; *) return 1 ;; esac
   fi
   kill -0 "$1" 2>/dev/null
 }
@@ -95,14 +96,14 @@ take_lock() {
   held=$(newest_lock)
   owner=$(cat "$lock.${held:-0}" 2>/dev/null || :)
   if [ "$owner" = $$ ]; then return; fi # handed over to this copy by the one that took it
-  if [ -n "$owner" ] && is_update "$owner"; then fail "Another update is running in this folder (process $owner)."; fi
+  if [ -n "$owner" ] && is_update "$owner"; then fail "Another update or change of address is running in this folder (process $owner)."; fi
   mine=$((${held:-0} + 1)) taken=''
   echo $$ > ".canon/update.pid.$$"
   if ln ".canon/update.pid.$$" "$lock.$mine" 2>/dev/null; then
     if [ "$(newest_lock)" = "$mine" ]; then taken=yes; else rm -f "$lock.$mine"; fi
   fi
   rm -f ".canon/update.pid.$$"
-  [ -n "$taken" ] || fail "Another update is running in this folder."
+  [ -n "$taken" ] || fail "Another update or change of address is running in this folder."
   rm -f "$lock.${held:-0}"
 }
 
@@ -185,9 +186,12 @@ put_files_back() {
   for name in index.lock HEAD.lock ORIG_HEAD.lock "$(git symbolic-ref -q HEAD).lock"; do rm -f "$(git rev-parse --git-path "$name")"; done
   git reset --quiet --hard "$to" && git reset --quiet --hard "$from" && set_image "$from_image"
 }
-set_image() {
-  (umask 077 && awk -v image="$1" '/^CANON_IMAGE=/ { print "CANON_IMAGE=" image; next } { print }' .env > .env.update) &&
-    grep -qxF "CANON_IMAGE=$1" .env.update && mv .env.update .env
+set_image() { set_setting CANON_IMAGE "$1"; }
+set_setting() { # <name> <value> in .env, which keeps everything else it holds
+  (umask 077 && awk -v name="$1" -v value="$2" '
+    index($0, name "=") == 1 { print name "=" value; found = 1; next } { print } END { if (!found) print name "=" value }
+  ' .env > .env.update) &&
+    grep -qxF "$1=$2" .env.update && mv .env.update .env
 }
 
 start_healthy() {
@@ -388,8 +392,19 @@ show_notes() {
   say ""
 }
 
+begin() { # what every run starts with: the checks, the lock, and going back when something fails
+  critical=''
+  check_machine
+  take_lock
+  trap on_exit EXIT
+  trap 'exit 130' HUP INT TERM
+  trap '' PIPE
+  here=$(pwd -P)
+  helper_name="canon-update-$(printf '%s' "$here" | cksum | cut -d' ' -f1)"
+}
+
 main() {
-  go_back='' backups='' critical=''
+  go_back='' backups=''
   while [ $# -gt 0 ]; do
     case "$1" in
       --go-back) go_back=yes; shift ;;
@@ -398,13 +413,8 @@ main() {
     esac
   done
 
-  check_machine
-  take_lock
-  trap on_exit EXIT
-  trap 'exit 130' HUP INT TERM
-  trap '' PIPE
-  here=$(pwd -P)
-  helper_name="canon-update-$(printf '%s' "$here" | cksum | cut -d' ' -f1)"
+  begin
+  [ ! -f "$address_state" ] || fail "A change of this install's address did not finish. Run sh scripts/selfhost/address.sh with the address you want first."
   if [ -f "$state" ]; then
     archive=$(field archive "$state")
     [ -z "$archive" ] || backups=$(dirname "$archive")
@@ -474,6 +484,5 @@ main() {
   [ "$to_name" = "$newest" ] || say "Release $newest is newer still, and needs this one first. Run the command again to go on to it."
 }
 
-# The whole file is read before anything runs, because an update replaces it.
-main "$@"
-exit
+# The whole file is read before anything runs, because an update replaces it. address.sh reads it for its functions.
+if [ -z "${update_functions_only:-}" ]; then main "$@"; exit; fi

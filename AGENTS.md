@@ -8,8 +8,9 @@ No provider signup or cloud credentials are required. Use managed hosting only
 when the user explicitly chooses it.
 
 Keep the app on loopback. Without a domain, use an SSH tunnel for private access.
-With an existing domain pointing at the host, set `SITE_URL` and configure an
-HTTPS reverse proxy such as Caddy with automatic TLS and WebSocket support.
+With an existing domain pointing at the host, run
+`sh scripts/selfhost/address.sh <domain>` in the install directory. It sets up
+HTTPS, and keeps the old address if a check fails.
 Create the first local owner before exposing public access.
 
 Run `node scripts/selfhost/verify.mjs <site-url>` with the owner credentials in

@@ -127,6 +127,7 @@ test("self-hosted recovery can render sign out without subscribing to a closed c
     "@/components/ui/dropdown-menu": Object.fromEntries(["", "Trigger", "Content", "Item"].map((part) => [`DropdownMenu${part}`, ({ children }: { children?: unknown }) => children])),
     "@/lib/localLinks": {},
     "./local-password-forms": {},
+    "./only-this-computer": {},
     "./ui/button": {},
     "../lib/convexAuthError": {},
   };

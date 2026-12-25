@@ -49,6 +49,9 @@ returns to the version and the data from before the update. What you added since
 is no longer in Canon, but is kept in a new backup. If the older version has no
 such script, download it again as above before your next update.
 
+The install keeps its address through an update. To change it, see
+[Open Canon to a teammate or your phone](self-hosting.md#open-canon-to-a-teammate-or-your-phone).
+
 Backups and earlier images stay until you delete them. Keep the last backup and
 the last image if you may want to go back.
 
@@ -218,7 +221,8 @@ The archive does not hold:
 - `.canon/release-signers`, the release key you pinned. Copy `.canon/` to a
   new machine to keep it. The data epoch is in the manifest, and a restore
   writes it to `.canon/data-epoch`.
-- Your reverse proxy and TLS setup.
+- Your address: `SITE_URL` in `.env`, and `docker-compose.override.yml` with the
+  Caddy that serves it. A restore keeps the address of the install it goes into.
 
 ### Restore a backup
 
