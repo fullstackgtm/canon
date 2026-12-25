@@ -89,6 +89,7 @@ so each deploy has downtime while the new version starts.
 3. Open the service's Environment page and copy `CANON_SETUP_CODE`.
 4. Open the service's `onrender.com` address, followed by `/sign-in`, enter
    the code, and create the owner.
+5. [Find the first-deal guide for your image](../README.md#track-your-first-deal).
 
 Canon takes its address from `RENDER_EXTERNAL_URL`. For a custom domain, add it
 in Render, then set `SITE_URL` to `https://<your domain>`.
@@ -115,6 +116,7 @@ published template exists, set the service up by hand:
    replica, and allow at least 2 GB of memory.
 6. Deploy. Then open the generated domain, followed by `/sign-in`, enter the
    code, and create the owner.
+7. [Find the first-deal guide for your image](../README.md#track-your-first-deal).
 
 Canon takes its address from `RAILWAY_PUBLIC_DOMAIN`. For a custom domain, set
 `SITE_URL` to `https://<your domain>`. To update, take a volume backup in the
