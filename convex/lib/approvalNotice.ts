@@ -3,7 +3,7 @@
 export const APPROVAL_SOURCE = "core:agent-approvals";
 /** The daily email about imports that wait for a person (convex/overnightEmail.ts). */
 export const IMPORT_SOURCE = "core:daily-import";
-/** A member's tasks: due this morning (convex/dueTasks.ts), or given to them by a teammate. Its email is off until they turn it on. */
+/** A member's tasks: due this morning (convex/dueTasks.ts), or given to them by a teammate. Its email is on until they turn it off. */
 export const TASK_SOURCE = "core:tasks";
 /** A mailbox, CRM or ChatGPT plan that needs a new sign-in (convex/lib/connectionStops.ts). */
 export const CONNECTION_SOURCE = "core:connections";

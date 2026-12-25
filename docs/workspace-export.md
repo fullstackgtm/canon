@@ -126,6 +126,8 @@ What arrives:
   company against them.
 - Saved views, reports, dashboards and audiences with who they reached. A built-in report or dashboard replaces the
   copy this workspace already had. A module's report comes only when that module is installed here.
+- Each member's choices about notice emails, in place of any already made here. An imported task tells nobody it is due
+  until someone here sets its date or owner.
 - Suppressions and the do-not-call list, the audit log, notifications, onboarding steps, health history, and the
   planning tables (competitors, playbooks, campaigns, budgets, market maps and the rest).
 - Register ids based on a company's domain or a person's email address stay the same. Deals and activities get

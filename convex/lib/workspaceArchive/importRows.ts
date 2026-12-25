@@ -7,7 +7,7 @@
  *
  * Pure: no database access or Node-only imports.
  */
-import { APPROVAL_SOURCE, IMPORT_SOURCE } from "../approvalNotice.ts";
+import { APPROVAL_SOURCE, IMPORT_SOURCE, TASK_SOURCE } from "../approvalNotice.ts";
 import { ARRIVALS, type Arrival } from "./actors.ts";
 import { fnv1a } from "../../../engine/src/portable/hash.ts";
 
@@ -162,7 +162,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   // An audit entry names the rule, its version or the plan it is about inside its details (automations.ts audit).
   operationAuditLog: { kind: "rows", dependsOn: [...RECORDS, "automationRules", "automationVersions", "configEntries", "routingRules", "sequenceLaunches"] },
   notifications: { kind: "rows", dependsOn: RECORDS },
-  notificationEmail: { kind: "rows", module: { field: "moduleId" }, dependsOn: RECORDS },
+  notificationEmail: { kind: "rows", dedupe: { index: "by_orgId_and_userId_and_moduleId", fields: ["userId", "moduleId"] }, module: { field: "moduleId" }, dependsOn: RECORDS },
   orgOnboardingSteps: { kind: "rows", replace: true, dependsOn: RECORDS },
   healthSnapshots: { kind: "rows", dependsOn: RECORDS },
   crmOpportunities: { kind: "rows", dependsOn: RECORDS },
@@ -428,8 +428,7 @@ export const SKIPPED = "\u0000skipped";
 
 /** The module that owns an archived row, when its table's `module` names one: null for a row no module owns. */
 export function moduleOf(table: string, raw: Record<string, unknown>): string | null {
-  // The choice about due tasks (TASK_SOURCE) stays out: it is off until turned on, and nothing sends after an import until then.
-  if (table === "notificationEmail" && (raw.moduleId === APPROVAL_SOURCE || raw.moduleId === IMPORT_SOURCE)) return null;
+  if (table === "notificationEmail" && [APPROVAL_SOURCE, IMPORT_SOURCE, TASK_SOURCE].includes(raw.moduleId as string)) return null;
   const m = IMPORT_TABLES[table]?.module;
   if (!m || Object.entries(m.when ?? {}).some(([k, v]) => raw[k] !== v)) return null;
   const value = m.field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), raw);

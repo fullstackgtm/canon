@@ -469,8 +469,9 @@ export const importUsers = mutation({
 
 /**
  * A page's outcome. `notWritten` counts rows left out on purpose, by why: `needs <table>` (a required ref to what
- * this import doesn't write, or to a row it left out) and `module <id>` (a module not installed here). `cleared`
- * counts refs dropped from optional fields, by the table they named (`_storage` for files).
+ * this import doesn't write, or to a row it left out), `module <id>` (a module not installed here) and `repeated`
+ * (a second row for one `dedupe` key). `cleared` counts refs dropped from optional fields, by the table they named
+ * (`_storage` for files).
  */
 type PageResult = { written: number; skipped: number; cleared: Record<string, number>; notWritten: Record<string, number>; foreign: number; held: Record<string, number> };
 
@@ -558,22 +559,28 @@ export const importPage = mutation({
     } else {
       await replaceDefaults(ctx, imp, args.section);
       const resolve = new Map<string, { entityId: string; attribute: string; at: number }>();
+      /** The rows this page wrote. */
+      const placed = new Set<string>();
       for (const [i, raw] of raws.entries()) {
         const row = decoded[i].row;
         // The source workspace's id is mapped from the start (it is this one), so its settings are never "already in".
         if (spec.kind === "self") { await importSettings(ctx, imp, row); result.written++; continue; }
         if (map.has(raw._id)) { result.skipped++; continue; }
-        const why = leftOut(raw, decoded[i]);
+        const out = leftOut(raw, decoded[i]);
+        // A unique claim the replay wrote, or a default a module installed here: the archive's row replaces it. If
+        // the archive has two rows for one key, its first stays, as readers take the first.
+        const held = !out && spec.dedupe ? await heldRow(ctx, orgId, args.section, spec.dedupe, row) : null;
+        const why = held && placed.has(held) ? "repeated" : out;
         if (why) {
+          const newId = held ?? SKIPPED;
           result.notWritten[why] = (result.notWritten[why] ?? 0) + 1;
-          await ctx.db.insert("workspaceImportIds", { orgId, importId: imp._id, table: args.section, oldId: raw._id, newId: SKIPPED });
-          map.set(raw._id, SKIPPED);
+          await ctx.db.insert("workspaceImportIds", { orgId, importId: imp._id, table: args.section, oldId: raw._id, newId });
+          map.set(raw._id, newId);
           continue;
         }
         if (spec.kind === "observations") await sequenceObservation(ctx, orgId, row);
-        // A unique claim the replay wrote, or a default a module installed here: the archive's row replaces it.
-        const held = spec.dedupe ? await heldRow(ctx, orgId, args.section, spec.dedupe, row) : null;
         const id = await writeRow(ctx, imp, args.section, row, raw._id, held ?? undefined);
+        placed.add(id);
         if (held) result.skipped++;
         else result.written++;
         if (spec.kind === "facts") {
