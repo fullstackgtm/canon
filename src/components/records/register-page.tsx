@@ -58,7 +58,7 @@ import { useCustomizeEngaged } from "@/components/customize/customize-mode";
 import { PageSections, type Renderers } from "./page-sections";
 import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
-import { useRecordInspection } from "./record-context";
+import { useRecordInspection, useRecordsSaved } from "./record-context";
 import { recordHref } from "./record-target";
 import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
@@ -136,6 +136,11 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   // The stream a save of this page wrote for a row it read with none: followed until a read of the row links it.
   const [adopted, setAdopted] = useState<{ id: string; stream: string } | null>(null);
   const stream = listed?.stream ?? (adopted?.id === id ? adopted.stream : null);
+  // A save made elsewhere on the page (a call's notes) can be the first of a row nobody worked.
+  useRecordsSaved((saves) => {
+    const first = listed && !listed.stream ? saves.edits?.find((e) => e.object === object && e.id === id && e.stream) : undefined;
+    if (first?.stream) setAdopted({ id, stream: first.stream });
+  }, { object });
   // The record as it stands, live: its own saves and other people's show before the projector writes them back.
   const hot = useQuery(api.objects.hotRows, stream ? { streamIds: [stream as Id<"canonEntities">] } : "skip");
   const live = useMemo(() => {

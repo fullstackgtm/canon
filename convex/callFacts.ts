@@ -86,6 +86,12 @@ export const context = internalQuery({
   },
 });
 
+/** What the workspace's calls model says each answer means, for reading a person's own call notes (callNotesActions.ts). */
+export const definitions = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }) => (await modelSettings(ctx, orgId, "calls.model")).define,
+});
+
 const fact = v.union(
   v.object({ entityType: v.literal("opportunity"), attribute: v.union(v.literal("nextStep"), v.literal("closeDate")), value: v.string(), evidence: v.string() }),
   v.object({ entityType: v.literal("contact"), contactId: v.string(), attribute: v.literal("title"), value: v.string(), evidence: v.string() }),

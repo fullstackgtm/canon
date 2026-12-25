@@ -366,7 +366,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       >{(blocks) => {
         const renderers = { ...recordSections, ...blocks };
         return playMounted
-          ? <DealPlay onRoster={setRoster} relationsKey={`${relationsKey}:${peopleRevision}`} streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} team={team} page={page} record={renderers} />
+          ? <DealPlay onRoster={setRoster} relationsKey={`${relationsKey}:${peopleRevision}`} streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} closeDate={typeof record.values.closeDate === "string" ? record.values.closeDate : null} team={team} page={page} record={renderers} />
           : <PageSections object={custom ? "custom" : "deal"} page={page} stage={null} renderers={{ ...NO_PLAY, ...renderers }} />;
       }}</RecordBlocks>)}
     </Frame>

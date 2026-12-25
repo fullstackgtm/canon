@@ -223,7 +223,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
   stubs["./record-summary"] = recordSummary;
   runInNewContext(sectionsText, { exports: pageSections, require: (id: string) => stubs[id] });
   stubs["@/components/records/page-sections"] = pageSections;
-  const exports: { DealPlay?: (props: { streamId: string; amount: number | null; currency: string | null; team: never[]; page: recipes.PageSpec; record: typeof record }) => ReactNode } = {};
+  const exports: { DealPlay?: (props: { streamId: string; amount: number | null; currency: string | null; closeDate: string | null; team: never[]; page: recipes.PageSpec; record: typeof record }) => ReactNode } = {};
   const stored = new Map<string, string>();
   const localStorage = { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); } };
   runInNewContext(outputText, { exports, localStorage, require: (id: string) => {
@@ -232,7 +232,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     return require(id);
   } });
   return {
-    render: (currency: string | null = "USD") => { index = 0; draftIndex = 0; return renderToStaticMarkup(createElement(exports.DealPlay!, { streamId: "deal", amount: 120000, currency, team: [], page, record })); },
+    render: (currency: string | null = "USD") => { index = 0; draftIndex = 0; return renderToStaticMarkup(createElement(exports.DealPlay!, { streamId: "deal", amount: 120000, currency, closeDate: "2026-12-31", team: [], page, record })); },
     toggle: () => { assert.ok(toggle); toggle(); },
     control: (name: string) => { const props = controls.get(name); assert.ok(props, name); return props; },
     change: (name: string, value: string | boolean | string[]) => { const props = controls.get(name); assert.ok(props, name); (props.onChange as (e: unknown) => void)({ target: { value, checked: value } }); },
