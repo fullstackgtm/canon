@@ -56,8 +56,8 @@ async function suppressed(ctx: QueryCtx, orgId: OrgId, r: Row) {
   if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q =>
     q.eq("domain", r.companyDomain).eq("nameKey", webPersonNameKey(r.fullName))).first()) return true;
   for (const email of addresses) {
-    const blocked = await suppressionFor(ctx, orgId, { email: email ?? undefined, linkedinUrl: r.linkedinUrl ?? undefined }, "automated_outreach");
-    if (blocked.email.blocked || blocked.linkedin.blocked) return true;
+    const blocked = await suppressionFor(ctx, orgId, { email: email ?? undefined, linkedinUrl: r.linkedinUrl ?? undefined, contactId: r.id }, "automated_outreach");
+    if (Object.values(blocked).some((channel) => channel.blocked)) return true;
   }
   for (const phone of phones) if (phone && (await suppressionFor(ctx, orgId, { phone }, "automated_outreach")).voice.blocked) return true;
   return false;

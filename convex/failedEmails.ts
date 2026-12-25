@@ -233,8 +233,8 @@ export const instead = action({
     const reachable = colleagues.filter((p) => p.id !== contactId && (p.email || p.phone))
       .sort((a, b) => Number(Boolean(b.email)) - Number(Boolean(a.email))).slice(0, PEOPLE_READ);
     const [emails, phones] = await Promise.all([
-      contactRules(ctx, orgId, "email", [...spare, ...reachable.map((p) => p.email)]),
-      contactRules(ctx, orgId, "phone", [contact.phone ?? null, ...reachable.map((p) => p.phone)]),
+      contactRules(ctx, orgId, "email", [...spare, ...reachable.map((p) => p.email)], [...spare.map(() => contactId), ...reachable.map((p) => p.id)]),
+      contactRules(ctx, orgId, "phone", [contact.phone ?? null, ...reachable.map((p) => p.phone)], [contactId, ...reachable.map((p) => p.id)]),
     ]);
     const people = reachable.flatMap((p, i) => {
       const by = [...(p.email && emails[spare.length + i] === "open" ? ["email" as const] : []), ...(p.phone && phones[i + 1] === "open" ? ["phone" as const] : [])];

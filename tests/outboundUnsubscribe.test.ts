@@ -46,7 +46,7 @@ function world() {
     if (!result.ok) throw new Error("Expected fixture mint to succeed");
     return result.token;
   };
-  const humanCall = (name: string, args: Record<string, unknown>) => loaded["suppressions.ts"][name].handler(mutationCtx, args);
+  const humanCall = (name: string, args: Record<string, unknown>) => loaded["suppressions.ts"][name].handler({ ...mutationCtx, auth: { getUserIdentity: async () => null } }, args);
   return { db, store, mutationCtx, mint, token, post, request, consume, humanCall, verify: tokenSource.verifyUnsubscribeToken,
     time: (value: number) => { now = value; }, rootOff: () => { delete config.env.TOKEN_ENCRYPTION_KEY; },
     before: (callback: () => void) => { beforeConsume = callback; } };

@@ -18,13 +18,13 @@ import { callerClient, requireCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getCurrentUser, requireUser, withRole, memberInOrg } from "./lib";
+import { agentClientOf, getCurrentUser, requireUser, withRole, memberInOrg } from "./lib";
 import {
   MAX_LINES, OUTCOMES, SESSION_TTL_MS, dialProblem, isLiveCall, isLiveSession, reduceAgentEvent, reduceContactEvent, rivalsToHangUp,
   type CallView, type Command, type Effects, type Outcome, type Seat, type SessionView,
 } from "./lib/dialer/bridge";
 import { sipUriFor, toE164, type LegState } from "./lib/dialer/telnyx";
-import { callerOutreachPurpose, setSuppression, suppressionFor, suppressionRow } from "./lib/suppressions/store";
+import { callerOutreachPurpose, recordPerson, setSuppression, suppressionFor, suppressionRow } from "./lib/suppressions/store";
 import { callingHoursProblem } from "./lib/dialer/hours";
 import { convexSiteUrl, isLoopback } from "./linkedinActions";
 import { saveAsCaller } from "./objects";
@@ -415,7 +415,7 @@ export const claimCall = internalMutation({
     if (problem) throw new ConvexError(problem);
     const n = await ctx.db.get(session.numberId);
     if (!n || n.heldBySessionId !== session._id) throw new ConvexError("This session lost its number. End it and start again.");
-    const blocked = await complianceProblem(ctx, args.orgId, args.to, now);
+    const blocked = await complianceProblem(ctx, args.orgId, args.contactId, args.to, now);
     if (blocked) throw new ConvexError(blocked);
     const profile = await profileOf(ctx, args.userId, args.orgId);
     const campaign = await resolveCampaign(ctx, user, args.campaign);
@@ -708,7 +708,7 @@ export const claimRace = internalMutation({
     const calls: { callId: Id<"dialerCalls">; to: string }[] = [];
     for (const entry of args.entries) {
       if (calledIn.has(entry.contactId)) continue;
-      if (await complianceProblem(ctx, args.orgId, entry.to, now)) continue;
+      if (await complianceProblem(ctx, args.orgId, entry.contactId, entry.to, now)) continue;
       await reserveDialer(ctx, user, "calls");
       const callId = await ctx.db.insert("dialerCalls", {
         orgId: args.orgId, userId: args.userId, sessionId: session._id, contactId: entry.contactId,
@@ -763,9 +763,9 @@ async function pickNext(ctx: QueryCtx, user: Doc<"users">, session: Doc<"dialerS
   const campaign = await resolveCampaign(ctx, user, source);
   const lines = (await linesPaused(ctx, user, campaign?.audienceId)) ? 1 : linesOf(await profileOf(ctx, user._id, user.orgId));
   const called = await calledInSession(ctx, session._id, since);
-  return pickCallable(candidates, lines, called, async (phone) => {
+  return pickCallable(candidates, lines, called, async ({ phone, contactId }) => {
     const to = toE164(phone);
-    return to !== null && !(await complianceProblem(ctx, user.orgId, to, now));
+    return to !== null && !(await complianceProblem(ctx, user.orgId, contactId, to, now));
   });
 }
 
@@ -936,14 +936,14 @@ async function recordsCalls(ctx: QueryCtx, orgId: Id<"organizations">) {
   return (await readPolicy(ctx, orgId)).callRecording;
 }
 
-async function onDoNotCall(ctx: QueryCtx, orgId: Id<"organizations">, number: string) {
-  return (await suppressionFor(ctx, orgId, { phone: number }, await callerOutreachPurpose(ctx))).voice.blocked;
+async function onDoNotCall(ctx: QueryCtx, orgId: Id<"organizations">, number: string, contactId?: string) {
+  return (await suppressionFor(ctx, orgId, { phone: number, contactId }, await callerOutreachPurpose(ctx))).voice.blocked;
 }
 
 /** Why this number can't be dialed now: it's on the workspace's do-not-call list, or outside its calling hours. */
-async function complianceProblem(ctx: QueryCtx, orgId: Id<"organizations">, number: string, now: number): Promise<string | null> {
+async function complianceProblem(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, number: string, now: number): Promise<string | null> {
   // Rep clicks, including Log and call next, are manual. Service-JWT callers are agents. Claims use the current E164.
-  const suppressed = (await suppressionFor(ctx, orgId, { phone: number }, await callerOutreachPurpose(ctx))).voice;
+  const suppressed = (await suppressionFor(ctx, orgId, { phone: number, contactId }, await callerOutreachPurpose(ctx))).voice;
   if (suppressed.blocked) return suppressed.text;
   return callingHoursProblem(number, now);
 }
@@ -952,16 +952,18 @@ async function addToDoNotCall(ctx: MutationCtx, user: Doc<"users">, raw: string,
   const number = toE164(raw);
   if (!number) throw new ConvexError("Enter the number in international format, like +14155550123.");
   await setSuppression(ctx, { orgId: user.orgId, kind: "phone", value: number, source: "dnc", state: "active", actor: user._id, contactId, reason });
+  // They asked, not their phone: a new number of theirs is not called either.
+  if (contactId) await recordPerson(ctx, { orgId: user.orgId, actor: user._id, contactId, onFile: { phone: number }, channels: ["voice"] });
 }
 
 /** Whether a contact's number may be dialed: the panels show why not before the rep tries. */
 export const numberStatus = query({
-  args: { phone: v.string() },
+  args: { phone: v.string(), contactId: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
     const number = toE164(args.phone);
     if (!user || !number) return null;
-    return { doNotCall: await onDoNotCall(ctx, user.orgId, number) };
+    return { doNotCall: await onDoNotCall(ctx, user.orgId, number, args.contactId) };
   },
 });
 
@@ -998,6 +1000,7 @@ export const removeDoNotCall = mutation({
     const user = await requireUser(ctx);
     const access = await accessFor(ctx, user);
     if (!can(user, "suppressions.manage") || access.preview) throw new ConvexError(refusal("suppressions.manage"));
+    if (await agentClientOf(ctx)) throw new ConvexError("Only a person can take a number off the do-not-call list.");
     const row = await ctx.db.get(args.id);
     if (!row || row.orgId !== user.orgId) throw new ConvexError("Not on the list");
     const number = "number" in row ? row.number : row.kind === "phone" && row.source === "dnc" ? row.value : null;

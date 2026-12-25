@@ -145,7 +145,7 @@ function portsFor(ctx: ActionCtx, caller: Caller, audienceId: Id<"audiences">): 
       const blocked = new Map<string, string>();
       for (let i = 0; i < contacts.length; i += 100) {
         const chunk = contacts.slice(i, i + 100);
-        const statuses = await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId, identifiers: chunk.map((c) => ({ ...(c.email ? { email: c.email } : {}) })), purpose: "automated_outreach" });
+        const statuses = await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId, identifiers: chunk.map((c) => ({ contactId: c.id, ...(c.email ? { email: c.email } : {}) })), purpose: "automated_outreach" });
         statuses.forEach((status, j) => { if (status.email.blocked) blocked.set(chunk[j].id, status.email.text!); });
       }
       return blocked;

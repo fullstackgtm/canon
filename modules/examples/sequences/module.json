@@ -3,7 +3,7 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "title": "Sequences",
   "description": "Plan a few follow-ups for the people you choose. You send each one, and they stop by themselves when someone answers.",
   "author": {
@@ -3550,6 +3550,14 @@
       "system": true,
       "agent": "allowed",
       "reads": {
+        "steps": {
+          "view": "steps.forSequence",
+          "args": {
+            "sequence": {
+              "arg": "sequence"
+            }
+          }
+        },
         "sequence": {
           "view": "sequences.one",
           "args": {
@@ -5328,7 +5336,8 @@
       "title",
       "email",
       "linkedinUrl",
-      "companyId"
+      "companyId",
+      "suppression"
     ],
     "audiences": [
       "name",
@@ -5650,7 +5659,8 @@
         "kind",
         "at",
         "returnOn",
-        "member"
+        "member",
+        "channel"
       ],
       "backfillDays": 0
     }

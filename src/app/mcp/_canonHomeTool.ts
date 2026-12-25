@@ -217,7 +217,11 @@ const dueOn = (due: string, day: string) => (due < day ? `due ${due}` : "due tod
 function said(item: HomeRow, day: string, zone: string): string {
   switch (item.kind) {
     case "enquiry": { const r = item.row; return r.review ? `Say who ${whoIs(r.person, r.company)} is, who filled in your website form: more than one record matches (on Home)` : `Answer ${whoIs(r.person, r.company)}, who filled in your website form`; }
-    case "reply": return `Answer ${whoIs(item.row.person, item.row.company)}, who replied`;
+    case "reply": {
+      const r = item.row, who = whoIs(r.person, r.company);
+      return r.class === "unsubscribe" ? `Say whether ${who} asked to be left alone, as Canon read their reply (on Home): nobody contacts them until then`
+        : r.class === "not_now" ? `Pick a day to get back to ${who}, who said not now${r.backOn ? ` (they named ${r.backOn})` : ""}` : `Answer ${who}, who replied`;
+    }
     case "meeting": return `Meeting with ${whoIs(item.row.person, item.row.company)}, ${at(item.row.startAt, zone)}`;
     case "meeting_over": return `Say how the meeting with ${whoIs(item.row.person, item.row.company)} went (${at(item.row.startAt, zone)})`;
     case "task": return `${short(item.row.subject)} (${dueOn(item.row.dueDate, day)})`;

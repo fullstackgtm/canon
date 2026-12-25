@@ -3186,7 +3186,11 @@ send. Module mailbox email also requires the sender authority and current recipi
 Installing a module does not enable a channel or migrate suppression data.
 
 The `suppressions` table keeps one row per workspace, kind, normalized value and source. Kinds are `email`, `domain`,
-`phone` and `linkedin`. Sources are `unsubscribe`, `reply`, `bounce`, `manual` and `dnc`. Each cause retains its own
+`phone` and `linkedin`, and `person_email`, `person_voice` and `person_linkedin`, whose value is a contact id: those
+hold the person on that channel under any address, number or profile, now or later. A check finds the person by the
+`contactId` it is given, by who holds the email address now, and by whom a listed address or profile was recorded for,
+and reads every record merged with them; a shared phone or domain names nobody. A `reply` cause on a person is a stop
+Canon read and nobody confirmed, and it applies to `manual_action` too. Sources are `unsubscribe`, `reply`, `bounce`, `manual` and `dnc`. Each cause retains its own
 `active` or `lifted` state. Lifting a DNC cause cannot lift a manual or bounce cause on the same phone. Original
 `addedBy`, `addedAt`, `reason` and `contactId` provenance remains on the row; `suppressionEvents` records adds, lifts
 and reactivations with the actor and time. An identical repeated add or lift writes no second event.
@@ -3202,7 +3206,7 @@ Every decision has an explicit `SuppressionPurpose`:
 | Purpose | Applicable causes |
 | --- | --- |
 | `automated_outreach` | unsubscribe, reply, bounce, manual, dnc |
-| `manual_action` | bounce, manual, dnc |
+| `manual_action` | bounce, manual, dnc, and a reply cause on a person |
 | `system_notice` | bounce, manual, dnc |
 
 Email and domain rules affect email, phone rules affect `voice`, and LinkedIn rules affect `linkedin`. An email
@@ -3517,7 +3521,7 @@ contact scopes. Canon independently validates the exact scope shape. Map filters
 remain available through the platform operation. Definition dialogs, list
 integrations, default installation and the built-in page cutover belong to later units.
 
-**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.0, beta) plans a few follow-ups for the people a
+**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.1, beta) plans a few follow-ups for the people a
 rep chooses. The rep reads and sends each one: launch never sends a message, and there is no automatic sending.
 
 What a buyer does stops their follow-ups, soon after Canon sees it and whichever member's mailbox saw it:
@@ -3567,7 +3571,9 @@ For either LinkedIn step, choose **LinkedIn task**.
 
 The person panel uses `enrollOne` (agents can propose). **Add from an audience** freezes the audience with `audiences.snapshot`.
 The `snap` job copies pages of 500 from `audiences.members`, `check` records who to skip, and `enroll` adds people
-after confirmation. Both paths skip people already in this sequence or active in another. A missing email
+after confirmation. Both paths skip people already in this sequence or active in another. People added by name are
+also skipped when they are not to be contacted in a way the steps use. A job can't read that, so for an audience the
+review before a launch finds them, and asks you to exclude them. A missing email
 address or a missing value in an email draft can also prevent enrollment.
 The `launch` job starts the first 100 pending enrollments itself and makes the rest due. Timed transitions (`start` and `wake` at `nextAt`) trigger `advance`,
 which schedules the next task or finishes the enrollment. The **Report** tab shows enrollment and task counts.

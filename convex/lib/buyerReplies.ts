@@ -26,19 +26,26 @@ const LOG_READ = 50;
 export type ReceivedReply = {
   orgId: Id<"organizations">; userId: Id<"users">; contactId: string; from: string; to: string; subject: string; messageId: string; at: number;
   class?: ReplyClass;
+  /** The day they asked to hear from the member again, when they named one. */
+  backOn?: string;
 };
+
+/** Whether this mail is a buyer's answer to the member, not mail that answers nothing or a teammate's. */
+export async function answersMember(ctx: QueryCtx, m: ReceivedReply & { inReplyTo?: string }): Promise<boolean> {
+  if (!answersAnEmail(m)) {
+    const sends = await ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", m.orgId).eq("contactId", m.contactId)).order("desc").take(SENDS_READ);
+    if (!sends.some((s) => s.userId === m.userId && s.state === "sent")) return false;
+  }
+  const from = m.from.toLowerCase();
+  return !(await workspaceMembers(ctx, m.orgId)).some((u) => u.email.toLowerCase() === from);
+}
 
 /** Tell the inbox's owner of a reply, once per message. Mail that answers nothing, or comes from a teammate, tells no one. */
 export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<void> {
   const told = await ctx.db.query("notifications")
     .withIndex("by_orgId_and_userId_and_replyMessageId", (q) => q.eq("orgId", m.orgId).eq("userId", m.userId).eq("reply.messageId", m.messageId)).first();
   if (told || !(await noticeRecipient(ctx, m.orgId, m.userId))) return;
-  if (!answersAnEmail(m)) {
-    const sends = await ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", m.orgId).eq("contactId", m.contactId)).order("desc").take(SENDS_READ);
-    if (!sends.some((s) => s.userId === m.userId && s.state === "sent")) return;
-  }
-  const from = m.from.toLowerCase();
-  if ((await workspaceMembers(ctx, m.orgId)).some((u) => u.email.toLowerCase() === from)) return;
+  if (!await answersMember(ctx, m)) return;
   await writeNotice(ctx, m.orgId, m.userId, {
     source: { kind: "module", moduleId: "core:buyer-replies" },
     subject: "A buyer replied",
@@ -47,7 +54,7 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
     link: "/dashboard/home",
     reply: {
       state: "waiting", contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()),
-      ...(m.class ? { class: m.class } : {}),
+      ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}),
     },
   });
   // They may have answered from the mailbox before Canon heard of the reply. An email they were only copied on answers nothing.
@@ -74,6 +81,15 @@ export async function waitingReplies(ctx: QueryCtx, orgId: Id<"organizations">, 
   }
   return rows.flatMap((n) => (n.reply ? [{ notice: n, reply: n.reply, contactId: current.get(n.reply.contactId)! }] : []));
 }
+
+/** Every member's notices of a reply from this person, under any id of theirs. */
+export async function noticesFrom(ctx: QueryCtx, orgId: Id<"organizations">, contactIds: readonly string[]) {
+  const pages = await Promise.all(contactIds.map((id) => ctx.db.query("notifications")
+    .withIndex("by_orgId_and_replyContactId", (q) => q.eq("orgId", orgId).eq("reply.contactId", id)).order("desc").take(WAITING_READ)));
+  return pages.flat();
+}
+/** Those in which they asked to be left alone, as Canon read them. */
+export const saysStop = (notice: Doc<"notifications">) => notice.reply?.class === "unsubscribe";
 
 /** Take a reply off Home; its notice is read too. */
 export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">, now: number): Promise<void> {

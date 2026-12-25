@@ -15,7 +15,9 @@ import type { Id } from "./_generated/dataModel";
 import { namesReview } from "../modules/kernel/reviews.ts";
 import { renderVariables, variableFields, type VariableTemplate } from "./lib/sequences/variables";
 import { answerSubject } from "./lib/email/replies";
-import { arm, type Variant } from "../modules/kernel/sequences.ts";
+import { IDS_PER_READ, inBatches } from "./contactHistory";
+import { identifiersOf } from "./lib/contactRules";
+import { arm, notToBeContacted, type Variant } from "../modules/kernel/sequences.ts";
 import { SEQUENCES_MODULE, signVariableReview, type SequenceVariablePlan, type SequencePreflight } from "./lib/sequences/preflight";
 
 export const plan = internalQuery({
@@ -64,8 +66,16 @@ export const review = action({
       return typeof emailStatus === "string" && typeof email === "string" && email.trim() === contact.email.trim() ? { ...contact, emailStatus } : contact;
     };
     const samples: SequencePreflight["samples"] = [], failures: SequencePreflight["failures"] = [], checks = [];
+    const read = new Map<string, NonNullable<Awaited<ReturnType<typeof readRecipient>>>>();
+    for (const { contactId } of plan.recipients) { const contact = await readRecipient(contactId); if (contact) read.set(contactId, contact); }
+    // Under what the caller may see of them, as everywhere a module's people are judged, and under who they are.
+    const barred = new Set<string>();
+    for (const batch of inBatches([...read.values()], IDS_PER_READ)) {
+      const held = await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose: "automated_outreach", identifiers: batch.map((c) => ({ contactId: c.id, ...identifiersOf(c as unknown as Record<string, unknown>) })) });
+      batch.forEach((c, i) => { if (notToBeContacted(held[i], plan.channels)) barred.add(c.id); });
+    }
     for (const recipient of plan.recipients) {
-      const contact = await readRecipient(recipient.contactId);
+      const contact = read.get(recipient.contactId);
       if (!contact) { failures.push({ ...recipient, problems: ["Required Canon recipient fields are unavailable or not visible."] }); continue; }
       if (canVerify && contact.email && validAddress(contact.email.trim()) && notChecked(contact)) unchecked.set(contact.id, contact.email);
       const company = fields.some((f) => f.startsWith("company.")) || fields.includes("to.firstName") && !contact.fullName?.trim() ? await client.get(caller.orgId, contact.accountId) : null;
@@ -74,6 +84,7 @@ export const review = action({
         ...renderVariables(t, { ...values, "sender.name": s.name, "sender.address": s.address }, contact.emailStatus, plan.address) })));
       const problems = [...new Set(messages.flatMap((m) => m.problems))];
       if (!plan.templates.length) problems.push(...renderVariables({ subject: "", body: "" }, values, contact.emailStatus, plan.address).problems);
+      if (barred.has(contact.id)) problems.push("They're on your workspace's do-not-contact list.");
       if (samples.length < 5) samples.push({ key: recipient.key, name: recipient.name, messages });
       if (problems.length) failures.push({ key: recipient.key, version: recipient.version, name: recipient.name, problems });
       checks.push({ contactId: contact.id, fullName: contact.fullName ?? "", address: (contact.email ?? "").trim().toLowerCase(), emailStatus: contact.emailStatus ?? "not_checked", companyId: contact.accountId, companyName: company?.account.name ?? "", companyDomain: company?.account.domain ?? "", ...(company?.account.ownerId ? { companyOwnerId: company.account.ownerId } : {}) });

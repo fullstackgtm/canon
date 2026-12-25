@@ -8,7 +8,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const DAY = 86_400_000;
 const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
-const M = loadConvex(["unanswered.ts", "lib/unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts", "buyerEvents.ts"], { "lib.ts": as });
+const M = loadConvex(["unanswered.ts", "lib/unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts", "buyerEvents.ts", "suppressions.ts", "buyerReplies.ts"], { "lib.ts": as });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 /** One member who emailed four days ago, a teammate, and what Home would bring up for each. */
@@ -293,4 +293,127 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   assert.deepEqual(await linkedin("free"), [false, "barred"]);
   due = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   assert.deepEqual(plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {})).rows, []);
+});
+
+/** A workspace where two records of one person, a colleague who shares their number, and nobody on any list. */
+async function people() {
+  const w = await workspace();
+  const { db, orgId, ctx } = w;
+  for (const id of ["dana", "dana2", "colleague"]) {
+    const entity = await db.insert("canonEntities", { orgId, entityType: "contact" });
+    await db.insert("canonExternalIds", { orgId, entityId: entity, provider: "record:contact", externalId: id });
+    await db.insert("canonExternalIds", { orgId, entityId: entity, provider: "email", externalId: `${id}@buyer.example` });
+  }
+  const entityOf = (id: string) => db.rows("canonExternalIds").find((x) => x.externalId === id)!.entityId as string;
+  const S = M["suppressions.ts"];
+  const phone = "+14155550123";
+  const onFile = (id: string) => ({ email: `${id}@buyer.example`, phone, linkedinUrl: `https://www.linkedin.com/in/${id}` });
+  const barred = async (identifiers: Record<string, string>, purpose = "manual_action") => {
+    const [rules] = plain(await S.checkIdentifiers.handler(ctx(), { orgId, purpose, identifiers: [identifiers] }));
+    return ["email", "voice", "linkedin"].filter((c) => rules[c].blocked);
+  };
+  const actor = (name = "ada") => ({ orgId, actor: `users:${name}` });
+  const record = (contactId: string, channels: string[], file = onFile(contactId)) => S.saveRecord.handler(ctx("bob"), { ...actor("bob"), contactId, onFile: file, others: { emails: [`alt.${contactId}@home.example`], phones: [] }, channels });
+  const release = (contactId: string, seen = Date.now()) => S.saveRelease.handler(ctx(), { ...actor(), contactId, seen });
+  const lift = (contactId: string, name = "ada") => S.saveLift.handler(ctx(name), { ...actor(name), contactId, onFile: onFile(contactId) });
+  const waiting = async () => (plain(await M["buyerReplies.ts"].waitingInFull.handler(ctx(), {})) as Array<{ contactId: string; class: string | null; backOn: string | null }>);
+  const ruled = async (contactId: string) => plain(await S.readFor.handler(ctx(), { orgId, contactId, onFile: onFile(contactId) }));
+  return { ...w, entityOf, phone, onFile, barred, record, release, lift, waiting, ruled };
+}
+const ALL = ["email", "voice", "linkedin"];
+
+test("a stop Canon reads holds the person at once, once per message, until a person says whether they meant it", async () => {
+  const w = await people();
+  await w.send("dana");
+  // Mail that answers nobody here holds nobody.
+  await w.receive("colleague", "<cold@buyer.example>", { subject: "Hello", class: "unsubscribe" });
+  assert.deepEqual(await w.barred({ contactId: "colleague" }), []);
+  // Before the email that waits now.
+  const stop = () => w.receive("dana", "<stop@buyer.example>", { class: "unsubscribe", at: Date.now() - 10 * DAY });
+  await stop();
+  assert.deepEqual([await w.barred({ contactId: "dana" }), await w.barred({ email: "dana@buyer.example" }), await w.barred({ contactId: "dana" }, "system_notice")], [ALL, ALL, []]);
+  assert.deepEqual((await w.ruled("dana")).rules.voice.state, "held");
+  assert.deepEqual(await w.who(), []);
+  // Misread: they can be answered and brought up again, and the same message read again holds nobody.
+  await w.release("dana");
+  assert.deepEqual([await w.barred({ contactId: "dana" }), (await w.waiting()).map((r) => r.class)], [[], [null]]);
+  await stop();
+  assert.deepEqual(await w.barred({ contactId: "dana" }), []);
+  await assert.rejects(w.release("dana"), /no unconfirmed stop/);
+  assert.deepEqual(await w.who(), ["dana"]);
+  // They say it again, and it is confirmed: that outlasts the hold, and the reply is dealt with.
+  await w.receive("dana", "<stop2@buyer.example>", { class: "unsubscribe" });
+  await w.record("dana", ALL);
+  assert.deepEqual([await w.barred({ contactId: "dana" }), await w.waiting()], [ALL, []]);
+  await assert.rejects(w.release("dana"));
+  const { rules, mayLift } = await w.ruled("dana");
+  assert.deepEqual([rules.email.state, rules.email.by, mayLift], ["recorded", "bob", true]);
+});
+
+test("recording one way of a stop leaves the rest held, and only what was read is released", async () => {
+  const w = await people();
+  await w.send("dana");
+  await w.receive("dana", "<stop@buyer.example>", { class: "unsubscribe" });
+  await w.record("dana", ["voice"]);
+  assert.deepEqual([await w.barred({ contactId: "dana" }), (await w.waiting()).length], [ALL, 1]);
+  // Another stop came in since the one on their screen.
+  await assert.rejects(w.release("dana", 1), /asked again/);
+  await w.release("dana");
+  assert.deepEqual(await w.barred({ contactId: "dana" }), ["voice"]);
+  // Their address was changed before anyone confirmed: the one they wrote from stays barred too.
+  await w.receive("dana", "<stop2@buyer.example>", { class: "unsubscribe" });
+  await w.db.patch(w.db.rows("canonExternalIds").find((x) => x.externalId === "dana@buyer.example")!._id as string, { externalId: "new@home.example" });
+  await w.record("dana", ALL, { ...w.onFile("dana"), email: "new@home.example" });
+  assert.deepEqual([await w.barred({ email: "dana@buyer.example" }), await w.barred({ email: "new@home.example" })], [ALL, ALL]);
+});
+
+test("do not contact follows the person through a new address, a merge and its undo, not to a colleague on the same number", async () => {
+  const w = await people();
+  await w.record("dana", ["email", "linkedin"]);
+  // A changed address, a number that was never recorded, and someone else.
+  assert.deepEqual([await w.barred({ contactId: "dana", email: "new@home.example", phone: w.phone }), await w.barred({ contactId: "colleague", phone: w.phone })], [["email", "linkedin"], []]);
+  await w.record("dana", ["voice"]);
+  assert.deepEqual(await w.barred({ contactId: "colleague", ...w.onFile("colleague") }), ["voice"]);
+  // Merged away: whoever they are now is held, under either address.
+  await w.db.patch(w.entityOf("dana"), { mergedInto: w.entityOf("dana2") });
+  assert.deepEqual([await w.barred({ contactId: "dana2" }), await w.barred({ email: "dana2@buyer.example" })], [ALL, ALL]);
+  // Recorded again while merged, then undone: neither is free.
+  await w.record("dana2", ALL);
+  await w.db.patch(w.entityOf("dana"), { mergedInto: undefined });
+  assert.deepEqual([await w.barred({ contactId: "dana" }), await w.barred({ contactId: "dana2" })], [ALL, ALL]);
+  // In copy, under another address of theirs.
+  assert.deepEqual(await w.barred({ email: "alt.dana@home.example" }), ALL);
+  // Imported again under a new record with the same address.
+  assert.deepEqual(await w.barred({ contactId: "imported", email: "dana@buyer.example" }), ALL);
+});
+
+test("only an admin lets someone be contacted again, and only them", async () => {
+  const w = await people();
+  await w.record("dana", ALL);
+  await w.record("colleague", ["email"]);
+  await w.db.patch("users:bob", { role: "rep" });
+  await assert.rejects(w.lift("dana", "bob"), /can't do this/);
+  await w.db.insert("suppressions", { orgId: w.orgId, kind: "email", value: "dana@buyer.example", source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 });
+  await w.lift("dana");
+  // What they did themselves stays: no automated email.
+  assert.deepEqual([await w.barred({ contactId: "dana", ...w.onFile("dana") }), await w.barred({ email: "dana@buyer.example" }, "automated_outreach"), await w.barred({ contactId: "colleague" })], [[], ["email"], ["email"]]);
+  // Settings lists the person and their address apart: lifting the address leaves the person, lifting the person takes both.
+  await w.record("dana", ["email"]);
+  const lift = (kind: string) => M["suppressions.ts"].lift.handler(w.ctx(), { id: w.db.rows("suppressions").find((r) => r.kind === kind && String(r.value).startsWith("dana") && r.source === "manual")!._id });
+  await lift("email");
+  assert.deepEqual(await w.barred({ contactId: "dana" }), ["email"]);
+  await lift("person_email");
+  assert.deepEqual(await w.barred({ contactId: "dana" }), []);
+});
+
+test("a not now keeps the day the buyer named, and a stop holds whichever copy of it is read", async () => {
+  const w = await people();
+  await w.send("dana");
+  await w.receive("dana", "<later@buyer.example>", { class: "not_now", backOn: "2027-03-01" });
+  assert.deepEqual((await w.waiting()).map((r) => [r.class, r.backOn]), [["not_now", "2027-03-01"]]);
+  assert.deepEqual(await w.barred({ contactId: "dana" }), []);
+  // Another mailbox read what this one could not.
+  await w.receive("dana", "<both@buyer.example>");
+  await w.receive("dana", "<both@buyer.example>", { class: "unsubscribe" });
+  assert.deepEqual(await w.barred({ contactId: "dana" }), ALL);
 });

@@ -18,7 +18,7 @@ import { currentContact } from "./dealCommittee";
 import { hiddenFields, may } from "./lib/access";
 import { SILENT_DAYS } from "./lib/email/silence";
 import { isPersonFact, winningFact } from "./lib/canon/personHold";
-import { contactRules, waysToWrite, type ContactRule, type WriteBy } from "./lib/contactRules";
+import { callRules, waysToWrite, type WriteBy } from "./lib/contactRules";
 import { atCustomer, NOT_CUSTOMERS, seesCustomers } from "./lib/customers";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
@@ -248,9 +248,7 @@ export const forHome = action({
 
         const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
         const officeOf = (id: string) => text(companyFor(id)?.values.phone);
-        const numbers = [...new Set(first.flatMap((d, i) => [...peopleOf[i].map(phoneOf), officeOf(d.id)]).filter((p) => p !== null))];
-        const rules = await contactRules(ctx, orgId, "phone", numbers);
-        const ruleOf = new Map<string, ContactRule>(numbers.map((n, i) => [n, rules[i]!]));
+        const rules = await callRules(ctx, orgId, peopleOf.flat(), phoneOf, first.map((d) => officeOf(d.id)));
 
         // Nobody is chased over a deal that is lost: they are back once someone speaks with them again, plans to, or a task names them.
         const quiet = people ? first.filter((d) => !history.ahead.get(d.id)?.length && !taskOf.has(d.id)) : [];
@@ -261,7 +259,8 @@ export const forHome = action({
         const customers = new Set(!knowsCustomers ? [] : quiet.filter((d) => atCustomer(byId.get(d.id)!.values, companyFor(d.id)?.values)).map((d) => d.id));
         if (customers.size) leftOut = true;
         return first.flatMap((d, i) => {
-          if (lost.has(d.id) || customers.has(d.id)) return [];
+          // Whoever is to be left alone on every channel is not on a list of people, and is nobody to turn to on a deal.
+          if (lost.has(d.id) || customers.has(d.id) || (people && rules.alone.has(d.id))) return [];
           const row = byId.get(d.id)!;
           const company = companyFor(d.id);
           const theirs = [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].filter((id) => id !== undefined);
@@ -272,7 +271,7 @@ export const forHome = action({
           const whom = ({ id, at }: { id: string; at: number }): Whom => ({
             at, onDeal: !people && id === d.id, with: id === personId ? null : contacts.get(id)?.title || (personId && id === company?.id && company.title) || null,
           });
-          const { personId, phone, personMayCall, doNotCall } = whoToCall(peopleOf[i], phoneOf, people ? null : officeOf(d.id), ruleOf);
+          const { personId, phone, personMayCall, doNotCall } = whoToCall(peopleOf[i], phoneOf, people ? null : officeOf(d.id), rules);
           const person = personId ? contacts.get(personId)! : null;
           const facts = factsOf(row, noteTimes[d.id]);
           return [{

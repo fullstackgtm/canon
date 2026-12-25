@@ -155,7 +155,7 @@ export const forHome = action({
         // Writing again unasked is outreach: unsubscribes count, whoever asks.
         orgId, purpose: "automated_outreach",
         // Under the address they have now, and the one the email went to.
-        identifiers: seen.flatMap((e) => [identifiersOf(onFile.get(e.contactId)?.values), e.to ? { email: e.to } : {}]),
+        identifiers: seen.flatMap((e) => [{ contactId: e.contactId, ...identifiersOf(onFile.get(e.contactId)?.values) }, e.to ? { email: e.to } : {}]),
       }),
     ]);
     return {

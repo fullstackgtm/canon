@@ -99,7 +99,7 @@ async function live(ctx: QueryCtx, input: OwnerEmailInput, purpose: Purpose) {
   };
   const subject = fill(template.subject, SUBJECT_MAX), body = fill(template.body, BODY_MAX)?.replace(/\r\n?/g, "\n");
   if (subject === null || body === undefined || !emailHeaderSafe(subject, SUBJECT_MAX) || composeProblem({ to: recipient.binding.address, subject, body }) || body.includes("\0")) return refuse("The exact rendered email exceeds safe subject or body bounds.");
-  if ((await suppressionFor(ctx, input.orgId, { email: recipient.binding.address }, purpose)).email.blocked) return { state: "refused" as const, code: "outbound.owner_email.suppressed", text: "The canonical recipient is suppressed for this email's purpose." };
+  if ((await suppressionFor(ctx, input.orgId, { email: recipient.binding.address, contactId: recipient.binding.contactId }, purpose)).email.blocked) return { state: "refused" as const, code: "outbound.owner_email.suppressed", text: "The canonical recipient is suppressed for this email's purpose." };
   const policy = purpose === "automated_outreach" ? policyForAutomatedEmail(await ctx.db.get(input.orgId)) : null;
   const origin = purpose === "automated_outreach" ? siteOrigin() : null;
   if (policy?.state === "refused") return refuse("Automated exact emails need the current postal policy.");

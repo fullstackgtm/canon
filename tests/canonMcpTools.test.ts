@@ -55,7 +55,7 @@ const READ_ACTIONS = new Set([
   "recordChanges:list",
   "csvImports:preview", "importUndo:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",
-  "activityTargets:forRecord", "buyerReplies:forHome", "enquiries:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "failedEmails:instead", "suppressions:mayContact", "callList:forHome", "followUps:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
+  "activityTargets:forRecord", "buyerReplies:forHome", "enquiries:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "failedEmails:instead", "suppressions:mayContact", "suppressions:forPerson", "callList:forHome", "followUps:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal", "dealEmails:forDealScoped", "dealEmails:openFile",

@@ -99,13 +99,63 @@ export function returnDateIn(text: string, now: number): string | null {
   const t = text.toLowerCase();
   const isoMatch = t.match(/\b(20\d\d)-(\d\d)-(\d\d)\b/);
   if (isoMatch) return iso(new Date(Date.UTC(+isoMatch[1], +isoMatch[2] - 1, +isoMatch[3])));
-  const monthName = `(${MONTHS.join("|")})[a-z]*\\.?`;
-  const md = t.match(new RegExp(`\\b${monthName}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`));
-  if (md) return at(year, MONTHS.indexOf(md[1]), +md[2]);
-  const dm = t.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${monthName}`));
-  if (dm) return at(year, MONTHS.indexOf(dm[2]), +dm[1]);
+  // Whole words: "decided 2 weeks ago" names no December.
+  const monthName = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\\b\\.?";
+  // "March 1, 2028" is that year's, also when it has passed.
+  const given = (y: string, m: number, d: number) => iso(new Date(Date.UTC(+y, m, d)));
+  const md = t.match(new RegExp(`\\b${monthName}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(20\\d\\d)\\b)?`));
+  if (md) return md[3] ? given(md[3], MONTHS.indexOf(md[1]), +md[2]) : at(year, MONTHS.indexOf(md[1]), +md[2]);
+  const dm = t.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${monthName}(?:,?\\s+(20\\d\\d)\\b)?`));
+  if (dm) return dm[3] ? given(dm[3], MONTHS.indexOf(dm[2]), +dm[1]) : at(year, MONTHS.indexOf(dm[2]), +dm[1]);
   const us = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
   if (us) return us[3] ? iso(new Date(Date.UTC(us[3].length === 2 ? 2000 + +us[3] : +us[3], +us[1] - 1, +us[2]))) : at(year, +us[1] - 1, +us[2]);
+  return null;
+}
+
+const COUNTS: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, "a couple of": 2, "a couple": 2, three: 3, "a few": 3, few: 3, four: 4, five: 5, six: 6, nine: 9, twelve: 12 };
+
+/**
+ * The day a "not now" asks to hear from us again, after `now`: a date as in returnDateIn, just as they gave it, else a
+ * working day: a month
+ * ("try me in March", "after the summer" says none), a quarter, "next week", "in six months". Null when no words name one.
+ */
+export function comeBackOn(text: string, now: number): string | null {
+  const today = new Date(new Date(now).toISOString().slice(0, 10) + "T00:00:00Z");
+  const [year, month, day] = [today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()];
+  const later = (y: number, m: number, d: number): string | null => {
+    const date = new Date(Date.UTC(y, m, d));
+    if (date <= today) return null;
+    const weekday = date.getUTCDay();
+    date.setUTCDate(date.getUTCDate() + (weekday === 6 ? 2 : weekday === 0 ? 1 : 0));
+    return iso(date);
+  };
+  const t = text.toLowerCase().replace(/\s+/g, " ");
+  const dated = returnDateIn(t, now);
+  if (dated) return dated > iso(today) ? dated : null;
+  const amount = t.match(new RegExp(`\\b(?:in|after|give (?:me|us)|for)(?: another| about| around)? (\\d{1,2}|${Object.keys(COUNTS).sort((a, b) => b.length - a.length).join("|")}) (day|week|month|quarter|year)s?\\b`));
+  if (amount) {
+    const n = Number(amount[1]) || COUNTS[amount[1]];
+    if (!n) return null;
+    // The same day of a shorter month is its last one.
+    const inMonths = (k: number) => later(year, month + k, Math.min(day, new Date(Date.UTC(year, month + k + 1, 0)).getUTCDate()));
+    return amount[2] === "day" ? later(year, month, day + n) : amount[2] === "week" ? later(year, month, day + 7 * n) : inMonths(n * (amount[2] === "month" ? 1 : amount[2] === "quarter" ? 3 : 12));
+  }
+  const named = t.match(new RegExp(`\\b(in|until|till|after|by|around|from|come|next|early|mid|middle of|late|end of|beginning of|start of)[ -](?:the )?(${MONTHS.join("|")})[a-z]*\\b(?:,? (20\\d\\d)\\b)?`));
+  // "in mar" is March and "in marketing" is not.
+  if (named && new RegExp(`\\b(january|february|march|april|may|june|july|august|september|october|november|december|${MONTHS.join("|")}|sept)\\b`).test(named[0])) {
+    const m = MONTHS.indexOf(named[2]) + (named[1] === "after" ? 1 : 0);
+    const d = /^mid/.test(named[1]) ? 15 : /^(late|end of)$/.test(named[1]) ? 25 : 1;
+    if (named[3]) return later(+named[3], m, d);
+    // Said during that month, it means later in it.
+    if (m === month && named[1] !== "next") return later(year, m, d) ?? later(year, month, day + 7);
+    return later(year, m, d) ?? later(year + 1, m, d);
+  }
+  const quarter = t.match(/\bq([1-4])\b/);
+  if (quarter) return later(year, (+quarter[1] - 1) * 3, 1) ?? later(year + 1, (+quarter[1] - 1) * 3, 1);
+  if (/\bnext quarter\b/.test(t)) return later(year, (Math.floor(month / 3) + 1) * 3, 1);
+  if (/\b(next year|(in|after) the new year)\b/.test(t)) return later(year + 1, 0, 2);
+  if (/\bnext month\b/.test(t)) return later(year, month + 1, 1);
+  if (/\bnext week\b/.test(t)) return later(year, month, day + 7);
   return null;
 }
 

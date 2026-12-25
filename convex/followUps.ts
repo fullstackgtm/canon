@@ -11,7 +11,7 @@ import { calendarDay } from "./dealReview";
 import { hiddenFields, may } from "./lib/access";
 import { overdueFrom } from "./lib/callList";
 import { lowestThrough } from "./lib/collections";
-import { contactRules, waysToWrite, type WriteBy } from "./lib/contactRules";
+import { callRules, waysToWrite, type WriteBy } from "./lib/contactRules";
 import type { ListFilter, ListRow, ProjectedThrough } from "./lib/objects/listSpec";
 import type { ListBatchItem } from "./lib/recordClient";
 import { asListError } from "./objects";
@@ -87,10 +87,12 @@ export const forHome = action({
     const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
     // The company's own number stands in only where nobody is named.
     const officeOf = (a: (typeof about)[number]) => (a.contactId ? null : text(companies.get(a.companyId ?? "")?.values.phone));
-    const numbers = [...new Set(about.flatMap((a) => [...peopleFor(a).map(phoneOf), officeOf(a)]).filter((n) => n !== null))];
-    const rules = await contactRules(ctx, orgId, "phone", numbers);
-    const ruleOf = new Map(numbers.map((n, i) => [n, rules[i]!]));
-    const reach = about.map((a) => whoToCall(peopleFor(a), phoneOf, officeOf(a), ruleOf));
+    const rules = await callRules(ctx, orgId, about.flatMap(peopleFor), phoneOf, about.map(officeOf));
+    const reach = about.map((a) => {
+      const found = whoToCall(peopleFor(a), phoneOf, officeOf(a), rules);
+      // One that names somebody stays about them, also when they are to be left alone.
+      return a.person ? { ...found, personId: a.person.id, doNotCall: found.doNotCall || rules.alone.has(a.person.id) } : found;
+    });
     const toWrite = [...new Set(reach.flatMap((r) => (r.personId && !r.phone ? [r.personId] : [])))];
     const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
 

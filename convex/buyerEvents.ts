@@ -9,7 +9,7 @@ import { clientFor } from "./records";
 /** People who share one address. */
 const SHARED_MAX = 20;
 const kind = v.union(v.literal("unsubscribe"), v.literal("bounce"));
-const eventV = v.object({ kind: v.union(...BUYER_EVENT_KINDS.map((k) => v.literal(k))), ref: v.string(), at: v.number(), returnOn: v.optional(v.string()), member: v.optional(v.string()) });
+const eventV = v.object({ kind: v.union(...BUYER_EVENT_KINDS.map((k) => v.literal(k))), ref: v.string(), at: v.number(), returnOn: v.optional(v.string()), member: v.optional(v.string()), channel: v.optional(v.union(v.literal("voice"), v.literal("linkedin"))) });
 
 /** The list holds an address alone, and the record service knows who has it. */
 export const addressBarred = internalAction({

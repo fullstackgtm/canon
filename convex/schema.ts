@@ -880,6 +880,8 @@ export default defineSchema({
       state: v.union(v.literal("waiting"), v.literal("done")),
       contactId: v.string(), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
       class: v.optional(observations.replyClassValidator),
+      // The day (YYYY-MM-DD) they asked to be written to again, when their words named one.
+      backOn: v.optional(v.string()),
       // When it was done with: the buyer's call leaves Home with it (convex/callList.ts).
       doneAt: v.optional(v.number()),
     })),
@@ -6437,7 +6439,9 @@ export default defineSchema({
   // Independent suppression causes. Lifted rows are retained so legacy backfill cannot restore a lifted DNC.
   suppressions: defineTable({
     orgId: v.id("organizations"),
-    kind: v.union(v.literal("email"), v.literal("domain"), v.literal("phone"), v.literal("linkedin")),
+    kind: v.union(v.literal("email"), v.literal("domain"), v.literal("phone"), v.literal("linkedin"),
+      // A person on one channel, by their record's id: it holds whatever address, number or profile they have.
+      v.literal("person_email"), v.literal("person_voice"), v.literal("person_linkedin")),
     value: v.string(),
     source: v.union(v.literal("unsubscribe"), v.literal("reply"), v.literal("bounce"), v.literal("manual"), v.literal("dnc")),
     state: v.union(v.literal("active"), v.literal("lifted")),
@@ -6446,6 +6450,8 @@ export default defineSchema({
     recipientProof: v.optional(v.object({ kind: v.literal("rfc8058"), tokenDigest: v.string(), issuedAt: v.number(), expiresAt: v.number() })),
     liftedBy: v.optional(v.id("users")), liftedAt: v.optional(v.number()),
     legacyId: v.optional(v.id("dialerDoNotCall")),
+    // Under `reply`: the messages that held this person back, so one read again holds nobody a second time.
+    messages: v.optional(v.array(v.string())),
   })
     .index("by_orgId_and_contactId_and_state", ["orgId", "contactId", "state"])
     .index("by_orgId_and_kind_and_value_and_source", ["orgId", "kind", "value", "source"])

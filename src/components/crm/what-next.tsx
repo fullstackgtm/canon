@@ -19,6 +19,7 @@ import { localDay, tomorrow } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { useDealStages } from "./deal-stages";
+import { DoNotContact } from "./do-not-contact";
 import { NewDeal } from "./new-deal";
 import { NotedChanges } from "./noted-changes";
 import { WriteTo } from "./write-to";
@@ -183,6 +184,7 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
       {person && !wrong && !mine.preview && <div><WriteTo person={person} dealId={deal?.id} about={callId} /></div>}
       {!missed && children}
       {noted && <NotedChanges {...noted} />}
+      {!missed && !wrong && person && <DoNotContact person={person} label="They don’t want to be contacted" className="justify-self-start" onDone={onDone} />}
     </section>
   );
 }

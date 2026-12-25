@@ -121,7 +121,7 @@ export const claim = internalMutation({
     const firstLive = async (state: "queued" | "connected") => {
       for (const e of await dueQuery(ctx, account._id, state, now).take(DUE_SCAN)) {
         if (e.orgId !== account.orgId) continue;
-        const suppressed = (await suppressionFor(ctx, account.orgId, { linkedinUrl: e.linkedinUrl }, "automated_outreach")).linkedin;
+        const suppressed = (await suppressionFor(ctx, account.orgId, { linkedinUrl: e.linkedinUrl, contactId: e.contactId }, "automated_outreach")).linkedin;
         if (suppressed.blocked) {
           await ctx.db.patch(e._id, { state: "stopped", reason: suppressed.text!, updatedAt: now });
           await publishEnrollment(ctx, e._id);

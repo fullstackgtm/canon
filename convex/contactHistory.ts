@@ -11,7 +11,7 @@ import { phoneHref } from "./lib/dialer/telnyx";
 import { meetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import { reachedNobody, touchesFromLog, type Touch } from "./lib/plays/model";
-import type { ContactRule } from "./lib/contactRules";
+import type { CallRules } from "./lib/contactRules";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
 import { asListError } from "./objects";
 import type { ActionCaller } from "./records";
@@ -63,16 +63,17 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
   return { companies, contacts, of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
 }
 
-/** Whom to call of these people and at which number: someone with one, else their company's (`of: "company"`). Someone on the do-not-call list is not offered through the company's number either. */
-export function whoToCall(people: readonly string[], phoneOf: (id: string) => string | null, office: string | null, ruleOf: ReadonlyMap<string, ContactRule>) {
-  const barred = (phone: string | null) => phone !== null && ruleOf.get(phone) === "barred";
-  const callable = (phone: string | null) => dialable(phone) && !barred(phone);
-  const withPhone = people.find((id) => callable(phoneOf(id)));
-  const personId = withPhone ?? people.find((id) => !barred(phoneOf(id))) ?? (callable(office) ? null : people[0] ?? null);
-  const phone = withPhone ? { number: phoneOf(withPhone)!, of: "person" as const } : callable(office) ? { number: office!, of: "company" as const } : null;
+/** Whom to call of these people and at which number: someone with one, else their company's (`of: "company"`). Someone on the do-not-call list is not offered through the company's number either, and whoever is to be left alone is nobody to turn to. */
+export function whoToCall(people: readonly string[], phoneOf: (id: string) => string | null, office: string | null, rules: CallRules) {
+  const barred = (id: string) => rules.alone.has(id) || rules.person.get(id) === "barred";
+  const askable = people.filter((id) => !rules.alone.has(id));
+  const withPhone = askable.find((id) => dialable(phoneOf(id)) && !barred(id));
+  const officeBarred = office !== null && rules.office.get(office) === "barred", officeOpen = dialable(office) && !officeBarred;
+  const personId = withPhone ?? askable.find((id) => !barred(id)) ?? (officeOpen ? null : askable[0] ?? null);
+  const phone = withPhone ? { number: phoneOf(withPhone)!, of: "person" as const } : officeOpen ? { number: office!, of: "company" as const } : null;
   return {
-    personId, phone, /** An agent asks, and only its person may call. */ personMayCall: phone !== null && ruleOf.get(phone.number) === "person",
-    /** Every number on record is on the list: say so rather than show none. */ doNotCall: !phone && [...people.map(phoneOf), office].some(barred),
+    personId, phone, /** An agent asks, and only its person may call. */ personMayCall: phone !== null && (withPhone ? rules.person.get(withPhone) : rules.office.get(phone.number)) === "person",
+    /** Every number on record is on the list: say so rather than show none. */ doNotCall: !phone && (officeBarred || people.some((id) => phoneOf(id) !== null && barred(id))),
   };
 }
 

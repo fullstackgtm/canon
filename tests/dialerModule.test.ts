@@ -10,7 +10,7 @@ import type { CallContext, MissingRead, ReadDoc } from "../modules/kernel/calls.
 test("the displayed pick scans the whole queue and cannot substitute an unshown person at dial time", async () => {
   const candidates = Array.from({ length: 52 }, (_, i) => ({ contactId: `p${i}`, phone: String(i) }));
   const called = new Set(["p50"]);
-  const pick = await pickCallable(candidates, 1, called, async (phone) => Number(phone) >= 50);
+  const pick = await pickCallable(candidates, 1, called, async ({ phone }) => Number(phone) >= 50);
   assert.deepEqual(pick, { lines: 1, contactIds: ["p51"], held: 50 });
   const shown = candidates.filter((c) => pick.contactIds.includes(c.contactId));
   assert.deepEqual(await pickCallable(shown, 1, called, async () => true), { lines: 1, contactIds: ["p51"], held: 0 });

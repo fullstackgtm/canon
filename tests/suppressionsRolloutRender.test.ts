@@ -31,7 +31,9 @@ function render(available: boolean, admin = true) {
         },
         useMutation: (ref: Parameters<typeof getFunctionName>[0]) => () => { writes.push(getFunctionName(ref)); return Promise.resolve(); },
       };
-      if (id.endsWith("convex/lib/suppressions/domain")) return { SUPPRESSION_KINDS: ["email", "domain", "phone", "linkedin"], SUPPRESSION_SOURCES: ["unsubscribe", "reply", "bounce", "manual", "dnc"] };
+      if (id.endsWith("convex/lib/suppressions/domain")) return { IDENTIFIER_KINDS: ["email", "domain", "phone", "linkedin"], SUPPRESSION_SOURCES: ["unsubscribe", "reply", "bounce", "manual", "dnc"] };
+      if (id === "next/link") return { default: "a" };
+      if (id === "@/components/records/record-target") return { recordHref: String };
       if (id === "@/lib/utils") return { getErrorMessage: String };
       if (id === "@/lib/toast") return { toast: {} };
       assert.ok(["react", "react/jsx-runtime"].includes(id), `Unexpected dependency ${id}`);

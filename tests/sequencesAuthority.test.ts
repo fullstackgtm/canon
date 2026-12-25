@@ -125,7 +125,7 @@ test("public module disable and uninstall invalidate bound launches and generic 
   const h = await fixture();
   await h.run({ kind: "approveLaunch", sequenceKey: h.sequence, expectedProjectionVersion: 1, totalRequestCap: 10 });
   caller = admin;
-  const next = { ...manifest, version: "0.8.0" };
+  const next = { ...manifest, version: "99.0.0" };
   await assert.rejects(modules.storeModule.handler(h.ctx(), { moduleId: manifest.id, source: { kind: "github-public", owner: "o", repo: "r", ref: "main", sha: "b".repeat(40) },
     version: next.version, manifest: JSON.stringify(next), manifestHash: "new", bundleHash: "new", bundleStorageId: "bundle:new" }), /canonical sequence bindings/);
   const c = h.ctx(), authority = await lifecycle.sq1HumanContext(c);

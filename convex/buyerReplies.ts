@@ -29,6 +29,10 @@ export type WaitingReply = {
   /** The person's waiting notices, for `done`: a reply that arrives later stays. */
   ids: Id<"notifications">[];
   contactId: string; subject: string; class: ReplyClass | null; receivedAt: number; inbox: string;
+  /** The day (YYYY-MM-DD) they asked to hear from the member again, when they named one. */
+  backOn: string | null;
+  /** When Canon told the member of the latest of them, for suppressions.release. */
+  toldAt: number;
 };
 export type HomeReply = WaitingReply & {
   person: { name: string; title: string | null };
@@ -54,7 +58,7 @@ async function waitingFor(ctx: QueryCtx, user: Doc<"users"> | null): Promise<Wai
   for (const { notice, reply, contactId } of await waitingReplies(ctx, user.orgId, userId as Id<"users">)) {
     const held = people.get(contactId);
     if (held) held.ids.push(notice._id);
-    else people.set(contactId, { ids: [notice._id], contactId, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox });
+    else people.set(contactId, { ids: [notice._id], contactId, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox, backOn: reply.backOn ?? null, toldAt: notice.at });
   }
   return [...people.values()];
 }
@@ -164,7 +168,7 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   const textOf = (contactId: string, field: string) => { const x = contacts.get(contactId)!.values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
   const phones = seen.map((id) => textOf(id, "phone"));
   // The same check as the rest of Home's call list (callList.forHome).
-  const rules = await contactRules(ctx, orgId, "phone", phones);
+  const rules = await contactRules(ctx, orgId, "phone", phones, seen);
   return new Map(await Promise.all(seen.map(async (contactId, i): Promise<[string, HomePerson]> => {
     const company = companyOf(contactId);
     const { own, deals } = await openDealsOf(ctx, caller, contactId, company);

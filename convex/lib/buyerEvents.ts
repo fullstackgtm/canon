@@ -14,7 +14,7 @@ import { loggedAutoReply } from "./email/replies";
 import type { PlannedObservation } from "./signals/observations";
 
 type Org = Id<"organizations">;
-export type BuyerEvent = { kind: BuyerEventKind; /** What names it: the same thing heard twice is one event. */ ref: string; at: number; returnOn?: string; member?: string };
+export type BuyerEvent = { kind: BuyerEventKind; /** What names it: the same thing heard twice is one event. */ ref: string; at: number; returnOn?: string; member?: string; /** An `unsubscribe` from this way alone. */ channel?: "voice" | "linkedin" };
 
 /** Older than this it can stop nothing that still runs: a mailbox or a CRM read for the first time says a lot of it. */
 const RECENT_MS = 90 * 86_400_000;

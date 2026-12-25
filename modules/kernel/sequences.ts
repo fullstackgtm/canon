@@ -14,6 +14,14 @@ export type Step = { kind: StepKind; delayDays: number; thread?: boolean; varian
 /** Steps a person does (a task in the inbox): the enrollment waits on them. The rest Canon sends. */
 export const MANUAL_STEPS: readonly StepKind[] = ["manual_email", "linkedin_task", "call", "task"];
 
+/** The ways these steps reach a person, as Canon's do-not-contact rules name them. A plain task reaches nobody by itself. */
+export const stepChannels = (kinds: readonly StepKind[]): Array<"email" | "linkedin" | "voice"> =>
+  [...new Set(kinds.flatMap((k) => (k === "auto_email" || k === "manual_email" ? ["email" as const] : k === "call" ? ["voice" as const] : k === "task" ? [] : ["linkedin" as const])))];
+
+/** Whether someone may not be reached in one of these ways. An address that failed is no wish of theirs: their record offers to replace it. */
+export const notToBeContacted = (verdicts: Partial<Record<"email" | "linkedin" | "voice", { reasons: ReadonlyArray<{ code: string }> }>> | undefined, channels: ReadonlyArray<"email" | "linkedin" | "voice">): boolean =>
+  channels.some((c) => verdicts?.[c]?.reasons.some((r) => r.code !== "suppression.bounce"));
+
 // ── How many answered ──
 
 /**

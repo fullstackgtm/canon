@@ -10,7 +10,7 @@ import { action, internalMutation, internalQuery, type MutationCtx } from "./_ge
 import type { Id } from "./_generated/dataModel";
 import { settleAfterCommit } from "./associations";
 import { hiddenFields, may, type Access } from "./lib/access";
-import { contactRules, waysToWrite } from "./lib/contactRules";
+import { contactRules, toLeaveAlone, waysToWrite } from "./lib/contactRules";
 import { seesCustomers } from "./lib/customers";
 import { phoneHref } from "./lib/dialer/telnyx";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
@@ -135,7 +135,7 @@ export const toStart = action({
       /** Those whose number or address may be used, and by whom. */
       const usable = async (k: "phone" | "email") => {
         const held = people[i]!.filter((p) => p[k] && (k === "email" || phoneHref(p[k]) !== null)).slice(0, 50);
-        const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!));
+        const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!), held.map((p) => p.id));
         return new Map(held.flatMap((p, j) => (rules[j] === "barred" ? [] : [[p.id, rules[j]!] as const])));
       };
       /** Those with a profile, on no do-not-contact list under anything of theirs. */
@@ -145,7 +145,10 @@ export const toStart = action({
         return new Set(held.flatMap((p, j) => (ways[j] ? [p.id] : [])));
       };
       const [callable, mailable, onLinkedin] = await Promise.all([usable("phone"), usable("email"), writable()]);
-      const person = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? people[i]![0];
+      const reachable = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? null;
+      const others = reachable ? [] : people[i]!.slice(0, 50);
+      const alone = await toLeaveAlone(ctx, orgId, others.map((p) => p.id));
+      const person = reachable ?? others.find((p) => !alone.has(p.id));
       return { ...base, person: person ? {
         id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open", canLinkedin: onLinkedin.has(person.id),
         ...(callable.get(person.id) === "person" && { personMayCall: true as const }), ...(mailable.get(person.id) === "person" && { personMayEmail: true as const }),

@@ -23,7 +23,7 @@ import { decryptFromStorage } from "./lib/tokenHelpers";
 import { pinnedIntegrationFetch } from "./integrationHttp";
 import { sendSlack } from "./lib/outbound/adapters";
 import { appUrl } from "./lib/runtimeConfig";
-import { buildPlane, type ControlPlane, type PlaneCaller, type PlayStep } from "./dealPlays";
+import { buildPlane, stepBarred, type ControlPlane, type PlaneCaller, type PlayStep } from "./dealPlays";
 import { HEALTH_LABEL, summaryOf } from "./lib/plays/model";
 import { FIRST_TOUCH_BATCH } from "./lib/plays/prospectSelection";
 import { peopleResearchDue } from "./lib/plays/peopleResearch";
@@ -44,7 +44,7 @@ const DRAFT_CALLS_AT_ONCE = 3;
 /** Steps worth drafting: planned, not yet done by a touch, for a person, on a drafted channel, with no draft yet. */
 function draftable(plane: ControlPlane, s: PlayStep, horizon: string | null): boolean {
   return s.state === "planned" && s.queuedAt === null && !s.doneBy && !s.draft && Boolean(s.targetId) && playsFor(plane.recipe).drafts.channels.includes(s.channel)
-    && plane.people.some((p) => p.contactId === s.targetId) && (horizon === null || (s.dueOn !== null && s.dueOn <= horizon));
+    && plane.people.some((p) => p.contactId === s.targetId) && !stepBarred(plane.people, s) && (horizon === null || (s.dueOn !== null && s.dueOn <= horizon));
 }
 
 /**
@@ -241,6 +241,7 @@ export const draftStep = action({
     const plane = await buildPlane(ctx, caller, args.streamId);
     const step = plane?.steps.find((s) => s.id === args.stepId);
     if (!plane || !step) throw new ConvexError("Step not found");
+    if (stepBarred(plane.people, step)) throw new ConvexError("This person is not to be contacted that way. Their page says who recorded it.");
     if (!draftable(plane, { ...step, draft: step.draft?.by === "keeper" ? null : step.draft }, null)) {
       throw new ConvexError("Only a planned email, LinkedIn or call step for someone on the deal can be drafted");
     }
@@ -286,8 +287,10 @@ export const firstTouches = action({
     for (const contactId of ids) {
       const person = plane.people.find((p) => p.contactId === contactId);
       if (!person || plane.steps.some((s) => s.targetId === contactId && s.state === "planned" && !s.doneBy)) continue;
-      const channel = firstTouchChannel(person, playsFor(plane.recipe));
+      const kept = person.leaveAlone ?? [];
+      const channel = firstTouchChannel({ email: kept.includes("email") ? null : person.email, linkedinUrl: kept.includes("linkedin") ? null : person.linkedinUrl }, playsFor(plane.recipe));
       if (!channel) throw new ConvexError("This workspace's package names no first-touch channel. An admin can pick one in the package's settings.");
+      if (stepBarred(plane.people, { targetId: contactId, channel })) throw new ConvexError(`${person.name} is not to be contacted that way. Their page says who recorded it.`);
       await ctx.runMutation(internal.dealPlays.apply, { orgId, userId, streamId: args.streamId, command: { op: "saveStep", title: `First touch: ${person.name}`, channel, contactId, dueOn: today } });
     }
     plane = (await buildPlane(ctx, caller, args.streamId))!;
