@@ -11,9 +11,11 @@ import type { PatchOperation, PatchPlan } from "../../../engine/src/types.ts";
 import type { SharedCompanyDetail } from "../recordContract.ts";
 import secRevenue from "./secRevenue.v1.json" with { type: "json" };
 import calibration from "./revenueCalibration.v1.json" with { type: "json" };
-import { canonIndustry } from "../../../modules/kernel/industries.ts";
+import { canonIndustry, industryLabel } from "../../../modules/kernel/industries.ts";
 import type { EnrichmentValues } from "../consolidate.ts";
 
+/** Names the dataset in a ledger fact's source ref, before the website it was found by. */
+export const PDL_SOURCE = "people-data-labs";
 export const PDL_ATTRIBUTION = "Company data from People Data Labs";
 
 /** The HubSpot company properties the fill covers, in display order. */
@@ -141,7 +143,7 @@ export function rootDomainCandidates(domain: string): string[] {
  * The index's own match for a company: exact domain (a low-confidence one only when the names agree), else a root
  * domain whose name agrees. Null with why when there is none.
  */
-export function indexMatch(company: HubspotCompany, index: Map<string, SharedCompanyDetail>): Match | { gap: GapReason } {
+export function indexMatch(company: HubspotCompany, index: ReadonlyMap<string, SharedCompanyDetail>): Match | { gap: GapReason } {
   const domain = normalizeDomain(company.properties.domain);
   if (!domain) return { gap: "noDomain" };
   const exact = index.get(domain);
@@ -187,6 +189,43 @@ export function formatUsd(n: number): string {
 
 function linkedinUrl(v: string): string {
   return /^https?:\/\//.test(v) ? v : `https://www.${v.replace(/^www\./, "")}`;
+}
+
+/** The domains to look up for a company's website: its own, then its root's. */
+export function lookupDomains(raw: string | null | undefined): string[] {
+  const domain = normalizeDomain(raw);
+  return domain ? [domain, ...rootDomainCandidates(domain)] : [];
+}
+
+/**
+ * Whether an account is the company a website belongs to: its name is the index's name for the site, or the site's own
+ * (Ford at ford.com), whole, legal suffixes aside. Nobody reviews this fill, so a name that is only like either is not
+ * enough: a bakery whose website is its Facebook page, "Acme" at acmerobotics.com and "HubSpot Germany" at hubspot.com
+ * stay blank, and so does a company the index knows only by a longer name.
+ */
+function ownsSite(name: string, domain: string, indexName: string): boolean {
+  const joined = nameTokens(name).join("");
+  return normalizeDomain(name) === domain || (joined !== "" && [indexName, domain.split(".")[0]!].some((n) => nameTokens(n).join("") === joined));
+}
+
+/**
+ * An account's industry, country and size from the shared index, for a fill nobody reviews (convex/companyFill.ts):
+ * indexMatch, and the account must also be the company the website belongs to. Employees is the band's lower bound.
+ */
+export function basicsFrom(
+  company: { name: string; domain: string }, index: ReadonlyMap<string, SharedCompanyDetail>,
+): { values: { industry?: string; country?: string; employees?: number }; evidence: string } | null {
+  const match = indexMatch({ id: "", properties: { name: company.name, domain: company.domain } }, index);
+  if ("gap" in match || !ownsSite(company.name, match.row.domain, match.row.name)) return null;
+  const { industry, country, numberofemployees } = sourceValues(match);
+  const key = canonIndustry(match.row.industry);
+  return {
+    values: {
+      ...(industry ? { industry: key ? industryLabel(key) : String(industry) } : {}), ...(country ? { country: String(country) } : {}),
+      ...(numberofemployees ? { employees: Number(numberofemployees) } : {}),
+    },
+    evidence: `${PDL_ATTRIBUTION} (${match.row.domain}).${VIA_NOTE[match.via]}${numberofemployees ? ` Size band ${match.row.sizeBand ?? "unknown"}; saved as the band's lower bound.` : ""}`,
+  };
 }
 
 const VIA_NOTE: Record<MatchVia, string> = {

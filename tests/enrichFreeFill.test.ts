@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  coverageReport, estimateRevenue, fillPlan, fillsFor, indexMatch, industryOption, mergeReports, namesAgree, planFills, rootDomainCandidates, sourceValues,
+  basicsFrom, coverageReport, estimateRevenue, fillPlan, fillsFor, indexMatch, industryOption, mergeReports, namesAgree, planFills, rootDomainCandidates, sourceValues,
   type HubspotCompany, type Match,
 } from "../convex/lib/enrich/freeFill.ts";
 import type { SharedCompanyDetail } from "../convex/lib/recordContract.ts";
@@ -148,4 +148,19 @@ test("a name lookup proposes only the domain, for review, and only for distincti
   assert.ok(distinctiveName("Salesforce"));
   assert.ok(!distinctiveName("Hooli"));
   assert.ok(!distinctiveName("AB Inc"));
+});
+
+test("an account takes a website's facts only when it is the company the website belongs to", () => {
+  const index = new Map([
+    ["acme.io", row()], ["facebook.com", row({ domain: "facebook.com", name: "facebook" })],
+    ["ford.com", row({ domain: "ford.com", name: "ford motor company" })], ["abc.com", row({ domain: "abc.com", name: "abc bank" })], ["acmerobotics.com", row({ domain: "acmerobotics.com", name: "acme robotics" })],
+  ]);
+  const of = (name: string, domain: string) => basicsFrom({ name, domain }, index);
+  assert.deepEqual(of("Acme, Inc.", "www.acme.io"), {
+    values: { industry: "Software Development", country: "United States", employees: 51 },
+    evidence: "Company data from People Data Labs (acme.io). Size band 51-200; saved as the band's lower bound.",
+  });
+  assert.ok(of("acme.io", "acme.io"), "added by its website alone");
+  assert.ok(of("Ford", "ford.com"), "named as the site is");
+  for (const [name, domain] of [["Nina's Nails", "facebook.com"], ["Springfield Auto Sales", "ford.com"], ["Acme", "acmerobotics.com"], ["Ford Credit Europe", "ford.com"], ["Book", "facebook.com"], ["American Bakery Company", "abc.com"], ["Joe's Bakery Facebook", "facebook.com"], ["Quiet Lantern", "quiet.example"]]) assert.equal(of(name!, domain!), null, name);
 });

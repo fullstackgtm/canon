@@ -19,7 +19,6 @@ import { useRecordBlockRenderers, type RecordActionHost } from "./record-blocks"
 import { dataRenderers } from "./data-section";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ModulePanels } from "../modules/module-panels";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -31,7 +30,7 @@ import type { AccountStatus, GetResponse } from "../../../convex/lib/recordContr
 import { explainFit, explainGates } from "../../../convex/lib/fitExplain";
 import { groupOf } from "../../../convex/lib/canon/personHold";
 import { ReadFailure } from "@/components/dashboard";
-import { FitBar, StatusSelect, WhyThisFit } from "@/components/crm/crm-ui";
+import { citationOf, FitBar, StatusSelect, WhyThisFit, type FitCitation } from "@/components/crm/crm-ui";
 import { AccountTimeline, ContactTimeline, ScoreHistory, SignalsStatus, TopSignals, useActivities } from "@/components/crm/signals-ui";
 import { CompanyDeals } from "@/components/crm/company-deals";
 import { CompanyWebFacts } from "@/components/crm/company-web-facts";
@@ -59,8 +58,8 @@ import { PageSections, type Renderers } from "./page-sections";
 import { CompanyRelations, ContactRelations } from "./related-lists";
 import { FieldGroups, Frame, History, btn, type InDialog } from "./record-parts";
 import { useRecordInspection } from "./record-context";
-import { recordHref, recordListOf } from "./record-target";
-import { RecordOpening } from "./record-opening";
+import { recordHref } from "./record-target";
+import { RecordMissing, RecordOpening } from "./record-opening";
 import { RunRule } from "./run-rule";
 import { overlaid } from "./hot-overlay";
 import { addPending, afterRead, nextExpiry, releaseTagged, type Moved, type SavedEdit } from "./pending-edits";
@@ -199,15 +198,9 @@ export function RegisterRecordPage({ object, id, inDialog, layout: preview, layo
   }, [session, fieldIds, object, id, setPending]);
 
   if (readError && row === undefined) return <div className="p-4 sm:p-8"><ReadFailure message={readError} retry={() => { setReadError(""); setAttempt((n) => n + 1); }} /></div>;
+  // A refusal comes before any wait, as in record-page.tsx.
+  if (desc === null || row === null || layout === null) return <RecordMissing object={object} id={id} />;
   if (desc === undefined || row === undefined || layout === undefined) return <RecordOpening object={object} id={id} inDialog={inDialog} />;
-  if (desc === null || row === null || layout === null) {
-    return (
-      <div className="p-4 sm:p-8">
-        <p className="text-sm text-muted-foreground">This record doesn&apos;t exist in this workspace.</p>
-        <Link href={recordListOf(object, "").href} className="mt-4 inline-block text-sm underline">Back to the list</Link>
-      </div>
-    );
-  }
   const shown = edited ?? row;
   const fields = (desc as ObjectDescription).fields;
 
@@ -344,7 +337,7 @@ function usePartyRecordBlocks(p: Page) {
 }
 
 /** The sections an account's page and a contact's page draw the same way. */
-function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }): Pick<Renderers<ComponentOf<Party>>, "header" | "fields" | "history"> {
+function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode; citations?: readonly FitCitation[] }): Pick<Renderers<ComponentOf<Party>>, "header" | "fields" | "history"> {
   const { object, id, desc, row, shown, deleted, team } = p;
   const fields = desc.fields;
   // A hidden custom field stays out of Details; its history still reads its label. A person's other emails and phones are edited on their primary's row.
@@ -372,6 +365,7 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
       const edit = offerOf(p, section, "fields", "kernel.editField");
       const readOnly = (f: FieldDescription) => !edit || edit.disabled || desc.readOnlyFields.includes(f.apiName);
       const followedBy = (f: FieldDescription) => p.crm.follows?.filter((x) => x.object === object && x.field === groupOf(object, f.apiName)).map((x) => CRM_NAME[x.provider]) ?? [];
+      const creditOf = (f: FieldDescription) => citationOf(title.citations ?? [], f.fieldId, shown.values[f.fieldId])?.dataset;
       const field = (f: FieldDescription) => (
         <div key={f.fieldId} className="grid grid-cols-[minmax(6rem,10rem)_minmax(0,1fr)] items-center gap-3 border-b border-border py-1.5 last:border-b-0 [&>*]:min-w-0 [&>*]:break-words">
           <dt className="text-xs font-medium text-muted-foreground">
@@ -386,6 +380,7 @@ function partyRenderers(p: Page, title: { aside?: ReactNode; extra?: ReactNode }
             ) : (
               <InlineField {...(primaryListOf(object, f, shown.values) ?? { field: f, value: shown.values[f.fieldId] as CellValue | undefined })} version={shown.version} team={team} readOnly={readOnly(f)} onSave={(next, startedAt) => p.saveField(f, next, startedAt)} />
             )}
+            {creditOf(f) && <span className="block px-2 text-[10px] text-muted-foreground">{creditOf(f)}</span>}
             {p.crm.claims?.filter((c) => c.field === f.fieldId).map((c) => (
               <CrmFieldNote key={c.id} claim={c} canTake={!readOnly(f)} fields={fields} team={team} noun={object === "account" ? "company" : "person"} onUsed={() => void p.refresh()} />
             ))}
@@ -488,6 +483,7 @@ function AccountSections(p: Page) {
         ? <a href={safeDomainUrl(domain)!} target="_blank" rel="noreferrer noopener" className="mt-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:underline">{domain} <ExternalLink className="h-3 w-3" /></a>
         : <span className="mt-1 inline-flex text-sm text-muted-foreground">{domain}</span>
     ) : null,
+    citations: company.citations ?? [],
     extra: data ? <p className="text-xs text-muted-foreground">Source: {data.account.source} · version {data.account.version} · segments: {data.account.segmentIds.join(", ") || "—"}</p> : null,
   });
   const scoreHistory = (title?: string) => data ? (

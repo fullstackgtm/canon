@@ -5,9 +5,11 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { createContext, createElement, Fragment, type ComponentType, type ReactNode } from "react";
+import { act, createContext, createElement, Fragment, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
 import ts from "typescript";
+import * as openedRecord from "../src/components/records/opened-record.ts";
 import * as recipes from "../recipes/index.ts";
 import * as theme from "../recipes/theme.ts";
 import * as nav from "../src/components/shell/nav.ts";
@@ -25,15 +27,20 @@ const pageSections: { PageSections?: ComponentType<Record<string, unknown>> } = 
 // Customize mode is off: no shape context, and the page is the recipe's own sections.
 const NO_SHAPE = { LayoutTreeContext: createContext(undefined), useShape: () => null, ShapeSection: ({ children }: { children: ReactNode }) => children,
   useShapeMode: ({ base }: { base: recipes.PageSpec }) => ({ page: base, provider: (children: ReactNode) => children }) };
+// The page was not opened from search.
+const NO_ENTRY = { useFoundEntry: () => ({ entry: null, words: "" }), FoundField: () => null };
 runInNewContext(transpile("../src/components/records/page-sections.tsx"), { exports: pageSections, require: (id: string) => (id === "@/components/ui/tabs" ? tabs :
   id === "./record-summary" ? recordSummary :
   id === "@/components/shell/nav" ? nav :
   id === "../../../recipes/theme" ? theme :
   id === "../../../recipes" ? recipes :
+  id === "./found-entry" ? NO_ENTRY :
   id === "./shape/shape-mode" ? NO_SHAPE : require(id)) });
 const NO_PLAY = Object.fromEntries(recipes.PLAY_COMPONENTS.map((c) => [c, empty]));
 
-function render(object: string, status = "active", inDialog = false, recipe: recipes.RecipeId = recipes.POINTS["deal.page"].defaults.unset) {
+function render(...args: Parameters<typeof element>) { return renderToStaticMarkup(element(...args)); }
+
+function element(object: string, status = "active", inDialog = false, recipe: recipes.RecipeId = recipes.POINTS["deal.page"].defaults.unset, reads: { get?: null; dealPage?: undefined } = {}, viewer = recordViewer()) {
   const dealPage = { id: recipe, hasPlays: recipes.RECIPES[recipe].data !== null, sections: recipes.RECIPES[recipe].dealPage, oldFrame: false };
   const stubs: Record<string, unknown> = {
     "next/link": { default: ({ children }: { children: ReactNode }) => children },
@@ -41,7 +48,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "convex/react": {
       useAction: () => empty, useMutation: () => empty,
       usePaginatedQuery: () => ({ results: [], status: "Exhausted" }),
-      useQuery: (q: string) => q === "describe" ? { label: object, fields: [], readOnlyFields: [] }
+      useQuery: (q: string) => q in reads ? reads[q as keyof typeof reads] : q === "describe" ? { label: object, fields: [], readOnlyFields: [] }
         : q === "get" ? { object, title: "Example record", complete: true, lifecycle: { status }, values: {}, version: 1 }
         : q === "dealPage" ? dealPage : [],
     },
@@ -51,8 +58,8 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./record-summary": recordSummary,
     "./record-blocks": { RecordBlocks: ({ children }: { children: (renderers: object) => ReactNode }) => children({}) },
     "./dropdown-menu": {},
-    "@/components/dashboard": {}, "@/components/ui/dialog": {}, "@/lib/viewer-toast": {},
-    "@/components/shell/viewer-session": recordViewer(), "./list-operations": {},
+    "@/components/dashboard": { LoadingCards: empty }, "./opened-record": openedRecord, "@/components/ui/dialog": {}, "@/lib/viewer-toast": {},
+    "@/components/shell/viewer-session": viewer, "./list-operations": {},
     "@/lib/utils": { cn: (...v: unknown[]) => v.filter(Boolean).join(" ") },
     "./fields": {}, "@/components/research/ai-cell": {},
     "@/components/crm/signals-ui": { DealFollowUp: () => createElement("section", null, "Follow up sentinel"), DealTimeline: empty, LeadTimeline: empty },
@@ -62,6 +69,7 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
       createElement(Fragment, null, record.header(page.find((s) => s.component === "header"), { loading: true }), createElement("section", null, "Deal play sentinel"), createElement(pageSections.PageSections!, { object: "deal", page, stage: "case", renderers: { ...NO_PLAY, ...record } })) },
     "./data-section": { dataRenderers: () => ({ table: () => null, list: () => null, metric: () => null, chart: () => null }) },
     "./page-sections": pageSections,
+    "./found-entry": NO_ENTRY,
     "./shape/shape-mode": NO_SHAPE,
     "@/components/customize/customize-mode": { useCustomizeEngaged: () => false },
     "./convert-lead": { ConvertLeadDialog: empty },
@@ -73,7 +81,6 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     "./lookup-field": { useLookupTitles: empty },
     "./record-edits": { useEditedRow: (_o: string, _id: string, row: unknown) => ({ shown: row }) },
     "./money": { useWorkspaceMoney: () => ({ currency: "USD", decimals: 2 }) },
-    "./record-opening": {},
     "./related-lists": { DealRelations: () => createElement("section", null, "Committee sentinel") },
     "./register-page": {},
     "../modules/module-panels": { ModulePanels: empty },
@@ -93,9 +100,10 @@ function render(object: string, status = "active", inDialog = false, recipe: rec
     return exports;
   };
   stubs["./record-parts"] = load(recordParts);
+  stubs["./record-opening"] = load(transpile("../src/components/records/record-opening.tsx"));
   stubs["@/components/ui/record-action-control"] = load(transpile("../src/components/ui/record-action-control.tsx"));
   const exports = load(outputText) as { RecordPage?: ComponentType<Record<string, unknown>> };
-  return renderToStaticMarkup(createElement(exports.RecordPage!, { object, id: "record", ...(inDialog ? { inDialog: { onSaved: empty } } : {}) }));
+  return createElement(exports.RecordPage!, { object, id: "record", ...(inDialog ? { inDialog: { onSaved: empty } } : {}) });
 }
 
 test("only full active deals collapse record fields, history and committee below the play; the base recipe shows them open with no play", () => {
@@ -111,4 +119,28 @@ test("only full active deals collapse record fields, history and committee below
   const base = render("deal", "active", false, "canon-base");
   assert.doesNotMatch(base, /Deal play sentinel|<details/);
   assert.match(base, /History[\s\S]*Committee sentinel/);
+});
+
+test("a refused record stops showing its clicked name, even while its layout loads, and is not named again", async (t) => {
+  const { window, document } = parseHTML("<html><body></body></html>");
+  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  t.after(() => { for (const key of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) Reflect.deleteProperty(globalThis, key); });
+  const { createRoot } = await import("react-dom/client");
+  const viewer = recordViewer();
+  const open = async (reads: { get?: null; dealPage?: undefined }) => {
+    const root = createRoot(document.body);
+    await act(async () => { root.render(element("deal", "active", false, undefined, reads, viewer)); });
+    const text = document.body.textContent;
+    await act(async () => { root.unmount(); });
+    return text;
+  };
+  const click = () => openedRecord.rememberOpened(viewer.session, "deal", "record", "Clicked name");
+  click();
+  assert.match(await open({ dealPage: undefined }), /Clicked name/);
+  click();
+  assert.match(await open({ get: null, dealPage: undefined }), /^This record doesn't exist in this workspace/);
+  // Reopened by Forward, then from the row a list that has not caught up still shows.
+  assert.doesNotMatch(await open({ dealPage: undefined }), /Clicked name/);
+  click();
+  assert.doesNotMatch(await open({ dealPage: undefined }), /Clicked name/);
 });

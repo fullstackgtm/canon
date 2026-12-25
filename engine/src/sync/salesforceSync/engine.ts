@@ -184,7 +184,8 @@ async function applyInboundToRecord(
 
 // ───────────────────────────── outbound ─────────────────────────────
 
-type Pending = { change: OutboxChange; fields: Set<string> | null };
+/** `blank`: fields the last of these changes to name them left empty. */
+type Pending = { change: OutboxChange; fields: Set<string> | null; blank: Set<string> };
 
 export async function runOutbound(ports: EnginePorts, policy: SyncPolicy, state: SyncState, opts: TickOptions = {}, stats = emptyStats()) {
   // Read-only: Salesforce sync is inbound only. The outbox cursor is held, so
@@ -207,8 +208,10 @@ export async function runOutbound(ports: EnginePorts, policy: SyncPolicy, state:
       const key = `${c.object}:${c.id}`;
       const prev = byRecord.get(key);
       const fields = c.fields?.length ? new Set(c.fields) : null;
-      if (!prev) byRecord.set(key, { change: c, fields });
+      if (!prev) byRecord.set(key, { change: c, fields, blank: new Set(c.blank) });
       else {
+        for (const f of c.fields) prev.blank.delete(f);
+        for (const f of c.blank ?? []) prev.blank.add(f);
         prev.change = c;
         prev.fields = prev.fields && fields ? new Set([...prev.fields, ...fields]) : null;
       }
@@ -250,6 +253,8 @@ async function pushRecords(ports: EnginePorts, policy: SyncPolicy, pending: Pend
     for (const f of rule.fields) {
       if (!outboundEligible(f)) continue;
       if (p.fields && !p.fields.has(f.local)) continue;
+      // Left empty by these changes and filled since: the change that filled it says whether the value may be pushed (`fill` and `merge` may not).
+      if (p.blank.has(f.local) && (rec.fields[f.local] ?? "") !== "") continue;
       const d = resolveField({
         authority: f.authority,
         direction: "outbound",

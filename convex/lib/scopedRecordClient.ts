@@ -22,6 +22,7 @@ import {
 } from "./access.ts";
 import { withheldFields } from "./withheldFields.ts";
 import type { ObjectDef } from "./objects/registry.ts";
+import { TEXT_OBJECTS, TEXT_TARGETS } from "./objects/textSearch.ts";
 import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, type OwnerScope } from "./objects/listSpec.ts";
 import { accountCriterionFields, personCriterionFields } from "./icpCriteria.ts";
 import type { AccountsFilter } from "./recordContract.ts";
@@ -176,7 +177,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
   const stripHistory = <R extends { field: string }>(object: string, rows: R[]) => { const h = hidden(object); return rows.filter((r) => !h.has(r.field)); };
   /** The account fields a legacy filter or facet reads, as apiNames. */
   const legacyFields = (f: AccountsFilter | undefined, groupBy?: string) => [
-    ...(f?.criteria ?? []).flatMap(accountCriterionFields),
+    ...(f?.criteria ?? []).flatMap(accountCriterionFields), ...(f?.blank?.any ?? []),
     ...(f?.industry?.length ? ["industry"] : []), ...(f?.country?.length || f?.region?.length ? ["country"] : []),
     ...(f?.employeeMin !== undefined || f?.employeeMax !== undefined || f?.sizeBand?.length ? ["employees"] : []),
     ...(f?.status ? ["status"] : []), ...(f?.minFit !== undefined || f?.maxFit !== undefined ? ["fit"] : []), ...(f?.ownerId ? ["ownerId"] : []), ...(f?.q ? ["name", "domain"] : []),
@@ -216,6 +217,16 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     if (narrows && req.groupBy?.some((g) => g.via !== undefined)) throw new ConvexError("Grouping by a related record's field isn't available for your role yet");
     refuse(object, [...(req.filter ?? []).map((f) => f.field), ...(req.groupBy ?? []).map((g) => g.field), ...req.measures.flatMap((m) => [m.field, m.weight])]);
     return scoped(object, await companyRequest(object, req));
+  };
+
+  /** Every object a rule narrows, by its scope; objects with no rule are seen whole. */
+  const searchScopes = async () => {
+    const scopes: Record<string, OwnerScope> = {};
+    for (const object of new Set(["lineItem", ...accesses.flatMap((a) => Object.keys(a.rules))])) {
+      const scope = await scopeOf(object);
+      if (scope) scopes[object] = scope;
+    }
+    return scopes;
   };
 
   return {
@@ -289,12 +300,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     },
     async searchObjects(ws, req) {
       await loadHidden();
-      // Every object a rule narrows, by its scope; objects with no rule are seen whole.
-      const scopes: Record<string, OwnerScope> = {};
-      for (const object of new Set(["lineItem", ...accesses.flatMap((a) => Object.keys(a.rules))])) {
-        const scope = await scopeOf(object);
-        if (scope) scopes[object] = scope;
-      }
+      const scopes = await searchScopes();
       let request = Object.keys(scopes).length ? { ...req, scopes } : req;
       if (needsSearchCompany && (!req.objects?.length || req.objects.includes("contact"))) {
         searchCompanySupport ??= (async () => {
@@ -310,6 +316,15 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
         .filter((h) => !(titleField[h.object] ?? []).some((f) => hidden(h.object).has(f)))
         .map((h) => (h.detail ? { ...h, detail: Object.fromEntries(Object.entries(h.detail).filter(([k]) => !hidden(h.object).has(k))) } : h));
       return { ...found, hits };
+    },
+    async searchText(ws, { q, limit, objects }) {
+      await loadHidden();
+      // The service matches on no field a principal may not read, so a hidden one changes neither the hits nor how many there are.
+      const hiddenByObject = Object.fromEntries([...TEXT_OBJECTS, ...TEXT_TARGETS.map(([object]) => object)].flatMap((object) => {
+        const fields = [...hidden(object)];
+        return fields.length ? [[object, fields]] : [];
+      }));
+      return base.searchText(ws, { q, limit, objects, scopes: await searchScopes(), hidden: hiddenByObject });
     },
     matchInbound, csvCompanyContacts, registerIds,
     automaticDuplicates: undefined,

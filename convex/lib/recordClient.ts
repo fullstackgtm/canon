@@ -58,6 +58,7 @@ import {
   compileListRequest, companyRowsInMemory, compileSearch, matchesScope, IN_VALUES_MAX, isRegisterObject, LIST_LIMIT_MAX, listRowsInMemory, ListRequestError, ownerAdmitted, rankSearchHits, registerListDef, searchAdmits, registerListRow, searchRowsInMemory,
   type ListRequest, type ListResponse, type ListRow, type ProjectedThrough, type RegisterListResponse, type RegisterObject, type SearchRequest, type SearchResponse,
 } from "./objects/listSpec.ts";
+import { compileTextSearch, searchTextInMemory, TARGET_TITLE, TEXT_OBJECTS, type TextSearchRequest, type TextSearchResponse, type TextTarget } from "./objects/textSearch.ts";
 import { SHARDS } from "./objects/write.ts";
 import { countIcpTree, gatedFit } from "./icpGates.ts";
 import { countTerritoryTree, passes, territoryTreeProblem, type TerritoryAccountRow, type TerritoryTreeBody, type TerritoryTreeResult } from "../../services/record-service/src/territoryTree.ts";
@@ -131,6 +132,8 @@ export type RecordClient = {
   listBatch(ws: string, queries: ListBatchItem[]): Promise<ListResponse[]>;
   /** Title search across ledger objects. */
   searchObjects(ws: string, req: SearchRequest): Promise<SearchResponse>;
+  /** The words of deals' notes and of logged notes, calls, meetings and tasks (lib/objects/textSearch.ts), or null from a service older than 1.73.0. */
+  searchText(ws: string, req: TextSearchRequest): Promise<TextSearchResponse | null>;
   /** The same list request over the register (service 1.9.0): every account or contact, worked or not, by its record-service id. */
   listRegister(ws: string, object: RegisterObject, req: ListRequest): Promise<RegisterListResponse>;
   /** The register id of each ledger stream's row, archived and merged ones included; a stream with no row yet is left out. For the bare client: the caller judges who may see each one. */
@@ -285,6 +288,8 @@ export function matchesFilter(row: AccountRow | (AccountInput & { fit?: number }
   for (const values of Object.values(filter.custom ?? {})) if (!values.includes(NONE)) return false;
   if (filter.employeeMax !== undefined && (row.employees ?? Number.MAX_SAFE_INTEGER) > filter.employeeMax) return false;
   if (filter.criteria?.some((c) => !passes(r as TerritoryAccountRow, c))) return false;
+  const { blank } = filter;
+  if (blank && !(blank.any.some((field) => String(row[field] ?? "").trim() === "") && (r.updatedAt ?? 0) >= blank.since && (r.id ?? "") > blank.afterId)) return false;
   return true;
 }
 
@@ -293,6 +298,7 @@ export function sortAccounts(rows: AccountRow[], sort: AccountsListRequest["sort
   const sign = dir === "asc" ? 1 : -1;
   return [...rows].sort((a, b) => {
     let cmp: number;
+    if (field === "id") return (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) * sign;
     if (field === "name") cmp = a.name.localeCompare(b.name);
     else cmp = ((a[field] ?? 0) as number) - ((b[field] ?? 0) as number);
     if (cmp === 0) cmp = a.id.localeCompare(b.id) * sign; // stable tie-break so cursors are deterministic
@@ -779,6 +785,21 @@ export function createFakeRecordClient(opts: {
       }
       return { hits: rankSearchHits(found, s), projectedThrough: throughAll(source.heads) };
     },
+    async searchText(ws, req) {
+      const s = compileTextSearch(req);
+      const source = objects ? await objects.rows(ws, [...TEXT_OBJECTS, "lead"]) : { rows: [], defs: [], heads: {} };
+      const live = <T extends { id: string; updatedAt: number; ownerId?: string }>(object: TextTarget, rows: readonly T[], title: (row: T) => string, companyId?: (row: T) => string | undefined) =>
+        new Map(s.hides(object, TARGET_TITLE[object]) ? [] : rows.filter((row) => ownerAdmitted(s.scopes[object], s.scopes[object]?.field === "id" ? row.id : row.ownerId))
+          .map((row) => [row.id, { title: title(row), updatedAt: row.updatedAt, companyId: companyId?.(row) ?? null }] as const));
+      const projected = (object: "deal" | "lead") => source.rows.filter((row) => row.object === object && row.status === "active").map((row) => ({ ...row, ownerId: row.values.ownerId as string | undefined }));
+      const records = {
+        deal: live("deal", projected("deal"), (row) => row.title, (row) => (s.hides("deal", "companyId") ? undefined : row.values.companyId as string | undefined)),
+        lead: live("lead", projected("lead"), (row) => row.title),
+        account: live("account", await liveAccounts(ws), (row) => row.name),
+        contact: live("contact", await liveContacts(ws), (row) => row.fullName, (row) => (s.hides("contact", "accountId") ? undefined : row.accountId)),
+      };
+      return { hits: searchTextInMemory(source.rows, new Map(source.defs.map((def) => [def.apiName, indexObjectDef(def)])), records, s), projectedThrough: throughAll(source.heads) };
+    },
     async listRegister(ws, object, req) {
       const storedDef = objects ? (await objects.rows(ws, [object])).defs.find((d) => d.apiName === object) : undefined;
       const def = registerListDef(object, storedDef ? indexObjectDef(storedDef) : resolveObjectDef(STANDARD_OBJECTS[object]));
@@ -1001,9 +1022,9 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   }
   const w = (ws: string) => `/v1/workspaces/${encodeURIComponent(ws)}`;
   /** A projection route: the service's 400 is a request the shared list semantics rejected, so it surfaces as ListRequestError like the fake's. */
-  async function projection<T>(path: string, ws: string, body: unknown): Promise<T> {
+  async function projection<T>(path: string, ws: string, body: unknown, allow404 = false): Promise<T> {
     try {
-      return (await call<T>(`${w(ws)}${path}`, ws, body))!;
+      return (await call<T>(`${w(ws)}${path}`, ws, body, allow404))!;
     } catch (e) {
       const m = /HTTP 400 (\{[\s\S]*\})$/.exec(String((e as Error).message));
       if (m) {
@@ -1147,6 +1168,8 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       return projection<ListResponse>(`/p/${encodeURIComponent(object)}/list`, ws, await listBody(req));
     },
     searchObjects: (ws, req) => projection<SearchResponse>("/p/search", ws, req),
+    // A service older than the route answers 404.
+    searchText: (ws, req) => projection<TextSearchResponse | null>("/p/search-text", ws, req, true),
     listRegister: async (ws, object, req) => {
       return projection<RegisterListResponse>(`/register/${object}/list`, ws, await listBody(req));
     },

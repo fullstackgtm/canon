@@ -10,6 +10,7 @@
  * no action approaches the 10-minute limit. Only sfImportJobs is written.
  */
 import { can, refusal } from "./lib/capabilities";
+import { requestCompanyFill } from "./lib/companyFillWake";
 import { ConvexError, v } from "convex/values";
 import { requireWritableAgent } from "./agentIdentityData";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
@@ -295,6 +296,8 @@ export const checkpoint = internalMutation({
       ...(args.error ? { error: args.error.slice(0, 500) } : {}),
       ...(args.status === "done" || args.status === "failed" ? { finishedAt: Date.now() } : {}),
     });
+    // The bulk writes go straight to the record service, so nothing on the way asked to look the new companies up.
+    if (args.status === "done" || args.status === "failed") await requestCompanyFill(ctx, job.orgId);
   },
 });
 

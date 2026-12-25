@@ -16,7 +16,7 @@ test("daily briefs follow the viewer’s calendar across midnight and fall back 
   assert.match(prompt(), /Today is 2027-01-01 \(UTC\)/);
 });
 
-const READ_METHODS = new Set(["get", "getContact", "listRegister", "listObjects", "searchObjects"]);
+const READ_METHODS = new Set(["get", "getContact", "listRegister", "listObjects", "searchObjects", "searchText"]);
 
 /** Two orgs in one record store; the client records every method the tools call. */
 async function twoOrgs() {

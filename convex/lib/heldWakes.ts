@@ -18,13 +18,14 @@ export const wakesHeld = (ctx: object) => held.has(ctx);
 /**
  * One action step shares a clock across all its writers. Check elapsed time at batch boundaries so this also
  * works in actions without Node timers. Await all writers before flushing in finally or reading the register.
+ * `userId`: the person whose action this is, whose role the lookup of its companies keeps to; absent for a CRM sync.
  */
-export function bulkWaker(ctx: ActionCtx, orgId: Id<"organizations">) {
+export function bulkWaker(ctx: ActionCtx, orgId: Id<"organizations">, userId?: Id<"users">) {
   // Track reader wakes (`pending`) and mirror drains (`needsDrain`) independently: a periodic or checkpoint
   // flush wakes downstream readers without draining partyMirrorQueue, so finish() must still issue a
   // `drain: true` wake before cancelling the 11-minute fallback even when no write ran after the last flush.
   const periodicArgs = { orgId };
-  const finalArgs = { orgId, drain: true };
+  const finalArgs = { orgId, drain: true, ...(userId ? { userId } : {}) };
   // A killed action never reaches finally. Arm one wake beyond the ten-minute action limit before any batch commits.
   let fallback: Promise<Id<"_scheduled_functions">> | undefined;
   let pending = false;

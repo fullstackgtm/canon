@@ -19,6 +19,8 @@ import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { CalendarPanel, localInput, MeetingFields, useMeetingPlan, type SavedMeeting } from "./meeting-plan";
 export type Save = { shard: number; seq: number };
+/** What was just saved. */
+export type Logged = { kind: ActivityObject; values: Record<string, string | number | null> };
 
 export function optionsOf(object: ActivityObject, field: string): readonly PicklistOption[] {
   const fields: ReadonlyArray<{ apiName: string; options?: readonly PicklistOption[] }> = STANDARD_OBJECTS[object].fields;
@@ -40,7 +42,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
   label?: (kind: ActivityObject) => string;
   contacts?: ReadonlyArray<{ id: string; fullName: string }>;
   /** After a save. The record's timeline re-reads by itself (useActivities). */
-  onLogged?: () => void;
+  onLogged?: (saved: Logged) => void;
   /** A meeting was planned here and its calendar options are open, or they were closed: a list keeps the row in place meanwhile. */
   onCalendar?: (open: boolean) => void;
   composer?: {
@@ -138,7 +140,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onCalendar, labe
           announceRecordsSaved(session, [save]);
           if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
         }
-        onLogged?.();
+        onLogged?.({ kind, values });
       } else if (r.status === "invalid") {
         void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { ConvexError } from "convex/values";
 import test from "node:test";
 import {
-  backfillPage, checkPartyEdit, resubmitUnprocessed, syncPartyBatch, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusOn, emailStatusVerdict, ensurePartyStream, foundEmailEdit, resubmitSplitting,
+  backfillPage, checkPartyEdit, resubmitUnprocessed, syncPartyBatch, compareParty, copyRegisterEmailStatus, crmAccountValues, crmContactValues, emailStatusOn, emailStatusVerdict, ensurePartyStream, fillBlanks, foundEmailEdit, resubmitSplitting,
   mirrorPartyDecisions, mirrorPartyProposal, findRecordStream, opClaimOf, recordAccountValues, standing, streamState, recordEditTarget, recordEditValues, writeParty, writeRecordEdit, writeRecordLifecycle,
   type FoundBy, type PartyObject, type PartySeed, type PartySource, type PartyValues, type RowOutcome, versionConflict, ledgerEditValues,
 } from "../convex/lib/canon/partyLedger.ts";
@@ -1659,4 +1659,35 @@ test("without a queue, a write that asks to defer its mirror writes it at once",
   const streamId = await entityFor(m, { domain: HUBSPOT_ROW.domain, crm: { provider: "hubspot", crmId: "9001" } }, "crm1");
   await writeParty(m.stores, { orgId: ORG, object: "account", streamId, now: 1000, source: hubspot("2026-09-01T00:00:00Z"), values: crmAccountValues(HUBSPOT_ROW), deferMirror: true });
   assert.ok(m.facts.length > 0);
+});
+
+test("a free-data fill puts an unworked account on the ledger once, and writes nothing a role or the workspace refuses, or by a website the account left", async () => {
+  const m = memory();
+  const snapshot = { id: "acc_quiet", domain: "quiet.example", name: "Quiet", industry: "", employees: null, country: "", status: "new", updatedAt: 500 } as never;
+  const fill = (over: Partial<Parameters<typeof fillBlanks>[1]> = {}) => fillBlanks(m.stores, {
+    orgId: ORG, recordId: "acc_quiet", snapshot, name: "Quiet", domain: "quiet.example", values: { industry: "Mining", employees: 51 }, evidence: "Company data from People Data Labs (quiet.example).",
+    dataset: "people-data-labs", now: 1000, may: () => true, ...over,
+  });
+  assert.deepEqual(await fill({ may: () => false }), { filled: [], left: true });
+  assert.deepEqual(await fill({ domain: "other.example" }), { filled: [], left: false });
+  assert.deepEqual(await fill({ name: "Loud" }), { filled: [], left: false }, "renamed since it was looked up");
+  assert.equal(m.entries.length, 0, "nothing to write puts nothing on the ledger");
+
+  assert.deepEqual(await fill({ may: (field) => field !== "employees" }), { filled: ["industry"], left: true });
+  const [entry] = m.entries.filter((e) => e.source.kind === "enrichment");
+  assert.equal(entry!.source.ref, "people-data-labs:quiet.example");
+  assert.deepEqual(entry!.body.kind === "assert" && entry!.body.assertions.map((a) => [a.fieldId, a.value]), [["industry", "Mining"]]);
+
+  m.ownership.push({ sourceKind: "enrichment", attribute: "employees", allowed: false, entityType: "account" });
+  assert.deepEqual(await fill({ now: 2000 }), { filled: [], left: false }, "the workspace keeps lookups off this field");
+
+  m.ownership.length = 0;
+  const say = (now: number, values: Record<string, string | null>) => writeParty(m.stores, { orgId: ORG, object: "account", streamId: entry!.streamId, now, values, source: { kind: "user", userId: "u1" } });
+  await say(2500, { domain: null });
+  assert.deepEqual(await fill({ now: 2600 }), { filled: [], left: false }, "its website was removed");
+  await say(2700, { domain: "https://www.quiet.example/about" });
+  await say(3000, { ownerId: null });
+  const owners: unknown[] = [];
+  await fill({ now: 4000, may: (_field, owner) => { owners.push(owner); return false; } });
+  assert.deepEqual(owners, [null], "an owner someone cleared is nobody, not the one the row was read with");
 });

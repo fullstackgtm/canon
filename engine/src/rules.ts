@@ -214,7 +214,7 @@ function dealFinding(deal: CanonicalDeal, ruleId: string, title: string): AuditF
   };
 }
 
-function staleDays(deal: CanonicalDeal, today: string) {
+function staleDays(deal: DealTiming, today: string) {
   const reference = deal.lastActivityAt ?? deal.lastSyncAt ?? deal.closeDate;
   if (!reference) return 0;
   return Math.max(0, daysBetween(reference, today));
@@ -229,6 +229,30 @@ function daysBetween(start: string, end: string) {
 
 function compareDate(left: string, right: string) {
   return Date.parse(left) - Date.parse(right);
+}
+
+/** What the date and activity rules ask of an open deal. The weekly deal review (convex/lib/dealReview.ts) asks the same. */
+export type DealTiming = Pick<CanonicalDeal, "closeDate" | "lastActivityAt" | "lastSyncAt">;
+
+export function closeDatePassed(deal: DealTiming, today: string): boolean {
+  return Boolean(deal.closeDate) && compareDate(deal.closeDate!, today) < 0;
+}
+
+/** Days without activity, once they are more than the policy's stale window; else null. */
+export function staleFor(deal: DealTiming, policy: GtmPolicy): number | null {
+  const days = staleDays(deal, policy.today);
+  return days > policy.staleDealDays ? days : null;
+}
+
+export const closingSoonWindow = (policy: GtmPolicy) => ({ windowDays: policy.closingSoonDays ?? 14, idleDays: policy.closingSoonIdleDays ?? 7 });
+
+/** Days to a close date inside the closing-soon window, and days idle past what that window allows; else null. */
+export function closingSoonIdle(deal: DealTiming, policy: GtmPolicy): { daysToClose: number; idle: number } | null {
+  if (!deal.closeDate) return null;
+  const { windowDays, idleDays } = closingSoonWindow(policy);
+  const daysToClose = daysBetween(policy.today, deal.closeDate);
+  const idle = staleDays(deal, policy.today);
+  return daysToClose < 0 || daysToClose > windowDays || idle <= idleDays ? null : { daysToClose, idle };
 }
 
 function riskForStaleness(days: number, policy: GtmPolicy): RiskLevel {
@@ -358,8 +382,7 @@ export const pastCloseDateRule: GtmAuditRule = {
     const findings: AuditFinding[] = [];
     const operations = [];
     for (const deal of snapshot.deals) {
-      if (!isOpen(deal) || !deal.closeDate) continue;
-      if (compareDate(deal.closeDate, policy.today) >= 0) continue;
+      if (!isOpen(deal) || !closeDatePassed(deal, policy.today)) continue;
       findings.push(dealFinding(deal, "past-close-date", "Open deal has a past close date"));
       operations.push({
         id: patchOperationId("past-close-date", deal.id),
@@ -396,8 +419,8 @@ export const staleDealRule: GtmAuditRule = {
     const operations = [];
     for (const deal of snapshot.deals) {
       if (!isOpen(deal)) continue;
-      const days = staleDays(deal, policy.today);
-      if (days <= policy.staleDealDays) continue;
+      const days = staleFor(deal, policy);
+      if (days === null) continue;
       findings.push({
         id: auditFindingId("stale-deal", deal.id),
         objectType: "deal",
@@ -694,16 +717,13 @@ export const closingSoonInactiveRule: GtmAuditRule = {
     "Flags open deals inside the closing-soon window whose last activity is older than the idle threshold.",
   category: "forecast",
   evaluate: ({ snapshot, policy }) => {
-    const windowDays = policy.closingSoonDays ?? 14;
-    const idleDays = policy.closingSoonIdleDays ?? 7;
+    const { windowDays, idleDays } = closingSoonWindow(policy);
     const findings: AuditFinding[] = [];
     const operations = [];
     for (const deal of snapshot.deals) {
-      if (!isOpen(deal) || !deal.closeDate) continue;
-      const daysToClose = daysBetween(policy.today, deal.closeDate);
-      if (daysToClose < 0 || daysToClose > windowDays) continue;
-      const idle = staleDays(deal, policy.today);
-      if (idle <= idleDays) continue;
+      const soon = isOpen(deal) ? closingSoonIdle(deal, policy) : null;
+      if (!soon) continue;
+      const { daysToClose, idle } = soon;
       findings.push({
         id: auditFindingId("closing-soon-inactive", deal.id),
         objectType: "deal",

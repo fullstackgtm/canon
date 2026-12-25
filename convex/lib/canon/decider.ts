@@ -11,7 +11,8 @@ import type { EntryActor, EntrySource } from "../objects/fold.ts";
 
 export const deciderValidator = v.union(
   v.object({ kind: v.literal("user"), userId: v.string() }),
-  v.object({ kind: v.literal("rule"), rule: v.literal("auto_accept+jev") }),
+  // `free_company_data`: a blank filled from the shared company index (convex/companyFill.ts).
+  v.object({ kind: v.literal("rule"), rule: v.union(v.literal("auto_accept+jev"), v.literal("free_company_data")) }),
   v.object({ kind: v.literal("grant"), grantId: v.string() }),
 );
 export type Decider = Infer<typeof deciderValidator>;
@@ -34,6 +35,7 @@ export function deciderOf(f: { decider?: Decider; decidedBy?: string }): FactDec
   if (raw?.startsWith("user:")) return { kind: "user", userId: raw.slice("user:".length) };
   if (raw?.startsWith("grant:")) return { kind: "grant", grantId: raw.slice("grant:".length) };
   if (raw === "rule:auto_accept+jev") return { kind: "rule", rule: "auto_accept+jev" };
+  if (raw === "rule:free_company_data") return { kind: "rule", rule: "free_company_data" };
   return { kind: "unrecorded", legacy: raw ?? null };
 }
 

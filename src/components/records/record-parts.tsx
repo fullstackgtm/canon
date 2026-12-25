@@ -186,6 +186,7 @@ export function History({ streamId, fields, team, onUndone, scoped = false, refr
   const who = (e: HistoryEntry) => (ruleOf(e) ? `Rule "${rules?.find((r) => r.id === ruleOf(e))?.name ?? "deleted rule"}"${e.actor.kind === "user" ? `, as ${team?.find((u) => u._id === e.actor.id)?.name ?? "its creator"}` : ""}`
     : e.actor.kind === "user" ? `${team?.find((u) => u._id === e.actor.id)?.name ?? "A teammate"}${e.via ? `, through ${e.via.name}` : ""}${HIERARCHY_EDIT.test(e.source.ref) ? ", approved in Account hierarchy" : ""}`
     : e.source.ref.startsWith("canon:merge:") ? "Canon"
+    : e.source.ref.startsWith("people-data-labs:") ? "Canon, from its free company data"
     : e.actor.kind === "rule" ? "An auto-accept rule"
     : e.source.ref.startsWith("grant:") ? "An agent's standing grant" : e.source.kind);
   return (

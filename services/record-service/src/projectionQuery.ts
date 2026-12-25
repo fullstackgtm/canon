@@ -16,6 +16,7 @@ import {
   registerListRow, SEARCH_DETAIL, CLOSED_DEAL_STAGES, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
   type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse,
 } from "./core/objects/listSpec.ts";
+import { byRank, compileTextSearch, linksHidden, TARGET_TITLE, TEXT_AT, TEXT_OBJECTS, TEXT_TARGETS, textFields, textHits, wordPattern, wordProbe, type TextEntry, type TextRecord, type TextSearchRequest, type TextSearchResponse, type TextTarget } from "./core/objects/textSearch.ts";
 import { ASSOCIATION_OBJECT, resolveObjectDef, STANDARD_OBJECTS, type ResolvedObjectDef } from "./core/objects/registry.ts";
 import { computedColumns } from "./computed.ts";
 import { ACTIVITY_TYPES, activityReportDef } from "./core/objects/reportSpec.ts";
@@ -518,5 +519,110 @@ export async function searchProjected(w: Workspace | null, req: SearchRequest): 
       }), SEARCH_DETAIL.contact);
     }
     return { hits: rankSearchHits(hits, s), projectedThrough: through };
+  });
+}
+
+/**
+ * The words of a deal's notes and of logged notes, calls, meetings and tasks (core/objects/textSearch.ts), each as the
+ * record to open. One snapshot reads the entries inside their scopes, then names the records they are about that the
+ * caller sees: accounts and people from the register, deals and leads from their projections.
+ */
+export async function searchText(w: Workspace | null, req: TextSearchRequest): Promise<TextSearchResponse> {
+  let s: ReturnType<typeof compileTextSearch>;
+  try {
+    s = compileTextSearch(req);
+  } catch (e) {
+    if (e instanceof ListRequestError) throw new HttpError(400, e.message);
+    throw e;
+  }
+  if (!w) return { hits: [], projectedThrough: emptyThrough() };
+  return w.snapshot(async (c) => {
+    const through = await throughOf(c);
+    if (!s.words.length) return { hits: [], projectedThrough: through };
+    const builds = await buildsOf(c);
+    /** A projected object's column by apiName, or null when its table has none or the caller may not read it. */
+    const column = (object: string, field: string) => {
+      const f = s.hides(object, field) ? undefined : builds.get(object)?.def.byApiName.get(field);
+      return f ? ident(fieldColumn(f.fieldId)) : null;
+    };
+    /** An object's visibility scope as an AND clause; one that names a column the object has not finds nothing. */
+    const scoped = (sql: Sql, object: string, ownerCol: string | undefined) => {
+      const scope = s.scopes[object];
+      if (!scope) return "";
+      const col = scope.field === "id" ? "id" : ownerCol;
+      return col ? ` AND ${ownerSql(sql, `nullif(${col}, '')`, scope)}` : " AND FALSE";
+    };
+    const projectedScope = (sql: Sql, object: string) => {
+      const owner = builds.get(object)?.def.byApiName.get(s.scopes[object]?.field ?? "");
+      return scoped(sql, object, owner && ident(fieldColumn(owner.fieldId)));
+    };
+    /** The live records of `object` the caller sees: accounts and people from the register, the rest from their projections. */
+    const seen = (sql: Sql, object: string, columns: string) => (isRegisterObject(object)
+      ? `SELECT ${columns} FROM ${object}s WHERE "deletedAt" IS NULL${scoped(sql, object, `"ownerId"`)}`
+      : `SELECT ${columns} FROM ${ident(viewName(object))} WHERE status = 'active'${projectedScope(sql, object)}`);
+    // Everything an activity can be about: the four it opens, and the workspace's own objects still in use.
+    const targets = ["account", "contact", ...[...builds.keys()].filter((o) => o === "deal" || o === "lead" || (o !== ASSOCIATION_OBJECT && !(o in STANDARD_OBJECTS) && builds.get(o)!.def.archivedAt === undefined))];
+    const edges = builds.has(ASSOCIATION_OBJECT) ? `SELECT ${ident(fieldColumn("fromId"))} AS "fromId", ${ident(fieldColumn("toId"))} AS "toId" FROM ${ident(viewName(ASSOCIATION_OBJECT))} WHERE status = 'active' AND ${ident(fieldColumn("association"))} = 'activity_target'` : null;
+    const entries: TextEntry[] = [];
+    for (const object of TEXT_OBJECTS) {
+      const def = builds.get(object)?.def;
+      const fields = def ? textFields(def, s) : [];
+      if (!fields.length) continue;
+      // An entry of an object not asked for has to open a record of one that is, by a link the caller may read; that is decided before the limit too.
+      const opens = !s.objects || s.objects.includes(object) ? null : TEXT_TARGETS.flatMap(([t, field]) => (s.objects!.includes(t) && targets.includes(t) && !(field && s.hides(object, field)) && !s.hides(t, TARGET_TITLE[t]) ? [t] : []));
+      if (opens && (object === "deal" || !opens.length)) continue;
+      const sql = new Sql();
+      const words = s.words.map((word) => `contains(lower(words), ${sql.param(wordProbe(word))}) AND regexp_matches(words, ${sql.param(wordPattern(word))}, 'i')`).join(" AND ");
+      const at = object === "deal" ? "updated_at" : (TEXT_AT[object] && column(object, TEXT_AT[object]) && `coalesce(${column(object, TEXT_AT[object])}, created_at)`) || "created_at";
+      const links = object === "deal" ? { companyId: column(object, "companyId") } : Object.fromEntries(TEXT_TARGETS.flatMap(([, field]) => (field ? [[field, column(object, field)]] : [])));
+      // An activity about records the caller sees none of is left out before the limit, so it changes neither the hits nor how many there are.
+      const lookups = TEXT_TARGETS.flatMap(([, field]) => (field && def!.byApiName.has(field) ? [`nullif(${ident(fieldColumn(def!.byApiName.get(field)!.fieldId))}, '')`] : []));
+      const about = [...lookups.map((col) => `SELECT id AS entry, ${col} AS target FROM found WHERE ${col} IS NOT NULL`), ...(edges ? [`SELECT "fromId", "toId" FROM (${edges}) WHERE "fromId" IN (SELECT id FROM found)`] : [])];
+      // What a hidden link holds must not change the answer, so then only a record seen by a readable link admits the entry.
+      const strict = opens !== null || linksHidden(object, s);
+      const readable = opens ?? targets.filter((t) => { const field = TEXT_TARGETS.find(([o]) => o === t)?.[1]; return !field || !s.hides(object, field); });
+      if (object !== "deal" && strict && (!about.length || !readable.length)) continue;
+      const admitted = object === "deal" || !about.length ? "" : `
+        WHERE ${strict ? "" : "id NOT IN (SELECT entry FROM about) OR "}id IN (SELECT entry FROM about WHERE target IN (${readable.map((t) => seen(sql, t, "id")).join(" UNION ALL ")}))`;
+      const found = await all(c, `WITH found AS MATERIALIZED (
+          SELECT * FROM (SELECT *, ${at} AS happened, concat_ws(chr(10), ${fields.map((f) => ident(fieldColumn(f.fieldId))).join(", ")}) AS words FROM ${ident(viewName(object))} WHERE status = 'active'${projectedScope(sql, object)})
+          WHERE ${words})${admitted ? `, about AS MATERIALIZED (${about.join(" UNION ALL ")})` : ""}
+        SELECT id, title, updated_at, happened, ${fields.map((f, i) => `${ident(fieldColumn(f.fieldId))} AS text${i}`).join(", ")}${Object.entries(links).map(([field, col]) => `, ${col ?? "CAST(NULL AS VARCHAR)"} AS ${ident(field)}`).join("")}
+        FROM found${admitted} ORDER BY contains(lower(words), ${sql.param(s.phrase)}) DESC, happened DESC, id LIMIT ${s.limit}`, sql.params);
+      for (const r of found) {
+        const link = (field: string) => (r[field] ? [String(r[field])] : []);
+        entries.push({
+          object, id: String(r.id), title: String(r.title), updatedAt: Number(r.updated_at), at: Number(r.happened),
+          texts: fields.flatMap((f, i) => (r[`text${i}`] ? [{ field: f.apiName, text: String(r[`text${i}`]) }] : [])),
+          refs: object === "deal" ? { deal: [String(r.id)] } : Object.fromEntries(TEXT_TARGETS.map(([target, field]) => [target, field ? link(field) : []])),
+          companyId: link("companyId")[0] ?? null,
+        });
+      }
+    }
+    const top = entries.sort(byRank(s)).slice(0, s.limit);
+    const activities = top.filter((e) => e.object !== "deal");
+    if (activities.length && edges) {
+      const sql = new Sql();
+      const links = await all(c, `${edges} AND ${ident(fieldColumn("fromId"))} IN (${activities.map((e) => sql.param(e.id)).join(", ")}) ORDER BY created_at, id`, sql.params);
+      for (const e of activities) {
+        const to = links.filter((x) => x.fromId === e.id).map((x) => String(x.toId));
+        // An edge repeats a lookup, so a hidden lookup hides it too.
+        for (const [target, field] of TEXT_TARGETS) if (!field || !s.hides(e.object, field)) e.refs[target] = [...(e.refs[target] ?? []), ...to];
+      }
+    }
+    const records: Record<TextTarget, Map<string, TextRecord>> = { deal: new Map(), contact: new Map(), account: new Map(), lead: new Map() };
+    const name = async (object: TextTarget, ids: readonly (string | null | undefined)[]) => {
+      const wanted = [...new Set(ids.filter((id): id is string => Boolean(id)))];
+      if (!wanted.length || s.hides(object, TARGET_TITLE[object]) || !targets.includes(object)) return;
+      const sql = new Sql();
+      const company = object === "contact" && !s.hides("contact", "accountId") ? `"accountId"` : object === "deal" ? column("deal", "companyId") : null;
+      const title = isRegisterObject(object) ? `${object === "account" ? "name" : `"fullName"`} AS title, "updatedAt" AS updated_at` : "title, updated_at";
+      for (const r of await all(c, `${seen(sql, object, `id, ${title}, ${company ?? "NULL"} AS company`)} AND id IN (${wanted.map((id) => sql.param(id)).join(", ")})`, sql.params)) {
+        records[object].set(String(r.id), { title: String(r.title), updatedAt: Number(r.updated_at), companyId: r.company ? String(r.company) : null });
+      }
+    };
+    for (const [target] of TEXT_TARGETS) if (target !== "account") await name(target, top.flatMap((e) => e.refs[target] ?? []));
+    await name("account", [...top.flatMap((e) => [...(e.refs.account ?? []), e.companyId]), ...[...records.deal.values(), ...records.contact.values()].map((r) => r.companyId)]);
+    return { hits: textHits(top, records, s), projectedThrough: through };
   });
 }

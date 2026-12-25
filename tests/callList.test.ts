@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { accessOf, type ObjectRule } from "../convex/lib/access.ts";
 import { asksForCall, rankCalls, type CallFacts } from "../convex/lib/callList.ts";
+import { stageUndo } from "../convex/lib/dealReview.ts";
+import { withStageOutcome } from "../convex/lib/pipelines.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
@@ -58,8 +60,8 @@ async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
   const { M, runQuery } = await load(options);
   return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
 }
-async function load({ rules = [], doNotCall = [], calls = [], meetings = [], deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
+async function load({ rules = [], doNotCall = [], calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -68,32 +70,36 @@ async function load({ rules = [], doNotCall = [], calls = [], meetings = [], dea
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
     ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(-people));
   const rows: Record<string, Array<{ id: string; values: Values }>> = {
-    deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", values: { isClosed: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
+    deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", createdAt: 1, values: { isClosed: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
     call: calls.map((values, i) => ({ id: `call${i}`, title: "", status: "active", values })),
+    task: tasks.map((values, i) => ({ id: `task${i}`, title: "", status: "active", values })),
     meeting: meetings.map((values, i) => ({ id: `meeting${i}`, title: "", status: "active", createdAt: 1, values })),
   };
   // One link field answers, as the service's filter does.
   const page = (object: string, filter: ReadonlyArray<{ field: string; op: string; value?: unknown }> = []) => {
     const link = filter.find((f) => f.op === "in");
     const start = object === "meeting" && filter.find((f) => f.field === "startAt");
-    const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(r.values[link.field])));
+    const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(r.values[link.field]))
+      && filter.every((f) => f.field !== "ownerId" || r.values.ownerId === f.value));
     return { rows: kept, total: kept.length, nextCursor: null, projectedThrough: {} };
   };
   const fake = createFakeRecordClient({ store });
-  const access = accessOf({ userId: "u", role: "rep", rules });
+  const access = accessOf({ userId: "u", role, rules });
   const client = scopedRecordClient({
     ...fake,
     listObjects: async (_ws, object, req) => (object === "deal" && req.filter?.some((f) => f.op === "empty") ? page("none") : page(object, req.filter)) as never,
     listBatch: async (_ws, queries) => queries.map((q) => page(q.object, q.body.filter)) as never,
   }, [access], async () => null);
-  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts"], {
+  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
-    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), callerClient: () => client }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client }),
   });
-  const db = memoryDb({ dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })) });
+  const db = memoryDb({ dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })) });
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
+    if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
+    if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     return name.endsWith("forPeople") ? [] : name.endsWith("noteTimes") ? {} : null;
   };
   return { M, runQuery };
@@ -199,4 +205,58 @@ test("a call to a colleague is not said to be with the person shown", async () =
     const onDeal = await home({ calls: [{ contactId: "elsewhere", dealId: "small", callAt: Date.now(), outcome }] });
     assert.equal(onDeal.rows.find((r) => r.id === "small")![said]?.onDeal, true, outcome);
   }
+});
+
+/** The weekly review of these deals, all added long ago, as `[id, reasons]`. */
+async function review(options: Parameters<typeof load>[0], owner?: string) {
+  const { M, runQuery } = await load(options);
+  const out = JSON.parse(JSON.stringify(await M["dealReview.ts"].list.handler({ runQuery }, { today: TODAY, ...(owner && { owner }) })));
+  return out && { ...out, rows: out.rows.map((r: { id: string; reasons: string[] }) => [r.id, r.reasons]) };
+}
+
+test("the weekly review calls no deal forgotten that has something planned, and says so of one whose plan is for another deal", async () => {
+  const deals = ["late", "task", "met", "elsewhere", "spoken", "quiet"].map((id) => ({ id, companyId: "birch", closeDate: id === "late" ? "2026-12-01" : "2027-06-01" }));
+  const forgotten = ["stale-deal", "nothing-planned"];
+  const out = await review({
+    deals: deals.map((d) => ({ ...d, companyId: undefined })),
+    tasks: [{ dealId: "late", dueDate: "2026-12-30" }, { dealId: "task", dueDate: TODAY }, { dealId: "quiet", dueDate: "2026-12-01" }],
+    meetings: [{ dealId: "met", startAt: Date.now() + DAY, outcome: "scheduled" }], calls: [{ dealId: "spoken", callAt: NOW - 2 * DAY, outcome: "connected" }],
+  });
+  assert.deepEqual(out.rows, [["late", ["past-close-date"]], ["elsewhere", forgotten], ["quiet", forgotten]]);
+  // At one company, a plan that names a deal is that deal's alone; one that names none counts for each.
+  const shared = async (dealId?: string) => (await review({ deals: deals.slice(1, 3), tasks: [{ accountId: "birch", dealId, dueDate: "2026-12-30" }] })).rows.map(([id]: [string]) => id);
+  assert.deepEqual([await shared("task"), await shared()], [["met"], []]);
+});
+
+test("the weekly review tells a member only what their role shows, about their own deals", async () => {
+  const deals = [{ id: "mine", closeDate: "2026-12-01" }, { id: "theirs", ownerId: "peer", closeDate: "2026-12-01" }];
+  const both = ["past-close-date", "stale-deal", "nothing-planned"];
+  // Asking for someone else's gets a rep their own.
+  for (const owner of [undefined, "everyone", "peer"]) assert.deepEqual((await review({ deals }, owner)).rows, [["mine", both]]);
+  assert.deepEqual((await review({ deals, role: "manager" }, "peer")).rows, [["theirs", both]]);
+  const hide = (object: string, apiName: string): ObjectRule[] => [{ object, fields: [{ apiName, level: "hidden" }] }];
+  assert.deepEqual((await review({ deals, rules: hide("deal", "closeDate") })).rows, [["mine", both.slice(1)]]);
+  for (const rules of [[{ object: "call", read: false }], [{ object: "meeting", read: false }], [{ object: "contact", read: false }], hide("task", "dueDate")]) {
+    const out = await review({ deals, rules });
+    assert.deepEqual([out.rows, out.activity], [[["mine", ["past-close-date"]]], "none"], JSON.stringify(rules));
+  }
+  for (const rules of [[{ object: "deal", read: false }], hide("deal", "isClosed"), hide("deal", "ownerId")]) assert.equal(await review({ deals, rules }), null);
+});
+
+test("a deal that is still fine stays off the weekly review until its day", async () => {
+  const deals = [{ id: "big", closeDate: "2026-12-01" }];
+  const until = async (day: string) => { const out = await review({ deals, putOff: [{ dealId: "big", until: day }] }); return [out.rows.length, out.putOff]; };
+  assert.deepEqual([await until("2026-12-25"), await until(TODAY)], [[0, 1], [1, 0]]);
+});
+
+test("undoing a close in the weekly review opens the deal again, and is not offered where the save would be refused", () => {
+  const stage = (value: string, forecastCategory: string, active = true) => ({ value, label: value, probability: 0, forecastCategory, active });
+  const pipelines = [{ id: null, stages: [stage("open", "pipeline"), stage("retired", "pipeline", false), stage("lost", "closed_lost")] }] as unknown as Parameters<typeof withStageOutcome>[0];
+  const closed = withStageOutcome(pipelines, { stage: "lost" });
+  const undo = (was: string | null, locked: string[] = []) => stageUndo({ stage: was, forecastCategory: "commit", probability: 0.8 }, pipelines, (f) => !locked.includes(f));
+  const after = (saved: ReturnType<typeof undo>) => { const r = { ...closed, ...withStageOutcome(pipelines, saved!) }; return [r.stage, r.forecastCategory, r.isClosed]; };
+  assert.deepEqual([after(undo("open")), after(undo(null))], [["open", "commit", false], [null, "commit", false]]);
+  // A role that can't set the forecast sends only the stage, which says it.
+  assert.deepEqual(undo("open", ["forecastCategory", "probability"]), { stage: "open" });
+  for (const refused of [undo("retired"), undo("unknown"), undo(null, ["forecastCategory"])]) assert.equal(refused, null);
 });

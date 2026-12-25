@@ -20,6 +20,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { RecordLink, useRecordDraft } from "./record-context";
 import { btn } from "./record-parts";
+import { FoundActivity, useFoundEntry } from "./found-entry";
 import { RecordSummary } from "./record-summary";
 import type { SectionOf } from "./page-sections";
 import type { TeamMember } from "./fields";
@@ -64,11 +65,12 @@ function EmailDraft({ id, email, accounts, disabled, label, draftKey }: {
 }
 
 function ActivityEntry({ item }: { item: ActivityItem }) {
+  const { entry } = useFoundEntry();
   if (item.kind === "email") return <span className="font-medium">{item.event.subject || "(No subject)"}</span>;
   if (item.kind === "module") return <Link href={item.source.href} className="record-link font-medium hover:underline">{item.subject}</Link>;
   const label = ACTIVITY_LABELS[item.kind];
-  const title = item.kind === "note" ? item.body : item.kind === "meeting" ? item.title : item.subject;
-  return <RecordLink object={item.kind} id={item.id} className="line-clamp-3 record-link font-medium hover:underline">{title || label}</RecordLink>;
+  const title = item.kind === "note" ? entry === item.id ? label : item.body : item.kind === "meeting" ? item.title : item.subject;
+  return <FoundActivity id={item.id} kind={item.kind}><RecordLink object={item.kind} id={item.id} className="line-clamp-3 record-link font-medium hover:underline">{title || label}</RecordLink></FoundActivity>;
 }
 
 function activityDetail(item: ActivityItem): string | null {
@@ -90,8 +92,10 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
   section: SectionOf<"activity">; context: Context; draftKey: string;
 }) {
   const { composer, filter: initialFilter = {}, group = "none", limit = 10 } = section.props;
-  const [filter, setFilter] = useState(initialFilter);
-  const [visible, setVisible] = useState(limit);
+  const { entry } = useFoundEntry();
+  // The page's own filter could leave out the entry search opened it for.
+  const [filter, setFilter] = useState(entry ? {} : initialFilter);
+  const [paged, setVisible] = useState(limit);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -116,6 +120,7 @@ export function RecordActivity({ object, id, companyId, email, team, section, co
   const kinds = [...new Set([...activityComposerKinds(kind), ...items.map(activityKind), ...(filter.kinds ?? [])])].sort();
   const groups = activityTimeline(items, filter, group, now, me?._id);
   const count = groups.reduce((sum, { rows }) => sum + rows.length, 0);
+  const visible = Math.max(paged, groups.flatMap(({ rows }) => rows).findIndex(({ item }) => "id" in item && item.id === entry) + 1);
   const page = [];
   let remaining = visible;
   for (const { label, rows } of groups) {

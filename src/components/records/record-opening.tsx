@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useQuery } from "convex/react";
 import { ArrowLeft } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { LoadingCards } from "@/components/dashboard";
 import { useViewerSession } from "@/components/shell/viewer-session";
-import { openedName } from "./opened-record";
+import { openedName, refuseOpened } from "./opened-record";
 import { recordListOf } from "./record-target";
 import type { InDialog } from "./record-parts";
 
@@ -33,6 +34,18 @@ export function RecordOpening({ object, id, inDialog }: { object: string; id: st
         </div>
       </div>
       <LoadingCards />
+    </div>
+  );
+}
+
+/** What a record's page shows once the server has said there is none this person may read. Its clicked name is not used again. */
+export function RecordMissing({ object, id }: { object: string; id: string }) {
+  const session = useViewerSession();
+  useEffect(() => refuseOpened(session, object, id), [session, object, id]);
+  return (
+    <div className="p-4 sm:p-8">
+      <p className="record-value text-muted-foreground">This record doesn&apos;t exist in this workspace.</p>
+      <Link href={recordListOf(object, "").href} className="mt-4 inline-block record-value underline">Back to the list</Link>
     </div>
   );
 }

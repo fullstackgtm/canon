@@ -99,6 +99,10 @@ export function whereFor(f: AccountFilter = {}): { sql: string; params: Params }
   if (f.icpId) (parts.push(`list_contains(coalesce(icpIds, []::VARCHAR[]), $icp)`), (params.icp = f.icpId));
   for (const [slug, values] of Object.entries(f.custom ?? {})) parts.push(`${fieldSql(slug)} IN (${values.map((v) => lit(v === NONE ? v : v.toLowerCase())).join(",")})`);
   for (const c of f.criteria ?? []) parts.push(...accountSql(c, ""));
+  if (f.blank) {
+    parts.push(`(${f.blank.any.map((col) => (col === "employees" ? `employees IS NULL` : `coalesce(trim(${col}), '') = ''`)).join(" OR ")})`, `updatedAt >= $blankSince`, `id > $blankAfter`);
+    Object.assign(params, { blankSince: f.blank.since, blankAfter: f.blank.afterId });
+  }
   return { sql: parts.length ? `WHERE ${parts.join(" AND ")}` : "", params };
 }
 

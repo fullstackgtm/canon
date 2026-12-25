@@ -2,8 +2,9 @@
 
 import { IntegrationGate } from "@/components/integration-gate";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RecordLink, useRecordDraft, useRecordsSaved } from "@/components/records/record-context";
+import { FoundActivity, Marked, useFoundEntry } from "@/components/records/found-entry";
 import { waitForList } from "@/components/records/list-operations";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -95,7 +96,7 @@ const clip = (quote: string) => (quote.length > 240 ? `${quote.slice(0, 240)}…
 const day = (at: number) => new Date(at).toLocaleDateString();
 
 const PAGE = 50;
-const shown = (value: string | number | null) => (value === null || value === "" ? "∅" : String(value));
+const shown = (value: string | number | null) => ((value ?? "") === "" ? "∅" : String(value));
 
 const LINKEDIN_LABEL: Record<Exclude<LinkedinEvent["kind"], "message">, string> = {
   invite_sent: "LinkedIn invite sent", invite_accepted: "LinkedIn invite accepted", message_sent: "LinkedIn message sent", reply_received: "LinkedIn reply received",
@@ -153,7 +154,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
         <>
           <span className="font-mono text-xs">{item.field}</span>{" "}
           <span className="text-muted-foreground line-through">{shown(item.from)}</span> → <span>{shown(item.to)}</span>
-          <div className="text-xs text-muted-foreground">{userName(item.actorId)}{item.source ? ` · ${item.source}` : ""}</div>
+          <div className="text-xs text-muted-foreground">{item.source === `ledger:${item.actorId}` ? (item.actorId === "enrichment" ? "Company data lookup" : item.actorId) : `${userName(item.actorId)}${item.source ? ` · ${item.source}` : ""}`}</div>
         </>
       );
     case "signal_started":
@@ -213,7 +214,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       );
     }
     case "note":
-      return <ActivityLine item={item} title={clip(item.body)} detail="note" userName={userName} />;
+      return <NoteLine item={item} userName={userName} />;
     case "task":
       return <ActivityLine item={item} title={item.subject} detail={["task", item.dueDate && `due ${item.dueDate}`, item.status && optionLabel("task", "status", item.status)].filter(Boolean).join(" · ")} userName={userName} />;
     case "call":
@@ -229,14 +230,22 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
   }
 }
 
+/** A note's line is its text, unless search opened the page for it: then all of it follows (FoundActivity). */
+function NoteLine({ item, userName }: { item: Extract<Activity, { kind: "note" }>; userName: (id: string) => string }) {
+  const { entry } = useFoundEntry();
+  return entry === item.id ? <ActivityLine item={item} title="Note" detail="" userName={userName} /> : <ActivityLine item={item} title={clip(item.body)} detail="note" userName={userName} />;
+}
+
 /** The record whose timeline is shown, so an activity can name the other records it was about. */
 const TimelineRecord = createContext("");
 
 
-function ActivityLine({ item, title, detail, userName }: { item: Activity; title: string; detail: string; userName: (id: string) => string }) {
+function ActivityLine({ item, title: plain, detail, userName }: { item: Activity; title: string; detail: string; userName: (id: string) => string }) {
+  const { entry, words } = useFoundEntry();
+  const title = entry === item.id ? <Marked text={plain} q={words} /> : plain;
   const here = useContext(TimelineRecord);
   const elsewhere = (item.targets ?? []).filter((t) => t.id !== here);
-  return (
+  const line = (
     <>
       {item.kind === "module" ? (safeInternalPath(item.source.href) ? <Link href={item.source.href} className="font-medium hover:underline">{title}</Link> : <span className="font-medium">{title}</span>) : <RecordLink object={item.kind} id={item.id} className="font-medium hover:underline">{title}</RecordLink>}
       <span className="ml-2 text-xs text-muted-foreground">{detail}</span>
@@ -251,6 +260,7 @@ function ActivityLine({ item, title, detail, userName }: { item: Activity; title
       {item.ownerId && <div className="text-xs text-muted-foreground">{userName(item.ownerId)}</div>}
     </>
   );
+  return item.kind === "module" ? line : <FoundActivity id={item.id} kind={item.kind}>{line}</FoundActivity>;
 }
 
 const CATCH_UP_MS = 10_000;
@@ -258,25 +268,33 @@ const CATCH_UP_MS = 10_000;
 /** A record's activities. After an activity is saved anywhere on the page, re-read until the projection shows it, or show what there is after CATCH_UP_MS. */
 export function useActivities({ object, id }: { object: string; id: string }) {
   const session = useViewerSession();
+  // An entry search opened the page for is read however old it is.
+  const { entry } = useFoundEntry();
   const [activities, setActivities] = useState<Activity[] | undefined>(undefined);
   const [moduleActivityUnavailable, setModuleActivityUnavailable] = useState(false);
+  // What the page asks for now: an answer to an earlier question, which may arrive later, is dropped.
+  const asked = useRef({});
   const refresh = useCallback(async (saves?: readonly Save[]) => {
+    const question = asked.current;
     await session.run(async (client) => {
       const started = Date.now();
       for (;;) {
-        const page = await client.action(api.activityTargets.forRecord, { object, id });
+        const page = await client.action(api.activityTargets.forRecord, { object, id, ...(entry && !entry.startsWith("field:") ? { entry } : {}) });
         if (!saves?.length || projectedPast(page.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return page;
         await waitForList(client, 500);
       }
     }, (page) => {
+      if (asked.current !== question) return;
       setModuleActivityUnavailable(page.moduleActivityUnavailable ?? false);
       setActivities(page.activities);
     }, (cause) => {
+      if (asked.current !== question) return;
       setActivities([]);
       void viewerToast(session).error(getErrorMessage(cause));
     });
-  }, [session, object, id]);
+  }, [session, object, id, entry]);
   useEffect(() => {
+    asked.current = {};
     void refresh();
   }, [refresh]);
   // Every composer's save, and a task changed in its own dialog. Saves that name only other objects are skipped.
@@ -422,7 +440,9 @@ export function useCompanyPeople(companyId: string | null | undefined) {
 function TimelineSection({ here, items, loaded, userName, cadences, children, moduleActivityUnavailable, title = "Timeline" }: {
   here: string; items: readonly TimelineItem[]; loaded: boolean; userName: (id: string) => string; cadences: Readonly<Record<string, string>>; children?: ReactNode; title?: string; moduleActivityUnavailable?: boolean;
 }) {
-  const [limit, setLimit] = useState(PAGE);
+  const [paged, setLimit] = useState(PAGE);
+  const { entry } = useFoundEntry();
+  const limit = Math.max(paged, items.findIndex((item) => "id" in item && item.id === entry) + 1);
   return (
     <TimelineRecord.Provider value={here}>
     <section className="record-panel record-panel-pad">

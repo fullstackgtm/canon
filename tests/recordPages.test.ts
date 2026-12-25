@@ -28,6 +28,7 @@ runInNewContext(ts.transpileModule(readFileSync(new URL("../src/components/recor
   id === "@/components/shell/nav" ? nav :
   id === "../../../recipes/theme" ? theme :
   id === "../../../recipes" ? recipes :
+  id === "./found-entry" ? { useFoundEntry: () => ({ entry: null, words: "" }) } :
   id === "./shape/shape-mode" ? NO_SHAPE : require(id)) });
 
 /** The page drawn with each component as its name, a held section inside its holder, and the two columns as [ | ]. */

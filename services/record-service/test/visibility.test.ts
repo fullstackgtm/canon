@@ -79,3 +79,113 @@ describe("record visibility scopes", () => {
     assert.equal((await ctx.client.ws(w).post("accounts/list", { filter: { scope: { field: "name", owners: ["u"], unowned: false } } })).status, 400);
   });
 });
+
+describe("search by remembered words", () => {
+  const ledger = new FakeLedger();
+  let ctx: Awaited<ReturnType<typeof startApp>>;
+  let atlas: string, boreal: string, ada: string;
+  const w = "words";
+  const nudge = async () => assert.equal((await ctx.client.ws(w).post("projector/nudge", { wait: true })).status, 200);
+  const mine = { field: "ownerId", owners: ["u_avery"], unowned: false };
+  const find = async (q: string, more: Record<string, unknown> = {}) => {
+    const r = await ctx.client.ws(w).post("p/search-text", { q, ...more });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    return r.json.hits as Array<{ object: string; id: string; title: string; detail: { person: string | null; company: string | null }; match: { object: string; id: string; field: string; text: string; at: number } }>;
+  };
+  const entries = async (q: string, more?: Record<string, unknown>) => (await find(q, more)).map((h) => `${h.object}:${h.id} by ${h.match.id}`);
+  const target = (from: string, to: string, at: number) => ledger.set(w, "association", `${from}>${to}`, { fromId: from, toId: to, association: "activity_target" }, at);
+
+  before(async () => {
+    ctx = await startApp({ projector: { sourceUrl: await ledger.listen(), pollMs: 0 } });
+    const ws = ctx.client.ws(w);
+    await ws.post("provision");
+    [atlas, boreal] = (await ws.post("accounts/upsert", { records: [{ domain: "atlas.example", name: "Atlas" }, { domain: "boreal.example", name: "Boreal" }], source: "pdl", idempotencyKey: "a" })).json.ids;
+    [ada] = (await ws.post("contacts/upsert", { records: [{ accountId: atlas, fullName: "Ada Byron", email: "ada@atlas.example" }], source: "pdl", idempotencyKey: "c" })).json.ids;
+    await ws.post("records/edit", { object: "account", id: atlas, patch: { ownerId: "u_avery" }, actorId: "u", idempotencyKey: "e1" });
+    await ws.post("records/edit", { object: "account", id: boreal, patch: { ownerId: "u_jordan" }, actorId: "u", idempotencyKey: "e2" });
+    const deal = { currency: "USD", dealType: "new_business", isWon: false, isClosed: false, stage: "proposal", closeDate: "2026-11-01" };
+    ledger.set(w, "deal", "d_atlas", { ...deal, name: "Atlas renewal", ownerId: "u_avery", companyId: atlas, description: "She wants a call before Friday, then legal." }, 1000);
+    ledger.set(w, "deal", "d_boreal", { ...deal, name: "Boreal pilot", ownerId: "u_jordan", companyId: boreal, nextStep: "Friday: send the SSO answers before noon" }, 1001);
+    // By its lookup, by an edge alone, and about nothing.
+    ledger.set(w, "call", "c_ada", { subject: "Intro", notes: "Asked about SSO and SCIM.", callAt: 500, contactId: ada, accountId: atlas }, 2000);
+    ledger.set(w, "meeting", "m_boreal", { title: "Security review", notes: "They need SSO before they sign.", startAt: 900 }, 2001);
+    ledger.set(w, "note", "n_loose", { body: "Read up on sso vendors" }, 2002);
+    target("m_boreal", "d_boreal", 2003);
+    for (const to of [ada, atlas]) target("c_ada", to, 2004);
+    await nudge();
+  });
+  after(async () => { await ctx.app.shutdown(); await ledger.close(); });
+
+  it("opens the deal or person the words were about, with the words, who, which company and when", async () => {
+    // Words side by side come first; the other has both, apart.
+    assert.deepEqual(await entries("before friday"), ["deal:d_atlas by d_atlas", "deal:d_boreal by d_boreal"]);
+    const [call] = await find("SCIM");
+    assert.deepEqual([call.object, call.id, call.title, call.detail], ["contact", ada, "Ada Byron", { person: "Ada Byron", company: "Atlas" }]);
+    assert.deepEqual(call.match, { object: "call", id: "c_ada", field: "notes", text: "Asked about SSO and SCIM.", at: 500 });
+    const [meeting] = await find("need sso");
+    assert.deepEqual([meeting.object, meeting.id, meeting.detail.company, meeting.match.object], ["deal", "d_boreal", "Boreal", "meeting"]);
+    assert.deepEqual(await entries("riday"), [], "a word matches from its start");
+  });
+
+  it("neither shows nor counts what the caller may not read", async () => {
+    const all = await entries("sso");
+    assert.equal(all.length, 4);
+    // A note with no visibility rule of its own, about a deal outside the scope, stays out, and before the limit.
+    const scopes = { deal: mine, account: mine, contact: mine };
+    assert.deepEqual(await entries("sso", { scopes: { deal: mine, account: mine }, limit: 2 }), ["note:n_loose by n_loose", `contact:${ada} by c_ada`]);
+    assert.deepEqual(await entries("sso", { scopes }), ["note:n_loose by n_loose", `account:${atlas} by c_ada`], "a call about a person and company, only the company of which is seen, opens the company");
+    assert.deepEqual(await entries("sso", { hidden: { call: ["notes"], meeting: ["notes"], deal: ["nextStep"] } }), ["note:n_loose by n_loose"]);
+    assert.deepEqual((await find("scim", { hidden: { call: ["callAt"] } })).map((h) => h.match.at), [2000], "a hidden time is not told: the entry is dated by when it was logged");
+    assert.deepEqual((await find("scim", { hidden: { contact: ["accountId"], call: ["accountId"] } }))[0].detail, { person: "Ada Byron", company: null });
+  });
+
+  it("does not find what was said about an archived object's records, beside a deal the caller does not see", async () => {
+    const meta = { label: "Trial", pluralLabel: "Trials", icon: "box", titleField: "ownerId" };
+    ledger.extensions.set(w, { custom_trial: { registryVersion: 1, object: meta, customFields: [] } });
+    ledger.set(w, "custom_trial", "t_one", { ownerId: "u_avery" }, 2500);
+    ledger.set(w, "note", "n_trial", { body: "Bakeoff went well" }, 2501);
+    for (const to of ["t_one", "d_boreal"]) target("n_trial", to, 2502);
+    await nudge();
+    assert.deepEqual(await entries("bakeoff", { scopes: { deal: mine } }), ["note:n_trial by n_trial"]);
+    ledger.extensions.set(w, { custom_trial: { registryVersion: 2, object: { ...meta, archivedAt: 2600 }, customFields: [] } });
+    await nudge();
+    assert.deepEqual(await entries("bakeoff", { scopes: { deal: mine } }), []);
+    assert.deepEqual(await entries("bakeoff"), ["deal:d_boreal by n_trial"]);
+  });
+
+  it("answers the same whatever a hidden link holds", async () => {
+    ledger.set(w, "call", "c_link", { subject: "Zebra pricing" }, 2700);
+    const hidden = { hidden: { call: ["dealId"] }, scopes: { deal: mine } };
+    const answers = [];
+    for (const dealId of [null, "d_atlas", "d_boreal"]) {
+      ledger.set(w, "call", "c_link", { dealId }, 2701 + answers.length);
+      await nudge();
+      answers.push(await entries("zebra", hidden));
+    }
+    assert.deepEqual(answers, [[], [], []]);
+    ledger.set(w, "call", "c_link", { contactId: ada }, 2710);
+    await nudge();
+    assert.deepEqual(await entries("zebra", hidden), [`contact:${ada} by c_link`]);
+  });
+
+  it("keeps the objects asked for before the limit, and opens the one asked for", async () => {
+    assert.deepEqual(await entries("sso", { objects: ["contact"], limit: 1 }), [`contact:${ada} by c_ada`]);
+    assert.deepEqual(await entries("sso", { objects: ["account"], limit: 1 }), [`account:${atlas} by c_ada`]);
+    assert.deepEqual(await entries("sso", { objects: ["contact"], hidden: { call: ["contactId"] } }), [], "a hidden link is not told by what opens");
+    assert.deepEqual(await entries("sso", { objects: ["note"] }), ["note:n_loose by n_loose"]);
+  });
+
+  it("finds new and edited text, and stops finding edited and deleted text", async () => {
+    ledger.set(w, "note", "n_new", { body: "Budget sits with procurement", dealId: "d_atlas" }, 3000);
+    await nudge();
+    assert.deepEqual(await entries("procurement"), ["deal:d_atlas by n_new"]);
+    ledger.set(w, "note", "n_new", { body: "Budget sits with finance" }, 3001);
+    await nudge();
+    assert.deepEqual([await entries("procurement"), await entries("sits with finance")], [[], ["deal:d_atlas by n_new"]]);
+    ledger.append(w, "note", "n_new", { kind: "lifecycle", op: "delete" }, 3002);
+    ledger.append(w, "deal", "d_boreal", { kind: "lifecycle", op: "delete" }, 3003);
+    await nudge();
+    assert.deepEqual(await entries("sits with finance"), []);
+    assert.ok(!(await entries("sso")).some((e) => e.includes("boreal")), "neither the deleted deal nor what was said about it");
+  });
+});

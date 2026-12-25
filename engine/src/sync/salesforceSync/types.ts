@@ -36,6 +36,8 @@ export type OutboxChange = {
   id: string;
   op: string;
   fields: string[];
+  /** The fields this change left empty. */
+  blank?: string[];
   origin: string;
   at: number;
 };

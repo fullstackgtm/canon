@@ -5,23 +5,21 @@
  * plan.
  */
 import { ConvexError, v } from "convex/values";
-import { action, internalQuery, type ActionCtx } from "./_generated/server";
+import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { asListError, readStore } from "./objects";
-import { rowsById } from "./associations";
+import { companiesSeen, contactHistory, dialable, IDS_PER_READ, inBatches, latestOf, peopleOnDeals } from "./contactHistory";
 import { agentClientOf } from "./lib";
 import { callerClient, requireCaller } from "./records";
 import { asksForCall, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
-import { phoneHref, splitExtension } from "./lib/dialer/telnyx";
+import { splitExtension } from "./lib/dialer/telnyx";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
-import { meetingState } from "./lib/meetings";
 import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
-import { touchesFromLog, type Touch } from "./lib/plays/model";
-import type { ListBatchItem } from "./lib/recordClient";
+import type { Touch } from "./lib/plays/model";
 
 /** Rows whose people and history are read at once, best first by their own values. */
 const READ_AT_ONCE = 30;
@@ -29,25 +27,11 @@ const READ_AT_ONCE = 30;
 const READS = { deals: 7, people: 14 };
 /** Rows Home can show. */
 const LISTED = 10;
-/** People considered at a company whose deal names nobody, those with a number first. */
-const PEOPLE_PER_COMPANY = 10;
-/** Most records one read by id, or numbers one do-not-call check, takes. */
-const IDS_PER_READ = 100;
-/** People whose message history one query reads. */
-const LOGS_PER_QUERY = 10;
-/** An older message says nothing about today. */
-const HISTORY_DAYS = 365;
-const DAY = 86_400_000;
 /** Ledger entries read to find when a note was written, for a deal with no hot row. */
 const FOLD_CAP = 50;
 
-/** A call or meeting that ended so spoke with nobody: whoever it was for still waits. A call shows as a try; a meeting that did not happen as nothing. */
-const NOT_REACHED = new Set(["no_answer", "busy", "wrong_number", "no_show", "canceled", "rescheduled", "left_voicemail", "scheduled"]);
-
 const NOTE_FIELDS = ["nextStep", "description"] as const;
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
-/** A number a person can press to call: "N/A" in a phone column is not one. */
-const dialable = (phone: string | null) => phone !== null && phoneHref(phone) !== null;
 const num = (x: unknown) => (typeof x === "number" ? x : null);
 
 /** Who a call or message was with. `with`: someone else than the person shown, or their company. `onDeal`: only the deal is known. */
@@ -98,7 +82,7 @@ export const noteTimes = internalQuery({
 });
 
 /** The caller's rows and the unowned ones, else everyone's they see. */
-async function theirsFirst<R extends { rows: ListRow[]; total: number; projectedThrough: ProjectedThrough }>(list: (filter: ListFilter[]) => Promise<R>, userId: string, ownerHidden: boolean) {
+export async function theirsFirst<R extends { rows: ListRow[]; total: number; projectedThrough: ProjectedThrough }>(list: (filter: ListFilter[]) => Promise<R>, userId: string, ownerHidden: boolean) {
   if (!ownerHidden) {
     const [mine, unowned] = await Promise.all([list([{ field: "ownerId", op: "eq", value: userId }]), list([{ field: "ownerId", op: "empty" }])]);
     if (mine.rows.length + unowned.rows.length > 0) return { rows: [...mine.rows, ...unowned.rows], total: mine.total + unowned.total, whose: "mine" as const, through: lowestThrough([mine.projectedThrough, unowned.projectedThrough]) };
@@ -106,14 +90,6 @@ async function theirsFirst<R extends { rows: ListRow[]; total: number; projected
   const all = await list([]);
   return { rows: all.rows, total: all.total, whose: "everyone" as const, through: all.projectedThrough };
 }
-
-/** Each person's emails and messages, latest first. */
-async function messages(ctx: ActionCtx, orgId: Id<"organizations">, contactIds: readonly string[], now: number): Promise<Touch[]> {
-  const logs = await Promise.all(inBatches(contactIds, LOGS_PER_QUERY).map((ids) => ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: ids, since: now - HISTORY_DAYS * DAY, until: now })));
-  return logs.flat().flatMap((o) => touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }]));
-}
-
-const inBatches = <T,>(all: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
 
 export const forHome = action({
   /** The caller's calendar day (YYYY-MM-DD): what "due" counts from. */
@@ -176,67 +152,17 @@ export const forHome = action({
 
       /** These rows with their people, numbers and last contact. */
       async function readInFull(first: typeof unread) {
-        // Only a company the caller can see: what is linked to a hidden one stays out of the row and its order.
-        const companies = may(caller.access, "account", "read") ? await rowsById(client, orgId, "account", first.flatMap((d) => companyOf(d.id) ?? [])) : new Map<string, RegisterListRow>();
-        const companyIds = [...companies.keys()];
+        const { companies, contacts, of: peopleOf } = people
+          ? { companies: await companiesSeen(caller, client, first.flatMap((d) => companyOf(d.id) ?? [])), contacts: new Map(first.map((d) => [d.id, byId.get(d.id)!] as const)), of: first.map((d) => [d.id]) }
+          : await peopleOnDeals(ctx, caller, client, first.map((d) => ({ id: d.id, companyId: companyOf(d.id) })));
         const companyFor = (id: string) => { const c = companyOf(id); return c ? companies.get(c) : undefined; };
-        const contacts = new Map<string, Pick<ListRow, "id" | "title" | "values">>();
-        let peopleOf: string[][];
-        if (people) {
-          for (const d of first) contacts.set(d.id, byId.get(d.id)!);
-          peopleOf = first.map((d) => [d.id]);
-        } else {
-          const members = await Promise.all(first.map(async (d) => (seesPeople ? (await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: caller.userId as Id<"users">, streamId: d.id, access: caller.access }))?.members : undefined) ?? []));
-          const memberIds = seesPeople ? [...new Set(members.flatMap((m) => m.filter((x) => !x.unavailable).map((x) => x.contactId)))] : [];
-          for (const rows of await Promise.all(inBatches(memberIds, IDS_PER_READ).map((ids) => rowsById(client, orgId, "contact", ids)))) for (const [id, row] of rows) contacts.set(id, row);
-          const onDeal = members.map((m) => m.filter((x) => contacts.has(x.contactId)).map((x) => x.contactId));
-          // Where the deal names nobody, each company is asked for its own people, so a large one can't crowd out the rest.
-          const alone = seesPeople ? [...new Set(first.flatMap((d, i) => (onDeal[i].length ? [] : companyFor(d.id)?.id ?? [])))] : [];
-          const atCompany = new Map(await Promise.all(alone.map(async (companyId) => {
-            const { rows } = await client.listContacts(orgId, { filter: { accountIds: [companyId] }, limit: LIST_LIMIT_MAX });
-            const picked = [...rows.filter((c) => dialable(text(c.phone))), ...rows.filter((c) => !dialable(text(c.phone)))].slice(0, PEOPLE_PER_COMPANY);
-            for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null } });
-            return [companyId, picked.map((c) => c.id)] as const;
-          })));
-          peopleOf = first.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d.id)?.id ?? "") ?? []));
-        }
-
-        // When anyone last spoke with them: calls and meetings on the deal, its people or its company, then messages.
-        const dealIds = people ? [] : first.map((d) => d.id);
-        const contactIds = [...new Set(peopleOf.flat())];
-        // A person's own row counts only contact with them, not with their colleagues.
-        const links = ([["dealId", dealIds], ["contactId", contactIds], ["accountId", people ? [] : companyIds]] as const).filter(([, on]) => on.length);
-        const kinds = ([["call", "callAt"], ["meeting", "startAt"]] as const).filter(([object, at]) =>
-          may(caller.access, object, "read") && !hiddenFields(caller.access, object).some((f) => f === at || f === "outcome" || links.some(([field]) => field === f)));
-        const past = kinds.flatMap(([object, at]) => links.map(([field, on]) => ({ object, at, field, on, ahead: false })));
-        const reads = [...past, ...past.filter((r) => r.object === "meeting").map((r) => ({ ...r, ahead: true }))];
-        const asking = dealIds.filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
-        const [pages, logs, noteTimes] = await Promise.all([
-          reads.length ? asListError(() => client.listBatch(orgId, reads.map(({ object, at, field, on, ahead }): ListBatchItem => ({ kind: "projection", object, body: {
-            fields: [field, at, "outcome"], skipCount: true, filter: [{ field, op: "in", value: [...on] }, { field: at, op: ahead ? "gt" : "lte", value: now }], sort: { field: at, dir: ahead ? "asc" : "desc" }, limit: LIST_LIMIT_MAX,
-          } })))) : [],
-          messages(ctx, orgId, contactIds, now),
+        const asking = people ? [] : first.map((d) => d.id).filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
+        const [history, noteTimes] = await Promise.all([
+          // A person's own row counts only contact with them, not with their colleagues.
+          contactHistory(ctx, caller, client, { dealIds: people ? [] : first.map((d) => d.id), contactIds: [...new Set(peopleOf.flat())], companyIds: people ? [] : [...companies.keys()] }, now),
           asking.length ? ctx.runQuery(internal.callList.noteTimes, { orgId, streamIds: asking }) : {} as Awaited<ReturnType<typeof ctx.runQuery<typeof internal.callList.noteTimes>>>,
         ]);
-        through.push(...pages.map((p) => p.projectedThrough));
-        const lastBy = new Map<string, { at: number; channel: Touch["channel"] }>();
-        const triedBy: typeof lastBy = new Map();
-        const met = (by: typeof lastBy, id: string | null, at: number | null, channel: Touch["channel"]) => {
-          if (id && at !== null && at > (by.get(id)?.at ?? 0)) by.set(id, { at, channel });
-        };
-        const nextBy = new Map<string, number>();
-        pages.forEach((page, i) => page.rows.forEach((row) => {
-          const { object, field, ahead } = reads[i];
-          const id = text(row.values[field]), at = num(row.values[reads[i].at]);
-          if (ahead) {
-            if (id && at !== null && meetingState(row, now) === "ahead") nextBy.set(id, Math.min(at, nextBy.get(id) ?? Infinity));
-            return;
-          }
-          // A meeting still marked planned is no sign they came. With no outcome, as a CRM's often are, it counts.
-          const missed = NOT_REACHED.has(String(row.values.outcome)) || (object === "meeting" && row.values.outcome === "scheduled");
-          if (!missed || object === "call") met(missed ? triedBy : lastBy, id, at, object);
-        }));
-        for (const t of logs) met(lastBy, t.contactId, t.at, t.channel);
+        through.push(...history.through);
 
         const blocked = new Map<string, boolean>();
         const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
@@ -252,10 +178,9 @@ export const forHome = action({
           const row = byId.get(d.id)!;
           const company = companyFor(d.id);
           const theirs = [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].filter((id) => id !== undefined);
-          const latest = (by: typeof lastBy) => theirs.flatMap((id) => { const met = by.get(id); return met ? [{ ...met, id }] : []; }).sort((a, b) => b.at - a.at)[0] ?? null;
-          const next = theirs.flatMap((id) => { const at = nextBy.get(id); return at ? [{ at, id }] : []; }).sort((a, b) => a.at - b.at)[0] ?? null;
-          const last = latest(lastBy);
-          const tried = latest(triedBy);
+          const next = theirs.flatMap((id) => (history.ahead.get(id) ?? []).map(({ at }) => ({ at, id }))).sort((a, b) => a.at - b.at)[0] ?? null;
+          const last = latestOf(history.last, theirs);
+          const tried = latestOf(history.tried, theirs);
           // Someone at the company who is not read by name is said as the company.
           const whom = ({ id, at }: { id: string; at: number }): Whom => ({
             at, onDeal: !people && id === d.id, with: id === personId ? null : contacts.get(id)?.title || (personId && id === company?.id && company.title) || null,

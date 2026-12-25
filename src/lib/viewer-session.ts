@@ -48,6 +48,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "objects:job",
   "objects:list",
   "objects:search",
+  "objects:searchText",
   "recordMerges:preview",
   "records:chart",
   "records:get",

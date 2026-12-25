@@ -26,10 +26,12 @@ test("a sync write that holds its wakes schedules nothing, and the sync's wake s
     await (files["objects.ts"] as any).wakeHeldWrites.handler(w.ctx(), { orgId: "org", ...(drain ? { drain } : {}) });
     return w.scheduled.length - before;
   };
+  const names = (from: number) => w.scheduled.slice(from).map(String).filter((n) => /drainPartyMirror|companyFill/.test(n)).sort();
   const readers = await wake();
   assert.equal(await w.db.query("partyMirrorDrains").withIndex("by_orgId", (q: any) => q.eq("orgId", "org")).first(), null, "a wake during the sync leaves the drain for its end");
-  assert.equal(await wake(true), readers + 1, "the sync's last wake also schedules the drain");
-  assert.equal(await wake(true), readers, "a drain already scheduled is not scheduled again");
+  assert.equal(await wake(true), readers + 2, "the sync's last wake also schedules the drain and the lookup of its companies' blanks");
+  assert.deepEqual(names(0), ["internal.canon.drainPartyMirror", "internal.companyFill.start"]);
+  assert.equal(await wake(true), readers, "a drain and a lookup already scheduled are not scheduled again");
 });
 
 test("a write that holds nothing still schedules its mirror's drain", async () => {

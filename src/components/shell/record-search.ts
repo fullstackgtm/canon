@@ -2,7 +2,8 @@ import { rawStages } from "../../../convex/lib/hubspotImport.ts";
 import { CLOSED_DEAL_STAGES, type SearchHit } from "../../../convex/lib/objects/listSpec.ts";
 import { formatExactDealAmount } from "../../lib/deal-money.ts";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry.ts";
-import { recordHref } from "../records/record-target.ts";
+import type { TextHit } from "../../../convex/lib/objects/textSearch.ts";
+import { foundHref, recordHref } from "../records/record-target.ts";
 import type { ModuleActivitySearchHit } from "../../../modules/kernel/activities.ts";
 
 export type PaletteRecord = { key: string; id: string; title: string; detail: string | null; href: string };
@@ -51,4 +52,28 @@ export function groupActivitySearchHits(hits: readonly ModuleActivitySearchHit[]
   return hits.length ? [{ object: "module-activity", label: "Activities", records: hits.map((hit) => ({
     key: hit.id, id: hit.id, title: hit.title, detail: `${hit.moduleTitle} · ${hit.activityKind}`, href: hit.source.href,
   })) }] : [];
+}
+
+export type PaletteTextRow = { key: string; title: string; who: string; words: string; what: string; at: number; href: string };
+
+/** Records found by the words written about them: who it was with, the words, what they were written in and when. */
+export function textRows(hits: readonly TextHit[], q: string): PaletteTextRow[] {
+  const labelOf: Readonly<Record<string, { label: string }>> = STANDARD_OBJECTS;
+  return hits.map((hit) => {
+    const { match } = hit;
+    const title = hit.title || "Untitled";
+    return {
+      key: `${match.object}:${match.id}`, title, words: match.text, at: match.at, href: foundHref(hit, q),
+      who: [hit.detail.person, hit.detail.company].filter((name) => name && name !== title).join(" · "),
+      what: match.object === "deal" ? "Opportunity notes, updated" : labelOf[match.object]?.label ?? match.object,
+    };
+  });
+}
+
+/** Pages whose own name `q` starts, or starts a word of, the exact name first: they come before pages and commands that only match loosely. */
+export function namedPages<P extends { label: string }>(pages: readonly P[], q: string): P[] {
+  const wanted = q.trim().toLowerCase();
+  if (!wanted) return [];
+  const rank = (label: string) => (label === wanted ? 0 : label.startsWith(wanted) ? 1 : label.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(wanted)) ? 2 : 3);
+  return pages.map((page) => ({ page, rank: rank(page.label.toLowerCase()) })).filter((p) => p.rank < 3).sort((a, b) => a.rank - b.rank).map((p) => p.page);
 }

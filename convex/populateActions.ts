@@ -345,7 +345,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
       if (named) people = people.filter((p) => named.has(normDomain(p.company.domain)));
       if (people.length) {
         const recs = peopleToRecords(people);
-        const client = clientFor(ctx);
+        const client = clientFor(ctx, bringerOf(job));
         // Content-addressed keys: a retry of the same batch is a no-op, two different batches never collide.
         // The preview's segments (industry x size), so new accounts show in the segment
         // views the user lands on; fill-only keeps any segments an account already has.
@@ -613,6 +613,10 @@ function targetDomains(task: Extract<PopulateTask, { kind: "people" }>): Set<str
   return list?.length ? new Set(list.map(normDomain)) : null;
 }
 
+/** Whose role the lookup of a fill's companies keeps to (convex/records.ts clientFor): an automation's is the member it acts as. */
+const bringerOf = (job: Doc<"backgroundJobs"> | null) => job?.fillPlan?.actsAs ?? job?.fillStarter;
+const starterOf = async (ctx: ActionCtx, jobId: Id<"backgroundJobs">) => bringerOf(await ctx.runQuery(internal.populateActions.getJob, { jobId }));
+
 /**
  * Write the accounts a user named (fill-only) and queue lookups for the names
  * they left out. A name the user typed stays in this workspace: it never
@@ -624,7 +628,7 @@ async function writeNamedAccounts(ctx: ActionCtx, ws: string, jobId: Id<"backgro
   let accepted = accounts.length, rejected = false;
   if (staged) await stagePage(ctx, ws, jobId, "manual", accounts.map((a, i) => ({ ...a, nameGuessed: !named[i].name })), [], fillAttempt);
   else {
-    const saved = await clientFor(ctx).upsertAccounts(ws, { records: accounts, source: "manual", idempotencyKey: batchKey(jobId, "a", accounts), fill: "missing" });
+    const saved = await clientFor(ctx, await starterOf(ctx, jobId)).upsertAccounts(ws, { records: accounts, source: "manual", idempotencyKey: batchKey(jobId, "a", accounts), fill: "missing" });
     accepted = saved.upserted;
     rejected = !!saved.rejected?.length;
   }
@@ -760,7 +764,7 @@ async function writeNames(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs"
     nameIfCurrently: nameFromDomain(n.domain),
     ...(n.linkedinUrl ? { linkedinUrl: n.linkedinUrl } : {}),
   }));
-  await clientFor(ctx).upsertAccounts(ws, { records, source: "names", idempotencyKey: batchKey(jobId, "n", records), fill: "missing" });
+  await clientFor(ctx, await starterOf(ctx, jobId)).upsertAccounts(ws, { records, source: "names", idempotencyKey: batchKey(jobId, "n", records), fill: "missing" });
 }
 
 

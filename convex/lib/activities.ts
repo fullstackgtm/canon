@@ -76,32 +76,36 @@ const activityFields: Record<ActivityObject, string[]> = {
   meeting: ["startAt", "title", "outcome"],
 };
 
-function activityQueries(link: ActivityLink): ListBatchItem[] {
+/** Whether the caller may not read the lookup `field` of an activity `object`. */
+type HiddenLink = (object: ActivityObject, field: ActivityLink["field"]) => boolean;
+
+function activityQueries(link: ActivityLink, hidden: HiddenLink = () => false) {
   if (typeof link.id !== "string" && !link.id.length) return [];
   const filter = typeof link.id === "string" ? { field: link.field, op: "eq" as const, value: link.id } : { field: link.field, op: "in" as const, value: [...link.id] };
-  return ACTIVITY_OBJECTS.map((object) => ({ kind: "projection", object, body: {
+  return ACTIVITY_OBJECTS.filter((object) => !hidden(object, link.field)).map((object) => ({ kind: "projection" as const, object, body: {
     fields: ["ownerId", "accountId", "contactId", "dealId", ...activityFields[object]], skipCount: true,
-    filter: [filter], sort: { field: "createdAt", dir: "desc" }, limit: ACTIVITIES_PER_OBJECT,
+    filter: [filter], sort: { field: "createdAt", dir: "desc" as const }, limit: ACTIVITIES_PER_OBJECT,
   } }));
 }
 
-function activityPage(pages: ListResponse[]): { activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean } {
-  const rows = ACTIVITY_OBJECTS.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
+function activityPage(pages: ListResponse[], objects: readonly ActivityObject[]): { activities: LedgerActivity[]; projectedThrough: ProjectedThrough; lookups: LookupTargets; truncated: boolean } {
+  const rows = objects.flatMap((object, i) => pages[i]?.rows.map((row) => ({ object, row })) ?? []);
   const lookups = Object.fromEntries(rows.map(({ row }) => [row.id, (["accountId", "contactId", "dealId"] as const).flatMap((f) => text(row.values[f]) ?? [])]));
   return { activities: rows.map(({ object, row }) => activityOf(object, row)), projectedThrough: lowestThrough(pages.map((p) => p.projectedThrough)), lookups, truncated: pages.some((p) => p.nextCursor || p.rows.length >= ACTIVITIES_PER_OBJECT || p.total > p.rows.length) };
 }
 
 /**
  * The lists that find `links`' activities, and how to read their pages, for a caller that sends them in a batch with
- * others. One page per link, so each lookup retains its own per-object limit and projection cursor.
+ * others. One page per link, so each lookup retains its own per-object limit and projection cursor. A lookup the caller
+ * may not read (`hidden`) is not asked of that object: the list would refuse it, and with it the whole batch.
  */
-export function activityReads(links: ActivityLink[]) {
-  const groups = links.map(activityQueries);
+export function activityReads(links: ActivityLink[], hidden?: HiddenLink) {
+  const groups = links.map((link) => activityQueries(link, hidden));
   return {
-    queries: groups.flat(),
+    queries: groups.flat() as ListBatchItem[],
     pagesOf(pages: ListResponse[]) {
       let offset = 0;
-      return groups.map((group) => activityPage(pages.slice(offset, offset += group.length)));
+      return groups.map((group) => activityPage(pages.slice(offset, offset += group.length), group.map((q) => q.object)));
     },
   };
 }
@@ -112,7 +116,8 @@ export async function linkedActivityPages(client: Pick<RecordClient, "listBatch"
 }
 
 export async function linkedActivities(client: Pick<RecordClient, "listObjects">, ws: string, link: ActivityLink) {
-  return activityPage(await Promise.all(activityQueries(link).map(({ object, body }) => client.listObjects(ws, object, body))));
+  const queries = activityQueries(link);
+  return activityPage(await Promise.all(queries.map(({ object, body }) => client.listObjects(ws, object, body))), queries.map((q) => q.object));
 }
 
 export async function activityTargetPages(

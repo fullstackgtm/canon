@@ -3,6 +3,7 @@ import { Fragment, useContext, type CSSProperties, type ReactNode } from "react"
 import { MODULE_ICONS } from "@/components/shell/nav";
 import { pageAccentVars } from "../../../recipes/theme";
 import { completeTree, pageKeys, type LayoutNode, BESIDE, HOLDS, shows, type ComponentOf, type PageComponent, type PageObject, type PageSection, type PageSpec } from "../../../recipes";
+import { useFoundEntry } from "./found-entry";
 import { RecordSummary } from "./record-summary";
 import type { DealStage } from "../../../convex/lib/plays/model";
 import { LayoutTreeContext, ShapeSection, useShape } from "./shape/shape-mode";
@@ -15,6 +16,9 @@ export type SectionOf<K extends PageComponent> = Extract<PageSection, { componen
  */
 export type Inner = { held?: ReactNode; within?: PageComponent; stage?: DealStage | null; loading?: boolean };
 export type Renderers<C extends PageComponent = ComponentOf<"deal">> = { [K in C]: (section: SectionOf<K>, inner: Inner) => ReactNode };
+
+/** The components that draw a record's activities. */
+const LOGS: readonly PageComponent[] = ["timeline", "activity", "fieldGrid"];
 
 type Entry = { section: PageSection; held: PageSection | null };
 type Row = Entry | { left: Entry[]; right: Entry[] };
@@ -57,6 +61,10 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
     style: pageAccentVars(style?.accent) as CSSProperties | undefined,
   };
   const shownAt = shape?.stage ?? stage;
+  // Where the page draws the entry search opened it for. A layout with no timeline at this stage gets one after its sections.
+  const { entry } = useFoundEntry();
+  const logs = (section: PageSection | undefined) => Boolean(section && LOGS.includes(section.component) && shows(section, shownAt));
+  const missing = entry && !entry.startsWith("field:") && !page.some(logs) ? render.timeline?.({ component: "timeline" }, { stage: shownAt }) : null;
   // The types make every page supply each of its components; a caller drawing part of a page (a test, a preview) may not.
   const drawn = ({ section, held }: Entry) => render[section.component]?.(section, { held: held ? render[held.component]?.(held, { within: section.component, stage: shownAt }) : undefined, stage: shownAt }) ?? null;
   // Shape mode (prototype) says what each section does above it; otherwise a section draws as it is.
@@ -68,6 +76,7 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
       const section = page[keys.indexOf(node.section)];
       return section?.component === "relatedList" && shows(section, shownAt) ? [section.props.relationship] : [];
     };
+    const logsIn = (node: LayoutNode): boolean => ("section" in node ? logs(page[keys.indexOf(node.section)]) : node.children.some(logsIn));
     const drawNode = (node: LayoutNode): ReactNode => {
       if ("section" in node) {
         const section = page[keys.indexOf(node.section)];
@@ -75,7 +84,7 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
       }
       const children = node.children.map((child, i) => <div className="min-w-0" key={i}>{drawNode(child)}</div>);
       if (node.kind === "columns") return <div data-layout="columns" data-gap={node.gap} className="record-layout-grid grid min-w-0 grid-cols-1 md:grid-cols-[var(--layout-columns)]" style={{ "--layout-columns": (node.widths ?? node.children.map(() => 1)).map((w) => `minmax(0,${w}fr)`).join(" ") } as CSSProperties}>{children}</div>;
-      if (node.kind === "tabs") return <Tabs data-layout="tabs" data-tab-style={node.variant ?? "default"} defaultValue="0" className="min-w-0"><TabsList variant={node.variant === "underline" ? "line" : "default"} className="h-auto max-w-full flex-wrap">{node.labels!.map((label, i) => <TabsTrigger key={i} value={String(i)} data-related-tab={relatedIn(node.children[i]).join(" ") || undefined}>{label}</TabsTrigger>)}</TabsList>{children.map((child, i) => <TabsContent key={i} value={String(i)} className="min-w-0">{child}</TabsContent>)}</Tabs>;
+      if (node.kind === "tabs") return <Tabs key={entry} data-layout="tabs" data-tab-style={node.variant ?? "default"} defaultValue={String(entry ? Math.max(0, node.children.findIndex(logsIn)) : 0)} className="min-w-0"><TabsList variant={node.variant === "underline" ? "line" : "default"} className="h-auto max-w-full flex-wrap">{node.labels!.map((label, i) => <TabsTrigger key={i} value={String(i)} data-related-tab={relatedIn(node.children[i]).join(" ") || undefined}>{label}</TabsTrigger>)}</TabsList>{children.map((child, i) => <TabsContent key={i} value={String(i)} className="min-w-0">{child}</TabsContent>)}</Tabs>;
       if (node.kind === "card") {
         const Icon = node.icon && MODULE_ICONS[node.icon];
         const title = <>{Icon && <Icon aria-hidden className="mr-2 inline size-4 align-text-bottom text-primary" />}{node.title}</>;
@@ -86,7 +95,7 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
       }
       return <div className="record-layout-grid grid min-w-0 grid-cols-[minmax(0,1fr)]">{children}</div>;
     };
-    return <div data-record-sections data-shape-page={shape ? "" : undefined} {...appearance} className="min-w-0">{drawNode(completeTree(tree, keys))}</div>;
+    return <div data-record-sections data-shape-page={shape ? "" : undefined} {...appearance} className="min-w-0">{drawNode(completeTree(tree, keys))}{missing}</div>;
   }
   const rows = rowsOf(entriesOf(page.filter((s) => shows(s, shownAt))), (BESIDE[object as PageObject] ?? [])).flatMap((row) => ("left" in row && !row.right.length ? row.left : [row]));
   return (
@@ -97,6 +106,7 @@ export function PageSections<O extends import("../../../recipes/blocks").PageKin
           <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">{row.right.map((s, j) => <Fragment key={j}>{draw(s)}</Fragment>)}</div>
         </div>
       ))}
+      {missing}
     </div>
   );
 }

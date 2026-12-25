@@ -188,6 +188,19 @@ describe("record service API", () => {
     assert.equal((await into.post("import/accounts", { rows: [{ id: "acc_x", isAdmin: true }] })).status, 400);
   });
 
+  it("pages the accounts with a blank by id, from where a run got to and since when it last looked (1.72.0)", async () => {
+    const ws = ctx.client.ws("blank");
+    await ws.post("provision");
+    const rows = [{ industry: "Software", country: "US", employees: 40 }, { industry: "Software", country: "US" }, { country: "US", employees: 40 }, {}];
+    await ws.post("accounts/upsert", { records: rows.map((r, i) => ({ domain: `b${i}.example`, name: `B${i}`, ...r })), source: "test", idempotencyKey: "b1" });
+    const page = async (blank: object, limit = 100) => (await ws.post("accounts/list", { filter: { blank: { any: ["industry", "employees"], since: 0, afterId: "", ...blank } }, sort: { field: "id", dir: "asc" }, limit })).json.rows as Array<{ id: string; domain: string }>;
+    const all = await page({});
+    assert.deepEqual(all.map((r) => r.domain).sort(), ["b1.example", "b2.example", "b3.example"]);
+    assert.deepEqual(await page({ afterId: all[0]!.id }), all.slice(1));
+    assert.deepEqual((await page({ any: ["country"] })).map((r) => r.domain), ["b3.example"]);
+    assert.deepEqual(await page({ since: Date.now() + 60_000 }), []);
+  });
+
   it("upserts, lists sorted by fit desc with a correct total, pages with a cursor, counts segments", async () => {
     const ws = ctx.client.ws("list");
     await ws.post("provision");

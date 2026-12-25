@@ -7,11 +7,11 @@ import { accessOf, ownerScope, requireRowAccess, type Visibility } from "../conv
 import { ensureEntity } from "../convex/lib/canon/ledger.ts";
 import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
 import {
-  copyRegisterEmailStatus, emailStatusOn, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
+  copyRegisterEmailStatus, emailStatusOn, fillBlanks, ledgerOwnerRow, standing, streamState, writeParty, writeRecordEdit, type PartyWriteResult, type RecordPatch,
 } from "../convex/lib/canon/partyLedger.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { foldStream, save } from "../convex/lib/objects/write.ts";
-import { EMAIL_STATUSES, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
+import { EMAIL_STATUSES, resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { DEFAULT_POLICY, policyFor } from "../convex/lib/canon/policy.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
 
@@ -366,6 +366,39 @@ test("a contact's emailStatus is only ever about the address it was given for, w
       }
       // A lookup that landed keeps its verdict whenever its address is the one shown, even the same verdict as before.
       if (landed && op.kind === "lookup" && address(after.email) === address(op.email)) assert.equal(after.emailStatus, status);
+    }
+  }, settings);
+});
+
+// A fill from the free company data (fillBlanks) only ever fills a blank nobody emptied, and gives way to whatever comes after it.
+type Before = { by: "user" | "import"; field: "industry" | "country"; value: string | null };
+const beforeGen = gs.record({
+  by: gs.sampledFrom(["user", "import"] as const), field: gs.sampledFrom(["industry", "country"] as const), value: gs.sampledFrom<string | null>(["Fintech", "Peru", null]),
+});
+
+test("a free-data fill never replaces a value or fills what a person emptied, and any later value replaces it", async () => {
+  await hegel.testAsync(async (tc) => {
+    const history = tc.draw(gs.arrays(beforeGen, { maxSize: 6 })) as Before[];
+    const m = memory();
+    const streamId = await worked(m, false);
+    let now = 1_000;
+    const put = (w: Before) => writeParty(m.stores, {
+      orgId: ORG, object: "account", streamId, now: ++now, values: { [w.field]: w.value },
+      source: w.by === "user" ? { kind: "user", userId: "u1" } : { kind: "import", ref: `file:${now}`, actorId: "u2", validFrom: now },
+    });
+    for (const w of history) await put(w);
+    const shown = async (field: string) => project(resolveObjectDef(STANDARD_OBJECTS.account), (await streamState(m.stores.objects, streamId)) as FoldState).values[field] ?? null;
+    const before = { industry: await shown("industry"), country: await shown("country") };
+    const { filled } = await fillBlanks(m.stores, {
+      orgId: ORG, recordId: RECORD, streamId, name: "Atlas", domain: "atlas.example", values: { industry: "Mining", country: "Chile" }, evidence: "free data", dataset: "people-data-labs", now: ++now, may: () => true,
+    });
+    for (const field of ["industry", "country"] as const) {
+      const emptied = history.filter((w) => w.by === "user" && w.field === field).at(-1)?.value === null;
+      const expected = before[field] === null && !emptied ? { industry: "Mining", country: "Chile" }[field] : before[field];
+      assert.equal(await shown(field), expected, `${field} after ${JSON.stringify(history)}`);
+      assert.equal(filled.includes(field), before[field] === null && !emptied);
+      await put({ by: "import", field, value: "Later" });
+      if (filled.includes(field)) assert.equal(await shown(field), "Later", `${field}: a later import wins`);
     }
   }, settings);
 });

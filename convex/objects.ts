@@ -31,6 +31,7 @@ import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type Autom
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, rowRefusal, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
+import type { TextHit } from "./lib/objects/textSearch";
 import { isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, groupsFromCurrencyLeaves, countOnlyGroups, type GroupsResponse } from "./lib/objects/views";
@@ -59,6 +60,7 @@ import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import { lineProblem, lineTotal, MAX_DEAL_LINES, orderedProducts } from "./lib/objects/lineItems";
 import { dueOf, tellNewOwner } from "./lib/dueTasks";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
+import { requestCompanyFill } from "./lib/companyFillWake";
 import { admitRegisterIds, referenceErrors } from "./lib/recordReferences";
 import { admitManualRuleMethod, listProblems, admitMethod, admitRecord, apiSourceMethod, callableMethodOf, describeApiMethod, describeRuleMethod, JOB_KINDS, methodOf, methodsOf, parseApiMethodName, parseRuleMethodName, type JobMethodKey, type Method, type MethodCaller, type MethodKey, type MethodObject, type MethodRecord, type MethodResult } from "./lib/objects/methods";
 import { admitApiRun, enabledSources, runApiAutomationJob, runApiMethod, runApiMethodOnMany, sourceOfMethod } from "./apiSources";
@@ -344,6 +346,10 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
       if (e.object === "task" && !replay && e.actor.kind === "user" && e.source.kind !== "import" && !e.source.ref.startsWith("automation:")) taskWriters.set(e.streamId, e.actor.id);
       // A CRM sync holds these and wakes the readers itself (lib/heldWakes.ts).
       if (wakesHeld(ctx)) return;
+      if (e.object === "account" && !replay && e.body.kind === "assert" && namesWebsite(e.source, e.body.assertions)) {
+        // An import's actor is the member who ran it (lib/objects/csvImport.ts writeImportRow).
+        await requestCompanyFill(ctx, org(orgId), { userId: ("id" in e.actor && ctx.db.normalizeId("users", e.actor.id)) || undefined });
+      }
       await scheduleNudge(ctx, org(orgId));
       await scheduleWebhookFanout(ctx, org(orgId));
       await scheduleAutomationFanout(ctx, org(orgId));
@@ -382,6 +388,10 @@ export function convexObjectStore(ctx: MutationCtx, reads = { entries: 0 }, opti
     },
   };
 }
+
+/** An account given a website it can be looked up by. A row's own copy, which starts its stream, brings nothing new. */
+const namesWebsite = (source: { ref: string }, assertions: ReadonlyArray<{ fieldId: string; value: unknown }>) =>
+  !source.ref.startsWith("record:") && assertions.some((x) => x.fieldId === "domain" && x.value);
 
 type Caller = Doc<"users">;
 
@@ -2706,6 +2716,20 @@ export const search = action({
   },
 });
 
+/**
+ * Records found by words someone remembers: those of a deal's notes and of logged notes, calls, meetings and tasks
+ * (lib/objects/textSearch.ts). Each hit is the record to open, with who and which company it was with and the entry
+ * that matched. `available` is false while the record service is too old to search text.
+ */
+export const searchText = action({
+  args: { q: v.string(), limit: v.optional(v.number()), objects: v.optional(v.array(v.string())) },
+  handler: async (ctx, args): Promise<{ hits: TextHit[]; available: boolean }> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const found = await asListError(() => callerClient(ctx, caller).searchText(caller.orgId, args));
+    return { hits: found?.hits ?? [], available: found !== null };
+  },
+});
+
 /** The apiNames of the org's archived custom objects. */
 export const archivedObjects = internalQuery({
   args: { orgId: v.id("organizations") },
@@ -2870,14 +2894,15 @@ export const readMany = action({
  * (when the sync ends) the party mirror's drain, which writes `facts` for every record the sync wrote.
  */
 export const wakeHeldWrites = internalMutation({
-  args: { orgId: v.id("organizations"), drain: v.optional(v.boolean()) },
-  handler: async (ctx, { orgId, drain }) => {
+  args: { orgId: v.id("organizations"), drain: v.optional(v.boolean()), userId: v.optional(v.id("users")) },
+  handler: async (ctx, { orgId, drain, userId }) => {
     await scheduleNudge(ctx, orgId);
     await scheduleWebhookFanout(ctx, orgId);
     await scheduleAutomationFanout(ctx, orgId);
     await scheduleModuleFeed(ctx, orgId);
     await scheduleDealHistory(ctx, orgId);
     if (!drain) return null;
+    await requestCompanyFill(ctx, orgId, { userId });
     const queued = await ctx.db.query("partyMirrorQueue").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).first();
     if (!queued || (await ctx.db.query("partyMirrorDrains").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).first())) return null;
     await ctx.db.insert("partyMirrorDrains", { orgId, scheduledAt: Date.now() });

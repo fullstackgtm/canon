@@ -26,6 +26,8 @@ import { explainConvexError } from "../../lib/convexErrorText.ts";
 import { setRecordLifecycle } from "./_recordLifecycle.ts";
 import { ToolArgumentError, allRejected, ran, refusedValue, saved, type Why } from "./_outcome.ts";
 import { editParty } from "./_partyEdit.ts";
+import { SEARCH_LIMIT_DEFAULT } from "../../../convex/lib/objects/listSpec.ts";
+import { namedOnly } from "../../../convex/lib/objects/textSearch.ts";
 import { CHANGES_MAX } from "../../../convex/lib/recordChanges.ts";
 import { RECORD_EVENTS } from "../../../convex/lib/recordWebhooks.ts";
 import { FILTER_OPS, type FilterOp } from "../../../modules/kernel/reportLanguage.ts";
@@ -343,10 +345,19 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_search_records", title: "Search records",
-    description: "Records whose title contains the text, across objects: titles that start with it first, then the most recently updated. Companies and people match on name, domain or email too, worked or not, and come back with their register record ids.",
+    description: "Records whose title contains the text, across objects: titles that start with it first, then the most recently updated. Companies and people match on name, domain or email too, worked or not, and come back with their register record ids. After those come records found by the words written about them: in a deal's description, next step or own text fields, or in a logged note, call, meeting or task. Each has a match with the entry's object, id, field, date (at) and the words around the hit; detail names the person and company. A deal's own text is dated by the deal's last change. textSearched is false when only titles could be read, with textSearchFailed: true when trying again may help. The text of emails is not searched. objects keeps the records of those objects, and the text found in entries of them.",
     inputSchema: { q: z.string().min(1).max(200), objects: z.array(listedObject).optional(), limit: z.number().int().min(1).max(50).optional() },
     risk: "read",
-    run: (convex, args) => convex.action(api.objects.search, args as never),
+    run: async (convex, args) => {
+      const { q, objects, limit = SEARCH_LIMIT_DEFAULT } = args as { q: string; objects?: string[]; limit?: number };
+      // Names answer alone when the text can't be read; a failure is told apart from a record service too old to search it.
+      const [named, text] = await Promise.all([
+        convex.action(api.objects.search, args as never), convex.action(api.objects.searchText, { q, limit, ...(objects?.length ? { objects } : {}) }).catch(() => null),
+      ]);
+      if (!Array.isArray(named?.hits)) return named;
+      if (!Array.isArray(text?.hits)) return { ...named, textSearched: false, textSearchFailed: true };
+      return { ...named, hits: [...namedOnly(named.hits, text.hits), ...text.hits].slice(0, limit), textSearched: text.available };
+    },
   },
   {
     name: "canon_changes", title: "Record changes",

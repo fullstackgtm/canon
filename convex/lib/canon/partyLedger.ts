@@ -22,7 +22,7 @@ import { fnv1a, fnv1a32 } from "../../../engine/src/portable/hash.ts";
 import { ConvexError } from "convex/values";
 import { CORE_ATTRIBUTES, CUSTOM_ATTRIBUTE, isKnownAttribute } from "./attributes.ts";
 import { mayWrite, type OwnershipOverride } from "./gate.ts";
-import { accountExternalIds, contactExternalIds, ID } from "./identity.ts";
+import { accountExternalIds, contactExternalIds, ID, normalizeDomain } from "./identity.ts";
 import type { Decider } from "./decider.ts";
 import { ensureEntity, findEntity, ingestObservations, providerModifiedAt, type ExternalId, type FactActor, type LedgerStore, type StoredFact } from "./ledger.ts";
 import { addressOf, sameValue, type FactValue } from "./policy.ts";
@@ -32,7 +32,7 @@ import {
 } from "./streamLedger.ts";
 import { factIdOf, fold, foldAll, project, type EntrySource, type FoldState, type ProjectedRow } from "../objects/fold.ts";
 import { coerce, isEmailStatus, ruleModeFor, type CoerceError, type EmailStatus, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
-import type { CrmProvider } from "./personHold.ts";
+import { isPersonFact, type CrmProvider } from "./personHold.ts";
 import { checkUnique, checkUpdate, clearVerdict, foldStream, handedOverAt, save, StreamTooLongError, WRITE_FOLD_CAP, type ObjectReader, type SaveResult } from "../objects/write.ts";
 import { isHandedOver, isRegisterKept } from "../objects/registerKept.ts";
 import { reusedEditKeyMessage } from "../recordEditFields.ts";
@@ -87,6 +87,8 @@ export type PartySource =
    * accepted by that person, so it fills an empty field and loses to a CRM's.
    */
   | { kind: "enrichment"; personal?: boolean; lookup: FoundBy; automation?: AutomationMark; userId: string; at?: number; key?: string }
+  /** A blank filled from a free dataset by Canon itself (convex/companyFill.ts), under the website it was found by. */
+  | { kind: "enrichment"; dataset: string; domain: string }
   /** A snapshot from another store, such as a record-service row (`record:account:<id>`). */
   | { kind: "import"; ref: string; actorId: string; validFrom?: number }
   /** A Canon field's decision for this record, made at `at` (a preview). */
@@ -121,6 +123,10 @@ export function partySource(object: PartyObject, source: PartySource, streamId: 
         ...(source.validFrom !== undefined ? { validFrom: source.validFrom } : {}),
       };
     case "enrichment":
+      if ("dataset" in source) return {
+        source: { kind: "enrichment", ref: `${source.dataset}:${source.domain}` }, actor: { kind: "integration", id: source.dataset },
+        acceptedBy: { kind: "rule", rule: "free_company_data" },
+      };
       return {
         source: { kind: "enrichment", ref: `${source.automation ? automationRefPrefix(source.automation) : ""}${source.lookup.provider}:${source.lookup.callId}` }, actor: { kind: "user", id: source.userId },
         acceptedBy: { kind: "user", userId: source.userId }, ...(source.at !== undefined ? { validFrom: source.at } : {}),
@@ -433,7 +439,7 @@ export async function writeParty(
   },
 ): Promise<PartyWriteResult> {
   // A person's operation is claimed under its key in the transaction that records it, so a replay changes nothing however many edits came between.
-  const op = (w.source.kind === "user" || w.source.kind === "enrichment") && w.source.key !== undefined ? { ...w, key: w.source.key, values: w.values } : null;
+  const op = (w.source.kind === "user" || (w.source.kind === "enrichment" && "lookup" in w.source)) && w.source.key !== undefined ? { ...w, key: w.source.key, values: w.values } : null;
   const replay = op && await replayOf(s, op);
   if (replay) return replay;
   const ownership = w.ownership ?? await s.ownership(w.orgId);
@@ -671,10 +677,7 @@ export async function writeRecordEdit(
     evidence?: string;
   },
 ): Promise<PartyWriteResult & { entityId: string }> {
-  if (a.streamId) {
-    const provider = a.object === "account" ? ID.recordAccount : ID.recordContact;
-    if ((await s.objects.findByExternalId(a.orgId, provider, a.recordId)) === null) await s.objects.addExternalId(a.orgId, a.streamId, provider, a.recordId);
-  }
+  if (a.streamId) await identifyRow(s, a.orgId, a.object, a.streamId, a.recordId);
   const edit = recordEditTarget(a.object, a.recordId, a.patch, a.snapshot);
   const seed = edit.seed && promotingSeed(edit.seed, a.now);
   const entityId = await ensureEntity(s.facts, {
@@ -721,6 +724,55 @@ export async function writeRecordEdit(
   // An edited email or domain becomes this stream's identity through its unique claim (syncUniqueClaims in
   // lib/objects/write.ts), from the value the record resolves to, so a replayed older edit never restores one.
   return { ...out, entityId };
+}
+
+/** The register row a stream is linked to becomes one of its identities, so a read by the row's id finds the stream. */
+async function identifyRow(s: PartyStores, orgId: string, object: PartyObject, streamId: string, recordId: string) {
+  const provider = object === "account" ? ID.recordAccount : ID.recordContact;
+  if ((await s.objects.findByExternalId(orgId, provider, recordId)) === null) await s.objects.addExternalId(orgId, streamId, provider, recordId);
+}
+
+/**
+ * Fill an account's blanks from a free dataset (convex/companyFill.ts), each checked in this transaction: a field with
+ * any value, one a person emptied, one the workspace keeps from lookups and one `may` refuses (`left`) stay as they are.
+ * Nothing is written to a record that is archived, merged, or no longer the name and website the values were looked up by.
+ */
+export async function fillBlanks(s: PartyStores, a: {
+  orgId: string; recordId: string; streamId?: string; snapshot?: RecordAccountSnapshot; name: string; domain: string;
+  values: { industry?: string; country?: string; employees?: number }; evidence: string; dataset: string; now: number;
+  /** Whether everyone the fill acts for may set `field` on this record; `owner` is the ledger's: null when it says nobody, undefined when it doesn't say. */
+  may: (field: string, owner: string | null | undefined) => boolean;
+}): Promise<{ filled: string[]; left: boolean }> {
+  const none = { filled: [], left: false };
+  const externalIds = accountExternalIds({ recordId: a.recordId, ...(a.snapshot ? { domain: a.snapshot.domain } : {}) });
+  const known = a.streamId ?? await findEntity(s.facts, { orgId: a.orgId, projectionId: a.recordId, externalIds });
+  const state = known ? await streamState(s.objects, known) : null;
+  if (state === "tooLong" || (state && state.lifecycle.status !== "active")) return none;
+  const now: Record<string, unknown> = state ? project(await s.defWith(a.orgId, "account", {}), state).values : { ...a.snapshot };
+  // Null: some source says it has none. Undefined: no source says, and the register row stands.
+  const says = (field: string) => (typeof now[field] === "string" ? now[field] : state?.fields[field]?.candidates.length ? null : undefined);
+  const [name, domain, owner] = ["name", "domain", "ownerId"].map(says);
+  // The ledger keeps a website as its source wrote it (https://www.acme.com/); the row it was looked up from holds the domain.
+  if ((domain !== undefined && normalizeDomain(domain ?? "") !== normalizeDomain(a.domain)) || (name !== undefined && name?.trim() !== a.name.trim())) return none;
+  const ownership = await s.ownership(a.orgId);
+  const blank = Object.entries(a.values).filter(([field]) => {
+    // A person's last word that it has none stands, even once a sync has repeated it.
+    const said = (state?.fields[field]?.candidates ?? []).filter(isPersonFact).sort((x, y) => y.observedAt - x.observedAt)[0];
+    return (now[field] ?? "") === "" && said?.value !== null && mayWrite("enrichment", field, ownership, "account");
+  });
+  const values = Object.fromEntries(blank.filter(([field]) => a.may(field, owner)));
+  const left = Object.keys(values).length < blank.length;
+  if (!Object.keys(values).length) return { filled: [], left };
+  const streamId = known ?? await ensureEntity(s.facts, {
+    orgId: a.orgId, entityType: "account", projectionTable: "recordAccounts", projectionId: a.recordId, externalIds, ...(a.snapshot ? { label: a.snapshot.name } : {}),
+  });
+  await identifyRow(s, a.orgId, "account", streamId, a.recordId);
+  const seed = a.snapshot ? promotingSeed(recordSeed("account", a.snapshot), a.now) : null;
+  const out = await writeParty(s, {
+    orgId: a.orgId, object: "account", streamId, now: a.now, values, evidence: a.evidence, ownership,
+    source: { kind: "enrichment", dataset: a.dataset, domain: a.domain }, seed: async () => seed,
+  });
+  return { filled: out.result.status === "applied" ? Object.keys(values) : [], left };
 }
 
 /**

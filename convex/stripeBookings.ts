@@ -275,7 +275,7 @@ async function prepareCompanies(ctx: ActionCtx, who: Scope, rows: (typeof bookin
   const writes = [...requests.values()];
   const streams = new Map<string, string>();
   let companiesCreated = 0;
-  const wakes = bulkWaker(ctx, who.orgId);
+  const wakes = bulkWaker(ctx, who.orgId, who.userId);
   try {
     for (let i = 0; i < writes.length; i += BOOK_BATCH) {
       await resubmitUnprocessed(writes.slice(i, i + BOOK_BATCH), async (batch) => {
@@ -347,7 +347,7 @@ export const approve = action({
       return [{ ...reviewed, companyId: account?.id ?? null, stream: account?.stream ?? null, match }];
     });
     let booked = 0;
-    const wakes = bulkWaker(ctx, who.orgId);
+    const wakes = bulkWaker(ctx, who.orgId, who.userId);
     try {
       for (let i = 0; i < ready.length; i += BOOK_BATCH) {
         await resubmitUnprocessed(ready.slice(i, i + BOOK_BATCH), async (batch) => {

@@ -1,16 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useQuery } from "convex/react";
 import { CalendarPlus, Check, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { HomeMeeting, HomeMeetings, MeetingDeal } from "../../../../convex/meetings";
+import { useDealStages } from "@/components/crm/deal-stages";
 import { LogActivity } from "@/components/crm/log-activity";
 import { CalendarPanel, localInput, meetingTime, TimeZoneNote, WENT } from "@/components/crm/meeting-plan";
 import { NewDeal } from "@/components/crm/new-deal";
 import { tomorrow } from "@/components/crm/signals-ui";
-import { dealStagePath } from "@/components/records/deal-stage-path";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -230,15 +229,11 @@ function DealNext({ meeting: { person, company, deal } }: { meeting: HomeMeeting
 
 function DealStage({ deal }: { deal: MeetingDeal }) {
   const session = useViewerSession();
-  const { mine } = useViewerSnapshot();
   const write = useTaskWrite();
-  const pipelines = useQuery(api.pipelines.list, {});
-  const description = useQuery(api.objects.describe, { object: "deal", includeMethods: false });
   const [now, setNow] = useState({ stage: deal.stage, version: deal.version });
   const [saving, setSaving] = useState(false);
-  const steps = pipelines && now.stage ? dealStagePath(pipelines, now.stage).steps : [];
-  const inStage = steps.length > 0;
-  const editable = Boolean(description?.writable) && !description?.readOnlyFields.includes("stage") && !mine.preview;
+  const { options, labelOf, may } = useDealStages(now.stage);
+  const inStage = Boolean(now.stage) && options.length > 0;
   function move(stage: string) {
     setSaving(true);
     void write({ object: "deal", streamId: deal.id as Id<"canonEntities">, expectedVersion: now.version, values: { stage } }, (r) => {
@@ -247,15 +242,14 @@ function DealStage({ deal }: { deal: MeetingDeal }) {
       else if (r.status === "applied") {
         setNow({ stage, version: r.version });
         announceRecordsSaved(session, [{ shard: r.shard, seq: r.seq }]);
-        void viewerToast(session).success(`Moved ${deal.name} to ${steps.find((s) => s.value === stage)?.label ?? stage}`);
+        void viewerToast(session).success(`Moved ${deal.name} to ${labelOf(stage)}`);
       } else void viewerToast(session).error(`${deal.name} changed elsewhere. Open it to move its stage.`);
     }, (cause) => { setSaving(false); void viewerToast(session).error(getErrorMessage(cause)); });
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className="min-w-0 break-words"><RecordLink object="deal" id={deal.id} className="underline">{deal.name}</RecordLink>{inStage && " is in"}</span>
-      {inStage && now.stage && <SelectField aria-label={`Stage of ${deal.name}`} value={now.stage} disabled={!editable || saving} onValueChange={move}
-        options={steps.filter((s) => s.active || s.selected).map((s) => ({ value: s.value, label: s.label }))} />}
+      {inStage && now.stage && <SelectField aria-label={`Stage of ${deal.name}`} value={now.stage} disabled={!may("stage") || saving} onValueChange={move} options={options} />}
     </div>
   );
 }

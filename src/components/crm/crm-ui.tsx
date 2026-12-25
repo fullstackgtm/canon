@@ -55,9 +55,13 @@ export type FitCitation = {
   attribute: string;
   value: string | number | boolean | null;
   sourceKind: string;
-  quote: string;
-  sourceUrl: string;
-};
+} & ({ quote: string; sourceUrl: string; dataset?: undefined } | { /** The free dataset it came from. */ dataset: string; quote?: undefined; sourceUrl?: undefined });
+
+/** The source of a fit value, while it still states the value the row shows. */
+export function citationOf(citations: readonly FitCitation[], attribute: string, current: unknown) {
+  const found = citations.find((c) => c.attribute === attribute);
+  return found && current !== undefined && current !== null && String(found.value).toLowerCase() === String(current).toLowerCase() ? found : undefined;
+}
 
 function hostOf(url: string) {
   try {
@@ -82,12 +86,7 @@ export function WhyThisFit({
   values: Record<string, string | number | undefined>;
   children?: ReactNode;
 }) {
-  const citationFor = (reason: FitReason) => {
-    if (!reason.matched) return undefined;
-    const found = citations.find((c) => c.attribute === reason.dimension);
-    const current = values[reason.dimension];
-    return found && current !== undefined && String(found.value).toLowerCase() === String(current).toLowerCase() ? found : undefined;
-  };
+  const citationFor = (reason: FitReason) => (reason.matched ? citationOf(citations, reason.dimension, values[reason.dimension]) : undefined);
   return (
     <section className="border border-border bg-card p-4">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
@@ -107,7 +106,8 @@ export function WhyThisFit({
                   </span>
                   <div className={cn(!reason.matched && "text-muted-foreground")}>
                     {reason.text}
-                    {cited && (
+                    {cited?.dataset && <p className="mt-1 text-xs text-muted-foreground">{cited.dataset}</p>}
+                    {cited?.sourceUrl && (
                       <blockquote className="mt-1 border-l-2 border-border pl-3 text-xs text-muted-foreground">
                         &ldquo;{cited.quote}&rdquo;{" "}
                         <a href={cited.sourceUrl} target="_blank" rel="noreferrer noopener" className="underline">
