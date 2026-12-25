@@ -17,9 +17,10 @@ import { toast } from "@/lib/toast";
 import { api } from "../../../../convex/_generated/api";
 import { LoadingRows, StatusBadge } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
+import { currencyOptions } from "@/lib/currencies";
 import { SearchableSelectField, SelectField } from "@/components/ui/select";
 import { fiscalMonth } from "../../../../modules/kernel/pacing";
-import { formatMoney, moneyDecimals } from "../../../../modules/kernel/text";
+import { currencyCode, formatMoney, moneyDecimals } from "../../../../modules/kernel/text";
 
 export const MONTHS = [
   "January",
@@ -36,7 +37,6 @@ export const MONTHS = [
   "December",
 ];
 
-const CURRENCIES = ["USD", "CAD", "EUR", "GBP", "AUD"];
 /** A labelled field: label text above its control, packed to the top so a neighbour's hint never pushes this control down. */
 const FIELD = "grid content-start gap-1.5 text-sm font-medium";
 /** A text input drawn like the select triggers beside it: same height, border, corners and padding. */
@@ -115,7 +115,7 @@ export function WorkspaceForm() {
     industry: org.industry ?? "",
     domain: org.domain ?? "",
     fiscalYearStartMonth: org.fiscalYearStartMonth || 1,
-    defaultCurrency: org.defaultCurrency,
+    defaultCurrency: currencyCode(org.defaultCurrency),
     currencyDecimals: moneyDecimals(org.currencyDecimals),
     timezone: org.timezone,
     syncSchedule: (org.syncSchedule ?? "daily") as SyncSchedule,
@@ -130,6 +130,7 @@ export function WorkspaceForm() {
   const { name, industry, domain, fiscalYearStartMonth, defaultCurrency, currencyDecimals, timezone, syncSchedule, hierarchySource } = draft ?? saved ?? {
     name: "", industry: "", domain: "", fiscalYearStartMonth: 1, defaultCurrency: "USD", currencyDecimals: 2, timezone: "", syncSchedule: "daily" as SyncSchedule, hierarchySource: "hubspot" as HierarchySource,
   };
+  const currencies = useMemo(() => currencyOptions(defaultCurrency), [defaultCurrency]);
   const timezones = useMemo(() => timezoneOptions(timezone), [timezone]);
 
   const fiscalPreview = useMemo(
@@ -239,13 +240,16 @@ export function WorkspaceForm() {
 
             <label className={FIELD}>
               Currency
-              <SelectField
+              <SearchableSelectField
                 size="default"
                 value={defaultCurrency}
                 onValueChange={set("defaultCurrency")}
                 disabled={!canEdit}
                 className="w-full font-normal"
-                options={CURRENCIES.map((currency) => ({ value: currency, label: currency }))}
+                options={currencies}
+                searchLabel="Search currencies"
+                searchPlaceholder="Search code or name…"
+                emptyText="No currency matches."
               />
             </label>
 

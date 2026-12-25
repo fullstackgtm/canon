@@ -2,14 +2,14 @@
 
 import { IntegrationGate, useIntegrationAvailable } from "@/components/integration-gate";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useQuery } from "convex/react";
 import { Check, Copy, FileText, Loader2, Mail, Send, Sparkles } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
-import { BODY_MAX, SUBJECT_MAX } from "../../../convex/lib/email/compose";
+import { BODY_MAX, signed, SUBJECT_MAX, unsigned } from "../../../convex/lib/email/compose";
 import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
 import type { LastEmail } from "../../../convex/unanswered";
@@ -21,6 +21,7 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { SelectField } from "@/components/ui/select";
 import { ANSWER_HASH } from "./buyer-replies";
+import { EmailSignature } from "./email-signature";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailboxButtons, useMailboxReturn } from "./link-mailbox";
 import { sentOn } from "./unanswered";
@@ -39,11 +40,12 @@ function arrive(box: HTMLElement | null) {
 /** The viewer's latest email to this person, while it has no answer (convex/unanswered.ts). */
 function useLastEmail(contactId: string): [LastEmail | null, () => void] {
   const session = useViewerSession();
-  const [last, setLast] = useState<LastEmail | null>(null);
+  const [answer, setLast] = useState<{ contactId: string; last: LastEmail | null } | null>(null);
   // The page works without it, so a failed read shows nothing.
-  const read = useCallback(() => void session.run((client) => client.action(api.unanswered.last, { contactId }), (next) => { setLast(next); }, () => undefined), [session, contactId]);
+  const read = useCallback(() => void session.run((client) => client.action(api.unanswered.last, { contactId }), (last) => { setLast({ contactId, last }); }, () => undefined), [session, contactId]);
   useEffect(read, [read]);
-  return [last, read];
+  // Another person was picked and their answer isn't here yet: never this one's.
+  return [answer?.contactId === contactId ? answer.last : null, read];
 }
 
 /** The earlier email in view above the box, and what the new one is to it. */
@@ -64,6 +66,22 @@ function EarlierEmail({ last, children, onUse }: { last: LastEmail; children: st
 /** What a second email is about: the first one, or the same email once more when its address failed. */
 const nextSubject = (last: LastEmail | null) => (!last?.subject ? "" : last.failed ? last.subject : answerSubject(last.subject));
 
+/** What an email written on a deal has besides its text (deal-email.tsx). */
+export type OnDeal = {
+  id: string;
+  /** Who is in copy, drawn under the person, and the files, drawn under the message; `own`: it goes from their own mail program. */
+  copy: ReactNode;
+  files: (own: boolean) => ReactNode;
+  cc: string[];
+  fileIds: Id<"emailFiles">[];
+  /** Why it can't go yet, or null. */
+  held: string | null;
+  start?: { subject: string; body: string };
+  onSent: (subject: string) => void;
+  onDrafted: () => void;
+};
+const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc: deal.cc, files: deal.fileIds } } : {});
+
 /**
  * Write one email to the contact and send it from one of the user's linked Gmail accounts (emailActions.sendToContact), or
  * save it to that Gmail's drafts to finish there (emailActions.draftToContact), as the page offers each. A sent email
@@ -77,8 +95,9 @@ function ComposeEmailEnabled(props: {
   mayFillEmail: boolean;
   onFound: () => unknown;
   actions: readonly PageAction[]; ctx: Context; title?: string;
+  deal?: OnDeal;
 }) {
-  const { contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting } = props;
+  const { contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, deal } = props;
   const mine = useQuery(api.emailAccounts.mine);
   const canLookUp = useIntegrationAvailable("treg");
   const { busy: sending, run, session } = useViewerTask();
@@ -87,13 +106,14 @@ function ComposeEmailEnabled(props: {
   // The message box is open for someone sent here to write, or on a reply that waits, until the person closes the box or it is sent.
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [opened, setOpen] = useState<boolean | null>(returned !== null ? true : null);
-  const open = opened ?? (Boolean(reply) || arrived());
+  const open = Boolean(deal) || (opened ?? (Boolean(reply) || arrived()));
   const [from, setFrom] = useState<Id<"emailAccounts"> | "">("");
-  const [typed, setSubject] = useState<string | null>(null);
+  const [typed, setSubject] = useState<string | null>(deal?.start?.subject ?? null);
   const [unanswered, readLast] = useLastEmail(contactId);
   const last = reply ? null : unanswered;
   const subject = typed ?? (reply ? answerSubject(reply.subject) : nextSubject(last));
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(deal?.start?.body ?? "");
+  const [signing, setSigning] = useState(false);
   /** Whether they write from their own mail program: as they chose here, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
 
@@ -138,15 +158,17 @@ function ComposeEmailEnabled(props: {
 
   function submit(asDraft = false) {
     if (!sender) return;
-    const args = { accountId: sender._id, contactId, subject, body, ...(last?.sent ? { after: last.sent.id } : {}) };
+    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...dealArgs(deal), ...(last?.sent ? { after: last.sent.id } : {}) };
     void run(async (client) => asDraft
       ? { ...await client.action(api.emailActions.draftToContact, args), threaded: sameThread }
       : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}, and it goes on the timeline here.` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${sender.provider === "microsoft" ? "Outlook" : "Gmail"}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : "the timeline here."}` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, Home brings them up in ${SILENT_DAYS} days.`);
       setSubject(null);
       setBody("");
       setOpen(false);
       readLast();
+      if (asDraft) deal?.onDrafted();
+      else deal?.onSent(subject.trim());
     });
   }
 
@@ -160,7 +182,7 @@ function ComposeEmailEnabled(props: {
               : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason} Link it again to write to {email}.</>
                 : <>To write to {email}, link the mailbox you send from. You come back here after signing in, and nothing is sent until you press Send.</>}
           </p>
-          <LinkMailboxButtons contactId={contactId} />
+          <LinkMailboxButtons contactId={contactId} dealId={deal?.id} />
           {returned !== "connected" && <button type="button" className={btn} onClick={() => setOwnMail(true)} data-testid="compose-email-own"><Mail className="h-3.5 w-3.5" /> Use my own mail program instead</button>}
         </div>
       ) : (
@@ -175,23 +197,27 @@ function ComposeEmailEnabled(props: {
             )}
             <span className="text-muted-foreground">To</span>
             <span className="break-words">{email}</span>
+            {deal?.copy}
           </div>
-          {last && <EarlierEmail last={last} onUse={last.failed && last.body ? () => setBody(last.body) : undefined}>
+          {last && <EarlierEmail last={last} onUse={last.failed && last.body ? () => setBody(unsigned(last.body, sender.signature)) : undefined}>
             {last.failed ? last.to === email.trim().toLowerCase() ? "Their record still has that address. Put a working one in Details before you write again." : `This one goes to ${email}.`
               : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
           </EarlierEmail>}
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+          <EmailSignature key={sender._id} account={sender} editing={signing} onEditing={setSigning} />
+          {deal?.files(false)}
+          {signing ? <p className="text-xs text-muted-foreground">Save or cancel your signature before you send.</p> : deal?.held && <p className="text-xs text-muted-foreground">{deal.held}</p>}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">{sender.sentLastDay} of {mine.dailyCap} sent from {sender.address} in the last 24 hours</span>
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={btn} onClick={() => setOpen(false)} disabled={sending}>Cancel</button>
+              {!deal && <button type="button" className={btn} onClick={() => setOpen(false)} disabled={sending}>Cancel</button>}
               {offers.map((o) => o.action.runs === "kernel.saveGmailDraft" ? (
-                <button key={o.action.id} type="button" className={btn} disabled={sending || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
+                <button key={o.action.id} type="button" className={btn} disabled={sending || signing || Boolean(deal?.held) || o.disabled || !subject.trim() || !body.trim()} onClick={() => void submit(true)} data-testid="compose-email-draft">
                   <FileText className="h-3.5 w-3.5" /> {o.label}
                 </button>
               ) : (
-                <button key={o.action.id} type="submit" className={btn} disabled={sending || o.disabled || !subject.trim() || !body.trim()} data-testid="compose-email-send">
+                <button key={o.action.id} type="submit" className={btn} disabled={sending || signing || Boolean(deal?.held) || o.disabled || !subject.trim() || !body.trim()} data-testid="compose-email-send">
                   {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />} {o.label}
                 </button>
               ))}
@@ -208,24 +234,24 @@ function ComposeEmailEnabled(props: {
  * copy it or open it in their own mail program. Canon doesn't send it or see it go, so they say themselves that they did
  * (convex/unanswered.ts recordSent).
  */
-function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, onLink }: React.ComponentProps<typeof ComposeEmailEnabled> & { /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void }) {
+function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, deal, onLink }: React.ComponentProps<typeof ComposeEmailEnabled> & { /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void }) {
   const chatgpt = useQuery(api.chatgptAuth.status);
   const { busy, run, session } = useViewerTask();
   const [drafting, setDrafting] = useState(false);
   const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
   const [unanswered, readLast] = useLastEmail(contactId);
   const last = reply ? null : unanswered;
-  const [typed, setSubject] = useState<string | null>(null);
+  const [typed, setSubject] = useState<string | null>(deal?.start?.subject ?? null);
   const subject = typed ?? (reply ? answerSubject(reply.subject) : nextSubject(last));
-  const [body, setBody] = useState("");
-  /** The message left this page, so it may have been sent. */
-  const [handed, setHanded] = useState(false);
+  const [body, setBody] = useState(deal?.start?.body ?? "");
+  /** The message as it last left this page, so it may have been sent. */
+  const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
   const [basis, setBasis] = useState<{ read: string | null; quote: string | null } | null>(null);
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   const mailto = email ? contactHref("emails", email) : null;
   const written = Boolean(body.trim());
-  const done = () => { setHanded(true); void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+  const done = () => { setHanded({ contactId, ...(email ? { to: email } : {}), subject, body, cc: deal?.cc ?? [] }); void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function draft() {
     setDrafting(true);
@@ -240,7 +266,8 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
     });
   }
   function copy() {
-    const text = subject.trim() ? `Subject: ${subject.trim()}\n\n${body.trim()}` : body.trim();
+    const heads = [subject.trim() && `Subject: ${subject.trim()}`, deal?.cc.length && `Cc: ${deal.cc.join(", ")}`].filter(Boolean).join("\n");
+    const text = heads ? `${heads}\n\n${body.trim()}` : body.trim();
     void run((client) => client.step(() => copyText(text, { success: null, failure: null })), (ok) => {
       if (!ok) { void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand."); return; }
       void viewerToast(session).success("Copied");
@@ -248,14 +275,15 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
     });
   }
 
-  function sent() {
-    void run((client) => client.action(api.unanswered.recordSent, { contactId, subject, body }), () => {
+  function sent(message: NonNullable<typeof handed>) {
+    void run((client) => client.action(api.unanswered.recordSent, { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }) }), () => {
       void viewerToast(session).success(`On ${name}’s timeline. Canon can’t see a reply to it, so Home asks you in ${SILENT_DAYS} days.`);
-      setHanded(false);
+      setHanded(null);
       setSubject(null);
       setBody("");
       setBasis(null);
       readLast();
+      deal?.onSent(message.subject.trim());
     }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
   }
 
@@ -270,9 +298,12 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
         {chatgpt && chatgpt.status !== "connected" && (
           <p className="text-sm text-muted-foreground"><Link href="/dashboard/integrations/chatgpt" className="underline underline-offset-2 hover:text-foreground">Connect your ChatGPT plan</Link> to have it draft the message.</p>
         )}
+        {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
         {last && <EarlierEmail last={last}>To keep one thread, answer your own email in your mail program and paste this message there.</EarlierEmail>}
         <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+        {deal?.files(true)}
+        {deal?.held && <p className="text-xs text-muted-foreground">{deal.held}</p>}
         {basis && written && <p className="text-xs text-muted-foreground">
           {!basis.read ? "Drafted from this record alone: their website couldn't be read."
             : basis.quote ? <>Drafted from this record and {basis.read}, which says “{basis.quote}”</>
@@ -285,18 +316,19 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
               {drafting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} {drafting ? "Drafting…" : written ? "Draft again" : "Draft with ChatGPT"}
             </button>
           )}
-          <button type="button" className={btn} disabled={!written || busy} onClick={copy}>
+          <button type="button" className={btn} disabled={!written || busy || Boolean(deal?.held)} onClick={copy}>
             <Copy className="h-3.5 w-3.5" /> Copy
           </button>
-          {mailto && written && !drafting && (
-            <a className={btn} href={`${mailto}?subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
+          {mailto && written && !drafting && !deal?.held && (
+            <a className={btn} href={`${mailto}?${deal?.cc.length ? `cc=${deal.cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
               <Mail className="h-3.5 w-3.5" /> Open in your mail program
             </a>
           )}
         </div>
-        {handed && written && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-sm">
-          <p>Did you send it? Canon can’t see your mail program.</p>
-          <button type="button" className={btn} disabled={busy} onClick={sent} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>
+        {/* Written to someone else since: the question comes back with them. */}
+        {handed?.contactId === contactId && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-sm">
+          <p>Did you send it? Canon can’t see your mail program.{(handed.subject !== subject || handed.body !== body) && " It keeps the message as you last copied or opened it."}</p>
+          <button type="button" className={btn} disabled={busy || Boolean(deal?.held)} onClick={() => sent(handed)} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>
         </div>}
       </div>
     </section>

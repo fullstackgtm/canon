@@ -5,6 +5,7 @@
  */
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx } from "../../_generated/server";
+import { internal } from "../../_generated/api";
 import { DAILY_SEND_CAP, DAY_MS } from "./compose";
 import { bareMessageId } from "./messageIds";
 
@@ -14,6 +15,8 @@ import { bareMessageId } from "./messageIds";
  */
 const CLAIMED_MS = 2 * 60_000;
 const CLOCK_SLACK_MS = 60_000;
+
+const sameSet = (a: readonly string[], b: readonly string[]) => new Set(a).size === new Set(b).size && a.every((x) => b.includes(x));
 
 export type MailboxEmail = {
   messageId: string; inReplyTo?: string; subject: string; at: number;
@@ -28,7 +31,7 @@ const line = (subject: string) => subject.replace(/\s+/g, " ").trim().slice(0, 3
 /**
  * Whether Canon sent this email (by hand or for a sequence): its `emailSends` row is written before Unipile is called,
  * so it is there whenever the email is heard of. Unipile's id says so, else the same subject at about the same time to
- * that address alone, as Canon sends to one person. A send is one email: the first that matches is kept on it
+ * exactly the people Canon sent it to: one person, and whoever was in copy. A send is one email: the first that matches is kept on it
  * (`messageId`), so the owner's next one to the same person is theirs. So is one that answers a reply Canon got after
  * the send. A send recorded as failed that went out after all is not one, so it is logged.
  */
@@ -40,10 +43,11 @@ export async function sentByCanon(ctx: MutationCtx, account: Pick<Doc<"emailAcco
   if (sends.some((s) => s.messageId === id)) return true;
   const answered = m.inReplyTo ? await repliedAt(ctx, account, bareMessageId(m.inReplyTo)) : null;
   const send = sends.find((s) => s.providerId && m.providerIds?.includes(s.providerId))
-    ?? sends.find((s) => !s.messageId && s.at >= m.at - CLAIMED_MS && m.to.length === 1 && m.to[0] === s.to.toLowerCase() && line(s.subject) === line(m.subject)
+    ?? sends.find((s) => !s.messageId && s.at >= m.at - CLAIMED_MS && sameSet(m.to, [s.to.toLowerCase(), ...(s.cc ?? [])]) && line(s.subject) === line(m.subject)
       && (answered === null || answered <= s.at));
   if (!send) return false;
   await ctx.db.patch(send._id, { messageId: id });
+  if (send.state === "unknown" && send.onDeal) await ctx.scheduler.runAfter(0, internal.emailAccounts.heard, { sendId: send._id });
   return true;
 }
 

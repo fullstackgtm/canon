@@ -665,3 +665,63 @@ test("a CRM refresh of an unchanged deal company does not block undo", async () 
   await files["recordMerges.ts"].revert.handler(w.ctx(), merge);
   assert.equal((await w.deal()).companyId, "acc_b");
 });
+
+const rawData = { id: "D1", updatedAt: "2026-06-01T00:00:00.000Z", properties: {} };
+/** One HubSpot snapshot of D1, with the currency it is in when Canon reads one. */
+const sendHubspot = (w: ReturnType<typeof world>, currency?: string, raw: object = rawData, amount = 1000) => files["hubspot.ts"].upsertDeals.handler(w.ctx(), {
+  orgId: "org", deals: [{ crmId: "D1", name: "Big deal", amount, closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", ...(currency ? { currency } : {}), rawData: raw }],
+});
+
+test("a HubSpot deal takes its own currency, a guess saved from the same snapshot is corrected once, and a person's hold wins", async () => {
+  const w = world();
+  await w.db.patch("org", { defaultCurrency: "gbp" });
+  // No currency from HubSpot: a new deal starts in the workspace's, and one synced as dollars before keeps them.
+  await sendHubspot(w);
+  assert.equal((await w.deal()).currency, "GBP");
+  // HubSpot has not changed the deal since, and now Canon reads its currency.
+  await sendHubspot(w, "EUR");
+  assert.deepEqual([(await w.deal()).currency, (await w.deal()).amount], ["EUR", 1000]);
+  const entries = w.db.rows("ledgerEntries").length;
+  await sendHubspot(w, "EUR");
+  assert.equal(w.db.rows("ledgerEntries").length, entries);
+  await sendHubspot(w, "SEK", { ...rawData, updatedAt: "2026-07-01T00:00:00.000Z" });
+  assert.equal((await w.deal()).currency, "SEK");
+  // An older snapshot landing late moves neither the amount nor its currency.
+  await sendHubspot(w, "GBP", { ...rawData, updatedAt: "2026-06-15T00:00:00.000Z" }, 2000);
+  assert.deepEqual([(await w.deal()).currency, (await w.deal()).amount], ["SEK", 1000]);
+  // A person's currency holds, and taking HubSpot's instead takes its amount with it.
+  await w.write({ amount: 1500, currency: "CAD" });
+  await sendHubspot(w, "EUR", { ...rawData, updatedAt: "2026-08-01T00:00:00.000Z" }, 2000);
+  assert.deepEqual([(await w.deal()).currency, (await w.deal()).amount], ["CAD", 1500]);
+  await w.take();
+  assert.deepEqual([(await w.deal()).currency, (await w.deal()).amount], ["EUR", 2000]);
+});
+
+test("a deal saved with guessed dollars is corrected from the same HubSpot snapshot after a followed field, a taken amount or an archive", async () => {
+  const guessed = async () => { const w = world(); signedIn = await w.db.get("users:admin"); await sendHubspot(w, "USD"); return w; };
+  const money = async (w: ReturnType<typeof world>) => { const d = await w.deal(); return [d.amount, d.currency]; };
+
+  const followed = await guessed();
+  await page.setFollow.handler(followed.ctx(), { provider: "hubspot", field: "name", follow: true });
+  await followed.write({ name: "Mine" });
+  await sendHubspot(followed, "EUR");
+  assert.deepEqual([(await followed.deal()).name, ...(await money(followed))], ["Big deal", 1000, "EUR"]);
+
+  const taken = await guessed();
+  await taken.write({ amount: 1500 });
+  const newer = { ...rawData, updatedAt: "2026-07-01T00:00:00.000Z" };
+  await sendHubspot(taken, "USD", newer, 2000);
+  await taken.take();
+  assert.deepEqual(await money(taken), [2000, "USD"]);
+  await sendHubspot(taken, "EUR", newer, 2000);
+  assert.deepEqual(await money(taken), [2000, "EUR"]);
+
+  const archived = await guessed();
+  const by = { userId: "users:admin" };
+  await canon.saveDealLifecycle(archived.ctx(), await archived.deal(), "delete", by);
+  await sendHubspot(archived, "EUR");
+  assert.deepEqual(await money(archived), [1000, "USD"], "an archived deal's ledger takes no writes");
+  await canon.saveDealLifecycle(archived.ctx(), await archived.deal(), "restore", by);
+  await sendHubspot(archived, "EUR");
+  assert.deepEqual(await money(archived), [1000, "EUR"]);
+});

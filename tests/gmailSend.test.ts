@@ -27,12 +27,15 @@ test("a send posts one multipart email with the idempotency key and returns Gmai
     return Response.json({ object: "EmailSent", tracking_id: "t1", provider_id: "p1" }, { status: 201 });
   }) as typeof fetch;
   const client = createUnipileClient({ apiKey: "k", dsn: "api1.unipile.com:13111", fetchImpl });
-  const out = await client.sendEmail("acc", { to: { address: "sam@atlas.example", name: "Sam" }, subject: "Hi", html: "<p>Hello</p>", idempotencyKey: "send-1" });
+  const out = await client.sendEmail("acc", { to: { address: "sam@atlas.example", name: "Sam" }, subject: "Hi", html: "<p>Hello</p>", idempotencyKey: "send-1", cc: ["morgan@example.org"], files: [{ name: "Proposal.pdf", blob: new Blob(["%PDF-1.7"]) }] });
   assert.deepEqual(out, { providerId: "p1" });
   assert.equal(seen!.url, "https://api1.unipile.com:13111/api/v1/emails");
   assert.equal(seen!.headers["Idempotency-Key"], "send-1");
   assert.equal(seen!.form.get("account_id"), "acc");
   assert.deepEqual(JSON.parse(String(seen!.form.get("to"))), [{ identifier: "sam@atlas.example", display_name: "Sam" }]);
+  assert.deepEqual(JSON.parse(String(seen!.form.get("cc"))), [{ identifier: "morgan@example.org" }]);
+  const file = seen!.form.get("attachments") as File;
+  assert.deepEqual([file.name, await file.text()], ["Proposal.pdf", "%PDF-1.7"]);
 });
 
 test("a second email joins the first one's thread, and goes out once as a new email only when that thread is lost", async () => {
@@ -116,4 +119,101 @@ test("a confirmed send keeps its agent on the timeline even after the pairing is
   assert.equal(event.userId, "u");
   assert.deepEqual(event.via, { client: "canon-cli:pair", name: "nightly-sync" });
   await assert.rejects(mail.claimSend.handler(ctx(), input), /Not authenticated/);
+});
+
+/** Ada's deal and mailbox; Bob, a rep who sees only his own deals; and a file each of them attached. */
+function dealMail() {
+  const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
+  const M = loadConvex(["emailAccounts.ts", "dealEmails.ts", "observations.ts", "lib/email/canonSends.ts"], { "lib.ts": as });
+  const user = (name: string, orgId = "o") => ({ _id: name, orgId, email: `${name}@acme.example`, name, role: "rep", isActive: true });
+  const file = (id: string, extra: Record<string, unknown> = {}) => ({ _id: id, orgId: "o", userId: "ada", dealId: "stream", storageId: `bytes-${id}`, name: `${id}.pdf`, bytes: 10, at: 1, ...extra });
+  const db = memoryDb({
+    organizations: [{ _id: "o" }, { _id: "other" }], users: [user("ada"), user("bob"), user("eve", "other")],
+    rolePermissions: [{ _id: "rules", orgId: "o", role: "rep", rules: [{ object: "deal", visibility: "own", unowned: false }] }],
+    canonEntities: [{ _id: "stream", orgId: "o", projectionTable: "deals", projectionId: "deal" }], deals: [{ _id: "deal", orgId: "o", primaryRepId: "ada" }],
+    emailAccounts: [{ _id: "mail", userId: "ada", orgId: "o", status: "ok", address: "ada@acme.example", unipileAccountId: "local-a" }, { _id: "bobs", userId: "bob", orgId: "o", status: "ok", address: "bob@acme.example", unipileAccountId: "local-b" }],
+    suppressions: [{ _id: "s", orgId: "o", kind: "email", value: "stop@buyer.example", source: "manual", state: "active" }],
+    emailFiles: [file("proposal"), file("theirs", { userId: "bob" }), file("elsewhere", { dealId: "another" })],
+  });
+  const stored = new Set(["bytes-proposal", "bytes-theirs", "bytes-elsewhere"]);
+  const ctx = (name = "ada") => ({ db, user: db.rows("users").find((u) => u._id === name), auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async (_ms: number, fn: unknown, args: unknown) => void (String(fn).endsWith(".heard") && heard.push(args)) }, storage: { delete: async (id: string) => void stored.delete(id) } });
+  const heard: unknown[] = [];
+  const claim = async (onDeal: Record<string, unknown> = {}, who = "ada") => {
+    const before = db.checkpoint();
+    try {
+      return await M["emailAccounts.ts"].claimSend.handler(ctx(who), { userId: who, orgId: "o", accountId: who === "ada" ? "mail" : "bobs", contactId: "buyer", to: "sam@buyer.example", subject: "Proposal", onDeal: { dealId: "stream", cc: [], files: [], body: "Attached.", ...onDeal } });
+    } catch (cause) {
+      db.rollback(before);
+      throw cause;
+    }
+  };
+  const fileFor = (who: string, orgId = "o") => M["dealEmails.ts"].fileFor.handler(ctx(who), { orgId, userId: who, fileId: "proposal" });
+  return { M, db, stored, heard, ctx, claim, fileFor };
+}
+
+test("an email from a deal goes only from someone who sees it, to nobody on a do-not-contact list, with the sender's own files", async () => {
+  const w = dealMail();
+  await assert.rejects(w.claim({ cc: ["morgan@acme.example", "stop@buyer.example"] }), (e: { data: { message: string } }) => /stop@buyer\.example can't be in copy/.test(e.data.message));
+  // Nor may a draft carry them: the mailbox sends it without asking Canon again.
+  const draft = (to: string, cc: string[]) => w.M["emailAccounts.ts"].draftAccount.handler(w.ctx(), { userId: "ada", orgId: "o", accountId: "mail", to, subject: "Proposal", onDeal: { dealId: "stream", cc, files: ["proposal"], body: "Attached." } });
+  await assert.rejects(draft("sam@buyer.example", ["stop@buyer.example"]), (e: { data: { message: string } }) => /can't be in copy/.test(e.data.message));
+  await assert.rejects(draft("stop@buyer.example", []), (e: { data: { message: string } }) => Boolean(e.data.message));
+  assert.equal((await draft("sam@buyer.example", [])).files.length, 1);
+  await assert.rejects(w.claim({}, "bob"), /Deal not found/);
+  for (const id of ["theirs", "elsewhere"]) await assert.rejects(w.claim({ files: [id] }), /no longer here/);
+  // Until it is sent, a file is its uploader's alone.
+  assert.equal(await w.fileFor("bob"), null);
+  assert.equal((await w.fileFor("ada"))?.name, "proposal.pdf");
+});
+
+test("an email the mailbox never confirmed is not sent again until its sender says it didn't go, and one that went takes its file for good", async () => {
+  const w = dealMail();
+  const first = await w.claim({ cc: ["morgan@acme.example"], files: ["proposal"] });
+  await assert.rejects(w.claim(), /still going out/);
+  await w.M["emailAccounts.ts"].finishSend.handler(w.ctx(), { sendId: first.sendId, ok: false, unconfirmed: true, body: "Attached." });
+  await assert.rejects(w.claim(), /never confirmed/);
+  assert.equal(w.db.rows("observations").length, 0);
+  await assert.rejects(w.M["dealEmails.ts"].settle.handler(w.ctx("bob"), { sendId: first.sendId, went: true }), /isn't yours/);
+
+  // Handed back, a file has a new day: the job from when it was attached leaves it.
+  const { draft } = await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: first.sendId, went: false });
+  assert.deepEqual([draft.body, draft.cc[0], draft.files[0].name, (await w.db.get("proposal"))?.usedAt], ["Attached.", "morgan@acme.example", "proposal.pdf", undefined]);
+  await w.M["dealEmails.ts"].dropUnused.handler(w.ctx(), { fileId: "proposal" });
+
+  const second = await w.claim({ cc: ["morgan@acme.example"], files: ["proposal"] });
+  await w.M["emailAccounts.ts"].finishSend.handler(w.ctx(), { sendId: second.sendId, ok: false, unconfirmed: true, body: "Attached." });
+  // Sent on Monday, answered on Tuesday, confirmed now: it went on Monday, and it was answered.
+  const monday = Date.now() - 2 * 86_400_000;
+  await w.db.patch(second.sendId, { at: monday });
+  await w.db.insert("observations", { orgId: "o", seq: 1, subject: { object: "contact", contactId: "buyer" }, observedAt: monday + 3_600_000, body: { type: "email", key: "email:received:r1", event: { kind: "received", userId: "ada", from: "sam@buyer.example", to: "ada@acme.example", subject: "Re: Proposal", messageId: "r1", reply: "reply" } } });
+  await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: second.sendId, went: true });
+  const { event } = JSON.parse(JSON.stringify(w.db.rows("observations").at(-1)!.body));
+  const onDeal = await w.M["dealEmails.ts"].forDeal.handler(w.ctx(), { dealId: "stream" });
+  assert.deepEqual([onDeal.log[0].occurredAt, Object.values(onDeal.answers)[0]], [monday, "answered"]);
+  assert.deepEqual([event.dealId, event.cc, event.files], ["stream", ["morgan@acme.example"], [{ id: "proposal", name: "proposal.pdf", bytes: 10 }]]);
+  await assert.rejects(w.claim({ files: ["proposal"] }), /already went with another email/);
+  // The day-old cleanup leaves a sent file; a rep who can't see the deal and another workspace never get it.
+  await w.M["dealEmails.ts"].dropUnused.handler(w.ctx(), { fileId: "proposal" });
+  assert.equal((await w.fileFor("ada"))?.name, "proposal.pdf");
+  assert.deepEqual([await w.fileFor("bob"), await w.fileFor("eve", "other")], [null, null]);
+
+  // Erasing the person deletes the file that went to them, and its bytes.
+  await w.M["observations.ts"].eraseContact.handler(w.ctx(), { orgId: "o", contactId: "buyer" });
+  assert.equal(w.db.rows("emailFiles").some((f) => f._id === "proposal"), false);
+  assert.equal(w.stored.has("bytes-proposal"), false);
+});
+
+test("a mailbox that tells Canon of an email it never confirmed settles it, to exactly the people it was sent to", async () => {
+  const w = dealMail();
+  const { sendId } = await w.claim({ cc: ["morgan@acme.example"], files: ["proposal"] });
+  await w.M["emailAccounts.ts"].finishSend.handler(w.ctx(), { sendId, ok: false, unconfirmed: true, body: "Attached." });
+  const { sentByCanon } = w.M["lib/email/canonSends.ts"] as unknown as { sentByCanon: (...args: unknown[]) => Promise<boolean> };
+  const told = (messageId: string, to: string[]) => sentByCanon(w.ctx(), { _id: "mail", orgId: "o", userId: "ada" }, { messageId, subject: "Proposal", at: Date.now(), to });
+  assert.equal(await told("own@mail", ["sam@buyer.example"]), false);
+  assert.equal(await told("canon@mail", ["sam@buyer.example", "morgan@acme.example"]), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(w.heard)), [{ sendId }]);
+  // "It didn't go", said before Canon had caught up, can't hand it back to be sent twice.
+  assert.equal((await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId, went: false })).draft, null);
+  await w.M["emailAccounts.ts"].heard.handler(w.ctx(), { sendId });
+  assert.deepEqual([(await w.db.get(sendId))?.state, w.db.rows("observations").length], ["sent", 1]);
 });

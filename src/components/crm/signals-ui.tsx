@@ -4,15 +4,18 @@ import { IntegrationGate } from "@/components/integration-gate";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RecordLink, useRecordDraft, useRecordsSaved } from "@/components/records/record-context";
+import { btn } from "@/components/records/record-parts";
 import { FoundActivity, Marked, useFoundEntry } from "@/components/records/found-entry";
 import { waitForList } from "@/components/records/list-operations";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useQuery } from "convex/react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Mail } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import type { DealEmails } from "../../../convex/dealEmails";
 import type { Activity, ActivityObject } from "../../../convex/lib/activities";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import { REPLY_CLASS_LABEL, type ReplyClass } from "../../../convex/lib/email/replies";
@@ -23,6 +26,9 @@ import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem }
 import { scoreHistory, type FitAt, type IcpVersion, type ScoreCause } from "../../../convex/lib/scoreHistory";
 import { LogActivity, optionLabel, type Save } from "./log-activity";
 import { RecordConversations } from "./conversations";
+import type { Restored, StageMove } from "./deal-email";
+import { EmailExtras, SentEmails, UnconfirmedEmails, useDealEmails } from "./email-extras";
+import { cameBackFromLink } from "./link-mailbox";
 import type { Context, PageSpec } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 import { activityComposerOffers } from "../../../recipes/recordActivity";
@@ -148,7 +154,14 @@ function LinkedinLine({ itemKey, event, cadences, userName }: { itemKey: string;
   );
 }
 
+/** The message box downloads when someone first opens it. */
+const DealEmail = dynamic(() => import("./deal-email").then((m) => m.DealEmail), { ssr: false });
+
+/** What came of the emails sent on the deal whose timeline is shown, by their key. */
+const EmailOutcomes = createContext<DealEmails["answers"]>({});
+
 function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userName: (id: string) => string; cadences: Readonly<Record<string, string>> }) {
+  const outcomes = useContext(EmailOutcomes);
   switch (item.kind) {
     case "field_changed":
       return (
@@ -202,6 +215,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
           <span className="ml-2 text-xs text-muted-foreground">
             {[via ? `${member || "A teammate"}, through ${via.name}` : member, item.event.kind === "sent" && item.event.own ? "sent from their own mail program" : `from ${item.event.from}`, item.event.to && `to ${item.event.to}`, item.event.kind === "logged" && `logged in ${item.event.provider === "hubspot" ? "HubSpot" : "Salesforce"}`].filter(Boolean).join(" · ")}
           </span>
+          <EmailExtras event={item.event} outcome={outcomes[item.key]} />
           <LineText itemKey={item.key} text={"body" in item.event ? item.event.body : undefined} userName={userName} missing={inbox ? <NoTextNote address={inbox} /> : null} />
         </>
       );
@@ -360,16 +374,19 @@ export function ContactTimeline({ contactId, accountId, userName, log, title }: 
   );
 }
 
-/** The deal's activities, newest first, with a control to log one about the deal, its company and one of the company's people. */
+/** The deal's activities and the emails sent on it, newest first, with a control to log one about the deal, its company and one of the company's people. */
 export function DealTimeline({ dealId, companyId, userName }: { dealId: string; companyId?: string | null; userName: (id: string) => string }) {
   const { activities, moduleActivityUnavailable } = useActivities({ object: "deal", id: dealId });
   const people = useCompanyPeople(companyId);
-  const items = useMemo(() => recordTimeline([], [], activities ?? []), [activities]);
+  const emails = useDealEmails(dealId);
+  const items = useMemo(() => recordTimeline([], emails?.log ?? [], activities ?? []), [emails, activities]);
   return (
     <WithConversations object="deal" id={dealId} activities={activities} userName={userName}>
-      <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={dealId} items={items} loaded={Boolean(activities)} userName={userName} cadences={{}}>
-        <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people} />
-      </TimelineSection>
+      <EmailOutcomes.Provider value={emails?.answers ?? {}}>
+        <TimelineSection moduleActivityUnavailable={moduleActivityUnavailable} here={dealId} items={items} loaded={Boolean(activities)} userName={userName} cadences={{}}>
+          <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people} />
+        </TimelineSection>
+      </EmailOutcomes.Provider>
     </WithConversations>
   );
 }
@@ -378,26 +395,39 @@ export function DealTimeline({ dealId, companyId, userName }: { dealId: string; 
 export const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
 
 /**
- * A task or a meeting about the deal, from the top of its page: the timeline that also logs them can be screens below
+ * An email to a buyer, a task or a meeting about the deal, from the top of its page: the timeline that also logs them can be screens below
  * on a phone. A task is offered when `sections`, the page's sections showing now, log tasks, and is due tomorrow
  * unless changed, since Home shows a task only once it is due. A meeting is offered at every stage of a page that logs
  * them at one: a buyer can agree to meet while the stage's page still hides the log.
  */
-export function DealFollowUp({ dealId, companyId, sections, page, context }: { dealId: string; companyId?: string | null; sections: PageSpec; page: PageSpec; context: Context }) {
+export function DealFollowUp({ dealId, companyId, sections, page, context, stages }: { dealId: string; companyId?: string | null; sections: PageSpec; page: PageSpec; context: Context; stages: StageMove | null }) {
   const { mine: permissions } = useViewerSnapshot();
   // Kept with the draft, so a quick view reopened on an open form still offers the people.
   const [opened, setOpened] = useRecordDraft(`follow-up:${dealId}-opened`, false);
   const people = useCompanyPeople(opened ? companyId : null);
+  // Closing the box only hides it, so the text and files wait there. Linking a mailbox from it comes back to it.
+  const [email, setEmail] = useState<{ open: boolean; n: number; restored?: Restored } | null>(() => (cameBackFromLink() ? { open: true, n: 0 } : null));
   const logs = (kind: "task" | "meeting", within: PageSpec) => Boolean(permissions?.objects[kind]?.create) && within.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
     (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === kind && !offer.disabled)));
   const controls = [
     ...(logs("task", sections) ? [{ kind: "task" as const, label: "Follow up", disabled: false }] : []),
     ...(logs("meeting", page) ? [{ kind: "meeting" as const, label: "Plan meeting", disabled: false }] : []),
   ];
-  if (!controls.length || permissions?.preview) return null;
+  // The page's own timeline has the emails; a stage's page without one shows them here.
+  const emails = useDealEmails(sections.some((s) => s.component === "timeline" || s.component === "activity" || (s.component === "fieldGrid" && !s.collapsed)) ? undefined : dealId);
+  // Writing to a buyer needs sight of the deal, as from the person's page, not the right to edit it.
+  const writes = !context.deleted;
+  if (permissions?.preview || (!controls.length && !writes && !emails?.log.length)) return null;
   return (
-    <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people}
-      composer={{ draftKey: `follow-up:${dealId}`, controls, due: tomorrow, onOpen: () => setOpened(true) }} />
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      <LogActivity targets={[{ object: "deal", id: dealId }, ...(companyId ? [{ object: "account" as const, id: companyId }] : [])]} contacts={people}
+        composer={{ draftKey: `follow-up:${dealId}`, controls, due: tomorrow, onOpen: () => setOpened(true),
+          before: writes && <button type="button" aria-expanded={Boolean(email?.open)} className={cn(btn, email?.open && "bg-muted")} data-testid="deal-email-open"
+            onClick={() => setEmail((was) => (was ? { ...was, open: !was.open } : { open: true, n: 0 }))}><Mail className="h-3 w-3" /> Email</button> }} />
+      {writes && <UnconfirmedEmails dealId={dealId} onAgain={(restored) => setEmail((was) => ({ open: true, n: (was?.n ?? 0) + 1, restored }))} />}
+      {writes && email && <div hidden={!email.open}><DealEmail key={email.n} dealId={dealId} companyId={companyId} stages={stages} restored={email.restored} onClose={() => setEmail(null)} /></div>}
+      {emails && <SentEmails emails={emails} />}
+    </div>
   );
 }
 

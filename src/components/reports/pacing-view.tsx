@@ -14,7 +14,7 @@ import { indexObjectDef, type ObjectDef } from "../../../convex/lib/objects/regi
 import { dayColumnsOf, expandDayFilters } from "../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { PACING_COMPARE_MAX, dayOf, fiscalMonth, fiscalYearName, historicalShape, targetLine, type Grain, type Period, type TargetShape } from "../../../modules/kernel/pacing";
-import { parseAmount, targetFor, type Plan } from "../../../modules/kernel/targets";
+import { parseAmount, savedPlan, targetFor } from "../../../modules/kernel/targets";
 import { LoadingRows } from "@/components/dashboard";
 import { useUrlState } from "@/lib/url-state";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -28,12 +28,6 @@ type PlanDoc = PacingPlan;
 export type Roster = FunctionReturnType<typeof api.targets.get>["roster"];
 
 const NO_FILTERS: ViewFilter[] = [];
-
-/** A saved plan as targetFor reads it: the company's months are its teams' months added up. */
-export function planOf(doc: PlanDoc): Plan {
-  const months = Array.from({ length: 12 }, (_, m) => Object.values(doc.teamMonths).reduce((s, t) => s + (t[m] ?? 0), 0));
-  return { year: doc.year, fyStart: doc.fyStart, total: doc.total, seasonality: [], teams: {}, reps: {}, repMonths: doc.repMonths, teamMonths: doc.teamMonths, months, misfits: [] };
-}
 
 /** Daily amounts as a running total; days after `through` (the current period's today) are null. */
 function running(daily: readonly number[], through: number | null): (number | null)[] {
@@ -94,11 +88,12 @@ const CANON_PACING: readonly ExplorerSource[] = [
 ];
 /** The read `PacingView` starts from, for a page that knows it will show one. */
 export const PACING_FIELDS = { query: api.objects.describe, args: { object: "deal", includeMethods: false } } as const;
-export function PacingView(props: ExplorerProps) {
-  return <PacingExplorer {...props} sources={CANON_PACING} run={(client, args) => client.action(api.reportPacing.run, { ...args, measure: args.measure === "created" ? "created" : "booked" })} />;
+export function PacingView(props: ExplorerProps & { changes: number }) {
+  return <PacingExplorer {...props} below sources={CANON_PACING} run={(client, args) => client.action(api.reportPacing.run, { ...args, measure: args.measure === "created" ? "created" : "booked" })} />;
 }
 
-export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: ExplorerProps & { sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
+/** `below`: it follows the quarter's answer on its page, so its own line is smaller. `changes`: a new count reads the chart again. */
+export function PacingExplorer({ plans, roster, meId, meRole, sources, run, below, changes = 0 }: ExplorerProps & { below?: boolean; changes?: number; sources: readonly ExplorerSource[]; run: (client: ViewerClient, args: PacingArgs & { measure: string }) => Promise<PacingResult> }) {
   const money = usePacingMoney();
   const { currency } = useWorkspaceMoney();
   const session = useViewerSession();
@@ -152,7 +147,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
       );
     }, asked.current ? 200 : 0);
     return () => { live = false; clearTimeout(t); };
-  }, [key, session, described]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, session, described, changes]); // eslint-disable-line react-hooks/exhaustive-deps
   const res = answer.result;
   const loading = answer.key !== key;
 
@@ -167,6 +162,8 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   // The four periods before this one, which the action always reads.
   const prior = res.periods.filter((p) => p.start < now.start && whole.has(p.key)).sort((a, b) => b.start.localeCompare(a.start)).slice(0, 4);
   const curve = historicalShape(prior.map((p) => lineOf(p, whole.get(p.key)!)));
+  // The periods the pace is taken from: one that brought in nothing has none.
+  const paced = prior.filter((p) => whole.get(p.key)!.some((v) => v > 0)).length;
 
   const names = new Map((team ?? []).map((m) => [m._id, m.name]));
   const field = desc?.fields.find((f) => f.apiName === breakdown);
@@ -185,7 +182,7 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
     if (url.tm === "fixed") return fixedCents > 0 ? fixedCents : null;
     const doc = planFor(p);
     if (!doc) return null;
-    const base = targetFor(planOf(doc), p, cut ?? {});
+    const base = targetFor(savedPlan(doc), p, cut ?? {});
     return base === null ? null : base * (source.coverage ? doc.coverage : 1) * (scale ?? 1);
   };
   const viewCut = hasOwner ? { teams, reps: owners } : {};
@@ -226,8 +223,8 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   const target = targetOf(now, viewCut, res.share);
   const expected = target === null ? null : targetLine(target, now.days, shape === "flat" ? "linear" : shape, curve)[todayIdx];
   const frac = (todayIdx + 1) / now.days;
-  // Early in a period a projection is noise: wait for a quarter of it, and for past periods to have moved.
-  const landing = frac >= 0.25 && curve(frac) > 0.05 ? got / curve(frac) : null;
+  // Early in a period a projection is noise: wait for a quarter of it, for past periods to have moved and for something to project.
+  const landing = got > 0 && paced > 0 && frac >= 0.25 && curve(frac) > 0.05 ? got / curve(frac) : null;
   const what = source.label.toLowerCase();
 
   const pick = (k: string) => {
@@ -240,14 +237,14 @@ export function PacingExplorer({ plans, roster, meId, meRole, sources, run }: Ex
   return (
     <div className={cn("space-y-5 transition-opacity", loading && "opacity-70")}>
       <div className="space-y-1">
-        <p className="max-w-4xl font-display text-2xl leading-snug text-foreground/90">
+        <p className={cn("max-w-4xl text-foreground/90", !below && "font-display text-2xl leading-snug")}>
           {now.label}: {money(got)} {what}
           {target !== null && target > 0 && <> of {money(target)} ({Math.round((got / target) * 100)}%)</>}.
-          {expected !== null && target !== null && target > 0 && <> Pace says {money(expected)} by today, so you are <span className={got >= expected ? "text-primary" : "text-warning"}>{money(Math.abs(got - expected))} {got >= expected ? "ahead" : "behind"}</span>.</>}
+          {expected !== null && target !== null && target > 0 && <> {shape === "historical" && paced > 0 ? "The pace of past periods" : "A steady pace"} says {money(expected)} by today, so this is <span className={got >= expected ? "text-primary" : "text-warning"}>{money(Math.abs(got - expected))} {got >= expected ? "ahead" : "behind"}</span>.</>}
         </p>
         <p className="text-sm text-muted-foreground">
           Day {todayIdx + 1} of {now.days}, {now.days - todayIdx - 1} days left.
-          {landing !== null && <> If this {grain} follows the last {prior.length}, it lands near {money(landing)}{target ? <> ({Math.round((landing / target) * 100)}% of target)</> : null}.</>}
+          {landing !== null && <> If {what} keep the pace of {paced} earlier {paced === 1 ? grain : `${grain}s`}, this {grain} lands near {money(landing)}{target ? <> ({Math.round((landing / target) * 100)}% of target)</> : null}.</>}
           {url.tm === "plan" && !planFor(now) && <> No targets for {fiscalYearName(fiscalMonth(now.start, res.fyStart).fy, res.fyStart)} yet.</>}
           {estimated && url.tm === "plan" && " The target is estimated: the plan sets targets by team and rep, so other filters get their share of the last twelve months."}
           {res.approximate && " Some of this is read by week, not by day."}

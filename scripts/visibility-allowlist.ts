@@ -45,6 +45,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Mailbox sign-in link for the caller: `contactId` is only put in the address the browser returns to; no person is looked up, and that page judges its reader": [
     "emailActions.startConnect",
   ],
+  "An email the caller wrote on a deal: attach takes a file only for a deal they see (mayAttach and keepFile, writableDeal) and returns that file; settle answers for their own unconfirmed send and returns what they had written": [
+    "dealEmails.attach", "dealEmails.settle",
+  ],
   "The caller's own cadence (editableCadence: its sender or an admin); returns nothing about its people": [
     "linkedinCadences.setStatus", "linkedinCadences.update",
   ],

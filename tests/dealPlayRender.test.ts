@@ -17,6 +17,7 @@ import * as icps from "../convex/lib/icps.ts";
 import * as icpGates from "../convex/lib/icpGates.ts";
 import * as peopleResearch from "../convex/lib/plays/peopleResearch.ts";
 import * as drafts from "../convex/lib/plays/drafts.ts";
+import * as compose from "../convex/lib/email/compose.ts";
 import * as runs from "../convex/lib/plays/runs.ts";
 import * as pipelines from "../convex/lib/pipelines.ts";
 import * as dealStagePath from "../src/components/records/deal-stage-path.ts";
@@ -181,6 +182,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "../../../convex/lib/icpGates": icpGates,
     "../../../convex/lib/plays/peopleResearch": peopleResearch,
     "../../../convex/lib/plays/drafts": drafts,
+    "../../../convex/lib/email/compose": compose,
     "../../../convex/lib/plays/runs": runs,
     "@/components/research/ai-cell": {
       useContactAiFields: () => recipes.defaultPlays("fsgtm-enterprise-deal")!.people.fields.map((f) => ({ ...f, options: undefined })),

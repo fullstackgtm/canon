@@ -13,6 +13,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
 import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealLifecycle, saveDealValues } from "./canon";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { crmDealValues } from "./lib/canon/dealLedger";
 import { shardOf } from "./lib/objects/write";
 import { clearCrmCompany } from "./crmCompanies";
@@ -852,7 +853,7 @@ export const prepareDeals = internalMutation({
         .withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", deal.crmId))
         .first();
       const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", {
-        orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now), ...dealSyncValues(deal), currency: deal.currency ?? "USD",
+        orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now), ...dealSyncValues(deal), currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId),
         lastSyncAt: NOT_WRITTEN, archivedAt: now,
       })));
       const entityId = row && (await dealEntity(ctx, row, { kind: "salesforce", crmId: deal.crmId }));
@@ -919,13 +920,13 @@ export const upsertDeals = internalMutation({
       // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along. A deal
       // prepareDeals made goes live with its first write.
       const prepared = existing?.lastSyncAt === NOT_WRITTEN;
-      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: deal.currency ?? "USD", syncHash })));
+      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId), syncHash })));
       if (!existing || prepared) results.created++;
       else results.updated++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
       const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
       if (row) {
-        await saveDealValues(ctx, row, { kind: "salesforce", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(!existing || prepared ? { currency: deal.currency ?? "USD" } : {}), ownerId: deal.primaryRepId ?? null }, {
+        await saveDealValues(ctx, row, { kind: "salesforce", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(!existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId) } : {}), ownerId: deal.primaryRepId ?? null }, {
           now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
         if (moved) await clearCrmCompany(ctx, row, { kind: "salesforce", crmId: deal.crmId });

@@ -9,14 +9,15 @@
  */
 import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { readReceived } from "./lib/email/replies";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
+import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
-import { createUnipileClient, inThread, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
+import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
 import { twinFetch, twinsE2eMode } from "./lib/twins";
@@ -39,9 +40,9 @@ const isLocalStack = () => isLoopback(convexSiteUrl());
 const HOSTED_PROVIDER = { google: "GOOGLE", microsoft: "OUTLOOK" } as const;
 const PROVIDER_NAME = { google: "Google", microsoft: "Microsoft" } as const;
 
-/** Start linking a Gmail or Outlook account: returns Unipile's hosted Google or Microsoft login URL. With `contactId`, the login returns to that person's page, else to the mailbox's own, where reading it is turned on. */
+/** Start linking a Gmail or Outlook account: returns Unipile's hosted Google or Microsoft login URL. With `contactId` or `dealId`, the login returns to that person's or deal's page, else to the mailbox's own, where reading it is turned on. */
 export const startConnect = action({
-  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))), contactId: v.optional(v.string()) },
+  args: { provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))), contactId: v.optional(v.string()), dealId: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ url: string | null }> => {
     const provider = args.provider ?? "google";
     if (!integrationEnabled("unipile")) return { url: null };
@@ -51,7 +52,7 @@ export const startConnect = action({
     const { client, apiKey } = clientOrThrow();
     const now = Date.now();
     const state = await signEmailState(apiKey, { userId: caller.userId, orgId: caller.orgId, expiresAt: now + EMAIL_STATE_TTL_MS });
-    const back = `${siteUrl()}/dashboard/${args.contactId ? `records/contact/${encodeURIComponent(args.contactId)}` : "integrations/gmail"}`;
+    const back = `${siteUrl()}/dashboard/${args.dealId ? `records/deal/${encodeURIComponent(args.dealId)}` : args.contactId ? `records/contact/${encodeURIComponent(args.contactId)}` : "integrations/gmail"}`;
     try {
       const url = await client.hostedLink({
         name: state,
@@ -95,7 +96,9 @@ export async function finishEmailConnect(ctx: ActionCtx, event: { accountId: str
 
 /** Why Unipile refused a send, in words for the user. Never the response body. */
 function sendError(cause: unknown): string {
-  if (!(cause instanceof UnipileError)) return "Couldn't reach your mailbox. Nothing was sent; try again.";
+  if (!(cause instanceof UnipileError)) return "Couldn't prepare the email. Nothing was sent; try again.";
+  if (!mailRefused(cause)) return "Your mailbox didn't confirm this. Look there before you try again.";
+  if (cause.status === 413) return "Your mailbox says the files are too large. Nothing was sent. Send them as a link instead.";
   if (cause.status === 401 || cause.status === 403) return "Your mailbox refused the send. Link the account again on the Integrations page.";
   if (cause.status === 429) return "Your mailbox is rate limiting this account. Try again later.";
   if (cause.status === 422) return `Your mailbox rejected the email (${cause.type ?? "invalid"}).`;
@@ -105,12 +108,30 @@ function sendError(cause: unknown): string {
 /** The caller's earlier send to this contact that the new email follows (unanswered.last). It joins that email's thread where it can (lib/unanswered.ts threadOf). */
 const after = v.optional(v.id("emailSends"));
 
+/** The deal an email is written on (its stream), who is in copy and which of the caller's files go with it (convex/dealEmails.ts). */
+const deal = v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) }));
+
+/** What the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
+function onDealOf(args: { deal?: Infer<typeof deal>; body: string }, to: string) {
+  if (!args.deal) return {};
+  const { cc, problem } = readCc(args.deal.cc ?? [], to);
+  if (problem !== undefined) throw new ConvexError(problem);
+  return { onDeal: { dealId: args.deal.id, cc, files: [...new Set(args.deal.files ?? [])], body: args.body } };
+}
+
+/** The stored files, as an email carries them. */
+const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; name: string }>) => Promise.all(files.map(async ({ storageId, name }) => {
+  const stored = await ctx.storage.get(storageId);
+  if (!stored) throw new ConvexError(`${name} is no longer stored. Attach it again. Nothing was sent.`);
+  return { name, blob: new Blob([await stored.arrayBuffer()], { type: "application/pdf" }) };
+}));
+
 /**
  * Send one email to a contact from one of the caller's linked Gmail or Outlook accounts. The contact's address is read
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal },
   handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -120,7 +141,9 @@ export const sendToContact = action({
     const problem = composeProblem({ to, subject, body: args.body });
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
 
-    const { sendId, account, replyTo } = await ctx.runMutation(internal.emailAccounts.claimSend, {
+    const body = args.body.replace(/\r\n?/g, "\n").trim();
+    const { onDeal } = onDealOf({ ...args, body }, to);
+    const { sendId, account, replyTo, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
       userId: caller.userId as Id<"users">,
       orgId: caller.orgId as Id<"organizations">,
       accountId: args.accountId,
@@ -128,11 +151,14 @@ export const sendToContact = action({
       to,
       subject,
       after: args.after,
+      ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
-    const body = args.body.replace(/\r\n?/g, "\n").trim();
     let providerId: string | null = null;
+    /** From here on, an answer Canon can't read may be to an email that went. */
+    let posted = false;
     let threaded = false;
     try {
+      const attached = await load(ctx, files);
       if (account.unipileAccountId.startsWith("local-")) {
         // The seeded stand-in: a local stack records the send and nothing leaves Canon.
         if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
@@ -141,17 +167,22 @@ export const sendToContact = action({
       } else {
         if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
         const { client } = clientOrThrow();
+        posted = true;
         ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
           to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
           subject,
           html: bodyHtml(body),
           idempotencyKey: `${sendId}${attempt}`,
           replyTo,
+          cc: onDeal?.cc,
+          files: attached,
         })));
       }
     } catch (cause) {
-      const error = cause instanceof ConvexError ? String(cause.data) : sendError(cause);
-      await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: false, error, body });
+      const refused = !(cause instanceof UnipileError) && !posted || mailRefused(cause);
+      const error = cause instanceof ConvexError ? String(cause.data) : refused ? sendError(cause)
+        : "Your mailbox didn't confirm this email, so it may have gone out. Look in its Sent folder before you send it again.";
+      await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: false, error, body, ...(refused ? {} : { unconfirmed: true }) });
       throw new ConvexError(error);
     }
     await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: true, body, ...(providerId ? { providerId } : {}) });
@@ -164,7 +195,7 @@ export const sendToContact = action({
  * sent and nothing goes on the timeline until they send it there (`sent` below).
  */
 export const draftToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal },
   handler: async (ctx, args): Promise<{ ok: true; address: string }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -173,8 +204,10 @@ export const draftToContact = action({
     const subject = args.subject.trim();
     const problem = composeProblem({ to, subject, body: args.body });
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
+    const { onDeal } = onDealOf(args, to);
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
       userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, to, subject, after: args.after,
+      ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
     if (account.unipileAccountId.startsWith("local-")) {
       // The seeded stand-in: a local stack pretends the draft was saved and nothing leaves Canon.
@@ -184,11 +217,14 @@ export const draftToContact = action({
     if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
     try {
       const { client } = clientOrThrow();
+      const files = await load(ctx, account.files);
       await inThread(account.replyTo, (replyTo) => client.createDraft(account.unipileAccountId, {
         to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
         subject,
         html: bodyHtml(args.body.replace(/\r\n?/g, "\n").trim()),
         replyTo,
+        cc: onDeal?.cc,
+        files,
       }));
     } catch (cause) {
       throw new ConvexError(cause instanceof ConvexError ? String(cause.data) : sendError(cause));

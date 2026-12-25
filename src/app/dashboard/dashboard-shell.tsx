@@ -26,6 +26,7 @@ import { OvernightBanner } from "@/components/shell/overnight";
 import { AccessPreviewBanner } from "@/components/shell/access-preview-banner";
 import { AskCanon } from "@/components/shell/ask-canon";
 import { CommandPalette, CommandScope, OPEN_PALETTE_EVENT } from "@/components/shell/command-palette";
+import { QuarterCommand } from "@/components/shell/quarter-command";
 import { OnboardingChecklist } from "@/components/shell/onboarding-checklist";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
 import { DevOrgSwitcher, OrgSwitcher } from "@/components/shell/org-switcher";
@@ -374,7 +375,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
 
-        {!gate.locked && <CommandPalette />}
+        {!gate.locked && <><CommandPalette /><QuarterCommand /></>}
         {!gate.locked && <AskCanon />}
       </div>
       {gate.locked && <AgentOnboardingOverlay />}

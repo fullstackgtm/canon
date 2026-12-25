@@ -67,7 +67,7 @@ export function standInColumns(layout: import("../../recipes/md/edit.ts").Layout
   if (/add a metric/i.test(request)) return [{ op: "addSection", object: layout.object, component: "metric", title: "Open deals count", before: null, query: { object: "deal", filter: [{ field: "isClosed", op: "eq", value: false }], aggregate: { fn: "count" }, limit: 10 } }];
   if (layout.object === "account" && /add a form to create a deal (?:here|from this account)/i.test(request)) return [{
     op: "addSection", object: "account", component: "form", title: "New deal", before: null,
-    query: { object: "deal", filter: [], limit: 10, fields: ["name", "closeDate", "amount", "stage"], defaults: { companyId: { record: "id" }, currency: "USD" } },
+    query: { object: "deal", filter: [], limit: 10, fields: ["name", "closeDate", "amount", "stage"], defaults: { companyId: { record: "id" } } },
   }];
   if (layout.object === "account" && /^show (?:this account.s )?open deals here[.!]?$/i.test(request.trim())) return [{
     op: "addSection", object: "account", component: "table", title: "Open deals", before: null,

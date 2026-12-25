@@ -218,7 +218,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
       }
       if (response?.status === 403) {
         const scope = hubspotScopeFor(path, init.method ?? "GET");
-        throw new Error(`HubSpot API error 403 on ${init.method ?? "GET"} ${path.split("?")[0]}: the token is missing a scope${scope ? ` (likely ${scope})` : ""}.`);
+        throw new HubSpotResponseError(`HubSpot API error 403 on ${init.method ?? "GET"} ${path.split("?")[0]}: the token is missing a scope${scope ? ` (likely ${scope})` : ""}.`, 403);
       }
       throw new HubSpotResponseError(`HubSpot API error ${response?.status ?? "unknown"} on ${init.method ?? "GET"} ${path.split("?")[0]}. Check the token scopes and request.`, response?.status);
     }
@@ -248,6 +248,17 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
       // Pipeline metadata unavailable: an empty map, and the caller falls back to the substring heuristic.
       return new Map();
     }
+  }
+
+  let portalCurrencyRead: Promise<string | undefined> | undefined;
+  /** The portal's own currency when any of these deals needs it. A token that may not read it leaves those deals without one; an outage fails the read, so a sync never records them as done. */
+  async function portalCurrencyFor(deals: readonly any[]): Promise<string | undefined> {
+    if (!dealsNeedPortalCurrency(deals)) return undefined;
+    return portalCurrencyRead ??= request("/account-info/v3/details").then((info) => hubspotCurrency(info?.companyCurrency), (error) => {
+      if (error instanceof HubSpotResponseError && (error.status === 403 || error.status === 404)) return undefined;
+      portalCurrencyRead = undefined;
+      throw error;
+    });
   }
 
   async function list(path: string, onPage?: (fetched: number) => void): Promise<any[]> {
@@ -302,7 +313,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     const contacts = hubspotContacts.filter((contact) => contact.id).map((contact) => hubspotContact(contact, mappings));
     const stageClose = await fetchDealStageClose();
     const hubspotDeals = await fetchObjects("deals", hubspotProperties("deals", mappings), true);
-    const deals = hubspotDeals.filter((deal) => deal.id).map((deal) => hubspotDeal(deal, mappings, stageClose));
+    const portalCurrency = await portalCurrencyFor(hubspotDeals);
+    const deals = hubspotDeals.filter((deal) => deal.id).map((deal) => hubspotDeal(deal, mappings, stageClose, portalCurrency));
 
     // Deliver any throttled trailing items heartbeat before the pull returns.
     options.progress?.flush();
@@ -342,7 +354,10 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
       users: settled(fetchUsers()),
       accounts: settled(listObjects("companies", hubspotProperties("accounts", mappings), false).then((rows) => rows.filter((c) => c.id).map((c) => hubspotAccount(c, mappings)))),
       contacts: settled(listObjects("contacts", hubspotProperties("contacts", mappings), true).then((rows) => rows.filter((c) => c.id).map((c) => hubspotContact(c, mappings)))),
-      deals: settled(Promise.all([stageClose, listObjects("deals", hubspotProperties("deals", mappings), true)]).then(([close, rows]) => rows.filter((d) => d.id).map((d) => hubspotDeal(d, mappings, close)))),
+      deals: settled(Promise.all([stageClose, listObjects("deals", hubspotProperties("deals", mappings), true)]).then(async ([close, rows]) => {
+        const portalCurrency = await portalCurrencyFor(rows);
+        return rows.filter((d) => d.id).map((d) => hubspotDeal(d, mappings, close, portalCurrency));
+      })),
     };
   }
 
@@ -354,7 +369,8 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     if (object === "companies") return rows.map((r) => hubspotAccount(r, mappings)) as HubspotSyncRecord[T][];
     if (object === "contacts") return rows.map((r) => hubspotContact(r, mappings)) as HubspotSyncRecord[T][];
     const close = await (stageCloseCache ??= fetchDealStageClose());
-    return rows.map((r) => hubspotDeal(r, mappings, close)) as HubspotSyncRecord[T][];
+    const portalCurrency = await portalCurrencyFor(rows);
+    return rows.map((r) => hubspotDeal(r, mappings, close, portalCurrency)) as HubspotSyncRecord[T][];
   }
 
   async function readPage<T extends HubspotSyncObject>(object: T, after: string | null): Promise<HubspotSyncPage<T>> {
@@ -1682,8 +1698,20 @@ export function hubspotScopeFor(path: string, method: string): string | null {
 
 /** The properties a snapshot reads for an object: its mapped fields and the record-source fields. */
 export function hubspotProperties(object: "accounts" | "contacts" | "deals", mappings?: FieldMappings): string {
-  return `${mappedFields(mappings, object, HUBSPOT_DEFAULT_FIELD_MAPPINGS[object]).join(",")},${PROVENANCE_PROPERTIES}`;
+  return `${mappedFields(mappings, object, HUBSPOT_DEFAULT_FIELD_MAPPINGS[object]).join(",")},${object === "deals" ? `${DEAL_CURRENCY_PROPERTY},` : ""}${PROVENANCE_PROPERTIES}`;
 }
+
+/** A deal's own currency. A portal with one currency may not have the property, and HubSpot leaves an unknown property out of the answer. */
+const DEAL_CURRENCY_PROPERTY = "deal_currency_code";
+
+/** A currency code as HubSpot sends it, in capitals, or undefined when it is not one. */
+export function hubspotCurrency(value: unknown): string | undefined {
+  const code = typeof value === "string" ? value.trim().toUpperCase() : "";
+  return /^[A-Z]{3}$/.test(code) ? code : undefined;
+}
+
+/** Whether any of these raw deals names no currency, so reading them needs the portal's own (companyCurrency in account-info). */
+export const dealsNeedPortalCurrency = (deals: readonly any[]): boolean => deals.some((d) => !hubspotCurrency(d.properties?.[DEAL_CURRENCY_PROPERTY]));
 
 /**
  * The company a v3 record's `associations.companies` names: the primary one (type `<object>_to_company`) when
@@ -1766,7 +1794,8 @@ export function hubspotContact(contact: any, mappings?: FieldMappings): Canonica
   };
 }
 
-export function hubspotDeal(deal: any, mappings: FieldMappings | undefined, stageClose: ReadonlyMap<string, { isClosed: boolean; isWon: boolean }>): CanonicalDeal {
+/** `portalCurrency`: what a deal that names no currency is in. A deal with neither has no `currency`. */
+export function hubspotDeal(deal: any, mappings: FieldMappings | undefined, stageClose: ReadonlyMap<string, { isClosed: boolean; isWon: boolean }>, portalCurrency?: string): CanonicalDeal {
   const props = deal.properties ?? {};
   const readMapped = (objectType: CrmObjectType, target: string, fallback: string) => readMappedValue(props, mappings, objectType, target, fallback);
   const companyId = primaryCompanyId(deal);
@@ -1794,6 +1823,7 @@ export function hubspotDeal(deal: any, mappings: FieldMappings | undefined, stag
     provenance: provenanceFrom(props),
     name: stringOrFallback(readMapped("deals", "name", "dealname"), "Untitled Deal"),
     amount: numberOrUndefined(readMapped("deals", "amount", "amount")),
+    currency: hubspotCurrency(props[DEAL_CURRENCY_PROPERTY]) ?? portalCurrency,
     stage,
     closeDate: stringOrUndefined(
       readMapped("deals", "closeDate", "closedate"),

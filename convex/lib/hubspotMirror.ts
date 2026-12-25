@@ -72,6 +72,7 @@ export function mirrorDeal<U extends string, A extends string>(deal: CanonicalDe
     crmId: deal.crmId ?? deal.id,
     name: deal.name,
     amount: deal.amount === undefined ? undefined : toCents(deal.amount),
+    currency: deal.currency,
     closeDate,
     dealType: mapDealType(deal.dealType),
     revenueType: "one_time" as const,

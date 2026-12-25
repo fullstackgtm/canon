@@ -46,7 +46,11 @@ export const replyClassValidator = v.union(v.literal("interested"), v.literal("n
 
 export const emailEventValidator = v.union(
   // `own`: the member sent it from their own mail program and says so (convex/unanswered.ts); Canon didn't see it go, so `from` is "".
-  v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), own: v.optional(v.literal(true)), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
+  // `dealId`: the deal it was written on (its stream), with who was in copy and the files that went with it (convex/dealEmails.ts).
+  v.object({
+    kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), own: v.optional(v.literal(true)), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
+    dealId: v.optional(v.string()), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.object({ id: v.id("emailFiles"), name: v.string(), bytes: v.number() }))),
+  }),
   // An email a CRM logged (lib/crmEmails.ts): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
   v.object({
     kind: v.literal("logged"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), direction: v.union(v.literal("inbound"), v.literal("outbound")),

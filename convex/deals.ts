@@ -31,6 +31,7 @@ import { dealCreateArgs } from "./lib/objects/createArgs";
 import { orgPipelines } from "./pipelines";
 import { currentPeriod } from "./targets";
 import { planDealCreate, withStageOutcome } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { closeDeal, type Closing } from "./lib/dealClosing";
 import { localTime, zoneOf } from "./lib/timeZone";
 import type { AutomationMark } from "./lib/automations";
@@ -618,7 +619,7 @@ export async function createDealAsUser(ctx: MutationCtx, user: Doc<"users">, { p
   refuseLockedWrite(access, "deal", [...Object.keys(input), ...(primaryRepId ? ["ownerId"] : []), ...(companyId ? ["companyId"] : []), ...Object.keys(custom ?? {}), ...Object.keys(opts.initial ?? {})]);
   const rep = primaryRepId ? await ctx.db.get(primaryRepId) : user;
   if (!rep || !await userBelongsToOrg(ctx, rep, user.orgId)) throw new ConvexError("That owner is not in this workspace");
-  const plan = planDealCreate(await orgPipelines(ctx, user.orgId), input);
+  const plan = planDealCreate(await orgPipelines(ctx, user.orgId), input, await workspaceCurrency(ctx, user.orgId));
   if (!plan.ok) throw new ConvexError(dealPlanError(plan));
   // The owner goes into the ledger with the rest, so the deal's history names who owned it from the start.
   const values = { ...plan.deal, ownerId: rep._id, ...(companyId?.trim() ? { companyId: companyId.trim() } : {}) };

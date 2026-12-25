@@ -198,6 +198,13 @@ test("what an undone record holds is free for the corrected file: an address che
 
   const accounts = "Name,Domain,Code\nWest,west.test,A1";
   await w.takeBack((await w.load("account", accounts)).jobId);
+  // Salesforce outranks a file, so Pole's row can't have the code: it fails, and West keeps it.
+  const west = () => structuredClone(w.db.rows("recordRows").find((r) => r.title === "West"));
+  const held = west();
+  await w.load("account", "Name,Domain\nPole,pole.test");
+  await w.enrich("account", w.streamOf("Pole"), { "custom.code": "B2" }, "salesforce");
+  assert.match((await w.load("account", accounts.replace("West,west.test", "Pole,pole.test"))).detail, /1 failed/);
+  assert.deepEqual(west(), held);
   assert.match((await w.load("account", accounts.replace("West,west.test", "East,east.test"))).detail, /1 created/);
 
   // Another product has the code now, so the first one's row fails. It stays archived, and free for a row that is right.

@@ -605,7 +605,8 @@ async function syncAllForOrg(
     // The window ends when this sync starts: anything modified after is the next sync's.
     const until = Date.now();
     const baseline = await ctx.runQuery(internal.hubspot.syncBaseline, { orgId });
-    const key = mappingsKey(fieldMappings ?? null);
+    // What a sync reads of a record beyond its mapping is part of the key, so reading more of it reads every record once more.
+    const key = mappingsKey({ mappings: fieldMappings ?? null, dealCurrency: true });
     const plan = planHubspotSync(baseline.cursors, { hasCounts: Boolean(baseline.counts), mappingsKey: key, now: until, full });
 
     await stopIfEnded(ctx, syncRunId);

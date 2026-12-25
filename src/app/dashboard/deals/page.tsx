@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { useQueries, useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, ListChecks, TrendingUp } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Download, ExternalLink, KanbanSquare, List, ListChecks, Target, TrendingUp } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import type { DealOverview, ValuePart } from "../../../../convex/lib/dealOverview";
@@ -454,7 +454,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
 
   return (
     <ViewFrame title={plural} actions={[
-      ...(canSeeClosed ? [{ id: "deals-review", label: "Review open deals", icon: <ListChecks className="size-3.5" />, href: "/dashboard/deals/review" }] : []),
+      ...(canSeeClosed ? [{ id: "deals-quarter", label: "This quarter", icon: <Target className="size-3.5" />, href: "/dashboard/revenue" }, { id: "deals-review", label: "Review open deals", icon: <ListChecks className="size-3.5" />, href: "/dashboard/deals/review" }] : []),
       ...(canCreate ? [{ id: "deals-new", label: "New deal", onClick: () => setCreating(true), primary: true }] : []),
     ]} secondaryActions={<>
       <span className="relative inline-flex" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setExportOpen(false); }}>

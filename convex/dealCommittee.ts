@@ -398,8 +398,8 @@ export async function crmRolesOf(ctx: ActionCtx, client: RecordClient, orgId: Id
   });
 }
 
-export type DealPerson = { contactId: string; name: string; title: string | null; role: DealRole; reason: string | null; atCompany: boolean };
-export type DealPeople = { companyId: string | null; canEdit: boolean; members: DealPerson[]; companyPeople: Array<{ id: string; fullName: string; title?: string }>; crmRoles: CrmRole[] };
+export type DealPerson = { contactId: string; name: string; title: string | null; email: string | null; role: DealRole; reason: string | null; atCompany: boolean };
+export type DealPeople = { companyId: string | null; canEdit: boolean; members: DealPerson[]; companyPeople: Array<{ id: string; fullName: string; title?: string; email?: string }>; crmRoles: CrmRole[] };
 
 /**
  * A deal's people for its record page, named from the register, and the
@@ -428,11 +428,11 @@ export const forDeal = action({
       const name = row?.title || (restricted ? null : m.snapshot?.name);
       if (!name) return [];
       const title = row ? (typeof row.values.title === "string" && row.values.title ? row.values.title : null) : m.snapshot?.title ?? null;
-      return [{ contactId: m.contactId, name, title, role: m.role, reason: m.reason, atCompany: atCompany.has(m.contactId) }];
+      return [{ contactId: m.contactId, name, title, email: typeof row?.values.email === "string" && row.values.email ? row.values.email : null, role: m.role, reason: m.reason, atCompany: atCompany.has(m.contactId) }];
     });
     return {
       companyId: data.companyId, canEdit: data.canEdit, members,
-      companyPeople: people.map((p) => ({ id: p.id, fullName: p.name, ...(p.title ? { title: p.title } : {}) })),
+      companyPeople: people.map((p) => ({ id: p.id, fullName: p.name, ...(p.title ? { title: p.title } : {}), ...(p.email ? { email: p.email } : {}) })),
       crmRoles,
     };
   },

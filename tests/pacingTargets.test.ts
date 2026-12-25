@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { cohorts, cumulative, fiscalMonth, historicalShape, periodOf, targetLine, type PacingRow } from "../modules/kernel/pacing.ts";
-import { allocate, buildPlan, parseTargets, targetFor, type PlanInput } from "../modules/kernel/targets.ts";
+import { allocate, buildPlan, newPlan, parseTargets, planInput, savedPlan, targetFor, withQuarter, type PlanInput } from "../modules/kernel/targets.ts";
 
 const row = (day: string, amount: number): PacingRow => ({ day, amount, attrs: {} });
 
@@ -74,6 +74,23 @@ test("targets: a top-down plan rolls up at every level and backloads a ramping r
   // Every rep locked below their team's amount: the rest has nowhere to go, so the plan says so instead of dropping it.
   const short = buildPlan(input({ repList: [{ id: "maya", name: "Maya Chen", team: "ent" }, { id: "sam", name: "Sam Rivera", team: "smb" }], reps: { method: "even", locks: { maya: 100_000 } } }));
   assert.deepEqual(short.misfits, [{ level: "ent", by: -500_000 }]);
+});
+
+test("targets: one number for a quarter is that quarter's target, and the saved plan's other months stay", () => {
+  const roster = { teams: [{ id: "ent", name: "Enterprise" }, { id: "smb", name: "SMB" }], reps: [{ id: "maya", name: "Maya Chen", team: "ent" }, { id: "sam", name: "Sam Rivera", team: "smb" }] };
+  const none = { months: new Array(12).fill(0), reps: {} };
+  const build = (choices: ReturnType<typeof newPlan>) => buildPlan(planInput(choices, roster, none, 2));
+  const quarters = (plan: ReturnType<typeof buildPlan>) => ["2026-03-01", "2026-06-01", "2026-09-01", "2026-12-24"].map((d) => targetFor(savedPlan(plan), periodOf(d, "quarter", 2)));
+  // Without a plan, the other quarters get nothing, which readers show as no target.
+  const first = build(withQuarter(null, 2027, 3, 5_000_001));
+  assert.deepEqual([first.total, quarters(first)], [5_000_001, [0, 0, 0, 5_000_001]]);
+  // On one, for each quarter in turn.
+  const year = { ...newPlan(2027, 12_000_000) };
+  const before = quarters(build(year));
+  for (const q of [0, 1, 2, 3]) {
+    const after = build(withQuarter({ ...year, teamMonths: build(year).teamMonths }, 2027, q, 777_777));
+    assert.deepEqual(quarters(after), before.map((amount, i) => (i === q ? 777_777 : amount)));
+  }
 });
 
 test("targets: pasted bottom-up rows match by full or first name", () => {

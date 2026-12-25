@@ -7,6 +7,7 @@ import { withStageOutcome } from "../convex/lib/pipelines.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
+import { systemNumbers, type Deal } from "../modules/examples/forecast/engine.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const NOW = Date.UTC(2026, 11, 24, 18);
@@ -60,8 +61,12 @@ async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
   const { M, runQuery } = await load(options);
   return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
 }
-async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
+const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "empty" ? day === null
+  : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
+const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
+const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
+async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], office = "+1 415 555 0100" }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; office?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -70,7 +75,7 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
     ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people));
   const rows: Record<string, Array<{ id: string; values: Values }>> = {
-    deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", createdAt: 1, values: { isClosed: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
+    deal: deals.map(({ id, ...values }) => ({ id, title: id, status: "active", createdAt: 1, values: { isClosed: false, isWon: false, currency: "USD", probability: 0.5, stage: "proposal", ownerId: "u", ...values } })),
     call: calls.map((values, i) => ({ id: `call${i}`, title: "", status: "active", values })),
     task: tasks.map((values, i) => ({ id: `task${i}`, title: "", status: "active", values })),
     meeting: meetings.map((values, i) => ({ id: `meeting${i}`, title: "", status: "active", createdAt: 1, values })),
@@ -80,7 +85,7 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
     const link = filter.find((f) => f.op === "in");
     const start = object === "meeting" && filter.find((f) => f.field === "startAt");
     const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(r.values[link.field]))
-      && filter.every((f) => f.field !== "ownerId" || r.values.ownerId === f.value));
+      && filter.every((f) => f.field !== "ownerId" || r.values.ownerId === f.value) && (object !== "deal" || filter.every((f) => DEAL_FILTERS[f.field]?.(r.values[f.field] ?? null, f) ?? true)));
     return { rows: kept, total: kept.length, nextCursor: null, projectedThrough: {} };
   };
   const fake = createFakeRecordClient({ store });
@@ -88,18 +93,21 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
   const client = scopedRecordClient({
     ...fake,
     listObjects: async (_ws, object, req) => (object === "deal" && req.filter?.some((f) => f.op === "empty") ? page("none") : page(object, req.filter)) as never,
-    listBatch: async (_ws, queries) => queries.map((q) => page(q.object, q.body.filter)) as never,
+    // As the service does, a row holds only the fields asked for.
+    listBatch: async (_ws, queries) => queries.map((q) => { const found = page(q.object, q.body.filter), { fields } = q.body as { fields?: string[] }; return !fields ? found : { ...found, rows: found.rows.map((r) => ({ ...r, values: Object.fromEntries(Object.entries(r.values).filter(([f]) => fields.includes(f))) })) }; }) as never,
   }, [access], async () => null);
-  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts"], {
+  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => (agent ? "claude" : null) }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client }),
   });
-  const db = memoryDb({ suppressions: unsubscribed.map((value, i) => ({ _id: `suppressions:${i}`, orgId: "org", kind: "phone", value, source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })) });
+  const db = memoryDb({ suppressions: unsubscribed.map((value, i) => ({ _id: `suppressions:${i}`, orgId: "org", kind: "phone", value, source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })),
+    organizations: [{ _id: "org", ...org }], targetPlans: plans.map((row, i) => ({ _id: `targetPlans:${i}`, orgId: "org", ...row })) });
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
     if (name.endsWith("lostAtOf")) return (args as { people: Array<{ contactId: string }> }).people.map((p) => (onLost.includes(p.contactId) ? Date.now() - DAY : null));
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
+    if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     return name.endsWith("forPeople") ? [] : name.endsWith("noteTimes") ? {} : null;
   };
@@ -272,6 +280,74 @@ test("a deal that is still fine stays off the weekly review until its day", asyn
   const deals = [{ id: "big", closeDate: "2026-12-01" }];
   const until = async (day: string) => { const out = await review({ deals, putOff: [{ dealId: "big", until: day }] }); return [out.rows.length, out.putOff]; };
   assert.deepEqual([await until("2026-12-25"), await until(TODAY)], [[0, 1], [1, 0]]);
+});
+
+/** Whether the quarter will make it, as `dealQuarter.outlook` answers one member. */
+async function quarter(options: Parameters<typeof load>[0], args: Values = {}) {
+  const { M, runQuery } = await load(options);
+  return JSON.parse(JSON.stringify(await M["dealQuarter.ts"].outlook.handler({ runQuery }, { today: TODAY, ...args })));
+}
+const WON = { isClosed: true, isWon: true, forecastCategory: "closed_won" };
+const due = (id: string, amount: number | null, extra: Values = {}) => ({ id, amount, closeDate: "2026-12-30", ...extra });
+/** A plan of `u` and `peer`, one team, the same each month. */
+const yearPlan = (mine: number, theirs: number, extra: Values = {}) =>
+  ({ year: 2026, fyStart: 1, total: 12 * (mine + theirs), repMonths: { u: Array(12).fill(mine), peer: Array(12).fill(theirs) }, teamMonths: { t: Array(12).fill(mine + theirs) }, ...extra });
+
+test("the quarter counts what the Forecast module counts, and names every deal it leaves out", async () => {
+  const deals = [
+    due("won", 500, WON), due("won-eur", 70, { ...WON, currency: "EUR" }), due("won-before", 900, { ...WON, closeDate: "2026-09-30" }), due("lost", 800, { isClosed: true, forecastCategory: "closed_lost" }),
+    due("small", 100, { forecastCategory: "commit" }), due("large", 300, { forecastCategory: "pipeline" }), due("first-day", 200, { closeDate: "2026-10-01", forecastCategory: "best_case" }), due("last-day", 50, { closeDate: "2026-12-31" }),
+    due("eur", 7000, { currency: "EUR" }), due("no-amount", null), due("omitted", 600, { forecastCategory: "omit" }), due("omitted-earlier", 1, { closeDate: "2026-09-01", forecastCategory: "omit" }), due("omitted-no-date", 1, { closeDate: null, forecastCategory: "omit" }),
+    due("earlier", 400, { closeDate: "2026-09-30" }), due("no-date", 400, { closeDate: null }), due("next", 400, { closeDate: "2027-01-01" }),
+  ];
+  const out = await quarter({ deals, role: "manager", plans: [yearPlan(0, 400)] });
+  const inQuarter = (deals as unknown as Deal[]).filter((d) => d.closeDate! >= "2026-10-01" && d.closeDate! <= "2026-12-31").map((d) => ({ isClosed: false, isWon: false, currency: "USD", forecastCategory: null, ownerId: "u", ...d }));
+  const forecast = systemNumbers(inQuarter, ["u"], "USD").get("u")!;
+  assert.deepEqual([out.won, out.open], [{ count: forecast.won.included, amount: forecast.won.sum }, { count: forecast.open.included, amount: forecast.open.sum }]);
+  assert.deepEqual([out.won, out.open], [{ count: 1, amount: 500 }, { count: 4, amount: 650 }]);
+  assert.deepEqual([out.target.quarter, out.needs], [1200, { gap: 700, short: 50, largest: null }]);
+  assert.deepEqual(out.rows.map((r: any) => [r.id, r.counts]), [["large", true], ["first-day", true], ["small", true], ["last-day", true], ["eur", false], ["no-amount", false]]);
+  assert.deepEqual(out.leftOut.map((l: any) => [l.why, l.won, l.deals.map((d: any) => d.id)]), [
+    ["earlier", false, ["earlier"]], ["no-date", false, ["no-date"]], ["no-amount", false, ["no-amount"]], ["currency", false, ["eur"]], ["omit", false, ["omitted", "omitted-earlier", "omitted-no-date"]], ["currency", true, ["won-eur"]],
+  ]);
+  assert.deepEqual([out.later.count, out.later.next.id], [1, "next"]);
+  // Every open deal, and every one won in the quarter, is in a total, left out by name, or due later.
+  const bears = deals.filter((d) => ("isWon" in d ? d.closeDate! >= "2026-10-01" : !("isClosed" in d)));
+  assert.equal(out.won.count + out.open.count + out.later.count + out.leftOut.reduce((n: number, l: any) => n + l.count, 0), bears.length);
+  // A target that takes every deal lists every deal.
+  const many = await quarter({ deals: Array.from({ length: 40 }, (_, i) => due(`d${i}`, 100)), role: "manager", plans: [yearPlan(0, 1300)] });
+  assert.deepEqual([many.needs.largest, new Set(many.rows.map((r: any) => r.id)).size, many.more], [39, 40, 0]);
+});
+
+test("a member's quarter is their own deals against their own target, with nothing their role hides", async () => {
+  const deals = [due("mine", 100), due("won", 50, WON), due("theirs", 900, { ownerId: "peer" })];
+  const plans = [yearPlan(100, 1000)];
+  for (const owner of [undefined, "everyone", "peer"]) {
+    const out = await quarter({ deals, plans, rules: [{ object: "deal", visibility: "own", unowned: false }] }, owner ? { owner } : {});
+    assert.deepEqual([out.whose, out.choose, out.rows.map((r: any) => r.id), out.won.amount, out.target.quarter, out.needs.gap], ["mine", false, ["mine"], 50, 300, 250], String(owner));
+  }
+  const all = await quarter({ deals, plans, role: "manager" });
+  assert.deepEqual([all.whose, all.company, all.open.amount, all.target.quarter], ["everyone", true, 1000, 3300]);
+  // Someone who sees only some of the deals reads a share of the target, and must not set the company's by it.
+  const some = await quarter({ deals, plans, role: "manager", rules: [{ object: "deal", visibility: "team", unowned: false }] });
+  assert.deepEqual([some.company, some.target.quarter], [false, 300]);
+
+  const hide = (apiName: string): ObjectRule[] => [{ object: "deal", fields: [{ apiName, level: "hidden" }] }];
+  const counted = await quarter({ deals, plans, role: "manager", rules: hide("amount") });
+  assert.deepEqual([counted.currency, counted.won, counted.open, counted.target, counted.needs], [null, { count: 1, amount: null }, { count: 2, amount: null }, null, null]);
+  assert.ok(counted.rows.every((r: any) => r.amount === null));
+  // Which deals are set to omit is not theirs to know: the answer says it counted them.
+  const told = async (rules?: ObjectRule[]) => { const out = await quarter({ deals: [due("omitted", 70, { forecastCategory: "omit" })], role: "manager", rules }); return [out.omitHidden, out.open.count]; };
+  assert.deepEqual([await told(), await told(hide("forecastCategory"))], [[false, 0], [true, 1]]);
+  for (const rules of [hide("closeDate"), hide("isWon"), [{ object: "deal", read: false } as ObjectRule]]) assert.equal(await quarter({ deals, plans, rules }), null);
+});
+
+test("the quarter is the workspace's fiscal one", async () => {
+  // A year that starts in February: Dec 24 is in Q4 FY26, November to January.
+  const deals = [due("october", 100, { closeDate: "2026-10-31" }), due("january", 200, { closeDate: "2027-01-31" }), due("february", 400, { closeDate: "2027-02-01" })];
+  const out = await quarter({ deals, org: { fiscalYearStartMonth: 2 }, plans: [yearPlan(100, 0, { fyStart: 2, year: 2027 })] });
+  assert.deepEqual([out.start, out.end, out.quarter, out.rows.map((r: any) => r.id), out.leftOut.map((l: any) => l.why), out.later.next.id], ["2026-11-01", "2027-01-31", 3, ["january"], ["earlier"], "february"]);
+  assert.equal(out.target.quarter, 300);
 });
 
 test("undoing a close in the weekly review opens the deal again, and is not offered where the save would be refused", () => {

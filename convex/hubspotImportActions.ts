@@ -27,7 +27,7 @@ import type { FunctionArgs } from "convex/server";
 import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
 import { writeInBatches } from "./lib/batchWrites";
-import { hubspotAccount, hubspotContact, hubspotDeal, hubspotProperties, hubspotStageClose } from "../engine/src/connectors/hubspot.ts";
+import { dealsNeedPortalCurrency, hubspotAccount, hubspotContact, hubspotDeal, hubspotProperties, hubspotStageClose } from "../engine/src/connectors/hubspot.ts";
 import type { FieldMappings } from "./lib/crmMappings";
 import type { RecordClient } from "./lib/recordClient";
 
@@ -298,7 +298,8 @@ const dealsRunner = (sc: StepCtx): PhaseRunner<HsRecord[]> => ({
     const listed = await sc.pipelines();
     const stageClose = hubspotStageClose(listed);
     await labelUnlistedStages(sc, listed, records);
-    const deals = records.map((r) => hubspotDeal(r, sc.mappings, stageClose));
+    const portalCurrency = dealsNeedPortalCurrency(records) ? await sc.client.portalCurrency() : undefined;
+    const deals = records.map((r) => hubspotDeal(r, sc.mappings, stageClose, portalCurrency));
     const accountMap = await accountMapOf(sc, deals.map((d) => d.accountId));
     const today = new Date().toISOString().split("T")[0];
     const rows = deals.map((d, i) => withExtra(mirrorDeal(d, ownerMapOf(run), accountMap, today), customOf(run, "deal", records[i].properties) as Record<string, string | number | boolean | null>));
@@ -829,7 +830,8 @@ export const spotCheck = action({
 
     const stageClose = hubspotStageClose(await client.dealPipelines());
     const dealPages = await pool("deals", pageExtras(run, "deal", [...hubspotProperties("deals", mappings).split(","), "pipeline"]).properties, ["companies"]);
-    const deals = dealPages.map((r) => hubspotDeal(r, mappings, stageClose));
+    const portalCurrency = dealsNeedPortalCurrency(dealPages) ? await client.portalCurrency() : undefined;
+    const deals = dealPages.map((r) => hubspotDeal(r, mappings, stageClose, portalCurrency));
     const [stored, dealPeople] = await Promise.all([
       ctx.runQuery(internal.hubspotImport.dealRefs, { orgId: run.orgId, crmIds: deals.map((d) => d.crmId!) }),
       client.associations("deals", "contacts", deals.map((d) => d.crmId!)),
@@ -844,11 +846,11 @@ export const spotCheck = action({
       return {
         id: d.crmId!, name: d.name,
         expected: {
-          name: m.name, amount: m.amount ?? null, stage: m.stage ?? null, closeDate: m.closeDate, ownerId: owner(d.ownerId), company: d.accountId ?? null,
+          name: m.name, amount: m.amount ?? null, ...(m.currency ? { currency: m.currency } : {}), stage: m.stage ?? null, closeDate: m.closeDate, ownerId: owner(d.ownerId), company: d.accountId ?? null,
           createdAt: m.createdAt ?? null, streamCreatedAt: m.createdAt ?? null, isClosed: m.isClosed, isWon: m.isWon, people: expectedPeople,
           ...customExpected("deal", (d.raw as { properties: Record<string, string | null> }).properties),
         },
-        actual: row ? { name: row.name, amount: row.amount, stage: row.stage, closeDate: row.closeDate, ownerId: row.ownerId, company: row.company, createdAt: row.createdAt, streamCreatedAt: row.streamCreatedAt, isClosed: row.isClosed, isWon: row.isWon, people: row.people, ...customActual("deal", row.custom) } : null,
+        actual: row ? { name: row.name, amount: row.amount, currency: row.currency, stage: row.stage, closeDate: row.closeDate, ownerId: row.ownerId, company: row.company, createdAt: row.createdAt, streamCreatedAt: row.streamCreatedAt, isClosed: row.isClosed, isWon: row.isWon, people: row.people, ...customActual("deal", row.custom) } : null,
       };
     }));
     if (run.objects.includes("engagements")) {

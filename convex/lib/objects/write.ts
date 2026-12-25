@@ -19,7 +19,7 @@ import {
   type Assertion, type Decision, type EntryActor, type EntryBody, type EntrySource, type FoldState, type LedgerEntry, type MergedRecord, type ProjectedRow, type RevertedField, type WritePlan,
 } from "./fold.ts";
 import { linkedinKey } from "./duplicates.ts";
-import { addressOf, sameValue, showsNewAddress } from "../canon/policy.ts";
+import { addressOf, effectiveTime, sameValue, showsNewAddress } from "../canon/policy.ts";
 import { claimsUnique, coerce, PRIMARY_LISTS, ruleModeFor, type CoerceError, type FieldDef, type FieldId, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
 
 /**
@@ -122,6 +122,8 @@ export type SaveCommand =
     op: "update"; streamId: string; values: Record<string, unknown>; expectedVersion?: number; validFrom?: number; partial?: true; reassert?: true;
     /** A valid time for some fields (by apiName) in place of `validFrom`: a field dated on another clock than the rest of the patch. */
     validFromOf?: Readonly<Record<string, number>>;
+    /** Fields Canon did not always read from this source: the snapshot it has already seen may still say them, once. An older one may not. */
+    reread?: readonly string[];
   }
   | { op: "delete" | "restore"; streamId: string; expectedVersion?: number }
   /**
@@ -241,10 +243,16 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   }
   // A field an admin set to always follow this CRM takes its value over a person's, dated now (refollow).
   const follow = refollow(hold, state, assertions);
+  let partial = cmd.op === "update" && cmd.partial === true;
   if (snapshotAt !== undefined && watermark !== undefined && watermark >= snapshotAt) {
     // The same snapshot again still takes a followed field a person changed since; an older one changes nothing.
-    if (watermark !== snapshotAt || !follow.length) return unchanged;
-    return append(store, ctx, state, { kind: "assert", status: writeRule(state, ctx.source, follow).status, assertions: follow, partial: true }, true, cmd.streamId);
+    if (watermark !== snapshotAt) return unchanged;
+    const again = cmd.op === "update" ? assertions.filter((a) => cmd.reread?.includes(a.fieldId)) : [];
+    if (!follow.length && !again.length) return unchanged;
+    if (!again.length) return append(store, ctx, state, { kind: "assert", status: writeRule(state, ctx.source, follow).status, assertions: follow, partial: true }, true, cmd.streamId);
+    // Followed fields are added back below (withFollowed), so a write that takes one still corrects the reread ones.
+    assertions = again.map((a) => ({ ...a, validFrom: correctedAt(state, ctx.source, a.fieldId, snapshotAt) }));
+    partial = true;
   }
   // A CRM's value for a field a person holds is left out, reassert or not: appending it, even equal, would hand the field to the CRM.
   const held = heldFields(holdWrite(hold), assertions.map((a) => a.fieldId), foldWinner(state));
@@ -267,10 +275,10 @@ export async function save(store: ObjectStore, ctx: SaveContext, cmd: SaveComman
   if (taken) return taken;
   if (!plan.append.length) {
     // A newer snapshot that changed nothing still moves the watermark, so an older one cannot land after it.
-    if (snapshotAt === undefined || (cmd.op === "update" && cmd.partial)) return holding(unchanged);
+    if (snapshotAt === undefined || partial) return holding(unchanged);
     return holding(await append(store, ctx, state, { kind: "confirm", fieldIds: plan.confirm, validFrom: snapshotAt }, true, cmd.streamId));
   }
-  return holding(await append(store, ctx, state, { kind: "assert", status: plan.status, assertions: plan.append, ...(cmd.op === "update" && cmd.partial ? { partial: true as const } : {}) }, true, cmd.streamId));
+  return holding(await append(store, ctx, state, { kind: "assert", status: plan.status, assertions: plan.append, ...(partial ? { partial: true as const } : {}) }, true, cmd.streamId));
 }
 
 /**
@@ -300,6 +308,10 @@ function refollow(ctx: Pick<SaveContext, "def" | "source" | "actor" | "crmFollow
     return winner !== null && isPersonFact(winner) && !sameValue(winner.value, a.value);
   }).map(({ validFrom: _snapshot, ...a }) => a);
 }
+
+/** When a reread value holds from: the snapshot, or later where this source record's value was written since (a person took it), which it corrects. */
+const correctedAt = (state: FoldState, source: EntrySource, fieldId: string, snapshotAt: number): number =>
+  Math.max(snapshotAt, ...(state.fields[fieldId]?.candidates ?? []).filter((c) => c.sourceRef === source.ref).map(effectiveTime));
 
 /** A plan with the followed fields appended, undated, whatever the write rule made of them. */
 function withFollowed(plan: WritePlan, follow: readonly Assertion[]): WritePlan {
@@ -373,10 +385,10 @@ function isOpen(state: FoldState, d: Decision): boolean {
  * claimed one by one, and a person's other emails share their primary's claims
  * (identity.ts claimFieldOf): one address belongs to one person.
  */
-const uniqueProvider = (def: ResolvedObjectDef, fieldId: string) => `unique:${def.apiName}.${claimFieldOf(def.apiName, fieldId)}`;
+export const uniqueProvider = (def: ResolvedObjectDef, fieldId: string) => `unique:${def.apiName}.${claimFieldOf(def.apiName, fieldId)}`;
 const uniqueKey = (value: FieldValue) => (typeof value === "string" ? value.trim().toLowerCase() : JSON.stringify(value));
 /** A unique value's claim key. An email or domain uses its identity's normalization, so spellings of one domain share one claim. */
-const claimKey = (def: ResolvedObjectDef, fieldId: string, value: FieldValue) => uniqueValueIdentity(def.apiName, fieldId, value)?.externalId ?? uniqueKey(value);
+export const claimKey = (def: ResolvedObjectDef, fieldId: string, value: FieldValue) => uniqueValueIdentity(def.apiName, fieldId, value)?.externalId ?? uniqueKey(value);
 /** A unique field's values one by one: a list field's items, else the value itself. */
 const itemsOf = (value: FieldValue | undefined): FieldValue[] => (value === null || value === undefined ? [] : Array.isArray(value) ? [...value] : [value]);
 

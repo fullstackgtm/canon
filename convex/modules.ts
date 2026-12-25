@@ -96,7 +96,7 @@ import { canonReportRequest, type CanonReportRequest } from "./lib/modules/recor
 import { everyRecordSource } from "./lib/modules/recordSources";
 import { listedDef } from "./savedViews";
 import { reportsBehind, retryFailed, REPORT_JOB } from "./lib/modules/jobs";
-import { rosterOf, fyStartOf } from "./targets";
+import { rosterOf, fyStartOf, inWorkspaceCurrency } from "./targets";
 import { fiscalMonth, PACING_COMPARE_MAX } from "../modules/kernel/pacing";
 import { runPacing, type PacingResult, type PacingPlan, type PacingSource as RunPacingSource } from "./lib/reports/runPacing";
 import { pickCalls, transcriptOf, type Transcript } from "./lib/modules/transcripts";
@@ -2260,7 +2260,10 @@ export const pacing = action({
     const source = context.sources.find((s) => s.id === a.source);
     if (!source) throw new ConvexError("This pacing source is not available to you.");
     const caller = await requireCaller(ctx, { read: true });
-    const spec: RunPacingSource = { object: source.object, date: source.date, dateType: source.dateType, amount: source.amount, filter: [...(source.filter ?? [])] };
+    const own = source.filter ?? [];
+    // As core Reports does (reportPacing.ts), unless the source or the caller chooses the currency.
+    const unit = source.object === "deal" && source.amount === "amount" ? await inWorkspaceCurrency(ctx, caller, { split: a.split, filter: [...own, ...a.filter] }) : [];
+    const spec: RunPacingSource = { object: source.object, date: source.date, dateType: source.dateType, amount: source.amount, filter: [...unit, ...own] };
     return runPacing(callerClient(ctx, caller), caller.orgId, spec, a, context.fyStart, context.roster);
   },
 });

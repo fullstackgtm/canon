@@ -349,7 +349,12 @@ test("an email sent from Gmail itself answers and waits once, whatever else tell
   await sent({ message_id: "<n1@mail>", subject: "Next", ...at(-40 * MIN + 2000) });
   assert.deepEqual(keys().slice(before + 2), ["email:msg:n2@mail"]);
 
-  // Canon writes to one person, so an email to two is the member's own.
+  // One Canon sent from a deal with someone in copy is Canon's to exactly those people.
+  await db.insert("emailSends", { orgId: "organizations:o", userId: "users:owner", accountId: "emailAccounts:g", contactId: "contact-grace", to: "grace@hopper.io", cc: ["cfo@hopper.io"], subject: "Proposal", state: "sending", at: now - 21 * MIN });
+  await sent({ message_id: "<p1@mail>", subject: "Proposal", cc_attendees: [{ identifier: "cfo@hopper.io" }], ...at(-21 * MIN + 2000) }, false);
+  assert.ok(!keys().includes("email:msg:p1@mail"));
+
+  // Any other email Canon sends is to one person, so an email to two is the member's own.
   await send("Plan", now - 20 * MIN);
   await sent({ message_id: "<t5@mail>", subject: "Plan", cc_attendees: [{ identifier: "cfo@hopper.io" }], ...at(-19 * MIN) }, false);
   assert.equal(keys().at(-1), "email:msg:t5@mail");

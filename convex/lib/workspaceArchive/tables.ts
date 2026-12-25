@@ -364,6 +364,7 @@ export const ARCHIVE_TABLES = {
   emailLogAddresses: secret("a private logging address's token alone lets mail into the workspace; members make new ones here"),
   emailLogKeys: local("dedupe keys for logged email; the logged messages move as observations"),
   emailSends: data("by_orgId_and_contactId"),
+  emailFiles: data("by_orgId"),
   dealReviews: local("which deals a member said are still fine, for a week at most"),
   unansweredEmails: local("whom a member may write to again; the emails themselves move as observations"),
   sequenceRecipientChecks: local(),

@@ -8,6 +8,7 @@
  *
  * Pure apart from `fetch`: no Node-only imports (Convex default runtime). Tokens never appear in errors.
  */
+import { hubspotCurrency } from "../../connectors/hubspot.ts";
 import { createHubspotPacer, mapLimit } from "../../connectors/hubspotPacing.ts";
 
 export const HUBSPOT_API = "https://api.hubapi.com";
@@ -59,6 +60,8 @@ export interface HubspotImportClient {
   propertyOf(object: HsRecordObject, ids: readonly string[], property: string): Promise<Map<string, string>>;
   /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). With `since`, only those changed since then (without history or associations). */
   page(object: HsObject, opts: { after: string | null; since?: number; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
+  /** What a deal that names no currency is in: the portal's own, read once. Undefined when the token may not read it; an outage throws. */
+  portalCurrency(): Promise<string | undefined>;
   /** An object's property definitions. */
   properties(object: HsRecordObject): Promise<HsProperty[]>;
   /** How many records of an object the portal holds (a search's total; a search is a read). */
@@ -105,7 +108,7 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
       await res.text().catch(() => undefined);
       if (res.status === 403) throw new HubspotScopeError(object);
       const retryable = res.status === 429 || res.status === 408 || res.status >= 500;
-      if (!retryable || attempt >= maxRetries) throw new Error(`HubSpot API error ${res.status} reading ${object}`);
+      if (!retryable || attempt >= maxRetries) throw Object.assign(new Error(`HubSpot API error ${res.status} reading ${object}`), { status: res.status });
       const after = Number(res.headers.get("Retry-After"));
       await sleep(Math.min(30_000, Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt));
     }
@@ -143,7 +146,14 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
     return { results, after: results.length === SEARCH_PAGE ? results[results.length - 1].id : null };
   }
 
+  let currencyRead: Promise<string | undefined> | undefined;
+
   return {
+    portalCurrency: () => currencyRead ??= call<{ companyCurrency?: string }>("account", "/account-info/v3/details").then((info) => hubspotCurrency(info.companyCurrency), (error) => {
+      if (error instanceof HubspotScopeError || error.status === 404) return undefined;
+      currencyRead = undefined;
+      throw error;
+    }),
     async owners() {
       const [active, archived] = await Promise.all([
         all<HsOwner>("owners", `/crm/v3/owners?limit=${PAGE}&archived=false`),

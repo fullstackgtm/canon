@@ -16,13 +16,14 @@ import { shardOf } from "./lib/objects/write";
 import { clearCrmCompany } from "./crmCompanies";
 import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { NOT_WRITTEN, SYNC_STAMP_MS } from "./lib/syncUnchanged";
 import { holdWakes } from "./lib/heldWakes";
 import { unseenDeal } from "./lib/hubspotImport";
 import { connectHistory } from "./lib/crmHistory";
-import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
+import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, savedDealHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
 const PROVIDER = "hubspot";
@@ -878,7 +879,7 @@ export const prepareDeals = internalMutation({
         .first();
       const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", {
         orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), now), ...dealSyncValues(deal),
-        lastSyncAt: NOT_WRITTEN, archivedAt: now,
+        currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId), lastSyncAt: NOT_WRITTEN, archivedAt: now,
       })));
       const entityId = row && (await dealEntity(ctx, row, { kind: "hubspot", crmId: deal.crmId }));
       shards.push({ crmId: deal.crmId, shard: entityId ? shardOf(entityId) : null });
@@ -944,15 +945,17 @@ export const upsertDeals = internalMutation({
       }
       // A new deal's row starts from what HubSpot says; an existing one's values reach it through the ledger, which
       // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along.
-      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), syncHash })));
       const prepared = existing?.lastSyncAt === NOT_WRITTEN;
+      const starting = !existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId) } : {};
+      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: starting.currency!, syncHash })));
       if (existing && !prepared) results.updated++;
       else results.created++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
       const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
       if (row) {
-        await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ownerId: deal.primaryRepId ?? null }, {
-          now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+        await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...starting, ownerId: deal.primaryRepId ?? null }, {
+          // A deal synced before Canon read currencies holds a guess, from a snapshot HubSpot may not have changed since.
+          now, deferMirror: true, reread: ["currency"], ...(existing ? { columns: { ...value, syncHash: savedDealHash(existing, syncHash), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
         if (moved) await clearCrmCompany(ctx, row, { kind: "hubspot", crmId: deal.crmId });
       }

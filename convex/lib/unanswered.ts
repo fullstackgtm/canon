@@ -67,6 +67,11 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Pr
   const body = event.kind === "message" ? "" : event.body;
   // One a CRM logged went out of the member's own mail program too.
   const own = event.kind === "logged" || (event.kind === "sent" && event.own === true);
+  return { row, to, subject, body, own, ...await silenceOf(ctx, { ...row, subject }) };
+}
+
+/** What came of one email, under the person it is about now. */
+export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">, "orgId" | "userId" | "contactId" | "key" | "at"> & { subject: string }): Promise<{ contactId: string; silence: Silence }> {
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
   const ids = [...new Set([contactId, row.contactId])];
@@ -77,7 +82,7 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Pr
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("body.key", emailReceivedKey("")).lt("body.key", emailReceivedKey("\uffff"))).take(SAID_READ),
   ]));
   const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body }));
-  return { row, contactId, to, subject, body, own, silence: readSilence(log, { key: row.key, at: row.at, subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  return { contactId, silence: readSilence(log, { key: row.key, at: row.at, subject: row.subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
 /** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. */

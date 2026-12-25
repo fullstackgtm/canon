@@ -342,10 +342,15 @@ export const canonJobTools: CanonTool[] = [
     {
       accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id. configured false: no mailbox can be linked here, so your person sends from their own mail program and you record_sent"),
       write_first: a(api.emailDraftActions.firstEmail, "{ contactId } -> { subject, body, read, quote }: a first email written on your ChatGPT plan (canon_home start says whether one is connected; without it, write the email yourself), with the sentence on their site it is based on. Nothing is saved or sent.", ran),
-      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after? } -> finish in your mailbox", ran),
-      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id) } -> { ok, threaded }: sends now, check contact timeline. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
+      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after?, deal?: { id, cc?: string[] } } -> finish in your mailbox", ran),
+      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id), deal?: { id, cc?: up to 5 addresses } } -> { ok, threaded }: sends now, check contact timeline. With deal it is on that deal too; a PDF is attached by a person, on the deal's page. Your signature (accounts) isn't added, so end body with it. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
       last: readAction(api.unanswered.last, "{ contactId } -> { subject, body, to, sentAt, failed, backOn, own, sent: { id, accountId } | null } | null: your person's latest email to them that has no reply seen, to write a second one after"),
-      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body }: your person says they sent this from their own mail program, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent, or one sent from a mailbox linked to Canon, which logs those itself", ran),
+      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body, deal?: { id, cc? } }: your person says they sent this from their own mail program, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent, or one sent from a mailbox linked to Canon, which logs those itself", ran),
+      set_signature: m(api.emailAccounts.setSignature, "{ accountId, signature } (your own mailbox; an empty one takes it off)"),
+      for_deal: readAction(api.dealEmails.forDealScoped, "{ dealId } -> { log, answers }: the emails sent on a deal, to whom, who was in copy, their files (id, name), and whether each was answered or failed"),
+      open_file: readAction(api.dealEmails.openFile, "{ fileId (from for_deal) } -> { url }: a download link, good for 15 minutes"),
+      unconfirmed: q(api.dealEmails.unconfirmed, "{ dealId } -> your emails from this deal that the mailbox never confirmed: nothing more goes to that person from it until settle"),
+      settle: m(api.dealEmails.settle, "{ sendId, went }: what your person saw in their Sent folder. went: true puts it on the timeline; false returns { draft } to send again. Never answer without asking them", ran),
     },
   ),
   groupTool(

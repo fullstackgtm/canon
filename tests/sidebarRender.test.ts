@@ -51,6 +51,7 @@ const stubs: Record<string, unknown> = {
   "@/components/records/record-inspection": { RecordInspection: childrenOnly },
   "@/components/customize/customize-mode": { CustomizeProvider: childrenOnly },
   "@/components/shell/command-palette": { CommandPalette: empty, CommandScope: childrenOnly },
+  "@/components/shell/quarter-command": { QuarterCommand: empty },
   "@/components/shell/viewer-gate": { ViewerGate: childrenOnly },
   "@/components/shell/agent-onboarding": { AgentOnboardingOverlay: empty, useAgentGate: () => ({ locked: false, domain: null }) },
   "@/components/shell/ask-canon": { AskCanon: empty },

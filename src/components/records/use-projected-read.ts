@@ -49,3 +49,15 @@ export function useProjectedRead<T extends { projectedThrough: ProjectedThrough 
   useRecordsSaved((saves) => { if (!saves.provisional) void load(saves); });
   return { value, failed, behind, load };
 }
+
+/** How long to leave a list that is slow to show a save before asking again. */
+const READ_AGAIN_MS = 15_000;
+
+/** Ask again for as long as the value may miss a save. */
+export function useReadAgain({ value, behind, load }: Pick<ReturnType<typeof useProjectedRead>, "behind" | "load"> & { value: unknown }) {
+  useEffect(() => {
+    if (!behind) return;
+    const again = setTimeout(() => void load(), READ_AGAIN_MS);
+    return () => clearTimeout(again);
+  }, [behind, value, load]);
+}

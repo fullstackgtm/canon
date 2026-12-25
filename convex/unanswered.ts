@@ -15,7 +15,9 @@ import { ACTIVITY_OBJECTS, linkedActivityPages, type LedgerActivity } from "./li
 import { answerReplies } from "./lib/buyerReplies";
 import { overdueFrom } from "./lib/callList";
 import { splitExtension } from "./lib/dialer/telnyx";
-import { BODY_MAX, SUBJECT_MAX } from "./lib/email/compose";
+import { BODY_MAX, SUBJECT_MAX, validAddress } from "./lib/email/compose";
+import { readCc } from "./lib/email/deal";
+import { dealPart, takeFiles, writableDeal } from "./lib/email/dealMail";
 import { SILENT_DAYS } from "./lib/email/silence";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
@@ -228,7 +230,8 @@ export const done = mutation({
 
 /** The caller says they sent this email from their own mail program: it goes on the person's timeline and waits for an answer like one sent from Canon. */
 export const recordSent = action({
-  args: { contactId: v.string(), subject: v.string(), body: v.string() },
+  /** `deal`: the deal it was written on, who was in copy, and the files the caller says they attached there. */
+  args: { contactId: v.string(), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.string(), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })) },
   handler: async (ctx, args): Promise<{ ok: true }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -237,20 +240,31 @@ export const recordSent = action({
     const body = args.body.replace(/\r\n?/g, "\n").trim();
     if (!body) throw new ConvexError("Write a message.");
     if (subject.length > SUBJECT_MAX || body.length > BODY_MAX) throw new ConvexError("That email is too long to record.");
-    await ctx.runMutation(internal.unanswered.saveSent, { contactId: args.contactId, to: contact.email?.trim().toLowerCase() ?? "", subject, body });
+    const to = (args.to ?? contact.email ?? "").trim().toLowerCase();
+    if (args.to !== undefined && !validAddress(to)) throw new ConvexError("That isn't an email address.");
+    const { cc = [], problem } = readCc(args.deal?.cc ?? [], to);
+    if (problem) throw new ConvexError(problem);
+    await ctx.runMutation(internal.unanswered.saveSent, {
+      contactId: args.contactId, to, subject, body, ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: args.deal.files ?? [] }, access: caller.access } : {}),
+    });
     return { ok: true };
   },
 });
 
 export const saveSent = internalMutation({
-  args: { contactId: v.string(), to: v.string(), subject: v.string(), body: v.string() },
-  handler: async (ctx, { contactId, ...email }): Promise<void> => {
+  args: { contactId: v.string(), to: v.string(), subject: v.string(), body: v.string(), onDeal: v.optional(v.object({ dealId: v.string(), cc: v.array(v.string()), files: v.array(v.id("emailFiles")) })), access: v.optional(v.any()) },
+  handler: async (ctx, { contactId, onDeal, access, ...email }): Promise<void> => {
     const user = await requireUser(ctx);
+    if (onDeal) {
+      const who = { orgId: user.orgId, userId: user._id };
+      await writableDeal(ctx, who, onDeal.dealId, access);
+      await takeFiles(ctx, who, onDeal);
+    }
     const agent = await agentAttribution(ctx);
     const at = Date.now();
     const sent = { orgId: user.orgId, userId: user._id, contactId, key: `email:own:${at}`, at };
     await appendObservations(ctx, user.orgId, { object: "contact", contactId }, { kind: "user", ref: user._id }, [{
-      observedAt: at, body: { type: "email", key: sent.key, event: { kind: "sent", userId: user._id, ...(agent && { via: agent.via }), own: true, from: "", ...email } },
+      observedAt: at, body: { type: "email", key: sent.key, event: { kind: "sent", userId: user._id, ...(agent && { via: agent.via }), own: true, from: "", ...email, ...await dealPart(ctx, onDeal) } },
     }]);
     await answerReplies(ctx, sent);
     await awaitAnswer(ctx, sent);

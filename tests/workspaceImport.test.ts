@@ -219,6 +219,12 @@ async function buildRich(w: ReturnType<typeof world>, a: { acme: { id: string; r
   await ingestObservations(store, { orgId: A, entityId: a.acme.id, entityType: "account", sourceKind: "agent_run", sourceRefBase: `agent_run:researcher:${a.acme.id}`, actor: { kind: "user", id: ada }, observedAt: 6_050, observations: [{ attribute: "employees", value: 120 }], acceptedBy: { kind: "grant", grantId: grant } });
   await gate.setOwnership.handler(as, { sourceKind: "enrichment", attribute: "industry", allowed: false, entityType: "account" });
   await gate.setAutoAcceptRule.handler(as, { sourceKind: "agent_run", attribute: "industry", minConfidence: 0.9, enabled: false, entityType: "account" });
+  // A proposal sent on the deal: the email names the deal and the file that went with it.
+  const proposal = Buffer.from("%PDF-1.7 proposal");
+  const file = await db.insert("emailFiles", { orgId: A, userId: ada, dealId: a.deal, storageId: storageOf(db).put(proposal), name: "Proposal.pdf", bytes: proposal.length, at: 6_020, usedAt: 6_030 });
+  await obs.appendObservations(as, A, { object: "contact", contactId: a.pat.recordId }, { kind: "user", ref: ada }, [{
+    observedAt: 6_030, body: { type: "email", key: "email:own:6030", event: { kind: "sent", userId: ada, own: true, from: "", to: "pat@acme.example", subject: "Proposal", body: "Attached.", dealId: a.deal, files: [{ id: file, name: "Proposal.pdf", bytes: proposal.length }] } },
+  }]);
   const icp = await W["icps.ts"].create.handler(as, { name: "Software buyers", query: "industry:Software" });
   const filter = [{ field: "industry", op: "eq", value: "Software" }];
   const view = await W["savedViews.ts"].create.handler(as, { object: "account", name: "Software", shared: true, spec: { filter, columns: ["name", "industry"], layout: "table" } });
@@ -703,6 +709,10 @@ test("a dry run writes nothing and reports what an import would do; an interrupt
   const importedOffering = idMap(db).get(a.offering.streamId);
   assert.ok(importedOffering && importedOffering !== a.offering.streamId);
   assert.equal(of(db, "icps", B)[0].offeringId, importedOffering);
+  // The proposal's email still names its deal, and its own copy of the file.
+  const proposal = of(db, "observations", B).map((o) => (o.body as { event?: { dealId?: string; files?: Array<{ id: string }> } }).event).find((e) => e?.files);
+  const [file] = of(db, "emailFiles", B);
+  assert.deepEqual([proposal?.dealId, proposal?.files?.[0].id, file.dealId], [idMap(db).get(a.deal), file._id, idMap(db).get(a.deal)]);
   const clean = world();
   await buildA(clean);
   await importWorkspace(importTransport(clean.db, await importKey(clean.db)), (await exportOf(clean.db, "clerk_ada")).files);

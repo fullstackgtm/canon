@@ -64,11 +64,11 @@ The archive is a tar file holding `manifest.json`, gzipped NDJSON parts under `s
   their documents, sequences, suppressions, the do-not-call list and the rest of the workspace's records.
 - Members, as a `users` section with their name, email, role, manager, title and whether they're active. An import
   will match people by email.
-- Stored files: what people put in a module's file fields, hierarchy scan snapshots and the pages their research
-  read, and field consolidation CSVs. An archive carries at most 1 GiB of files, because the import reads the
-  archive into memory, and at most 10 MiB per file, because the import sends each file in one call. A module's
-  file field takes 10 MB unless the module allows more. Past either limit the export stops before it writes any
-  file and names the largest files.
+- Stored files: what people put in a module's file fields, hierarchy scan snapshots and the pages their research read,
+  field consolidation CSVs, and the PDFs sent with emails from deals. An archive carries at most 1 GiB of files,
+  because the import reads the archive into memory, and at most 10 MiB per file, because the import sends each file in
+  one call. A module's file field takes 10 MB unless the module allows more. Past either limit the export stops before
+  it writes any file and names the largest files.
 
 The manifest records the source (self-hosted or hosted, the app commit, the data epoch, the record service contract),
 when and by whom the archive was made, each section's row count, and each part's and file's SHA-256. References between records
