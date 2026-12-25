@@ -44,7 +44,7 @@ import { claimDeal, claimedParty, CLAIMS_PAGE, idGate, isMoveKey, rememberFile }
 import { syncPartyBatch, type PartyObject, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
   archivedMessage, autoMap, cellDomain, classify, classifyDeals, columnsFor, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
-  importRowIdentity, IMPORT_OBJECTS, memberNamed, nameAt, ownerCells, parseCsv, personEmails, readRows, splitList, summarize, writeImportRow,
+  importRowIdentity, IMPORT_OBJECTS, memberNamed, nameAt, ownerCells, parseCsv, personEmails, READ_AS_WINDOWS, readRows, splitList, summarize, writeImportRow,
   rowCompanyCells, type CompanyInstruction, type CompanyLink, type CompanyMatch, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
@@ -66,6 +66,7 @@ import { save, type SaveCommand, type SaveContext } from "./lib/objects/write";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import { allValuesOf, RegistryError, resolveObjectDef, STANDARD_OBJECTS, type DealRole, type OrgObjectExtension, type ResolvedObjectDef, type StandardObjectName } from "./lib/objects/registry";
 import { fieldValue, fromStored, toStored } from "./lib/objects/validators";
+import { linkedinKey } from "./lib/objects/duplicates";
 import type { RecordClient } from "./lib/recordClient";
 
 /**
@@ -1179,6 +1180,15 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const repeats = new Set(unkeyed.flatMap(r => r.at.some(id => known.has(nameAt(r.name, id))) ? [r.row] : []));
     if (repeats.size) read = read.map((r): ReadRow => repeats.has(r.row)
       ? { kind: "skip", row: r.row, reason: "Already at this company. Add an email to update them from a file." } : r);
+    // Their LinkedIn profile says who they are: a later export of the same connections adds only the new ones.
+    const profiles = new Map(read.flatMap(r => {
+      const key = r.kind === "read" && !r.key && !r.oldId && !r.identityError && !again.has(r.row) && typeof r.values.linkedinUrl === "string" && linkedinKey(r.values.linkedinUrl, "contact");
+      return key ? [[r.row, key] as const] : [];
+    }));
+    const asked = [...new Set(profiles.values())], held = new Set<string>();
+    for (let i = 0; i < asked.length; i += LOOKUP_BATCH) for (const key of await client.existingProfiles(a.orgId, asked.slice(i, i + LOOKUP_BATCH).map(key => ({ key, fullName: "" })))) held.add(key);
+    if (held.size) read = read.map((r): ReadRow => held.has(profiles.get(r.row) ?? "")
+      ? { kind: "skip", row: r.row, reason: "Already in Canon with this LinkedIn profile. Add an email to update them from a file." } : r);
   }
   if (target.kind === "party" && target.object === "account") {
     // The same for a company with no website: its name is all an edited copy of the file has to find it by.
@@ -1321,11 +1331,13 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
   if (orgId !== initial.orgId || userId !== initial.userId) throw new ConvexError("The importing member changed. Review the file again.");
   const checked = <T extends { row: number }>(row: T, message: string | null) =>
     message ? { kind: "error" as const, row: row.row, errors: [{ field: "permission", message }] } : row;
+  // A blank line is no row: a file has them at its end, and where it was read from a sheet, for the lines left out of it.
+  const written = <T extends { kind: string; row: number }>(rows: readonly T[]) => rows.filter(row => row.kind !== "skip" || plan.nameOf(row.row) !== undefined);
   if (plan.object === "deal") {
     const { pipelines, currency } = plan;
     const unavailable = new Set(plan.unavailable);
     const approved = new Set(args.addOwners);
-    plan.outcomes = plan.outcomes.map(row => {
+    plan.outcomes = written(plan.outcomes).map(row => {
       if (row.kind !== "create" && row.kind !== "update") return row;
       const email = row.ownerMiss && MEMBER_EMAIL.test(row.ownerMiss) ? normalizeEmail(row.ownerMiss) : null;
       const create = row.company?.kind === "created" ? row.company.cell : undefined;
@@ -1337,10 +1349,10 @@ async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?:
       return checked(row, approved.has(email) ? assignment : null);
     });
   } else if (plan.object === "records") {
-    plan.outcomes = plan.outcomes.map(row => row.kind === "create" ? checked(row, recordWriteError(access, row, !!row.again)) : row);
+    plan.outcomes = written(plan.outcomes).map(row => row.kind === "create" ? checked(row, recordWriteError(access, row, !!row.again)) : row);
   } else {
     const object = plan.object;
-    plan.outcomes = plan.outcomes.map(row => row.kind === "create" || row.kind === "update" ? checked(row, partyWriteError(rights, object, row)) : row);
+    plan.outcomes = written(plan.outcomes).map(row => row.kind === "create" || row.kind === "update" ? checked(row, partyWriteError(rights, object, row)) : row);
   }
   return plan;
 }
@@ -1397,7 +1409,7 @@ export const preview = action({
   handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
-      ? "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them."
+      ? READ_AS_WINDOWS
       : undefined;
     const summary = summarize(plan.outcomes);
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));

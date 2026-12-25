@@ -17,7 +17,7 @@ import { emptySpec } from "../../../../convex/lib/icps";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
-import { notCsv } from "@/components/records/csv-import";
+import { refusedByName, SHEET_ACCEPT } from "@/lib/spreadsheet-file";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -101,7 +101,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
   const lines = text.split("\n").length;
   const take = (file: File | undefined) => {
     if (!file || !importable) return;
-    const refusal = notCsv(file);
+    const refusal = refusedByName(file);
     if (refusal) void viewerToast(session).error(refusal);
     else onImport(file);
   };
@@ -114,7 +114,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
         onDragLeave={() => setOver(false)}
         onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setOver(false); take(e.dataTransfer.files[0]); }}>
         <textarea value={text} onChange={(e) => onText(e.target.value)} rows={Math.min(ROWS_MAX, lines)} data-add-box
-          placeholder={over ? "Drop the CSV here" : lists ? copy.many : copy.one} aria-label={copy.label} autoCapitalize="none" autoCorrect="off" spellCheck={false}
+          placeholder={over ? "Drop the file here" : lists ? copy.many : copy.one} aria-label={copy.label} autoCapitalize="none" autoCorrect="off" spellCheck={false}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
             e.preventDefault();
@@ -126,9 +126,9 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
           {text.trim() ? <button type="button" onClick={() => onText("")} className={textLink}>Clear</button>
             : importable && <span className="flex items-center gap-4">
               {!rest.picker && <DialogClose asChild><Link href="/dashboard/imports" className={textLink}>Past imports</Link></DialogClose>}
-              <button type="button" onClick={() => files.current?.click()} className={textLink}>Choose a CSV</button>
+              <button type="button" onClick={() => files.current?.click()} className={textLink}>Choose a file</button>
             </span>}
-          <input ref={files} type="file" accept=".csv,text/csv" aria-label="CSV file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={files} type="file" accept={SHEET_ACCEPT} aria-label="Spreadsheet file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
       </div>
       {rest.picker && entry.kind !== "empty" && (size !== 1 || ("unread" in entry && entry.unread.length > 0) || (object === "contact" && entry.kind !== "people")) ? (
@@ -136,11 +136,12 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
       ) : <>
         {!rest.picker && entry.kind === "empty" && (
           <div className={pad}>
+            {importable && <p className={`${quiet} mb-3`}>A file can be Excel or CSV. From Google Sheets, copy the cells and paste them above, or download the sheet as Excel.</p>}
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
             {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
               : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.mayTurnOn ? <TurnOnSearch />
               : <>
-                <p className={quiet} role="status">Search is off here, so Canon can&apos;t find new records for you. Type or paste them above{importable ? ", or choose a CSV" : ""}. An admin can say whether search can be turned on.</p>
+                <p className={quiet} role="status">Search is off here, so Canon can&apos;t find new records for you. Type or paste them above{importable ? ", or choose an Excel or CSV file" : ""}. An admin can say whether search can be turned on.</p>
                 <WithoutKey />
               </>}
           </div>

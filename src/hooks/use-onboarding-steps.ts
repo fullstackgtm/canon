@@ -38,10 +38,10 @@ const EITHER_PLAN = { label: "Connect your ChatGPT or Claude plan", hint: `${HIN
 /** Where Canon can search for companies, that is the first step: from an ICP, or by saying who it is. */
 const FIND = {
   icp: { label: "Say who you sell to", hint: "Your website or a sentence is enough. Then Canon finds companies and buyers that fit." },
-  records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or CSV." },
-  turnOn: "First turn on search with a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or CSV.",
+  records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or spreadsheet." },
+  turnOn: "First turn on search with a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or spreadsheet.",
 };
-const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a CSV." : csv ? "Choose Add, then type its name or website, or choose a CSV of the companies, people and deals you have." : "Choose Add, then type its name or website.");
+const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a spreadsheet file." : csv ? "Choose Add, then type its name or website, or choose a spreadsheet of the companies, people and deals you have." : "Choose Add, then type its name or website.");
 
 /** A register-only account can predate checklist marks. Never carry its count into another workspace. */
 function useExistingAccounts(scope?: string) {

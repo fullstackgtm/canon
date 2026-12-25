@@ -266,7 +266,7 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
           </div>
         ))}
         {!all.length && !ask.length ? null : search ? <BuyersChoice object={object} ctx={ctx} buyers={buyers} setBuyers={setBuyers} many />
-          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Search is off here, so their buyers aren't searched for. Add the people you know there from a CSV with their names, titles and company website." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
+          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Search is off here, so their buyers aren't searched for. Add the people you know there from a spreadsheet with their names, titles and company website." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
         {(all.length > 0 || ask.length > 0) && !search && <TurnOn ctx={ctx} picker={props.picker} />}
       </div>
       {allowed && (all.length > 0 || ask.length > 0) && <Foot busy={busy} error={error} disabled={known.checking || !all.length || tooMany} onClick={go}

@@ -590,7 +590,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
         <EmptyState
           icon={TrendingUp}
           title={overview.all ? "No deals match" : "No deals yet"}
-          description={overview.all ? "Change the status or clear the search." : firstSync ? `${firstSync.name} is still syncing. Its deals appear here as they come in.` : "Create a deal here, import a spreadsheet saved as CSV, or connect HubSpot or Salesforce."}
+          description={overview.all ? "Change the status or clear the search." : firstSync ? `${firstSync.name} is still syncing. Its deals appear here as they come in.` : "Create a deal here, import a spreadsheet, or connect HubSpot or Salesforce."}
           action={overview.all || !canCreate ? undefined : { label: "New deal", onClick: () => setCreating(true) }}
         />
       ) : (

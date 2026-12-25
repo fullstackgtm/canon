@@ -15,6 +15,8 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { awaitsLogin } from "../../../../convex/lib/clerkRoles";
 import { decodeCsv, parseCsv } from "../../../../convex/lib/objects/csvImport";
+import { openSpreadsheet, SHEET_ACCEPT, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
+import { SheetReading, TabChoice } from "@/components/records/sheet-choices";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
 import { invitationPath, LOCAL_LINK_EVENT, newPasswordPath, type LocalLink } from "@/lib/localLinks";
 
@@ -188,14 +190,16 @@ type Line = FunctionReturnType<typeof api.users.importReportingLines>[number];
 const norm = (h: string) => h.toLowerCase().replace(/[^a-z]/g, "");
 
 /** The member and manager email columns of a reporting-lines file: `email` and `managerEmail` (or close: "Manager email", "Reports to"). */
-export function readReportingLines(text: string): { ok: true; rows: Array<{ email: string; managerEmail: string }> } | { ok: false; message: string } {
+export function readReportingLines(text: string): { ok: true; rows: Array<{ email: string; managerEmail: string }>; lines: number[] } | { ok: false; message: string } {
   const [header, ...body] = parseCsv(text);
   if (!header || !body.length) return { ok: false, message: "The file needs a header row and at least one row" };
   const cols = header.map(norm);
   const manager = cols.findIndex((c) => ["manageremail", "manager", "reportsto", "reportstoemail"].includes(c));
   const email = cols.findIndex((c, i) => i !== manager && ["email", "memberemail", "useremail", "repemail"].includes(c));
   if (email < 0 || manager < 0) return { ok: false, message: "The file needs an email column and a managerEmail column" };
-  return { ok: true, rows: body.filter((r) => r.some((c) => c.trim())).map((r) => ({ email: r[email] ?? "", managerEmail: r[manager] ?? "" })) };
+  // Each row's number in the file, which the blank ones count in.
+  const lines = body.flatMap((r, i) => (r.some((c) => c.trim()) ? [i + 2] : []));
+  return { ok: true, lines, rows: lines.map((at) => body[at - 2]).map((r) => ({ email: r[email] ?? "", managerEmail: r[manager] ?? "" })) };
 }
 
 const STATUS: Record<Line["status"], string> = { set: "Set", cleared: "Cleared", unchanged: "No change", refused: "Refused" };
@@ -204,15 +208,36 @@ const STATUS: Record<Line["status"], string> = { set: "Set", cleared: "Cleared",
 export function ReportingLinesImport({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState<Array<{ email: string; managerEmail: string }> | null>(null);
   const [preview, setPreview] = useState<Line[] | null>(null);
+  const [asking, setAsking] = useState<Spreadsheet | null>(null);
+  const [table, setTable] = useState<SheetTable | null>(null);
   const { busy, session, run } = useViewerTask();
   const changes = (preview ?? []).filter((l) => l.status === "set" || l.status === "cleared").length;
 
   function choose(file: File) {
+    setAsking(null);
+    setTable(null);
+    setRows(null);
+    setPreview(null);
+    void run((client) => client.step(() => openSpreadsheet(file)), (sheet) => {
+      if (sheet.tabs.length === 1) return check(sheet, { tab: 0 });
+      setAsking(sheet);
+    });
+  }
+
+  function check(sheet: Spreadsheet, choice: SheetChoice): undefined {
+    // Nothing read before can be set while this is read, or after it can't be. How it was read shows either way, to change.
+    setAsking(null);
+    setRows(null);
+    setPreview(null);
     void run(async (client) => {
-      const read = readReportingLines(decodeCsv(await client.step(() => file.arrayBuffer())));
+      const table = tableOf(sheet, choice);
+      setTable(table);
+      // A blank manager removes the person's, so a cell that only failed to calculate can't come in as one.
+      if (table.lost.length) throw new Error(`Cell ${table.lost[0]}${table.lost.length > 1 ? ` and ${table.lost.length - 1} more` : ""} in ${sheet.file.name} shows an error or was saved without its result. A blank manager would remove that person's manager, so nothing was read. Fix it in Excel, save it, and choose it again.`);
+      const read = readReportingLines(decodeCsv(await client.step(() => table.file.arrayBuffer())));
       if (!read.ok) throw new Error(read.message);
       const preview = await client.mutation(api.users.importReportingLines, { rows: read.rows, apply: false });
-      return { rows: read.rows, preview };
+      return { rows: read.rows, preview: preview.map((l) => ({ ...l, row: read.lines[l.row - 2] })) };
     }, (result) => {
       setRows(result.rows);
       setPreview(result.preview);
@@ -237,11 +262,13 @@ export function ReportingLinesImport({ onClose }: { onClose: () => void }) {
       <DialogContent className="max-h-[85vh] overflow-y-auto rounded-none sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Import reporting lines</DialogTitle>
-          <DialogDescription>A CSV with each member&apos;s email and their manager&apos;s email. An empty manager clears it. Each row is checked as an edit here is, so the file can&apos;t make a loop.</DialogDescription>
+          <DialogDescription>An Excel or CSV file with each member&apos;s email and their manager&apos;s email. An empty manager clears it. Each row is checked as an edit here is, so the file can&apos;t make a loop.</DialogDescription>
         </DialogHeader>
-        <a className="text-xs underline" href={sample} download="reporting-lines-sample.csv">Download a sample CSV</a>
-        <input type="file" accept=".csv,text/csv" aria-label="Reporting lines CSV" disabled={busy} className="text-xs"
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) void choose(f); }} />
+        <a className="text-xs underline" href={sample} download="reporting-lines-sample.csv">Download a sample file</a>
+        <input type="file" accept={SHEET_ACCEPT} aria-label="Reporting lines file" disabled={busy} className="text-xs"
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) choose(f); }} />
+        {asking && <TabChoice sheet={asking} disabled={busy} onPick={(tab) => check(asking, { tab })} />}
+        {table && <SheetReading table={table} disabled={busy} onChange={(choice) => check(table.sheet, choice)} />}
         {preview && (
           <table className="w-full text-xs">
             <thead className="text-left text-muted-foreground"><tr><th className="py-1">Row</th><th className="py-1">Member</th><th className="py-1">Manager</th><th className="py-1">Result</th></tr></thead>

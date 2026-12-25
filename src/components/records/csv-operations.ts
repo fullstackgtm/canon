@@ -31,7 +31,7 @@ export function chooseCsvFile(
     await client.mutation(api.csvImports.claimUpload, { storageId, sha256: btoa(String.fromCharCode(...new Uint8Array(digest))) });
     const preview = await client.action(api.csvImports.preview, { ...options, storageId });
     const sample = decodeCsv(bytes).slice(0, 65536);
-    return { file: { name: picked.name, storageId }, preview, samples: parseCsv(sample).slice(1, 1 + SAMPLE_ROWS) };
+    return { file: { name: picked.name, storageId }, preview, samples: parseCsv(sample).slice(1).filter((row) => row.some((cell) => cell.trim())).slice(0, SAMPLE_ROWS) };
   }, publish, onError);
 }
 
@@ -84,6 +84,9 @@ async function readTargets(client: ViewerClient, object: string, want: { ids: Se
 type CustomCsv = { file: File; object: string; label: string; fields: readonly FieldDef[]; members: readonly CsvMember[] | undefined };
 type Imported = { created: number; total: number; problems: string[]; ignored: string[] };
 
+/** A custom object's file with its columns matched: the dialog shows it, and the import writes it. */
+export const readCustomCsv = async (client: ViewerClient, { file, fields }: Pick<CustomCsv, "file" | "fields">) => planCustomCsv(fields, decodeCsv(await client.step(() => file.arrayBuffer())));
+
 export function importCustomCsv(
   session: ViewerSession,
   input: CustomCsv,
@@ -91,7 +94,7 @@ export function importCustomCsv(
   onError: (cause: unknown) => undefined,
 ) {
   return session.run(async (client) => {
-    const plan = planCustomCsv(input.fields, decodeCsv(await client.step(() => input.file.arrayBuffer())));
+    const plan = await readCustomCsv(client, input);
     if (!plan.mapped.length) throw new Error(`No column matches a ${input.label.toLowerCase()} field. Name the columns as the fields are named.`);
     if (!input.members) throw new Error("The workspace's members are still loading; try again in a moment");
     const targets = new Map<string, CsvTargets>();

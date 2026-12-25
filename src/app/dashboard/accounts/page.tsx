@@ -617,7 +617,7 @@ function AccountsView() {
         <EmptyState
           icon={Building2}
           title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : importJob ? "No companies from this import to list" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : importJob ? "They may have been removed since, or belong to someone whose records you can't see." : fresh && search.mayRun && first ? `Canon can find companies and buyers that fit ${first.name}. You choose who to keep. Or add your own by name, website or CSV.` : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
+          description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : importJob ? "They may have been removed since, or belong to someone whose records you can't see." : fresh && search.mayRun && first ? `Canon can find companies and buyers that fit ${first.name}. You choose who to keep. Or add your own by name, website or spreadsheet.` : "Add a company by name or website, or bring in a spreadsheet. Add accounts takes either."}
           action={fresh && search.mayRun && first ? { label: "Find companies and buyers", href: buyerSearchHref(first.key) } : fresh && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
         </>

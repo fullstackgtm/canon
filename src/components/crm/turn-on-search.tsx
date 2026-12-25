@@ -85,7 +85,7 @@ export function WithoutKey() {
   return (
     <>
       <h3 className={heading}>If you have no list</h3>
-      <p className={quiet}>Add the companies and people you know by name, website or CSV. If you have none, Claude Code, Codex or Cursor can look on the web for about ten companies and a buyer at each, and add the ones you pick.</p>
+      <p className={quiet}>Add the companies and people you know by name, website or spreadsheet. If you have none, Claude Code, Codex or Cursor can look on the web for about ten companies and a buyer at each, and add the ones you pick.</p>
       {agents && !agents.connected && <p className={`mt-1 ${quiet}`}>The prompt connects your agent to Canon first.</p>}
       <div className="mt-2"><CopyButton text={prompt} label="Copy the prompt for your agent" /></div>
       <details className="mt-2 text-sm"><summary className="cursor-pointer text-muted-foreground">See the prompt</summary>
