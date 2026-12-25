@@ -942,6 +942,76 @@ test("bulk ledger admission checks every row before changing any row and retains
 });
 
 
+test("a rows edit judges each row alone: its values, its version, and a hidden record like a missing one", async () => {
+  await withKit();
+  user = ADMIN;
+  const create = async (ownerId: string) => (await runner("action")("objects:writeScoped", { object: "custom_kit", values: { "custom.name": "Rows", ownerId } }) as { streamId: string }).streamId;
+  const [first, second, stale, hidden] = [await create(REP._id), await create(REP._id), await create(REP._id), await create(ADMIN._id)];
+  const deal = ((await call([staticDoc], "post", "/records/deal", { body: { values: { name: "Rows deal", closeDate: "2026-12-31", stage: "prospecting" } } })).body as { id: string }).id;
+  type Rows = { results: Array<{ id: string; result: { status: string; version?: number; expectedVersion?: number; errors?: Array<{ field: string }> } }>; unprocessed: string[] };
+  const edit = (object: string, rows: Array<{ id: string; values: Record<string, unknown>; expectedVersion?: number }>) => runner("action")("objects:updateRowsScoped", { object, rows }) as Promise<Rows>;
+  const name = async (id: string) => (await runner("action")("objects:read", { id }) as { version: number; values: Record<string, unknown> });
+  const { version } = await name(first);
+  const hiddenBefore = await name(hidden);
+  user = REP;
+  try {
+    const out = await edit("custom_kit", [
+      { id: first, values: { "custom.name": "One" }, expectedVersion: version },
+      { id: stale, values: { "custom.name": "Lost" }, expectedVersion: version + 5 },
+      { id: hidden, values: { "custom.name": "Taken" } },
+      { id: "canonEntities:none", values: { "custom.name": "None" } },
+      { id: deal, values: { "custom.name": "Wrong object" } },
+      { id: second, values: { "custom.name": "Two" }, expectedVersion: version },
+    ]);
+    const missing = { status: "invalid", errors: [{ field: "id", message: "Record not found" }] };
+    assert.deepEqual(JSON.parse(JSON.stringify(out)), { results: [
+      { id: first, result: { status: "applied", version: version + 1 } },
+      { id: stale, result: { status: "conflict", version, expectedVersion: version + 5 } },
+      { id: hidden, result: missing }, { id: "canonEntities:none", result: missing }, { id: deal, result: missing },
+      { id: second, result: { status: "applied", version: version + 1 } },
+    ], unprocessed: [] });
+    assert.deepEqual([(await name(first)).values["custom.name"], (await name(stale)).values["custom.name"], (await name(second)).values["custom.name"]], ["One", "Rows", "Two"]);
+    await assert.rejects(edit("custom_kit", [{ id: first, values: {} }, { id: first, values: {} }]), /each record once/);
+    await assert.rejects(edit("custom_kit", Array.from({ length: 26 }, (_, i) => ({ id: `x${i}`, values: {} }))), /at most 25/);
+    // Only admins and managers edit deals, one at a time or many.
+    await assert.rejects(edit("deal", [{ id: deal, values: { nextStep: "Call" } }]));
+  } finally { user = ADMIN; }
+  assert.deepEqual(await name(hidden), hiddenBefore);
+  // A reference is checked on its own row, and a deal saves through the deal's writer.
+  const mixed = await edit("deal", [{ id: deal, values: { ownerId: GONE._id } }]);
+  assert.deepEqual([mixed.results[0]!.result.status, mixed.results[0]!.result.errors![0]!.field], ["invalid", "ownerId"]);
+  const before = (await name(deal)).version;
+  const saved = await edit("deal", [{ id: deal, values: { nextStep: "Send the order form" }, expectedVersion: before }]);
+  const { version: current } = await name(deal);
+  assert.deepEqual([saved.results[0]!.result.status, saved.results[0]!.result.version], ["applied", current]);
+  // A stale version is refused, on a deal with no hot row too.
+  const hot = db.rows("recordRows").find((r) => r.streamId === deal)!;
+  await db.delete(hot._id);
+  assert.deepEqual(JSON.parse(JSON.stringify((await edit("deal", [{ id: deal, values: { nextStep: "Lost" }, expectedVersion: before }])).results[0]!.result)), { status: "conflict", version: current, expectedVersion: before });
+});
+
+test("reading several records answers each exactly as reading it alone, a hidden one like a missing one", async () => {
+  await withKit();
+  user = ADMIN;
+  const kit = async (ownerId: string) => (await runner("action")("objects:writeScoped", { object: "custom_kit", values: { "custom.name": "Read", ownerId } }) as { streamId: string }).streamId;
+  const [own, hidden] = [await kit(REP._id), await kit(ADMIN._id)];
+  const account = ((await call([staticDoc], "post", "/records/account", { body: { values: { domain: "read-many.example", name: "Read many" } } })).body as { id: string }).id;
+  const person = ((await call([staticDoc], "post", "/records/contact", { body: { values: { fullName: "Rae Many", accountId: account } } })).body as { id: string }).id;
+  const ids = [hidden, account, "acc_nowhere", person, own];
+  const read = (id: string) => runner("action")("objects:read", { id });
+  const plain = (x: unknown) => JSON.parse(JSON.stringify(x)) as unknown;
+  try {
+    for (const who of [ADMIN, REP]) {
+      user = who;
+      const { records } = plain(await runner("action")("objects:readMany", { ids: [...ids, own] })) as { records: Array<{ id: string; record: unknown }> };
+      assert.deepEqual(records.map((r) => r.id), ids);
+      for (const { id, record } of records) assert.deepEqual(record, plain(await read(id)), id);
+      assert.deepEqual(records.map((r) => r.record !== null), [who === ADMIN, true, false, true, true]);
+    }
+  } finally { user = ADMIN; }
+  await assert.rejects(runner("action")("objects:readMany", { ids: Array.from({ length: 26 }, (_, i) => `x${i}`) }), /at most 25/);
+});
+
 test("scoped custom creates admit every row before any write and keep the server cap", async () => {
   await withKit();
   const run = (rows: Record<string, unknown>[], object = "custom_kit") => runner("action")("objects:createManyScoped", { object, rows });

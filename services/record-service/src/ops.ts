@@ -347,7 +347,7 @@ export async function annotate(ws: Workspace, body: AnnotateAccountsBody): Promi
     for (const rec of body.records) {
       const cur = rec.id
         ? await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE id = $id AND mergedInto IS NULL LIMIT 1`, { id: rec.id })
-        : await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE domain = $d AND mergedInto IS NULL LIMIT 1`, { d: normDomain(rec.domain!) });
+        : await one(c, `SELECT id, revenueSource, traits FROM accounts WHERE domain = $d AND mergedInto IS NULL ORDER BY deletedAt IS NOT NULL, id LIMIT 1`, { d: normDomain(rec.domain!) });
       if (!cur) {
         missing.push((rec.id ?? rec.domain)!);
         continue;

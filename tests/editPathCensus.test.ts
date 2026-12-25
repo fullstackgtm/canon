@@ -45,7 +45,8 @@ test("W6: only objects.ts writes a person's edit of a company or person to the l
   // writeRecordEdit, the ledger write itself, has one caller: saveRecordEditIn.
   assert.deepEqual(sitesOf(files.filter(([p]) => p !== "convex/lib/canon/partyLedger.ts"), /\bwriteRecordEdit\(/g), ["convex/canon.ts#saveRecordEditIn"]);
   // And the mutations that run writeParty are called by the actions that read the register row first.
-  assert.deepEqual(sitesOf(files, /internal\.objects\.(writeFor|writeAdmitted)\b/g), ["convex/objects.ts#writeScoped", "convex/records.ts#editRecord", "convex/records.ts#writeLookup"]);
+  // writeAsCaller is the one edit writeScoped and each updateRowsScoped row share.
+  assert.deepEqual(sitesOf(files, /internal\.objects\.(writeFor|writeAdmitted)\b/g), ["convex/objects.ts#writeAsCaller", "convex/records.ts#editRecord", "convex/records.ts#writeLookup"]);
 });
 
 test("W6: what Convex still sends the record service's POST records/edit, by name", () => {
