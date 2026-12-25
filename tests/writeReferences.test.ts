@@ -38,6 +38,7 @@ const NOT_A_CALLER: Record<string, string> = {
   "convex/objects.ts#lifecycle": "an archive or restore names no values",
   "convex/automations.ts#writeRecord": "an automation's action, as the rule's principal, with the values an admin saved on the rule",
   "convex/calendarEvents.ts#logEvent": "calendar sync",
+  "convex/calendarEvents.ts#followLink": "calendar sync: a known meeting's start, end and outcome only, no record references",
   "convex/granola.ts#purgeImported": "meeting sync",
   "convex/granola.ts#logMeeting": "meeting sync: records it matched from the meeting",
   "convex/callSuggestions.ts#finish": "a deal Canon suggested from a call, with the company it matched",

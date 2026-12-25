@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CalendarPlus, Check, RefreshCw } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -16,12 +17,15 @@ import { useLocalDay } from "@/components/tasks/use-local-day";
 import { useTaskWrite } from "@/components/tasks/use-task-write";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { localDay, tomorrow } from "@/lib/my-tasks";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import type { ViewerClient } from "@/lib/viewer-session";
 
 /** Meetings shown ahead before "Show more"; today's all show. */
 const FIRST = 3;
+/** Meetings asked about before "Show more": a calendar just connected brings two weeks of them. */
+const FIRST_ASKED = 4;
 
 const read = (client: ViewerClient): Promise<HomeMeetings | null> => client.action(api.meetings.forHome, {});
 
@@ -43,6 +47,8 @@ function OwnMeetings() {
   const today = useLocalDay();
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
   const [all, setAll] = useState(false);
+  const [allAsked, setAllAsked] = useState(false);
+  const unnamed = useOptionalQuery(api.calendarFeeds.mine, {})?.calendar?.unnamed ?? 0;
   const [saving, setSaving] = useState(false);
   // A meeting starts, and ends, while the page is open.
   useEffect(() => {
@@ -86,7 +92,9 @@ function OwnMeetings() {
   const isToday = (m: HomeMeeting) => localDay(new Date(m.startAt)) <= today;
   const shown = all ? ahead : ahead.filter((m, i) => i < FIRST || isToday(m));
 
-  if (!failed && !open.length && !ask.length && !ahead.length) return null;
+  const asked = allAsked ? ask : ask.slice(0, FIRST_ASKED);
+
+  if (!failed && !open.length && !ask.length && !ahead.length && !unnamed) return null;
   const row = (m: HomeMeeting) => <MeetingRow key={m.id} meeting={m} busy={saving} mayAnswer={mayAnswer} onAnswer={(went, movedTo) => answer(m, went, movedTo)} />;
   return (
     <section aria-label="Meetings" className="min-w-0 space-y-4">
@@ -98,14 +106,18 @@ function OwnMeetings() {
         <h2 className="mb-2 text-sm font-medium">{ask.length ? "How did it go?" : "What comes next"}</h2>
         <ul className="divide-y divide-border border border-border">
           {open.map((a) => <Answered key={a.meeting.id} answer={a} busy={saving} onUndo={() => undo(a)} onDone={() => set(a.meeting.id, { ...a, open: false })} />)}
-          {ask.map(row)}
+          {asked.map(row)}
         </ul>
+        {ask.length > asked.length && <button type="button" className="view-action mt-2" onClick={() => setAllAsked(true)}>Show {ask.length - asked.length} more</button>}
       </div>}
       {ahead.length > 0 && <div>
         <h2 className="mb-2 text-sm font-medium">{ahead.some(isToday) ? "Today’s and next meetings" : "Next meetings"}</h2>
         <ul className="divide-y divide-border border border-border">{shown.map(row)}</ul>
         {ahead.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {ahead.length - shown.length} more</button>}
       </div>}
+      {unnamed > 0 && !preview && <p className="text-sm text-muted-foreground">
+        Your calendar has {unnamed} {unnamed === 1 ? "meeting that doesn’t" : "meetings that don’t"} say who {unnamed === 1 ? "it is" : "they are"} with. <Link href="/dashboard/integrations/calendar" className="underline hover:text-foreground">Say who</Link>
+      </p>}
     </section>
   );
 }
@@ -124,13 +136,13 @@ function Who({ meeting: { person, company, deal } }: { meeting: HomeMeeting }) {
 }
 
 function MeetingRow({ meeting, busy, mayAnswer, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
-  const { state, startAt, endAt, person, company, deal, lastSaid, notes, location } = meeting;
+  const { state, startAt, endAt, person, company, deal, lastSaid, notes, location, calendar: fromCalendar } = meeting;
   const [calendar, setCalendar] = useState(false);
   const [moving, setMoving] = useState(false);
   const url = location && webAddress(location);
   const history = person ? { object: "contact", id: person.id } : deal ? { object: "deal", id: deal.id } : company ? { object: "account", id: company.id } : null;
   // Before it starts, all there is to say is that it won't be then.
-  const choices = WENT.filter((o) => state !== "ahead" || o.value === "rescheduled" || o.value === "canceled");
+  const choices = WENT.filter((o) => state !== "ahead" || (!fromCalendar && (o.value === "rescheduled" || o.value === "canceled")));
   const named = `${meeting.title}, ${meetingTime(startAt)}`;
   return (
     <li className="grid gap-2 px-3 py-3 text-sm">
@@ -148,11 +160,12 @@ function MeetingRow({ meeting, busy, mayAnswer, onAnswer }: { meeting: HomeMeeti
         </p>}
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        {state === "ahead" && <button type="button" className="view-action" aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> Add to calendar</button>}
+        {state === "ahead" && !fromCalendar && <button type="button" className="view-action" aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> Add to calendar</button>}
         {mayAnswer && choices.map(({ value, label }) => value === "rescheduled"
           ? <button key={value} type="button" className="view-action" disabled={busy} aria-expanded={moving} aria-label={`${state === "ahead" ? "Move" : label}: ${named}`} onClick={() => { setMoving(!moving); setCalendar(false); }}>{state === "ahead" ? "Move" : label}</button>
           : <button key={value} type="button" className="view-action" disabled={busy} aria-label={`${state === "ahead" ? "Cancel" : label}: ${named}`} onClick={() => onAnswer(value)}>{state === "ahead" ? "Cancel meeting" : label}</button>)}
       </div>
+      {state === "ahead" && fromCalendar && <p className="text-xs text-muted-foreground">From your calendar. Move or cancel it there.</p>}
       {calendar && <CalendarPanel meeting={meeting} onClose={() => setCalendar(false)} />}
       {moving && <MoveForm meeting={meeting} busy={busy} onMove={onAnswer} />}
     </li>

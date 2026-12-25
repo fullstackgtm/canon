@@ -305,6 +305,11 @@ export type LlmSeed = {
   defaultText?: string;
 };
 
+export type CalendarSeed = {
+  /** iCalendar text by the path of its private link. */
+  links?: Record<string, string>;
+};
+
 export type ClerkGithubSeed = {
   clerk?: {
     apiKey?: string;
@@ -331,6 +336,7 @@ export type TwinSeed = {
   signals?: SignalsSeed;
   llm?: LlmSeed;
   clerkGithub?: ClerkGithubSeed;
+  calendar?: CalendarSeed;
 };
 
 export type ParsedRequest = {

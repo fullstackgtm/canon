@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
+import { bounded } from "../convex/lib/calendar/bounded.ts";
 import { decideEvent, type CalendarEvent } from "../convex/lib/calendar/events.ts";
+import { readCalendar } from "../convex/lib/calendar/ics.ts";
 import { plannedUid } from "../convex/lib/calendar/uid.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -54,6 +56,8 @@ function harness() {
   const db = memoryDb({ users: [{ _id: "users:ada", orgId: "organizations:o", email: "ada@example.com", name: "Ada", role: "rep", isActive: true }] });
   const writes: Array<{ op: string; streamId: string; values: Record<string, unknown> }> = [];
   let made = 0;
+  /** The member's meetings as lists show them. */
+  const held: Array<{ id: string; values: Record<string, unknown> }> = [];
   /** What the meetings on file say. */
   const onFile: Record<string, Record<string, unknown>> = {};
   const M = loadConvex(["calendarEvents.ts", "granola.ts", "callSuggestions.ts", "lib/calendar/links.ts"], {
@@ -62,6 +66,7 @@ function harness() {
       saveAsCaller: async (_c: unknown, _u: unknown, object: string, cmd: { op: string; streamId?: string; values: Record<string, unknown> }) => {
         const streamId = cmd.op === "create" ? `meeting-${++made}` : cmd.streamId!;
         if (object === "meeting") writes.push({ op: cmd.op, streamId, values: cmd.values });
+        onFile[streamId] = { ...onFile[streamId], ...cmd.values };
         return { status: "applied", streamId };
       },
       view: async (_c: unknown, _o: unknown, id: string) => ({ values: onFile[id] ?? {} }),
@@ -72,6 +77,7 @@ function harness() {
       ...real,
       principalClient: () => ({
         listRegister: async (_o: string, object: string) => ({ rows: object === "contact" ? [{ id: "contact-grace", values: { email: "grace@example.org" } }] : [{ id: "acc-example-org", values: { domain: "example.org" } }] }),
+        listObjects: async () => ({ rows: held }),
       }),
     }),
   });
@@ -84,7 +90,7 @@ function harness() {
   };
   const log = (e: CalendarEvent) => M["calendarEvents.ts"].logEvent.handler(mctx, { orgId: "organizations:o", userId: "users:ada", event: e, contactIds: ["contact-grace"], companies: [{ id: "acc-example-org", domain: "example.org" }] });
   const ingest = (events: CalendarEvent[]) => M["calendarEvents.ts"].ingest.handler({ runQuery: run, runMutation: run, runAction: run }, { orgId: "organizations:o", userId: "users:ada", memberEmail: "ada@example.com", events });
-  return { db, M, mctx, writes, onFile, log, ingest };
+  return { db, M, mctx, writes, onFile, held, log, ingest };
 }
 
 test("an update moves the meeting's start and a cancellation cancels it; a cancellation Canon never logged stores nothing", async () => {
@@ -173,6 +179,44 @@ test("an unknown colleague on a logged meeting is suggested, and an internal-onl
   assert.deepEqual(plain(h.db.rows("callSuggestions").map((s) => [s.kind, s.key, s.meetingStreamId, s.status])), [["contact", "alan@example.org", "meeting-1", "pending"]]);
 });
 
+test("a private link's read follows its meetings, keeps what a person said of them, and writes nothing once another began", async () => {
+  const h = harness();
+  const calendarId = await h.db.insert("calendarFeeds", { orgId: "organizations:o", userId: "users:ada", readId: "r1", lastReadAt: NOW - HOUR, connectedAt: 0 });
+  const calendarRead = { calendarId, readId: "r1" };
+  const id = async () => h.db.rows("calendarEventLinks")[0]!._id as string;
+  const follow = (e: CalendarEvent | null, read = calendarRead) => id().then((link) => h.M["calendarEvents.ts"].followChanges.handler(h.mctx, { calendarRead: read, changed: e ? [{ id: link, event: e }] : [], gone: e ? [] : [link] }));
+  await h.log(event());
+  const outcome = () => h.onFile["meeting-1"].outcome;
+
+  assert.equal(await follow(null, { calendarId, readId: "r0" }), null);
+  assert.equal(outcome(), "scheduled");
+  // Gone from the calendar, then there again at another time.
+  await follow(null);
+  assert.equal(outcome(), "canceled");
+  await follow(event({ startAt: NOW + 2 * DAY }));
+  assert.deepEqual([outcome(), h.onFile["meeting-1"].startAt], ["scheduled", NOW + 2 * DAY]);
+  // How it went stands, whatever the calendar does, until the same event is ahead again: another meeting.
+  h.onFile["meeting-1"].outcome = "completed";
+  await follow(null);
+  await follow(event({ startAt: NOW - HOUR }));
+  assert.equal(outcome(), "completed");
+  const again = Date.now() + 9 * DAY;
+  assert.deepEqual(plain(await follow(event({ startAt: again }))), [0]);
+  assert.equal(h.db.rows("calendarEventLinks").length, 0);
+  assert.equal((await h.log(event({ startAt: again }))).meetingStreamId, "meeting-2");
+  assert.equal(outcome(), "completed");
+});
+
+test("a meeting someone logged by hand is the calendar's, and is not added again", async () => {
+  const h = harness();
+  h.held.push({ id: "by-hand", values: { startAt: NOW + DAY + 5 * 60_000, contactId: "contact-grace" } });
+  h.onFile["by-hand"] = { outcome: "completed" };
+  assert.deepEqual(plain(await h.ingest([event()])), ["linked"]);
+  assert.equal(h.writes.length, 0);
+  // Another event at that time is another meeting.
+  assert.deepEqual(plain(await h.ingest([event({ icalUid: "uid-2" })])), ["logged"]);
+});
+
 test("the same member and calendar UID resolve independently in two workspaces", async () => {
   const h = harness();
   assert.equal((await h.log(event())).meetingStreamId, "meeting-1");
@@ -183,4 +227,28 @@ test("the same member and calendar UID resolve independently in two workspaces",
   assert.equal(second.status, "logged");
   assert.equal(second.meetingStreamId, "meeting-2");
   assert.deepEqual(h.db.rows("calendarEventLinks").map((row) => row.orgId), ["organizations:o", "org2"]);
+});
+
+test("a repeat rule that never ends is stopped, and the rest of the calendar is read", () => {
+  const at = new Date(NOW + DAY).toISOString().slice(0, 19).replace(/[-:]/g, "");
+  const text = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:never", `DTSTART:${at}Z`, "RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30", "END:VEVENT", "BEGIN:VEVENT", "UID:fine", `DTSTART:${at}Z`, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  const read = () => readCalendar(text, { from: NOW, to: NOW + 30 * DAY, far: NOW + 400 * DAY }, (work) => bounded(work, 200));
+  const { events, unreadable } = bounded(read, 10_000)!;
+  assert.deepEqual([events.map((e) => e.icalUid), unreadable], [["fine"], ["never"]]);
+});
+
+test("a link still being read does not come back once the member disconnected or pasted another", async () => {
+  const db = memoryDb({ users: [{ _id: "users:ada", orgId: "organizations:o", email: "ada@example.com", role: "rep", isActive: true }] });
+  const M = loadConvex(["calendarFeeds.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ({ _id: "users:ada", orgId: "organizations:o" }) }) });
+  const ctx = { db, scheduler: { runAfter: async () => null } };
+  const store = (link: string, replaces: string | null) => M["calendarFeeds.ts"].store.handler(ctx, { orgId: "organizations:o", userId: "users:ada", link, provider: "google", icalUids: [], replaces });
+  const { calendarId, readId } = await store("one", null);
+  const second = await store("two", "one");
+  // The same calendar under a new link: what the first one read can no longer be written.
+  assert.deepEqual([second.calendarId, db.rows("calendarFeeds")[0]!.readId], [calendarId, second.readId]);
+  assert.notEqual(second.readId, readId);
+  await assert.rejects(store("slow", "one"), /while Canon read this link/);
+  await M["calendarFeeds.ts"].disconnect.handler(ctx, {});
+  await assert.rejects(store("slow", "two"), /while Canon read this link/);
+  assert.equal(db.rows("calendarFeeds").length, 0);
 });

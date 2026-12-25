@@ -1,0 +1,291 @@
+"use node";
+/**
+ * Reading a member's calendar from its private link (docs/calendar-meetings.md): fetch it, expand it
+ * (lib/calendar/ics.ts), follow the meetings Canon knows from it (lib/calendar/follow.ts) and keep the new ones
+ * (convex/calendarEvents.ts). Every ten minutes, when the member connects, and when they look at what was left out.
+ *
+ * The link is a password. It is decrypted here and goes nowhere but the request, and every failure is one of
+ * `PROBLEM`'s words: an error of the network's own can quote the address.
+ */
+import { createHash } from "node:crypto";
+import { ConvexError, v } from "convex/values";
+import { publicHttpGet } from "../engine/src/publicHttp.ts";
+import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { Claimed } from "./calendarFeeds";
+import { FAR_DAYS } from "./calendarFeeds";
+import { keepEvents, matchEvents, suggestUnknown } from "./calendarEvents";
+import { nameFromEmail } from "./lib/addEntry";
+import { domainOfEmail } from "./lib/calls/granola";
+import { isOurSide, teamOf } from "./lib/calls/suggestions";
+import { bounded } from "./lib/calendar/bounded";
+import { FUTURE_DAYS, PAST_DAYS, type SkipReason } from "./lib/calendar/events";
+import type { CalendarReadRef } from "./lib/calendar/feeds";
+import { follow, SERIES_MOVE_MS } from "./lib/calendar/follow";
+import { readCalendar, type CalendarRead, type ReadEvent } from "./lib/calendar/ics";
+import { calendarLink } from "./lib/calendar/link";
+import { ASK_DAYS } from "./lib/meetings";
+import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
+import { isTwinnedUrl, twinFetch } from "./lib/twins";
+import { callerClient, requireCaller } from "./records";
+import { rowsById } from "./associations";
+
+const DAY = 86_400_000;
+const BYTES_MAX = 15_000_000;
+/** For each of at most three requests: the link and two redirects. */
+const TIMEOUT_MS = 15_000;
+const REDIRECTS_MAX = 2;
+/** For one repeating event's rule, and for the whole calendar. */
+const RULE_MS = 500, READ_MS = 30_000;
+/** People come to Canon all the time: an unchanged calendar is matched again after this long. */
+const MATCH_EVERY_MS = 60 * 60_000;
+/** New meetings one read keeps, the coming ones first; the next read goes on. */
+const NEW_MAX = 200;
+const PAGE = 25;
+const CHANGES_PAGE = 20;
+/** Events with nobody Canon knows that one read suggests people from, the nearest first. */
+const SUGGEST_MAX = 40;
+const SUGGEST_BACK_MS = 30 * DAY;
+/** UIDs compared to see whether a new link is the same calendar: under the size of one call. */
+const UIDS_MAX = 1000;
+/** Titles listed for each reason. */
+const LISTED = 50;
+
+type Problem = "refused" | "not_calendar" | "unreachable" | "too_big" | "emptied";
+const PROBLEM: Record<Problem, string> = {
+  refused: "Your calendar did not accept that link. It may have been reset or turned off. Copy it again.",
+  not_calendar: "That link does not lead to a calendar. Copy the one that ends in .ics.",
+  unreachable: "Canon could not reach your calendar just now. Try again in a minute.",
+  too_big: "That calendar is too large for Canon to read.",
+  emptied: "Your calendar came back empty.",
+};
+
+/** One meeting, or one repeating series, of the member's own calendar. */
+export type CalendarItem = { icalUid: string; title: string; startAt: number; times: number; with: string[] };
+export type LeftReason = Exclude<SkipReason, "outside_window"> | "not_buyer" | "unsaid";
+export type CalendarReport = {
+  found: CalendarItem[];
+  /** Private ones are counted, never named. */
+  left: Array<{ reason: LeftReason; count: number; items: CalendarItem[] }>;
+  /** Meetings whose calendar names no guests: only the person can say who they are with. */
+  unnamed: CalendarItem[];
+  /** How many of each there are, listed or not, and how many Canon could not read. */
+  counts: { found: number; unnamed: number; unreadable: number };
+};
+
+async function fetchCalendar(url: string): Promise<{ text: string } | { problem: Problem }> {
+  try {
+    const headers = { accept: "text/calendar", "user-agent": "CanonCRM/1 (+https://github.com/fullstackgtm/canon)" };
+    const { status, body } = isTwinnedUrl(url)
+      ? await twinFetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) }).then(async (r) => ({ status: r.status, body: new Uint8Array(await r.arrayBuffer()) }))
+      : await publicHttpGet(url, { headers, httpsOnly: true, maxBytes: BYTES_MAX, timeoutMs: TIMEOUT_MS, maxRedirects: REDIRECTS_MAX });
+    if (status === 429 || status >= 500) return { problem: "unreachable" };
+    if (status !== 200) return { problem: "refused" };
+    return { text: new TextDecoder().decode(body) };
+  } catch (cause) {
+    if ((cause as { code?: unknown }).code === "SSRF_REFUSED") return { problem: "refused" };
+    return { problem: cause instanceof Error && /exceeds \d+ bytes/.test(cause.message) ? "too_big" : "unreachable" };
+  }
+}
+
+/** The calendar behind `url`, its repeats expanded over the days Canon keeps. */
+async function openCalendar(url: string): Promise<{ read: CalendarRead; until: number } | { problem: Problem }> {
+  const got = await fetchCalendar(url);
+  if ("problem" in got) return got;
+  // Repeats are read a little past the window, so a series moved later is not taken for gone at its end.
+  const now = Date.now(), until = now + FAR_DAYS * DAY;
+  try {
+    const read = bounded(() => readCalendar(got.text, { from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: until }, (work) => bounded(work, RULE_MS)), READ_MS);
+    return read ? { read, until } : { problem: "not_calendar" };
+  } catch {
+    return { problem: "too_big" };
+  }
+}
+
+/** The events with whom the member said they are with, where the calendar doesn't. Only the UID tells: two series can share a title. */
+function nameGuests(read: CalendarRead, claimed: Claimed): { events: ReadEvent[]; unnamed: Set<ReadEvent>; notBuyer: Set<ReadEvent> } {
+  const unnamed = new Set<ReadEvent>(), notBuyer = new Set<ReadEvent>();
+  // In a calendar that does name guests, an event without any is the member's own.
+  const asks = !read.namesGuests && claimed.provider !== "google";
+  const said = new Map(claimed.names.map((n) => [n.icalUid, n.person]));
+  const events = read.events.map((e) => {
+    if (e.attendees.some((a) => a.email !== claimed.memberEmail)) return e;
+    const person = said.get(e.icalUid);
+    if (person) return { ...e, attendees: [{ email: person.email, name: person.name, response: "accepted" as const }] };
+    if (person === null) notBuyer.add(e);
+    else if (asks) unnamed.add(e);
+    return e;
+  });
+  return { events, unnamed, notBuyer };
+}
+
+/** One line for each event or series, the next one coming first and then the latest over. */
+function itemsOf(events: readonly ReadEvent[], now: number, others: (event: ReadEvent) => string[]): CalendarItem[] {
+  const items = new Map<string, CalendarItem>();
+  for (const e of nearestFirst(events, now)) {
+    const item = items.get(e.icalUid);
+    if (item) item.times++;
+    else items.set(e.icalUid, { icalUid: e.icalUid, title: e.title || "No title", startAt: e.startAt, times: 1, with: others(e) });
+  }
+  return [...items.values()];
+}
+const nearestFirst = <E extends { startAt: number }>(events: readonly E[], now: number) =>
+  [...events].sort((a, b) => Number(b.startAt >= now) - Number(a.startAt >= now) || (a.startAt >= now ? a.startAt - b.startAt : b.startAt - a.startAt));
+
+/** Write what a calendar that was read says. `report`: also say what became of each event. Null when a later read took over. */
+async function apply(ctx: ActionCtx, claimed: Claimed, opened: { read: CalendarRead; until: number }, readAt: number, report: boolean): Promise<CalendarReport | null> {
+  const { read, until } = opened;
+  const calendarRead: CalendarReadRef = { calendarId: claimed.calendarId, readId: claimed.readId };
+  if (!read.total && claimed.total) {
+    await ctx.runMutation(internal.calendarFeeds.failed, { calendarRead, problem: "emptied" });
+    if (report) throw new ConvexError(PROBLEM.emptied);
+    return null;
+  }
+  const { events, unnamed, notBuyer } = nameGuests(read, claimed);
+  const digest = createHash("sha256").update(JSON.stringify([events, read.unreadable, read.whole, [...notBuyer].map((e) => e.icalUid)])).digest("hex");
+  if (!report && digest === claimed.digest && claimed.matchedAt !== null && readAt - claimed.matchedAt < MATCH_EVERY_MS) {
+    await ctx.runMutation(internal.calendarFeeds.finish, { calendarRead, readAt });
+    return null;
+  }
+
+  const links = await ctx.runQuery(internal.calendarFeeds.known, { calendarRead });
+  const { changed, gone, fresh } = follow(links, { ...read, events }, { lastReadAt: claimed.lastReadAt, until });
+  const linkIds = new Map(links.map((l) => [l.id as string, l.id]));
+  for (let i = 0; i < Math.max(changed.length, gone.length); i += CHANGES_PAGE) {
+    const page = changed.slice(i, i + CHANGES_PAGE);
+    const anew = await ctx.runMutation(internal.calendarEvents.followChanges, {
+      calendarRead, changed: page.map(({ id, event }) => ({ id: linkIds.get(id)!, event: plain(event) })), gone: gone.slice(i, i + CHANGES_PAGE).map((id) => linkIds.get(id)!),
+    });
+    if (!anew) return null;
+    for (const at of anew) fresh.push(page[at].event);
+  }
+
+  const who = { orgId: claimed.orgId, userId: claimed.userId };
+  const inWindow = nearestFirst(events.filter((e) => !e.cancelled), readAt);
+  const matched = await matchEvents(ctx, who, claimed.memberEmail, inWindow);
+  const { contacts, accounts } = matched;
+  const decided = new Map(inWindow.map((e, i) => [e, matched.decisions[i]]));
+  const logged = inWindow.filter((e) => decided.get(e)!.log);
+  const isFresh = new Set(fresh);
+  const added = logged.filter((e) => isFresh.has(e));
+  for (let i = 0; i < Math.min(added.length, NEW_MAX); i += PAGE) {
+    const page = added.slice(i, Math.min(i + PAGE, NEW_MAX));
+    await keepEvents(ctx, who, page.map(plain), { decisions: page.map((e) => decided.get(e)!), contacts, accounts }, calendarRead);
+  }
+
+  // Buyers nobody added yet: suggested once for a series, and not from an invitation the member has not answered.
+  const strangers = new Map<string, ReadEvent>();
+  for (const e of inWindow) {
+    const decision = decided.get(e)!;
+    if (decision.log || decision.reason !== "no_match" || e.startAt < readAt - SUGGEST_BACK_MS || strangers.has(e.icalUid)) continue;
+    if (e.attendees.some((a) => a.email === claimed.memberEmail && a.response === "pending")) continue;
+    if (e.attendees.some((a) => a.email !== claimed.memberEmail && !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email)))) strangers.set(e.icalUid, e);
+  }
+  const outside = await outsideOf(ctx, claimed);
+  for (const e of [...strangers.values()].slice(0, SUGGEST_MAX)) {
+    const people = outside(e).filter((a) => !FREE_EMAIL_DOMAINS.has(domainOfEmail(a.email))).map((a) => ({ ...a, name: a.name ?? nameFromEmail(a.email) }));
+    if (people.length) await suggestUnknown(ctx, who, { calendarEvent: { icalUid: e.icalUid, title: e.title || "Meeting", startAt: e.startAt } }, people, contacts, accounts, calendarRead);
+  }
+
+  // An event that names nobody is the member's to say while Home would ask how it went, unless something else leaves it out anyway.
+  const asking = new Set([...unnamed].filter((e) => e.startAt >= readAt - ASK_DAYS * DAY).map((e) => e.icalUid));
+  const reasonOf = (e: ReadEvent): LeftReason | "outside_window" | "unnamed" | null => {
+    const decision = decided.get(e)!;
+    if (decision.log) return null;
+    return decision.reason !== "internal" ? decision.reason : unnamed.has(e) ? (asking.has(e.icalUid) ? "unnamed" : "unsaid") : notBuyer.has(e) ? "not_buyer" : "internal";
+  };
+  const byReason = new Map<string, ReadEvent[]>();
+  for (const e of inWindow) { const reason = reasonOf(e) ?? "found"; byReason.set(reason, [...(byReason.get(reason) ?? []), e]); }
+  const listed = (reason: string) => itemsOf(byReason.get(reason) ?? [], readAt, (e) => outside(e).map((a) => a.name ?? a.email));
+  const asked = listed("unnamed"), found = listed("found");
+  const wrote = await ctx.runMutation(internal.calendarFeeds.finish, {
+    calendarRead, readAt, applied: { digest, total: read.total, namesGuests: read.namesGuests, found: logged.length, unnamed: asked.length, done: added.length <= NEW_MAX },
+  });
+  if (!wrote || !report) return null;
+  const left = (["no_match", "internal", "unsaid", "not_buyer", "declined", "too_many", "all_day", "time_block", "private"] as const).flatMap((reason) => {
+    const items = listed(reason);
+    return items.length ? [{ reason, count: items.length, items: reason === "private" ? [] : items.slice(0, LISTED) }] : [];
+  });
+  return { found: found.slice(0, LISTED), left, unnamed: asked.slice(0, LISTED), counts: { found: found.length, unnamed: asked.length, unreadable: read.unreadable.length } };
+}
+
+/** The people on an event who are not the member's team. */
+async function outsideOf(ctx: ActionCtx, { orgId, memberEmail }: Claimed) {
+  const { memberEmails, ourTeam } = await ctx.runQuery(internal.conversations.emailTeam, { orgId });
+  const team = teamOf([...memberEmails, memberEmail], ourTeam);
+  return (event: ReadEvent) => event.attendees.filter((a) => !isOurSide(team, a.email));
+}
+
+const plain = ({ single: _, ...event }: ReadEvent) => event;
+
+async function readNow(ctx: ActionCtx, calendarId: Id<"calendarFeeds">, report: boolean): Promise<CalendarReport | null> {
+  const claimed = await ctx.runMutation(internal.calendarFeeds.claim, { calendarId });
+  if (!claimed) return null;
+  const readAt = Date.now();
+  const opened = await openCalendar(await decryptFromStorage(claimed.link));
+  if ("problem" in opened) {
+    await ctx.runMutation(internal.calendarFeeds.failed, { calendarRead: { calendarId, readId: claimed.readId }, problem: opened.problem });
+    if (report) throw new ConvexError(PROBLEM[opened.problem]);
+    return null;
+  }
+  return apply(ctx, claimed, opened, readAt, report);
+}
+
+export const read = internalAction({
+  args: { calendarId: v.id("calendarFeeds") },
+  handler: async (ctx, { calendarId }): Promise<null> => {
+    await readNow(ctx, calendarId, false);
+    return null;
+  },
+});
+
+/** Connect the caller's calendar by its private link, or replace the link, and say what is in it. The link is kept only once it was read. */
+export const connect = action({
+  args: { link: v.string() },
+  handler: async (ctx, args): Promise<CalendarReport | null> => {
+    const caller = await requireCaller(ctx);
+    const link = calendarLink(args.link.slice(0, 4000));
+    if ("problem" in link) throw new ConvexError(link.problem);
+    const who = { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> };
+    const old = await ctx.runQuery(internal.calendarFeeds.current, who);
+    const readAt = Date.now();
+    const opened = await openCalendar(link.url);
+    if ("problem" in opened) throw new ConvexError(PROBLEM[opened.problem]);
+    const claimed = await ctx.runMutation(internal.calendarFeeds.store, {
+      ...who, replaces: old?.link ?? null, link: await encryptForStorage(link.url), provider: link.provider,
+      ...(link.address ? { address: link.address } : {}), icalUids: [...new Set(opened.read.events.map((e) => e.icalUid))].slice(0, UIDS_MAX),
+    });
+    return apply(ctx, claimed, opened, readAt, true);
+  },
+});
+
+/** Read the caller's calendar now, and say which meetings Canon found and what it left out. */
+export const check = action({
+  args: {},
+  handler: async (ctx): Promise<CalendarReport | null> => {
+    const caller = await requireCaller(ctx);
+    const feed = await ctx.runQuery(internal.calendarFeeds.current, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> });
+    return feed && readNow(ctx, feed.id, true);
+  },
+});
+
+/** Say who a meeting that names no guests is with, for all of its series; null: it is not a buyer meeting. */
+export const name = action({
+  args: { icalUid: v.string(), contactId: v.union(v.string(), v.null()) },
+  handler: async (ctx, { icalUid, contactId }): Promise<CalendarReport | null> => {
+    const caller = await requireCaller(ctx);
+    const who = { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> };
+    let person: { email: string; name: string } | undefined;
+    if (contactId !== null) {
+      const row = (await rowsById(callerClient(ctx, caller), who.orgId, "contact", [contactId])).get(contactId);
+      if (!row) throw new ConvexError("Person not found");
+      const email = typeof row.values.email === "string" ? row.values.email.trim().toLowerCase() : "";
+      if (!email) throw new ConvexError(`${row.title || "This person"} has no email in Canon. Add one, then pick them again.`);
+      person = { email, name: row.title || email };
+    }
+    const calendarId = await ctx.runMutation(internal.calendarFeeds.setName, { ...who, icalUid, ...(person ? { person } : {}) });
+    return readNow(ctx, calendarId, true);
+  },
+});

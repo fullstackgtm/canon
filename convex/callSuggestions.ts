@@ -24,6 +24,7 @@ import { dealOfStream, mayEdit, setDealRoles } from "./dealCommittee";
 import { evidenceLink, linkToDeal } from "./dealGaps";
 import { candidateDeals } from "./granola";
 import { conversationClosed } from "./conversations";
+import { calendarReadV, openRead, readSoon } from "./lib/calendar/feeds";
 import { pickDeal } from "./lib/calls/granola";
 import { nameFromDomain } from "./lib/calls/suggestions";
 import { companyDomainOf } from "./lib/calls/whoIs";
@@ -37,7 +38,7 @@ type ListedSuggestion = {
 };
 type ListedGroup = {
   key: string; callId: Id<"callRecordings"> | null; conversationId: Id<"conversations"> | null; dealStreamId: string | null; meetingUrl: string | null;
-  source: "call" | "email" | "linkedin" | "deal" | null; title: string; at: number; suggestions: ListedSuggestion[];
+  source: "call" | "email" | "linkedin" | "deal" | "calendar" | null; title: string; at: number; suggestions: ListedSuggestion[];
 };
 
 /** Pending suggestions one person's list shows: a busy inbox leaves a few hundred. */
@@ -53,7 +54,7 @@ const DISMISS_MAX = 250;
  * The meeting, conversation or deal (its missing company and people) a suggestion is for: listed and created one at a
  * time. A person's threads with one company count as one conversation, so its people and its one deal stay together.
  */
-const sourceOf = (s: Doc<"callSuggestions">) => (s.dealId ? `deal:${s.dealId}` : s.meetingStreamId ? `meeting:${s.meetingStreamId}` : s.callId ?? (s.counterpart ? `with:${s.counterpart}` : `conversation:${s.conversationId}`));
+const sourceOf = (s: Doc<"callSuggestions">) => (s.dealId ? `deal:${s.dealId}` : s.meetingStreamId ? `meeting:${s.meetingStreamId}` : s.calendarEvent ? `event:${s.calendarEvent.icalUid}` : s.callId ?? (s.counterpart ? `with:${s.counterpart}` : `conversation:${s.conversationId}`));
 
 const kind = v.union(v.literal("account"), v.literal("contact"), v.literal("deal"));
 const values = v.object({
@@ -82,14 +83,18 @@ export const record = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"),
     callId: v.optional(v.id("callRecordings")), conversationId: v.optional(v.id("conversations")), meetingStreamId: v.optional(v.string()),
+    calendarEvent: v.optional(v.object({ icalUid: v.string(), title: v.string(), startAt: v.number() })),
+    /** The calendar read it comes from: a later one, or none after a disconnect, has the say. */
+    calendarRead: v.optional(calendarReadV),
     suggestions: v.array(v.object({ kind, key: v.string(), values, evidence: v.optional(v.string()), research: v.optional(research) })),
     /** Read from an inbox its owner may close; an email they logged themselves by BCC has none. */
     fromInbox: v.optional(v.literal(true)),
     reason: v.union(v.literal("suggested"), v.literal("not_our_meeting"), v.literal("no_one_else"), v.literal("all_known")),
   },
   handler: async (ctx, args): Promise<number> => {
-    if ([args.callId, args.conversationId, args.meetingStreamId].filter(Boolean).length !== 1) throw new ConvexError("Suggestions come from one meeting or one conversation");
-    const from = args.callId ? { callId: args.callId } : args.meetingStreamId ? { meetingStreamId: args.meetingStreamId } : { conversationId: args.conversationId! };
+    if (args.calendarRead && !await openRead(ctx, args.calendarRead)) return 0;
+    if ([args.callId, args.conversationId, args.meetingStreamId, args.calendarEvent].filter(Boolean).length !== 1) throw new ConvexError("Suggestions come from one meeting or one conversation");
+    const from = args.callId ? { callId: args.callId } : args.meetingStreamId ? { meetingStreamId: args.meetingStreamId } : args.calendarEvent ? { calendarEvent: args.calendarEvent } : { conversationId: args.conversationId! };
     if (args.callId) {
       const call = await ctx.db.get(args.callId);
       // The meeting was deleted (Granola disconnected) while it was being read: suggest nothing from it.
@@ -166,9 +171,9 @@ export const mine = query({
         key, callId: callId ?? null, conversationId: conversation ? conversation._id : null, dealStreamId: null,
         // The meeting in its notetaker (Granola's web link): Canon has no meeting page of its own.
         meetingUrl: call?.recordingUrl && /^https:\/\//.test(call.recordingUrl) ? call.recordingUrl : null,
-        source: callId ? "call" as const : conversation?.channel ?? null,
-        title: call?.title ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
-        at: call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
+        source: callId ? "call" as const : items[0]!.meetingStreamId || items[0]!.calendarEvent ? "calendar" as const : conversation?.channel ?? null,
+        title: call?.title ?? items[0]!.calendarEvent?.title ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
+        at: call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? items[0]!.calendarEvent?.startAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
         suggestions: items.sort((a, b) => order[a.kind] - order[b.kind]).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false,
           // Said in another of the threads than the one the group opens.
           link: s.conversationId && s.conversationId !== conversation?._id && threads.some((c) => c?._id === s.conversationId) ? { href: `/dashboard/conversations/${s.conversationId}`, external: false } : null })),
@@ -325,6 +330,8 @@ export const finish = internalMutation({
       if (!suggestion || !await canDecide(ctx, user, access, suggestion)) throw new ConvexError("Suggestion is no longer available");
     }
     const now = Date.now();
+    // Someone on a calendar event is known now: the event is a meeting at the next read, which starts at once.
+    if ((await Promise.all(args.created.map((c) => ctx.db.get(c.id)))).some((s) => s?.calendarEvent)) await readSoon(ctx, args.orgId, user._id);
     let dealStreamId: string | null = null;
     if (args.link) {
       try {

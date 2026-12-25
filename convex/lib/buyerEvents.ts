@@ -10,7 +10,7 @@ import type { MutationCtx } from "../_generated/server";
 import { BUYER_EVENTS, buyers, type BuyerEventKind } from "./connectors/buyers.ts";
 import { canonLink, feedIsRead, putFeedItem } from "./connectors/feeds";
 import { contactNames, currentContact } from "../dealCommittee";
-import { autoReplyOf } from "./email/replies";
+import { loggedAutoReply } from "./email/replies";
 import type { PlannedObservation } from "./signals/observations";
 
 type Org = Id<"organizations">;
@@ -53,7 +53,7 @@ export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservatio
     case "message": return e.direction === "out" && e.addressed ? said("sent", { member: e.userId }) : null;
     case "logged": {
       if (e.direction === "outbound") return e.userId ? said("sent", { member: e.userId }) : null;
-      const auto = autoReplyOf(e.subject, e.body, at);
+      const auto = loggedAutoReply(e.subject, e.body, at);
       return auto ? said("auto_reply", auto) : said("reply");
     }
     case "received": return null;

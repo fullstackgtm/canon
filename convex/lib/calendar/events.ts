@@ -1,8 +1,7 @@
 /**
  * Calendar events as meetings (docs/calendar-meetings.md): whether one event from a member's calendar is logged as
- * a `meeting`, and what it is about. Provider-neutral: a transport (Unipile on hosted, Google or Microsoft directly
- * later) turns its events into `CalendarEvent`s, recurring ones already expanded into instances, as Google's
- * `singleEvents`, Microsoft's `calendarView` and Unipile's `expand_recurring` return them.
+ * a `meeting`, and what it is about. A transport (a private link, ics.ts) turns its events into `CalendarEvent`s,
+ * recurring ones already expanded into instances.
  *
  * Pure: no database access, no Node-only imports.
  */
@@ -58,7 +57,7 @@ export function decideEvent(
   event: CalendarEvent,
   ctx: { member: string; team: Team; contacts: ReadonlyMap<string, string>; accounts: ReadonlyMap<string, string>; now: number },
 ): EventDecision {
-  const at = event.instanceStart;
+  const at = event.startAt;
   if (at < ctx.now - PAST_DAYS * DAY_MS || at > ctx.now + FUTURE_DAYS * DAY_MS) return { log: false, reason: "outside_window" };
   if (event.visibility === "private" || event.visibility === "confidential") return { log: false, reason: "private" };
   if (event.allDay) return { log: false, reason: "all_day" };

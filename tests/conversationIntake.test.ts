@@ -102,7 +102,9 @@ test("a record's conversations merge threads, calls and meetings newest first, a
   const rows = conversationRows([thread("t1", 30), thread("t2", 10), thread("t1", 30)], [
     { id: "m1", kind: "meeting", at: 20, title: "Kickoff", startAt: 20, ownerId: null },
     { id: "n1", kind: "note", at: 40, body: "not a conversation", ownerId: null },
-  ], 10);
+    { id: "ahead", kind: "meeting", at: 60, title: "Next week", startAt: 60, ownerId: null },
+    { id: "off", kind: "meeting", at: 25, title: "Called off", startAt: 25, outcome: "canceled", ownerId: null },
+  ], 10, 50);
   assert.deepEqual(rows.map((r) => `${r.kind}:${r.id}`), ["conversation:t1", "meeting:m1", "conversation:t2"]);
   assert.equal(conversationRows([thread("t1", 30), thread("t2", 10)], [], 1).length, 1);
 

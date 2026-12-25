@@ -207,6 +207,20 @@ test("follow-ups that ended unanswered bring back someone who answered an older 
   assert.deepEqual(await w.who(), ["before", "late", "nudged", "unseen"]);
   for (const c of ["late", "nudged"]) await w.receive(c, `m2-${c}`, { at: Date.now() - 10 * DAY });
   assert.deepEqual(await w.who(), ["before", "unseen"]);
+  // The last email, sent from their own mailbox, is read after the follow-ups ended, and then an answer to an earlier one.
+  const { awaitAnswer } = M["lib/unanswered.ts"] as unknown as { awaitAnswer: (...args: unknown[]) => Promise<void> };
+  await awaitAnswer(w.ctx(), { orgId: w.orgId, userId: "users:ada", contactId: "unseen", key: "email:msg:last", at: Date.now() - 5 * DAY });
+  const row = w.db.rows("unansweredEmails").find((r) => r.contactId === "unseen")!;
+  assert.deepEqual([row.key, row.startedAt, typeof row.endedAt], ["email:msg:last", started, "number"]);
+  // An out-of-office a CRM logged says so in its own words, not in the subject it answers or the email it quotes.
+  const logged = (contactId: string, body: string) => w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: Date.now() - DAY, body: { type: "email", key: `crm:${contactId}`, event: { kind: "logged", provider: "hubspot", direction: "inbound", from: "", to: "", subject: "Re: Out of office cover", body } } });
+  await w.send("ooo");
+  await w.send("spoke");
+  await logged("ooo", "I'm away until January 8.");
+  await logged("spoke", "Sure.\n\nOn Mon, Nov 2 Ada wrote:\n> I'm away until January 8.");
+  assert.deepEqual((await w.listed()).filter((r) => ["ooo", "spoke"].includes(r.contactId)).length, 0);
+  const said = async (id: string) => (await M["lib/unanswered.ts"] as any).sentEmail(w.ctx(), w.db.rows("unansweredEmails").find((r) => r.contactId === id)!);
+  assert.deepEqual([(await said("ooo")).silence.answered, (await said("spoke")).silence.answered], [false, true]);
 });
 
 test("an email whose mailbox Canon could not read since is not called silent", async () => {

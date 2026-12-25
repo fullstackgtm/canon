@@ -17,7 +17,7 @@ import { zoneOf } from "./lib/timeZone";
 import { accessFor, orgRolesOf, workspaceMembers } from "./permissions";
 
 type Stop = Doc<"connectionStops">;
-const PAGE = { mailbox: "gmail", chatgpt: "chatgpt", hubspot: "hubspot", salesforce: "salesforce" } as const;
+const PAGE = { mailbox: "gmail", calendar: "calendar", chatgpt: "chatgpt", hubspot: "hubspot", salesforce: "salesforce" } as const;
 
 /** Everyone who can connect a CRM, with the workspace's own roles read. */
 async function integrationManagers(ctx: QueryCtx, orgId: Id<"organizations">) {
@@ -32,6 +32,7 @@ function words(row: Stop, day: string): { subject: string; message: string } {
   if (row.kind === "mailbox") return row.passing
     ? { subject: `${mailName(row)} stopped`, message: `Canon has not read ${row.address} since ${day}, and it has not come back by itself. Replies that arrived since then are not here. Sign in again.` }
     : { subject: `${mailName(row)} needs you to sign in again`, message: `Canon has not read ${row.address} since ${day}. Replies that arrived since then are not here, and it can't send from it.` };
+  if (row.kind === "calendar") return { subject: "Your calendar link stopped working", message: `Canon has not read your calendar since ${day}. Meetings booked, moved or canceled since then are not right here. Paste a new link.` };
   if (row.kind === "chatgpt") return { subject: "ChatGPT needs you to sign in again", message: `Your ChatGPT plan stopped on ${day}. Until you sign in again Canon can't draft, research or read your conversations for you.` };
   const name = row.kind === "hubspot" ? "HubSpot" : "Salesforce";
   return { subject: `${name} needs a new sign-in`, message: `${name} no longer lets Canon in. Changes made there since ${day} may be missing here.` };

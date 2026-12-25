@@ -67,6 +67,14 @@ crons.interval(
   {},
 );
 
+// Calendars: read each member's private link that is due, every ten minutes (convex/calendarFeeds.ts).
+crons.interval(
+  "calendar links tick",
+  { minutes: 5 },
+  internal.calendarFeeds.tick,
+  {},
+);
+
 crons.interval(
   "salesforce shadow sync tick",
   { seconds: 15 },

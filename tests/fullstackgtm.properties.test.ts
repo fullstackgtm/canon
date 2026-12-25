@@ -17,6 +17,9 @@ import { groundedThesisGrade } from "../convex/lib/conversations/facts.ts";
 import { EMAIL_LOOKUP_MAX_COST_USD, EMAIL_LOOKUP_MAX_VERIFIED_ADDRESSES, EMAIL_PATTERNS, emailGuesses, findVerifiedWorkEmail } from "../convex/lib/emailFinder.ts";
 import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../convex/lib/linkedin/networkMap.ts";
 import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
+import { follow, type KnownLink } from "../convex/lib/calendar/follow.ts";
+import { readCalendar, type ReadEvent } from "../convex/lib/calendar/ics.ts";
+import { localTime } from "../convex/lib/timeZone.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as hegel from "@hegeldev/hegel";
@@ -85,6 +88,72 @@ test("confirming a CRM creation date only changes Created and the stream version
     const after = fold(before, correction);
     assert.deepEqual(after, { ...before, version: 2, createdAt });
     assert.deepEqual(fold(after, { ...correction, version: 3 }), { ...after, version: 3 });
+  }, settings);
+});
+
+test("a repeating calendar event is one occurrence a start, at its own wall-clock time, whatever window it is read in", () => {
+  hegel.test((tc) => {
+    const DAY = 86_400_000, zone = tc.draw(gs.sampledFrom(["America/New_York", "Europe/Berlin", "Australia/Lord_Howe", "Asia/Kolkata"]));
+    const pad = (n: number) => String(n).padStart(2, "0"), hour = tc.draw(gs.integers({ minValue: 5, maxValue: 22 }));
+    const first = Date.UTC(2026, tc.draw(gs.integers({ minValue: 0, maxValue: 11 })), tc.draw(gs.integers({ minValue: 1, maxValue: 28 })));
+    const stamp = (day: number) => `${new Date(day).toISOString().slice(0, 10).replaceAll("-", "")}T${pad(hour)}3000`;
+    const every = tc.draw(gs.integers({ minValue: 1, maxValue: 3 })) * (tc.draw(gs.booleans()) ? 7 : 1), skipped = tc.draw(gs.integers({ minValue: 0, maxValue: 8 }));
+    const moved = tc.draw(gs.integers({ minValue: 0, maxValue: 8 }));
+    const at = (k: number) => first + k * every * DAY;
+    const text = (end = "") => ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:s", `DTSTART;TZID=${zone}:${stamp(first)}`, `RRULE:FREQ=DAILY;INTERVAL=${every}${end}`, `EXDATE;TZID=${zone}:${stamp(at(skipped))}`, "SUMMARY:Sync", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:s", `RECURRENCE-ID;TZID=${zone}:${stamp(at(moved))}`, `DTSTART;TZID=${zone}:${stamp(at(moved) + DAY / 2)}`, "SUMMARY:Moved", "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    const read = (from: number, to: number, end?: string) => readCalendar(text(end), { from, to, far: to + 400 * DAY })!.events;
+    const from = first + tc.draw(gs.integers({ minValue: -20, maxValue: 60 })) * DAY, to = from + tc.draw(gs.integers({ minValue: 1, maxValue: 90 })) * DAY;
+    const events = read(from, to), key = (e: ReadEvent) => `${e.instanceStart}`;
+    assert.equal(new Set(events.map(key)).size, events.length, "one occurrence a start");
+    const inside = (e: ReadEvent) => e.instanceStart >= from && e.instanceStart <= to;
+    assert.deepEqual(events.filter(inside).map(key).sort(), read(from - 50 * DAY, to + 50 * DAY).filter(inside).map(key).sort(), "the window never decides which there are");
+    const repeats = events.filter((e) => e.title === "Sync");
+    assert.ok(repeats.every((e) => localTime(e.startAt, zone).minute === hour * 60 + 30), "the same time on the clock all year");
+    const until = first + tc.draw(gs.integers({ minValue: 1, maxValue: 2000 })) * 3_600_000;
+    assert.deepEqual(read(from, to, `;UNTIL=${new Date(until).toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`).filter((e) => e.title === "Sync").map(key), repeats.filter((e) => e.startAt <= until).map(key), "it ends at the instant its rule says");
+    const days = new Set(repeats.map((e) => localTime(e.startAt, zone).date));
+    for (const k of [skipped, moved]) assert.ok(!days.has(new Date(at(k)).toISOString().slice(0, 10)));
+  }, settings);
+});
+
+test("following a calendar pairs each meeting with one event, and the same calendar again changes nothing", () => {
+  hegel.test((tc) => {
+    const DAY = 86_400_000, lastReadAt = 100 * DAY, until = 200 * DAY;
+    const day = () => tc.draw(gs.integers({ minValue: 90, maxValue: 125 })) * DAY;
+    const uid = () => tc.draw(gs.sampledFrom(["single", "a@g", "a_R20260301T090000@g", "b", "p@meetings.canoncrm.com"]));
+    const links = new Map<string, KnownLink>();
+    for (let i = tc.draw(gs.integers({ minValue: 0, maxValue: 6 })); i > 0; i--) {
+      const icalUid = uid(), instanceStart = day();
+      const key = icalUid.startsWith("a") || icalUid === "b" ? `${icalUid} ${instanceStart}` : icalUid;
+      links.set(key, { id: `l${i}`, icalUid, instanceStart, startAt: day(), canceled: tc.draw(gs.booleans()), mine: tc.draw(gs.booleans()) });
+    }
+    const events = new Map<string, ReadEvent>();
+    for (let i = tc.draw(gs.integers({ minValue: 0, maxValue: 8 })); i > 0; i--) {
+      const icalUid = uid(), single = !icalUid.startsWith("a") && icalUid !== "b", instanceStart = day();
+      events.set(single ? icalUid : `${icalUid} ${instanceStart}`, {
+        icalUid, single, instanceStart, startAt: single ? instanceStart : day(), endAt: null, title: tc.draw(gs.sampledFrom(["Sync", "Review"])), allDay: false,
+        cancelled: tc.draw(gs.booleans()), visibility: "default", eventType: "default", attendees: [],
+      });
+    }
+    const read = { events: [...events.values()], total: tc.draw(gs.integers({ minValue: 0, maxValue: 1 })) + events.size, unreadable: tc.draw(gs.booleans()) ? ["b"] : [], whole: tc.draw(gs.booleans()) };
+    const known = [...links.values()];
+    const { changed, gone, fresh } = follow(known, read, { lastReadAt, until });
+    assert.equal(new Set(changed.map((c) => c.id)).size, changed.length);
+    assert.equal(new Set([...changed.map((c) => c.event), ...fresh]).size, changed.length + fresh.length, "no event is two meetings");
+    const series = (uid: string) => uid.replace("_R20260301T090000", "");
+    for (const c of changed) assert.equal(series(known.find((l) => l.id === c.id)!.icalUid), series(c.event.icalUid), "a meeting never becomes another series'");
+    const planned = (l: { icalUid: string }) => l.icalUid.startsWith("p@");
+    for (const id of gone) {
+      const link = known.find((l) => l.id === id)!;
+      assert.ok(read.whole && read.total > 0 && link.mine && !read.unreadable.includes(link.icalUid) && (planned(link) ? link.instanceStart : link.startAt) > lastReadAt, "gone is only what this calendar showed ahead, and a whole read no longer has");
+    }
+    const after = known.map((l): KnownLink => {
+      const event = changed.find((c) => c.id === l.id)?.event;
+      return event ? { ...l, icalUid: event.icalUid, instanceStart: planned(l) ? event.startAt : event.instanceStart, startAt: event.startAt, canceled: event.cancelled, mine: true } : { ...l, canceled: l.canceled || gone.includes(l.id) };
+    });
+    after.push(...fresh.map((e, i): KnownLink => ({ id: `n${i}`, icalUid: e.icalUid, instanceStart: e.instanceStart, startAt: e.startAt, canceled: false, mine: true })));
+    assert.deepEqual(follow(after, read, { lastReadAt, until }), { changed: [], gone: [], fresh: [] });
   }, settings);
 });
 

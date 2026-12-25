@@ -212,6 +212,11 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.dialer.removeDoNotCall": "taking a number off the do-not-call list risks calling someone who asked not to be; an admin's call",
   // A Salesforce key connection (convex/lib/salesforceClientCredentials.ts) syncs on its own once made.
   "api.salesforceActions.connectWithClientCredentials": "stores the workspace's Salesforce app key, which reads and writes the org as its run-as user; an admin or manager pastes it",
+  // A member's calendar is read by itself every ten minutes (convex/calendarFeeds.ts); agents read its meetings as records.
+  "api.calendarFeedActions.connect": "stores the private link to a person's whole calendar, which only they can copy and paste",
+  "api.calendarFeedActions.check": "a person's look at which events of their own calendar were left out; those titles are shown to nobody else",
+  "api.calendarFeedActions.name": "who a private calendar event is with is for the person whose calendar it is to say",
+  "api.calendarFeeds.disconnect": "forgets a person's own calendar link; only they decide that",
   // Granola meetings come in on their own every 15 minutes (convex/granolaActions.ts); nothing here is an agent's to drive.
   "api.granolaActions.connect": "stores the workspace's Granola API key, which reads every meeting note its owner can see; an admin or manager pastes it",
   "api.granola.disconnect": "turns off the workspace's meeting feed and drops its Granola key; an admin or manager's call",

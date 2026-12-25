@@ -48,7 +48,7 @@ export function emailCompany(email: string): string | undefined {
   return EMAIL.test(email) && DOMAIN_RE.test(domain) && !FREE_MAIL.has(domain) ? domain : undefined;
 }
 
-function nameFromEmail(email: string): string | undefined {
+export function nameFromEmail(email: string): string | undefined {
   const box = email.slice(0, email.indexOf("@")).toLowerCase();
   return SHARED_MAILBOX.has(box) ? undefined : personName(box) || undefined;
 }
