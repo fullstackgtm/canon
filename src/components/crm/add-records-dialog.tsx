@@ -5,6 +5,7 @@ import { useQueries, useQuery, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import type { PickedRecord } from "../records/lookup-field";
 import { AddBox, type AddContext, type Details, type Search } from "@/components/crm/add-records/box";
 import { MarketView } from "@/components/crm/add-records/market";
 import { Head, pad, useKeyboardInset } from "@/components/crm/add-records/shell";
@@ -35,10 +36,11 @@ function focusScreen() {
  * Add accounts or people. One company or person is added at once and only fills what a record is missing; a list goes
  * through a review, and so does everything a search finds. Searches need an admin or manager.
  */
-export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId, onAdded }: {
+export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId, onAdded, picker }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   object?: AddObject;
+  picker?: { text: string; company?: string; select: (picked: PickedRecord) => void };
   /** Open on this active ICP's search. An unavailable key refuses instead of using defaults. */
   icpId?: string;
   /** A record was written directly: the page can reload. */
@@ -46,9 +48,9 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
 }) {
   const names = useObjectLabels();
   // What was typed outlives the dialog, so closing it by accident loses nothing.
-  const [text, setText] = useState("");
+  const [text, setText] = useState(picker?.text ?? "");
   // The form under the box is for the text it was filled in for: other text starts an empty one.
-  const [form, setForm] = useState<{ text: string; details: Details }>({ text: "", details: {} });
+  const [form, setForm] = useState<{ text: string; details: Details }>({ text: picker?.text.trim() ?? "", details: picker?.company ? { company: picker.company } : {} });
   const entry = text.trim();
   const clear = () => { setText(""); setForm({ text: "", details: {} }); };
   const [file, setFile] = useState<CsvStart | null>(null);
@@ -83,8 +85,8 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
           ) : (
             <AddScreen key={JSON.stringify([object, prefill.status === "ready" ? prefill.revision : null])} title={title} object={object} ctx={ctx} nouns={nouns}
               initial={prefill.status === "ready" ? { name: ctx.icps.find((i) => i.key === prefill.icp.key)?.name ?? title, spec: prefill.icp.spec } : undefined}
-              text={text} onText={setText} details={form.text === entry ? form.details : {}} onDetails={(details) => setForm({ text: entry, details })}
-              onAdded={onAdded} onClear={clear} onDone={close}
+              text={text} onText={setText} details={form.text === entry ? form.details : picker?.company ? { company: picker.company } : {}} onDetails={(details) => setForm({ text: entry, details })}
+              picker={picker} onAdded={onAdded} onClear={clear} onDone={close}
               onImport={(picked, review) => { setFile({ file: picked, review }); close(); }} />
           ))}
         </DialogContent>
@@ -95,7 +97,8 @@ export function AddRecordsDialog({ open, onOpenChange, object = "account", icpId
 }
 
 /** The box, or the search it opened. Mounted once the workspace has loaded, so a search starts from a saved ICP. */
-function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, onDetails, onAdded, onClear, onDone, onImport }: {
+function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, onDetails, picker, onAdded, onClear, onDone, onImport }: {
+  picker?: Parameters<typeof AddRecordsDialog>[0]["picker"];
   title: string; object: AddObject; ctx: AddContext; nouns: { account: string; contact: string }; initial?: Search;
   text: string; onText: (text: string) => void; details: Details; onDetails: (details: Details) => void;
   onAdded?: () => void; onClear: () => void; onDone: () => void; onImport: (file: File, review?: boolean) => void;
@@ -114,8 +117,8 @@ function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, 
       <Head title={search?.name ?? title} onBack={search && (() => setSearch(undefined))} />
       <div className="flex min-h-0 flex-1 scroll-pb-28 flex-col overflow-y-auto overscroll-contain">
         {search ? <MarketView object={object} start={search.spec} onStarted={onDone} />
-          : <AddBox object={object} ctx={ctx} nouns={nouns} text={text} onText={onText} details={details} onDetails={onDetails} onSearch={setSearch} onImport={onImport} onAdded={onAdded}
-              onDone={() => { if (shown.current === text) { onClear(); onDone(); } }} />}
+          : <AddBox picker={!!picker} object={object} ctx={ctx} nouns={nouns} text={text} onText={onText} details={details} onDetails={onDetails} onSearch={setSearch} onImport={onImport} onAdded={onAdded}
+              onDone={(picked) => { if (shown.current === text) { onClear(); onDone(); if (picked) picker?.select(picked); } }} />}
       </div>
     </>
   );

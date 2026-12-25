@@ -38,7 +38,7 @@ export function ProposalEvidence({ via, evidence, link }: { via: string | null |
  * owner's conversations, each with its evidence. Accept links it to the deal, creating the record first when the CRM
  * has none. Search looks outside Canon and runs only when pressed.
  */
-export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged: () => void }) {
+export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged: (companyLinked: boolean) => void }) {
   const data = useQuery(api.dealGaps.forDeal, { streamId });
   const session = useViewerSession();
   const toast = viewerToast(session);
@@ -63,9 +63,13 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
     const id = s.id as Id<"callSuggestions">;
     run(s.id, (client) => client.action(api.callSuggestions.create, {
       ids: [id], ...(website ? { websites: [{ id, domain: website }] } : {}),
-    }), () => {
+    }), ({ skipped }) => {
+      if (skipped.length) {
+        void toast.error(s.kind === "account" ? "Company not linked. Enter its website and try again." : "Person not linked. Add their company first or enter its website.");
+        return;
+      }
       void toast.success(`${s.values.name ?? s.values.email ?? "It"} ${s.existing ? "linked to" : "added to the CRM and linked to"} this deal`);
-      onChanged();
+      onChanged(s.kind === "account");
     });
   };
   const find = (kind: "account" | "contact") => run(`search:${kind}`,
@@ -84,8 +88,8 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
           {!s.existing && <span className="ml-1.5 text-xs text-muted-foreground">(new)</span>}
         </p>
         <ProposalEvidence via={s.via} evidence={s.evidence} link={s} />
-        {s.kind === "account" && !s.existing && !s.values.domain && (
-          <input aria-label={`${s.values.name} website`} placeholder="Website, such as acme.com" value={websites[s.id] ?? ""} onChange={(e) => setWebsites((w) => ({ ...w, [s.id]: e.target.value }))}
+        {!s.existing && !s.values.domain && (s.kind === "account" || !data.hasCompany) && (
+          <input aria-label={`${s.values.name} website`} placeholder="Company website, such as acme.com" value={websites[s.id] ?? ""} onChange={(e) => setWebsites((w) => ({ ...w, [s.id]: e.target.value }))}
             className="mt-1 w-48 rounded border border-input bg-background px-2 py-1 text-xs" />
         )}
       </div>
@@ -137,7 +141,7 @@ export function DealGaps({ streamId, onChanged }: { streamId: string; onChanged:
               onClick={() => run(stage.id, (client) => client.mutation(api.stageSuggestions.accept, { id: stage.id as Id<"callSuggestions"> }), (r) => {
                 if (r.moved) void toast.success(`Moved to ${r.stage}`);
                 else void toast.error(r.reason);
-                onChanged();
+                onChanged(false);
               })}
               className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
               {busy === stage.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Move to {stage.label}

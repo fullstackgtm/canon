@@ -29,7 +29,7 @@ export type RelatedLists<V, I extends RelatedItem> = {
  * `load` reads the lists. `onError` and `onDone` tell the person (a toast). `run(action, change, done)` starts `change`
  * in flight, runs `action`, confirms or withdraws the change by its answer, then reads the lists again.
  */
-export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (client: ViewerClient) => Promise<V | null>, rules: RelatedLists<V, I>, notify: { onError: (cause: unknown) => void; onDone: (message: string) => void }) {
+export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (client: ViewerClient) => Promise<V | null>, rules: RelatedLists<V, I>, notify: { onError: (cause: unknown) => void; onDone: (message: string) => void }, refresh = 0) {
   const session = useViewerSession();
   const [read, setRead] = useState<{ key: string; value: V | null } | null>(null);
   const [held, setHeld] = useState<{ key: string; changes: RelatedChange<I>[] }>({ key, changes: [] });
@@ -54,7 +54,7 @@ export function useRelatedChanges<V, I extends RelatedItem>(key: string, load: (
     let live = true;
     void session.run(load, (value) => { if (live) setRead({ key, value }); }, () => { if (live) setRead({ key, value: null }); });
     return () => { live = false; };
-  }, [session, load, key]);
+  }, [session, load, key, refresh]);
 
   const value = read?.key === key ? read.value : undefined;
   // A change retires once the lists as read show it: decided on the changes held when it applies, so a change started

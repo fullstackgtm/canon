@@ -3,7 +3,8 @@
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 
-import { useState } from "react";
+import { viewerToast } from "@/lib/viewer-toast";
+import { useId, useState } from "react";
 import { useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -34,12 +35,23 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
   onClose: () => void;
   onCreated: (created: DealCreated) => void;
 }) {
+  const formId = useId();
   const [company, setCompany] = useState<PickedRecord | null>(prefill ?? null);
-  const source = open ? JSON.stringify([prefill?.id, prefill?.title]) : null;
+  const [buyer, setBuyer] = useState<PickedRecord | null>(null);
+  const [companySearch, setCompanySearch] = useState("");
+  const [buyerSearch, setBuyerSearch] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const source = open ? JSON.stringify([prefill?.id, prefill?.title, prefill?.domain]) : null;
   const [lastSource, setLastSource] = useState(source);
   if (source !== lastSource) {
     setLastSource(source);
-    if (open) setCompany(prefill ?? null);
+    if (open) {
+      setError(null);
+      setCompany(prefill ?? null);
+      setBuyer(null);
+      setCompanySearch("");
+      setBuyerSearch("");
+    }
   }
   // Through the action, which admits the company for a role that sees only some (CP14).
   const session = useViewerSession();
@@ -49,7 +61,6 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
   const [values, setValues] = useState<Record<string, CellValue>>({ currency: "USD", dealType: "new_business" });
   const [pipeline, setPipeline] = useState(0);
   const [stage, setStage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // A required custom field (CP7b) must be filled to create a deal; optional custom fields are edited on the deal.
   const requiredCustom = desc.fields.filter((f) => f.required && f.apiName.startsWith("custom.") && f.archivedAt === undefined && f.type !== "formula");
@@ -58,7 +69,11 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
 
   async function submit() {
     const chosen = pipelines?.[pipeline];
-    if (!chosen || !session.isActive() || mine.preview) return;
+    if ((!company && companySearch.trim()) || (!buyer && buyerSearch.trim())) {
+      setError("Select or add the record you searched for, or clear the search to skip it.");
+      return;
+    }
+    if (busy || !chosen || !session.isActive() || mine.preview) return;
     // An amount the field could not read as a number is refused rather than dropped, so a deal never loses it silently.
     const amount = values.amount;
     if (amount !== undefined && amount !== null && amount !== "" && typeof amount !== "number") {
@@ -66,19 +81,30 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
       return;
     }
     setBusy(true);
-    await session.run((client) => client.action(api.deals.createScoped, {
-      name: text(values.name) ?? "",
-      ...(typeof values.amount === "number" ? { amount: values.amount } : {}),
-      currency: text(values.currency),
-      closeDate: text(values.closeDate) ?? "",
-      dealType: text(values.dealType),
-      // Left blank, the deal is the caller's.
-      ...(text(values.ownerId) ? { primaryRepId: text(values.ownerId) as Id<"users"> } : {}),
-      pipelineId: chosen.id,
-      stage: chosenStage,
-      ...(company ? { companyId: company.id } : {}),
-      ...(requiredCustom.length ? { custom: Object.fromEntries(requiredCustom.map((f) => [f.apiName, scalar(values[f.apiName])])) } : {}),
-    }), (created) => {
+    await session.run(async (client) => {
+      const created = await client.action(api.deals.createScoped, {
+        name: text(values.name) ?? "",
+        ...(typeof values.amount === "number" ? { amount: values.amount } : {}),
+        currency: text(values.currency),
+        closeDate: text(values.closeDate) ?? "",
+        dealType: text(values.dealType),
+        // Left blank, the deal is the caller's.
+        ...(text(values.ownerId) ? { primaryRepId: text(values.ownerId) as Id<"users"> } : {}),
+        pipelineId: chosen.id,
+        stage: chosenStage,
+        ...(company ? { companyId: company.id } : {}),
+        ...(requiredCustom.length ? { custom: Object.fromEntries(requiredCustom.map((f) => [f.apiName, scalar(values[f.apiName])])) } : {}),
+      });
+      if (buyer) {
+        try {
+          await client.action(api.dealCommittee.setRole, { streamId: created.streamId, contactId: buyer.id, role: "involved" });
+        } catch (cause) {
+          return { created, warning: `Deal saved. Could not link ${buyer.title}. Open the deal and use Add person. ${getErrorMessage(cause)}` };
+        }
+      }
+      return { created };
+    }, ({ created, warning }) => {
+      if (warning) void viewerToast(session).warning(warning);
       setBusy(false);
       setValues({ currency: "USD", dealType: "new_business" });
       setStage(null);
@@ -91,46 +117,61 @@ export function DealCreateDialog({ desc, open, company: prefill, onClose, onCrea
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>New deal</DialogTitle>
           <DialogDescription>Fields marked * are required.</DialogDescription>
         </DialogHeader>
-        <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="flex flex-col gap-3">
-          {fields.map((f) => (
-            <label key={f.fieldId} className="flex flex-col gap-1">
-              <span className={label}>{f.label}{REQUIRED.has(f.apiName) || f.required ? " *" : ""}</span>
-              <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me._id : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
-            </label>
-          ))}
-          <div className="flex flex-col gap-1">
-            <span className={label}>Company</span>
-            {company ? (
-              <div className="flex items-center gap-3 text-sm">
-                <span>{company.title || company.id}</span>
-                <button type="button" onClick={() => setCompany(null)} className="text-xs text-muted-foreground underline hover:text-foreground">Change</button>
+        <div className="flex flex-col gap-3">
+          <fieldset disabled={busy} className="flex min-w-0 flex-col gap-3">
+            <form id={formId} onSubmit={(e) => { e.preventDefault(); void submit(); }} className="contents">
+              {fields.map((f) => (
+                <label key={f.fieldId} className="flex flex-col gap-1">
+                  <span className={label}>{f.label}{REQUIRED.has(f.apiName) || f.required ? " *" : ""}</span>
+                  <FieldInput field={f} value={values[f.apiName] ?? (f.apiName === "ownerId" ? me._id : null)} team={team} onChange={(next) => setValues((cur) => ({ ...cur, [f.apiName]: next }))} />
+                </label>
+              ))}
+            </form>
+            <div className="flex flex-col gap-1">
+              <span className={label}>Company</span>
+              {company ? (
+                <div className="flex items-center gap-3 text-sm">
+                  <span>{company.title || company.id}</span>
+                  <button type="button" onClick={() => { setCompany(null); setCompanySearch(""); if (buyer) { setBuyer(null); setBuyerSearch(""); } }} className="text-xs text-muted-foreground underline hover:text-foreground">Change</button>
+                </div>
+              ) : (
+                <RecordPicker object="account" label="Search companies" allowAdd onSearch={(q) => { setCompanySearch(q); setError(null); }} onPick={(p) => { setCompany(p); setError(null); }} />
+              )}
+            </div>
+            {desc.writable && mine.objects.contact?.read && (
+              <div className="flex flex-col gap-1">
+                <span className={label}>Buyer</span>
+                {buyer ? (
+                  <div className="flex items-center gap-3 text-sm">
+                    <span>{buyer.title || buyer.id}</span>
+                    <button type="button" onClick={() => { setBuyer(null); setBuyerSearch(""); }} className="text-xs text-muted-foreground underline">Change</button>
+                  </div>
+                ) : <RecordPicker object="contact" label="Search people" allowAdd company={company?.domain} onSearch={(q) => { setBuyerSearch(q); setError(null); }} onPick={(p) => { setBuyer(p); setError(null); }} />}
               </div>
-            ) : (
-              <RecordPicker object="account" label="Search companies" onPick={setCompany} />
             )}
-          </div>
-          <label className="flex flex-col gap-1">
-            <span className={label}>Pipeline *</span>
-            <SelectField aria-label="Pipeline" className="w-full" value={String(pipeline)} onValueChange={(v) => { setPipeline(Number(v)); setStage(null); }}
-              options={(pipelines ?? []).map((p, i) => ({ value: String(i), label: p.name }))} />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className={label}>Stage *</span>
-            <SelectField aria-label="Stage" className="w-full" value={chosenStage ?? ""} onValueChange={setStage}
-              options={(pipelines?.[pipeline]?.stages ?? []).filter((s) => s.active).map((s) => ({ value: s.value, label: s.label }))} />
-          </label>
+            <label className="flex flex-col gap-1">
+              <span className={label}>Pipeline *</span>
+              <SelectField aria-label="Pipeline" className="w-full" value={String(pipeline)} onValueChange={(v) => { setPipeline(Number(v)); setStage(null); }}
+                options={(pipelines ?? []).map((p, i) => ({ value: String(i), label: p.name }))} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className={label}>Stage *</span>
+              <SelectField aria-label="Stage" className="w-full" value={chosenStage ?? ""} onValueChange={setStage}
+                options={(pipelines?.[pipeline]?.stages ?? []).filter((s) => s.active).map((s) => ({ value: s.value, label: s.label }))} />
+            </label>
+          </fieldset>
           {error && <p className="text-xs text-destructive">{error}</p>}
           <DialogFooter>
-            <button type="button" onClick={onClose} className={btn}>Cancel</button>
-            <button type="submit" disabled={busy || !pipelines} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>{busy ? "Saving…" : "Create"}</button>
+            <button type="button" disabled={busy} onClick={onClose} className={btn}>Cancel</button>
+            <button type="submit" form={formId} disabled={busy || !pipelines} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>{busy ? "Saving…" : "Create"}</button>
           </DialogFooter>
-        </form>
+        </div>
       </DialogContent>
     </Dialog>
   );

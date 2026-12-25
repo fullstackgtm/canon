@@ -4,6 +4,7 @@
  * The Add screen: one box that works out what was typed or pasted (convex/lib/addEntry.ts), and under it, while the
  * box is empty, the workspace's ICPs to find more records from.
  */
+import type { PickedRecord } from "../../records/lookup-field";
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "convex/react";
@@ -44,7 +45,8 @@ export type AddProps = {
   /** A record was written: the page can reload. */
   onAdded?: () => void;
   /** The box's text was used: clear it and close. */
-  onDone: () => void;
+  picker?: boolean;
+  onDone: (picked?: PickedRecord) => void;
 };
 
 const COPY = {
@@ -82,17 +84,17 @@ function Searches({ object, ctx, onSearch }: Pick<AddProps, "object" | "ctx"> & 
   );
 }
 
-export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "importable" | "onDone"> & { text: string; onSearch: (search: Search) => void; onDone: () => void }) {
+export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "importable"> & { text: string; onSearch: (search: Search) => void }) {
   const { object, ctx, onText, onImport } = rest;
   const session = useViewerSession();
-  const importable = Boolean(useQuery(api.csvImports.permissions, { object }));
+  const importable = Boolean(useQuery(api.csvImports.permissions, rest.picker ? "skip" : { object }));
   const files = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const [buyers, setBuyers] = useState<Buyers>({ on: true, spec: null });
   const entry = useMemo(() => readEntry(text, object), [text, object]);
   const props: AddProps = { ...rest, importable, onDone };
   const copy = COPY[object];
-  const lists = importable || ctx.canRun;
+  const lists = importable || (!rest.picker && ctx.canRun);
   const lines = text.split("\n").length;
   const take = (file: File | undefined) => {
     if (!file || !importable) return;
@@ -123,20 +125,24 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
           <input ref={files} type="file" accept=".csv,text/csv" aria-label="CSV file" className="hidden" onChange={(e) => { take(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
       </div>
-      {entry.kind === "empty" && (
-        <div className={pad}>
-          {ctx.canRun && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
-            : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
-        </div>
-      )}
-      {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}
-      {entry.kind === "people" && <PeopleEntry {...props} entry={entry} />}
-      {entry.kind === "csv" && (
-        <>
-          <p className={`${pad} ${quiet}`}>{importable ? `A table with ${count(entry.rows)} ${entry.rows === 1 ? "row" : "rows"}. Next, match its columns to fields.` : "Ask an admin or manager to import a table."}</p>
-          {importable && <Foot label="Match columns" onClick={() => onImport(new File([text.replace(/^\s*\n/, "")], "Pasted table.csv", { type: "text/csv" }))} />}
-        </>
-      )}
+      {rest.picker && entry.kind !== "empty" && (size !== 1 || ("unread" in entry && entry.unread.length > 0) || (object === "contact" && entry.kind !== "people")) ? (
+        <p className={pad}>Enter one {object === "account" ? "company" : "person"} to select here.</p>
+      ) : <>
+        {!rest.picker && entry.kind === "empty" && (
+          <div className={pad}>
+            {ctx.canRun && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
+              : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
+          </div>
+        )}
+        {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}
+        {entry.kind === "people" && <PeopleEntry {...props} entry={entry} />}
+        {entry.kind === "csv" && (
+          <>
+            <p className={`${pad} ${quiet}`}>{importable ? `A table with ${count(entry.rows)} ${entry.rows === 1 ? "row" : "rows"}. Next, match its columns to fields.` : "Ask an admin or manager to import a table."}</p>
+            {importable && <Foot label="Match columns" onClick={() => onImport(new File([text.replace(/^\s*\n/, "")], "Pasted table.csv", { type: "text/csv" }))} />}
+          </>
+        )}
+      </>}
     </>
   );
 }

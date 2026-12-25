@@ -127,6 +127,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   // Deal fields an admin set to always follow a CRM: a person's edit there lasts until the CRM's next write.
   const follows = useQuery(api.crmDisagreements.follows, object === "deal" ? {} : "skip");
   const [busy, setBusy] = useState(false);
+  const [roster, setRoster] = useState<{ companyId: string | null; domain: string | null; members: string }>();
+  const [peopleRevision, setPeopleRevision] = useState(0);
+  const [relationsRevision, setRelationsRevision] = useState(0);
   const [converting, setConverting] = useState(false);
   // The workspace's deal page recipe lays out a deal: its play's sections and the record's, in its order.
   // Just the deal page's own recipe (recipes.dealPage), not forOrg's catalogue of every recipe and point.
@@ -158,6 +161,12 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   // A deal's money is in its own currency; any other record's in the workspace's.
   const money = typeof record.values.currency === "string" && record.values.currency && object === "deal" ? { ...workspaceMoney, currency: record.values.currency } : workspaceMoney;
 
+  function refreshRelations(companyLinked: boolean) {
+    setRelationsRevision((value) => value + 1);
+    if (companyLinked) void session.run((client) => client.action(api.dealGapActions.checkNow, { streamId }), () => undefined,
+      () => undefined);
+  }
+
   async function saveField(field: FieldDescription, value: CellValue, expectedVersion: number): Promise<boolean> {
     let saved = false;
     await session.run((client) => client.action(api.objects.writeScoped, {
@@ -167,6 +176,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       if (problem) void viewerToast(session).error(problem);
       else if (r.status === "proposed") void viewerToast(session).success(`${field.label} change proposed for review`);
       inDialog?.onSaved(saveOf(r), [object]);
+      if (!problem && r.status === "applied" && object === "deal" && field.apiName === "companyId") refreshRelations(!!value);
       saved = !problem;
     }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
     return saved;
@@ -241,7 +251,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const timeline = object === "deal" ? <DealTimeline dealId={id} companyId={dealCompanyId} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} />
     : object === "lead" ? <LeadTimeline leadId={id} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} /> : null;
   const history = <History streamId={streamId} fields={fields} team={[...(team ?? []), ...(splitTeam ?? [])]} />;
-  const related = object === "deal" ? <DealRelations streamId={streamId} /> : null;
+  const relationsKey = JSON.stringify([streamId, record.values.companyId, relationsRevision]);
+  const related = object === "deal" ? <DealRelations key={relationsKey} members={roster?.members} domain={roster && roster.companyId === record.values.companyId ? roster.domain ?? undefined : undefined} streamId={streamId} onChanged={() => setPeopleRevision((n) => n + 1)} /> : null;
   // A merged record is neither archived nor restored; it lives on in the one it merged into.
   const canArchive = Boolean(desc.canDelete && desc.writable && record.complete && record.lifecycle.status !== "merged");
   const archiveButton = (label: string, disabled?: boolean, menu?: boolean, key = "archive") => <RecordActionControl key={key} menu={menu} disabled={busy || disabled} onClick={() => void lifecycle("delete")} className={btn}><Archive className="h-3 w-3" /> {label}</RecordActionControl>;
@@ -279,7 +290,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
         a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
       {!loading && followUp(stage)}
       {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
-      {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={() => {}} /></div>}
+      {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={refreshRelations} /></div>}
     </>,
     stageRail: (section) => typeof record.values.stage === "string" ? <DealPipelineRail stage={record.values.stage} title={section.title ?? "Stage rail"} collapsed={section.collapsed} /> : null,
     products: (section) => folded(section, "Products", <DealProducts deal={streamId} version={record.version} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={String(record.values.currency ?? "USD")} active={active && record.complete} canEditAmount={writable && !desc.readOnlyFields.includes("amount")} title={section.title ?? "Products"} />),
@@ -346,7 +357,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       >{(blocks) => {
         const renderers = { ...recordSections, ...blocks };
         return playMounted
-          ? <DealPlay streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} team={team} page={page} record={renderers} />
+          ? <DealPlay onRoster={setRoster} relationsKey={`${relationsKey}:${peopleRevision}`} streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} team={team} page={page} record={renderers} />
           : <PageSections object={custom ? "custom" : "deal"} page={page} stage={null} renderers={{ ...NO_PLAY, ...renderers }} />;
       }}</RecordBlocks>)}
     </Frame>

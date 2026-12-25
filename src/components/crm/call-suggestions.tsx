@@ -234,12 +234,18 @@ function CallSuggestionsEnabled({ kind: initialKind, className }: { kind?: Kind;
   }
 
   const chip = (active: boolean) => cn("rounded-full border px-2.5 py-0.5 text-xs", active ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:bg-muted");
+  const dealCount = all.filter((group) => sourceOf(group) === "deal").length;
+  const conversations = all.length - dealCount;
+  const sources = [
+    conversations && `${conversations} ${conversations === 1 ? "conversation" : "conversations"}`,
+    dealCount && `${dealCount} ${dealCount === 1 ? "deal" : "deals"}`,
+  ].filter(Boolean).join(" and ");
   const summary = KINDS.map((k) => ({ ...k, n: count(k.value) })).filter((k) => k.n).map((k) => `${k.n} ${k.n === 1 ? k.one : k.many}`).join(", ");
   return (
     <section className={cn("border border-border bg-card", className)} data-testid="call-suggestions">
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
         className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-muted/50">
-        <span><span className="font-semibold">From your conversations</span> <span className="text-muted-foreground">· {summary} from {all.length} {all.length === 1 ? "conversation" : "conversations"}</span></span>
+        <span><span className="font-semibold">{dealCount ? "CRM suggestions" : "From your conversations"}</span> <span className="text-muted-foreground">· {summary} from {sources}</span></span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">{open ? "Hide" : "Review"} {open ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}</span>
       </button>
       {open && (

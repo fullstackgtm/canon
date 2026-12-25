@@ -1,5 +1,6 @@
 "use client";
 
+import { AddRecordsDialog } from "../crm/add-records-dialog";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerHasUnrestrictedRecords } from "@/lib/action-cache";
@@ -9,7 +10,7 @@ import { useVisibleRefresh } from "./use-visible-refresh";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useDealStages } from "../shell/use-deal-stages";
 import { searchHitDetail } from "../shell/record-search";
-import { RecordLink } from "./record-context";
+import { announceRecordsSaved, RecordLink } from "./record-context";
 export { recordHref } from "./record-target";
 import type { FunctionArgs } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -17,16 +18,19 @@ import type { SearchHit } from "../../../convex/lib/objects/listSpec";
 import type { CellValue, FieldDescription } from "./fields";
 
 export type ListedObject = FunctionArgs<typeof api.objects.list>["object"];
-export type PickedRecord = { id: string; title: string };
+export type PickedRecord = { id: string; title: string; domain?: string };
 
 const SEARCH_DEBOUNCE_MS = 150;
 const linkBtn = "text-xs text-muted-foreground underline hover:text-foreground";
 
 /** Only results for the current search can be picked, even when the same term is entered again. */
-export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
+export function RecordPicker({ object, label, autoFocus, onPick, onCancel, allowAdd, company, onSearch }: {
   object: ListedObject;
   label: string;
   autoFocus?: boolean;
+  allowAdd?: boolean;
+  company?: string;
+  onSearch?: (value: string) => void;
   onPick: (picked: PickedRecord) => void;
   onCancel?: () => void;
 }) {
@@ -62,7 +66,7 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
 
   function pick(hit: SearchHit) {
     setOpen(false);
-    onPick({ id: hit.id, title: hit.title });
+    onPick({ id: hit.id, title: hit.title, ...(allowAdd && object === "account" && typeof hit.detail?.domain === "string" ? { domain: hit.detail.domain } : {}) });
   }
 
   function retry() {
@@ -123,12 +127,18 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
         placeholder={label}
         autoFocus={autoFocus}
         value={q}
-        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onChange={(e) => { setQ(e.target.value); onSearch?.(e.target.value); setOpen(true); }}
         onFocus={() => setOpen(true)}
         onClick={() => setOpen(true)}
         onKeyDown={onKeyDown}
         className="w-full border border-border bg-background px-2 py-1 text-sm"
       />
+      {allowAdd && q.trim() && (
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {onSearch && <span>{object === "account" ? "Company" : "Buyer"} not selected. Select a match or clear the search to skip.</span>}
+          {(object === "account" || object === "contact") && <AddChoice object={object} text={q} company={company} select={onPick} />}
+        </div>
+      )}
       <div className={term && !hits.length ? `${popup} px-2 py-1.5` : "sr-only"}>
         <span role="status">{term && !hits.length && status}</span>
         {failed && (
@@ -154,6 +164,18 @@ export function RecordPicker({ object, label, autoFocus, onPick, onCancel }: {
       )}
     </div>
   );
+}
+
+function AddChoice({ object, ...picker }: { object: "account" | "contact"; text: string; company?: string; select: (record: PickedRecord) => void }) {
+  const session = useViewerSession();
+  const { mine } = useViewerSnapshot();
+  const [adding, setAdding] = useState(false);
+  const permission = mine.objects[object];
+  if (mine.preview || !permission?.read || !permission.create || (object === "account" && permission.visibility !== "all" && !permission.unowned) || (object === "contact" && (!permission.edit || permission.visibility !== "all"))) return null;
+  return <>
+    <button type="button" className={linkBtn} onClick={() => setAdding(true)}>Add {object === "account" ? "company" : "person"}</button>
+    {adding && <AddRecordsDialog open onOpenChange={setAdding} object={object} picker={picker} onAdded={() => announceRecordsSaved(session, [], [object])} />}
+  </>;
 }
 
 /** A lookup's target as a link, named by its title once read. An account opens on the Accounts page. */
@@ -266,8 +288,8 @@ export function LookupField({ field, value, version, readOnly, onSave }: {
 
   if (editing && !readOnly) {
     return (
-      <div data-field-editor className="contents" onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}>
-        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus onCancel={() => setEditing(false)} onPick={(p) => void save(p.id, startedAt.current)} />
+      <div data-field-editor className="contents" onKeyDown={(event) => { if (event.key === "Escape" && !(event.target as HTMLElement).closest("[data-add-screen]")) setEditing(false); }}>
+        <RecordPicker object={object} label={`Search ${field.label.toLowerCase()}`} autoFocus allowAdd onCancel={() => setEditing(false)} onPick={(p) => void save(p.id, startedAt.current)} />
       </div>
     );
   }
