@@ -10,9 +10,10 @@ import { useRecordDraft } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { SelectField } from "@/components/ui/select";
-import { calendarFile, googleCalendarUrl, outlookCalendarUrl, type CalendarMeeting } from "@/lib/calendar-event";
+import { calendarFile, googleCalendarUrl, outlookCalendarUrl, type CalendarMeeting } from "../../../convex/lib/calendar/file";
 import { localDay } from "@/lib/my-tasks";
 import { cn } from "@/lib/utils";
+import { MeetingInvitation } from "./meeting-invitation";
 
 const MINUTES = [15, 30, 45, 60, 90, 120];
 
@@ -189,9 +190,20 @@ function download(event: CalendarMeeting, organizer: { name: string; email: stri
   URL.revokeObjectURL(url);
 }
 
-/** Put a planned meeting in the person's own calendar, where the invitation is sent from. Canon writes to nobody. */
-export function CalendarPanel({ meeting, moved = false, onClose }: { meeting: SavedMeeting; moved?: boolean; onClose?: () => void }) {
+/** A calendar's own page for the meeting, and its file. */
+function CalendarLinks({ event }: { event: CalendarMeeting }) {
   const { me } = useViewerSnapshot();
+  return (
+    <div className="flex flex-wrap gap-2">
+      <a className="view-action" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Google Calendar</a>
+      <a className="view-action" href={outlookCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Outlook</a>
+      <button type="button" className="view-action" onClick={() => download(event, me)}>Calendar file (.ics)</button>
+    </div>
+  );
+}
+
+/** A planned or moved meeting in both calendars: the other person's by an email from the linked mailbox, the viewer's own by a link or file. Without a mailbox the invitation goes from their calendar. */
+export function CalendarPanel({ meeting, moved = false, onClose }: { meeting: SavedMeeting; moved?: boolean; onClose?: () => void }) {
   const { person } = meeting;
   const event = { ...meeting, guest: person?.email ? { name: person.name, email: person.email } : null };
   const who = person?.name ?? "anyone";
@@ -202,16 +214,20 @@ export function CalendarPanel({ meeting, moved = false, onClose }: { meeting: Sa
         <p className="font-medium">{moved ? "Moved:" : "Planned:"} {meetingTime(meeting.startAt, meeting.endAt)}</p>
         {onClose && <button type="button" aria-label="Close calendar options" className="shrink-0 p-1 text-muted-foreground hover:text-foreground" onClick={onClose}><X className="size-3.5" /></button>}
       </div>
-      <p className="text-muted-foreground">
-        Canon has not told {who}. {moved ? "Change the event in your calendar, or open it there again, and send the update from there."
-          : event.guest ? `Open it in your calendar, check that ${event.guest.email} is a guest, and send the invitation from there.`
-          : person ? `Canon has no email address for ${person.name}, so add them as a guest in your calendar.` : "Open it in your calendar and add your guests there."}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <a className="view-action" href={googleCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Google Calendar</a>
-        <a className="view-action" href={outlookCalendarUrl(event)} target="_blank" rel="noreferrer"><CalendarPlus className="size-3.5" /> Outlook</a>
-        <button type="button" className="view-action" onClick={() => download(event, me)}>Calendar file (.ics)</button>
-      </div>
+      <MeetingInvitation key={`${meeting.id} ${meeting.version}`} meetingId={meeting.id} name={who} otherwise={<>
+        <p className="text-muted-foreground">
+          Canon has not told {who}. {moved ? "Change the event in your calendar, or open it there again, and send the update from there."
+            : event.guest ? `Open it in your calendar, check that ${event.guest.email} is a guest, and send the invitation from there.`
+            : person ? `Canon has no email address for ${person.name}, so add them as a guest in your calendar.` : "Open it in your calendar and add your guests there."}
+        </p>
+        <CalendarLinks event={event} />
+      </>}>
+        {/* No guest: a calendar would send them a second invitation. */}
+        <div className="grid gap-2 border-t border-border pt-3">
+          <p className="text-muted-foreground">{moved ? "Change it in your own calendar too. The file changes the event if you added it that way; the links add a new one." : `Put it in your own calendar too. ${who} isn’t a guest there, because the invitation goes from here.`}</p>
+          <CalendarLinks event={{ ...event, guest: null }} />
+        </div>
+      </MeetingInvitation>
     </div>
   );
 }

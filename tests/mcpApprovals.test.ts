@@ -19,6 +19,8 @@ test("workspace mode and URL form an ordered floor with action-specific override
   const policy = { mode: "browser" as const, overrides: { canon_test: "agent" as const, "canon_test.delete": "browser" as const } };
   assert.equal(workspaceMode(policy, "canon_test", "get"), "agent");
   assert.equal(workspaceMode(policy, "canon_test", "delete"), "browser");
+  // An invitation is an email sent: a rule on sending email holds it.
+  assert.equal(workspaceMode({ mode: "agent", overrides: { "canon_email.send": "browser" } }, "canon_email", "send_invitation"), "browser");
   const keys = ["canon_delete_record", "canon_records.archive", "canon_call.deal_replace_line_items", "canon_records", "canon_call"];
   const strictest = (...rules: (Mode | undefined)[]) => MODES.findLast(m => rules.includes(m))!;
   for (const mode of MODES) for (const overrides of settings(keys)) {
@@ -332,7 +334,7 @@ test("workspace approval holds outbound actions and paid runs before execution",
   const w = await mcpWorkspace({}, undefined, "agent");
   try {
     for (const [tool, actions] of Object.entries({
-      canon_email: ["send"],
+      canon_email: ["send", "send_invitation"],
       canon_linkedin_cadences: ["activate", "enroll", "update"],
       canon_tam: ["start_paid", "start_accounts", "start_market", "preview_market", "start_suggestions"],
       canon_market_investigations: ["capture", "classify"],

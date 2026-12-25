@@ -28,13 +28,15 @@ type ActionKey = [tool: string, action?: string];
  * method that does the same action: account.merge and contact.merge are one action for approvals, as their old
  * tool's merge was. A method whose declaration names a kept tool's key (heldAs: canon_delete_record) is held wherever that
  * tool is; a hold on the method does not hold the rest of that tool. Archiving and restoring records are one action,
- * canon_records.archive, for one record or many. Null for an action no other key holds.
+ * canon_records.archive, for one record or many. An invitation is an email sent, so a rule on
+ * canon_email.send holds it too. Null for an action no other key holds.
  */
 function actionKeys(tool: string, action?: string): { old: ActionKey; alias?: ActionKey; methods: string[] } | null {
   const manual: [string, string] = ["canon_automations", "run_on_record"];
   if ((tool === CALL_TOOL && action === MANUAL_RULE_ACTION) || (tool === manual[0] && action === manual[1])) {
     return { old: manual, methods: [MANUAL_RULE_ACTION] };
   }
+  if (tool === "canon_email" && action === "send_invitation") return { old: [tool, "send"], alias: [tool, action], methods: [] };
   for (const [called, own] of Object.entries(MODULE_ACTIONS)) {
     if ((tool === CALL_TOOL && action === called) || (tool === "canon_module" && action === own)) return { old: ["canon_module", own], methods: [called] };
   }

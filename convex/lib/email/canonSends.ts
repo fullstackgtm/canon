@@ -47,7 +47,7 @@ export async function sentByCanon(ctx: MutationCtx, account: Pick<Doc<"emailAcco
       && (answered === null || answered <= s.at));
   if (!send) return false;
   await ctx.db.patch(send._id, { messageId: id });
-  if (send.state === "unknown" && send.onDeal) await ctx.scheduler.runAfter(0, internal.emailAccounts.heard, { sendId: send._id });
+  if (send.state === "unknown" && (send.onDeal || send.invitation)) await ctx.scheduler.runAfter(0, internal.emailAccounts.heard, { sendId: send._id });
   return true;
 }
 

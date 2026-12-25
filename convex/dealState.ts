@@ -30,7 +30,7 @@ export const inputs = internalQuery({
     if (!user || !deal) throw new ConvexError("Deal not found");
     const access = await accessFor(ctx, user);
     if (!dealVisible(access, deal)) throw new ConvexError("Deal not found");
-    const inventory = await ctx.runQuery(internal.dealGaps.sourceInventory, { orgId: args.orgId, userId: deal.primaryRepId ?? args.userId, dealId: deal._id });
+    const inventory = await ctx.runQuery(internal.dealGaps.sourceInventory, { orgId: args.orgId, userId: deal.primaryRepId ?? args.userId, dealId: deal._id, planOf: args.userId });
     const matched = inventory.sources.filter((s) => sourceMatches({ name: deal.name, contactIds: args.contactIds, companyDomain: args.companyDomain }, s));
     const fingerprint = matched.map((s) => ({ id: s.id, at: s.at, revision: s.revision ?? s.at }));
     const sources: StateSource[] = [];

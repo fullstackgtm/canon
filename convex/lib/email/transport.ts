@@ -22,13 +22,13 @@ async function answer<T>(run: Promise<Answered<T>>, lost: MailProblem): Promise<
 }
 
 /** Copies and files as a Node action takes them: a file by where it is stored, since an action's arguments are small. */
-const extras = ({ cc = [], files = [] }: Pick<Parameters<MailTransport["sendEmail"]>[1], "cc" | "files">) => ({
-  cc: [...cc], files: files.map(({ name, storageId }) => ({ name, storageId: storageId as Id<"_storage"> })),
+const extras = ({ cc = [], files = [], calendar }: Pick<Parameters<MailTransport["sendEmail"]>[1], "cc" | "files" | "calendar">) => ({
+  cc: [...cc], files: files.map(({ name, storageId }) => ({ name, storageId: storageId as Id<"_storage"> })), ...(calendar ? { calendar } : {}),
 });
 
 const own = (ctx: ActionCtx): MailTransport => ({
-  sendEmail: (accountId, { idempotencyKey, replyTo, cc, files, ...email }) =>
-    answer(ctx.runAction(internal.ownMailboxActions.send, { accountId, key: idempotencyKey, replyTo: replyTo ?? null, ...extras({ cc, files }), ...email }), "unconfirmed"),
+  sendEmail: (accountId, { idempotencyKey, replyTo, cc, files, calendar, ...email }) =>
+    answer(ctx.runAction(internal.ownMailboxActions.send, { accountId, key: idempotencyKey, replyTo: replyTo ?? null, ...extras({ cc, files, calendar }), ...email }), "unconfirmed"),
   createDraft: (accountId, { replyTo, cc, files, ...email }) =>
     answer(ctx.runAction(internal.ownMailboxActions.draft, { accountId, replyTo: replyTo ?? null, ...extras({ cc, files }), ...email }), "unreachable"),
   listEmails: (accountId, page) => answer(ctx.runAction(internal.ownMailboxActions.past, { accountId, ...page }), "unreachable"),

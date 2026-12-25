@@ -257,6 +257,16 @@ export const consumeOAuthState = internalMutation({
   },
 });
 
+/**
+ * The stored connection, when these credentials are for the portal it reads: the same portal id, or the same key.
+ * HubSpot may not say which portal a service key is for, and a key opens one portal only.
+ */
+async function samePortal(existing: Doc<"integrations"> | null, args: { externalOrgId?: string; accessToken: string }) {
+  if (!existing) return null;
+  if (args.externalOrgId && existing.externalOrgId) return args.externalOrgId === existing.externalOrgId ? existing : null;
+  return (await decryptFromStorage(existing.accessToken).catch(() => null)) === args.accessToken ? existing : null;
+}
+
 export const storeTokens = internalMutation({
   args: {
     orgId: v.id("organizations"),
@@ -278,6 +288,7 @@ export const storeTokens = internalMutation({
       )
       .first();
 
+    const same = await samePortal(existing, args);
     const patch = {
       accessToken: await encryptForStorage(args.accessToken),
       refreshToken: await encryptForStorage(args.refreshToken),
@@ -285,14 +296,14 @@ export const storeTokens = internalMutation({
       tokenExpiresAt: args.tokenExpiresAt,
       scopes: args.scopes,
       ...(args.displayName ? { displayName: args.displayName } : {}),
-      externalOrgId: args.externalOrgId,
+      externalOrgId: args.externalOrgId ?? same?.externalOrgId,
       ...(args.externalOrgDomain
         ? { externalOrgDomain: args.externalOrgDomain }
         : {}),
       isActive: true,
       connectedBy: args.userId,
-      connectedAt: args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing.connectedAt ?? now : now,
-      ...connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing?.externalOrgId ? existing : null),
+      connectedAt: same?.connectedAt ?? now,
+      ...connectHistory(args.userId, same),
       updatedAt: now,
     };
 
@@ -304,7 +315,7 @@ export const storeTokens = internalMutation({
         : { ...(existing.syncConfig ?? {}), schedule: "daily" };
       await ctx.db.patch(existing._id, {
         ...patch, syncConfig,
-        ...(!args.externalOrgId || args.externalOrgId !== existing.externalOrgId ? { syncCursors: undefined } : {}),
+        ...(same ? {} : { syncCursors: undefined }),
       });
       await restored(ctx, existing._id);
       await ctx.scheduler.runAfter(0, internal.hubspotActions.syncAllInternal, {
@@ -368,13 +379,14 @@ export const connectFromCli = internalMutation({
     };
 
     if (existing) {
+      const same = await samePortal(existing, args);
       await ctx.db.patch(existing._id, {
         ...fields,
-        ...(!args.externalOrgId || args.externalOrgId !== existing.externalOrgId ? { syncCursors: undefined } : {}),
-        externalOrgId: args.externalOrgId,
-        connectedAt: args.externalOrgId && args.externalOrgId === existing.externalOrgId ? existing.connectedAt ?? now : now,
+        ...(same ? {} : { syncCursors: undefined }),
+        externalOrgId: args.externalOrgId ?? same?.externalOrgId,
+        connectedAt: same?.connectedAt ?? now,
         // A paired CLI refreshing its token is not someone connecting.
-        ...(existing.isActive && args.externalOrgId && args.externalOrgId === existing.externalOrgId ? {} : connectHistory(args.userId, args.externalOrgId && args.externalOrgId === existing.externalOrgId ? existing : null)),
+        ...(existing.isActive && same ? {} : connectHistory(args.userId, same)),
       });
       await restored(ctx, existing._id);
       // Re-sync on reactivation or to retry a previously failed sync; otherwise

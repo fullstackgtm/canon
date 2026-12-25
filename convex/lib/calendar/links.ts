@@ -1,7 +1,7 @@
 /**
  * One meeting that reaches Canon more than once ends as one meeting (docs/calendar-meetings.md): a Granola note of a
  * meeting the calendar logged updates that meeting (`calendarMeetingFor`, convex/granola.ts logMeeting), and a
- * calendar event of a meeting a Granola note logged links to it (`granolaMeetingFor`, convex/calendarEvents.ts).
+ * calendar event of a meeting a Granola note, or a transcript someone brought in, logged links to it (`recordedMeetingFor`, convex/calendarEvents.ts).
  * One a person planned in Canon has a link of its own from the start (`linkPlanned`), under the UID its calendar file
  * carries, so whichever of the two comes later finds it. All match the same owner, a scheduled start within MERGE_WINDOW_MS, and at least one Canon person on both.
  */
@@ -13,6 +13,7 @@ import { isPlannedUid, plannedUid } from "./uid.ts";
 const CANDIDATES_MAX = 20;
 /** How far a note's recorded start (its call's date) can be from the calendar's: a recording started late, or early. */
 const RECORDED_SLACK_MS = 6 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
 const overlaps = (a: readonly string[], b: readonly string[]) => a.some((x) => b.includes(x));
 
 /** A person planned this meeting: let its Granola note or calendar event find it. `instanceStart` is the start its calendar last had. */
@@ -31,29 +32,61 @@ export async function syncPlanned(ctx: MutationCtx, orgId: Id<"organizations">, 
   }
 }
 
+/** Whether a meeting is still there: one someone deleted keeps its link. Left out, any will do. */
+type Stands = (meetingStreamId: string) => Promise<boolean>;
+const any: Stands = async () => true;
+async function standing<T extends { meetingStreamId: string }>(links: readonly T[], stands: Stands): Promise<T[]> {
+  const kept = await Promise.all(links.map((l) => stands(l.meetingStreamId)));
+  return links.filter((_, i) => kept[i]);
+}
+
 /** The meeting stream of `userId`'s calendar event, or with `planned` only a meeting they planned in Canon, starting near `startAt` with one of `contactIds`, or null. */
-export async function calendarMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[], planned = false): Promise<string | null> {
+export async function calendarMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[], planned = false, stands = any): Promise<string | null> {
   const links = await ctx.db.query("calendarEventLinks")
     .withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", orgId).eq("ownerUserId", userId).gte("startAt", startAt - MERGE_WINDOW_MS).lte("startAt", startAt + MERGE_WINDOW_MS))
     .take(CANDIDATES_MAX);
   // The one planned last: an earlier plan for the same time may have been called off.
-  return links.filter((l) => (!planned || isPlannedUid(l.icalUid)) && overlaps(l.contactIds, contactIds)).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.meetingStreamId ?? null;
+  return (await standing(links.filter((l) => (!planned || isPlannedUid(l.icalUid)) && overlaps(l.contactIds, contactIds)), stands)).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.meetingStreamId ?? null;
+}
+
+type Recorded = { meetingStreamId: string; contactIds: string[]; callId: Id<"callRecordings">; from: number; to: number; untimed: boolean };
+
+/** `userId`'s calls already logged as meetings, from a Granola note or brought in by hand, that may have started in `from` to `to`. */
+async function recordedBetween(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, from: number, to: number): Promise<Recorded[]> {
+  const iso = (t: number) => new Date(t).toISOString();
+  const read = (provider: "granola" | "manual", slack: number) => ctx.db.query("callRecordings")
+    .withIndex("by_orgId_provider_callDate", (q) => q.eq("orgId", orgId).eq("provider", provider).gte("callDate", iso(from - slack)).lte("callDate", iso(to + slack)))
+    .take(CANDIDATES_MAX * 5);
+  // One brought in without its time is dated somewhere in its day.
+  const calls = [...await read("granola", RECORDED_SLACK_MS), ...await read("manual", DAY_MS)];
+  return calls.flatMap((call): Recorded[] => {
+    const m = (call.sourceMetadata ?? {}) as { meetingStreamId?: unknown; contactIds?: unknown; scheduledStartAt?: unknown; dayStart?: unknown };
+    if (call.ownerId !== userId || typeof m.meetingStreamId !== "string") return [];
+    const contactIds = Array.isArray(m.contactIds) ? m.contactIds.filter((x): x is string => typeof x === "string") : [];
+    const at = typeof m.scheduledStartAt === "number" ? m.scheduledStartAt : call.callDate ? Date.parse(call.callDate) : NaN;
+    const untimed = typeof m.dayStart === "number";
+    const span = untimed ? { from: m.dayStart as number, to: (m.dayStart as number) + DAY_MS - 1 } : { from: at, to: at };
+    return Number.isFinite(span.from) ? [{ meetingStreamId: m.meetingStreamId, contactIds, callId: call._id, ...span, untimed }] : [];
+  });
 }
 
 /**
- * The meeting stream a Granola note of `userId`'s logged for a meeting scheduled near `startAt`, with one of
- * `contactIds`, or null. The call's date is when recording began; the scheduled start it kept is what matches.
+ * The meeting stream a recorded call of `userId`'s logged (a Granola note, or a transcript they brought in) for a
+ * meeting scheduled near `startAt`, with one of `contactIds`, or null. A note's date is when recording began; the
+ * scheduled start it kept is what matches. `untimed`: that call only had its day, so the calendar's time is the first it gets.
  */
-export async function granolaMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[]): Promise<string | null> {
-  const iso = (t: number) => new Date(t).toISOString();
-  const calls = await ctx.db.query("callRecordings")
-    .withIndex("by_orgId_provider_callDate", (q) => q.eq("orgId", orgId).eq("provider", "granola").gte("callDate", iso(startAt - RECORDED_SLACK_MS)).lte("callDate", iso(startAt + RECORDED_SLACK_MS)))
-    .take(CANDIDATES_MAX * 5);
-  for (const call of calls) {
-    const m = (call.sourceMetadata ?? {}) as { meetingStreamId?: unknown; contactIds?: unknown; scheduledStartAt?: unknown };
-    const people = Array.isArray(m.contactIds) ? m.contactIds.filter((x): x is string => typeof x === "string") : [];
-    const scheduled = typeof m.scheduledStartAt === "number" ? m.scheduledStartAt : call.callDate ? Date.parse(call.callDate) : NaN;
-    if (call.ownerId === userId && typeof m.meetingStreamId === "string" && Math.abs(scheduled - startAt) <= MERGE_WINDOW_MS && overlaps(people, contactIds)) return m.meetingStreamId;
-  }
-  return null;
+export async function recordedMeetingFor(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, contactIds: readonly string[], stands = any): Promise<Recorded | null> {
+  const near = await standing((await recordedBetween(ctx, orgId, userId, startAt, startAt))
+    .filter((c) => (c.untimed ? c.from <= startAt && startAt <= c.to : Math.abs(c.from - startAt) <= MERGE_WINDOW_MS) && overlaps(c.contactIds, contactIds)), stands);
+  return near.find((c) => !c.untimed) ?? near[0] ?? null;
+}
+
+/** The one meeting `userId` has in the day from `dayStart` with one of `contactIds`: a call brought in without its time was that one. With two, nobody can tell. */
+export async function meetingOnDay(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, dayStart: number, contactIds: readonly string[], stands = any): Promise<string | null> {
+  const end = dayStart + DAY_MS - 1;
+  const links = await ctx.db.query("calendarEventLinks")
+    .withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", orgId).eq("ownerUserId", userId).gte("startAt", dayStart).lte("startAt", end)).take(CANDIDATES_MAX * 5);
+  const recorded = (await recordedBetween(ctx, orgId, userId, dayStart, end)).filter((c) => !c.untimed && c.from >= dayStart && c.from <= end);
+  const found = new Set((await standing<{ meetingStreamId: string }>([...links, ...recorded].filter((l) => overlaps(l.contactIds, contactIds)), stands)).map((l) => l.meetingStreamId));
+  return found.size === 1 ? [...found][0] : null;
 }

@@ -29,6 +29,7 @@ import { deciderValidator } from "./lib/canon/decider";
 import { filterValidator, runScopeValidator } from "./lib/scopeValidators";
 import { outcomeFields, traceValidator } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
+import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
 import { historyRead } from "./lib/crmHistory";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
@@ -2891,6 +2892,8 @@ export default defineSchema({
       v.literal("error"),
     ),
     sourceMetadata: v.optional(v.any()),
+    /** The `meeting` activity it is logged as (convex/granola.ts logMeeting). */
+    meetingStreamId: v.optional(v.string()),
     createdBy: v.optional(v.id("users")),
     parsedAt: v.optional(v.number()),
     analyzedAt: v.optional(v.number()),
@@ -2902,8 +2905,10 @@ export default defineSchema({
     .index("by_orgId_provider_callDate", ["orgId", "provider", "callDate"])
     .index("by_orgId_provider", ["orgId", "provider"])
     .index("by_orgId_externalCallId", ["orgId", "externalCallId"])
+    .index("by_orgId_meetingStreamId", ["orgId", "meetingStreamId"])
     .index("by_dealId", ["dealId"])
-    .index("by_accountId", ["accountId"]),
+    .index("by_accountId", ["accountId"])
+    .searchIndex("search_transcript", { searchField: "transcriptText", filterFields: ["orgId"] }),
 
   callTranscriptSegments: defineTable({
     orgId: v.id("organizations"),
@@ -3002,6 +3007,31 @@ export default defineSchema({
     .index("by_ownerUserId_and_startAt", ["ownerUserId", "startAt"])
     .index("by_meetingStreamId", ["meetingStreamId"]),
 
+  // The times a member offered a person in their latest email with any (convex/meetingOffers.ts), until one is planned.
+  // One row a person and member for the email that went, one for a later draft, and one for each email nobody confirmed.
+  meetingOffers: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    contactId: v.string(),
+    /** The deal's stream, when it was written on one. */
+    dealId: v.optional(v.string()),
+    times: v.array(v.number()),
+    minutes: v.number(),
+    /** The time zones the email named: the member's, and the buyer's when it was known. */
+    zone: v.string(),
+    theirZone: v.optional(v.string()),
+    location: v.optional(v.string()),
+    at: v.number(),
+    /** Only a draft, or an email the mailbox never confirmed: the person may never have read these. */
+    unsure: v.optional(v.boolean()),
+    sendId: v.optional(v.id("emailSends")),
+    /** The time being planned, so that no other one of them is too. */
+    taken: v.optional(v.number()),
+    /** The meeting one of them became. */
+    meetingId: v.optional(v.string()),
+  }).index("by_orgId_and_contactId_and_userId", ["orgId", "contactId", "userId"])
+  .index("by_orgId_and_userId_and_dealId", ["orgId", "userId", "dealId"]),
+
   // A member's calendar, read from the private link it gives them (convex/calendarFeeds.ts). The link is a password
   // to the whole calendar: sealed, never returned, and gone with the row.
   calendarFeeds: defineTable({
@@ -3059,7 +3089,8 @@ export default defineSchema({
     /** The person whose meeting it was: they review it. */
     userId: v.id("users"),
     /** `stage`: a conversation says the deal in `dealId` is won or lost (convex/stageSuggestions.ts). */
-    kind: v.union(v.literal("account"), v.literal("contact"), v.literal("deal"), v.literal("stage")),
+    /** `update`: a call someone brought in says something new of the record in `matchId` (a deal's stream, a person): its one value is in `values`. */
+    kind: v.union(v.literal("account"), v.literal("contact"), v.literal("deal"), v.literal("stage"), v.literal("update")),
     /** A domain, an email, or the call (a deal): one open suggestion per key in a workspace. */
     key: v.string(),
     status: v.union(v.literal("pending"), v.literal("created"), v.literal("dismissed")),
@@ -6339,7 +6370,11 @@ export default defineSchema({
     // An email written on a deal (convex/dealEmails.ts), kept until the send's end is known: then its person's
     // `email` observation holds all of this.
     onDeal: v.optional(v.object({ dealId: v.string(), files: v.array(v.id("emailFiles")), body: v.string() })),
+    // The email carried a calendar invitation, a change to one or its cancellation (convex/meetingInvitations.ts): the
+    // meeting as it told it. The sent ones say what the buyer's calendar holds.
+    invitation: v.optional(invitationV),
   })
+    .index("by_orgId_invitation_meetingId", ["orgId", "invitation.meetingId"])
     .index("by_accountId_and_at", ["accountId", "at"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
     .index("by_accountId_textKey_state", ["accountId", "textKey", "state"])
@@ -7198,6 +7233,8 @@ export default defineSchema({
     ),
     requestedObjects: v.optional(v.array(v.string())),
     startedBy: v.optional(v.id("users")),
+    // As on crmImports: bumped when a stopped job carries on. None is 0.
+    lease: v.optional(v.number()),
     // As on crmImports: a read of the history (lib/crmHistory.ts) that changed since then, but for the objects in `whole`.
     history: v.optional(v.object({ since: v.optional(v.number()), whole: v.array(v.string()) })),
     missed: v.optional(v.number()),

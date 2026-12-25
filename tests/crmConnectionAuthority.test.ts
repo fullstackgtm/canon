@@ -106,9 +106,9 @@ test("HubSpot token connection requires integration management, including custom
   for (const caps of [["imports.run"], ["integrations.manage"]]) {
     const ctx = context("custom");
     await ctx.db.patch("role", { capabilities: caps });
-    await assert.rejects(call("hubspotActions.ts", "connectWithToken", ctx, { token: "" }), caps.includes("integrations.manage") ? /private-app token is required/ : /Your role can.t do this/);
+    await assert.rejects(call("hubspotActions.ts", "connectWithToken", ctx, { token: "" }), caps.includes("integrations.manage") ? /Paste a HubSpot key/ : /Your role can.t do this/);
   }
-  for (const role of ["admin", "manager"]) await assert.rejects(call("hubspotActions.ts", "connectWithToken", context(role), { token: "" }), /private-app token is required/);
+  for (const role of ["admin", "manager"]) await assert.rejects(call("hubspotActions.ts", "connectWithToken", context(role), { token: "" }), /Paste a HubSpot key/);
 });
 
 test("a manager with only their own records cannot start a workspace import or sync", async () => {

@@ -11,12 +11,13 @@ import { ImapFlow } from "imapflow";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import SMTPConnection from "nodemailer/lib/smtp-connection/index.js";
 import { PublicHttpSsrfError, resolvePublicAddresses } from "../../../engine/src/publicHttp.ts";
+import type { MailCalendar } from "../linkedin/unipile.ts";
 import { parseMime } from "../emailLog/mime.ts";
 import { allowedPrivateHosts, imapUserOf, MailboxError, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
 
 export type SmtpPort = 465 | 587;
 export type Mailbox = { accountId: string; address: string; name: string | null; imapHost: string; smtpHost: string; smtpPort: SmtpPort; password: string };
-export type Outgoing = { messageId: string; to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null; cc?: readonly string[]; files?: ReadonlyArray<{ name: string; content: Buffer }> };
+export type Outgoing = { messageId: string; to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null; cc?: readonly string[]; files?: ReadonlyArray<{ name: string; content: Buffer }>; calendar?: MailCalendar };
 
 const CONNECT_MS = 10_000;
 const REPLY_MS = 30_000;
@@ -50,6 +51,8 @@ const compose = (box: Mailbox, mail: Outgoing): Promise<Buffer> => new MailCompo
   html: mail.html,
   text: parseMime(`Content-Type: text/html; charset=utf-8\r\n\r\n${mail.html}`).text,
   messageId: `<${mail.messageId}>`,
+  // A calendar part beside the text, which mail programs show as an invitation, and the same as a file.
+  ...(mail.calendar ? { icalEvent: { method: mail.calendar.method, content: mail.calendar.text, filename: "invite.ics" } } : {}),
   attachments: (mail.files ?? []).map((f) => ({ filename: f.name, content: f.content, contentType: "application/pdf" })),
   ...(mail.replyTo ? { inReplyTo: `<${mail.replyTo}>`, references: [`<${mail.replyTo}>`] } : {}),
   disableFileAccess: true,

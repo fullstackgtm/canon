@@ -57,10 +57,13 @@ export async function inThread<T>(replyTo: string | null, post: (replyTo: string
 export const mailRefused = (cause: unknown): boolean => cause instanceof UnipileError && cause.status >= 400 && cause.status < 500 && cause.status !== 408 && cause.status !== 409;
 
 /** An email's people in copy and files, as `POST /emails` and `POST /drafts` take them: cc as one JSON field, each file its own part. */
-type MailExtras = { cc?: readonly string[]; files?: ReadonlyArray<{ name: string; blob: Blob; /** Where Canon stores it, for a transport that reads it there. */ storageId?: string }> };
-function appendExtras(form: FormData, { cc = [], files = [] }: MailExtras) {
+type MailExtras = { cc?: readonly string[]; files?: ReadonlyArray<{ name: string; blob: Blob; /** Where Canon stores it, for a transport that reads it there. */ storageId?: string }>; /** A meeting's calendar message, which mail programs show as an invitation. */ calendar?: MailCalendar };
+export type MailCalendar = { method: "REQUEST" | "CANCEL"; text: string };
+function appendExtras(form: FormData, { cc = [], files = [], calendar }: MailExtras) {
   if (cc.length) form.append("cc", JSON.stringify(cc.map((identifier) => ({ identifier }))));
   for (const file of files) form.append("attachments", file.blob, file.name);
+  // Unipile takes no calendar part of its own. As an attachment of this type it is one too (RFC 6047, 4.4).
+  if (calendar) form.append("attachments", new Blob([calendar.text], { type: `text/calendar; charset=utf-8; method=${calendar.method}` }), "invite.ics");
 }
 
 const MAIL_DEFINITIVE_HTTP = new Set([400, 401, 403, 404, 429]);

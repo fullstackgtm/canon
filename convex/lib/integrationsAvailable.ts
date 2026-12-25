@@ -9,7 +9,8 @@ export const INTEGRATIONS_AVAILABLE = {
   // without TOKEN_ENCRYPTION_KEY; the page stays, so a mailbox linked before the key was lost can still be unlinked.
   ownMailbox: { label: "Mailbox with an app password", keys: [], flag: "APP_ENVIRONMENT", value: "selfhost" },
   dialer: { label: "Telnyx dialer", keys: ["TELNYX_API_KEY", "TELNYX_CONNECTION_ID"] },
-  // Only the "Sign in with Salesforce" OAuth button; a workspace can always connect with its own app's key.
+  // Only the CRMs' OAuth buttons: a workspace can always connect with a key it makes in HubSpot or Salesforce.
+  hubspot: { label: "HubSpot sign-in", keys: ["HUBSPOT_CLIENT_ID", "HUBSPOT_CLIENT_SECRET"] },
   salesforce: { label: "Salesforce sign-in", keys: ["SALESFORCE_CLIENT_ID"] },
   email: { label: "Postmark email", keys: ["POSTMARK_SERVER_TOKEN", "POSTMARK_FROM_ADDRESS"] },
   // convex/emailLog.ts: the domain whose mail reaches /email-log/*, and the secret its adapter sends.

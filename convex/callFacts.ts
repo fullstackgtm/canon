@@ -17,6 +17,7 @@ import { conversationClosed } from "./conversations";
 import { declaredLabel } from "./lib/agents/attribution";
 import { CALL_FACTS_MAX_AGE_MS } from "./lib/calls/granola";
 import { isOurSide, teamAddresses, teamOf } from "./lib/calls/suggestions";
+import { isBroughtIn } from "./lib/calls/broughtIn";
 import { installedAndEnabled, modelSettings } from "./lib/recipes";
 import type { ConversationKind } from "./lib/conversations/facts";
 
@@ -52,26 +53,35 @@ export const context = internalQuery({
     const team = teamOf(members, ourTeam);
     const contactIds = Array.isArray(metadata.contactIds) ? (metadata.contactIds as string[]) : [];
     const accountIds = Array.isArray(metadata.accountIds) ? (metadata.accountIds as string[]) : [];
+    const broughtIn = isBroughtIn(call);
     const thesisEnabled = await installedAndEnabled(ctx, args.orgId, "@canon/account-thesis");
     return {
-      thesisEnabled,
+      thesisEnabled, broughtIn,
+      /** People on a brought-in call with no address and no record, by the name the text gives them, each with the first thing they said. */
+      speakers: !broughtIn ? [] : participants.flatMap((p) => {
+        if (p.role !== "attendee" || typeof p.name !== "string" || p.email || p.contactId) return [];
+        const said = call.transcriptText!.split("\n").filter((l) => l.startsWith(`${p.name as string}: `));
+        const first = said.find((l) => l.length > (p.name as string).length + 22) ?? said[0];
+        return [{ name: p.name, ...(first ? { said: first.slice(0, 200) } : {}) }];
+      }),
       teamAddresses: teamAddresses(team),
       // Our side's people by name: never suggested as the other company's.
       memberNames: memberRows.map((m) => m.name),
+      ours: participants.flatMap((p) => (p.role === "ours" && typeof p.name === "string" ? [p.name] : [])),
       ownerEmail: participants.find((p) => p.role === "owner" && typeof p.email === "string")?.email as string | undefined,
       ownerName: (participants.find((p) => p.role === "owner")?.name as string | undefined) || "Me",
       webUrl: typeof metadata.webUrl === "string" ? metadata.webUrl : null,
       // Our side: the note's owner or someone on the call is a member, at a member's company, or on the team list an admin keeps.
-      memberAttended: emails.some((e) => isOurSide(team, e)),
+      memberAttended: broughtIn || emails.some((e) => isOurSide(team, e)),
       membersOnly: integration?.syncConfig?.granolaSuggestMembersOnly !== false,
-      recent: startAt >= Date.now() - CALL_FACTS_MAX_AGE_MS,
+      recent: broughtIn || startAt >= Date.now() - CALL_FACTS_MAX_AGE_MS,
       accountIds: [...new Set([...accountIds, ...(call.accountId ? [call.accountId] : []), ...(seen?.companyId ? [seen.companyId] : [])])],
       title: call.title,
       meetingDay: (call.callDate ?? new Date(call.createdAt).toISOString()).slice(0, 10),
       summary: typeof metadata.summary === "string" ? metadata.summary : null,
       transcript: call.transcriptText,
       buyerText: thesisEnabled ? (await ctx.db.query("callTranscriptSegments").withIndex("by_callId", q => q.eq("callId", call._id)).take(2000)).filter(s => s.speakerRole === "customer").map(s => s.text).join("\n") : "",
-      deal: seen ? { id: seen._id, name: seen.name, stage: seen.stage ?? null, nextStep: seen.nextStep ?? null, closeDate: seen.closeDate || null, isClosed: seen.isClosed } : null,
+      deal: seen ? { id: seen._id, streamId: broughtIn ? (await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", args.orgId).eq("projectionId", seen._id)).first())?._id ?? null : null, name: seen.name, stage: seen.stage ?? null, nextStep: seen.nextStep ?? null, closeDate: seen.closeDate || null, isClosed: seen.isClosed } : null,
       contactIds,
       attendees: participants.flatMap((p) => (p.role === "attendee" && typeof p.email === "string" ? [{ email: p.email, name: typeof p.name === "string" ? p.name : null }] : [])),
       define: (await modelSettings(ctx, args.orgId, "calls.model")).define,

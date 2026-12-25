@@ -11,7 +11,7 @@
 import ICAL from "ical.js";
 import type { CalendarAttendee, CalendarEvent } from "./events.ts";
 import { ATTENDEES_MAX } from "./events.ts";
-import { localTime, validTimezone } from "../timeZone.ts";
+import { validTimezone, wallIn } from "../timeZone.ts";
 
 const DAY_MS = 86_400_000;
 /** Instances one read takes; a calendar with more is not whole. */
@@ -22,7 +22,8 @@ const UID_MAX = 500;
 const EMAIL = /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/;
 
 /** `single`: it does not repeat, so its UID alone says which event it is, whenever it is. */
-export type ReadEvent = CalendarEvent & { single: boolean };
+/** `free`: it leaves its owner's time open (TRANSP, or Outlook's "free" and "working elsewhere"). */
+export type ReadEvent = CalendarEvent & { single: boolean; free: boolean };
 
 export type CalendarRead = {
   events: ReadEvent[];
@@ -37,9 +38,9 @@ export type CalendarRead = {
 };
 
 type Bounded = <T>(work: () => T) => T;
-type Window = { from: number; to: number; /** Single events and changed occurrences are read this far ahead, so one moved there is not taken for gone. */ far: number };
+type Window = { from: number; to: number; /** Single events and changed occurrences are read this far ahead, so one moved there is not taken for gone. */ far: number; /** Single events are read from here on, for one that began long ago and still runs. */ since?: number; /** Where a time that names no zone is, when the calendar doesn't say. */ zone?: string };
 
-const KEPT = /^(UID|DTSTART|DTEND|DURATION|RRULE|RDATE|EXDATE|RECURRENCE-ID|SUMMARY|LOCATION|STATUS|CLASS|SEQUENCE|ATTENDEE|ORGANIZER|X-MICROSOFT-CDO-BUSYSTATUS)[;:]/i;
+const KEPT = /^(UID|DTSTART|DTEND|DURATION|RRULE|RDATE|EXDATE|RECURRENCE-ID|SUMMARY|LOCATION|STATUS|CLASS|SEQUENCE|ATTENDEE|ORGANIZER|TRANSP|X-MICROSOFT-CDO-BUSYSTATUS)[;:]/i;
 const blocks = (text: string, name: string) => text.match(new RegExp(`^BEGIN:${name}\\n[\\s\\S]*?^END:${name}$`, "gm")) ?? [];
 const lineOf = (block: string, name: string) => new RegExp(`^${name}(?:;[^\\n]*?)?:([^\\n]*)$`, "im").exec(block)?.[1]?.trim();
 /** A DATE or DATE-TIME's day as an instant, a day off at most. */
@@ -48,18 +49,10 @@ const roughly = (value: string | undefined) => {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
 };
 
-/** A wall-clock time in an IANA zone as an instant. */
-function wallIn(tz: string, wall: number): number {
-  const shown = (at: number) => { const t = localTime(at, tz); return Date.parse(`${t.date}T00:00:00Z`) + t.minute * 60_000 + (((at % 60_000) + 60_000) % 60_000); };
-  let at = wall;
-  for (let i = 0; i < 3; i++) at += wall - shown(at);
-  return at;
-}
-
 const RESPONSE = { ACCEPTED: "accepted", DECLINED: "declined", TENTATIVE: "tentative" } as const;
 
 /** The calendar in `text`, or null when it is not one. */
-export function readCalendar(text: string, { from, to, far }: Window, bounded: Bounded = (work) => work()): CalendarRead | null {
+export function readCalendar(text: string, { from, to, far, since = from, zone = "UTC" }: Window, bounded: Bounded = (work) => work()): CalendarRead | null {
   const plain = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/\n[ \t]/g, "").trim();
   if (!/^BEGIN:VCALENDAR\n/i.test(plain)) return null;
   const unreadable = new Set<string>();
@@ -78,7 +71,7 @@ export function readCalendar(text: string, { from, to, far }: Window, bounded: B
     if (time.isDate || time.zone !== ICAL.Timezone.localTimezone) return at;
     // Read as UTC so far: its zone is not defined in the file. One nobody knows would put the meeting at a wrong time.
     if (tzid && !validTimezone(tzid)) return NaN;
-    return wallIn(tzid ?? (calendarZone && validTimezone(calendarZone) ? calendarZone : "UTC"), at);
+    return wallIn(tzid ?? (calendarZone && validTimezone(calendarZone) ? calendarZone : zone), at);
   };
 
   type Parsed = { event: ICAL.Component; uid: string; start: number; zone: string | undefined; length: number | null; repeats: boolean; replaces: number | null; sequence: number };
@@ -94,7 +87,7 @@ export function readCalendar(text: string, { from, to, far }: Window, bounded: B
     const rule = lineOf(block, "RRULE"), day = roughly(lineOf(block, "DTSTART"));
     const repeats = rule !== undefined || lineOf(block, "RDATE") !== undefined;
     const named = lineOf(block, "RECURRENCE-ID");
-    const inReach = (at: number) => at >= from - 2 * DAY_MS && at <= far + 2 * DAY_MS;
+    const inReach = (at: number) => at >= since - 2 * DAY_MS && at <= far + 2 * DAY_MS;
     if (repeats ? day > to + 2 * DAY_MS || (lineOf(block, "RDATE") === undefined && roughly(/UNTIL=([^;]+)/i.exec(rule!)?.[1]) < from - 2 * DAY_MS)
       : !Number.isNaN(day) && !inReach(day) && !(named && inReach(roughly(named)))) continue;
     namesGuests ||= /^ATTENDEE[;:]/im.test(block);
@@ -113,7 +106,10 @@ export function readCalendar(text: string, { from, to, far }: Window, bounded: B
       const start = timeOf("dtstart");
       if (!start || Number.isNaN(start.at)) throw new Error("No start");
       const lasts = event.getFirstPropertyValue("duration");
-      const end = timeOf("dtend")?.at ?? (lasts instanceof ICAL.Duration ? start.at + lasts.toSeconds() * 1000 : null);
+      const until = timeOf("dtend");
+      // An end nobody can read is not a short meeting.
+      if (until ? Number.isNaN(until.at) : lineOf(block, "DTEND") !== undefined) throw new Error("No end");
+      const end = until?.at ?? (lasts instanceof ICAL.Duration ? start.at + lasts.toSeconds() * 1000 : null);
       const sequence = Number(lineOf(block, "SEQUENCE") ?? 0) || 0;
       const key = `${replaces ?? ""} ${uid}`;
       const earlier = parsed.get(key);
@@ -134,7 +130,7 @@ export function readCalendar(text: string, { from, to, far }: Window, bounded: B
     try {
       if (!p.repeats) {
         const at = p.replaces ?? p.start;
-        if ((p.start >= from && p.start <= far) || (at >= from && at <= to)) add(p, at, p.start, p.replaces === null);
+        if ((p.start >= since && p.start <= far) || (at >= from && at <= to)) add(p, at, p.start, p.replaces === null);
         continue;
       }
       if (/FREQ=(SECONDLY|MINUTELY|HOURLY)/i.test(String(p.event.getFirstProperty("rrule")?.toICALString() ?? ""))) throw new Error("Too often");
@@ -166,7 +162,7 @@ export function readCalendar(text: string, { from, to, far }: Window, bounded: B
 }
 
 /** What an event says about itself, the same for each of its instances. */
-function said(event: ICAL.Component): Pick<CalendarEvent, "title" | "allDay" | "cancelled" | "visibility" | "eventType" | "attendees" | "location"> {
+function said(event: ICAL.Component): Pick<CalendarEvent, "title" | "allDay" | "cancelled" | "visibility" | "eventType" | "attendees" | "location"> & { free: boolean } {
   const text = (name: string) => { const value = event.getFirstPropertyValue(name); return typeof value === "string" ? value.trim() : ""; };
   const attendees = new Map<string, CalendarAttendee>();
   const invite = (prop: ICAL.Property, organizer: boolean) => {
@@ -186,6 +182,7 @@ function said(event: ICAL.Component): Pick<CalendarEvent, "title" | "allDay" | "
     title: text("summary").slice(0, 500), allDay: (event.getFirstPropertyValue("dtstart") as ICAL.Time).isDate, cancelled: text("status").toUpperCase() === "CANCELLED",
     // A class the standard doesn't name is to be treated as private.
     visibility: !visibility || visibility === "public" ? "default" : visibility === "confidential" ? "confidential" : "private",
+    free: busy !== "OOF" && (text("transp").toUpperCase() === "TRANSPARENT" || busy === "FREE" || busy === "WORKINGELSEWHERE"),
     eventType: busy === "OOF" ? "outofoffice" : busy === "WORKINGELSEWHERE" ? "workinglocation" : "default",
     attendees: [...attendees.values()], ...(location ? { location: location.slice(0, 500) } : {}),
   };

@@ -7,8 +7,9 @@ const scheduler = { runAfter: async () => null };
 const MIN = 60_000;
 const admin = { _id: "users:1", orgId: "org1", role: "admin", name: "Ana", email: "ana@x.co" };
 let agent: string | null = null;
-const { "integrations.ts": integrations } = loadConvex(["integrations.ts"], {
+const { "integrations.ts": integrations, "crmHistory.ts": history, "salesforceImport.ts": imports } = loadConvex(["integrations.ts", "crmHistory.ts", "salesforceImport.ts"], {
   "lib.ts": (real) => ({ ...real, agentClientOf: async () => agent, requireUser: async () => admin }),
+  "lib/overnight.ts": (real) => ({ ...real, mayReview: async () => true }),
 });
 
 function world(runs: Array<{ provider: string; startedAt: number }>) {
@@ -66,6 +67,58 @@ test("a run in steps that keeps beating its heartbeat lives past any one action;
   assert.equal((await integrations.endStaleSyncs.handler({ db: crowded, scheduler }, {})).ended, 1);
   assert.equal((await crowded.get("integrationSyncRuns:dead"))!.status, "error");
   await assert.rejects(integrations.startSyncRun.handler({ db, scheduler }, { orgId: "org1", provider: "hubspot", trigger: "manual" }), /already running/);
+});
+
+test("after a restart, everything from before it begins again once, and no earlier step carries on beside it", async () => {
+  const before = Date.now() - MIN;
+  const recent = before - MIN;
+  const db = memoryDb({
+    integrations: [
+      ...["cut", "swept", "off"].map((org) => ({ _id: `integrations:${org}`, orgId: org, provider: "hubspot", isActive: org !== "off" })),
+      { _id: "integrations:sf", orgId: "sf", provider: "salesforce", isActive: true },
+    ],
+    // One step still reports after the start: it may have been queued before the stop.
+    integrationSyncRuns: ["cut", "swept", "off"].map((org) => ({
+      _id: `sync:${org}`, orgId: org, provider: "hubspot", trigger: "oauth", status: "in_progress", startedAt: org === "swept" ? before - 60 * MIN : recent, ...(org === "cut" ? { progress: { heartbeatAt: Date.now() } } : {}),
+    })),
+    // What follows a sync, the calls and notes.
+    crmImports: ["cut", "off"].map((org) => ({ _id: `read:${org}`, orgId: org, startedBy: "users:1", status: "running", startedAt: recent, heartbeatAt: Date.now(), lease: 1, objects: [], results: [] })),
+    sfImportJobs: [{ _id: "job:old", orgId: "sf", startedBy: "users:1", status: "running", startedAt: recent, heartbeatAt: Date.now(), objects: [{ apiName: "Task", state: "running", upserted: 40, locator: "page 3" }], rejectedSample: [] }],
+  });
+  // After a long stop the sweep's cron may run before the restart check does.
+  await integrations.endStaleSyncs.handler({ db, scheduler }, {});
+  assert.equal((await db.get("sync:swept"))!.status, "error");
+
+  const begun: Array<Record<string, unknown>> = [];
+  const recording = { runAfter: async (_ms: number, _fn: unknown, args: Record<string, unknown>) => { if (args.trigger || args.runId || args.jobId) begun.push(args); } };
+  await integrations.restartCutOffSyncs.handler({ db, scheduler: recording }, { before });
+  for (const provider of ["hubspot", "salesforce"]) await history.resumeCutOffReads.handler({ db, scheduler: recording }, { provider, before });
+  // The same trigger, so the first sync is still shown as the first one.
+  const read = { runId: "read:cut", lease: 2 };
+  const byText = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).sort();
+  assert.deepEqual(byText(begun), byText([{ orgId: "swept", trigger: "oauth" }, { orgId: "cut", trigger: "oauth" }, read, { jobId: "job:old", lease: 1 }]));
+  assert.deepEqual(db.rows("integrationSyncRuns").map((r) => r.status), ["error", "error", "error"]);
+  // A page from the step before the stop no longer counts; one from the step begun now does.
+  const task = (locator: string) => [{ apiName: "Task", state: "running", sfTotal: 90, upserted: 40, merged: 0, rejected: 0, locator }];
+  const checkpoint = (lease: number | undefined, locator: string) => imports.checkpoint.handler({ db, scheduler }, { jobId: "job:old", ...(lease ? { lease } : {}), objects: task(locator), rejected: [] });
+  const page = async () => ((await db.get("job:old"))!.objects as Array<{ locator: string }>)[0].locator;
+  await checkpoint(undefined, "page 2");
+  assert.equal(await page(), "page 3");
+  await checkpoint(1, "page 4");
+  assert.equal(await page(), "page 4");
+});
+
+test("a restart leaves alone what began after it", async () => {
+  const before = Date.now() - MIN;
+  const db = memoryDb({
+    integrations: [{ _id: "integrations:new", orgId: "new", provider: "hubspot", isActive: true }],
+    integrationSyncRuns: [{ _id: "sync:new", orgId: "new", provider: "hubspot", trigger: "manual", status: "in_progress", startedAt: before + 1 }],
+    crmImports: [{ _id: "read:new", orgId: "new", startedBy: "users:1", status: "running", startedAt: before + 1, heartbeatAt: before + 1, lease: 1, objects: [], results: [] }],
+  });
+  assert.equal((await integrations.restartCutOffSyncs.handler({ db, scheduler }, { before })).restarted, 0);
+  await history.resumeCutOffReads.handler({ db, scheduler }, { provider: "hubspot", before });
+  assert.equal((await db.get("read:new"))!.lease, 1);
+  assert.equal((await db.get("sync:new"))!.status, "in_progress");
 });
 
 test("stop ends the run, and the sync's own finish cannot undo it", async () => {

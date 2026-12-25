@@ -257,14 +257,16 @@ export const jobStale = (job: Doc<"sfImportJobs">) => jobRunning(job) && Date.no
 
 /**
  * Carry on a stopped job. An object that failed is read again from its start, which changes nothing it already wrote;
- * the one it was in the middle of goes on from its last page.
+ * the one it was in the middle of goes on from its last page. A step under
+ * the lease before, still going, changes nothing more on the job and does not go on.
  */
 export async function continueJob(ctx: MutationCtx, job: Doc<"sfImportJobs">) {
+  const lease = (job.lease ?? 0) + 1;
   await ctx.db.patch(job._id, {
-    status: "queued", heartbeatAt: Date.now(), finishedAt: undefined, error: undefined,
+    lease, status: "queued", heartbeatAt: Date.now(), finishedAt: undefined, error: undefined,
     objects: job.objects.map((o) => (o.state === "failed" ? { apiName: o.apiName, sfTotal: o.sfTotal, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0, state: "pending" as const, ...(o.since !== undefined ? { since: o.since } : {}) } : o)),
   });
-  await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId: job._id });
+  await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId: job._id, lease });
 }
 
 export const createJob = internalMutation({
@@ -304,6 +306,7 @@ export const getJobInternal = internalQuery({
 export const checkpoint = internalMutation({
   args: {
     jobId: v.id("sfImportJobs"),
+    lease: v.optional(v.number()),
     objects: v.array(objectStateValidator),
     rejected: v.array(rejectedRowValidator),
     owners: v.optional(v.array(ownerTallyValidator)),
@@ -313,7 +316,7 @@ export const checkpoint = internalMutation({
   },
   handler: async (ctx, args) => {
     const job = await ctx.db.get(args.jobId);
-    if (!job || job.status === "failed" || job.status === "done") return;
+    if (!job || job.status === "failed" || job.status === "done" || (job.lease ?? 0) !== (args.lease ?? 0)) return;
     const room = Math.max(0, REJECTED_SAMPLE_CAP - job.rejectedSample.length);
     const owners = args.owners?.map(({ memberId, ...o }) => {
       const id = memberId ? ctx.db.normalizeId("users", memberId) : null;
@@ -345,16 +348,16 @@ export const checkpoint = internalMutation({
 });
 
 export const run = internalAction({
-  args: { jobId: v.id("sfImportJobs") },
+  args: { jobId: v.id("sfImportJobs"), lease: v.optional(v.number()) },
   handler: async (ctx, args): Promise<null> => {
     const job = await ctx.runQuery(internal.salesforceImport.getJobInternal, { jobId: args.jobId });
-    if (!job || job.status === "done" || job.status === "failed") return null;
+    if (!job || job.status === "done" || job.status === "failed" || (job.lease ?? 0) !== (args.lease ?? 0)) return null;
     const save = (
       objects: ObjectImportState[], rejected: Array<{ object: string; sfId?: string; reason: string }>,
       extra: { status?: "running" | "done" | "failed"; error?: string; owners?: OwnerTally[]; missed?: number } = {},
     ) =>
       ctx.runMutation(internal.salesforceImport.checkpoint, {
-        jobId: args.jobId,
+        ...args,
         objects: objects.map((o) => compact(o)),
         rejected: rejected.map((r) => compact(r)),
         ...extra,
@@ -395,7 +398,7 @@ export const run = internalAction({
       await save(objects, [], failed.length ? { status: "failed", error: failed.map((o) => `${o.apiName}: ${o.error}`).join("; ") } : { status: "done" });
     } catch (error) {
       await ctx.runMutation(internal.salesforceImport.checkpoint, {
-        jobId: args.jobId,
+        ...args,
         objects: objects.map((o) => compact(o)),
         rejected: [],
         status: "failed",

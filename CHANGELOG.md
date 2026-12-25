@@ -8,6 +8,10 @@ and verify releases.
 ## [Unreleased]
 
 ### Added
+- Connect HubSpot with a service key: the page lists where to make one and the
+  exact scopes, and says what to change if a key doesn't work. HubSpot no longer
+  makes the private apps Canon asked for before. Existing tokens still work.
+- A HubSpot or Salesforce sync that a restart cuts off begins again by itself.
 - Give an install a domain with one command, `sh scripts/selfhost/address.sh
   crm.example.com`, so teammates and phones can open it over https. Records and
   logins stay. If a check fails, Canon keeps its old address.

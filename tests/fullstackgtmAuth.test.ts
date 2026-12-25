@@ -8,15 +8,13 @@ import {
   credentialsPath,
   deleteCredential,
   getCredential,
+  checkHubspotKey,
   resolveHubspotAccessToken,
   runHubspotLoopbackLogin,
   storeCredential,
-  validateHubspotToken,
   validateClayApiKey,
-  hubspotTokenScopes,
-  missingHubspotScopes,
-  HUBSPOT_SYNC_SCOPES,
 } from "../engine/src/index.ts";
+import { HUBSPOT_SYNC_SCOPES, missingHubspotScopes } from "../engine/src/connectors/hubspotScopes.ts";
 import { createSecretMaskRenderer } from "../engine/src/cli/shared.ts";
 import { cli } from "./support/cli.ts";
 import { fakeHubspotFetch, northwindPortal } from "../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
@@ -196,36 +194,35 @@ test("loopback oauth rejects forged states without exchanging anything", async (
   );
 });
 
-test("validateHubspotToken accepts 200s and surfaces rejections", async () => {
-  const ok = await validateHubspotToken(
-    "good",
-    (async () => jsonResponse({ results: [] })) as unknown as typeof fetch,
-  );
-  assert.equal(ok.ok, true);
+test("a HubSpot key is checked by what it can read, whether or not HubSpot describes it, and every refusal says what to change", async () => {
+  const portal = (options = {}) => fakeHubspotFetch(northwindPortal(options));
+  // HubSpot documents introspection for private apps only: a service key has to pass without it.
+  const undescribed = (inner: typeof fetch) => ((input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).includes("/private-apps/") ? Promise.resolve(new Response("{}", { status: 404 })) : inner(input, init)) as typeof fetch;
+  const reason = async (key: string, fetchImpl: typeof fetch) => {
+    const checked = await checkHubspotKey(key, fetchImpl);
+    assert.equal(checked.ok, false);
+    return checked.ok ? "" : checked.reason;
+  };
+  const always = (status: number) => (async () => new Response("pat-secret", { status })) as unknown as typeof fetch;
 
-  const bad = await validateHubspotToken(
-    "bad",
-    (async () => new Response("expired", { status: 401 })) as unknown as typeof fetch,
-  );
-  assert.equal(bad.ok, false);
-  assert.match(bad.detail, /401/);
-});
+  for (const fetchImpl of [portal(), undescribed(portal())]) {
+    const checked = await checkHubspotKey("t", fetchImpl);
+    assert.ok(checked.ok && HUBSPOT_SYNC_SCOPES.every((scope) => checked.scopes.includes(scope)));
+  }
+  for (const fetchImpl of [portal({ forbidden: ["owners", "deals"] }), undescribed(portal({ forbidden: ["owners", "deals"] }))]) {
+    assert.match(await reason("t", fetchImpl), /missing crm\.objects\.owners\.read, crm\.objects\.deals\.read: choose Edit/);
+  }
+  assert.match(await reason("pat-secret", always(401)), /doesn't accept this key/);
+  // An outage says nothing about the key.
+  assert.match(await reason("pat-secret", always(503)), /didn't answer \(HTTP 503\).*Nothing was saved/);
+  assert.match(await reason("pat-secret", (async () => { throw new Error("offline"); }) as unknown as typeof fetch), /couldn't reach HubSpot/);
+  for (const status of [401, 403, 503]) assert.doesNotMatch(await reason("pat-secret", always(status)), /pat-secret/);
 
-test("hubspotTokenScopes reads the granted scopes and missingHubspotScopes names every gap at once", async () => {
-  const full = await hubspotTokenScopes("t", fakeHubspotFetch(northwindPortal()));
-  assert.deepEqual(full, HUBSPOT_SYNC_SCOPES);
-  assert.equal(missingHubspotScopes(full!), null);
-
-  const partial = await hubspotTokenScopes("t", fakeHubspotFetch(northwindPortal({ forbidden: ["owners", "deals"] })));
-  const message = missingHubspotScopes([...partial!, "crm.objects.users.read"]);
-  assert.match(message!, /crm\.objects\.owners\.read/);
-  assert.match(message!, /crm\.objects\.deals\.read/);
-  assert.match(message!, /users/);
-  assert.doesNotMatch(missingHubspotScopes(["crm.objects.companies.read", "crm.objects.contacts.read", "crm.objects.deals.read"])!, /users/);
-
-  // HubSpot won't describe an OAuth or unknown token: unknown, not refused.
-  assert.equal(await hubspotTokenScopes("t", (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch), null);
-  assert.equal(await hubspotTokenScopes("t", (async () => { throw new Error("offline"); }) as unknown as typeof fetch), null);
+  const unasked = (async () => assert.fail("a hidden key is refused before HubSpot is asked")) as unknown as typeof fetch;
+  assert.match(await reason("pat-na1-••••••", unasked), /hidden form/);
+  assert.match(missingHubspotScopes(["crm.objects.users.read"])!, /users/);
+  assert.doesNotMatch(missingHubspotScopes([])!, /users/);
 });
 
 test("validateClayApiKey uses the non-spending /me endpoint and never leaks rejection bodies", async () => {

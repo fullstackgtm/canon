@@ -31,11 +31,10 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
     },
   });
 
-  await canon.twins.injectFault({ service: "hubspot", path: "/account-info/v3/details", status: 401, remaining: 1 });
-  await assert.rejects(canon.hubspot.connectWithToken("twin:invalid"), /rejected this token/);
+  await canon.twins.injectFault({ service: "hubspot", path: "/crm/v3/owners", status: 401, remaining: 1 });
+  await assert.rejects(canon.hubspot.connectWithToken("twin:invalid"), /doesn't accept this key/);
   await canon.twins.injectFault({
-    service: "hubspot", path: "/oauth/v2/private-apps/get/access-token-info", status: 200, remaining: 1,
-    body: { scopes: ["crm.objects.contacts.read", "crm.objects.companies.read", "crm.objects.deals.read"] },
+    service: "hubspot", path: "/crm/v3/owners", status: 403, remaining: 1,
   });
   await assert.rejects(canon.hubspot.connectWithToken("twin:limited"), /missing crm.objects.owners.read/);
 

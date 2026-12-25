@@ -100,7 +100,7 @@ function personOf(raw: unknown): GranolaPerson | null {
 }
 
 /** A speaker name that reads back as one line's speaker (engine/src/calls.ts parseTranscript): no colon or brackets, at most 60 characters. */
-const speakerLabel = (name: string) => name.replace(/[:[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim() || "Them";
+export const speakerLabel = (name: string) => name.replace(/[:[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim() || "Them";
 
 /** A note from GET /v1/notes/{id}, or null without the id Granola always sends. */
 export function meetingOf(raw: unknown): GranolaMeeting | null {

@@ -25,7 +25,7 @@ import { isOurSide, planSuggestions, teamOf } from "./lib/calls/suggestions";
 import { decideEvent, MERGE_WINDOW_MS, meetingValuesOf, type CalendarAttendee, type CalendarEvent, type EventDecision } from "./lib/calendar/events";
 import { calendarReadV, openRead, type CalendarReadRef } from "./lib/calendar/feeds";
 import { calendarStart } from "./lib/calendar/follow";
-import { calendarMeetingFor, granolaMeetingFor } from "./lib/calendar/links";
+import { calendarMeetingFor, recordedMeetingFor } from "./lib/calendar/links";
 import { isPlannedUid } from "./lib/calendar/uid";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
@@ -156,7 +156,8 @@ export const logEvent = internalMutation({
     const access = await accessFor(ctx, user);
     const deal = pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies));
     const targets = [...args.contactIds, ...accountIds, ...(deal ? [deal.streamId] : [])];
-    const known = await granolaMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds)
+    const recorded = await recordedMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds);
+    const known = recorded?.meetingStreamId
       ?? await calendarMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds, true)
       ?? await loggedBefore(ctx, args.orgId, args.near ?? []);
     let streamId = known;
@@ -170,6 +171,13 @@ export const logEvent = internalMutation({
       });
       if (result.status === "invalid" || result.status === "conflict") return { status: "skipped", meetingStreamId: null };
       streamId = result.streamId;
+    } else if (recorded?.untimed) {
+      // The call was brought in with its day alone: the calendar says when it was.
+      const timed = await saveAsCaller(ctx, user, "meeting", { op: "update", streamId, values: { startAt: event.startAt, ...(event.endAt !== null && event.endAt > event.startAt ? { endAt: event.endAt } : {}) } });
+      const call = await ctx.db.get(recorded.callId);
+      if (call && timed.status !== "invalid" && timed.status !== "conflict") {
+        await ctx.db.patch(call._id, { callDate: new Date(event.startAt).toISOString(), sourceMetadata: { ...call.sourceMetadata, dayStart: undefined } });
+      }
     }
     await attachTargets(ctx, user, streamId, targets);
     await ctx.db.insert("calendarEventLinks", {

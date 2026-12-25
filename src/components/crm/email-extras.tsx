@@ -87,10 +87,10 @@ export function UnconfirmedEmails({ dealId, onAgain }: { dealId: string; onAgain
   return (
     <ul className="divide-y divide-border border border-border" aria-label="Did these go out?" data-testid="deal-email-unconfirmed">
       {waiting.map((send) => {
-        const settle = (went: boolean) => void run((client) => client.mutation(api.dealEmails.settle, { sendId: send.sendId, went }), ({ draft }) => {
+        const settle = (went: boolean) => void run((client) => client.mutation(api.dealEmails.settle, { sendId: send.sendId, went }), ({ draft, went: did }) => {
           announceDealEmail(session);
           if (draft) onAgain(draft);
-          else if (!went) void viewerToast(session).success("It did go: your mailbox has it. Nothing to send again.");
+          else if (!went && did) void viewerToast(session).success("It did go: your mailbox has it. Nothing to send again.");
         });
         return (
           <li key={send.sendId} className="space-y-2 p-3 text-sm">
@@ -98,7 +98,7 @@ export function UnconfirmedEmails({ dealId, onAgain }: { dealId: string; onAgain
             {(send.cc.length > 0 || send.files.length > 0) && <p className="break-words text-xs text-muted-foreground">{[send.cc.length && `In copy: ${send.cc.join(", ")}`, send.files.length && `With ${send.files.join(", ")}`].filter(Boolean).join(" · ")}</p>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className={btn} disabled={busy} onClick={() => settle(true)}>It went</button>
-              <button type="button" className={btn} disabled={busy} onClick={() => settle(false)}>It didn’t, write it again</button>
+              <button type="button" className={btn} disabled={busy} onClick={() => settle(false)}>{send.invitation ? "It didn’t" : "It didn’t, write it again"}</button>
             </div>
           </li>
         );

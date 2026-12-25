@@ -49,6 +49,54 @@ Canon deletes your stored connection. Calls in progress can finish. Saved
 work and backups remain. Revoke credentials separately at the provider.
 To remove a deal chat you own, use **Delete chat and messages**.
 
+## Bring in the CRM you use now
+
+If your team works in HubSpot or Salesforce, start here instead of typing
+records in. Canon reads your companies, people and deals, and **Home** shows
+who to call first. The sync only reads. It needs no app from Canon, no keys in
+`.env.integrations` and no public address for your install.
+
+### HubSpot
+
+You need a HubSpot **service key**. A HubSpot super admin can make one, or
+someone with the **Developer tools access** permission.
+
+1. In HubSpot, open **Development → Keys → Service keys**. Select **Create
+   service key** and name it `Canon`.
+2. Select **Add new scope** and tick these four. Canon needs all of them.
+   - `crm.objects.owners.read`
+   - `crm.objects.companies.read`
+   - `crm.objects.contacts.read`
+   - `crm.objects.deals.read`
+3. The rest are optional. `sales-email-read` adds the emails logged on your
+   records. `files.read` adds the names and links of files attached to notes,
+   and `files.ui_hidden.read` covers those hidden from HubSpot's file manager.
+4. Select **Update**, then **Create**. Open the key, select **Show**, then
+   **Copy**.
+5. In Canon, open **Integrations → HubSpot**, paste the key and select
+   **Connect**.
+
+Canon reads one record of each kind to check the key. If something is
+missing, it says what to change and saves nothing.
+
+HubSpot [stopped offering new private apps](https://developers.hubspot.com/changelog/legacy-private-app-creation-sunset)
+in October 2026. The access token of one you already have still works here. If
+HubSpot's menus have changed, follow its [guide to service keys](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys).
+A key you set to rotate stops working when the old one expires. Paste the new
+one on the same page.
+
+### Salesforce
+
+Canon signs in with an app that a Salesforce admin makes in your own org.
+**Integrations → Salesforce** lists the steps and asks for your My Domain URL,
+the app's consumer key and its consumer secret.
+
+### After you connect
+
+The first sync starts by itself. The page shows what came in and what was
+left out, with a link to who to call first. If Canon restarts during a sync,
+it begins again or carries on by itself, without making second copies.
+
 ## Link your own mailbox
 
 Each person can link the mailbox they already use, send to people from it and
@@ -145,6 +193,7 @@ values with literal dollar signs. Keep both files private and out of Git.
 | treg data ([or save a key in the app](#turn-on-search-for-companies-and-buyers)) | `TREG_TOKEN` |
 | Outlook and LinkedIn, and Gmail by Google sign-in | `UNIPILE_API_KEY`, `UNIPILE_DSN` |
 | Telnyx dialer | `TELNYX_API_KEY`, `TELNYX_CONNECTION_ID` |
+| HubSpot sign-in ([or paste a key in the app](#hubspot)) | `HUBSPOT_CLIENT_ID`, `HUBSPOT_CLIENT_SECRET` |
 | Salesforce sign-in | `SALESFORCE_CLIENT_ID` |
 | Postmark email | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM_ADDRESS` |
 | Email logging by BCC | `EMAIL_LOG_DOMAIN`, `EMAIL_LOG_SECRET` |
@@ -174,7 +223,7 @@ vendors. It cannot see keys generated inside Docker. Outside Compose, run
 - Paid treg calls, such as finding an email or a phone number, require
   `TREG_PAID_CALLS=on`. In **Settings → Data providers**,
   a workspace can supply a Deepline key for email lookups billed by Deepline.
-- In **Integrations**, a workspace can supply a HubSpot private-app token,
+- In **Integrations**, a workspace can supply a HubSpot service key,
   a Stripe restricted key, or its Salesforce External Client App's My Domain
   URL, consumer key, and secret. The separate Salesforce sign-in option
   supports PKCE with or without `SALESFORCE_CLIENT_SECRET`.

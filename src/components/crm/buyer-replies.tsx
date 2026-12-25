@@ -24,6 +24,7 @@ import { ConfirmStop, DoNotContact } from "./do-not-contact";
 import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
+import { OfferedTimes } from "./offer-times";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 import { ANSWER_HASH } from "./write-to";
 
@@ -110,6 +111,7 @@ export function ReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row
           <ConfirmStop person={who} seen={row.toldAt} onDone={() => void reload()} />
         </>}
         {also}
+        {!optedOut && <OfferedTimes to={{ person: who }} onBusy={onBusy} />}
         {!optedOut && <div className="flex flex-wrap items-start gap-2 pt-1">
           <Link className="view-action" href={recordHref("contact", row.contactId) + ANSWER_HASH}>Answer</Link>
           {deals.length > 0

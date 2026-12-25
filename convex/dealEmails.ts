@@ -26,7 +26,7 @@ const ANSWERS_READ = 10;
 
 export type AttachedFile = { id: Id<"emailFiles">; name: string; bytes: number };
 /** The caller's own email here that the mailbox never confirmed: only they can say whether it went. */
-export type UnconfirmedEmail = { sendId: Id<"emailSends">; contactId: string; to: string; subject: string; at: number; cc: string[]; files: string[] };
+export type UnconfirmedEmail = { sendId: Id<"emailSends">; contactId: string; to: string; subject: string; at: number; cc: string[]; files: string[]; /** It carries a meeting's invitation, which is sent again from the meeting. */ invitation: boolean };
 export type DealEmails = {
   log: LoggedObservation[];
   /** What came of the newest ones, by their key. `unread`: Canon has not read all mail that could answer it. */
@@ -92,7 +92,7 @@ export const unconfirmed = query({
     const unknown = await ctx.db.query("emailSends").withIndex("by_orgId_onDeal_dealId_state", (q) => q.eq("orgId", user.orgId).eq("onDeal.dealId", dealId).eq("state", "unknown")).take(EMAILS_READ);
     return Promise.all(unknown.flatMap(({ onDeal, ...s }) => (s.userId === user._id && onDeal ? [{ s, onDeal }] : [])).map(async ({ s, onDeal }) => {
       const files = await Promise.all(onDeal.files.map((id) => ctx.db.get(id)));
-      return { sendId: s._id, contactId: s.contactId, to: s.to, subject: s.subject, at: s.at, cc: s.cc ?? [], files: files.flatMap((f) => (f ? [f.name] : [])) };
+      return { sendId: s._id, contactId: s.contactId, to: s.to, subject: s.subject, at: s.at, cc: s.cc ?? [], files: files.flatMap((f) => (f ? [f.name] : [])), invitation: Boolean(s.invitation) };
     }));
   },
 });
@@ -196,17 +196,19 @@ export const openFile = action({
  */
 export const settle = mutation({
   args: { sendId: v.id("emailSends"), went: v.boolean() },
-  handler: async (ctx, { sendId, went }): Promise<{ draft: { contactId: string; subject: string; body: string; cc: string[]; files: AttachedFile[] } | null }> => {
+  handler: async (ctx, { sendId, went }): Promise<{ draft: { contactId: string; subject: string; body: string; cc: string[]; files: AttachedFile[] } | null; went: boolean }> => {
     const user = await requireUser(ctx);
     const send = await ctx.db.get(sendId);
-    if (!send || send.orgId !== user.orgId || send.userId !== user._id || !send.onDeal) throw new ConvexError("That email isn't yours to answer for.");
-    const { onDeal } = send;
-    if (send.state !== "unknown") return { draft: null };
-    if (await endSend(ctx, send, { is: went ? "went" : "denied", error: "The sender said it didn't go out.", body: onDeal.body })) return { draft: null };
+    if (!send || send.orgId !== user.orgId || send.userId !== user._id || !(send.onDeal || send.invitation)) throw new ConvexError("That email isn't yours to answer for.");
+    const { onDeal, invitation } = send;
+    if (send.state !== "unknown") return { draft: null, went: send.state === "sent" };
+    if (await endSend(ctx, send, { is: went ? "went" : "denied", error: "The sender said it didn't go out.", body: onDeal?.body ?? invitation?.body ?? "" })) return { draft: null, went: true };
+    // An invitation is made again from its meeting.
+    if (invitation || !onDeal) return { draft: null, went: false };
     const files = (await Promise.all(onDeal.files.map((id) => ctx.db.get(id)))).flatMap((f) => (f ? [{ id: f._id, name: f.name, bytes: f.bytes }] : []));
     // The box puts the signature under it again.
     const body = unsigned(onDeal.body, (await ctx.db.get(send.accountId))?.signature ?? null);
-    return { draft: { contactId: send.contactId, subject: send.subject, body, cc: send.cc ?? [], files } };
+    return { draft: { contactId: send.contactId, subject: send.subject, body, cc: send.cc ?? [], files }, went: false };
   },
 });
 

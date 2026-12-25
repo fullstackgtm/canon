@@ -48,6 +48,7 @@ const INTERNAL: Record<string, string> = {
   "convex/dealHistory.ts": "deals only",
   "convex/stageHistory.ts": "deals only",
   "convex/dealCommittee.ts": "whether a person on a deal is archived",
+  "convex/emailAccounts.ts": "a meeting's head version, as its invitation is sent",
   "convex/dealState.ts": "deals only",
   "convex/dealCopies.ts": "whether a person or an agent wrote a deal's links",
   "convex/deals.ts": "deals only",

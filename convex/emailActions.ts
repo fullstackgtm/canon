@@ -15,6 +15,9 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { comeBackOn, readReceived } from "./lib/email/replies";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { offerV, type OfferArgs } from "./lib/calendar/offerRows";
+import { offerProblem } from "./lib/calendar/offers";
+import { saysOnlyAccepted, type Invitation } from "./lib/calendar/invitations";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
@@ -118,6 +121,9 @@ const after = v.optional(v.id("emailSends"));
 /** The deal an email is written on (its stream), who is in copy and which of the caller's files go with it (convex/dealEmails.ts). */
 const deal = v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) }));
 
+/** The times the email offers, as its lines have them (lib/calendar/offers.ts). They are kept, so the one agreed is planned without typing it again. */
+const offer = v.optional(offerV);
+
 /** What the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
 function onDealOf(args: { deal?: Infer<typeof deal>; body: string }, to: string) {
   if (!args.deal) return {};
@@ -134,68 +140,85 @@ const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; 
 }));
 
 /**
+ * Send one checked email from one of the caller's linked mailboxes: every email a person sends from Canon goes this
+ * way, so each is claimed, held back and recorded by the same rules (emailAccounts.claimSend, finishSend).
+ */
+export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, mail: {
+  accountId: Id<"emailAccounts">; contactId: string; name: string | null; to: string; subject: string; body: string;
+  after?: Id<"emailSends">; deal?: Infer<typeof deal>; offer?: OfferArgs;
+  /** The meeting it tells of, and its calendar message as the mailbox that sends it writes it. */
+  invitation?: { version: number; of: Invitation; calendar: (organizer: string) => string };
+}): Promise<{ ok: true; threaded: boolean }> {
+  const { to, subject, invitation } = mail;
+  const body = mail.body.replace(/\r\n?/g, "\n").trim();
+  const { onDeal } = onDealOf({ deal: mail.deal, body }, to);
+  const offered = mail.offer ? { offer: mail.offer } : {};
+  const { sendId, account, replyTo, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
+    userId: caller.userId as Id<"users">,
+    orgId: caller.orgId as Id<"organizations">,
+    accountId: mail.accountId,
+    contactId: mail.contactId,
+    to,
+    subject,
+    body,
+    after: mail.after,
+    ...(onDeal ? { onDeal, access: caller.access } : {}),
+    ...(invitation ? { invitation: invitation.of, meetingVersion: invitation.version } : {}),
+  });
+  const calendar = invitation && { method: invitation.of.method, text: invitation.calendar(account.address) };
+  let providerId: string | null = null;
+  /** From here on, an answer Canon can't read may be to an email that went. */
+  let posted = false;
+  let threaded = false;
+  try {
+    const attached = await load(ctx, files);
+    if (account.unipileAccountId.startsWith("local-")) {
+      // The seeded stand-in: a local stack records the send and nothing leaves Canon.
+      if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
+      providerId = `local-${sendId}`;
+      threaded = replyTo !== null;
+    } else {
+      // A person's own mailbox is theirs to send from wherever Canon runs; a self-hosted install is often on localhost.
+      if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
+      const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
+      posted = true;
+      ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
+        to: { address: to, ...(mail.name ? { name: mail.name } : {}) },
+        subject,
+        html: bodyHtml(body),
+        idempotencyKey: `${sendId}${attempt}`,
+        replyTo,
+        cc: onDeal?.cc,
+        files: attached,
+        ...(calendar ? { calendar } : {}),
+      })));
+    }
+  } catch (cause) {
+    const refused = cause instanceof MailboxError ? cause.problem !== "unconfirmed" : !(cause instanceof UnipileError) && !posted || mailRefused(cause);
+    const error = cause instanceof ConvexError ? String(cause.data) : refused ? sendError(cause)
+      : "Your mailbox didn't confirm this email, so it may have gone out. Look in its Sent folder before you send it again.";
+    await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: false, error, body, ...offered, ...(refused ? {} : { unconfirmed: true }) });
+    throw new ConvexError(error);
+  }
+  await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: true, body, ...offered, ...(providerId ? { providerId } : {}) });
+  return { ok: true, threaded };
+}
+
+/**
  * Send one email to a contact from one of the caller's linked Gmail or Outlook accounts. The contact's address is read
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, offer },
   handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");
     const to = contact.email?.trim().toLowerCase() ?? null;
     const subject = args.subject.trim();
-    const problem = composeProblem({ to, subject, body: args.body });
+    const problem = composeProblem({ to, subject, body: args.body }) ?? (args.offer ? offerProblem(args.offer) : null);
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
-
-    const body = args.body.replace(/\r\n?/g, "\n").trim();
-    const { onDeal } = onDealOf({ ...args, body }, to);
-    const { sendId, account, replyTo, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
-      userId: caller.userId as Id<"users">,
-      orgId: caller.orgId as Id<"organizations">,
-      accountId: args.accountId,
-      contactId: args.contactId,
-      to,
-      subject,
-      body,
-      after: args.after,
-      ...(onDeal ? { onDeal, access: caller.access } : {}),
-    });
-    let providerId: string | null = null;
-    /** From here on, an answer Canon can't read may be to an email that went. */
-    let posted = false;
-    let threaded = false;
-    try {
-      const attached = await load(ctx, files);
-      if (account.unipileAccountId.startsWith("local-")) {
-        // The seeded stand-in: a local stack records the send and nothing leaves Canon.
-        if (!isLocalStack()) throw new ConvexError("A stand-in account can't send from a deployed site.");
-        providerId = `local-${sendId}`;
-        threaded = replyTo !== null;
-      } else {
-        // A person's own mailbox is theirs to send from wherever Canon runs; a self-hosted install is often on localhost.
-        if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
-        const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
-        posted = true;
-        ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
-          to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
-          subject,
-          html: bodyHtml(body),
-          idempotencyKey: `${sendId}${attempt}`,
-          replyTo,
-          cc: onDeal?.cc,
-          files: attached,
-        })));
-      }
-    } catch (cause) {
-      const refused = cause instanceof MailboxError ? cause.problem !== "unconfirmed" : !(cause instanceof UnipileError) && !posted || mailRefused(cause);
-      const error = cause instanceof ConvexError ? String(cause.data) : refused ? sendError(cause)
-        : "Your mailbox didn't confirm this email, so it may have gone out. Look in its Sent folder before you send it again.";
-      await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: false, error, body, ...(refused ? {} : { unconfirmed: true }) });
-      throw new ConvexError(error);
-    }
-    await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: true, body, ...(providerId ? { providerId } : {}) });
-    return { ok: true, threaded };
+    return deliver(ctx, caller, { ...args, name: contact.fullName ?? null, to, subject });
   },
 });
 
@@ -204,23 +227,26 @@ export const sendToContact = action({
  * sent and nothing goes on the timeline until they send it there (`sent` below).
  */
 export const draftToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, offer },
   handler: async (ctx, args): Promise<{ ok: true; address: string }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
     if (!contact) throw new ConvexError("Contact not found");
     const to = contact.email?.trim().toLowerCase() ?? null;
     const subject = args.subject.trim();
-    const problem = composeProblem({ to, subject, body: args.body });
+    const problem = composeProblem({ to, subject, body: args.body }) ?? (args.offer ? offerProblem(args.offer) : null);
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
     const { onDeal } = onDealOf(args, to);
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
       userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after,
       ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
+    const { offer } = args;
+    const kept = async () => { if (offer) await ctx.runMutation(internal.meetingOffers.keep, { contactId: args.contactId, body: args.body, ...(args.deal ? { dealId: args.deal.id } : {}), offer, draft: true }); };
     if (account.unipileAccountId.startsWith("local-")) {
       // The seeded stand-in: a local stack pretends the draft was saved and nothing leaves Canon.
       if (!isLocalStack()) throw new ConvexError("A stand-in account can't save drafts from a deployed site.");
+      await kept();
       return { ok: true, address: account.address };
     }
     if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
@@ -238,6 +264,7 @@ export const draftToContact = action({
     } catch (cause) {
       throw new ConvexError(cause instanceof ConvexError ? String(cause.data) : sendError(cause));
     }
+    await kept();
     return { ok: true, address: account.address };
   },
 });
@@ -274,13 +301,15 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
     await addressBounced(ctx, { ...inbox, access: owner.access }, { address, status: read.bounce.status, at, contactIds: rows.map((r) => r.id) });
   }
   if (rows.length !== 1) return false;
-  const cls = read.kind !== "reply" ? null
+  // Their calendar's own word that they accepted: it goes on the timeline, and unless they wrote something with it there is nothing to answer.
+  const accepted = read.kind === "reply" && await ctx.runMutation(internal.meetingInvitations.accepted, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, subject: args.subject }) && saysOnlyAccepted(read.body);
+  const cls = accepted || read.kind !== "reply" ? null
     : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
   const backOn = cls === "not_now" && read.kind === "reply" ? comeBackOn(read.body, args.at ?? Date.now()) : null;
   return ctx.runMutation(internal.emailAccounts.logReceived, {
     orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
     subject: args.subject, messageId: args.messageId, at,
-    reply: read.kind,
+    reply: read.kind, ...(accepted ? { accepted } : {}),
     ...(cls ? { class: cls } : {}), ...(backOn ? { backOn } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
     ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, bounced: address, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
     ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),

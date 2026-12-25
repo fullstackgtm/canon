@@ -50,6 +50,7 @@ const SAMPLE_ARGS: Record<string, Record<string, unknown>> = {
 
 
 const READ_ACTIONS = new Set([
+  "callImportActions:look",
   "accountHandovers:toStart",
   "dataHealth:read", "employmentChecks:forPerson", "employmentChecks:suggestions",
   "recordChanges:list",
@@ -61,7 +62,7 @@ const READ_ACTIONS = new Set([
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal", "dealEmails:forDealScoped", "dealEmails:openFile",
   "dealPlays:get", "dealPlays:list", "dealQuarter:outlook", "outreach:answers", "dealReview:list", "duplicates:list", "emailHistory:lastNote", "githubRecipes:repositories", "hygiene:auditWorkspace",
   "icpTree:counts", "icpWinners:read", "icps:rankingGaps", "icps:stats", "linkedinCadences:segments",
-  "marketSources:read", "meetings:about", "meetings:forHome", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
+  "marketSources:read", "calendarFeedActions:free", "meetingInvitations:look", "meetings:about", "meetings:forHome", "modules:pacing", "modules:previewInstall", "modules:readiness", "modules:records",
   "modules:stageHistory", "objects:groups", "objects:historyScoped", "objects:job", "objects:list",
   "objects:read", "objects:search", "objects:searchText", "piRuntime:watch", "modules:report", "recordMerges:preview",
   "records:get", "reportPacing:run", "reports:run", "researchAgents:answersScoped",
@@ -281,7 +282,8 @@ test("every grouped action calls its Convex function as the kind it is registere
     for (const action of options ?? []) {
       if (tool.name === "canon_research" && action === "start") continue; // Server route, covered by councilPublicBoundaries.
       const f = fakeConvex();
-      await tool.run(f.client, { action, args: tool.name === "canon_home" ? { today: "2026-12-25" } : {} });
+      const args = tool.name === "canon_home" ? { today: "2026-12-25" } : action === "offer_text" ? { times: [0], minutes: 30, zone: "UTC" } : {};
+      await tool.run(f.client, { action, args });
       for (const c of f.calls) {
         kinds.set(c.name, c.kind);
         if (tool.riskFor?.({ action }) === "read") assert.ok(c.kind === "query" || (c.kind === "action" && READ_ACTIONS.has(c.name)), `${tool.name}.${action}: ${c.name}`);

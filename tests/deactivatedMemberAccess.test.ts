@@ -20,7 +20,10 @@ const FILES = [
 ] as const;
 /** Calls a fake reaches only after the token authenticated. */
 class Reached extends Error {}
-const M = loadConvex(FILES, {}, { fetch: async () => { throw new Reached("fetch"); } });
+const M = loadConvex(FILES, {}, {
+  // The key check on connect treats a fetch that fails as HubSpot not answering, so there HubSpot answers.
+  fetch: async (url: unknown) => { if (String(url).startsWith("https://api.hubapi.com/")) return Response.json({}); throw new Reached("fetch"); },
+});
 
 const T = { boAcme: "fsgtm_bo_acme", boBeta: "fsgtm_bo_beta", ada: "fsgtm_ada_acme" };
 

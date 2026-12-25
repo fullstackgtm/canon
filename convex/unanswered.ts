@@ -3,6 +3,7 @@
  * (lib/unanswered.ts), and the record of one sent outside Canon: from the caller's own mail program, or by themselves on
  * LinkedIn. It needs no AI plan and no linked account, and sends nothing.
  */
+import { offerV } from "./lib/calendar/offerRows";
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -312,7 +313,7 @@ export const saveAnswered = internalMutation({
  */
 export const recordSent = action({
   /** `deal`: the deal it was written on, who was in copy, and the files the caller says they attached there. */
-  args: { contactId: v.string(), /** `linkedin`: a message, or an invitation's note, to the profile on their record. It has no address, subject or deal. */ channel: v.optional(v.union(v.literal("email"), v.literal("linkedin"))), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.optional(v.string()), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })) },
+  args: { contactId: v.string(), /** `linkedin`: a message, or an invitation's note, to the profile on their record. It has no address, subject or deal. */ channel: v.optional(v.union(v.literal("email"), v.literal("linkedin"))), /** The address it was written to, should the person's have changed since. */ to: v.optional(v.string()), subject: v.optional(v.string()), body: v.string(), deal: v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.id("emailFiles"))) })), offer: v.optional(offerV) },
   handler: async (ctx, args): Promise<{ ok: true }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -335,6 +336,7 @@ export const recordSent = action({
     await ctx.runMutation(internal.unanswered.saveSent, {
       contactId: args.contactId, to, subject, body, ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: args.deal.files ?? [] }, access: caller.access } : {}),
     });
+    if (args.offer) await ctx.runMutation(internal.meetingOffers.keep, { contactId: args.contactId, body, ...(args.deal ? { dealId: args.deal.id } : {}), offer: args.offer });
     return { ok: true };
   },
 });

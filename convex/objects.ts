@@ -32,7 +32,8 @@ import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type Autom
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, rowRefusal, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
-import type { TextHit } from "./lib/objects/textSearch";
+import { compileTextSearch, mergeTextHits, type TextHit } from "./lib/objects/textSearch";
+import { saidInCalls } from "./lib/calls/transcriptSearch";
 import { isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, groupsFromCurrencyLeaves, countOnlyGroups, type GroupsResponse } from "./lib/objects/views";
@@ -2750,8 +2751,10 @@ export const searchText = action({
   args: { q: v.string(), limit: v.optional(v.number()), objects: v.optional(v.array(v.string())) },
   handler: async (ctx, args): Promise<{ hits: TextHit[]; available: boolean }> => {
     const caller = await requireCaller(ctx, { read: true });
-    const found = await asListError(() => callerClient(ctx, caller).searchText(caller.orgId, args));
-    return { hits: found?.hits ?? [], available: found !== null };
+    const client = callerClient(ctx, caller);
+    // What was said on a recorded call is kept beside its meeting, not in it.
+    const [found, said] = await asListError(() => Promise.all([client.searchText(caller.orgId, args), saidInCalls(ctx, client, caller, args)]));
+    return { hits: mergeTextHits(found?.hits ?? [], said, compileTextSearch(args)), available: found !== null };
   },
 });
 

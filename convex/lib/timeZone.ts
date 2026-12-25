@@ -41,3 +41,11 @@ export function localTime(nowMs: number, tz: string): { date: string; weekday: n
   };
 }
 
+
+/** A wall-clock time in an IANA zone, given as if it were UTC, as an instant. */
+export function wallIn(tz: string, wall: number): number {
+  const shown = (at: number) => { const t = localTime(at, tz); return Date.parse(`${t.date}T00:00:00Z`) + t.minute * 60_000 + (((at % 60_000) + 60_000) % 60_000); };
+  let at = wall;
+  for (let i = 0; i < 3; i++) at += wall - shown(at);
+  return at;
+}

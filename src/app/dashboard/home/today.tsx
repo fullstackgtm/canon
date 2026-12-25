@@ -174,7 +174,7 @@ export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefin
       </div>}
       {quiet && pages.tasks && moreTasks > 0 && <Link className={`mt-2 ${link}`} href={pages.tasks}>{moreTasks} older {moreTasks === 1 ? "follow-up is" : "follow-ups are"} still open <ArrowRight className="size-3.5" /></Link>}
     </section>
-    <NextMeetings meetings={stage > 0 ? meetings.lists.later : []} say={meetings.say} />
+    <NextMeetings meetings={stage > 0 ? meetings.lists.later : []} untold={stage > 0 ? meetings.untold : []} say={meetings.say} />
   </>;
 }
 

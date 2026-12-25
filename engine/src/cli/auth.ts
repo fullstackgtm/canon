@@ -2,7 +2,7 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { DEFAULT_LOOPBACK_PORT, hubspotTokenScopes, missingHubspotScopes, openInBrowser, runHubspotLoopbackLogin, validateHubspotToken } from "../connectors/hubspotAuth.ts";
+import { checkHubspotKey, DEFAULT_LOOPBACK_PORT, openInBrowser, runHubspotLoopbackLogin } from "../connectors/hubspotAuth.ts";
 import { pollSalesforceDeviceLogin, startSalesforceDeviceLogin, validateSalesforceOrigin, validateSalesforceToken } from "../connectors/salesforceAuth.ts";
 import { activeProfile, credentialsPath, DEFAULT_PROFILE, deleteCredential, getCredential, storeCredential, type StoredCredential } from "../credentials.ts";
 import { activeWorkspaceProfile, readHealthTimeline, summarizeHealth } from "../health.ts";
@@ -467,15 +467,12 @@ export async function login(args: string[]) {
     return;
   }
 
-  const token = await readSecret("HubSpot private app token");
+  const token = await readSecret("HubSpot service key or private app token");
   if (!token) throw new Error("No token provided.");
   if (!args.includes("--no-validate")) {
-    const result = await validateHubspotToken(token);
-    if (!result.ok) throw new Error(result.detail);
-    const scopes = await hubspotTokenScopes(token);
-    const missing = scopes && missingHubspotScopes(scopes);
-    if (missing) throw new Error(missing);
-    console.log(result.detail);
+    const checked = await checkHubspotKey(token);
+    if (!checked.ok) throw new Error(checked.reason);
+    console.log("Token accepted by the HubSpot CRM API.");
   }
   storeCredential("hubspot", {
     kind: "private_app",

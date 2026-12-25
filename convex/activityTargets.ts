@@ -8,7 +8,7 @@
  * migrated or dropped. A new activity still fills the lookups with its first company, person and deal, which My
  * tasks, the dialer and the record service's lists read, and adds an edge for every target.
  */
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { accessFor, sightJudge } from "./permissions";
 import { visibleIds } from "./lib/scopedRecordClient";
@@ -80,17 +80,19 @@ export const logAdmitted = internalMutation({
 /** `log` with its companies and people admitted through the caller's scoped client: what the log form, the API and MCP call. */
 export const logScoped = action({
   args: logArgs,
-  handler: async (ctx, args): Promise<Awaited<ReturnType<typeof logAs>>> => {
-    const caller = await requireCaller(ctx);
-    const client = callerClient(ctx, caller);
-    const of = (object: "account" | "contact") => args.targets.filter((t) => t.object === object).map((t) => t.id);
-    const admitted = [
-      ...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact")),
-      ...await admitRegisterIds(client, caller.orgId, args.values),
-    ];
-    return ctx.runMutation(internal.activityTargets.logAdmitted, { ...args, admitted });
-  },
+  handler: async (ctx, args): Promise<Awaited<ReturnType<typeof logAs>>> => logFor(ctx, await requireCaller(ctx), args),
 });
+
+/** logScoped for a caller already resolved. */
+export async function logFor(ctx: ActionCtx, caller: Caller, args: ObjectType<typeof logArgs>): Promise<Awaited<ReturnType<typeof logAs>>> {
+  const client = callerClient(ctx, caller);
+  const of = (object: "account" | "contact") => args.targets.filter((t) => t.object === object).map((t) => t.id);
+  const admitted = [
+    ...await visibleIds(client, caller.orgId, "account", of("account")), ...await visibleIds(client, caller.orgId, "contact", of("contact")),
+    ...await admitRegisterIds(client, caller.orgId, args.values),
+  ];
+  return ctx.runMutation(internal.activityTargets.logAdmitted, { ...args, admitted });
+}
 
 type LogInput = { object: (typeof ACTIVITY_OBJECTS)[number]; values: Record<string, unknown>; targets: Array<{ object: string; id: string }> };
 

@@ -28,6 +28,7 @@ const KINDS: Array<{ value: Kind; label: string; one: string; many: string }> = 
   { value: "account", label: "Companies", one: "company", many: "companies" },
   { value: "deal", label: "Deals", one: "deal", many: "deals" },
   { value: "stage", label: "Stage changes", one: "stage change", many: "stage changes" },
+  { value: "update", label: "Changes", one: "change", many: "changes" },
 ];
 
 type Source = "email" | "linkedin" | "call" | "calendar" | "deal";
@@ -46,6 +47,16 @@ const PAGE = 40;
 const CREATE_CHUNK = 25;
 const DISMISS_CHUNK = 250;
 
+/** What an accept did: records added, fields changed, and the next step among them. */
+export type Accepted = { companies: number; people: number; deals: number; updated: number; nextStep: string | null };
+
+/** The one field a change is of (lib/calls/suggestions.ts planUpdates), as a person reads it. */
+function changeOf({ values }: Group["suggestions"][number]): { field: string; value: string } {
+  if (values.nextStep) return { field: "Next step", value: values.nextStep };
+  if (values.closeDate) return { field: "Close date", value: new Date(`${values.closeDate}T12:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" }) };
+  return { field: "Job title", value: values.title ?? "" };
+}
+
 type DealEdit = { name: string; amount: string; close: string };
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -61,7 +72,7 @@ function packed(g: Group, ids: string[]): string[][] {
     const key = s.kind === "deal" ? "~deal" : s.values.domain ?? `~${id}`;
     buckets.set(key, [...(buckets.get(key) ?? []), id]);
   }
-  const order = { account: 0, contact: 1, deal: 2, stage: 3 } as const;
+  const order = { update: 0, account: 1, contact: 2, deal: 3, stage: 4 } as const;
   const out: string[][] = [];
   for (const [, bucket] of [...buckets].sort(([a], [b]) => Number(a === "~deal") - Number(b === "~deal"))) {
     bucket.sort((a, b) => order[kindOf.get(a)!.kind] - order[kindOf.get(b)!.kind]);
@@ -79,12 +90,14 @@ const chunks = <T,>(items: T[], size: number) => Array.from({ length: Math.ceil(
  * summary bar that opens the list; nothing when there are none. Filter by source and kind, tick rows (or every row
  * the filter shows) and accept or dismiss them together. A page opens on its own kind: people on People, and so on.
  */
-export function CallSuggestions({ kind: initialKind, className, defaultOpen = false, onAccepted }: {
+export function CallSuggestions({ kind: initialKind, className, defaultOpen = false, callId, onAccepted }: {
   kind?: Kind; className?: string;
+  /** Only what this call says, all of it ticked: the person just brought it in and is looking at nothing else. */
+  callId?: string;
   /** The page is about these: the list starts open. */
   defaultOpen?: boolean;
   /** What an accept added, for the page to say what comes next. */
-  onAccepted?: (added: { companies: number; people: number; deals: number }) => void;
+  onAccepted?: (added: Accepted) => void;
 }) {
   const data = useQuery(api.callSuggestions.mine);
   const session = useViewerSession();
@@ -93,12 +106,13 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
   const [kind, setKind] = useState<Kind | "all">(initialKind ?? "all");
   const [source, setSource] = useState<Source | "all">("all");
   const [shown, setShown] = useState(PAGE);
-  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [chosen, setPicked] = useState<Set<string> | null>(null);
   const [websites, setWebsites] = useState<Record<string, string>>({});
   const [deals, setDeals] = useState<Record<string, DealEdit>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
-  const all = useMemo(() => data?.groups ?? [], [data]);
+  const all = useMemo(() => (data?.groups ?? []).filter((g) => !callId || g.callId === callId), [data, callId]);
+  const picked = useMemo(() => chosen ?? new Set<string>(callId ? all.flatMap((g) => g.suggestions.map((s) => s.id)) : []), [chosen, callId, all]);
   const canCreateDeals = data?.canCreateDeals ?? false;
   const groups = useMemo(() => all.flatMap((g) => {
     if (source !== "all" && sourceOf(g) !== source) return [];
@@ -132,13 +146,14 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
   const rows = groups.reduce((n, g) => n + g.suggestions.length, 0);
   const allPicked = onScreen.length > 0 && selected.length === onScreen.length;
 
-  const toggle = (id: string) => setPicked((p) => {
+  const pick = (change: (held: Set<string>) => Set<string>) => setPicked((held) => change(held ?? picked));
+  const toggle = (id: string) => pick((p) => {
     const next = new Set(p);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     return next;
   });
-  const toggleGroup = (suggestions: Group["suggestions"]) => setPicked((p) => {
+  const toggleGroup = (suggestions: Group["suggestions"]) => pick((p) => {
     const clear = suggestions.every((s) => p.has(s.id));
     const next = new Set(p);
     for (const { id } of suggestions) {
@@ -167,7 +182,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
     const want = new Set<string>(ids.filter((id) => !stageIds.has(id) && (canCreateDeals || !all.some((g) => g.suggestions.some((s) => s.id === id && s.kind === "deal")))));
     const work = all.map((g) => ({ g, ids: g.suggestions.filter((s) => want.has(s.id)).map((s) => s.id) })).filter((w) => w.ids.length);
     if (!work.length && !stageIds.size) return void toast.error("Only admins and managers create deals. Ask one to add it, or dismiss it.");
-    const totals = { companies: 0, people: 0, deals: 0 };
+    const totals = { companies: 0, people: 0, deals: 0, updated: 0 };
     let joined = 0;
     const skipped: string[] = [];
     function next(index: number): undefined {
@@ -188,11 +203,13 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
           const given = (deal && part.includes(deal.id) ? g.suggestions.map((s) => s.id) : part).filter((id) => websites[id]?.trim()).map((id) => ({ id: id as Id<"callSuggestions">, domain: websites[id]!.trim() }));
           const r = await client.action(api.callSuggestions.create, {
             ids: part as Id<"callSuggestions">[],
+            ...(callId ? { alone: true } : {}),
             ...(given.length ? { websites: given } : {}),
             ...(deal && part.includes(deal.id) ? { deal: { name: edit.name, closeDate: edit.close, ...(amount !== undefined ? { amount } : {}) } } : {}),
           });
           totals.companies += r.companies;
           totals.people += r.people;
+          totals.updated += r.updated;
           if (r.joined) joined++;
           else if (r.deal) totals.deals++;
           skipped.push(...r.skipped);
@@ -203,16 +220,18 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
       });
     }
     function finish() {
-      setPicked((p) => new Set([...p].filter((id) => !want.has(id) && !stageIds.has(id))));
+      pick((p) => new Set([...p].filter((id) => !want.has(id) && !stageIds.has(id))));
       const parts = [
         totals.companies && `${totals.companies} ${totals.companies === 1 ? "company" : "companies"}`,
         totals.people && `${totals.people} ${totals.people === 1 ? "person" : "people"}`,
         totals.deals && `${totals.deals} ${totals.deals === 1 ? "deal" : "deals"}`,
       ].filter(Boolean);
       if (moved.length) void toast.success(moved.length === 1 ? `Moved the deal to ${moved[0]}` : `Moved ${moved.length} deals to their new stage`);
-      if (work.length && (!failed.length || parts.length)) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
+      if (totals.updated) void toast.success(totals.updated === 1 ? "Saved one change" : `Saved ${totals.updated} changes`);
+      if (work.length && (parts.length || (!failed.length && !totals.updated))) void toast.success(parts.length ? `Added ${parts.join(", ")}` : "Already in the CRM: linked the conversations to them");
       if (joined) void toast.success(joined === 1 ? "One deal was open already: its people were added to it" : `${joined} deals were open already: their people were added to them`);
-      if (parts.length) onAccepted?.(totals);
+      const nextStep = work.flatMap(({ g, ids: done }) => g.suggestions.filter((s) => done.includes(s.id)).flatMap((s) => (s.values.nextStep ? [s.values.nextStep] : [])))[0];
+      if (parts.length || joined || totals.updated) onAccepted?.({ ...totals, nextStep: failed.length ? null : nextStep ?? null });
       if (skipped.length) void toast.error(`Not added: ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}. A person needs a company: give the company's website, find who they are, or dismiss.`);
       if (failed.length) void toast.error(`${failed.length} ${failed.length === 1 ? "conversation" : "conversations"} not added. ${failed[0]}`);
     }
@@ -242,7 +261,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
       }
     }, () => {
       setBusy(null);
-      setPicked((p) => new Set([...p].filter((id) => !ids.includes(id))));
+      pick((p) => new Set([...p].filter((id) => !ids.includes(id))));
       void toast.success(`Dismissed ${ids.length} ${ids.length === 1 ? "suggestion" : "suggestions"}`);
     }, failedRequest);
   }
@@ -257,14 +276,14 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
   const summary = KINDS.map((k) => ({ ...k, n: count(k.value) })).filter((k) => k.n).map((k) => `${k.n} ${k.n === 1 ? k.one : k.many}`).join(", ");
   return (
     <section className={cn("border border-border bg-card", className)} data-testid="call-suggestions">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+      {!callId && <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
         className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-muted/50">
         <span><span className="font-semibold">{dealCount ? "CRM suggestions" : "From your conversations"}</span> <span className="text-muted-foreground">· {summary} from {sources}</span></span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground">{open ? "Hide" : "Review"} {open ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}</span>
-      </button>
-      {open && (
-        <div className="border-t border-border">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2" data-testid="call-suggestions-filters">
+      </button>}
+      {(open || callId) && (
+        <div className={cn(!callId && "border-t border-border")}>
+          {!callId && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2" data-testid="call-suggestions-filters">
             <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Source">
               <button type="button" className={chip(source === "all")} aria-pressed={source === "all"} onClick={() => { setSource("all"); setShown(PAGE); }}>All sources · {total}</button>
               {SOURCES.map((src) => bySource(src.value) > 0 && (
@@ -277,11 +296,11 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
                 <button key={k.value} type="button" className={chip(kind === k.value)} aria-pressed={kind === k.value} onClick={() => { setKind(k.value); setShown(PAGE); }}>{k.label} · {count(k.value)}</button>
               ))}
             </div>
-          </div>
+          </div>}
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-4 py-2 text-sm" data-testid="call-suggestions-bulk">
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={allPicked} disabled={Boolean(busy) || !onScreen.length} aria-label="Select all in this filter"
-                onChange={() => setPicked((p) => (allPicked ? new Set([...p].filter((id) => !live.has(id))) : new Set([...p, ...onScreen])))} />
+                onChange={() => pick((p) => (allPicked ? new Set([...p].filter((id) => !live.has(id))) : new Set([...p, ...onScreen])))} />
               {selected.length ? `${selected.length} selected` : `Select all ${onScreen.length}`}
             </label>
             <span className="flex-1" />
@@ -300,7 +319,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
               toggleGroup={() => toggleGroup(displayed)}
               websites={websites} setWebsite={(id, d) => setWebsites((w) => ({ ...w, [id]: d }))}
               deal={dealEdit(g)} setDeal={(d) => setDeals((all) => ({ ...all, [g.key]: d }))}
-              onFound={(id) => setPicked((p) => new Set(p).add(id))} />
+              onFound={(id) => pick((p) => new Set(p).add(id))} />
           )) : <p className="px-4 py-3 text-sm text-muted-foreground">Nothing in this filter.</p>}
           {rows > shown && (
             <button type="button" onClick={() => setShown((n) => n + PAGE)} className="w-full border-t border-border px-4 py-2 text-sm text-muted-foreground hover:bg-muted/50">
@@ -355,12 +374,15 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
             <input
               type="checkbox"
               className="mt-1"
-              aria-label={s.kind === "stage" ? `Select move to ${s.values.name ?? s.values.stage}` : `Select ${s.values.name ?? s.values.email ?? s.values.domain}`}
+              aria-label={s.kind === "stage" ? `Select move to ${s.values.name ?? s.values.stage}` : s.kind === "update" ? `Select ${changeOf(s).field} of ${s.values.name}` : `Select ${s.values.name ?? s.values.email ?? s.values.domain}`}
               checked={picked.has(s.id)}
               disabled={busy}
               onChange={() => toggle(s.id)}
             />
             <div className="min-w-0 flex-1">
+              {s.kind === "update" && (
+                <p className="break-words"><span className="text-muted-foreground">{changeOf(s).field}{s.values.name && ` of ${s.values.name}`}</span> {changeOf(s).value}</p>
+              )}
               {s.kind === "account" && (
                 <div>
                   <p><span className="text-muted-foreground">Company</span> {s.values.name} {s.values.domain && <span className="text-muted-foreground">· {s.values.domain}</span>}</p>
@@ -384,14 +406,14 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                   <p>
                     <span className="text-muted-foreground">Person</span> {s.values.name}
                     {s.values.title && <>, {s.values.title}</>}
-                    {s.values.companyName && <> at {s.values.companyName} <span className="text-muted-foreground">({s.values.domain})</span></>}
+                    {s.values.companyName && <> at {s.values.companyName}{s.values.domain && <> <span className="text-muted-foreground">({s.values.domain})</span></>}</>}
                     {" "}<span className="text-muted-foreground">· {s.values.email ?? (group.source === "linkedin" ? "on LinkedIn" : "named in the conversation")}</span>
                     {safeHttpUrl(s.values.linkedinUrl) && <> · <SafeExternalLink href={s.values.linkedinUrl} className="underline underline-offset-2">LinkedIn</SafeExternalLink></>}
                   </p>
                   {!s.values.email && s.research?.status === "not_found" && (
                     <p className="mt-1 text-xs text-muted-foreground">Only the name the conversation used: public sources didn&apos;t confirm their full name. Check before adding.</p>
                   )}
-                  {!s.values.domain && !s.values.email && (
+                  {!s.values.domain && !s.values.email && !group.hasCompany && !(group.callId && s.values.companyName && group.suggestions.some((x) => x.kind === "account" && picked.has(x.id))) && (
                     <label className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       No company yet. Their company&apos;s website:
                       <input aria-label={`${s.values.name} company website`} placeholder="acme.com" value={websites[s.id] ?? ""} disabled={busy}
@@ -420,6 +442,7 @@ function MeetingSuggestions({ group, displayed, canCreateDeals, busy, picked, to
                     <input aria-label="Deal amount" inputMode="decimal" placeholder="Amount" value={deal.amount} onChange={(e) => setDeal({ ...deal, amount: e.target.value })} disabled={busy || !canCreateDeals} className="w-28 rounded border border-input bg-background px-2 py-1 text-sm" />
                     <input aria-label="Deal close date" type="date" value={deal.close} onChange={(e) => setDeal({ ...deal, close: e.target.value })} disabled={busy || !canCreateDeals} className="rounded border border-input bg-background px-2 py-1 text-sm" />
                   </div>
+                  {s.values.nextStep && <p className="mt-1 break-words"><span className="text-muted-foreground">Next step</span> {s.values.nextStep}</p>}
                   {s.values.amount !== undefined && <p className="mt-1 text-xs text-muted-foreground">Amount said in the conversation: {formatCurrency(s.values.amount)}</p>}
                 </div>
               )}

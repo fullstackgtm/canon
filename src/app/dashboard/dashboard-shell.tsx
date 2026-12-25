@@ -32,6 +32,7 @@ import { OnboardingChecklist } from "@/components/shell/onboarding-checklist";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
 import { DevOrgSwitcher, OrgSwitcher } from "@/components/shell/org-switcher";
 import { useDueTaskCount } from "@/components/tasks/due-count";
+import { BringCallProvider } from "@/components/crm/bring-call";
 import { DealClosed } from "@/components/records/deal-closed";
 import { RecordInspection } from "@/components/records/record-inspection";
 import { WorkspaceTheme } from "@/components/shell/workspace-theme";
@@ -212,7 +213,7 @@ const viewerMode = CONVEX_AUTH ? "convex" : LOCAL_AUTH ? "local" : DEV_MODE ? "d
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   return (
     <ViewerGate mode={viewerMode}>
-      <CommandScope><RecordInspection><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider><DealClosed /></RecordInspection></CommandScope>
+      <CommandScope><RecordInspection><BringCallProvider><CustomizeProvider><Shell>{children}</Shell></CustomizeProvider></BringCallProvider><DealClosed /></RecordInspection></CommandScope>
     </ViewerGate>
   );
 }

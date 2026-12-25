@@ -39,6 +39,7 @@ import { CompanySystems } from "@/components/crm/company-systems";
 import { PeopleAcrossDeals } from "@/components/crm/people-across-deals";
 import { CallContact } from "@/components/crm/call-contact";
 import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
+import { OfferedTimes } from "@/components/crm/offer-times";
 import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
 import { ComposeEmail, LinkedinLead } from "@/components/crm/compose-email";
 import { ContactRules } from "@/components/crm/do-not-contact";
@@ -562,6 +563,8 @@ function ContactSections(p: Page) {
     {!p.deleted && <ContactRules person={{ id, name: row.title || "This person" }} onChange={() => void replies.reload()} />}
     {fields.some((f) => f.apiName === "email") && !emailOf(fields, row.values) && <LinkedinLead contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
     {!p.deleted && <BuyerReplies askedAbove replies={replies} heading="They replied" className="mb-6" />}
+    {/* A reply that waits has them in its row. */}
+    {!p.deleted && replies.ready && !replies.rows.length && <div className="mb-6 empty:hidden"><OfferedTimes to={{ person: { id, name: row.title || "This person" } }} /></div>}
     {!p.deleted && <EnquiryList enquiries={enquiries} heading="From your website form" className="mb-6" />}
     <PageSections object="contact" page={p.page} stage={null} renderers={renderers} />
   </>;

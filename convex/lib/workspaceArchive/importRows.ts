@@ -217,7 +217,7 @@ export const IMPORT_TABLES: Readonly<Record<string, ImportSpec>> = {
   sequenceLaunches: { kind: "rows", arrive: ARRIVALS.sequenceLaunches, module: { field: "moduleId" }, dependsOn: RECORDS },
   sequenceEnrollments: { kind: "rows", arrive: ARRIVALS.sequenceEnrollments, module: { field: "moduleId" }, dependsOn: RECORDS },
   // A send's history needs its mailbox, which never moves, so every row is left out and counted.
-  emailSends: { kind: "rows", prose: ["onDeal.body"], dependsOn: [...RECORDS, "emailFiles"] },
+  emailSends: { kind: "rows", prose: ["onDeal.body", "invitation.title", "invitation.location", "invitation.body"], dependsOn: [...RECORDS, "emailFiles"] },
 
   // Agents come before the history that names them (`agent:<id>` in a source ref); their routing waits for the audiences.
   agents: { kind: "rows", arrive: ARRIVALS.agents, defer: { fields: ["route"], after: "audiences" }, prose: ["label"], dependsOn: ["users"] },

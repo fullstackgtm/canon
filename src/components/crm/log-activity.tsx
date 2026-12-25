@@ -9,7 +9,7 @@ import { api } from "../../../convex/_generated/api";
 import { ACTIVITY_OBJECTS, type ActivityComposerKind, type ActivityObject } from "../../../convex/lib/activities";
 import { ACTIVITY_LABELS } from "../../../recipes/recordActivity";
 import { STANDARD_OBJECTS, type PicklistOption } from "../../../convex/lib/objects/registry";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { viewerToast } from "@/lib/viewer-toast";
 import { localDay, tomorrow } from "@/lib/my-tasks";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -19,6 +19,7 @@ import { useCommands } from "@/components/shell/command-palette";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { BringCall } from "./bring-call";
 import { CallFields, useCallLog } from "./call-form";
 import { CalendarPanel, MeetingFields, useMeetingPlan, useWhoAbout, type SavedMeeting } from "./meeting-plan";
 import { useStaysInCanon } from "./stays-in-canon";
@@ -75,6 +76,8 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
     due?: () => string;
     /** The words a new activity starts with; blank without it. */
     text?: string;
+    /** The kind that is open to begin with. */
+    start?: ActivityComposerKind;
     /** A button before the others, for what isn't an activity. */
     before?: ReactNode;
     /** Who a new activity is with, one of `contacts`, until the person picks someone else. */
@@ -92,11 +95,11 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
   const [contactId, setContactId] = useRecordDraft(`${prefix}-contact`, "");
   const call = useCallLog(`${prefix}:${targets[0]?.id ?? ""}`);
   // A call half written up when the page was left is open again on coming back.
-  const [kind, setKind] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-kind`, call.kept ? "call" : null);
+  const [kind, setKind] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-kind`, call.kept ? "call" : composer?.start ?? null);
   // The kind last folded: its button opens it again on the same draft.
   const [folded, setFolded] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-folded`, null);
-  const [text, setText] = useRecordDraft(`${prefix}-text`, "");
-  const [date, setDate] = useRecordDraft(`${prefix}-date`, "");
+  const [text, setText] = useRecordDraft(`${prefix}-text`, (composer?.start && composer.text) || "");
+  const [date, setDate] = useRecordDraft(`${prefix}-date`, (composer?.start && composer.due?.()) || "");
   const [calendar, setCalendar] = useRecordDraft<SavedMeeting | null>(`${prefix}-calendar`, null);
   const [next, setNext] = useState<SavedCall & { draftKey: string } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -195,11 +198,13 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
   return (
     <div className={composer ? "grid record-field-grid" : "mb-3"}>
       {confirmDialog}
-      <div className={composer ? "flex flex-wrap record-field-grid" : "flex gap-1"} role={composer ? "group" : undefined} aria-label={composer ? "Log an activity" : undefined}>
+      <div className={composer ? "flex flex-wrap record-field-grid" : "flex flex-wrap gap-1"} role={composer ? "group" : undefined} aria-label={composer ? "Log an activity" : undefined}>
         {composer?.before}
         {!next && controls.map(({ kind, label }) => composer
           ? <button key={kind} type="button" aria-pressed={active === kind} className={cn(btn, active === kind && "bg-muted")} disabled={saving || !enabled(kind)} onClick={() => void open(kind)}>{label}</button>
           : <Button key={kind} type="button" size="xs" variant={active === kind ? "secondary" : "outline"} disabled={saving} onClick={() => void open(kind)}>{label}</Button>)}
+        {/* Beside Log call: the same call, when its words are at hand. */}
+        {!next && source && controls.some((control) => control.kind === "call") && <BringCall about={source} className={composer ? btn : buttonVariants({ size: "xs", variant: "outline" })} />}
       </div>
       {active === "email" && composer?.email}
       {active && active !== "email" && (

@@ -16,6 +16,7 @@ import { sourceMatches } from "./lib/deals/gaps";
 import { mayReadText } from "./lib/conversations/intake";
 import { readableThread } from "./lib/conversations/store";
 import { isOurSide, teamOf } from "./lib/calls/suggestions";
+import { readableOnPlanOf } from "./lib/calls/broughtIn";
 
 export const dealConversations = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), dealIds: v.array(v.string()), domains: v.record(v.string(), v.string()), fields: v.array(v.string()), limit: v.number() },
@@ -36,7 +37,7 @@ export const dealConversations = internalQuery({
       if (!deal || deal.orgId !== a.orgId || deal.archivedAt !== undefined || !dealVisible(access, deal)) continue;
       const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", a.orgId).eq("projectionId", deal._id)).first();
       const people = stream ? await membersOf(ctx, a.orgId, deal, stream._id) : [];
-      const inventory = await sourceInventoryOf(ctx, { orgId: a.orgId, userId: deal.primaryRepId ?? a.userId, dealId: deal._id });
+      const inventory = await sourceInventoryOf(ctx, { orgId: a.orgId, userId: deal.primaryRepId ?? a.userId, dealId: deal._id, planOf: a.userId });
       const matched = inventory.sources.filter((s) => s.kind !== "call" && sourceMatches({ name: deal.name, contactIds: people.map((p) => p.contactId), companyDomain: a.domains[raw] ?? null }, s));
       if (out.length + matched.length > a.limit) throw new ConvexError("Too many deal conversations; read fewer deals or raise the limit.");
       for (const s of matched) {
@@ -107,11 +108,11 @@ const SIDE = { rep: "Rep", customer: "Customer", unknown: "Speaker" } as const;
 
 /** One recording's transcript, a line per turn ("Customer (Sam Lee): ..."), and its insights. */
 export const recordingContent = internalQuery({
-  args: { orgId: v.id("organizations"), id: v.string() },
+  args: { orgId: v.id("organizations"), id: v.string(), /** Whoever reads it: what they do with it may run on their AI plan. Null as Canon. */ userId: v.union(v.string(), v.null()) },
   handler: async (ctx, a): Promise<{ transcript: string | null; insights: Array<{ type: string; text: string; evidence: string }> } | { over: true } | null> => {
     const id = ctx.db.normalizeId("callRecordings", a.id);
     const r = id ? await ctx.db.get(id) : null;
-    if (!r || r.orgId !== a.orgId) return null;
+    if (!r || r.orgId !== a.orgId || !readableOnPlanOf(r, a.userId)) return null;
     const segments = await ctx.db.query("callTranscriptSegments").withIndex("by_callId_segmentIndex", (q) => q.eq("callId", r._id as Id<"callRecordings">)).take(SEGMENTS_MAX + 1);
     const transcript = segments.length && segments.length <= SEGMENTS_MAX
       ? segments.map((s) => `${SIDE[s.speakerRole]}${s.speaker ? ` (${s.speaker})` : ""}: ${s.text}`).join("\n")

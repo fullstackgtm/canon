@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { offerLines } from "../convex/lib/calendar/offers.ts";
 import { bodyHtml, composeProblem } from "../convex/lib/email/compose.ts";
 import { signEmailState, verifyEmailState } from "../convex/lib/email/state.ts";
 import { signState } from "../convex/lib/linkedin/state.ts";
@@ -124,7 +125,7 @@ test("a confirmed send keeps its agent on the timeline even after the pairing is
 /** Ada's deal and mailbox; Bob, a rep who sees only his own deals; and a file each of them attached. */
 function dealMail() {
   const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
-  const M = loadConvex(["emailAccounts.ts", "dealEmails.ts", "observations.ts", "lib/email/canonSends.ts"], { "lib.ts": as });
+  const M = loadConvex(["emailAccounts.ts", "dealEmails.ts", "meetingOffers.ts", "observations.ts", "lib/email/canonSends.ts"], { "lib.ts": as });
   const user = (name: string, orgId = "o") => ({ _id: name, orgId, email: `${name}@acme.example`, name, role: "rep", isActive: true });
   const file = (id: string, extra: Record<string, unknown> = {}) => ({ _id: id, orgId: "o", userId: "ada", dealId: "stream", storageId: `bytes-${id}`, name: `${id}.pdf`, bytes: 10, at: 1, ...extra });
   const db = memoryDb({
@@ -216,4 +217,54 @@ test("a mailbox that tells Canon of an email it never confirmed settles it, to e
   assert.equal((await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId, went: false })).draft, null);
   await w.M["emailAccounts.ts"].heard.handler(w.ctx(), { sendId });
   assert.deepEqual([(await w.db.get(sendId))?.state, w.db.rows("observations").length], ["sent", 1]);
+});
+
+test("a meeting's invitation goes once: while its end is unknown nothing more about that meeting goes, and saying it went holds that number", async () => {
+  const w = dealMail(), accounts = w.M["emailAccounts.ts"];
+  const invite = (sequence: number, startAt = 1) => accounts.claimSend.handler(w.ctx(), { userId: "ada", orgId: "o", accountId: "mail", contactId: "buyer", to: "sam@buyer.example", subject: "Invitation", body: "See you then.",
+    invitation: { meetingId: "meeting", method: "REQUEST", sequence, title: "Sam and Ada", startAt, endAt: startAt + 1 } });
+  const first = await invite(1);
+  await assert.rejects(invite(1), /still going out/);
+  await accounts.finishSend.handler(w.ctx(), { sendId: first.sendId, ok: false, unconfirmed: true, body: "See you then." });
+  await assert.rejects(invite(2, 5), /never confirmed/);
+  // Said not to have gone, it is made again from its meeting; said to have gone, it is on the timeline and not sent again.
+  assert.deepEqual(JSON.parse(JSON.stringify(await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: first.sendId, went: false }))), { draft: null, went: false });
+  const second = await invite(1);
+  await accounts.finishSend.handler(w.ctx(), { sendId: second.sendId, ok: false, unconfirmed: true, body: "See you then." });
+  await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: second.sendId, went: true });
+  assert.deepEqual([w.db.rows("observations").length, (await w.db.get(second.sendId))?.state], [1, "sent"]);
+  await assert.rejects(invite(1), /already been told/);
+  // The meeting moved between reading it and sending: the ledger is the last word.
+  await assert.rejects(accounts.claimSend.handler(w.ctx(), { userId: "ada", orgId: "o", accountId: "mail", contactId: "buyer", to: "sam@buyer.example", subject: "Invitation", body: "Hi", meetingVersion: 1,
+    invitation: { meetingId: "elsewhere", method: "REQUEST", sequence: 1, title: "Sam and Ada", startAt: 1, endAt: 2 } }), /just changed/);
+  await invite(2, 5);
+});
+
+test("times offered stay the ones the buyer has until newer ones are known to have gone, and only one of them becomes a meeting", async () => {
+  const w = dealMail(), offers = w.M["meetingOffers.ts"], accounts = w.M["emailAccounts.ts"];
+  const [monday, tuesday, wednesday] = [4, 5, 6].map((d) => Date.UTC(2027, 0, d, 15));
+  const write = async (times: number[], ok: boolean) => {
+    const offer = { times, minutes: 30, zone: "UTC" }, body = offerLines(offer), { sendId } = await w.claim({ body });
+    await accounts.finishSend.handler(w.ctx(), { sendId, ok, ...(ok ? {} : { unconfirmed: true }), body, offer });
+    return sendId;
+  };
+  const open = async () => JSON.parse(JSON.stringify((await offers.open.handler(w.ctx(), { contactIds: ["buyer"] })).map((o: { times: number[]; unsure: boolean }) => [o.times, o.unsure])));
+  await write([monday, wednesday], true);
+  const lost = await write([tuesday], false);
+  assert.deepEqual((await open()).sort((a: unknown[], b: unknown[]) => Number(a[1]) - Number(b[1])), [[[monday, wednesday], false], [[tuesday], true]]);
+  await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: lost, went: false });
+  assert.deepEqual(await open(), [[[monday, wednesday], false]]);
+  const found = await write([tuesday, wednesday], false);
+  // A draft saved meanwhile takes nothing from the email that did go after all.
+  const offer = { times: [monday], minutes: 30, zone: "UTC" };
+  await offers.keep.handler(w.ctx(), { contactId: "buyer", offer, body: offerLines(offer), draft: true });
+  await w.M["dealEmails.ts"].settle.handler(w.ctx(), { sendId: found, went: true });
+  assert.deepEqual((await open()).filter((o: [number[], boolean]) => !o[1]), [[[tuesday, wednesday], false]]);
+  const next = { times: [tuesday, wednesday], minutes: 30, zone: "UTC" };
+  await offers.keep.handler(w.ctx(), { contactId: "buyer", offer: next, body: offerLines(next) });
+  assert.deepEqual(await open(), [[[tuesday, wednesday], false]]);
+  const [{ _id: offerId }] = w.db.rows("meetingOffers"), take = (startAt: number) => offers.take.handler(w.ctx(), { offerId, startAt });
+  await take(tuesday);
+  await take(tuesday);
+  await assert.rejects(take(wednesday), /already taken/);
 });

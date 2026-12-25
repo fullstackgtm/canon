@@ -26,10 +26,14 @@ import type { CalendarReadRef } from "./lib/calendar/feeds";
 import { follow, SERIES_MOVE_MS } from "./lib/calendar/follow";
 import { readCalendar, type CalendarRead, type ReadEvent } from "./lib/calendar/ics";
 import { calendarLink } from "./lib/calendar/link";
-import { ASK_DAYS } from "./lib/meetings";
+import { busyIn, freeTimes, OFFER_DAYS } from "./lib/calendar/free";
+import { OFFER_MINUTES, zoneOfCountry, zoneOfNumbers } from "./lib/calendar/offers";
+import { ASK_DAYS, meetingEnd, meetingState } from "./lib/meetings";
+import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
+import { validTimezone } from "./lib/timeZone";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 import { isTwinnedUrl, twinFetch } from "./lib/twins";
-import { callerClient, requireCaller } from "./records";
+import { callerClient, clientFor, requireCaller } from "./records";
 import { rowsById } from "./associations";
 
 const DAY = 86_400_000;
@@ -90,14 +94,14 @@ async function fetchCalendar(url: string): Promise<{ text: string } | { problem:
   }
 }
 
-/** The calendar behind `url`, its repeats expanded over the days Canon keeps. */
-async function openCalendar(url: string): Promise<{ read: CalendarRead; until: number } | { problem: Problem }> {
+/** The calendar behind `url`, its repeats expanded over the days Canon keeps, or over `window`. */
+async function openCalendar(url: string, window?: Parameters<typeof readCalendar>[1]): Promise<{ read: CalendarRead; until: number } | { problem: Problem }> {
   const got = await fetchCalendar(url);
   if ("problem" in got) return got;
   // Repeats are read a little past the window, so a series moved later is not taken for gone at its end.
   const now = Date.now(), until = now + FAR_DAYS * DAY;
   try {
-    const read = bounded(() => readCalendar(got.text, { from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: until }, (work) => bounded(work, RULE_MS)), READ_MS);
+    const read = bounded(() => readCalendar(got.text, window ?? { from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: until }, (work) => bounded(work, RULE_MS)), READ_MS);
     return read ? { read, until } : { problem: "not_calendar" };
   } catch {
     return { problem: "too_big" };
@@ -218,7 +222,7 @@ async function outsideOf(ctx: ActionCtx, { orgId, memberEmail }: Claimed) {
   return (event: ReadEvent) => event.attendees.filter((a) => !isOurSide(team, a.email));
 }
 
-const plain = ({ single: _, ...event }: ReadEvent) => event;
+const plain = ({ single: _, free: _free, ...event }: ReadEvent) => event;
 
 async function readNow(ctx: ActionCtx, calendarId: Id<"calendarFeeds">, report: boolean): Promise<CalendarReport | null> {
   const claimed = await ctx.runMutation(internal.calendarFeeds.claim, { calendarId });
@@ -268,6 +272,53 @@ export const check = action({
     const caller = await requireCaller(ctx);
     const feed = await ctx.runQuery(internal.calendarFeeds.current, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> });
     return feed && readNow(ctx, feed.id, true);
+  },
+});
+
+/** How far back an event may have begun and still fill the days times are offered on. */
+const LONG_AGO_DAYS = 800, LONG_REPEAT_DAYS = 62;
+
+export type FreeTimes = {
+  /** Where the buyer is, when all their numbers say so; else where their company is, which only suggests it. */
+  theirs: { zone: string } | null; company: { country: string; zone: string } | null;
+  /** `none`: no calendar is connected. `problem`: it is, and can't say when the person is free. Then there are no times. */
+  calendar: { state: "none" } | { state: "problem"; problem: string } | { state: "read"; readAt: number; times: number[] };
+};
+
+/**
+ * When the caller is free for a meeting with this person: read from their calendar's private link now, and from the
+ * meetings planned in Canon. Only the free times come back. What fills the others is not returned, stored or logged,
+ * and one part of the calendar that can't be read leaves no times at all (lib/calendar/free.ts).
+ */
+export const free = action({
+  args: { contactId: v.string(), minutes: v.number(), zone: v.string(), /** Where the buyer is, when the person says so; null: not known. */ theirZone: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { contactId, minutes, zone, theirZone }): Promise<FreeTimes> => {
+    const caller = await requireCaller(ctx, { read: true });
+    if (![zone, ...(theirZone ? [theirZone] : [])].every(validTimezone)) throw new ConvexError("That time zone isn't one Canon knows.");
+    if (!OFFER_MINUTES.includes(minutes)) throw new ConvexError(`A meeting lasts ${OFFER_MINUTES.join(", ")} minutes.`);
+    const who = { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users"> };
+    const client = callerClient(ctx, caller);
+    const person = (await rowsById(client, who.orgId, "contact", [contactId])).get(contactId);
+    if (!person) throw new ConvexError("Person not found");
+    const { phone, additionalPhones } = person.values;
+    const numbers = zoneOfNumbers([phone, ...(Array.isArray(additionalPhones) ? additionalPhones : [])].filter((p): p is string => typeof p === "string"));
+    const country = numbers || !person.accountId ? undefined : (await rowsById(client, who.orgId, "account", [person.accountId])).get(person.accountId)?.values.country;
+    const near = typeof country === "string" ? zoneOfCountry(country) : null;
+    const about = { theirs: numbers ? { zone: numbers } : null, company: near ? { country: country as string, zone: near } : null };
+    const theirs = theirZone === undefined ? numbers : theirZone;
+
+    const feed = await ctx.runQuery(internal.calendarFeeds.current, who);
+    if (!feed) return { ...about, calendar: { state: "none" } };
+    const now = Date.now(), to = now + (OFFER_DAYS + 2) * DAY;
+    const opened = await openCalendar(await decryptFromStorage(feed.link), { from: now - LONG_REPEAT_DAYS * DAY, to, far: to, since: now - LONG_AGO_DAYS * DAY, zone });
+    if ("problem" in opened) return { ...about, calendar: { state: "problem", problem: PROBLEM[opened.problem] } };
+    const busy = busyIn(opened.read, feed.memberEmail, zone);
+    if (!busy) return { ...about, calendar: { state: "problem", problem: "Canon could not read all of your calendar, so it can't tell when you are free." } };
+    // Their own meetings, read whole whatever fields their role hides: only the times left free are told.
+    const planned = await clientFor(ctx).listObjects(who.orgId, "meeting", { fields: ["startAt", "endAt", "outcome"], skipCount: true, limit: LIST_LIMIT_MAX, sort: { field: "startAt", dir: "asc" },
+      filter: [{ field: "ownerId", op: "eq", value: who.userId }, { field: "startAt", op: "gte", value: now - DAY }, { field: "startAt", op: "lte", value: to }] });
+    for (const m of planned.rows) if (["ahead", "now"].includes(meetingState(m, now))) busy.push({ from: m.values.startAt as number, to: meetingEnd(m.values.startAt as number, m.values.endAt) });
+    return { ...about, calendar: { state: "read", readAt: now, times: freeTimes({ busy, now, minutes, zone, ...(theirs ? { theirZone: theirs } : {}) }) } };
   },
 });
 

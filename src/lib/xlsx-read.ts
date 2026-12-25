@@ -51,7 +51,7 @@ const large = () => new XlsxError("large");
 type Entry = { method: number; crc: number; packed: number; size: number; at: number };
 
 /** The zip's directory. Sizes in it are claims: `unpack` holds each part to its own. */
-function directory(bytes: Uint8Array): Map<string, Entry> {
+export function directory(bytes: Uint8Array): Map<string, Entry> {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = bytes.length - 22;
   for (const last = Math.max(0, end - 65_535); end >= last && v.getUint32(end, true) !== 0x06054b50; end--);
@@ -79,7 +79,7 @@ function directory(bytes: Uint8Array): Map<string, Entry> {
 }
 
 /** One part as text, or null when the zip has none. Stops as soon as more comes out than `budget.left` or the part's stated size. */
-async function unpack(bytes: Uint8Array, zip: Map<string, Entry>, name: string, budget: { left: number }): Promise<string | null> {
+export async function unpack(bytes: Uint8Array, zip: Map<string, Entry>, name: string, budget: { left: number }): Promise<string | null> {
   const e = zip.get(name.toLowerCase());
   if (!e) return null;
   if (e.size > budget.left) throw large();
@@ -128,8 +128,8 @@ const attrsOf = (raw: string): Attrs => (name) => {
 };
 const yes = (v: string | undefined) => v === "1" || v === "true";
 
-/** Walk an XML part once, in order. Names come without their prefix. A part cut short, with an element left open, is damaged. A DOCTYPE, which no workbook has, is refused: nothing it declares is read. */
-function walk(xml: string, on: { open: (name: string, attrs: Attrs) => void; close?: (name: string) => void; text?: (text: string) => void }) {
+/** Walk an XML part once, in order. Names come without their prefix. A part cut short, with an element left open, is damaged. A DOCTYPE, which no Office file has, is refused: nothing it declares is read. */
+export function walk(xml: string, on: { open: (name: string, attrs: Attrs) => void; close?: (name: string) => void; text?: (text: string) => void }) {
   let i = 0;
   const inside: string[] = [];
   while (i < xml.length) {

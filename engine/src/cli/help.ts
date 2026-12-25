@@ -14,7 +14,7 @@ Usage:
   fullstackgtm login hubspot --hosted [--via <url>]
   fullstackgtm login salesforce --hosted [--via <url>]
   fullstackgtm login --via <hosted url>        pair with a team deployment (broker only)
-  fullstackgtm login hubspot --private-token [--no-validate]      advanced: paste private app token
+  fullstackgtm login hubspot --private-token [--no-validate]      advanced: paste a service key or private app token
   fullstackgtm login hubspot --oauth --client-id <id> [--port ${DEFAULT_LOOPBACK_PORT}] [--scopes a,b]  advanced: BYO HubSpot app
   fullstackgtm login salesforce --device --client-id <consumer key> [--login-url <url>]  advanced: BYO Connected App
   fullstackgtm login salesforce --instance-url <url> [--no-validate]  advanced: paste access token

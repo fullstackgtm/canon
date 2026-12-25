@@ -37,6 +37,8 @@ type StoredEmail = {
   message_id: string;
   in_reply_to?: string;
   headers: Array<{ name: string; value: string }>;
+  /** What each attached file holds, as text. */
+  attachments?: string[];
   idempotencyKey?: string;
 };
 
@@ -404,6 +406,7 @@ export class UnipileTwin {
         folders: ["SENT"],
         message_id: `<${id}@twin.example>`,
         headers: customHeaders,
+        ...(body.attachments ? { attachments: [body.attachments].flat().map(String) } : {}),
         ...(idemKey ? { idempotencyKey: idemKey } : {}),
       };
       this.emails.push(rec);

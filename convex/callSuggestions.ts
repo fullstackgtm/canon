@@ -9,7 +9,7 @@
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentMemberInOrg, getCurrentUser, requireUser } from "./lib";
 import { callerClient, clientFor, requireCaller } from "./records";
@@ -26,6 +26,7 @@ import { candidateDeals } from "./granola";
 import { conversationClosed } from "./conversations";
 import { calendarReadV, openRead, readSoon } from "./lib/calendar/feeds";
 import { pickDeal } from "./lib/calls/granola";
+import { callNotes, isBroughtIn } from "./lib/calls/broughtIn";
 import { nameFromDomain } from "./lib/calls/suggestions";
 import { companyDomainOf } from "./lib/calls/whoIs";
 import { modelSettings } from "./lib/recipes";
@@ -37,6 +38,8 @@ type ListedSuggestion = {
   research: Doc<"callSuggestions">["research"] | null; via: Doc<"callSuggestions">["via"] | null; existing: boolean; link: SuggestionLink | null;
 };
 type ListedGroup = {
+  /** A call someone brought in: whether the company it was with is known, which the people it names join. */
+  hasCompany?: boolean;
   key: string; callId: Id<"callRecordings"> | null; conversationId: Id<"conversations"> | null; dealStreamId: string | null; meetingUrl: string | null;
   source: "call" | "email" | "linkedin" | "deal" | "calendar" | null; title: string; at: number; suggestions: ListedSuggestion[];
 };
@@ -56,7 +59,7 @@ const DISMISS_MAX = 250;
  */
 const sourceOf = (s: Doc<"callSuggestions">) => (s.dealId ? `deal:${s.dealId}` : s.meetingStreamId ? `meeting:${s.meetingStreamId}` : s.calendarEvent ? `event:${s.calendarEvent.icalUid}` : s.callId ?? (s.counterpart ? `with:${s.counterpart}` : `conversation:${s.conversationId}`));
 
-const kind = v.union(v.literal("account"), v.literal("contact"), v.literal("deal"));
+const kind = v.union(v.literal("account"), v.literal("contact"), v.literal("deal"), v.literal("update"));
 const values = v.object({
   name: v.optional(v.string()), domain: v.optional(v.string()), email: v.optional(v.string()), title: v.optional(v.string()),
   amount: v.optional(v.number()), closeDate: v.optional(v.string()), nextStep: v.optional(v.string()),
@@ -86,7 +89,7 @@ export const record = internalMutation({
     calendarEvent: v.optional(v.object({ icalUid: v.string(), title: v.string(), startAt: v.number() })),
     /** The calendar read it comes from: a later one, or none after a disconnect, has the say. */
     calendarRead: v.optional(calendarReadV),
-    suggestions: v.array(v.object({ kind, key: v.string(), values, evidence: v.optional(v.string()), research: v.optional(research) })),
+    suggestions: v.array(v.object({ kind, key: v.string(), values, evidence: v.optional(v.string()), research: v.optional(research), matchId: v.optional(v.string()) })),
     /** Read from an inbox its owner may close; an email they logged themselves by BCC has none. */
     fromInbox: v.optional(v.literal(true)),
     reason: v.union(v.literal("suggested"), v.literal("not_our_meeting"), v.literal("no_one_else"), v.literal("all_known")),
@@ -101,6 +104,12 @@ export const record = internalMutation({
       if (!call || call.orgId !== args.orgId) return 0;
       const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
       await ctx.db.patch(call._id, { sourceMetadata: { ...metadata, suggestionCheck: { reason: args.reason, count: args.suggestions.length, at: Date.now() } } });
+      // Read again (they connected a plan since, or asked): what still waits from it is replaced by this read.
+      if (isBroughtIn(call)) {
+        for (const s of await ctx.db.query("callSuggestions").withIndex("by_callId", (q) => q.eq("callId", call._id)).take(200)) {
+          if (s.status === "pending" && !s.dealId) await ctx.db.delete(s._id);
+        }
+      }
     }
     const conversation = args.conversationId ? await ctx.db.get(args.conversationId) : null;
     // Erased ("Delete what was read"), or reading was turned off, while it was being read: suggest nothing from it.
@@ -166,12 +175,13 @@ export const mine = query({
       // The latest of the threads. One erased since ("Delete what was read") leaves its suggestions without a source.
       const threads = await Promise.all([...new Set(items.flatMap((s) => (s.conversationId ? [s.conversationId] : [])))].map((id) => ctx.db.get(id)));
       const conversation = threads.reduce((latest, c) => (c && (!latest || c.lastMessageAt > latest.lastMessageAt) ? c : latest), null);
-      const order = { account: 0, contact: 1, deal: 2, stage: 3 } as const;
+      const order = { update: 0, account: 1, contact: 2, deal: 3, stage: 4 } as const;
       return {
         key, callId: callId ?? null, conversationId: conversation ? conversation._id : null, dealStreamId: null,
         // The meeting in its notetaker (Granola's web link): Canon has no meeting page of its own.
         meetingUrl: call?.recordingUrl && /^https:\/\//.test(call.recordingUrl) ? call.recordingUrl : null,
         source: callId ? "call" as const : items[0]!.meetingStreamId || items[0]!.calendarEvent ? "calendar" as const : conversation?.channel ?? null,
+        ...(call && isBroughtIn(call) ? { hasCompany: ((call.sourceMetadata as { accountIds?: unknown[] }).accountIds ?? []).length === 1 } : {}),
         title: call?.title ?? items[0]!.calendarEvent?.title ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
         at: call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? items[0]!.calendarEvent?.startAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
         suggestions: items.sort((a, b) => order[a.kind] - order[b.kind]).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false,
@@ -196,6 +206,8 @@ export const forIdentify = internalQuery({
     const participants = Array.isArray(call?.participants) ? (call.participants as Array<Record<string, unknown>>) : [];
     const owner = participants.find((p) => p.role === "owner");
     return {
+      // A call someone brought in is searched for on their own plan alone.
+      broughtIn: call !== null && isBroughtIn(call),
       person: { email: s.values.email, name: s.values.name ?? null },
       meeting: {
         title: call?.title ?? "Meeting",
@@ -283,7 +295,7 @@ export const dismiss = mutation({
 
 /** The caller's pending suggestions among `ids` (others read as missing). */
 export const pendingOf = internalQuery({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), ids: v.array(v.id("callSuggestions")) },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), ids: v.array(v.id("callSuggestions")), alone: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const user = await currentMemberInOrg(ctx, args.orgId);
     if (!user || user._id !== args.userId) return [];
@@ -295,14 +307,15 @@ export const pendingOf = internalQuery({
       out.push(s);
     }
     // A deal needs its company and people: accepting a deal alone brings its conversation's pending ones along.
+    // A change to a record Canon has is never needed, and never made unless it was picked.
     const dealSources = new Set(out.filter((s) => s.kind === "deal").map(sourceOf));
-    if (dealSources.size) {
+    if (dealSources.size && !args.alone) {
       const have = new Set(out.map((s) => s._id));
       const pending = await ctx.db
         .query("callSuggestions")
         .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending"))
         .take(1000);
-      for (const s of pending) if (!s.dealId && s.kind !== "deal" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
+      for (const s of pending) if (!s.dealId && s.kind !== "deal" && s.kind !== "update" && !have.has(s._id) && dealSources.has(sourceOf(s)) && out.length < CREATE_MAX) out.push(s);
     }
     return out;
   },
@@ -341,7 +354,10 @@ export const finish = internalMutation({
       }
     }
     // A conversation's company or people got an open deal since it was suggested: they join that one, no second is made.
-    const fromConversation = args.deal ? Boolean((await ctx.db.get(args.deal.id))?.conversationId) : false;
+    // So does a call someone brought in: its company may only be known now.
+    const origin = args.deal ? await ctx.db.get(args.deal.id) : null;
+    const source = origin?.callId ? await ctx.db.get(origin.callId) : null;
+    const fromConversation = Boolean(origin?.conversationId) || (source !== null && isBroughtIn(source));
     const open = args.deal && fromConversation
       ? pickDeal(await candidateDeals(ctx, args.orgId, access, args.deal.contactIds, args.deal.companyId ? [{ id: args.deal.companyId, ...(args.deal.companyDomain ? { domain: args.deal.companyDomain } : {}) }] : []))
       : null;
@@ -390,7 +406,7 @@ export const finish = internalMutation({
 });
 
 /** `skipped`: people on personal email with no company on their meeting to add them to; their suggestions stay. */
-type Created = { companies: number; people: number; deal: string | null; /** The deal was open already: nothing new was made. */ joined: boolean; reused: number; skipped: string[] };
+type Created = { companies: number; people: number; /** Fields changed on records Canon has. */ updated: number; deal: string | null; /** The deal was open already: nothing new was made. */ joined: boolean; reused: number; skipped: string[] };
 
 /** The register's company with this domain and person with this email, as anyone sees them, and whether the caller does. */
 async function existing(ctx: ActionCtx, caller: { orgId: string; access: Parameters<typeof callerClient>[1]["access"] }, object: "account" | "contact", field: "domain" | "email", value: string) {
@@ -412,12 +428,14 @@ export const create = action({
     deal: v.optional(v.object({ name: v.optional(v.string()), amount: v.optional(v.number()), closeDate: v.optional(v.string()) })),
     /** Websites the reviewer gave for companies the meeting named but research could not identify, and for people with no company. */
     websites: v.optional(v.array(v.object({ id: v.id("callSuggestions"), domain: v.string() }))),
+    /** Only what was picked: the reviewer had the whole call's suggestions before them and left the others out. */
+    alone: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<Created> => {
     const caller = await requireCaller(ctx);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
-    const picked: Doc<"callSuggestions">[] = await ctx.runQuery(internal.callSuggestions.pendingOf, { orgId, userId, ids: args.ids });
+    const picked: Doc<"callSuggestions">[] = await ctx.runQuery(internal.callSuggestions.pendingOf, { orgId, userId, ids: args.ids, ...(args.alone ? { alone: true } : {}) });
     if (!picked.length) throw new ConvexError("Nothing to create: these suggestions are gone or already handled");
     if (picked.some((s) => s.kind === "stage")) throw new ConvexError("Accept a stage change on its own (stageSuggestions.accept)");
     if (new Set(picked.map(sourceOf)).size > 1) throw new ConvexError("Create one meeting's suggestions at a time");
@@ -430,6 +448,8 @@ export const create = action({
       ...(kinds.has("contact") ? [["contact", "create"] as ["contact", "create"]] : []),
       ...(kinds.has("deal") ? [["deal", "create"] as ["deal", "create"]] : []),
     ];
+    // What the call says of records Canon has is the person's own edit of each, held to everything an edit is.
+    const updates = picked.filter((s) => s.kind === "update");
     const refused = needs.find(([object, op]) => !may(caller.access, object, op));
     if (refused) throw new ConvexError(`Your role cannot ${refused[1]} ${refused[0]} records`);
     if (kinds.has("deal") && !can(caller, "deals.write")) throw new ConvexError("Only admins and managers can create deals; leave the deal unticked");
@@ -457,6 +477,16 @@ export const create = action({
 
     const client = clientFor(ctx);
     const created: Array<{ id: Id<"callSuggestions">; recordId: string }> = [];
+    for (const { _id, matchId, values: { nextStep, closeDate, title } } of updates) {
+      const object = title !== undefined ? "contact" : "deal";
+      const change = Object.fromEntries(Object.entries({ nextStep, closeDate, title }).filter(([, x]) => x !== undefined)) as Record<string, string>;
+      if (object === "deal" && closeDate !== undefined) { const wrong = dealCloseDateError(closeDate); if (wrong) throw new ConvexError(wrong); }
+      const saved = await ctx.runAction(api.objects.writeScoped, { object, ...(object === "deal" ? { streamId: matchId as Id<"canonEntities"> } : { id: matchId! }), values: change });
+      if (saved.status !== "applied" && saved.status !== "unchanged") {
+        throw new ConvexError(saved.status === "invalid" ? saved.errors.map((e) => e.message).join("; ") : "The record changed meanwhile; try again");
+      }
+      created.push({ id: _id, recordId: matchId! });
+    }
     const companyByDomain = new Map<string, string>();
     const skipped: string[] = [];
     const corrected = new Map<string, string>();
@@ -603,19 +633,19 @@ export const create = action({
     const done = await ctx.runMutation(internal.callSuggestions.finish, { orgId, userId, created, ...(deal ? { deal } : {}), ...(link ? { link } : {}) });
 
     // The meeting is logged on everything it is now about (granola.logMeeting picks the open deal, the new one included).
-    const call = callId ? await ctx.runQuery(internal.callSuggestions.callContext, { orgId, callId }) : null;
+    const call = callId && updates.length < picked.length ? await ctx.runQuery(internal.callSuggestions.callContext, { orgId, callId }) : null;
     if (callId && call) {
       const companies = [...new Set([...call.accountIds, ...companyByDomain.values()])].map((id) => ({ id }));
       await ctx.runMutation(internal.granola.logMeeting, {
         orgId, userId, callId, title: call.title, startAt: call.startAt, notes: call.notes,
-        contactIds: [...new Set([...call.contactIds, ...contactIds])], companies,
+        contactIds: [...new Set([...call.contactIds, ...contactIds])], companies, ...(call.broughtIn && done.dealStreamId ? { dealStreamId: done.dealStreamId } : {}),
       });
     }
     if (client.mode === "http") {
       const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
       await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
     }
-    return { companies, people, deal: done.dealStreamId, joined: done.joined, reused, skipped };
+    return { companies, people, updated: updates.length, deal: done.dealStreamId, joined: done.joined, reused, skipped };
   },
 });
 
@@ -658,11 +688,9 @@ export const callContext = internalQuery({
     if (!call || call.orgId !== args.orgId) return null;
     const m = (call.sourceMetadata ?? {}) as Record<string, unknown>;
     const startAt = call.callDate ? Date.parse(call.callDate) : call.createdAt;
-    const summary = typeof m.summary === "string" ? m.summary : null;
-    const webUrl = typeof m.webUrl === "string" ? m.webUrl : null;
     return {
       title: call.title, startAt, day: new Date(startAt).toISOString().slice(0, 10),
-      notes: [summary, webUrl ? `Granola note: ${webUrl}` : null].filter(Boolean).join("\n\n").slice(0, 20_000),
+      notes: callNotes(call), broughtIn: isBroughtIn(call),
       contactIds: Array.isArray(m.contactIds) ? (m.contactIds as string[]) : [],
       accountIds: Array.isArray(m.accountIds) ? (m.accountIds as string[]) : [],
       defaultCloseDays: (await modelSettings(ctx, args.orgId, "calls.model")).defaultCloseDays,

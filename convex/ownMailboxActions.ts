@@ -98,7 +98,7 @@ async function on<T>(ctx: ActionCtx, accountId: string, work: (box: Mailbox, rea
   }
 }
 
-const emailV = v.object({ to: v.object({ address: v.string(), name: v.optional(v.string()) }), subject: v.string(), html: v.string(), replyTo: v.union(v.string(), v.null()), cc: v.array(v.string()), files: v.array(v.object({ name: v.string(), storageId: v.id("_storage") })) });
+const emailV = v.object({ to: v.object({ address: v.string(), name: v.optional(v.string()) }), subject: v.string(), html: v.string(), replyTo: v.union(v.string(), v.null()), cc: v.array(v.string()), files: v.array(v.object({ name: v.string(), storageId: v.id("_storage") })), calendar: v.optional(v.object({ method: v.union(v.literal("REQUEST"), v.literal("CANCEL")), text: v.string() })) });
 const outgoing = async (ctx: ActionCtx, box: Mailbox, key: string, { files, ...email }: Infer<typeof emailV>): Promise<Outgoing> => ({
   messageId: canonMessageId(key, box.address), ...email,
   files: await Promise.all(files.map(async ({ name, storageId }) => {

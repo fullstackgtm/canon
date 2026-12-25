@@ -3,7 +3,9 @@ import test from "node:test";
 import { teamOf } from "../convex/lib/calls/suggestions.ts";
 import { bounded } from "../convex/lib/calendar/bounded.ts";
 import { decideEvent, type CalendarEvent } from "../convex/lib/calendar/events.ts";
+import { busyIn, freeTimes } from "../convex/lib/calendar/free.ts";
 import { readCalendar } from "../convex/lib/calendar/ics.ts";
+import { offerLines, timesIn, withTimes, zoneOfNumbers } from "../convex/lib/calendar/offers.ts";
 import { plannedUid } from "../convex/lib/calendar/uid.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
@@ -168,6 +170,12 @@ test("a meeting planned in Canon is the one its Granola note and calendar event 
   await linkPlanned(gone.mctx, "organizations:o", "users:ada", "planned-1", NOW + DAY, ["contact-grace"]);
   await syncPlanned(gone.mctx, "organizations:o", "planned-1", { deleted: true });
   assert.equal((await gone.log(event())).status, "logged");
+
+  // A deleted meeting keeps its calendar link: a call brought in since goes past it to the one that stands.
+  const { calendarMeetingFor, meetingOnDay } = h.M["lib/calendar/links.ts"] as unknown as Record<string, (...args: unknown[]) => Promise<string | null>>;
+  for (const [id, updatedAt] of [["stands", 1], ["deleted", 2]]) await gone.db.insert("calendarEventLinks", { orgId: "organizations:o", ownerUserId: "users:ada", icalUid: id, instanceStart: NOW, meetingStreamId: id, startAt: NOW, contactIds: ["contact-alan"], updatedAt });
+  const stands = async (id: string) => id === "stands";
+  assert.deepEqual([await calendarMeetingFor(gone.mctx, "organizations:o", "users:ada", NOW, ["contact-alan"], false, stands), await meetingOnDay(gone.mctx, "organizations:o", "users:ada", NOW - HOUR, ["contact-alan"], stands)], ["stands", "stands"]);
 });
 
 test("an unknown colleague on a logged meeting is suggested, and an internal-only event stores nothing", async () => {
@@ -251,4 +259,45 @@ test("a link still being read does not come back once the member disconnected or
   await M["calendarFeeds.ts"].disconnect.handler(ctx, {});
   await assert.rejects(store("slow", "two"), /while Canon read this link/);
   assert.equal(db.rows("calendarFeeds").length, 0);
+});
+
+test("free times keep clear of all that fills the calendar, and of a calendar that could not be read whole", () => {
+  const zone = "America/New_York", now = Date.UTC(2027, 0, 4, 5);
+  const vevent = (uid: string, ...lines: string[]) => ["BEGIN:VEVENT", `UID:${uid}`, ...lines, "END:VEVENT"].join("\r\n");
+  const at = (day: string, from: string, to: string) => [`DTSTART;TZID=${zone}:202701${day}T${from}00`, `DTEND;TZID=${zone}:202701${day}T${to}00`];
+  const busy = [
+    vevent("private", ...at("04", "0900", "1200"), "CLASS:PRIVATE"), vevent("team", ...at("04", "1200", "1500"), "ATTENDEE:mailto:bob@example.com"),
+    vevent("maybe", ...at("04", "1500", "1600"), "STATUS:TENTATIVE"), vevent("away", "DTSTART;VALUE=DATE:20270105", "DTEND;VALUE=DATE:20270107", "X-MICROSOFT-CDO-BUSYSTATUS:OOF"),
+    // A week-long event that began before the first day still fills it.
+    vevent("long", "DTSTART:20261228T000000Z", "DTEND:20270104T143000Z"),
+    vevent("open", ...at("07", "0900", "1700"), "TRANSP:TRANSPARENT"), vevent("declined", ...at("07", "0900", "1700"), "ATTENDEE;PARTSTAT=DECLINED:mailto:Ada@example.com"), vevent("off", ...at("07", "0900", "1700"), "STATUS:CANCELLED"),
+  ];
+  const read = (events: string[]) => busyIn(readCalendar(["BEGIN:VCALENDAR", ...events, "END:VCALENDAR"].join("\r\n"), { from: now - 62 * DAY, to: now + 16 * DAY, far: now + 16 * DAY, since: now - 800 * DAY, zone })!, "ada@example.com", zone);
+  const free = freeTimes({ busy: read(busy)!, now, minutes: 60, zone });
+  // Monday from four, then Thursday from nine: Tuesday and Wednesday are away.
+  assert.deepEqual(free.slice(0, 2), [Date.UTC(2027, 0, 4, 21), Date.UTC(2027, 0, 7, 14)]);
+  // Google saves an all-day event as free: one that says they are away is not.
+  assert.deepEqual(["Vacation", "Kim's birthday"].map((title) => freeTimes({ busy: read([...busy, vevent("day", "DTSTART;VALUE=DATE:20270107", "DTEND;VALUE=DATE:20270108", "TRANSP:TRANSPARENT", `SUMMARY:${title}`)])!, now, minutes: 60, zone }).includes(Date.UTC(2027, 0, 7, 14))), [false, true]);
+  assert.equal(read([...busy, vevent("no-end", "DTSTART:20270108T140000Z", "DTEND;TZID=Nowhere/Land:20270108T120000")]), null);
+  assert.equal(read([...busy, vevent("unreadable", "DTSTART;TZID=Nowhere/Land:20270108T090000")]), null);
+});
+
+test("offered times say the right clock on both sides of a daylight-saving change, and are found again in the email", () => {
+  // The US changes its clocks on March 14, 2027 and the UK on March 28: between them London is four hours from New York, not five.
+  const zone = "America/New_York", theirZone = "Europe/London", now = Date.UTC(2027, 2, 11, 12);
+  const free = freeTimes({ busy: [], now, minutes: 30, zone, theirZone });
+  assert.deepEqual([Date.UTC(2027, 2, 12, 14), Date.UTC(2027, 2, 15, 13)].map((t) => free.includes(t)), [true, true]);
+  assert.ok(free.every((t) => new Date(t).getUTCHours() < 18));
+  const offer = { times: [Date.UTC(2027, 2, 15, 13), Date.UTC(2027, 2, 12, 14), Date.UTC(2027, 2, 29, 13)], minutes: 30, zone, theirZone };
+  assert.equal(offerLines(offer), [
+    "- Friday, March 12, 2:00 PM to 2:30 PM London time (GMT), 9:00 AM New York time (GMT-5)",
+    "- Monday, March 15, 1:00 PM to 1:30 PM London time (GMT), 9:00 AM New York time (GMT-4)",
+    "- Monday, March 29, 2:00 PM to 2:30 PM London time (GMT+1), 9:00 AM New York time (GMT-4)",
+  ].join("\n"));
+  const body = withTimes("Great.\n\nWould [two times that suit you] work?\n\nAda", offer, null);
+  assert.deepEqual(timesIn(body.replace(/- Monday, March 15.*\n/, ""), offer), [offer.times[1], offer.times[2]]);
+  // Another set of times takes the place of the first, and none leaves the rest of the message.
+  assert.equal(withTimes(body, { ...offer, times: [] }, offer).includes("March"), false);
+  // Where a buyer is, is said only when every number of theirs agrees and its country keeps one clock.
+  assert.deepEqual([["+44 20 7946 0018"], ["+1 212 555 0100", "+44 20 7946 0018"], ["+61 2 5550 0100"], []].map(zoneOfNumbers), ["Europe/London", null, null, null]);
 });
