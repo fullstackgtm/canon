@@ -177,6 +177,23 @@ export function formatMoney(cents: number, currency: string, decimals?: number):
   try { return new Intl.NumberFormat(undefined, { style: "currency", currency, ...places }).format(cents / 100); } catch { return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", ...places }).format(cents / 100); }
 }
 
+/** `MoneyScope.key` of a report whose own metrics are in different currencies, whatever it is grouped by. */
+export const NO_KEY = -1;
+/** What a total of deal money covers: one currency (null: the reader can't see currencies, or `key`, the group key that is the currency), and the deals it leaves out by theirs (null: none given). */
+export type MoneyScope = { currency: string | null; left: { currency: string | null; /** Null when parts that overlap were counted apart. */ deals: number | null }[]; key?: number };
+
+/** What a money total leaves out, in words, or null when it leaves out nothing. */
+export function moneyScopeText({ currency, left, key }: MoneyScope): string | null {
+  if (key !== undefined) return "Amounts in different currencies are not added.";
+  if (currency === null) return "Your role can't see a deal's currency, so amounts are not added.";
+  if (!left.length) return null;
+  const deals = left.reduce<number | null>((n, l) => (n === null || l.deals === null ? null : n + l.deals), 0);
+  const named = left.map((l) => l.currency ?? "no currency");
+  const list = named.length > 3 ? `${named.slice(0, 3).join(", ")} and ${named.length - 3} more` : named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  if (deals === null) return `Amounts are in ${currency}. Deals in ${list} are not added.`;
+  return `Amounts are in ${currency}. ${deals.toLocaleString("en-US")} ${deals === 1 ? "deal" : "deals"} in ${list} ${deals === 1 ? "is" : "are"} not added.`;
+}
+
 const CRM_NAMES: Readonly<Record<string, string>> = { salesforce: "Salesforce", hubspot: "HubSpot" };
 
 /** A deal's `source` as a line: "Manually created", "Imported from CSV", or "Synced from <CRM>". */

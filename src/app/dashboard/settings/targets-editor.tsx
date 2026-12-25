@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAction } from "convex/react";
 import { toast } from "sonner";
+import type { FunctionReturnType } from "convex/server";
 import { ArrowLeft, Check, Lock, Unlock } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { buildPlan, newPlan, parseAmount, parseTargets, planInput, type PlanChoices } from "../../../../modules/kernel/targets";
@@ -12,10 +13,11 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { usePacingMoney } from "@/components/reports/pacing-chart";
 import { useWorkspaceMoney } from "@/components/records/money";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
+import { moneyScopeText } from "../../../../modules/kernel/text";
 import type { Roster } from "../../../../convex/targets";
 
 const CALENDAR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-type History = { months: number[]; reps: Record<string, number>; truncated: boolean };
+type History = FunctionReturnType<typeof api.targets.history>;
 
 /** An amount typed in major currency units ("1.2M", "$450,000", "CHF 450k"), shown and stored in cents. */
 function AmountCell({ value, locked, onSet, onUnlock, big, readOnly }: { value: number; locked: boolean; onSet: (cents: number) => void; onUnlock: () => void; big?: boolean; readOnly?: boolean }) {
@@ -136,6 +138,7 @@ export function TargetsEditor({ year, fyStart, saved, roster, canEdit, onDone }:
             {canEdit && last > 0 && [1.1, 1.2, 1.3].map((g) => <button key={g} type="button" onClick={() => set((c) => ({ ...c, total: Math.round((last * g) / 10_000_00) * 10_000_00 }))} className="border border-border px-1.5 py-0.5 hover:text-foreground">+{Math.round((g - 1) * 100)}%</button>)}
           </div>
           {history.truncated && <p className="text-xs text-warning">Last year has more reps than one report reads, so its split is partial.</p>}
+          {history.money && moneyScopeText(history.money) && <p className="text-xs text-muted-foreground">Last year: {moneyScopeText(history.money)}</p>}
           <label className="flex items-center gap-2 pt-2 text-xs text-muted-foreground">
             Pipeline created target is
             <input type="number" step={0.5} min={0.5} max={20} disabled={ro} value={choices.coverage} onChange={(e) => set((c) => ({ ...c, coverage: Number(e.target.value) || 1 }))} className="w-14 border border-border bg-background px-1.5 py-0.5 text-foreground" />

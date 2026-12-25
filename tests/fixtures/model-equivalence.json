@@ -1292,6 +1292,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:arr10m",
+       "currency": "USD",
        "arr": 10000000,
        "amount": 1
       },
@@ -1304,6 +1305,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:arr5m",
+       "currency": "USD",
        "arr": 5000000
       },
       {
@@ -1315,6 +1317,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:arrUnder5m",
+       "currency": "USD",
        "arr": 4999999
       },
       {
@@ -1326,6 +1329,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:arrUnder10m",
+       "currency": "USD",
        "amount": 9999999
       },
       {
@@ -1337,6 +1341,7 @@
        "isClosed": false,
        "dealType": "expansion",
        "accountId": "crmAccounts:expansion",
+       "currency": "USD",
        "amount": 300000
       },
       {
@@ -1348,6 +1353,7 @@
        "isClosed": true,
        "dealType": "renewal",
        "accountId": "crmAccounts:expansion",
+       "currency": "USD",
        "amount": 50
       },
       {
@@ -1359,6 +1365,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:renewal",
+       "currency": "USD",
        "amount": 2000000
       },
       {
@@ -1370,6 +1377,7 @@
        "isClosed": false,
        "dealType": "renewal",
        "accountId": "crmAccounts:renewal",
+       "currency": "USD",
        "amount": 1000000
       },
       {
@@ -1381,6 +1389,7 @@
        "isClosed": false,
        "dealType": "renewal",
        "accountId": "crmAccounts:renewal",
+       "currency": "USD",
        "amount": 10
       },
       {
@@ -1392,6 +1401,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:prospect",
+       "currency": "USD",
        "amount": 40000
       },
       {
@@ -1403,6 +1413,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer0",
+       "currency": "USD",
        "amount": 6456267
       },
       {
@@ -1414,6 +1425,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer0",
+       "currency": "USD",
        "amount": 265252
       },
       {
@@ -1425,6 +1437,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer1",
+       "currency": "USD",
        "amount": 8042491
       },
       {
@@ -1436,6 +1449,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer2",
+       "currency": "USD",
        "amount": 6990108
       },
       {
@@ -1447,6 +1461,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer2",
+       "currency": "USD",
        "amount": 298540
       },
       {
@@ -1458,6 +1473,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer3",
+       "currency": "USD",
        "amount": 3811330
       },
       {
@@ -1469,6 +1485,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer4",
+       "currency": "USD",
        "amount": 1758400
       },
       {
@@ -1480,6 +1497,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer5",
+       "currency": "USD",
        "amount": 10196485
       },
       {
@@ -1491,6 +1509,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer6",
+       "currency": "USD",
        "amount": 6313324
       },
       {
@@ -1502,6 +1521,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer6",
+       "currency": "USD",
        "amount": 251004
       },
       {
@@ -1513,6 +1533,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer7",
+       "currency": "USD",
        "amount": 11812478
       },
       {
@@ -1524,6 +1545,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer8",
+       "currency": "USD",
        "amount": 9113536
       },
       {
@@ -1535,6 +1557,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer9",
+       "currency": "USD",
        "amount": 7483619
       },
       {
@@ -1546,6 +1569,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer9",
+       "currency": "USD",
        "amount": 184588
       },
       {
@@ -1557,6 +1581,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer10",
+       "currency": "USD",
        "amount": 4930514
       },
       {
@@ -1568,6 +1593,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer11",
+       "currency": "USD",
        "amount": 10568512
       },
       {
@@ -1579,6 +1605,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer12",
+       "currency": "USD",
        "amount": 6169040
       },
       {
@@ -1590,6 +1617,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer12",
+       "currency": "USD",
        "amount": 279839
       },
       {
@@ -1601,6 +1629,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer13",
+       "currency": "USD",
        "amount": 7244920
       },
       {
@@ -1612,6 +1641,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer14",
+       "currency": "USD",
        "amount": 8526457
       },
       {
@@ -1623,6 +1653,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer14",
+       "currency": "USD",
        "amount": 68754
       },
       {
@@ -1634,6 +1665,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer15",
+       "currency": "USD",
        "amount": 4518293
       },
       {
@@ -1645,6 +1677,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer16",
+       "currency": "USD",
        "amount": 7533551
       },
       {
@@ -1656,6 +1689,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer16",
+       "currency": "USD",
        "amount": 359056
       },
       {
@@ -1667,6 +1701,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer17",
+       "currency": "USD",
        "amount": 9799501
       },
       {
@@ -1678,6 +1713,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer18",
+       "currency": "USD",
        "amount": 8403170
       },
       {
@@ -1689,6 +1725,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer19",
+       "currency": "USD",
        "amount": 1017323
       },
       {
@@ -1700,6 +1737,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer20",
+       "currency": "USD",
        "amount": 607473
       },
       {
@@ -1711,6 +1749,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer20",
+       "currency": "USD",
        "amount": 298043
       },
       {
@@ -1722,6 +1761,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer21",
+       "currency": "USD",
        "amount": 3245650
       },
       {
@@ -1733,6 +1773,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer22",
+       "currency": "USD",
        "amount": 11703671
       },
       {
@@ -1744,6 +1785,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer22",
+       "currency": "USD",
        "amount": 222786
       },
       {
@@ -1755,6 +1797,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer23",
+       "currency": "USD",
        "amount": 33663
       },
       {
@@ -1766,6 +1809,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer23",
+       "currency": "USD",
        "amount": 82391
       },
       {
@@ -1777,6 +1821,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer24",
+       "currency": "USD",
        "amount": 8867258
       },
       {
@@ -1788,6 +1833,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer25",
+       "currency": "USD",
        "amount": 1165255
       },
       {
@@ -1799,6 +1845,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer26",
+       "currency": "USD",
        "amount": 4604771
       },
       {
@@ -1810,6 +1857,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer27",
+       "currency": "USD",
        "amount": 6763733
       },
       {
@@ -1821,6 +1869,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer28",
+       "currency": "USD",
        "amount": 3033439
       },
       {
@@ -1832,6 +1881,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer29",
+       "currency": "USD",
        "amount": 11885437
       },
       {
@@ -1843,6 +1893,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer30",
+       "currency": "USD",
        "amount": 11244056
       },
       {
@@ -1854,6 +1905,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer31",
+       "currency": "USD",
        "amount": 756216
       },
       {
@@ -1865,6 +1917,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer32",
+       "currency": "USD",
        "amount": 5531084
       },
       {
@@ -1876,6 +1929,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer33",
+       "currency": "USD",
        "amount": 3620407
       },
       {
@@ -1887,6 +1941,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer34",
+       "currency": "USD",
        "amount": 1106497
       },
       {
@@ -1898,6 +1953,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer35",
+       "currency": "USD",
        "amount": 7263091
       },
       {
@@ -1909,6 +1965,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer36",
+       "currency": "USD",
        "amount": 1017546
       },
       {
@@ -1920,6 +1977,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer36",
+       "currency": "USD",
        "amount": 261433
       },
       {
@@ -1931,6 +1989,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer37",
+       "currency": "USD",
        "amount": 10763883
       },
       {
@@ -1942,6 +2001,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer38",
+       "currency": "USD",
        "amount": 2697512
       },
       {
@@ -1953,6 +2013,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer39",
+       "currency": "USD",
        "amount": 5135933
       },
       {
@@ -1964,6 +2025,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer40",
+       "currency": "USD",
        "amount": 1142954
       },
       {
@@ -1975,6 +2037,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer40",
+       "currency": "USD",
        "amount": 8307
       },
       {
@@ -1986,6 +2049,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer41",
+       "currency": "USD",
        "amount": 9060129
       },
       {
@@ -1997,6 +2061,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer42",
+       "currency": "USD",
        "amount": 3448407
       },
       {
@@ -2008,6 +2073,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer43",
+       "currency": "USD",
        "amount": 2280878
       },
       {
@@ -2019,6 +2085,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer44",
+       "currency": "USD",
        "amount": 1182524
       },
       {
@@ -2030,6 +2097,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer45",
+       "currency": "USD",
        "amount": 5018224
       },
       {
@@ -2041,6 +2109,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer46",
+       "currency": "USD",
        "amount": 9519773
       },
       {
@@ -2052,6 +2121,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer47",
+       "currency": "USD",
        "amount": 1069355
       },
       {
@@ -2063,6 +2133,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer47",
+       "currency": "USD",
        "amount": 108759
       },
       {
@@ -2074,6 +2145,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer48",
+       "currency": "USD",
        "amount": 256274
       },
       {
@@ -2085,6 +2157,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer49",
+       "currency": "USD",
        "amount": 527829
       },
       {
@@ -2096,6 +2169,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer49",
+       "currency": "USD",
        "amount": 188911
       },
       {
@@ -2107,6 +2181,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer50",
+       "currency": "USD",
        "amount": 4187602
       },
       {
@@ -2118,6 +2193,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer50",
+       "currency": "USD",
        "amount": 77954
       },
       {
@@ -2129,6 +2205,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer51",
+       "currency": "USD",
        "amount": 10292218
       },
       {
@@ -2140,6 +2217,7 @@
        "isClosed": true,
        "dealType": "new_business",
        "accountId": "crmAccounts:customer52",
+       "currency": "USD",
        "amount": 8438209
       }
      ],
@@ -3877,6 +3955,7 @@
        "isClosed": false,
        "dealType": "new_business",
        "accountId": "crmAccounts:pipeline",
+       "currency": "USD",
        "amount": 12000000
       }
      ],

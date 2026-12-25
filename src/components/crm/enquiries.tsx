@@ -17,6 +17,7 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { contactHref } from "@/lib/contact-href";
 import { resolveSubmission } from "@/lib/module-operations";
+import { tomorrow } from "@/lib/my-tasks";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
@@ -24,7 +25,6 @@ import { ANSWER_HASH, LOG, OpenDeals } from "./buyer-replies";
 import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
-import { tomorrow } from "./signals-ui";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
 export type Enquiries = WaitingRows<Enquiry> & { more: boolean };

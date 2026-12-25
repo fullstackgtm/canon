@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import { syncedPipeline } from "./lib/workspaceCurrency";
 import { NOT_WRITTEN } from "./lib/syncUnchanged";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { unrestrictedUser } from "./permissions";
@@ -60,7 +61,7 @@ async function accountRowsForOrg(ctx: any, orgId: any) {
     // sample length is the fallback for orgs that have never synced.
     accountCount: crmCounts?.accounts ?? accounts.length,
     contactCount: crmCounts?.contacts ?? contacts.length,
-    openPipeline: crmCounts?.openPipeline ?? 0,
+    openPipeline: syncedPipeline(org),
     assignedAccounts: accounts.filter((account: any) => account.ownerId).length,
     sampledAccounts: accounts.length,
     accountsWithContacts: new Set(

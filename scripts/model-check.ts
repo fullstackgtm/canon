@@ -107,7 +107,7 @@ async function forecastCases(): Promise<Case[]> {
 
 const account = (id: string, a: Record<string, unknown> = {}) => ({ _id: `crmAccounts:${id}`, orgId: ORG, name: id, ...a });
 const contactsFor = (id: string, n: number) => Array.from({ length: n }, (_, i) => ({ _id: `crmContacts:${id}-${i}`, orgId: ORG, accountId: `crmAccounts:${id}` }));
-const accountDeal = (accountId: string, id: string, d: Record<string, unknown>) => deal(`${accountId}-${id}`, { accountId: `crmAccounts:${accountId}`, ...d });
+const accountDeal = (accountId: string, id: string, d: Record<string, unknown>) => deal(`${accountId}-${id}`, { accountId: `crmAccounts:${accountId}`, currency: "USD", ...d });
 const synced = (days: number) => NOW - days * DAY;
 
 function healthMixed(): Tables {

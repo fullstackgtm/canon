@@ -6,7 +6,7 @@ import { useQuery } from "convex/react";
 import { Loader2, Phone, PhoneOff, Save } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { OUTCOMES, type Outcome } from "../../../convex/lib/dialer/bridge";
+import type { Outcome } from "../../../convex/lib/dialer/bridge";
 import { callingHoursProblem } from "../../../convex/lib/dialer/hours";
 import { toE164 } from "../../../convex/lib/dialer/telnyx";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
@@ -14,9 +14,15 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { useScopedQuery } from "@/lib/use-scoped-query";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
+import { announceRecordsSaved } from "@/components/records/record-context";
+import { CallWords, useCallLog } from "./call-form";
+import { CallNext } from "./log-activity";
+import { useWhoAbout } from "./meeting-plan";
 
 const btn = "inline-flex items-center gap-1 border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const input = "w-full border border-input bg-background px-2 py-1.5 text-sm";
+
+const NOBODY_CHOSEN = { contactId: null, dealId: null };
 
 export const OUTCOME_LABEL: Record<Outcome, string> = {
   connected: "Connected", no_answer: "No answer", left_voicemail: "Left voicemail", busy: "Busy", wrong_number: "Wrong number",
@@ -48,6 +54,9 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
   const status = useQuery(api.dialer.numberStatus, phone ? { phone } : "skip");
   const [agentPhone, setAgentPhone] = useState<string | null>(null);
   const { busy, run } = useViewerTask();
+  // The outcome just logged, until the person is done with what comes next.
+  const [logged, setLogged] = useState<{ callId: string; outcome: Outcome } | null>(null);
+  const who = useWhoAbout({ source: { object: "contact", id: contactId }, open: logged !== null, chosen: NOBODY_CHOSEN });
   const live = overview?.currentCall ?? null;
   const now = useTick(live?.state === "answered", Boolean(overview?.configured && phone));
 
@@ -125,7 +134,14 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
       )}
 
       {blocked && !here && <p className="mt-2 text-xs text-amber-600 dark:text-amber-400" data-testid="dialer-blocked">{blocked}</p>}
-      {pending && logCall && <OutcomeForm key={pending._id} callId={pending._id} initial={pending.outcome} label={logCall.label} disabled={logCall.disabled} />}
+      {pending && logCall && <OutcomeForm key={pending._id} callId={pending._id} initial={pending.outcome} label={logCall.label} disabled={logCall.disabled} onLogged={(outcome) => setLogged(outcome && { callId: pending._id, outcome })} />}
+      {logged && !who.loading && (
+        <div className="mt-3">
+          <CallNext key={logged.callId} outcome={logged.outcome} draftKey={`dialer:${logged.callId}`} onDone={() => setLogged(null)}
+            about={{ person: who.person, company: who.company, deal: who.dealId ? { id: who.dealId } : null }}
+            targets={who.targets.some((t) => t.id === contactId) ? who.targets : [{ object: "contact", id: contactId }]} />
+        </div>
+      )}
 
       {calls && calls.length > 0 && (
         <ul className="mt-3 space-y-3 border-t border-border pt-3">
@@ -167,39 +183,39 @@ export function CallContact({ contactId, phone, actions, ctx, title = "Calls", e
   );
 }
 
-function OutcomeForm({ callId, initial, label, disabled }: { callId: Id<"dialerCalls">; initial: Outcome | null; label: string; disabled: boolean }) {
+function OutcomeForm({ callId, initial, label, disabled, onLogged }: { callId: Id<"dialerCalls">; initial: Outcome | null; label: string; disabled: boolean; onLogged: (outcome: Outcome | null) => void }) {
   const { busy: saving, run, session } = useViewerTask();
-  const [outcome, setChoice] = useState<Outcome | "">(initial ?? "");
-  const [notes, setNotes] = useState("");
+  const call = useCallLog(`dialer:${callId}`, initial ?? "");
+  const { outcome, notes } = call.draft;
   const [dnc, setDnc] = useState(false);
   return (
     <form
-      className="mt-3 space-y-2 border-t border-border pt-3"
+      className="mt-3 border-t border-border pt-3"
       data-testid="dialer-outcome"
       onSubmit={(e) => {
         e.preventDefault();
         if (!outcome) return;
         void run(
-          (client) => client.mutation(api.dialer.setOutcome, { callId, outcome, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}) }),
-          () => { void viewerToast(session).success("Call logged"); },
+          (client) => client.mutation(api.dialer.setOutcome, { callId, outcome: outcome as Outcome, ...(notes.trim() ? { notes } : {}), ...(dnc ? { doNotCall: true } : {}) }),
+          (save) => {
+            call.reset();
+            if (save) announceRecordsSaved(session, [save]);
+            void viewerToast(session).success("Call logged");
+            // Nobody is asked when to call someone who asked not to be called.
+            onLogged(dnc ? null : outcome as Outcome);
+          },
         );
       }}
     >
-      <div className="text-xs text-muted-foreground">How did it go?</div>
-      <div className="flex flex-wrap gap-1">
-        {OUTCOMES.map((o) => (
-          <button key={o} type="button" className={`${btn} ${outcome === o ? "bg-muted" : ""}`} onClick={() => setChoice(o)} data-testid={`dialer-outcome-${o}`}>
-            {OUTCOME_LABEL[o]}
-          </button>
-        ))}
-      </div>
-      <textarea className={`${input} min-h-16`} placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} aria-label="Call notes" />
-      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-        <input type="checkbox" checked={dnc} onChange={(e) => setDnc(e.target.checked)} /> They asked not to be called: never call this number again
-      </label>
-      <button type="submit" className={btn} disabled={saving || disabled || !outcome} data-testid="dialer-outcome-save">
-        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} {label}
-      </button>
+      <fieldset disabled={saving} className="grid min-w-0 justify-items-start gap-2">
+        <CallWords call={call} fieldClass={input} focus={false} />
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <input type="checkbox" checked={dnc} onChange={(e) => setDnc(e.target.checked)} /> They asked not to be called: never call this number again
+        </label>
+        <button type="submit" className={btn} disabled={disabled || !outcome} data-testid="dialer-outcome-save">
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />} {label}
+        </button>
+      </fieldset>
     </form>
   );
 }

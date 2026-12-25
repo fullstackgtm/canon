@@ -81,6 +81,7 @@ export function ReportTable({ p, sort, onSort, rowNumbers, heatmap }: { p: Prese
         </tbody>
       </table>
       {p.truncated && <p className="px-3 pt-2 text-xs text-muted-foreground">Showing the first 500 groups; the total counts every record.</p>}
+      {p.note && <p className="px-3 pt-2 text-xs text-muted-foreground">{p.note}</p>}
     </div>
   );
 }

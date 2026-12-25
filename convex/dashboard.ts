@@ -2,6 +2,9 @@ import { query } from "./_generated/server";
 // CP14: these pages read the CRM mirror and deal tables whole, so a role whose rules narrow its reads sees them empty.
 import { unrestrictedUser } from "./permissions";
 import { createTracer } from "./lib/profiler";
+import { dealMoney, moneyIn } from "./lib/pipelines";
+import { syncedPipeline } from "./lib/workspaceCurrency";
+import { currencyCode } from "../modules/kernel/text";
 
 // At most 2,724 data reads, leaving headroom for authorization and index boundaries.
 const DASHBOARD_LIMITS = { deals: 1000, window: 1500, integrations: 20, users: 200 };
@@ -106,19 +109,14 @@ export const summary = query({
       inRange(deal.closeDate, currentQuarter),
     );
 
-    const openPipeline = openDeals.reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-    const currentQuarterPipeline = windowDeals.filter((deal) => !deal.isClosed)
-      .filter((deal) => inRange(deal.closeDate, currentQuarter))
-      .reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-    const previousQuarterPipeline = windowDeals.filter((deal) => !deal.isClosed)
-      .filter((deal) => inRange(deal.closeDate, previousQuarter))
-      .reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-    const mtdRevenue = wonDeals
-      .filter((deal) => inRange(deal.closeDate, currentMonth))
-      .reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-    const previousMonthRevenue = wonDeals
-      .filter((deal) => inRange(deal.closeDate, previousMonth))
-      .reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
+    // Amounts cover the deals in the workspace's currency; the counts cover every deal.
+    const currency = currencyCode(org?.defaultCurrency);
+    const money = (some: typeof deals) => moneyIn(currency, some);
+    const openPipeline = money(openDeals);
+    const currentQuarterPipeline = money(windowDeals.filter((deal) => !deal.isClosed && inRange(deal.closeDate, currentQuarter)));
+    const previousQuarterPipeline = money(windowDeals.filter((deal) => !deal.isClosed && inRange(deal.closeDate, previousQuarter)));
+    const mtdRevenue = money(wonDeals.filter((deal) => inRange(deal.closeDate, currentMonth)));
+    const previousMonthRevenue = money(wonDeals.filter((deal) => inRange(deal.closeDate, previousMonth)));
     const winRate =
       currentQuarterClosed.length > 0
         ? currentQuarterClosed.filter((deal) => deal.isWon).length /
@@ -138,9 +136,12 @@ export const summary = query({
       truncated,
       orgName: org?.name ?? "Workspace",
       metrics: {
+        currency,
+        // Open deals the amounts leave out: theirs are in another currency.
+        openDealsInOtherCurrencies: truncated.deals ? null : openDeals.filter((deal) => deal.amount && dealMoney(deal)?.currency !== currency).length,
         // Prefer the maintained counters (exact at any scale); the bounded
         // deal scan is the fallback for orgs that have never synced.
-        openPipeline: crmCounts?.openPipeline ?? (truncated.deals ? null : openPipeline),
+        openPipeline: syncedPipeline(org) ?? (truncated.deals ? null : openPipeline),
         mtdRevenue: truncated.window ? null : mtdRevenue,
         winRate: truncated.window ? null : winRate,
         activeTeam: truncated.users ? null : activeUsers.length,

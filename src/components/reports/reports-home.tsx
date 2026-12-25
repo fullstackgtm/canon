@@ -12,7 +12,6 @@ import { api } from "../../../convex/_generated/api";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useUrlState } from "@/lib/url-state";
 import { getErrorMessage } from "@/lib/utils";
-import { useWorkspaceMoney } from "@/components/records/money";
 import { DealQuarterAnswer } from "@/components/crm/deal-quarter";
 import { Board } from "./dashboard-view";
 import { usePacingMoney } from "./pacing-chart";
@@ -41,7 +40,6 @@ export function ReportsHome() {
   // The pacing chart below waits for the deal's fields before it reads: ask for them now, not once the targets are in.
   useQuery(PACING_FIELDS.query, url.d ? "skip" : PACING_FIELDS.args);
   const { me, mine } = useViewerSnapshot();
-  const { currency } = useWorkspaceMoney();
   // A deal won or moved from the answer changes the chart under it too.
   const [changes, setChanges] = useState(0);
   const changed = useCallback(() => setChanges((n) => n + 1), []);
@@ -92,7 +90,7 @@ export function ReportsHome() {
       <DealQuarterAnswer key={mine.scope} onChange={changed} />
       {/* Bookings are won deals' amounts by close date: a role that doesn't see those has nothing to read here. */}
       {mine.objects.deal?.read && !["amount", "currency", "closeDate", "isWon"].some((f) => mine.objects.deal!.fields[f] === "hidden") && <>
-        <h2 className="mt-10 mb-3 border-t border-border pt-6 font-display text-lg">Over time{currency && <span className="font-sans text-sm text-muted-foreground"> · amounts in {currency} only</span>}</h2>
+        <h2 className="mt-10 mb-3 border-t border-border pt-6 font-display text-lg">Over time</h2>
         <PacingView changes={changes} plans={{ [year]: current.plan, [year - 1]: current.previousPlan ?? null }} roster={current.roster} meId={me._id} meRole={me.role} />
       </>}
     </ViewFrame>

@@ -49,18 +49,20 @@ export type SavedMeeting = {
   person: Pick<MeetingPerson, "name" | "email"> | null;
 };
 
-type Draft = { start: string; minutes: number; location: string; notes: string; outcome: string; contactId: string | null; dealId: string | null };
-const EMPTY: Draft = { start: "", minutes: DEFAULT_MINUTES, location: "", notes: "", outcome: "completed", contactId: null, dealId: null };
 type Source = { object: "contact" | "account" | "deal"; id: string };
+/** Who and which deal a person picked; null until they do. */
+type Chosen = { contactId: string | null; dealId: string | null };
 
 /**
- * The meeting LogActivity saves about a record: its fields, and what they come to. The person, their company and the
- * open deal are filled in from `source` where Canon knows them (convex/meetings.ts about). While `open` is false nothing is read.
+ * Who a call or meeting about `source` was with and the deal it was about, filled in where Canon knows them
+ * (convex/meetings.ts about) until the person picks. While `open` is false nothing is read.
  */
-export function useMeetingPlan({ draftKey, source, open, contactId: prefilled, title }: { draftKey: string; source?: Source; open: boolean; contactId?: string; title: string }) {
+export function useWhoAbout({ source, open, contactId: prefilled, dealId: aboutDeal, chosen, may = () => true }: {
+  source?: Source; open: boolean; contactId?: string; dealId?: string; chosen: Chosen;
+  /** Whether the viewer may set a link of what is saved: a deal they can't set is not offered or filled in. */
+  may?: (field: string) => boolean;
+}) {
   const session = useViewerSession();
-  const { me, mine } = useViewerSnapshot();
-  const [draft, setDraft] = useRecordDraft<Draft>(`${draftKey}-meeting`, EMPTY);
   const [found, setFound] = useState<{ id: string; about: MeetingAbout | null } | null>(null);
   const { object, id } = source ?? {};
   useEffect(() => {
@@ -70,30 +72,52 @@ export function useMeetingPlan({ draftKey, source, open, contactId: prefilled, t
     return () => { live = false; };
   }, [session, open, object, id]);
   const about = found?.id === id ? found?.about : null;
-  const loading = open && Boolean(id) && found?.id !== id;
   const people = about?.people ?? [];
-  const contactId = draft.contactId ?? (people.some((p) => p.id === prefilled) ? prefilled : about?.suggested) ?? "";
-  const person = people.find((p) => p.id === contactId) ?? null;
+  // A kept draft can name one that is closed, merged or out of sight by now.
+  const still = (id: string | null, of: ReadonlyArray<{ id: string }>) => (id === "" || of.some((r) => r.id === id) ? id : null);
+  const contactId = still(chosen.contactId, people) ?? (people.some((p) => p.id === prefilled) ? prefilled : about?.suggested) ?? "";
+  const picksDeal = may("dealId");
+  const openDeals = (picksDeal ? about?.deals : null) ?? [];
+  // The deal it is known to be about, though it closed since or the person is not on it.
+  const deals = about && picksDeal && aboutDeal && !openDeals.some((d) => d.id === aboutDeal) ? [{ id: aboutDeal, name: "The same as before" }, ...openDeals] : openDeals;
   // One open deal is the one it is about; of several, the person says which.
-  const dealId = draft.dealId ?? (about?.deals.length === 1 ? about.deals[0].id : "");
+  const dealId = still(chosen.dealId, deals) ?? (picksDeal ? aboutDeal : null) ?? (deals.length === 1 ? deals[0].id : "");
+  const company = about?.company ?? null;
+  return {
+    object, loading: open && Boolean(id) && found?.id !== id, people, person: people.find((p) => p.id === contactId) ?? null, contactId, company, deals, dealId,
+    /** What is picked here and nowhere else: the page's record is not, and nothing is until its people and deals are read. */
+    decides: about ? [...(object === "contact" ? [] : ["contact"]), ...(object === "deal" || !picksDeal ? [] : ["deal"])] : [],
+    targets: [
+      ...(company ? [{ object: "account", id: company.id }] : []),
+      ...(contactId ? [{ object: "contact", id: contactId }] : []), ...(dealId ? [{ object: "deal", id: dealId }] : []),
+    ],
+  };
+}
+
+type Draft = Chosen & { start: string; minutes: number; location: string; notes: string; outcome: string };
+const EMPTY: Draft = { start: "", minutes: DEFAULT_MINUTES, location: "", notes: "", outcome: "completed", contactId: null, dealId: null };
+
+/** The meeting LogActivity saves about a record: its fields, and what they come to. */
+export function useMeetingPlan({ draftKey, source, open, contactId, dealId, title }: { draftKey: string; source?: Source; open: boolean; contactId?: string; dealId?: string; title: string }) {
+  const { me, mine } = useViewerSnapshot();
+  const [draft, setDraft] = useRecordDraft<Draft>(`${draftKey}-meeting`, EMPTY);
+  // A field the viewer's role can't set is left out of what is saved.
+  const may = (field: string) => mine.objects.meeting?.fields[field] === undefined;
+  const who = useWhoAbout({ source, open, contactId, dealId, chosen: draft, may });
+  const { person } = who;
   const startAt = draft.start ? new Date(draft.start).getTime() : NaN;
   // Checked when the time is typed: a meeting already begun is one to say how it went.
   const [now, setNow] = useState(() => Date.now());
   const past = startAt <= now;
-  const name = title.trim() || (person ? `${person.name} and ${me.name}` : about?.company ? `${about.company.name} and ${me.name}` : "Meeting");
+  const name = title.trim() || (person ? `${person.name} and ${me.name}` : who.company ? `${who.company.name} and ${me.name}` : "Meeting");
   const set = (next: Partial<Draft>) => setDraft((held) => ({ ...held, ...next }));
-  // A field the viewer's role can't set is left out of what is saved.
-  const may = (field: string) => mine.objects.meeting?.fields[field] === undefined;
 
   return {
-    draft, set, setStart: (start: string) => { setNow(Date.now()); set({ start }); }, loading, people, person, contactId, company: about?.company ?? null, deals: about?.deals ?? [], dealId, past, may, titleHint: name, object,
+    draft, set, setStart: (start: string) => { setNow(Date.now()); set({ start }); }, who, loading: who.loading, past, may, titleHint: name,
     reset: () => setDraft(EMPTY),
     /** What is typed beyond what Canon filled in. */
     typed: Boolean(draft.start || draft.location.trim() || draft.notes.trim()),
-    targets: [
-      ...(about?.company ? [{ object: "account", id: about.company.id }] : []),
-      ...(contactId ? [{ object: "contact", id: contactId }] : []), ...(dealId ? [{ object: "deal", id: dealId }] : []),
-    ],
+    targets: who.targets,
     values: (): Record<string, string | number | null> => ({
       title: name, startAt,
       ...(may("endAt") ? { endAt: startAt + draft.minutes * 60_000 } : {}),
@@ -108,10 +132,25 @@ export function useMeetingPlan({ draftKey, source, open, contactId: prefilled, t
 
 const label = "grid min-w-0 gap-1 text-xs text-muted-foreground";
 
+/** Who it is with and the deal it is about, beside the caller's other fields. */
+export function WhoFields({ who, set }: { who: ReturnType<typeof useWhoAbout>; set: (next: Partial<Chosen>) => void }) {
+  const deal = useObjectLabels()("deal")?.label ?? "Deal";
+  return <>
+    {who.object === "contact" ? who.person && <p className="basis-full text-sm">With {who.person.name}{who.company && `, ${who.company.name}`}</p>
+      : who.people.length > 0 && <div className={label}>With
+        <SelectField aria-label="Person" value={who.contactId} onValueChange={(contactId) => set({ contactId })}
+          options={[{ value: "", label: "No person" }, ...who.people.map((p) => ({ value: p.id, label: p.name }))]} />
+      </div>}
+    {who.object === "deal" ? null : who.deals.length > 0 && <div className={label}>About
+      <SelectField aria-label={deal} value={who.dealId} onValueChange={(dealId) => set({ dealId })}
+        options={[{ value: "", label: `No ${deal.toLowerCase()}` }, ...who.deals.map((d) => ({ value: d.id, label: d.name }))]} />
+    </div>}
+  </>;
+}
+
 /** When, how long, where, with whom and about which deal. The title is LogActivity's own field. */
 export function MeetingFields({ plan, fieldClass }: { plan: ReturnType<typeof useMeetingPlan>; fieldClass: string }) {
   const { draft, set, may } = plan;
-  const deal = useObjectLabels()("deal")?.label ?? "Deal";
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-start gap-2">
@@ -127,15 +166,7 @@ export function MeetingFields({ plan, fieldClass }: { plan: ReturnType<typeof us
         <TimeZoneNote />
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        {plan.object === "contact" ? plan.person && <p className="basis-full text-sm">With {plan.person.name}{plan.company && `, ${plan.company.name}`}</p>
-          : plan.people.length > 0 && <div className={label}>With
-            <SelectField aria-label="Person" value={plan.contactId} onValueChange={(contactId) => set({ contactId })}
-              options={[{ value: "", label: "No person" }, ...plan.people.map((p) => ({ value: p.id, label: p.name }))]} />
-          </div>}
-        {plan.object === "deal" ? null : plan.deals.length > 0 && <div className={label}>About
-          <SelectField aria-label={deal} value={plan.dealId} onValueChange={(dealId) => set({ dealId })}
-            options={[{ value: "", label: `No ${deal.toLowerCase()}` }, ...plan.deals.map((d) => ({ value: d.id, label: d.name }))]} />
-        </div>}
+        <WhoFields who={plan.who} set={set} />
         {may("location") && <label className={cn(label, "flex-1 basis-48")}>Where
           <input aria-label="Location" placeholder="Video link or address" value={draft.location} onChange={(e) => set({ location: e.target.value })} className={cn(fieldClass, "text-foreground")} />
         </label>}

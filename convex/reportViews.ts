@@ -11,7 +11,7 @@ import { present } from "./lib/reports/present";
 import { currencyCode } from "../modules/kernel/text";
 
 const visibility = v.union(v.literal("workspace"), v.literal("public"));
-const snapshot = { title: v.string(), headers: v.array(v.string()), rows: v.array(v.array(v.string())), total: v.array(v.string()), truncated: v.boolean() };
+const snapshot = { title: v.string(), headers: v.array(v.string()), rows: v.array(v.array(v.string())), total: v.array(v.string()), truncated: v.boolean(), note: v.optional(v.string()) };
 async function policy(ctx: QueryCtx, orgId: Id<"organizations">) {
   return (await ctx.db.query("reportViewPolicies").withIndex("by_orgId", q => q.eq("orgId", orgId)).unique())?.publicSharing ?? "admins";
 }
@@ -64,7 +64,7 @@ export const create = action({
       ? n === null || !p.total[i] ? "-" : (n / p.total[i]! * 100).toFixed(1) + "%"
       : p.format(i, n);
     const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
-    const viewId = await ctx.runMutation(internal.reportViews.publish, { ...a, tokenHash: await sha256(token), expectedVersion: c.version, expectedReport: JSON.stringify(c.report), snapshot: { title: c.report.name, headers: [...p.keyLabels, ...p.measureLabels.map((label, i) => run.spec.display?.shares?.[i] ? "% of " + label : label)], rows: p.groups.map(g => [...g.labels, ...g.values.map((n, i) => format(i, n))]), total: p.total.map((n, i) => format(i, n)), truncated: p.truncated } });
+    const viewId = await ctx.runMutation(internal.reportViews.publish, { ...a, tokenHash: await sha256(token), expectedVersion: c.version, expectedReport: JSON.stringify(c.report), snapshot: { title: c.report.name, headers: [...p.keyLabels, ...p.measureLabels.map((label, i) => run.spec.display?.shares?.[i] ? "% of " + label : label)], rows: p.groups.map(g => [...g.labels, ...g.values.map((n, i) => format(i, n))]), total: p.total.map((n, i) => format(i, n)), truncated: p.truncated, ...(p.note ? { note: p.note } : {}) } });
     return { viewId, path: a.viewId ? null : (a.visibility === "public" ? "/report-view" : "/dashboard/report-view") + "#" + token };
   },
 });
@@ -89,8 +89,8 @@ export const read = query({ args: { token: v.string(), version: v.optional(v.num
   if (!viewAccessible(view, user?.orgId, org?.clerkDeletedAt !== undefined) || !view) return null;
   const result = await ctx.db.query("reportViewVersions").withIndex("by_viewId_version", q => q.eq("viewId", view._id).eq("version", a.version ?? view.version)).unique();
   if (!result) return null;
-  const { version, publishedAt, title, headers, rows, total, truncated } = result;
-  return { version, publishedAt, title, headers, rows, total, truncated, latest: view.version };
+  const { version, publishedAt, title, headers, rows, total, truncated, note } = result;
+  return { version, publishedAt, title, headers, rows, total, truncated, note, latest: view.version };
 } });
 export const settings = query({ args: {}, handler: async ctx => { const user = await requireUser(ctx); return { publicSharing: await policy(ctx, user.orgId), admin: user.role === "admin" }; } });
 export const setPolicy = mutation({ args: { publicSharing: v.union(v.literal("admins"), v.literal("members")) }, handler: async (ctx, a) => {

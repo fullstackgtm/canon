@@ -578,6 +578,18 @@ test("logActivity on a lead saves the note about the lead, and holds to the same
   assert.deepEqual(w.written(), before);
 });
 
+test("a role that can't set a call's owner or deal still owns the call it logs, with the deal on its timeline and not in the field", async () => {
+  const w = world([{ id: "users:nolink", role: "role_nolink", capabilities: [], rules: [{ object: "call", fields: [{ apiName: "dealId", level: "readOnly" }, { apiName: "ownerId", level: "readOnly" }] }] }]);
+  const log = async () => (await w.fn("activityTargets.logScoped", { object: "call", values: { outcome: "connected" }, targets: [{ object: "deal", id: DEAL }] })).streamId as string;
+  const linksOf = async (id: string) => { const { values } = await w.fn("objects.get", { streamId: id }); return [values.ownerId, values.dealId ?? null]; };
+  w.as(OWNER);
+  assert.deepEqual(plain(await linksOf(await log())), [OWNER, DEAL]);
+  w.as("users:nolink");
+  const locked = await log();
+  assert.deepEqual(plain(await linksOf(locked)), ["users:nolink", null]);
+  assert.deepEqual(w.db.rows("associations").filter((e) => e.association === "activity_target" && e.fromId === locked).map((e) => e.toId), [DEAL]);
+});
+
 test("logActivity on a custom object's record needs edit on the object, as logScoped does, and describe says so", async () => {
   const w = world([{ id: "users:readonly", role: "role_readonly", capabilities: [], rules: [{ object: "custom_project", edit: false }] }]);
   const { apiName, ext } = newObject({ label: "Project", pluralLabel: "Projects", icon: "briefcase", titleLabel: "Name" }, []);

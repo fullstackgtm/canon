@@ -7,6 +7,8 @@ import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { countBy } from "./lib/collections";
 import type { Doc, Id } from "./_generated/dataModel";
 import { modelSettings } from "./lib/recipes";
+import { companyMoney } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { accountStatus, engagementScore } from "./lib/abm";
 import type { AbmModel } from "../recipes/models.ts";
 
@@ -38,6 +40,8 @@ function emptyAbmReadiness() {
 
 function buildAccountContext(args: {
   model: AbmModel;
+  /** The workspace's. */
+  currency: string;
   accounts: Doc<"crmAccounts">[];
   contacts: Doc<"crmContacts">[];
   deals: Doc<"deals">[];
@@ -69,11 +73,8 @@ function buildAccountContext(args: {
       const accountDeals = dealsByAccount.get(account._id) ?? [];
       const openDeals = accountDeals.filter((deal) => !deal.isClosed);
       const wonDeals = accountDeals.filter((deal) => deal.isWon);
-      const openPipeline = openDeals.reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-      const historicalBookings = wonDeals.reduce(
-        (sum, deal) => sum + (deal.arr ?? deal.amount ?? 0),
-        0,
-      );
+      const openPipeline = companyMoney(openDeals, args.currency);
+      const historicalBookings = companyMoney(wonDeals.map((deal) => ({ amount: deal.arr ?? deal.amount, currency: deal.currency })), args.currency);
       const contactCount = contactsByAccount.get(account._id) ?? 0;
       const signals = { openDeals: openDeals.length, openPipeline, contacts: contactCount, owned: Boolean(account.ownerId), won: wonDeals.length > 0 };
       const score = engagementScore(args.model, signals);
@@ -250,6 +251,7 @@ export const listCandidateAccounts = query({
     );
     return buildAccountContext({
       model: await modelSettings(ctx, user.orgId, "abm.model"),
+      currency: await workspaceCurrency(ctx, user.orgId),
       accounts,
       contacts,
       deals,
@@ -451,6 +453,7 @@ export const generateFromCrm = mutation({
     );
     const recommendedAccounts = buildAccountContext({
       model: await modelSettings(ctx, user.orgId, "abm.model"),
+      currency: await workspaceCurrency(ctx, user.orgId),
       accounts,
       contacts,
       deals,

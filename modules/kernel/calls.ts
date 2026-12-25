@@ -8,6 +8,7 @@ import type { Predicate, Role } from "./manifest.ts";
 import type { FactsForRecordsRow } from "./facts.ts";
 import type { AdsResult } from "./ads.ts";
 import type { ProposalOutcome } from "./proposals.ts";
+import type { MoneyScope } from "./text.ts";
 
 /**
  * A module doc as a read plan returns it: what a view returns. `version` is what an intent's `expect` names;
@@ -53,9 +54,10 @@ export type AggregateReadValue = { withheld: false; owners: number; count: numbe
 /**
  * A report read's value: each group's keys (its dimensions' values: a member's or a doc's id, a date bucket's first
  * day) and values (its measures, in order), the total over every doc, how many docs it counted, and whether some
- * changes hadn't reached the record service yet. `truncated` means the group limit cut the result short.
+ * changes hadn't reached the record service yet. `truncated` means the group limit cut the result short. `money`, on a
+ * report that measures deal money: the currency it is in and the deals in other currencies it leaves out.
  */
-export type ReportReadValue = { groups: Array<{ keys: Array<string | number | boolean | null>; values: Array<number | null> }>; total: Array<number | null>; rows: number; behind: boolean; truncated: boolean };
+export type ReportReadValue = { groups: Array<{ keys: Array<string | number | boolean | null>; values: Array<number | null> }>; total: Array<number | null>; rows: number; behind: boolean; truncated: boolean; money?: MoneyScope };
 
 /**
  * What a call function receives besides its reads. `now` is its only clock: Date and Math.random are frozen. A system

@@ -9,6 +9,9 @@ import { ACTIVITY_OBJECT } from "../modules/kernel/reportLanguage.ts";
 import { stageHistoryReport, stageVisits } from "../convex/lib/objects/stageHistory.ts";
 import type { LedgerEntry } from "../convex/lib/objects/fold.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
+import { foldTop } from "../src/lib/fold-top.ts";
+import { joinScopes, oneCurrency } from "../convex/lib/reports/oneCurrency.ts";
+import { moneyScopeText } from "../modules/kernel/text.ts";
 import { openPipelineOf } from "../src/lib/revenue.ts";
 import { needsLoad, present } from "../src/components/reports/present.ts";
 
@@ -44,6 +47,72 @@ test("a pipeline-by-stage report adds up to the Revenue page's open pipeline", a
   const revenue = openPipelineOf(deals);
   assert.deepEqual(report.total, [revenue.amount, revenue.count]);
   assert.deepEqual(report.total, [24_700_000, 4]);
+});
+
+test("deal money is added in one currency, every deal still counts, and what is left out is named", async () => {
+  const mixed = [["a", "discovery", 100, "EUR"], ["b", "discovery", 900, "USD"], ["c", "proposal", 700, "GBP"], ["d", "proposal", 50, "eur"], ["e", "won", 5, "USD"]] as const;
+  const rowsOf = (list: readonly (readonly [string, string, number, string])[]) => list.map(([id, stage, amount, currency]) => ({ ...row({ id, name: id, stage, amount, isClosed: false }), values: { name: id, stage, amount, isClosed: false, isWon: false, currency } }));
+  const client = (list: typeof mixed | readonly (typeof mixed)[number][], hidden = false) => oneCurrency(createFakeRecordClient({
+    store: createMemoryRecordStore(),
+    objects: { rows: async () => ({ rows: rowsOf(list), defs: [plainObjectDef(resolveObjectDef(STANDARD_OBJECTS.deal))], heads: {} }) },
+  }), { currency: "EUR", isMoney: (f) => f === "amount", hidden });
+  const ask = { groupBy: [{ field: "stage" }], measures: [{ fn: "sum" as const, field: "amount" }, { fn: "count" as const }] };
+  const r = await client(mixed).aggregate("org", "deal", ask);
+  assert.deepEqual(new Map(r.groups.map((g) => [g.keys[0], g.values])), new Map([["discovery", [100, 2]], ["proposal", [50, 2]], ["won", [null, 1]]]));
+  assert.deepEqual([r.total, r.rows], [[150, 5], 5]);
+  assert.equal(moneyScopeText(r.money!), "Amounts are in EUR. 3 deals in USD and GBP are not added.");
+  // One currency: the answer is the plain one, and there is nothing to say.
+  const same = await client([mixed[0], mixed[3]]).aggregate("org", "deal", ask);
+  assert.deepEqual([same.total, moneyScopeText(same.money!)], [[150, 2], null]);
+  // Grouped by currency, each group stands and nothing adds them; a role that can't see currencies gets counts only.
+  const by = await client(mixed).aggregate("org", "deal", { ...ask, groupBy: [{ field: "currency" }] });
+  assert.deepEqual([by.total, by.groups.find((g) => g.keys[0] === "USD")?.values], [[null, 5], [905, 2]]);
+  assert.deepEqual((await client(mixed, true).aggregate("org", "deal", ask)).total, [null, 5]);
+  // Every deal in one currency, split by it: there is nothing to keep apart, so the total stands.
+  const dollars = await client([mixed[1], mixed[4]]).aggregate("org", "deal", { ...ask, groupBy: [{ field: "currency" }] });
+  assert.deepEqual([dollars.total, dollars.money], [[905, 2], { currency: "USD", left: [] }]);
+  // A filter that keeps one currency chooses it; one that only offers it does not.
+  const usd = { field: "currency", op: "eq" as const, value: "USD" };
+  const chosen = await client(mixed).aggregate("org", "deal", { ...ask, filter: [usd] });
+  assert.deepEqual([chosen.total, chosen.money], [[905, 2], { currency: "USD", left: [] }]);
+  const either = await client(mixed).aggregate("org", "deal", { ...ask, filter: [{ ...usd, orGroup: 1 }, { field: "currency", op: "eq", value: "EUR", orGroup: 2 }] });
+  assert.deepEqual([either.total, either.money!.left], [[100, 3], [{ currency: "USD", deals: 2 }]]);
+});
+
+test("a money report cut at the most groups it lists, or ranked by money, keeps each amount beside its own count", async () => {
+  type Req = { filter?: { field: string; op: string }[]; groupBy?: { field: string }[] };
+  const answers = (all: object, own: object) => (req: Req) => ({ groups: [], subtotals: [], rows: 9, truncated: false, projectedThrough: {},
+    ...(req.groupBy?.[0]?.field === "currency" ? { groups: [{ keys: ["USD"], values: [3] }, { keys: ["eur"], values: [6] }], total: [9] } : req.filter?.some((f) => f.field === "currency") ? own : all) });
+  const asked: Req[] = [];
+  const run = (all: object, own: object, req: object) => {
+    const answer = answers(all, own);
+    const client = { aggregate: async (_w: string, _o: string, q: Req) => (asked.push(q), answer(q)), aggregateBatch: async (_w: string, _o: string, qs: Req[]) => qs.map((q) => (asked.push(q), answer(q))) };
+    return oneCurrency(client as never, { currency: "EUR", isMoney: (f) => f === "amount" || f === "fee" }).aggregate("org", "deal", { groupBy: [{ field: "ownerId" }], measures: [{ fn: "sum", field: "amount" }, { fn: "count" }], ...req });
+  };
+  const all = { groups: [{ keys: ["a"], values: [900, 5] }, { keys: ["b"], values: [80, 2] }], total: [980, 9] };
+  const own = { groups: [{ keys: ["b"], values: [80, 2] }, { keys: ["a"], values: [10, 1] }, { keys: ["c"], values: [5, 1] }], total: [95, 4] };
+  // "c" is past the cut of every deal's groups: no amount beside a count nobody read.
+  assert.deepEqual((await run({ ...all, truncated: true }, own, {})).groups, [{ keys: ["a"], values: [10, 5] }, { keys: ["b"], values: [80, 2] }]);
+  assert.deepEqual((await run({ ...all, groups: [{ keys: ["d"], values: [990, 1] }, ...all.groups, { keys: ["c"], values: [5, 1] }] }, own, { groupOrder: "firstMeasureDesc" })).groups.map((g) => g.keys[0]), ["b", "a", "c", "d"]);
+  const cut = await run({ ...all, truncated: true }, own, { groupOrder: "firstMeasureDesc" });
+  // Ranked by money, "c" stays with the amount that ranked it, and its count of deals in every currency is unknown.
+  assert.deepEqual([cut.groups.map((g) => [g.keys[0], ...g.values]), cut.total, cut.truncated], [[["b", 80, 2], ["a", 10, 5], ["c", 5, null]], [95, 9], true]);
+  // Every money field is counted, and the spelling a deal holds is the one asked for.
+  asked.length = 0;
+  await run(all, own, { measures: [{ fn: "sum", field: "amount" }, { fn: "sum", field: "fee" }] });
+  // What is left out is counted again in the read that answers.
+  assert.deepEqual(asked.map((q) => q.filter?.map((f) => f.field)), [undefined, ["amount"], ["fee"], undefined, ["currency"], ["amount"], ["fee"]]);
+  assert.deepEqual(asked[4].filter, [{ field: "currency", op: "in", value: ["EUR", "eur"] }]);
+});
+
+test("a report split by currency is never drawn or summed as one", () => {
+  const field = { amount: { name: "amount", label: "Amount", type: "currency" }, currency: { name: "currency", label: "Currency", type: "text" } } as never as Record<string, never>;
+  const p = present({ groupBy: [{ field: "currency" }], measures: [{ fn: "sum", field: "amount" }, { fn: "count" }] },
+    { groups: ["EUR", "USD", "GBP"].map((k) => ({ keys: [k], values: [100, 1] })), subtotals: [], total: [null, 3], rows: 3, truncated: false, money: { currency: null, left: [], key: 0 } }, [field.currency], [field.amount, undefined]);
+  assert.deepEqual([p.additive, p.mixed, p.format(0, 100)], [false, { key: 0, measures: [true, false] }, "1"]);
+  assert.deepEqual(foldTop(p, ["sum", "count"], 1).groups.at(-1)?.values, [null, 2]);
+  // Parts of one report in different currencies carry no sign.
+  assert.deepEqual(joinScopes([{ currency: "USD", left: [] }, { currency: "EUR", left: [] }]), { currency: null, left: [], key: -1 });
 });
 
 test("a report reads as its fields mean: stages in pipeline order, dates as buckets, money in dollars", () => {

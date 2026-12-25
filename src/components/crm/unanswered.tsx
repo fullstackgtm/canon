@@ -13,12 +13,12 @@ import { recordHref } from "@/components/records/record-target";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useOptionalQuery } from "@/lib/use-optional-query";
+import { tomorrow } from "@/lib/my-tasks";
 import { cn, getErrorMessage } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
 import { ANSWER_HASH, LOG, OpenDeals } from "./buyer-replies";
 import { LogActivity } from "./log-activity";
-import { tomorrow } from "./signals-ui";
 import { useHeld, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
 const idsOf = (row: HomeUnanswered) => [row.id];
@@ -87,14 +87,14 @@ export function Unanswered({ unanswered }: { unanswered: UnansweredRows }) {
       <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {whoIsSilent(unanswered.rows)}.</p>
       <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
       {unanswered.rows.length > 0 && <ul className="divide-y divide-border border border-border">
-        {unanswered.rows.map((row, i) => <UnansweredRow key={row.id} row={row} onCalendar={unanswered.hold(row, i)} />)}
+        {unanswered.rows.map((row, i) => <UnansweredRow key={row.id} row={row} onBusy={unanswered.hold(row, i)} />)}
       </ul>}
     </section>
   );
 }
 
 /** One person who never answered: what was sent and when, and what to do about it. `place` is its number in Home's call list. */
-export function UnansweredRow({ row, place, onCalendar }: { row: HomeUnanswered; place?: number; onCalendar: (open: boolean) => void }) {
+export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; place?: number; onBusy: (open: boolean) => void }) {
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const { person, company, deals } = row;
@@ -123,7 +123,7 @@ export function UnansweredRow({ row, place, onCalendar }: { row: HomeUnanswered;
           <Link className="view-action" href={recordHref("contact", row.contactId) + (canWrite ? ANSWER_HASH : "")}>{canWrite ? "Write again" : "Fix the address"}</Link>
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
-            onCalendar={onCalendar}
+            onBusy={onBusy}
             composer={{ draftKey: `unanswered:${row.contactId}`, controls: LOG, due: tomorrow }} />
         </div>
       </div>

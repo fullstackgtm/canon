@@ -10,7 +10,6 @@ import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { ANSWER_HASH } from "@/components/crm/buyer-replies";
 import { LogActivity } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
-import { tomorrow } from "@/components/crm/signals-ui";
 import { saveProblem } from "@/components/records/board-move";
 import { PhoneLink } from "@/components/records/fields";
 import { changeSelection } from "@/components/records/list-operations";
@@ -20,6 +19,7 @@ import { recordHref } from "@/components/records/record-target";
 import { useHandover } from "@/components/shell/use-handover";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { tomorrow } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 

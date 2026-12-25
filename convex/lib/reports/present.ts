@@ -9,6 +9,7 @@ import type { AggregateGroup, AggregateResponse } from "../objects/reportSpec";
 import type { ReportBucket } from "../../../modules/kernel/reportLanguage";
 import type { Scalar } from "../objects/listSpec";
 import type { ReportSpec } from "../../../modules/kernel/reportValidators";
+import { moneyScopeText, type MoneyScope } from "../../../modules/kernel/text.ts";
 
 /** What presenting needs to know about a field: its label, type and options. */
 export type FieldInfo = { label: string; type: string; returns?: string; options?: readonly { value: string; label: string }[] };
@@ -24,6 +25,10 @@ export type Presented = {
   total: (number | null)[];
   rows: number;
   truncated: boolean;
+  /** What the money leaves out, in words: deals in other currencies are not added. */
+  note?: string;
+  /** Money in several currencies: which measures, and the group key that tells them apart (NO_KEY: none does). Those add up within that key only. */
+  mixed?: { key: number; measures: boolean[] };
   /** Whether the first measure adds up across groups (count, sum): only then do charts stack it or fold it into Other. */
   additive: boolean;
   /** Whether the first measure is a whole number (a count), so axes step by whole units. */
@@ -57,14 +62,18 @@ const compact = new Intl.NumberFormat("en-US", { notation: "compact", minimumFra
 
 export function present(
   spec: Pick<ReportSpec, "groupBy" | "measures">,
-  res: Pick<AggregateResponse, "groups" | "subtotals" | "total" | "rows" | "truncated">,
+  res: Pick<AggregateResponse, "groups" | "subtotals" | "total" | "rows" | "truncated"> & { money?: MoneyScope },
   keyFields: readonly (FieldInfo | undefined)[],
   measureFields: readonly (FieldInfo | undefined)[],
   team: readonly Member[] = [],
   /** The label of the relation a key follows ("Company"), by group index. */
   viaLabels: readonly (string | undefined)[] = [],
-  currency = "USD",
+  workspaceCurrency = "USD",
 ): Presented {
+  const currency = res.money?.currency ?? workspaceCurrency;
+  // Grouped by currency, each group is in its own: its row names it, so the amounts carry no sign.
+  const unsigned = res.money?.key !== undefined;
+  const note = res.money && moneyScopeText(res.money);
   const compactMoney = new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 });
   const names = new Map(team.map((m) => [m._id, m.name]));
   const labelOf = (i: number, v: Scalar | null): string => {
@@ -112,12 +121,14 @@ export function present(
     subtotals,
     total: res.total,
     rows: res.rows,
+    ...(note ? { note } : {}),
     truncated: res.truncated,
-    additive: spec.measures[0]?.fn === "count" || spec.measures[0]?.fn === "sum",
+    ...(res.money?.key !== undefined ? { mixed: { key: res.money.key, measures: spec.measures.map((_, i) => money(i)) } } : {}),
+    additive: spec.measures[0]?.fn === "count" || (spec.measures[0]?.fn === "sum" && !(unsigned && money(0))),
     whole: spec.measures[0]?.fn === "count",
     // A rate (pctTrue) is a share, 0 to 1, read as a percent.
-    format: (i, v) => (v === null ? "-" : spec.measures[i].fn === "pctTrue" ? `${(v * 100).toFixed(1)}%` : money(i) ? amount(v, currency, spec.measures[i].fn === "avg" ? 2 : 0) : spec.measures[i].fn === "count" ? v.toLocaleString("en-US") : plain.format(v)),
-    formatCompact: (i, v) => (spec.measures[i].fn === "pctTrue" ? `${Math.round(v * 100)}%` : money(i) ? compactMoney.format(v / 100) : compact.format(v)),
+    format: (i, v) => (v === null ? "-" : spec.measures[i].fn === "pctTrue" ? `${(v * 100).toFixed(1)}%` : money(i) ? unsigned ? plain.format(v / 100) : amount(v, currency, spec.measures[i].fn === "avg" ? 2 : 0) : spec.measures[i].fn === "count" ? v.toLocaleString("en-US") : plain.format(v)),
+    formatCompact: (i, v) => (spec.measures[i].fn === "pctTrue" ? `${Math.round(v * 100)}%` : money(i) ? (unsigned ? compact : compactMoney).format(v / 100) : compact.format(v)),
   };
 }
 

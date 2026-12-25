@@ -7,6 +7,8 @@ import { requireCap, requireUser } from "./lib";
 import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { modelSettings } from "./lib/recipes";
+import { moneyIn } from "./lib/pipelines";
+import { workspaceCurrency } from "./lib/workspaceCurrency";
 import type { HealthModel } from "../recipes/index.ts";
 
 function healthReadinessFromRows(configs: any[], scores: any[], accounts: any[]) {
@@ -238,6 +240,7 @@ export const generateFromCrm = mutation({
 
     const now = Date.now();
     const model = await modelSettings(ctx, user.orgId, "health.model");
+    const currency = await workspaceCurrency(ctx, user.orgId);
     const [configs, rawAccounts, rawContacts, deals] = await Promise.all([
       ctx.db
         .query("customerHealthConfigs")
@@ -335,15 +338,9 @@ export const generateFromCrm = mutation({
           !deal.isClosed &&
           (deal.dealType === "expansion" || deal.dealType === "renewal"),
       );
-      const arrAmount = wonDeals.reduce(
-        (sum, deal) => sum + (deal.arr ?? deal.amount ?? 0),
-        0,
-      );
-      const openPipeline = openDeals.reduce((sum, deal) => sum + (deal.amount ?? 0), 0);
-      const openExpansion = openExpansionDeals.reduce(
-        (sum, deal) => sum + (deal.amount ?? 0),
-        0,
-      );
+      const arrAmount = moneyIn(currency, wonDeals.map((deal) => ({ amount: deal.arr ?? deal.amount, currency: deal.currency })));
+      const openPipeline = moneyIn(currency, openDeals);
+      const openExpansion = moneyIn(currency, openExpansionDeals);
       const contactCount = contactsByAccount.get(account._id) ?? 0;
       const syncAge = daysSince(account.lastSyncAt);
       const hasCustomerSignal = wonDeals.length > 0 || openExpansionDeals.length > 0;

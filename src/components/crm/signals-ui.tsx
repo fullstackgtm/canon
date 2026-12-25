@@ -32,7 +32,7 @@ import { cameBackFromLink } from "./link-mailbox";
 import type { Context, PageSpec } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 import { activityComposerOffers } from "../../../recipes/recordActivity";
-import { localDay } from "@/lib/my-tasks";
+import { tomorrow } from "@/lib/my-tasks";
 import { Button } from "@/components/ui/button";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { useDeadlinePassed } from "@/lib/use-deadline";
@@ -115,16 +115,24 @@ const MessageTexts = createContext<Readonly<Record<string, MessageText>>>({});
 /** Text longer than this shows its start until the reader opens it. */
 const LINE_TEXT_PREVIEW = 600;
 
+function LongText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const long = text.length > LINE_TEXT_PREVIEW;
+  return (
+    <>
+      <blockquote className="mt-1 whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-xs text-muted-foreground">{long && !open ? `${text.slice(0, LINE_TEXT_PREVIEW)}…` : text}</blockquote>
+      {long && <button type="button" className="mt-1 text-xs underline" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button>}
+    </>
+  );
+}
+
 /** A line's text: the one it carries, else what intake read when the reader may see it, else whose it is. */
 function LineText({ itemKey, text, userName, missing }: { itemKey: string; text: string | undefined; userName: (id: string) => string; missing?: ReactNode }) {
   const read = useContext(MessageTexts)[itemKey];
-  const [open, setOpen] = useState(false);
   const shown = text || (read && "text" in read ? read.text : undefined);
-  const long = Boolean(shown && shown.length > LINE_TEXT_PREVIEW);
   return (
     <>
-      {shown && <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-muted-foreground">{long && !open ? `${shown.slice(0, LINE_TEXT_PREVIEW)}…` : shown}</blockquote>}
-      {long && <button type="button" className="mt-1 text-xs underline" onClick={() => setOpen(!open)}>{open ? "Show less" : "Show all"}</button>}
+      {shown && <LongText text={shown} />}
       {!shown && read && "hidden" in read && <div className="text-xs text-muted-foreground">Only {userName(read.ownerUserId)} and roles that read their activity see this message</div>}
       {!shown && !read && missing}
     </>
@@ -235,7 +243,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
     case "task":
       return <ActivityLine item={item} title={item.subject} detail={["task", item.dueDate && `due ${item.dueDate}`, item.status && optionLabel("task", "status", item.status)].filter(Boolean).join(" · ")} userName={userName} />;
     case "call":
-      return <ActivityLine item={item} title={item.subject ?? "Call"} detail={["call", item.outcome && optionLabel("call", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName} />;
+      return <ActivityLine item={item} title={item.subject ?? "Call"} detail={["call", item.outcome && optionLabel("call", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName}><CallNotes call={item} /></ActivityLine>;
     case "meeting":
       return <ActivityLine item={item} title={item.title} detail={["meeting", new Date(item.startAt).toLocaleString(), item.outcome && optionLabel("meeting", "outcome", item.outcome)].filter(Boolean).join(" · ")} userName={userName} />;
     case "module":
@@ -257,7 +265,13 @@ function NoteLine({ item, userName }: { item: Extract<Activity, { kind: "note" }
 const TimelineRecord = createContext("");
 
 
-function ActivityLine({ item, title: plain, detail, userName }: { item: Activity; title: string; detail: string; userName: (id: string) => string }) {
+/** What was said on a call. Search opening the page for the call shows its words marked instead (FoundActivity). */
+export function CallNotes({ call }: { call: Extract<Activity, { kind: "call" }> }) {
+  const { entry } = useFoundEntry();
+  return call.notes && entry !== call.id ? <LongText text={call.notes} /> : null;
+}
+
+function ActivityLine({ item, title: plain, detail, userName, children }: { item: Activity; title: string; detail: string; userName: (id: string) => string; children?: ReactNode }) {
   const { entry, words } = useFoundEntry();
   const title = entry === item.id ? <Marked text={plain} q={words} /> : plain;
   const here = useContext(TimelineRecord);
@@ -266,6 +280,7 @@ function ActivityLine({ item, title: plain, detail, userName }: { item: Activity
     <>
       {item.kind === "module" ? (safeInternalPath(item.source.href) ? <Link href={item.source.href} className="font-medium hover:underline">{title}</Link> : <span className="font-medium">{title}</span>) : <RecordLink object={item.kind} id={item.id} className="font-medium hover:underline">{title}</RecordLink>}
       <span className="ml-2 text-xs text-muted-foreground">{detail}</span>
+      {children}
       {elsewhere.length > 0 && (
         <div className="text-xs text-muted-foreground">
           on{" "}
@@ -391,14 +406,11 @@ export function DealTimeline({ dealId, companyId, userName }: { dealId: string; 
   );
 }
 
-/** The day after today, the viewer's: when a follow-up is due unless they say otherwise. */
-export const tomorrow = () => { const day = new Date(); day.setDate(day.getDate() + 1); return localDay(day); };
-
 /**
- * An email to a buyer, a task or a meeting about the deal, from the top of its page: the timeline that also logs them can be screens below
+ * An email to a buyer, a task, a call or a meeting about the deal, from the top of its page: the timeline that also logs them can be screens below
  * on a phone. A task is offered when `sections`, the page's sections showing now, log tasks, and is due tomorrow
- * unless changed, since Home shows a task only once it is due. A meeting is offered at every stage of a page that logs
- * them at one: a buyer can agree to meet while the stage's page still hides the log.
+ * unless changed, since Home shows a task only once it is due. A call or a meeting is offered at every stage of a page that logs
+ * them at one: a buyer can call, or agree to meet, while the stage's page still hides the log.
  */
 export function DealFollowUp({ dealId, companyId, sections, page, context, stages }: { dealId: string; companyId?: string | null; sections: PageSpec; page: PageSpec; context: Context; stages: StageMove | null }) {
   const { mine: permissions } = useViewerSnapshot();
@@ -407,10 +419,11 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
   const people = useCompanyPeople(opened ? companyId : null);
   // Closing the box only hides it, so the text and files wait there. Linking a mailbox from it comes back to it.
   const [email, setEmail] = useState<{ open: boolean; n: number; restored?: Restored } | null>(() => (cameBackFromLink() ? { open: true, n: 0 } : null));
-  const logs = (kind: "task" | "meeting", within: PageSpec) => Boolean(permissions?.objects[kind]?.create) && within.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
+  const logs = (kind: "task" | "meeting" | "call", within: PageSpec) => Boolean(permissions?.objects[kind]?.create) && within.some((s) => s.component === "timeline" || s.component === "fieldGrid" ||
     (s.component === "activity" && activityComposerOffers("deal", s.props.composer, s.actions, context).some((offer) => offer.kind === kind && !offer.disabled)));
   const controls = [
     ...(logs("task", sections) ? [{ kind: "task" as const, label: "Follow up", disabled: false }] : []),
+    ...(logs("call", page) ? [{ kind: "call" as const, label: "Log call", disabled: false }] : []),
     ...(logs("meeting", page) ? [{ kind: "meeting" as const, label: "Plan meeting", disabled: false }] : []),
   ];
   // The page's own timeline has the emails; a stage's page without one shows them here.

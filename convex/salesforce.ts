@@ -14,6 +14,7 @@ import { awaitsLogin } from "./lib/clerkRoles";
 import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
 import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealLifecycle, saveDealValues } from "./canon";
 import { workspaceCurrency } from "./lib/workspaceCurrency";
+import { moneyIn } from "./lib/pipelines";
 import { crmDealValues } from "./lib/canon/dealLedger";
 import { shardOf } from "./lib/objects/write";
 import { clearCrmCompany } from "./crmCompanies";
@@ -1074,9 +1075,10 @@ export const accountsByCrmIds = internalQuery({
  * already archived since that sync, which use up its limit.
  */
 export const dealTotalsPage = internalQuery({
-  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), seenSince: v.optional(v.number()), connectedAt: v.optional(v.number()) },
+  args: { orgId: v.id("organizations"), cursor: v.union(v.string(), v.null()), currency: v.optional(v.string()), seenSince: v.optional(v.number()), connectedAt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const page = await ctx.db.query("deals").withIndex("by_orgId", (q) => q.eq("orgId", args.orgId)).paginate({ cursor: args.cursor, numItems: 500 });
+    const currency = args.currency ?? await workspaceCurrency(ctx, args.orgId);
     const totals = { deals: 0, openDeals: 0, openPipeline: 0, wonRevenue: 0, unownedDeals: 0 };
     const unseen: string[] = [];
     let gone = 0;
@@ -1090,12 +1092,12 @@ export const dealTotalsPage = internalQuery({
       totals.deals++;
       if (!deal.isClosed) {
         totals.openDeals++;
-        totals.openPipeline += deal.amount ?? 0;
+        totals.openPipeline += moneyIn(currency, [deal]);
       }
-      if (deal.isWon) totals.wonRevenue += deal.amount ?? 0;
+      if (deal.isWon) totals.wonRevenue += moneyIn(currency, [deal]);
       if (!deal.primaryRepId) totals.unownedDeals++;
     }
-    return { totals, unseen, gone, cursor: page.isDone ? null : page.continueCursor };
+    return { totals, currency, unseen, gone, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

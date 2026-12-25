@@ -1191,15 +1191,18 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   let gone = 0;
   let remaining: string | null = null;
   let cursor: string | null = null;
+  // One currency for every page, whatever the workspace's becomes meanwhile.
+  let currency: string | undefined;
   do {
     const seenSince = state.mode === "full" ? state.until : state.fullSyncAt;
-    const page: { totals: typeof deals; unseen: typeof unseen; gone: number; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
-      orgId, cursor, seenSince, connectedAt: connection?.connectedAt,
+    const page: { totals: typeof deals; currency: string; unseen: typeof unseen; gone: number; cursor: string | null } = await ctx.runQuery(internal.salesforce.dealTotalsPage, {
+      orgId, cursor, currency, seenSince, connectedAt: connection?.connectedAt,
     });
     if (connection && !remaining) {
       unseen.push(...page.unseen);
       if (unseen.length >= PROBE_BATCH) remaining = page.cursor;
     }
+    currency = page.currency;
     gone += page.gone;
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
     cursor = page.cursor;
@@ -1213,6 +1216,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
       accounts: state.base ? state.base.accounts + totals.accountsCreated : totals.accounts,
       contacts: state.base ? state.base.contacts + totals.contactsCreated : totals.contacts,
       ...deals,
+      currency: currency!,
     },
   });
   // A hygiene reading over the freshly synced rows builds the Home page's health trend. Scheduled (not awaited): a

@@ -170,6 +170,8 @@ export default defineSchema({
         openDeals: v.number(),
         openPipeline: v.number(),
         wonRevenue: v.number(),
+        // The currency the money was added in. Another workspace currency since, or none, and it is not shown.
+        currency: v.optional(v.string()),
         unownedDeals: v.optional(v.number()),
         updatedAt: v.number(),
       }),
@@ -5742,7 +5744,7 @@ export default defineSchema({
   reportViewVersions: defineTable({
     viewId: v.id("reportViews"), version: v.number(), publishedAt: v.number(),
     title: v.string(), headers: v.array(v.string()), rows: v.array(v.array(v.string())),
-    total: v.array(v.string()), truncated: v.boolean(),
+    total: v.array(v.string()), truncated: v.boolean(), note: v.optional(v.string()),
   }).index("by_viewId_version", ["viewId", "version"]),
   reportViewPolicies: defineTable({
     orgId: v.id("organizations"), publicSharing: v.union(v.literal("admins"), v.literal("members")),

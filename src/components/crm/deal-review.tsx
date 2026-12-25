@@ -20,14 +20,13 @@ import { useLocalDay } from "@/components/tasks/use-local-day";
 import { SelectField } from "@/components/ui/select";
 import { ago, dayOf, daysFrom } from "@/lib/day-words";
 import { formatWholeDealAmount } from "@/lib/deal-money";
-import { localDay } from "@/lib/my-tasks";
+import { localDay, tomorrow } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LOG } from "./buyer-replies";
 import { MissingHistory, useMissingHistory } from "./crm-history";
 import { useDealStages } from "./deal-stages";
 import { LogActivity, type Logged, type Save } from "./log-activity";
-import { tomorrow } from "./signals-ui";
 import { useHeld } from "./waiting-rows";
 
 /** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. */
@@ -213,7 +212,7 @@ export function DealReviewList() {
             onDate={(closeDate) => change(row, { closeDate }, { closeDate: row.closeDate }, ["past-close-date"], `Closes ${dayOf(closeDate)}`)}
             onStage={(stage, label, closed, undo) => change(row, { stage }, undo, closed ? reasonsOf(row) : [], closed ? label : `Moved to ${label}`, closed)}
             onFine={() => stillFine(row)} onLogged={(saved) => logged(row, saved)}
-            onCalendar={(open) => { held.hold(row, i)(open); if (!open) next(row); }} />)}
+            onBusy={(open) => { held.hold(row, i)(open); if (!open) next(row); }} />)}
         </ol>}
         {!rows.length && <div ref={end} tabIndex={-1} className="border border-border p-5 text-sm outline-none">
           <h2 className="font-medium">{done.length ? "That’s all of them" : value.open ? "Nothing to settle" : `No open ${names.pluralLabel.toLowerCase()}${whose ? ` for ${whose}` : value.whose === "mine" ? " of yours" : ""}`}</h2>
@@ -256,9 +255,9 @@ export function why(row: ReviewRow, reasons: readonly ReviewReason[], today: str
   ];
 }
 
-function Row({ row, reasons, today, busy, mayAnswer, contactKnown, owner, place, onDate, onStage, onFine, onLogged, onCalendar }: {
+function Row({ row, reasons, today, busy, mayAnswer, contactKnown, owner, place, onDate, onStage, onFine, onLogged, onBusy }: {
   row: ReviewRow; reasons: readonly ReviewReason[]; today: string; busy: boolean; mayAnswer: boolean; contactKnown: string; owner: string | null; place: (el: HTMLElement | null) => void;
-  onDate: (day: string) => void; onStage: (stage: string, label: string, closed: boolean, undo: Edit | null) => void; onFine: () => void; onLogged: (saved: Logged) => void; onCalendar: (open: boolean) => void;
+  onDate: (day: string) => void; onStage: (stage: string, label: string, closed: boolean, undo: Edit | null) => void; onFine: () => void; onLogged: (saved: Logged) => void; onBusy: (open: boolean) => void;
 }) {
   const [date, setDate] = useState("");
   const { options, labelOf, may } = useDealStages(row.stage);
@@ -287,7 +286,7 @@ function Row({ row, reasons, today, busy, mayAnswer, contactKnown, owner, place,
         </div>}
         {mayAnswer && <button type="button" className="view-action" disabled={busy} aria-label={`${row.name} is still fine, ask me next week`} onClick={onFine}><Clock className="size-3.5" /> Still fine, ask me next week</button>}
       </div>}
-      <LogActivity targets={[{ object: "deal", id: row.id }, ...(row.company ? [{ object: "account", id: row.company.id }] : [])]} onLogged={onLogged} onCalendar={onCalendar}
+      <LogActivity targets={[{ object: "deal", id: row.id }, ...(row.company ? [{ object: "account", id: row.company.id }] : [])]} onLogged={onLogged} onBusy={onBusy}
         composer={{ draftKey: `deal-review:${row.id}`, controls: LOG, due: tomorrow }} />
     </li>
   );
