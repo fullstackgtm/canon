@@ -1,5 +1,4 @@
 "use client";
-import { sectionKey, type LayoutTree } from "../../../../recipes/layout";
 
 /**
  * A record page's side of customize mode (prototype; the pencil and the overlay are components/customize/customize-mode.tsx).
@@ -15,15 +14,15 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../../convex/_generated/api";
 import type { DealStage } from "../../../../convex/lib/plays/model";
 import type { PageSection, PageSpec } from "../../../../recipes";
-import { pageOf } from "../../../../recipes/kernel";
 import type { RecordProps } from "../../../../recipes/blocks";
-import { apply, type SectionRef } from "../../../../recipes/md/edit";
-import { parseRecipe } from "../../../../recipes/md/parse";
-import { useCustomizeAdapter, useCustomizeEngaged, useCustomizeMode, type CustomizeAdapter, type CustomizeJob, type CustomizeTarget } from "@/components/customize/customize-mode";
+import type { LayoutTree } from "../../../../recipes/layout";
+import { sectionKey } from "../../../../recipes/layoutTree";
+import type { SectionRef } from "../../../../recipes/md/edit";
+import { pageOf } from "../../../../recipes/page";
+import { useCustomizeAdapter, useCustomizeEngaged, useCustomizeMode, useRecipeEditor, type CustomizeAdapter, type CustomizeJob, type CustomizeTarget } from "@/components/customize/customize-mode";
 import type { PageVersion } from "@/components/customize/page-versions";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { lensFor, readLens } from "./lens";
-import { sectionIn } from "./edit-base";
 
 const STAGE_NAMES: Record<DealStage, string> = { in: "Get in", case: "Build the case", close: "Close" };
 type Shape = { indexOf: (s: PageSection) => number; changed: (s: PageSection) => boolean; fresh: (s: PageSection) => boolean; stage: DealStage | null };
@@ -53,8 +52,10 @@ type Job = CustomizeJob & { target: { component: string; title: string; nth: num
 export function useShapeMode({ object = "deal", base, markdown, recipeId, revision, recipeTitle, layoutTree, sectionEditor }: { object?: string; base: PageSpec; layoutTree?: LayoutTree; markdown: string | null; recipeId: string | null; revision: number | null; recipeTitle?: string; sectionEditor?: (section: PageSection, edit: (props: RecordProps) => void) => ReactNode }) {
   const customize = useCustomizeMode();
   // At rest the page draws `base` and `layoutTree`, which the page's own query already layered (role, then the
-  // person's version). The editable recipe.md, its versions and the person's layer load once the pencil is engaged.
+  // person's version). The editable recipe.md, its versions, the person's layer and the recipe editor itself load once
+  // the pencil is engaged, and the page keeps drawing `base` until they have.
   const engaged = useCustomizeEngaged();
+  const editor = useRecipeEditor();
   const personal = useQuery(api.workspaceRecipes.personal, recipeId && engaged ? { object, recipeId } : "skip");
   const [scope, setScope] = useState<PageVersion>("personal");
   const session = useViewerSession();
@@ -87,15 +88,15 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const workflowDraft = customize?.workflow?.targets.find((t) => t.target === object);
   const draft = workflowDraft?.markdown ?? drafts.at(-1) ?? effectiveMarkdown;
   const parsed = useMemo(() => {
-    if (!draft) return null;
-    const recipe = parseRecipe(draft).recipe;
+    if (!draft || !editor) return null;
+    const recipe = editor.parseRecipe(draft).recipe;
     const page = pageOf(recipe, object);
     return { page, lens: lensFor(page, readLens(draft, object)), tree: recipe.layouts?.[object] };
-  }, [draft, object]);
+  }, [editor, draft, object]);
   const baseLens = useMemo(() => lensFor(base, markdown ? readLens(markdown, object) : []), [base, markdown, object]);
   const page = parsed?.page ?? base;
   const lens = parsed?.lens ?? baseLens;
-  const active = Boolean(engaged && personalReady && effectiveMarkdown && recipeId);
+  const active = Boolean(editor && engaged && personalReady && effectiveMarkdown && recipeId);
 
   async function save(acceptFailingEvals = false, targetScope?: PageVersion) {
     if (!draft || !recipeId || !drafts.length) return;
@@ -131,7 +132,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
   const working = jobs.some((j) => j.status === "working");
   const next = jobs.find((j) => j.status === "queued");
   useEffect(() => {
-    if (working || !next || !draft || saved?.state === "saving") return;
+    if (!editor || working || !next || !draft || saved?.state === "saving") return;
     const started = Date.now();
     setJobs((js) => js.map((j) => (j.id === next.id ? { ...j, images: undefined, status: "working" } : j)));
     // The section may have moved since the comment: find it again by its title.
@@ -139,8 +140,8 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     const target = i >= 0 ? refOf(page, i) : next.target ? { component: next.target.component as SectionRef["component"], nth: next.target.nth } : undefined;
     void session.run((client) => client.action(api.pageCustomize.edit, { object, recipeId: recipeId!, markdown: draft, request: next.request, pointed: next.pointed, ...(next.images ? { images: next.images } : {}), ...(target ? { target } : {}) }), (r) => {
       if (r.markdown !== draft) {
-        const before = new Set(pageOf(parseRecipe(draft).recipe, object).map((s) => JSON.stringify(s)));
-        lastFresh.current = new Set(pageOf(parseRecipe(r.markdown).recipe, object).map((s) => JSON.stringify(s)).filter((k) => !before.has(k)));
+        const before = new Set(pageOf(editor.parseRecipe(draft).recipe, object).map((s) => JSON.stringify(s)));
+        lastFresh.current = new Set(pageOf(editor.parseRecipe(r.markdown).recipe, object).map((s) => JSON.stringify(s)).filter((k) => !before.has(k)));
         rememberBase();
         setDrafts((d) => [...d, r.markdown]);
         setSaved(null);
@@ -150,7 +151,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
       setJobs((js) => js.map((j) => (j.id === next.id ? { ...j, status: "failed", summary: getErrorMessage(e), ms: Date.now() - started } : j)));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [working, next?.id, draft, saved?.state, session]);
+  }, [editor, working, next?.id, draft, saved?.state, session]);
 
   const sectionOf = (el: HTMLElement | null) => {
     const i = Number(el?.closest<HTMLElement>("[data-shape-section]")?.dataset.shapeSection ?? NaN);
@@ -161,7 +162,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     label: `${object[0].toUpperCase()}${object.slice(1)} page`,
     sectionEditor: sectionEditor ? (el, close) => {
       const i = sectionOf(el);
-      if (i === null || !page[i] || !draft) return null;
+      if (i === null || !page[i] || !draft || !editor) return null;
       return sectionEditor(page[i], (props) => {
         if (saved?.state === "saving" || customize?.workflow?.targets.length) return;
         // A member editing beside a version they set aside edits that saved version (saving puts it back), never a
@@ -169,11 +170,11 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
         let from = draft, section = refOf(page, i);
         if (shelved && scope === "personal" && !drafts.length && personal?.personalMarkdown) {
           from = personal.personalMarkdown;
-          const found = sectionIn(from, object, page[i], page[i].title ?? lens[i]?.title ?? page[i].component);
+          const found = editor.sectionIn(from, object, page[i], page[i].title ?? lens[i]?.title ?? page[i].component);
           if (!found) { setSaved({ state: "failed", message: "That part isn't in your saved version. Switch to Your version to edit it." }); return; }
           section = found;
         }
-        const edited = apply(from, { op: "setProps", object, section, props });
+        const edited = editor.apply(from, { op: "setProps", object, section, props });
         if ("error" in edited) {
           setSaved({ state: "failed", message: edited.error });
           return;
@@ -258,8 +259,11 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
 
   // Compare like with like: the recipe in force as the browser parses it, not as the server sent it.
   const workspaceMarkdown = personal?.workspaceMarkdown ?? markdown;
-  const baseKeys = useMemo(() => new Set((workspaceMarkdown ? pageOf(parseRecipe(workspaceMarkdown).recipe, object) : base).map((s) => JSON.stringify(s))), [workspaceMarkdown, base, object]);
-  const shownPage = active ? page : base;
+  const baseKeys = useMemo(() => new Set((workspaceMarkdown && editor ? pageOf(editor.parseRecipe(workspaceMarkdown).recipe, object) : base).map((s) => JSON.stringify(s))), [editor, workspaceMarkdown, base, object]);
+  // Reaching for the pencil changes nothing on the page: a hover loads the editable copy, and its sections can differ
+  // from `base` (a custom object's first layout), which would remount a field someone is typing in.
+  const shaping = active && Boolean(customize?.customizing || drafts.length || workflowDraft);
+  const shownPage = shaping ? page : base;
   // Keep ShapeSection mounted whenever the page can customize, so first pencil hover never remounts section drafts.
   const shape: Shape | null = recipeId && customize ? {
     indexOf: (s) => shownPage.indexOf(s),
@@ -267,7 +271,7 @@ export function useShapeMode({ object = "deal", base, markdown, recipeId, revisi
     fresh: (s) => active && lastFresh.current.has(JSON.stringify(s)),
     stage: null,
   } : null;
-  const tree = active && parsed ? parsed.tree : layoutTree;
+  const tree = shaping && parsed ? parsed.tree : layoutTree;
   const provider = (children: ReactNode) => <LayoutTreeContext.Provider value={tree}><ShapeContext.Provider value={shape}>{children}</ShapeContext.Provider></LayoutTreeContext.Provider>;
   return { page: shownPage, provider };
 }

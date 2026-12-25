@@ -33,6 +33,9 @@ const nextConfig: NextConfig = {
   },
   turbopack: {
     root: process.cwd(),
+    // Clerk's provider imports its Pages Router half, and with it Next's whole Pages Router, on every page. This app has no
+    // pages/ directory, so that half never runs.
+    resolveAlias: { "next/router": { browser: "./src/lib/no-pages-router.ts" } },
   },
   // CI type-checks every commit (tsgo); repeating it in `next build` cost ~37s per deploy.
   typescript: {

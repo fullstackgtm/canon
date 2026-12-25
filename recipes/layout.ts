@@ -3,6 +3,7 @@ import { lazy, lazyObject } from "../modules/kernel/lazy.ts";
 import { PAGE_COMPONENTS } from "./blocks.ts";
 import { PAGE_ICONS } from "./pages.ts";
 import { isPageAccent } from "./theme.ts";
+export { completeTree, pageKeys, sectionKey } from "./layoutTree.ts";
 
 export const pageStyle = /* @__PURE__ */ lazy(() => z.strictObject({
   density: z.enum(["compact", "comfortable"]).optional(),
@@ -34,7 +35,6 @@ export const CONTAINER_PATCHES = /* @__PURE__ */ lazyObject({
 });
 export type LayoutNode = { section: string } | ({ kind: ContainerKind; id: string; children: LayoutNode[]; style?: PageStyle } & ContainerProps);
 export type LayoutTree = Extract<LayoutNode, { kind: ContainerKind }>;
-export const sectionKey = (ref: { component: string; nth?: number }) => `${ref.component}#${ref.nth ?? 0}`;
 
 export function validateTree(tree: LayoutTree, keys: readonly string[]): void {
   const seen = new Set<string>(), ids = new Set<string>();
@@ -95,15 +95,6 @@ export function printLayout(tree: LayoutNode, depth = 0): string {
   const { kind, id, children, ...props } = tree;
   const line = `${pad}${kind} ${id}${Object.keys(props).length ? ` ${JSON.stringify(props)}` : ""}`;
   return [line, ...children.map((c) => printLayout(c, depth + 1))].join("\n");
-}
-export function pageKeys(page: readonly { component: string }[]): string[] {
-  return page.map((s, i) => sectionKey({ component: s.component, nth: page.slice(0, i).filter((x) => x.component === s.component).length }));
-}
-export function completeTree(tree: LayoutTree | undefined, keys: readonly string[]): LayoutTree {
-  const used = new Set<string>();
-  const visit = (n: LayoutNode) => { if ("section" in n) used.add(n.section); else n.children.forEach(visit); };
-  if (tree) visit(tree);
-  return { ...(tree ?? { kind: "stack", id: "root" }), children: [...(tree?.children ?? []), ...keys.filter((k) => !used.has(k)).map((section) => ({ section }))] };
 }
 export const layoutGrammar = () => ({
   containers: Object.fromEntries(Object.entries(CONTAINERS).map(([kind, schema]) => [kind, z.toJSONSchema(schema.strict())])),

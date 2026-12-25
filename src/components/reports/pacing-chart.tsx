@@ -4,21 +4,12 @@ import { useWorkspaceMoney } from "../records/money";
 import { useEffect, useRef, useState } from "react";
 import { targetLine, type Grain, type Period, type TargetShape } from "../../../modules/kernel/pacing";
 import { AXIS, GRID, labelRoom, SERIES } from "./report-chart";
+import { money } from "./short-money";
 
 /** The Ledger palette report-chart.tsx validated; a series keeps its colour whatever its rank. */
 export { SERIES };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-export function money(cents: number, currency: string): string {
-  const n = cents / 100;
-  const millions = Math.abs(n) >= 1e6;
-  const thousands = Math.abs(n) >= 1e3;
-  const digits = millions ? 2 : 0;
-  const value = n / (millions ? 1e6 : thousands ? 1e3 : 1);
-  return new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value)
-    + (millions ? "M" : thousands ? "k" : "");
-}
 
 /** `code`: what the pacing answer is in, when a source keeps one currency; else the workspace's. */
 export function usePacingMoney(code?: string | null) {

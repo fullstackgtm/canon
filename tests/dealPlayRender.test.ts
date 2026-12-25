@@ -18,7 +18,7 @@ import * as icpGates from "../convex/lib/icpGates.ts";
 import * as peopleResearch from "../convex/lib/plays/peopleResearch.ts";
 import * as drafts from "../convex/lib/plays/drafts.ts";
 import * as compose from "../convex/lib/email/compose.ts";
-import * as runs from "../convex/lib/plays/runs.ts";
+import { recipeModules } from "./support/recipeModules.ts";
 import * as pipelines from "../convex/lib/pipelines.ts";
 import * as dealStagePath from "../src/components/records/deal-stage-path.ts";
 import * as dealMoney from "../src/lib/deal-money.ts";
@@ -176,14 +176,13 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "../../../convex/_generated/api": { api: { icpsInterface: { list: "icpsInterface.list" }, chatgptAuth: { status: "chatgptAuth.status" }, credits: { summary: "credits.summary" }, dealStateActions: {}, dealPlays: { get: "get", dismissItem: "dismiss" }, dealPlayActions: {}, dealPlayKeeper: {}, records: { upsert: "upsert" }, dealCommittee: { setRole: "role" }, emailActions: {}, emailAccounts: {}, linkedin: {} } },
     "../../../convex/lib/committee": committee,
     "../../../convex/lib/plays/model": model,
-    "../../../recipes": recipes,
+    ...recipeModules,
     "../../../convex/lib/plays/prospectSelection": selection,
     "../../../convex/lib/icps": icps,
     "../../../convex/lib/icpGates": icpGates,
     "../../../convex/lib/plays/peopleResearch": peopleResearch,
     "../../../convex/lib/plays/drafts": drafts,
     "../../../convex/lib/email/compose": compose,
-    "../../../convex/lib/plays/runs": runs,
     "@/components/research/ai-cell": {
       useContactAiFields: () => recipes.defaultPlays("fsgtm-enterprise-deal")!.people.fields.map((f) => ({ ...f, options: undefined })),
       useContactAnswers: () => (extra.answers as Record<string, unknown> | undefined) ?? {},

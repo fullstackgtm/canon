@@ -1,5 +1,3 @@
-import Link from "next/link";
-
 export default function NotFound() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
@@ -16,12 +14,13 @@ export default function NotFound() {
         <p className="mt-3 text-sm text-muted-foreground">
           This page doesn&apos;t exist, or it has moved.
         </p>
-        <Link
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- every page downloads this screen; a full load from a dead address costs nothing */}
+        <a
           href="/dashboard"
           className="mt-6 inline-flex rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
         >
           Back to dashboard
-        </Link>
+        </a>
       </div>
     </main>
   );

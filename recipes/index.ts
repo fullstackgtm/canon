@@ -7,7 +7,7 @@ import { FIRST_PARTY } from "./_recipes.generated.ts";
 import { lazyObject } from "../modules/kernel/lazy.ts";
 import { recipeOf } from "./compose.ts";
 import { MODEL_POINTS, modelValues, type ModelPointId, type ModelValues } from "./models.ts";
-import { resolveData, type BoundData, type PageSpec, type PlayCode, type Plays, type PlaysData, type RecipeDefinition, type RecipeId, type Settings } from "./kernel.ts";
+import { resolveData, type BoundData, type PlayCode, type Plays, type PlaysData, type RecipeDefinition, type RecipeId, type Settings } from "./kernel.ts";
 
 export {
   BESIDE, BINDABLE, COMPONENTS, DEAL_FRAME, HOLDS, PAGE_COMPONENTS, PAGE_OBJECTS, PARTS, PARTY_COMPONENTS, PLAY_COMPONENTS, RECIPE_IDS, RECORD_COMPONENTS, REST_FIELDS, bindingsOf, checkSetting, diffSettings, groupFields, isFieldsSection, pageOf, pageProblems, panelActions, parseOverrides, resolveData, sameSetting, sectionActions, shows, showsPart,
@@ -26,9 +26,6 @@ export {
 export const RECIPES: Readonly<Record<RecipeId, RecipeDefinition>> = Object.freeze(lazyObject<Record<RecipeId, RecipeDefinition>>(
   Object.fromEntries(Object.entries(FIRST_PARTY).map(([id, { recipe, extensions }]) => [id, () => recipeOf(recipe(), extensions)])) as Record<RecipeId, () => RecipeDefinition>,
 ));
-
-/** The field sections a deal shows where its recipe names none (the enterprise page's field grid, its dialog). */
-export const defaultDealPage = (): PageSpec => RECIPES["canon-base"].dealPage;
 
 /** FSGTM's enterprise recipe: what a package stored before later recipe data fills its gaps from. */
 export const FSGTM_RECIPE: RecipeId = "fsgtm-enterprise-deal";

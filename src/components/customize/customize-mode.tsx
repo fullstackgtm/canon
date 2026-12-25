@@ -65,8 +65,10 @@ type Ctx = {
   /** The record the page shows, which the composer's "This record" tier acts on; a record page's Actions & rules registers it. */
   record: ScopeRecord | null; setRecord: Dispatch<SetStateAction<ScopeRecord | null>>;
 };
-// The selector over the page and the tray's contents load the first time someone reaches for the pencil.
-const panelPart = lazyPart(() => import("./customize-panel"));
+// The selector over the page, the tray's contents and the recipe editor load the first time someone reaches for the pencil.
+const editorPart = lazyPart(() => import("./editor-parts"));
+/** The recipe parser and editor once the pencil has loaded them, or null. A page at rest draws without them. */
+export const useRecipeEditor = () => editorPart.usePart(false).part;
 
 const CustomizeContext = createContext<Ctx | null>(null);
 export const useCustomizeMode = () => useContext(CustomizeContext);
@@ -131,7 +133,7 @@ export function CustomizeProvider({ children }: { children: ReactNode }) {
     });
     return () => cancelAnimationFrame(frame);
   }, [pathname, searchParams, setCustomizing]);
-  const { part: panel } = panelPart.usePart(customizing);
+  const { part: panel } = editorPart.usePart(customizing);
   // Once loaded, the overlay answers Escape itself.
   useEscape(customizing && !panel, () => setCustomizing(false));
   return (
@@ -155,16 +157,15 @@ function CustomizeTrayEnabled() {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancel = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; };
   const later = () => { cancel(); timer.current = setTimeout(() => setHovered(false), 150); };
-  const wanted = hovered || Boolean(ctx?.customizing);
-  const { part: panel, failed } = panelPart.usePart(Boolean(ctx?.customizing));
+  const { part: panel, failed } = editorPart.usePart(Boolean(ctx?.customizing));
   if (!ctx) return null;
   const { customizing, setCustomizing, adapter } = ctx;
   return (
-    // Opens whole: the first hover waits for the panel's file rather than growing the tray when it arrives.
-    <Popover open={wanted && (panel !== null || failed)} onOpenChange={(open) => { if (!customizing) setHovered(open); }}>
+    // A hover waits for the editor's file and opens whole; a click opens at once and says it is loading.
+    <Popover open={customizing || (hovered && (panel !== null || failed))} onOpenChange={(open) => { if (!customizing) setHovered(open); }}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={customizing ? "Stop customizing" : "Customize this page"} aria-pressed={customizing}
-          onMouseEnter={() => { panelPart.warm(); cancel(); setHovered(true); ctx.engage(); }} onFocus={() => { panelPart.warm(); ctx.engage(); }} onMouseLeave={later}
+          onMouseEnter={() => { editorPart.warm(); cancel(); setHovered(true); ctx.engage(); }} onFocus={() => { editorPart.warm(); ctx.engage(); }} onMouseLeave={later}
           onClick={(e) => { e.preventDefault(); setCustomizing(!customizing); setHovered(false); }}
           className={cn(trayLauncherClassName, customizing && "border-violet-500 bg-stone-950 text-violet-300 ring-4 ring-violet-500/30")}>
           {customizing ? <X className="size-5" aria-hidden /> : <Pencil className="size-5" aria-hidden />}
@@ -172,22 +173,24 @@ function CustomizeTrayEnabled() {
         </button>
       </PopoverTrigger>
       <PopoverContent data-customize-chrome side="top" align="end" sideOffset={12} onMouseEnter={cancel} onMouseLeave={later}
-        onOpenAutoFocus={(e) => e.preventDefault()} onCloseAutoFocus={(e) => e.preventDefault()}
+        // "none", not a prevented autofocus: that focuses the field in use again, which selects what is typed in it.
+        initialFocus="none"
         className={cn(CHROME, "w-[360px] max-w-[calc(100vw-24px)] max-h-[85vh] overflow-y-auto p-0")}>
         <div className="flex items-start gap-2 border-b border-white/10 px-4 py-3">
           <Pencil className="mt-0.5 size-3.5 shrink-0 text-violet-400" />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold">{customizing ? "Customizing" : "Customize this page"}{adapter && <span className="font-normal text-stone-400"> · {adapter.label}{adapter.detail ? `, ${adapter.detail}` : ""}</span>}</p>
-            <p className="mt-0.5 text-xs text-stone-400">
+            {!panel && !failed && <p role="status" className="mt-0.5 text-xs text-stone-400">Loading the editor…</p>}
+            {panel && <p className="mt-0.5 text-xs text-stone-400">
               {!adapter ? "Describe your workflow to create personal pages."
                 : adapter.sectionEditor ? "Click the toolbar or chart to edit it."
                 : customizing ? "Point at an outlined part and start typing. Each change lands on the page as it's done."
                 : "Click the pencil, point at an outlined part of the page, and type how it should work. The page redraws so you can judge it."}
-            </p>
+            </p>}
           </div>
           {customizing && <button type="button" onClick={() => setCustomizing(false)} className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-stone-400 ring-1 ring-white/15 hover:text-white">Esc · Done</button>}
         </div>
-        {panel ? <panel.CustomizeTrayBody /> : <PartFailed name="Customize" />}
+        {panel ? <panel.CustomizeTrayBody /> : failed && <PartFailed name="Customize" />}
       </PopoverContent>
     </Popover>
   );

@@ -10,6 +10,7 @@ import ts from "typescript";
 import * as recipes from "../recipes/index.ts";
 import * as theme from "../recipes/theme.ts";
 import * as nav from "../src/components/shell/nav.ts";
+import { recipeModules } from "./support/recipeModules.ts";
 import { scopeOf } from "../recipes/actions.ts";
 import { parseCondition } from "../recipes/conditions.ts";
 import { parseRecipe } from "../recipes/md/parse.ts";
@@ -27,7 +28,7 @@ runInNewContext(ts.transpileModule(readFileSync(new URL("../src/components/recor
   id === "./record-summary" ? recordSummary :
   id === "@/components/shell/nav" ? nav :
   id === "../../../recipes/theme" ? theme :
-  id === "../../../recipes" ? recipes :
+  id in recipeModules ? recipeModules[id] :
   id === "./found-entry" ? { useFoundEntry: () => ({ entry: null, words: "" }) } :
   id === "./shape/shape-mode" ? NO_SHAPE : require(id)) });
 

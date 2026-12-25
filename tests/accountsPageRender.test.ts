@@ -17,7 +17,6 @@ const empty = () => null;
 const childrenOnly = ({ children }: { children?: ReactNode }) => children;
 
 function renderAccounts(query = "") {
-  let signalStatusMounts = 0;
   let currentQuery = query;
   type DialogProps = { open: boolean; icpId?: string; onOpenChange: (open: boolean) => void };
   const captured: { dialog?: DialogProps } = {};
@@ -49,10 +48,7 @@ function renderAccounts(query = "") {
     "@/components/icps/find-buyers": { buyerSearchHref: String, useBuyerSearch: () => ({}) },
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
     "@/components/imports/landed-banner": { LandedBanner: empty },
-    "@/components/crm/signals-ui": {
-      SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },
-      HeatBadge: empty,
-    },
+    "@/components/crm/signal-badges": { HeatBadge: empty },
     "@/components/crm/buyers-at-accounts": { BuyersAtAccounts: empty },
     "@/lib/fill-prefill": { WHO_CAN_SEARCH: "" },
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
@@ -103,17 +99,16 @@ function renderAccounts(query = "") {
   assert.ok(exports.default);
   const html = renderToStaticMarkup(createElement(exports.default));
   assert.ok(captured.dialog);
-  return { html, signalStatusMounts, dialog: captured.dialog, query: () => currentQuery };
+  return { html, dialog: captured.dialog, query: () => currentQuery };
 }
 
-test("accounts renders its header, explorer and filters without mounting signal management", () => {
-  const { html, signalStatusMounts } = renderAccounts();
+test("accounts renders its header, explorer and filters", () => {
+  const { html } = renderAccounts();
   assert.match(html, /<h1>Accounts<\/h1>/);
   assert.match(html, /data-tam-explorer="true"/);
   assert.match(html, /data-universe="fit" data-extra="market"/, "accounts open on Fit × heat with the market treemap as a tab");
   assert.match(html, /aria-label="Search accounts"/);
   assert.match(html, /<button>Add accounts<\/button>/, "register creation stays available when ledger creation is disabled");
-  assert.equal(signalStatusMounts, 0, "Accounts must not mount the signal management header");
 });
 
 test("Accounts follows exact fill URL presence through close, Back and reopen without an opening effect", () => {

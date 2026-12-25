@@ -9,8 +9,8 @@ import { api } from "../../../../convex/_generated/api";
 import { ViewFrame } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
 import { areaOf, settingsDef, visibleTabs, type SettingsAreaKey, type SettingsKey, type SettingsViewer } from "./catalog";
-import { fiscalQuarterLabel, fiscalYearLabel } from "./workspace-form";
-import { money } from "@/components/reports/pacing-chart";
+import { fiscalQuarterLabel, fiscalYearLabel } from "./fiscal-labels";
+import { money } from "@/components/reports/short-money";
 import { fiscalYearName } from "../../../../modules/kernel/pacing";
 import { currencyCode } from "../../../../modules/kernel/text";
 

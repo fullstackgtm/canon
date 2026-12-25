@@ -11,7 +11,8 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import type { PageSection } from "../../../recipes/kernel";
 import type { Context } from "../../../recipes/conditions";
 import { offered } from "../../../recipes/actions";
-import { resolveQuery, type DataQuery } from "../../../recipes/data";
+import type { DataQuery } from "../../../recipes/data";
+import { resolveQuery } from "../../../recipes/dataQuery";
 import type { ListResponse } from "../../../convex/lib/objects/listSpec";
 import { FieldInput, InlineField, fieldPatch, typedValue, type FieldDescription, type FieldSave, type ObjectDescription, type CellValue, type TeamMember } from "./fields";
 import { BoardView, type BoardSaves } from "./board-view";
@@ -28,7 +29,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
 type FormQuery = Extract<DataQuery, { fields: unknown }>;
-export function DataForm({ query, desc, initial, buttons, onSubmit, onSaved, team }: { team?: readonly TeamMember[]; query: FormQuery; desc: ObjectDescription; initial: Record<string, CellValue>; buttons: { id: string; label: string; disabled: boolean }[]; onSubmit: (client: ViewerClient, values: Record<string, CellValue>, action: string) => Promise<Save[]>; onSaved: (saves: Save[]) => void }) {
+export function DataForm({ query, desc, initial, buttons, onSubmit, onSaved, team }: { team?: readonly TeamMember[]; query: Pick<FormQuery, "fields">; desc: ObjectDescription; initial: Record<string, CellValue>; buttons: { id: string; label: string; disabled: boolean }[]; onSubmit: (client: ViewerClient, values: Record<string, CellValue>, action: string) => Promise<Save[]>; onSaved: (saves: Save[]) => void }) {
   const session = useViewerSession();
   const [values, setValues] = useState(initial);
   const [busy, setBusy] = useState(false);

@@ -18,9 +18,10 @@ import { api } from "../../../../convex/_generated/api";
 import { LoadingRows, StatusBadge } from "@/components/dashboard";
 import { cn } from "@/lib/utils";
 import { currencyOptions } from "@/lib/currencies";
-import { SearchableSelectField, SelectField } from "@/components/ui/select";
-import { fiscalMonth } from "../../../../modules/kernel/pacing";
+import { SearchableSelectField } from "@/components/ui/searchable-select";
+import { SelectField } from "@/components/ui/select";
 import { currencyCode, formatMoney, moneyDecimals } from "../../../../modules/kernel/text";
+import { fiscalQuarterLabel, fiscalYearLabel } from "./fiscal-labels";
 
 export const MONTHS = [
   "January",
@@ -81,16 +82,6 @@ export function formatRelativeTime(timestamp?: number) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
-}
-
-const today = () => new Date().toISOString().slice(0, 10);
-
-export function fiscalYearLabel(startMonth: number) {
-  return `FY${String(fiscalMonth(today(), startMonth).fy).slice(-2)}`;
-}
-
-export function fiscalQuarterLabel(startMonth: number) {
-  return `Q${Math.floor(fiscalMonth(today(), startMonth).m / 3) + 1}`;
 }
 
 function connectionStatus(connection: { isActive: boolean; lastSyncStatus?: string } | null | undefined) {
