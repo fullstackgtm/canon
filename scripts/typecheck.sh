@@ -6,11 +6,29 @@ if [ "${1:-}" = "--pi-runtime" ]; then
   exit
 fi
 ./node_modules/.bin/next typegen
-# Each checker keeps its own copy of the types. With the default of four a full run peaks at 6.7 to 7.1 GB, which an 8 GB Boat sandbox
-# sometimes kills (exit 137). Two peak at 5.0 GB and take no longer.
-./node_modules/.bin/tsgo --noEmit --checkers 2 -p tsconfig.json
-# convex/tsconfig.json has no incremental build info of its own; keep one under node_modules so a rerun with no
-# convex change takes ~0.5 s instead of ~11 s. It is a cache: deleting it only makes the next run full.
-mkdir -p node_modules/.cache/canoncrm-typecheck
-./node_modules/.bin/tsgo --noEmit -p convex/tsconfig.json --incremental \
-  --tsBuildInfoFile node_modules/.cache/canoncrm-typecheck/convex.tsbuildinfo
+# Boat preserves node_modules across syncs. tsgo can miss errors in unchanged
+# consumers of edited ambient types, so reuse app state only for identical inputs.
+cache=node_modules/.cache/canoncrm-typecheck
+mkdir -p "$cache"
+app=(./node_modules/.bin/tsgo --noEmit --checkers 2 -p tsconfig.json)
+# Keep the two-checker limit for both passes so they fit the 8 GB sandbox.
+if key="$("${app[@]}" --listFilesOnly | node -e '
+  const { readFileSync } = require("node:fs");
+  const hash = require("node:crypto").createHash("sha256");
+  const files = readFileSync(0, "utf8").trimEnd().split(/\r?\n/);
+  for (const path of ["tsconfig.json", ...files]) {
+    const data = readFileSync(path);
+    hash.update(JSON.stringify([path, data.length])).update(data);
+  }
+  console.log(hash.digest("hex"));
+')"; then
+  info="$cache/app-$key.tsbuildinfo"
+  for old in "$cache"/app-*.tsbuildinfo; do
+    if [ "$old" != "$info" ] && [ -f "$old" ]; then rm -f "$old"; fi
+  done
+  "${app[@]}" --tsBuildInfoFile "$info"
+else
+  # Let the compiler report configuration or resolution errors itself.
+  "${app[@]}" --incremental false
+fi
+./node_modules/.bin/tsgo --noEmit -p convex/tsconfig.json --incremental --tsBuildInfoFile "$cache/convex.tsbuildinfo"
