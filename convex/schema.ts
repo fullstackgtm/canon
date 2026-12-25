@@ -684,6 +684,7 @@ export default defineSchema({
     closedAt: v.optional(v.number()),
     closedBy: v.optional(v.id("users")),
   }).index("by_orgId_and_state", ["orgId", "state"]).index("by_orgId_and_assignee_and_state", ["orgId", "assignee", "state"])
+    .index("by_orgId_and_closedBy_and_closedAt", ["orgId", "closedBy", "closedAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]).index("by_orgId_and_leadId", ["orgId", "leadId"])
     .index("by_orgId_and_submission", ["orgId", "submission"]),
 
@@ -876,6 +877,8 @@ export default defineSchema({
       state: v.union(v.literal("waiting"), v.literal("done")),
       contactId: v.string(), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
       class: v.optional(observations.replyClassValidator),
+      // When it was done with: the buyer's call leaves Home with it (convex/callList.ts).
+      doneAt: v.optional(v.number()),
     })),
     // Accounts a teammate gave this member (convex/accountHandovers.ts): who by and which, so the count stays right.
     handover: v.optional(v.object({ by: v.id("users"), accountIds: v.array(v.string()) })),
@@ -883,6 +886,7 @@ export default defineSchema({
     .index("by_orgId_userId_at", ["orgId", "userId", "at"])
     .index("by_orgId_userId_readAt", ["orgId", "userId", "readAt"])
     .index("by_orgId_and_userId_and_replyState", ["orgId", "userId", "reply.state"])
+    .index("by_orgId_and_userId_and_replyDoneAt", ["orgId", "userId", "reply.doneAt"])
     .index("by_orgId_and_userId_and_replyMessageId", ["orgId", "userId", "reply.messageId"])
     .index("by_orgId_and_replyContactId", ["orgId", "reply.contactId"]),
 
@@ -6348,7 +6352,7 @@ export default defineSchema({
     .index("by_orgId_and_userId_and_usedAt", ["orgId", "userId", "usedAt"]),
 
   // A member's latest email to a person, written by hand, until it is answered (lib/unanswered.ts). `key` is its line on
-  // the person's timeline, which holds the text. Home brings it up from `showAt`; "done" says never for this email.
+  // the person's timeline, which holds the text. Home brings it up from `showAt`; "done" says never for this email, and `showAt` then says since when.
   unansweredEmails: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),

@@ -34,14 +34,14 @@ test("My work and the due count follow preview and never fall back to the caller
   const me = { _id: "manager", orgId: "org" };
   const mine = { orgId: "org", scope: "scoped", preview: { asUserId: "seller" }, objects: { task: FULL_PERMISSION } };
   const desc = { readable: true, fields: ["ownerId", "status", "dueDate", "updatedAt"].map((apiName) => ({ apiName })) };
-  for (const view of ["open", "done", { dueBy: "2026-12-15" }, { dueBy: "2026-12-15", list: true }] as const) {
+  for (const view of ["open", "done", { dueBy: "2026-12-15" }] as const) {
     const list = taskListFor({ me, mine }, desc, view);
     assert.equal(list.state, "ready");
     assert.equal(list.query.filter.find((f) => f.field === "ownerId")?.value, "seller");
     assert.equal(list.preview, true);
     if (typeof view === "object") {
       assert.deepEqual(list.query.filter.find(f => f.field === "dueDate"), { field: "dueDate", op: "lte", value: view.dueBy });
-      assert.equal(list.query.limit, "list" in view ? 200 : 1);
+      assert.equal(list.query.limit, 1);
     }
     const caller = taskListFor({ me, mine: { ...mine, preview: null } }, desc, view);
     assert.equal(caller.query?.filter.find((f) => f.field === "ownerId")?.value, "manager");

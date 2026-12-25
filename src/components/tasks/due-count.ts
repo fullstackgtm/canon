@@ -13,6 +13,16 @@ import { useLocalDay } from "@/components/tasks/use-local-day";
 
 export const TASKS_CHANGED = "canon:tasks-changed";
 
+/** Read a list again when a task is saved elsewhere on the page. */
+export function useTasksChanged(load: (saves: Save[]) => unknown): void {
+  const session = useViewerSession();
+  useEffect(() => {
+    const onChange = (e: Event) => { if (isCurrentSave(session, e)) void load([(e as CustomEvent<Save>).detail]); };
+    window.addEventListener(TASKS_CHANGED, onChange);
+    return () => window.removeEventListener(TASKS_CHANGED, onChange);
+  }, [session, load]);
+}
+
 /** How many of the current viewer's open tasks are overdue or due today; null until known. */
 export function useDueTaskCount(): number | null {
   const session = useViewerSession();

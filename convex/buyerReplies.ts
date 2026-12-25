@@ -1,5 +1,5 @@
 /**
- * The replies that come first in Home's "Who to call first": the buyers who answered the caller's linked inbox and still wait (lib/buyerReplies.ts), with what
+ * The replies that come first in Home's Today: the buyers who answered the caller's linked inbox and still wait (lib/buyerReplies.ts), with what
  * the caller may see of the person, their company and its open deals. It needs no AI plan and holds no message text.
  */
 import { v } from "convex/values";

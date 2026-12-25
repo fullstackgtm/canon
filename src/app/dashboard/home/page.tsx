@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarDays, ChartColumn, Combine, Mail, MessageCircleReply, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -15,16 +16,11 @@ import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
-import { MyTasks } from "@/components/tasks/my-tasks";
-import { DealsToSettle } from "@/components/crm/deal-review";
 import { HomeFindings } from "@/components/crm/conversation-findings";
-import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
 import { WebsiteFormGoal } from "@/components/crm/website-form";
-import { CallList } from "./call-list";
 import { StoppedConnections } from "./stopped-connections";
 import { DailyBriefs } from "./daily-briefs";
-import { Meetings } from "./meetings";
-import { useYourAccounts } from "./your-accounts";
+import { Today } from "./today";
 
 /** `needs`: what a role must be able to do for the shortcut to lead anywhere. */
 const goals: { id: string; label: string; icon: typeof Search; needs?: Capability }[] = [
@@ -39,9 +35,9 @@ const goals: { id: string; label: string; icon: typeof Search; needs?: Capabilit
 export default function HomePage() {
   const { sections, tools, home } = useNav();
   const steps = useOnboardingSteps();
-  const accounts = useYourAccounts();
-  const enquiries = useEnquiries();
   const { me, mine } = useViewerSnapshot();
+  // Today offers the setup step itself once nothing else waits.
+  const [offered, setOffered] = useState(false);
   const activity = useQuery(api.activity.background, {});
   const calendar = useOptionalQuery(api.calendarFeeds.mine, {});
   const hostedMail = useIntegrationAvailable("unipile");
@@ -67,14 +63,11 @@ export default function HomePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           <StoppedConnections />
-          <EnquiryList enquiries={enquiries} heading="From your website" />
-          {home && <Meetings />}
-          {home && items.some(item => item.id === "my-work") && <MyTasks dueOnly />}
-          {home && hrefOf("deals") && <DealsToSettle />}
+          <Today key={mine.scope} pages={home ? { deals: hrefOf("deals"), people: hrefOf("people"), accounts: hrefOf("accounts"), tasks: hrefOf("my-work") } : undefined}
+            setup={next?.href ? { href: next.href, label: next.label, hint: next.hint } : undefined} onOffer={setOffered} />
           {home && <HomeFindings />}
           <DailyImports />
           <DailyBriefs />
-          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} accounts={hrefOf("accounts") ? accounts : undefined} enquired={enquiries.rows} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
             {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
               <div className="border border-border p-5">
@@ -91,8 +84,8 @@ export default function HomePage() {
             ))}
           </section>
         </div>
-        {(!home || destinations.length > 0 || next) && <section aria-label="Next steps" className="space-y-5">
-          {home && next?.href && (
+        {(!home || destinations.length > 0 || (next && !offered)) && <section aria-label="Next steps" className="space-y-5">
+          {home && next?.href && !offered && (
             <div className="border border-border bg-muted/30 p-4">
               <h2 className="text-xs font-medium text-muted-foreground">Suggested next step</h2>
               <Link href={next.href} className="mt-2 flex items-center justify-between gap-3 font-medium hover:underline">

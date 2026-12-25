@@ -159,6 +159,7 @@ import type * as fieldClaims from "../fieldClaims.js";
 import type * as fieldConsolidationActions from "../fieldConsolidationActions.js";
 import type * as fieldConsolidations from "../fieldConsolidations.js";
 import type * as fitReconciler from "../fitReconciler.js";
+import type * as followUps from "../followUps.js";
 import type * as forecasting from "../forecasting.js";
 import type * as githubRecipes from "../githubRecipes.js";
 import type * as granola from "../granola.js";
@@ -1036,6 +1037,7 @@ declare const fullApi: ApiFromModules<{
   fieldConsolidationActions: typeof fieldConsolidationActions;
   fieldConsolidations: typeof fieldConsolidations;
   fitReconciler: typeof fitReconciler;
+  followUps: typeof followUps;
   forecasting: typeof forecasting;
   githubRecipes: typeof githubRecipes;
   granola: typeof granola;

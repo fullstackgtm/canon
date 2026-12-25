@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Mail, Phone, X } from "lucide-react";
@@ -45,7 +45,7 @@ export function useEnquiries({ contactId, leadId, dealId, submission }: { contac
     setMore(out.more);
     return out;
   }, [contactId, leadId, dealId, submission]);
-  return { ...useWaitingRows(useOptionalQuery(api.enquiries.live, { contactId, leadId, dealId, submission }) ?? [], read, idsOf), more };
+  return { ...useWaitingRows(useOptionalQuery(api.enquiries.live, { contactId, leadId, dealId, submission }), read, idsOf), more };
 }
 
 /** What they wrote, each question over its answer. */
@@ -77,7 +77,8 @@ export function EnquiryList({ enquiries, heading, dealId, className }: { enquiri
   );
 }
 
-function EnquiryRow({ row, dealId, reload }: { row: Enquiry; dealId?: string; reload: () => Promise<void> }) {
+/** One person's enquiry. `place` is its number in Home's Today, and `also` what else is due about them. */
+export function EnquiryRow({ row, dealId, reload, place, also, onBusy }: { row: Enquiry; dealId?: string; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void }) {
   const { busy, run } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const { person, company, contactId, leadId, email, deals, review } = row;
@@ -87,7 +88,8 @@ function EnquiryRow({ row, dealId, reload }: { row: Enquiry; dealId?: string; re
   const close = (as: "answered" | "set_aside") => void run((client) => client.action(api.enquiries.close, { ids: row.ids, as }), () => undefined);
 
   return (
-    <li className="grid gap-2 px-3 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-3">
+    <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
+      {place !== undefined && <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>}
       <div className="min-w-0 space-y-2">
         <p className="break-words">
           {about ? <RecordLink {...about} className="font-medium hover:underline">{person.name}</RecordLink> : <span className="font-medium">{person.name}</span>}
@@ -105,7 +107,8 @@ function EnquiryRow({ row, dealId, reload }: { row: Enquiry; dealId?: string; re
         ))}
         {others.length > 0 && <p className="text-xs text-muted-foreground"><OpenDeals deals={others} /></p>}
         {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
-        {waits && !mine.preview && (review ? <WhoIsIt review={review} busy={busy} run={run} /> : <NextSteps row={row} onDeal={dealId !== undefined} busy={busy} run={run} reload={reload} />)}
+        {also}
+        {waits && !mine.preview && (review ? <WhoIsIt review={review} busy={busy} run={run} /> : <NextSteps row={row} onDeal={dealId !== undefined} busy={busy} run={run} reload={reload} onBusy={onBusy} />)}
       </div>
       {(row.phone || waits) && <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
         {row.phone && <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone} className="font-medium tabular-nums" /></span>}
@@ -120,7 +123,7 @@ function EnquiryRow({ row, dealId, reload }: { row: Enquiry; dealId?: string; re
 
 type Run = ReturnType<typeof useViewerTask>["run"];
 
-function NextSteps({ row, onDeal, busy, run, reload }: { row: Enquiry; onDeal: boolean; busy: boolean; run: Run; reload: () => Promise<void> }) {
+function NextSteps({ row, onDeal, busy, run, reload, onBusy }: { row: Enquiry; onDeal: boolean; busy: boolean; run: Run; reload: () => Promise<void>; onBusy?: (open: boolean) => void }) {
   const router = useRouter();
   const names = useObjectLabels();
   const [adding, setAdding] = useState(false);
@@ -149,7 +152,7 @@ function NextSteps({ row, onDeal, busy, run, reload }: { row: Enquiry; onDeal: b
           : <NewDeal person={{ id: contactId, name: person.name }} company={company?.id ? { id: company.id, name: company.name } : null} onCreated={() => void reload()} />)}
         {(contactId || leadId) && <LogActivity
           targets={contactId ? [{ object: "contact", id: contactId }, ...(company?.id ? [{ object: "account", id: company.id }] : [])] : [{ object: "lead", id: leadId! }]}
-          composer={{ draftKey: `enquiry:${contactId ?? leadId}`, controls: contactId ? LOG : LEAD_LOG, due: tomorrow }} />}
+          onBusy={onBusy} composer={{ draftKey: `enquiry:${contactId ?? leadId}`, controls: contactId ? LOG : LEAD_LOG, due: tomorrow }} />}
       </div>
       {joins && <p className="text-xs text-muted-foreground">Answer adds them to {people}, with their company, and opens the email.</p>}
       {mailto && <p className="text-xs text-muted-foreground">Canon can’t see an email sent from there. Press Answered when it’s gone.</p>}

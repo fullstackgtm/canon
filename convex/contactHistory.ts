@@ -1,6 +1,6 @@
 /**
  * Who is on a deal, when anyone last spoke with them and the next meeting with them, as the caller sees it. Home's
- * "Who to call first" (callList.ts) and the weekly deal review (dealReview.ts) read it, so both say the same of a deal.
+ * Home's calls (callList.ts) and the weekly deal review (dealReview.ts) read it, so both say the same of a deal.
  */
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -11,6 +11,7 @@ import { phoneHref } from "./lib/dialer/telnyx";
 import { meetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import { touchesFromLog, type Touch } from "./lib/plays/model";
+import type { ContactRule } from "./lib/contactRules";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
 import { asListError } from "./objects";
 import type { ActionCaller } from "./records";
@@ -42,13 +43,13 @@ export const companiesSeen = async (caller: ActionCaller, client: RecordClient, 
   may(caller.access, "account", "read") ? rowsById(client, caller.orgId, "account", ids) : new Map();
 
 /** Each deal's company and people: those on the deal, or where it names nobody, some at its company. */
-export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, deals: ReadonlyArray<{ id: string; companyId: string | null }>): Promise<{ companies: Map<string, RegisterListRow>; contacts: Map<string, Person>; of: string[][] }> {
+export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, deals: ReadonlyArray<{ /** Null: only the company is known. */ id: string | null; companyId: string | null }>): Promise<{ companies: Map<string, RegisterListRow>; contacts: Map<string, Person>; of: string[][] }> {
   const orgId = caller.orgId as Id<"organizations">;
   const seesPeople = may(caller.access, "contact", "read");
   const contacts = new Map<string, Person>();
   const [companies, members] = await Promise.all([
     companiesSeen(caller, client, deals.flatMap((d) => d.companyId ?? [])),
-    Promise.all(deals.map(async (d) => (seesPeople ? (await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: caller.userId as Id<"users">, streamId: d.id, access: caller.access }))?.members : undefined) ?? [])),
+    Promise.all(deals.map(async (d) => (seesPeople && d.id ? (await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: caller.userId as Id<"users">, streamId: d.id, access: caller.access }))?.members : undefined) ?? [])),
   ]);
   const memberIds = [...new Set(members.flatMap((m) => m.filter((x) => !x.unavailable).map((x) => x.contactId)))];
   for (const rows of await Promise.all(inBatches(memberIds, IDS_PER_READ).map((ids) => rowsById(client, orgId, "contact", ids)))) for (const [id, row] of rows) contacts.set(id, row);
@@ -63,6 +64,19 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
     return [companyId, picked.map((c) => c.id)] as const;
   })));
   return { companies, contacts, of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
+}
+
+/** Whom to call of these people and at which number: someone with one, else their company's (`of: "company"`). Someone on the do-not-call list is not offered through the company's number either. */
+export function whoToCall(people: readonly string[], phoneOf: (id: string) => string | null, office: string | null, ruleOf: ReadonlyMap<string, ContactRule>) {
+  const barred = (phone: string | null) => phone !== null && ruleOf.get(phone) === "barred";
+  const callable = (phone: string | null) => dialable(phone) && !barred(phone);
+  const withPhone = people.find((id) => callable(phoneOf(id)));
+  const personId = withPhone ?? people.find((id) => !barred(phoneOf(id))) ?? (callable(office) ? null : people[0] ?? null);
+  const phone = withPhone ? { number: phoneOf(withPhone)!, of: "person" as const } : callable(office) ? { number: office!, of: "company" as const } : null;
+  return {
+    personId, phone, /** An agent asks, and only its person may call. */ personMayCall: phone !== null && ruleOf.get(phone.number) === "person",
+    /** Every number on record is on the list: say so rather than show none. */ doNotCall: !phone && [...people.map(phoneOf), office].some(barred),
+  };
 }
 
 export type Contacted = { at: number; channel: Touch["channel"] };

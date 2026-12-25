@@ -24,18 +24,18 @@ test("a note asks for a call only in its own words, and never when it says not t
 test("calls come due follow-ups first, then notes that ask, then value for the stage; handled and do-not-call last", () => {
   const ranked = rankCalls([
     deal("blocked", { amount: 9e6, doNotCall: true }),
-    deal("planned", { amount: 8e6, task: { subject: "Call", dueDate: "2026-12-29" } }),
+    deal("planned", { amount: 8e6, task: { id: "t", subject: "Call", dueDate: "2026-12-29" } }),
     deal("spoke-today", { amount: 7e6, lastContactAt: NOW }),
     deal("meeting-ahead", { amount: 6e6, notes: [{ text: "Wants call before Friday", at: NOW - 1000 }], meetingAt: NOW + DAY }),
     deal("bare"),
-    deal("due-no-number", { noNumber: true, task: { subject: "Call", dueDate: TODAY } }),
+    deal("due-no-number", { noNumber: true, task: { id: "t", subject: "Call", dueDate: TODAY } }),
     deal("no-number", { amount: 9e6, noNumber: true }),
     deal("likely", { amount: 1e6, probability: 0.9 }),
     deal("large", { amount: 2e6, probability: 0.1 }),
     deal("asked", { notes: [{ text: "Wants call before Friday", at: NOW - 9 * DAY }] }),
     deal("answered", { amount: 5, notes: [{ text: "Wants call before Friday", at: NOW - 9 * DAY }], lastContactAt: NOW - 5 * DAY }),
     deal("asked-again", { amount: 1, notes: [{ text: "Wants call before Friday", at: NOW - 1000 }], lastContactAt: NOW - DAY }),
-    deal("due", { task: { subject: "Call", dueDate: TODAY } }),
+    deal("due", { task: { id: "t", subject: "Call", dueDate: TODAY } }),
   ], TODAY, NOW);
   assert.deepEqual(ranked.map((r) => [r.id, r.reason]), [
     ["due", "due"], ["asked-again", "asked"], ["asked", "asked"], ["likely", "value"], ["large", "value"], ["answered", "value"], ["bare", "none"],
@@ -65,8 +65,8 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, office = "+1 415 555 0100", customers = [] }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; office?: string; customers?: string[];
+async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [] }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[];
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
@@ -101,10 +101,12 @@ async function load({ rules = [], doNotCall = [], unsubscribed = [], agent = fal
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client, clientFor: () => fake }),
   });
   const db = memoryDb({ suppressions: unsubscribed.map((value, i) => ({ _id: `suppressions:${i}`, orgId: "org", kind: "phone", value, source: "unsubscribe", state: "active", addedAt: 1, updatedAt: 1 })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })),
+    ...Object.fromEntries(Object.entries(dealt).map(([table, list]) => [table, list.map((row, i) => ({ _id: `${table}:${i}`, orgId: "org", ...row }))])),
     organizations: [{ _id: "org", ...org }], targetPlans: plans.map((row, i) => ({ _id: `targetPlans:${i}`, orgId: "org", ...row })) });
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
+    if (name.endsWith("dealtWith")) return M["callList.ts"].dealtWith.handler({ db }, args);
     if (name.endsWith("lostAtOf")) return (args as { people: Array<{ contactId: string }> }).people.map((p) => (onLost.includes(p.contactId) ? Date.now() - DAY : null));
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
@@ -168,6 +170,22 @@ test("accounts to start are the member's own alone, with no number or address th
   assert.deepEqual([person.id, person.canEmail, person.canLinkedin], ["p20", false, true]);
   assert.deepEqual((await start({ rules: [...ownCompanies, { object: "contact", read: false }] })).rows.map((r: any) => [r.id, r.person]), [["birch", null]]);
   assert.equal(await start({ rules: [{ object: "account", fields: [{ apiName: "ownerId", level: "hidden" }] }] }), null);
+});
+
+test("a buyer the caller dealt with in another row is off the calls, and one a colleague dealt with is not", async () => {
+  const reason = async (dealt: Record<string, Values[]>) => (await home({ dealt })).rows.find((r) => r.id === "small")!.reason;
+  const now = Date.now(), p29 = { contactId: "p29" };
+  const byMe: Array<Record<string, Values[]>> = [
+    { notifications: [{ userId: "u", reply: { ...p29, state: "done", doneAt: now } }] },
+    { unansweredEmails: [{ ...p29, userId: "u", state: "done", at: now - 9 * DAY, showAt: now }] }, { unansweredEmails: [{ ...p29, userId: "u", state: "waiting", at: now - 9 * DAY, showAt: now + 3 * DAY }] },
+    { enquiries: [{ ...p29, state: "answered", closedBy: "u", closedAt: now }] },
+  ];
+  for (const dealt of byMe) assert.equal(await reason(dealt), "handled", JSON.stringify(dealt));
+  // The wait itself puts nobody off, after an email or after planned follow-ups, nor does having answered those.
+  assert.equal(await reason({ unansweredEmails: [{ ...p29, userId: "u", state: "waiting", at: now - 9 * DAY, endedAt: now, showAt: now + 3 * DAY }] }), "value");
+  assert.equal(await reason({ unansweredEmails: [{ ...p29, userId: "u", state: "done", at: now, showAt: now + 3 * DAY }] }), "value");
+  assert.equal(await reason({ unansweredEmails: [{ ...p29, userId: "u", state: "waiting", at: now, showAt: now + 3 * DAY }] }), "value");
+  assert.equal(await reason({ enquiries: [{ ...p29, state: "answered", closedBy: "peer", closedAt: now }] }), "value");
 });
 
 test("a call nobody answered is not a contact", async () => {

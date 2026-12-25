@@ -1,0 +1,209 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import { api } from "../../../../convex/_generated/api";
+import type { CallList as Calls } from "../../../../convex/callList";
+import type { FollowUp, FollowUps } from "../../../../convex/followUps";
+import { homeOrder, personIn } from "../../../../convex/lib/homeOrder";
+import { LoadingRows } from "@/components/dashboard";
+import { useReplies, WRITE_HASH } from "@/components/crm/buyer-replies";
+import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
+import { useKeptCall } from "@/components/crm/call-form";
+import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
+import { useDealReview } from "@/components/crm/deal-review";
+import { useDealStages } from "@/components/crm/deal-stages";
+import { useEnquiries } from "@/components/crm/enquiries";
+import { useUnanswered } from "@/components/crm/unanswered";
+import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
+import { buyerSearchHref, FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
+import { useObjectLabels } from "@/components/records/object-labels";
+import { recordHref } from "@/components/records/record-target";
+import { useProjectedRead } from "@/components/records/use-projected-read";
+import { useHandover } from "@/components/shell/use-handover";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { useTasksChanged } from "@/components/tasks/due-count";
+import { useLocalDay } from "@/components/tasks/use-local-day";
+import { useTaskSave } from "@/components/tasks/use-task-write";
+import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { useOptionalQuery } from "@/lib/use-optional-query";
+import type { ViewerClient } from "@/lib/viewer-session";
+import { NextMeetings, useMeetings } from "./meetings";
+import { TodayRow, type Item } from "./today-rows";
+import { useYourAccounts } from "./your-accounts";
+
+/** Shown before "Show more". What is due, and whoever wrote, always shows. */
+const FIRST_CALLS = 5;
+const FIRST_SILENT = 3;
+/** A calendar just connected brings two weeks of meetings to ask about. */
+const FIRST_ASKED = 4;
+
+/** The pages the viewer has in their sidebar: what a hidden one lists is not listed here either. */
+export type Pages = { deals?: string; people?: string; accounts?: string; tasks?: string };
+export type SetupStep = { href: string; label: string; hint?: string };
+
+/**
+ * Home's list of what to do today: every buyer once, in the order of convex/lib/homeOrder.ts, which an agent's
+ * canon_home reads too. With nothing left it says so and offers one next step; `onOffer` tells the page when that is the
+ * setup step, so it does not say it twice. It needs no AI plan. `known` is undefined until the sidebar has loaded: what
+ * hangs on no page is read meanwhile.
+ */
+export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefined; setup?: SetupStep; onOffer: (offered: boolean) => void }) {
+  const { mine } = useViewerSnapshot();
+  const loaded = known !== undefined, pages = known ?? {};
+  const today = useLocalDay();
+  const labels = useObjectLabels();
+  const handover = useHandover();
+  const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
+  const seesDeals = Boolean(pages.deals) && reads("deal", "isClosed");
+  const seesCalls = seesDeals || (Boolean(pages.people) && reads("contact", "phone"));
+
+  const enquiries = useEnquiries();
+  const replies = useReplies();
+  const meetings = useMeetings();
+  const unanswered = useUnanswered();
+  const accounts = useYourAccounts(Boolean(pages.accounts));
+  const review = useDealReview({ on: loaded ? seesDeals : null });
+  const seesTasks = Boolean(pages.tasks);
+  const tasks = useProjectedRead<FollowUps>(useMemo(() => (loaded ? async (client: ViewerClient) => (seesTasks ? client.action(api.followUps.forHome, { today }) : null) : null), [loaded, seesTasks, today]));
+  const calls = useProjectedRead<Calls>(useMemo(() => (loaded ? async (client: ViewerClient) => (seesCalls ? client.action(api.callList.forHome, { today }) : null) : null), [loaded, seesCalls, today]));
+  const { load: loadTasks } = tasks, { load: loadCalls } = calls;
+  useTasksChanged(loadTasks);
+  useTasksChanged(loadCalls);
+
+  // What a CRM brings in changes who comes first.
+  const missing = useMissingHistory();
+  const notIn = missing?.length;
+  const hadMissing = useRef(notIn);
+  useEffect(() => {
+    if (hadMissing.current && notIn !== undefined && notIn < hadMissing.current) void loadCalls();
+    hadMissing.current = notIn;
+  }, [notIn, loadCalls]);
+
+  // Whoever left another list since the calls were read was dealt with: their call goes too, and the calls are read again.
+  const waiting = [...enquiries.rows, ...replies.rows, ...unanswered.rows].flatMap((r) => r.contactId ?? []);
+  const [seen, setSeen] = useState<{ calls: unknown; people: readonly string[] }>({ calls: undefined, people: [] });
+  if (seen.calls !== calls.value) setSeen({ calls: calls.value, people: waiting });
+  else if (waiting.some((id) => !seen.people.includes(id))) setSeen({ ...seen, people: [...new Set([...seen.people, ...waiting])] });
+  const gone = seen.people.filter((id) => !waiting.includes(id));
+  const whoLeft = gone.join();
+  useEffect(() => { if (whoLeft) void loadCalls(); }, [whoLeft, loadCalls]);
+
+  // A follow-up ticked off here goes at once, and its buyer's call with it, until each list is read again.
+  const save = useTaskSave((saves) => { if (!saves) void loadTasks(); });
+  const [finished, setFinished] = useState<{ tasks: unknown; calls: unknown; ids: readonly string[] }>({ tasks: null, calls: null, ids: [] });
+  const finish = !mine.preview && mine.objects.task?.edit && !mine.objects.task.fields.status ? (task: FollowUp) => save(task, { status: "completed" }, () => setFinished((was) => ({
+    tasks: tasks.value, calls: calls.value, ids: [...(was.tasks === tasks.value || was.calls === calls.value ? was.ids : []), task.id, ...(task.person ? [task.person.id] : []), ...(task.deal ? [task.deal.id] : [])],
+  }))) : null;
+  const dueTasks = tasks.value?.rows.filter((t) => finished.tasks !== tasks.value || !finished.ids.includes(t.id));
+  const dealt = new Set([...gone, ...(finished.calls === calls.value ? finished.ids : [])]);
+  const toCall = calls.value?.rows.filter((r) => !dealt.has(r.id) && !(r.person && dealt.has(r.person.id)));
+
+  // Rows come in from the top, so nothing moves down under the reader's finger.
+  const settled = (read: { value: unknown; failed: boolean }) => read.value !== undefined || read.failed;
+  const reached = !(enquiries.ready && replies.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls)) ? 1
+    : !(unanswered.ready && (accounts.list !== undefined || accounts.failed) && settled(review)) ? 2 : 3;
+  const [stage, setStage] = useState(reached);
+  if (reached > stage) setStage(reached);
+
+  const { items, deals: left } = homeOrder({
+    ...(stage > 0 ? { enquiries: enquiries.rows, replies: replies.rows, meetings: meetings.lists } : {}),
+    ...(stage > 1 ? { tasks: dueTasks, calls: stage > 2 ? toCall : toCall?.filter((c) => c.reason === "due" || c.reason === "asked") } : {}),
+    ...(stage > 2 ? { unanswered: unanswered.rows, accounts: accounts.list?.rows, deals: review.value?.rows } : {}),
+  });
+
+  // A call half written up on a row further down is in sight again on coming back.
+  const [all, setAll] = useState(useKeptCall("call-list:", "unanswered:"));
+  const held = useHeld<Item>((kept, row) => { const person = personIn(kept); return person !== undefined && person === personIn(row); });
+  let silent = 0, asked = 0, others = 0;
+  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind !== "call" || i.row.reason === "due" || ++others <= FIRST_CALLS));
+  const shown = held.keep(first);
+  const unsettled = left.filter((d) => !shown.some((i) => i.settle.some((s) => s.id === d.id)));
+  const failures = [
+    { what: "your website enquiries", failed: enquiries.failed, reload: enquiries.reload }, { what: "who replied", failed: replies.failed, reload: replies.reload }, { what: "your meetings", failed: meetings.failed, reload: meetings.reload },
+    { what: "your follow-ups", failed: tasks.failed, reload: () => loadTasks() }, { what: "who to call", failed: calls.failed, reload: () => loadCalls() }, { what: "who hasn’t answered", failed: unanswered.failed, reload: unanswered.reload },
+    { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
+  ];
+  const quiet = stage === 3 && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
+  const list = calls.value;
+  // Their companies all buy already, so what comes next is more like them.
+  const customers = list?.startFrom === "customers" || Boolean(accounts.list?.customers);
+  const offersSetup = quiet && !list?.writeTo && !customers && setup !== undefined;
+  useEffect(() => { onOffer(offersSetup); }, [offersSetup, onOffer]);
+
+  const { labelOf: stageOf } = useDealStages(null);
+  const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say, reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
+  const deals = labels("deal")!, plural = deals.pluralLabel.toLowerCase(), companies = labels("account")!.pluralLabel.toLowerCase();
+  const has = (kind: Item["kind"]) => shown.some((i) => i.kind === kind);
+  const notes = [
+    shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then people who haven’t answered, then the other calls. Each person is here once.",
+    has("call") && list?.of === "people" && seesDeals && (list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so the calls are to people with one.` : `No open ${plural}, so the calls are to people with a phone number.`),
+    has("call") && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
+    has("call") && list?.whose === "everyone" && "They are everyone’s you can see.",
+    has("call") && list?.partial && `Ranked from ${list.ranked} of them.`,
+    has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Mark one working to take it off.`,
+  ].filter(Boolean).join(" ");
+  const nobodyAt = shown.flatMap((i) => (i.kind === "account" && !i.row.person ? [i.row.id] : []));
+  const moreTasks = (tasks.value?.more ?? 0) + (tasks.value?.old ?? 0);
+  const moreAccounts = (accounts.list?.total ?? 0) - (accounts.list?.rows.length ?? 0);
+  const link = "inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline";
+
+  return <>
+    <section aria-label="Today" className="min-w-0">
+      <h2 className="mb-2 text-sm font-medium">Today</h2>
+      {handover && <p className="mb-2 border-l-2 border-primary pl-2 text-sm">{handover.from} <Link className="underline" href="/dashboard/accounts?owner=me" onClick={handover.read}>See them</Link></p>}
+      {failures.map(({ what, ...waiting }) => <WaitingFailed key={what} waiting={waiting} what={what} />)}
+      {shown.length > 0 && <ol className="divide-y divide-border border border-border">
+        {shown.map((item, i) => <TodayRow key={item.id} item={item} place={i + 1} day={day} onBusy={held.hold(item, i)} />)}
+      </ol>}
+      {stage < 3 && <LoadingRows count={shown.length ? 1 : 3} />}
+      {items.length > first.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {items.length - first.length} more</button>}
+      {unsettled.length > 0 && <p className="mt-2 text-sm">
+        {unsettled.length} {has("call") || items.some((i) => i.settle.length) ? "more " : ""}open {(unsettled.length === 1 ? deals.label : deals.pluralLabel).toLowerCase()} {unsettled.length === 1 ? "needs" : "need"} a decision. <Link className="underline" href="/dashboard/deals/review">Go through {unsettled.length === 1 ? "it" : "them"}</Link>
+      </p>}
+      {quiet && <Nothing list={list} customers={customers} setup={setup} pages={pages} companies={companies} />}
+      {nobodyAt.length > 0 && <div className="mt-2"><BuyersAtAccounts ids={nobodyAt} /></div>}
+      {notes && <p className="mt-2 text-xs text-muted-foreground">{notes}</p>}
+      {missing && seesCalls && !quiet && <div className="mt-2"><MissingHistory missing={missing} /></div>}
+      {!quiet && stage === 3 && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+        {pages.tasks && <Link className={link} href={pages.tasks}>{moreTasks > 0 ? `${moreTasks} more follow-ups are due` : "All my tasks"} <ArrowRight className="size-3.5" /></Link>}
+        {seesDeals && <Link className={link} href={pages.deals!}>All {plural} <ArrowRight className="size-3.5" /></Link>}
+        {pages.accounts && accounts.list && (accounts.list.total > 0 || Boolean(accounts.list.customers)) && <Link className={link} href="/dashboard/accounts?owner=me">{moreAccounts > 0 ? `${moreAccounts.toLocaleString()} more ${companies} to start` : `All your ${companies}`} <ArrowRight className="size-3.5" /></Link>}
+      </div>}
+      {quiet && pages.tasks && moreTasks > 0 && <Link className={`mt-2 ${link}`} href={pages.tasks}>{moreTasks} older {moreTasks === 1 ? "follow-up is" : "follow-ups are"} still open <ArrowRight className="size-3.5" /></Link>}
+    </section>
+    <NextMeetings meetings={stage > 0 ? meetings.lists.later : []} say={meetings.say} />
+  </>;
+}
+
+/** Nothing left for today: say so, with one thing to go on with. */
+function Nothing({ list, customers, setup, pages, companies }: { list: Calls | null | undefined; customers: boolean; setup?: SetupStep; pages: Pages; companies: string }) {
+  const search = useBuyerSearch();
+  const icp = useOptionalQuery(api.addRecords.context)?.icps.find((i) => i.active);
+  const buyers = list?.startFrom === "companies" && (search.mayRun || (!search.on && search.mayAdd));
+  const step = list?.writeTo ? {
+    words: `Start with ${list.writeTo.name}, whom nobody here has written to yet${list.writeTo.by === "linkedin" ? ". Their LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ""}.`,
+    href: recordHref("contact", list.writeTo.id) + WRITE_HASH[list.writeTo.by], label: `Write to ${list.writeTo.name}${list.writeTo.by === "linkedin" ? " on LinkedIn" : ""}`,
+  } : customers ? {
+    words: `Your ${companies} are customers already. ${icp ? "Look for more like the ones who buy from you." : "Say which are like the ones who buy from you, to look for more of them."}`,
+    href: icp && search.mayRun ? buyerSearchHref(icp.key) : "/dashboard/icps", label: "Find more like them",
+  } : setup ? { words: setup.hint, href: setup.href, label: setup.label }
+    : buyers ? {
+      words: `You have ${companies} to win, but nobody to call there yet. ${search.mayRun ? "Pick the ones you most want to reach, and Canon looks for the people to contact there." : "Add the people you know there, with their phone numbers or emails."}`,
+      href: FIND_BUYERS_HREF, label: search.mayRun ? "Find their buyers" : "Add their people",
+    }
+    : list?.startFrom === "companies" ? { words: WHO_CAN_SEARCH, href: pages.accounts, label: `Open ${companies}` }
+    : list?.startFrom === "people" && pages.people ? { words: "There is nobody to call with a phone number yet. Add their numbers or emails to see who to contact.", href: pages.people, label: "Open people" }
+    : pages.accounts ? { words: "A good time to find someone new to sell to.", href: pages.accounts, label: "Find customers" }
+    : { words: undefined, href: pages.deals ?? pages.people, label: "Look through what is open" };
+  return (
+    <div className="flex flex-wrap items-center gap-3 border border-border p-4 text-sm">
+      <div className="min-w-0 flex-1 basis-64">
+        <p className="font-medium">Nothing waits for you today</p>
+        {step.words && <p className="mt-1 text-muted-foreground">{step.words}</p>}
+      </div>
+      {step.href && <Link className="view-action view-action-primary" href={step.href}>{step.label}</Link>}
+    </div>
+  );
+}

@@ -10,6 +10,8 @@ export const gtmParityBaseline: Readonly<Record<string, "read">> = {
   // The Opportunities page's totals, charts and account search; agents read the same deals with canon_reports and list filters.
   "api.deals.overview": "read",
   "api.deals.search": "read",
+  // Home's follow-ups due; canon_home today reads the same ones among the rest of the day.
+  "api.followUps.forHome": "read",
   "api.hubspotImportActions.portalCounts": "read",
   "api.icps.sizes": "read",
   "api.leadConversion.preview": "read",

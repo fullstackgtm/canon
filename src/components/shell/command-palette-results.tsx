@@ -89,7 +89,7 @@ const paletteFilter = (value: string, search: string, keywords?: string[]) => (M
 
 /** What a page answers, shown beside its name, for someone who searches for that instead. */
 const PAGE_ANSWERS: Readonly<Record<string, { hint: string; keywords: string[] }>> = {
-  "/dashboard/home": { hint: "Who to call first", keywords: ["who to call first", "call list", "phone numbers", "follow up today"] },
+  "/dashboard/home": { hint: "What to do today", keywords: ["today", "to do", "who to call first", "call list", "phone numbers", "follow up today"] },
 };
 
 /**
