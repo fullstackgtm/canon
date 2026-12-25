@@ -7,7 +7,7 @@ import { INTEGRATIONS_AVAILABLE, integrationEnabled, integrationNeeds } from "..
 import { convexAuthKeys, startAuthDiscovery } from "./convexAuth.mjs";
 import { functionsDigest, mustPush } from "./functions.mjs";
 import { advanceDataEpoch, checkDataEpoch, imageContract } from "./dataEpoch.mjs";
-import { backendEnv, newSetupCode, newTokenEncryptionKey, platformSiteUrl, SETUP_CODE_FILE } from "./platform.mjs";
+import { backendEnv, httpOrigin, newSetupCode, newTokenEncryptionKey, SETUP_CODE_FILE, siteOrigin } from "./platform.mjs";
 import { keepAlive, runtimeAnswers, runtimeChoice } from "./recipeRuntime.mjs";
 
 // How the processes in this container reach each other. SITE_URL and its port are the browser's
@@ -240,14 +240,6 @@ async function persisted(file, generate) {
   return value;
 }
 
-function origin(value, name) {
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error(`${name} must be an HTTP or HTTPS origin`);
-  }
-  return url.origin;
-}
-
 async function waitFor(url) {
   for (let attempt = 0; attempt < 120; attempt++) {
     if (stopping) throw new Error("Container is stopping");
@@ -325,9 +317,9 @@ async function main() {
   if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535 || [3210, 3211, 8787, 8790].includes(Number(port))) {
     throw new Error("PORT must be an available TCP port other than 3210, 3211, 8787, or 8790");
   }
-  const site = origin(process.env.SITE_URL || platformSiteUrl(process.env) || "http://localhost:3000", "SITE_URL");
-  const publicBackend = process.env.CONVEX_PUBLIC_URL ? origin(process.env.CONVEX_PUBLIC_URL, "CONVEX_PUBLIC_URL") : `${site}/convex`;
-  const publicActions = process.env.CONVEX_PUBLIC_SITE_URL ? origin(process.env.CONVEX_PUBLIC_SITE_URL, "CONVEX_PUBLIC_SITE_URL") : `${site}/convex-site`;
+  const site = siteOrigin(process.env);
+  const publicBackend = process.env.CONVEX_PUBLIC_URL ? httpOrigin(process.env.CONVEX_PUBLIC_URL, "CONVEX_PUBLIC_URL") : `${site}/convex`;
+  const publicActions = process.env.CONVEX_PUBLIC_SITE_URL ? httpOrigin(process.env.CONVEX_PUBLIC_SITE_URL, "CONVEX_PUBLIC_SITE_URL") : `${site}/convex-site`;
   const contract = imageContract();
   const epoch = checkDataEpoch("/data", contract);
   if (!epoch.ok) throw new Error(epoch.reason);

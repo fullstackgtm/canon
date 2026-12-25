@@ -1,10 +1,10 @@
 "use client";
 
 /** The frame every Add screen shares: a title, a body that scrolls, and one main button that stays in view. */
-import { useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DialogClose, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 export const pad = "px-5 pb-5";
@@ -18,6 +18,29 @@ export const choice = "inline-flex min-h-10 items-center border border-border bg
 export const NOTICE_MS = 10_000;
 
 const icon = "grid size-11 shrink-0 place-items-center text-muted-foreground hover:text-foreground";
+
+/** The box takes focus where there is a mouse. A touch screen's keyboard would cover half the dialog, so there the title does. */
+export function focusScreen() {
+  const dialog = document.querySelector<HTMLElement>("[data-add-screen]");
+  const box = window.matchMedia("(pointer: fine)").matches ? dialog?.querySelector<HTMLElement>("[data-add-box]") : null;
+  (box ?? dialog?.querySelector<HTMLElement>("[data-slot=dialog-title]"))?.focus();
+}
+
+/** The dialog around a screen: the whole window on a phone. `purpose` says what it is for, to a reader who can't see it. */
+export function ScreenDialog({ open, onOpenChange, purpose, children }: { open: boolean; onOpenChange: (open: boolean) => void; purpose: string; children: ReactNode }) {
+  const inset = useKeyboardInset();
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent showCloseButton={false} data-add-screen
+        style={{ "--keyboard": `${inset}px` } as CSSProperties}
+        onOpenAutoFocus={(event) => { focusScreen(); event.preventDefault(); }}
+        className="top-0 left-0 flex h-dvh max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden border-0 p-0 pb-(--keyboard) sm:top-[10vh] sm:left-[50%] sm:h-auto sm:max-h-[80vh] sm:max-w-xl sm:translate-x-[-50%] sm:border sm:pb-0">
+        <DialogDescription className="sr-only">{purpose}</DialogDescription>
+        {children}
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function Head({ title, onBack }: { title: string; onBack?: () => void }) {
   return (
@@ -57,7 +80,7 @@ const subscribe = (changed: () => void) => {
 };
 
 /** Pixels an on-screen keyboard covers at the bottom. A pinch zoom also shrinks the visual viewport, so it reads as none. */
-export function useKeyboardInset(): number {
+function useKeyboardInset(): number {
   return useSyncExternalStore(subscribe, () => {
     const view = window.visualViewport;
     if (!view || view.scale !== 1) return 0;

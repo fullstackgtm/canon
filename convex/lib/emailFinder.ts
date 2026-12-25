@@ -134,7 +134,7 @@ export async function findVerifiedWorkEmail(opts: {
     if (result.emailStatus === "valid") { await opts.learn(known.pattern); return { ...result, email: known.email }; }
   }
 
-  let unverified: unknown;
+  let unverified: unknown, unanswered: unknown;
   if (await opts.allowFreeFinder()) {
     await opts.beforeCall?.("free");
     const timeoutMs = timeout();
@@ -145,6 +145,7 @@ export async function findVerifiedWorkEmail(opts: {
     catch (error) {
       // The failed call is on the record as a miss, not lost; the paid finder can still answer.
       console.warn(error instanceof Error ? error.message.slice(0, 200) : "getleadsio email lookup failed");
+      unanswered = error;
       await opts.receipt(GETLEADS_EMAIL_ENDPOINT, billed.receipt, false);
     }
     if (found) {
@@ -174,7 +175,7 @@ export async function findVerifiedWorkEmail(opts: {
         : await check(found.email, found.verdict === "catch_all"));
       if (result.emailStatus === "valid") { await learnFrom(found.email); return { ...result, email: found.email, provider: "treg:hunter", paid: true }; }
     }
-  }
+  } else if (unanswered) throw unanswered; // No finder answered. That is an outage, not a miss.
   // An address nobody could check is no miss: the caller tries again sooner.
   if (unverified) throw unverified;
   return { email: null, emailStatus: pending && opts.beforeCall ? "not_checked" : catchAll ? "catch_all" : "invalid", provider: "treg:millionverifier" };

@@ -17,6 +17,19 @@ export function platformSiteUrl(env) {
   return null;
 }
 
+/** The install's public origin: SITE_URL, else the hosting platform's address, else this machine. */
+export function siteOrigin(env) {
+  return httpOrigin(env.SITE_URL || platformSiteUrl(env) || "http://localhost:3000", "SITE_URL");
+}
+
+export function httpOrigin(value, name) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error(`${name} must be an HTTP or HTTPS origin`);
+  }
+  return url.origin;
+}
+
 // No 0/O, 1/I/L or U, so a code read from a log is typed back without guessing.
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 

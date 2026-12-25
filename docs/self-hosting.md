@@ -417,6 +417,48 @@ The SSH user must already have Docker access without an interactive sudo prompt.
 Use an SSH config alias for custom ports or keys. For a private server, keep the
 tunnel open and use its localhost URL instead.
 
+## Get back in after a forgotten password
+
+These steps are for the default local sign-in. The sign-in page has the short
+version under **Forgot your password?** Nobody loses their role, records or
+history, and the old password works until a new one is saved.
+
+**You run the install.** Make a link on the machine it runs on, in the install's
+folder:
+
+```sh
+docker compose exec canoncrm node scripts/selfhost/reset-password.mjs
+```
+
+It prints a link that works once, for one hour. Open it, enter a password and
+choose **Save and sign in**. If the workspace has several admins, the command
+lists their sign-in emails: run it again with one at the end. That also works for
+any other member's email. An admin who never signed in gets their invitation link.
+
+On Render, open the service's **Shell** page. On Railway, run `railway ssh` from
+its CLI. Then run this in the shell:
+
+```sh
+cd /app && node scripts/selfhost/reset-password.mjs
+```
+
+Neither platform has been tried yet. Treat the printed link like a password until
+it is used. With the [backend on Convex Cloud](#run-the-backend-on-convex-cloud)
+there is no container to run the command in, so keep two admins who can sign in.
+
+**You are a teammate.** Ask a workspace admin. In **Settings > Team and access**,
+they choose **Reset password** beside your name and send you the link privately.
+Whoever opens it chooses the password and signs in as you. It works once, for 24
+hours, and a newer link replaces it.
+
+**You know your password and want another.** Choose your name at the bottom of
+the sidebar, then **Change password**.
+
+A new password signs that person out of their other browsers. A page already open
+there can keep working for up to five minutes. Paired agents and command-line
+tools stay connected unless you check **Also disconnect my agents and
+command-line tools**. Do that if someone else may know the password.
+
 ## Use the canon CLI and MCP clients
 
 With `CANON_AUTH=local` or `CANON_AUTH=convex`, your agent connects to

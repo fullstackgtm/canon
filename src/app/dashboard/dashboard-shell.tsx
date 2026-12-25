@@ -38,7 +38,7 @@ import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
 import { SUPPORT_EMAIL } from "@/lib/support";
 import { ConvexUserButton } from "@/components/convex-sign-in";
-import { LocalInviteDialog, LocalOrgSwitcher, LocalUserButton } from "@/components/local-auth-controls";
+import { LocalLinkDialog, LocalOrgSwitcher, LocalUserButton } from "@/components/local-auth-controls";
 
 const DEV_MODE =
   (process.env.NODE_ENV !== "production" && !process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY) ||
@@ -378,7 +378,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         {!gate.locked && <AskCanon />}
       </div>
       {gate.locked && <AgentOnboardingOverlay domain={gate.domain} />}
-      {LOCAL_AUTH && <LocalInviteDialog />}
+      {LOCAL_AUTH && <LocalLinkDialog />}
     </>
   );
 }

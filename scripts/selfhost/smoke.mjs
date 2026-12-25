@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const image = process.argv[2] || "canoncrm-selfhost:os3";
 const name = `canoncrm-selfhost-smoke-${process.pid}`;
 const volume = `${name}-data`;
 const memory = process.env.SELFHOST_SMOKE_MEMORY || "2g";
+// Demo access needs a mode other than the image's own, and an image refuses to start in any but the one it was built for.
+const scratch = mkdtempSync(join(tmpdir(), "canon-smoke-"));
+const clerkMode = join(scratch, "baked-auth");
+writeFileSync(clerkMode, "clerk\n", { mode: 0o644 });
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const inside = (script) => docker("exec", name, "node", "--experimental-strip-types", "--input-type=module", "-e", script);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,7 +19,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function boot(demo = true) {
   const start = performance.now();
   docker("run", "-d", "--name", name, "--memory", memory, "--memory-swap", memory,
-    ...(demo ? ["-e", "CANON_AUTH=clerk", "-e", "FSGTM_ENABLE_DEMO_DATA=true"] : []), "-v", `${volume}:/data`, image);
+    ...(demo ? ["-e", "CANON_AUTH=clerk", "-v", `${clerkMode}:/app/.canon-baked-auth:ro`, "-e", "FSGTM_ENABLE_DEMO_DATA=true"] : []), "-v", `${volume}:/data`, image);
   for (let n = 0; n < 240; n++) {
     const state = JSON.parse(docker("inspect", name, "--format", "{{json .State}}"));
     assert.equal(state.Running, true, `Container exited (${state.ExitCode}, OOM=${state.OOMKilled})`);
@@ -74,7 +81,7 @@ try {
   assert.equal(quietSamples, 3, "Container did not become idle for three consecutive samples");
   const ps = docker("exec", name, "ps", "-e", "-o", "pid,ppid,comm,rss", "--sort=-rss");
   const mounts = JSON.parse(docker("inspect", name, "--format", "{{json .Mounts}}"));
-  assert.deepEqual(mounts.map((m) => m.Destination), ["/data"]);
+  assert.deepEqual(mounts.filter((m) => m.Type === "volume").map((m) => m.Destination), ["/data"]);
   console.log(JSON.stringify({image, imageBytes: Number(docker("image", "inspect", image, "--format", "{{.Size}}")), memoryLimit: memory, coldStartSeconds, stats, seed: first}, null, 2));
   console.log(ps);
   docker("stop", "--time", "40", name);
@@ -117,6 +124,23 @@ try {
   `);
   console.log("Local owner signup, signed session, and sign-out passed without Clerk or demo access");
   inside(`
+    const url = 'http://127.0.0.1:3000/api/local-auth';
+    const post = (body, cookie) => fetch(url, {method:'POST', headers:{Origin:'http://localhost:3000', 'Content-Type':'application/json', ...(cookie ? {Cookie:cookie} : {})}, body:JSON.stringify(body)});
+    const signIn = (password) => post({kind:'sign-in', email:'owner@example.test', password});
+    const cookieOf = (response) => response.headers.get('set-cookie')?.split(';')[0];
+    const {execFileSync} = await import('node:child_process');
+    const before = cookieOf(await signIn('docker smoke password'));
+    const printed = execFileSync(process.execPath, ['scripts/selfhost/reset-password.mjs'], {encoding:'utf8'});
+    const link = printed.match(/^http:\\/\\/localhost:3000\\/sign-in#reset=([\\w-]{43})$/m)?.[1];
+    if (!link || !printed.includes('owner@example.test')) throw new Error('The recovery command printed no link for the owner');
+    const reset = await post({kind:'reset-password', link, password:'recovered smoke password', disconnect:false});
+    if (reset.status !== 200 || !cookieOf(reset)) throw new Error('The recovery link did not set a password ('+reset.status+')');
+    if ((await (await fetch(url, {headers:{Cookie:before}})).json()).token !== null) throw new Error('An old session outlived the new password');
+    if ((await post({kind:'reset-password', link, password:'another smoke password', disconnect:false})).status !== 400) throw new Error('A used recovery link worked again');
+    if ((await signIn('docker smoke password')).status !== 401 || (await signIn('recovered smoke password')).status !== 200) throw new Error('The new password did not replace the old one');
+  `);
+  console.log("The recovery command got the owner back in, once, and ended the old session");
+  inside(`
     const r = await fetch('http://127.0.0.1:8790/run', {method:'POST'});
     if (r.status !== 401) throw new Error('The built-in recipe runtime did not refuse an unsigned call ('+r.status+')');
   `);
@@ -135,6 +159,7 @@ try {
   try { console.error(docker("logs", "--tail", "100", name)); } catch {}
   process.exitCode = 1;
 } finally {
+  rmSync(scratch, { recursive: true, force: true });
   if (!(failed && process.env.SELFHOST_SMOKE_KEEP === "1")) {
     try { docker("rm", "-f", name); } catch {}
     try { docker("volume", "rm", volume); } catch {}

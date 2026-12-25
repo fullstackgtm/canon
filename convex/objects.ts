@@ -1261,7 +1261,7 @@ const party = (call: Run) => call.object as Party;
  * The methods that run in an action after admitAction admits them: each job, and each read or write whose function is
  * an action. Every other method runs in one mutation, in callAs.
  */
-type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | `${Exclude<MethodObject, "offering">}.activities`
+type InAction = JobMethodKey | "deal.roles" | "account.dealRoles" | "account.findPeopleStatus" | "account.findBuyersCheck" | "account.findBuyers" | `${Exclude<MethodObject, "offering">}.activities`
   | `${Party}.${"related" | "duplicates" | "previewMerge" | "dismissDuplicates" | "merge" | "undoMerge"}`
   | "contact.setAutomaticMerges" | "contact.linkAccount" | "contact.unlinkAccount" | "contact.makePrimaryAccount" | "account.setParent";
 const related: Runner = async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.associations.related, { object: party(call), id: recordOf(call) }) });
@@ -1363,6 +1363,14 @@ const ACTION_RUNNERS: Record<InAction, Runner> = {
   },
   "deal.roles": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.dealCommittee.forDeal, { streamId: recordOf(call) }) }),
   "account.findPeopleStatus": async (ctx, call) => ({ status: "done", id: recordOf(call), value: await ctx.runAction(api.companyPeople.read, { accountId: recordOf(call) }) }),
+  "account.findBuyersCheck": async (ctx, call) => ({ status: "done", value: await ctx.runAction(api.addRecords.chosenAccounts, { accountIds: call.ids ?? [] }) }),
+  "account.findBuyers": async (ctx, call) => {
+    const { levels = [], departments = [], titles = [], icpId } = call.args as { levels?: string[]; departments?: string[]; titles?: string[]; icpId?: string };
+    const named = levels.length + departments.length + titles.length > 0;
+    if (named && icpId) return { status: "invalid", errors: [{ field: "icpId", message: "Name the roles to find or an ICP, not both" }] };
+    const value = await ctx.runAction(api.addRecords.startBuyers, { accountIds: call.ids ?? [], ...(named ? { persona: { levels, departments, titles } } : icpId ? { icpKey: icpId } : {}) });
+    return { status: "applied", value };
+  },
   "account.dealRoles": async (ctx, call) => ({
     status: "done", id: recordOf(call),
     value: await ctx.runAction(api.dealCommittee.forCompany, {

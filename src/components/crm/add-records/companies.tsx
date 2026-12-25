@@ -2,7 +2,7 @@
 
 /** Companies named in the box: one gets a card and is added at once; a list is checked, then held for review. */
 import Link from "next/link";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight, Loader2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -176,7 +176,7 @@ const noSearch = (ctx: AddContext) => (ctx.configured
   ? "Ask an admin or manager to find people at a company. You can add one person by name, email or LinkedIn URL."
   : "Data search is off, so Canon can't find people at a company. Needs TREG_TOKEN. You can add one person by name, email or LinkedIn URL.");
 
-export const Row = ({ label, note, value }: { label: string; note?: string; value: number }) => (
+export const Row = ({ label, note, value }: { label: string; note?: ReactNode; value: number }) => (
   <div className="flex min-h-12 items-center justify-between gap-4 py-2.5">
     <span className="min-w-0 text-base sm:text-sm">{label}{note && <span className={`block ${quiet}`}>{note}</span>}</span>
     <span className="text-base tabular-nums sm:text-sm">{count(value)}</span>

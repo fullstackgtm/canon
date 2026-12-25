@@ -53,6 +53,8 @@ function renderAccounts(query = "") {
       SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },
       HeatBadge: empty,
     },
+    "@/components/crm/buyers-at-accounts": { BuyersAtAccounts: empty },
+    "@/lib/fill-prefill": { WHO_CAN_SEARCH: "" },
     "@/components/crm/add-records-dialog": { AddRecordsDialog: (props: DialogProps) => { captured.dialog = props; return null; }, useFillTick: () => 0 },
     "@/components/icps/ranking-gaps": { RankingGaps: empty },
     "@/components/records/list-page-blocks": listPageBlocks,

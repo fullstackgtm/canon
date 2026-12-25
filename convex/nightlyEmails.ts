@@ -269,7 +269,7 @@ export async function commitNightlyEmail(ctx: MutationCtx, orgId: Org["_id"], us
 export const reserve = internalMutation({
   args: { orgId: v.id("organizations"), id: v.string(), target: nightlyTarget(), first: v.boolean(),
     step: v.union(v.literal("free"), v.literal("paid"), v.literal("verify")), email: v.optional(v.string()), checked: v.boolean() },
-  handler: async (ctx, { orgId, id, target, first, step, email, checked }): Promise<{ reservationId?: PaidLookupReservationId } | "skip" | null> => {
+  handler: async (ctx, { orgId, id, target, first, step, email, checked }): Promise<{ reservationId?: PaidLookupReservationId } | "skip" | "spent" | null> => {
     const org = await ctx.db.get(orgId);
     const prior = await attempt(ctx, orgId, id);
     if (org?.nightlyEmailRun?.startedAt !== target.startedAt) return null;
@@ -279,6 +279,8 @@ export const reserve = internalMutation({
     const slot = await reserveBackgroundStep(ctx, orgId, step, first, checked);
     if ("limit" in slot) {
       const refused = slot.limit;
+      // The cheaper steps had their turn, so this ends one person's lookup and not the night.
+      if (!first && (refused === "monthly" || refused === "monthly_free")) return "spent";
       if (!first && prior) await ctx.db.delete(prior._id);
       return stop(ctx, orgId, run, refused === "shared" ? "Reserved half the shared daily budget for manual lookups."
         : refused === "daily" ? "Reserved half the daily lookups for your team." : "Reserved half the monthly paid lookups for your team.");
@@ -387,6 +389,7 @@ export const scan = internalAction({
               done = allowed === null;
               called = !!allowed && allowed !== "skip";
               if (!allowed || allowed === "skip") throw new ConvexError("Ineligible lookup.");
+              if (allowed === "spent") return allowed;
               if (step === "verify") checked = true;
               return allowed.reservationId ?? null;
             } },

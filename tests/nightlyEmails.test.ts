@@ -22,6 +22,7 @@ let now: number | undefined;
 const errors: unknown[][] = [];
 let atFreeFinder: (() => unknown) | undefined;
 let freeEmail: string | undefined;
+let freeStatus = 200, verdict = "invalid";
 const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentChecks.ts", "nightlyEmails.ts", "credits.ts", "records.ts", "objects.ts", "emailPatterns.ts", "populateActions.ts", "hubspot.ts", "salesforce.ts", "canonEntities.ts", "associations.ts"], {
   "lib.ts": r => ({ ...r, agentClientOf: async () => agent ? "cli" : null, getCurrentUser: async () => viewer, requireUser: async () => viewer }),
   "lib/recordClient.ts": r => ({ ...r, recordClient: () => records }),
@@ -63,8 +64,8 @@ const handlers = loadConvex(["observations.ts", "nightlyPeople.ts", "employmentC
       if (names.includes("Fail")) throw new Error("No response");
       return Response.json({ leads, total: leads.length });
     }
-    if (u.pathname.includes("getleadsio")) { await atFreeFinder?.(); return Response.json({ results: freeEmail ? [{ success: true, email: freeEmail }] : [] }); }
-    if (u.pathname.includes("millionverifier")) { verifications.push(u.searchParams.get("email")!); return Response.json({ result: "invalid" }); }
+    if (u.pathname.includes("getleadsio")) { await atFreeFinder?.(); return Response.json({ results: freeEmail ? [{ success: true, email: freeEmail }] : [] }, { status: freeStatus }); }
+    if (u.pathname.includes("millionverifier")) { verifications.push(u.searchParams.get("email")!); return Response.json({ result: verdict }); }
     if (u.pathname.includes("bounceban")) { verifications.push(u.searchParams.get("email")!); return Response.json({ status: "verifying" }); }
     assert.ok(u.pathname.includes("hunter"), url);
     const name = u.searchParams.get("full_name")!.split(" ")[0];
@@ -87,6 +88,8 @@ function setup(names: string[], org = {}) {
   calls.length = verifications.length = 0;
   atFreeFinder = undefined;
   freeEmail = undefined;
+  freeStatus = 200;
+  verdict = "invalid";
   agent = false;
   viewer = admin;
   const db = memoryDb({
@@ -344,17 +347,61 @@ test("a first search when people arrive and the night after it share one night's
   } finally { now = undefined; }
 });
 
+const spendHunter = (db: ReturnType<typeof memoryDb>, count: number) => {
+  const now = new Date(), month = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  return db.insert("moduleRateLimits", { key: `lookup:month:hunter.people.email.find:${orgId}:${month}`, windowStart: month, count });
+};
+
 test("the second half of paid hits and daily attempts stays available for a click", async () => {
   for (const [planTier, hits] of [["free", 10], ["growth", 50], ["free", 0]] as const) {
     const { db, start, drain, mutation } = setup(["Buyer"], { planTier });
-    const now = new Date();
-    const month = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
-    if (hits) await db.insert("moduleRateLimits", { key: `lookup:month:hunter.people.email.find:${orgId}:${month}`, windowStart: month, count: hits });
-    else await db.insert("emailLookups", { orgId, day: now.toISOString().slice(0, 10), count: 50 });
+    if (hits) await spendHunter(db, hits);
+    else await db.insert("emailLookups", { orgId, day: new Date().toISOString().slice(0, 10), count: 50 });
     await start();
-    assert.equal((await drain()).lastRun.lookups, 0);
+    assert.equal((await drain()).lastRun.lookups, hits ? 1 : 0);
+    assert.deepEqual(calls, []);
     assert.equal(await mutation("internal.records.reserveEmailLookup", { orgId }), null);
     assert.ok((await mutation("internal.records.reservePaidEmailLookup", { orgId }) as { reservationId?: string }).reservationId);
+  }
+});
+
+test("with its Hunter hits spent, the night goes on with the cheaper finder", async () => {
+  for (const [found, status, outcomes, reason] of [
+    [true, 200, ["saved", "saved", "saved", "saved"], "No more eligible people."],
+    [false, 200, ["failed", "failed", "failed", "failed"], "No more eligible people."],
+    [false, 402, ["failed", "failed", "failed"], "Three searches failed in a row."],
+  ] as const) {
+    const { db, start, drain, mutation } = setup(["Ann", "Bob", "Cy", "Di"]);
+    await spendHunter(db, 10);
+    let asked = 0;
+    atFreeFinder = () => { asked++; if (found) freeEmail = `person${asked}@example.com`; };
+    freeStatus = status;
+    verdict = "ok";
+    await start();
+    const { lastRun } = await drain();
+    assert.equal(lastRun.reason, reason);
+    assert.deepEqual([lastRun.found, lastRun.lookups, asked], [found ? 4 : 0, outcomes.length, outcomes.length]);
+    assert.deepEqual(db.rows("nightlyEmailAttempts").map(r => r.outcome), outcomes);
+    assert.deepEqual(calls, []);
+    assert.ok((await mutation("internal.records.reservePaidEmailLookup", { orgId }) as { reservationId?: string }).reservationId);
+  }
+});
+
+test("without Hunter, a night that can't pay for a whole lookup stops before anyone uses up a turn", async () => {
+  const day = new Date().toISOString().slice(0, 10), windowStart = Date.parse(day);
+  for (const [table, row, reason] of [
+    ["providerPacing", { provider: "getleadsio", day, dayCount: 100, pausedUntil: 0, strikes: 0 }, "Reserved half the monthly paid lookups for your team."],
+    // Room for the cheaper finder, not for checking what it finds.
+    ["moduleRateLimits", { key: `lookup:shared:${day}`, windowStart, count: 2498 }, "Reserved half the shared daily budget for manual lookups."],
+  ] as const) {
+    const { db, start, drain } = setup(["Ann", "Bob"]);
+    await spendHunter(db, 10);
+    await db.insert(table, row);
+    atFreeFinder = () => assert.fail("the finder was asked");
+    await start();
+    const { lastRun } = await drain();
+    assert.deepEqual([lastRun.lookups, lastRun.reason], [0, reason]);
+    assert.deepEqual([db.rows("nightlyEmailAttempts"), db.rows("emailLookups")], [[], []]);
   }
 });
 

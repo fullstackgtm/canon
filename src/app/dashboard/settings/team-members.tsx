@@ -16,6 +16,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { awaitsLogin } from "../../../../convex/lib/clerkRoles";
 import { decodeCsv, parseCsv } from "../../../../convex/lib/objects/csvImport";
 import { LOCAL_AUTH, CONVEX_AUTH } from "@/lib/authMode";
+import { invitationPath, LOCAL_LINK_EVENT, newPasswordPath, type LocalLink } from "@/lib/localLinks";
 
 const btn = "inline-flex h-8 items-center gap-1.5 border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/85");
@@ -31,13 +32,19 @@ const sendInvite: Invite = async (client, userId) => {
   return null;
 };
 
-const localInvite: Invite = async (client, userId) => {
+/** A one-use secret whose hash alone reaches the backend. */
+async function linkSecret(client: ViewerClient) {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const digest = await client.step(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
   const tokenHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return { token, tokenHash };
+}
+
+const localInvite: Invite = async (client, userId) => {
+  const { token, tokenHash } = await linkSecret(client);
   await client.mutation(api.localAuth.invite, { userId, tokenHash });
-  return `${window.location.origin}/sign-up?invite=${token}`;
+  return `${window.location.origin}${invitationPath(token)}`;
 };
 
 function useClerkInvite(): Invite | null {
@@ -48,7 +55,22 @@ function useClerkInvite(): Invite | null {
 export const useInvite: () => Invite | null = CLERK_ON ? useClerkInvite : () => LOCAL_AUTH ? localInvite : CONVEX_AUTH ? sendInvite : null;
 
 function showInvite(link: string | null) {
-  if (link) window.dispatchEvent(new CustomEvent("canon-local-invite", { detail: link }));
+  if (link) window.dispatchEvent(new CustomEvent<LocalLink>(LOCAL_LINK_EVENT, { detail: { link } }));
+}
+
+/** Settings > Team, Reset password: a link for a member who signs in here with a password to choose a new one. */
+export function ResetPasswordButton({ member }: { member: { _id: Id<"users">; name: string } }) {
+  const { busy, run } = useViewerTask();
+  return (
+    <button type="button" className="whitespace-nowrap text-xs text-primary hover:underline disabled:opacity-50" disabled={busy} aria-label={`Reset password for ${member.name}`}
+      onClick={() => void run(async (client) => {
+        const { token, tokenHash } = await linkSecret(client);
+        await client.mutation(api.localAuth.passwordLink, { userId: member._id, tokenHash });
+        return `${window.location.origin}${newPasswordPath(token)}`;
+      }, (link) => { window.dispatchEvent(new CustomEvent<LocalLink>(LOCAL_LINK_EVENT, { detail: { link, resets: member.name } })); })}>
+      {busy ? "Making link…" : "Reset password"}
+    </button>
+  );
 }
 
 /** Settings > Team, Invite on a row with no login: the same invite Add member sends. */

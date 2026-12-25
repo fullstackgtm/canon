@@ -23,7 +23,8 @@ import { baseRole } from "../../../../convex/lib/roles";
 import { awaitsLogin } from "../../../../convex/lib/clerkRoles";
 import { useUrlState } from "@/lib/url-state";
 import { useSettingsAccess } from "./settings-ui";
-import { InviteRowButton, PendingInvitesButton, NewMemberDialog, ReportingLinesImport, loginOf } from "./team-members";
+import { LOCAL_AUTH } from "@/lib/authMode";
+import { InviteRowButton, ResetPasswordButton, PendingInvitesButton, NewMemberDialog, ReportingLinesImport, loginOf } from "./team-members";
 import { clearableKeys, linkedColumnFilters, managerMatches, type LinkColumn } from "./team-links";
 
 const btn = "inline-flex h-8 items-center gap-1.5 border border-border px-2.5 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -521,6 +522,7 @@ export function TeamTab() {
               <span className="inline-flex items-center gap-2">
                 <span className="text-xs" title={member.login.hint}>{member.login.label}</span>
                 {isAdmin && awaitsLogin(member.clerkUserId) && member.isActive && <InviteRowButton member={member} />}
+                {LOCAL_AUTH && isAdmin && !awaitsLogin(member.clerkUserId) && member.isActive && member._id !== me?._id && <ResetPasswordButton member={member} />}
               </span>
             ),
           },

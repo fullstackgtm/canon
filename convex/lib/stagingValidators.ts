@@ -29,6 +29,10 @@ export const stagedContact = v.object({
   linkedinUrl: v.optional(v.string()), existing: v.boolean(),
 });
 
+/** The accounts a person picked to find buyers at. The review lists each of them, also where the search found nobody. */
+export const searchedCompanies = v.array(v.object({ id: v.string(), domain: v.string(), name: v.string() }));
+export type SearchedCompanies = Infer<typeof searchedCompanies>;
+
 /** What a person searched for, and the ICP the search started from. */
 export const askedValidator = v.object({
   icpKey: v.optional(v.string()),

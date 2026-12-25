@@ -6,6 +6,8 @@
  *   target accounts  companies the user names: held as accounts, with (unless
  *                    they ask for the companies alone) the people at them who
  *                    match the persona.
+ *   chosen accounts  accounts picked in the CRM: the people at them who match
+ *                    the persona, checked first for the ones it can't search.
  *   market search    a market the user describes: every company and buyer
  *                    the sources find in it, previewed first.
  *
@@ -20,7 +22,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getCurrentUser, isDevAuthBypassEnabled } from "./lib";
 import { startPopulation, type PopulateTask } from "./populateActions";
@@ -28,7 +30,7 @@ import type { Icp } from "../engine/src/icp";
 import { companyMatches, companyName, peoplePage, tregKey } from "./lib/providers/treg";
 import { emptySpec, MAX_ICPS, specFromIcp } from "./lib/icps";
 import { icpMarketFilter } from "./lib/icpGap";
-import { may, mayUpsertPeople, narrowsReads, seesEveryRecord } from "./lib/access";
+import { may, mayUpsertPeople, narrowsReads, refuseNarrowed, seesEveryRecord } from "./lib/access";
 import { companyRow, previewScore } from "./lib/prospectResearch";
 import type { RecordClient } from "./lib/recordClient";
 import type { SharedCompanyDetail } from "./lib/recordContract";
@@ -39,7 +41,7 @@ import { icpGeosToCountries } from "./lib/researchPipeline";
 import { normDomain } from "./lib/peopleSources";
 import { TregRefusal } from "./lib/treg";
 import {
-  accountQueries, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList, type Persona,
+  accountQueries, DOMAIN_RE, MAX_CHOSEN_ACCOUNTS, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList, type NamedAccount, type Persona,
 } from "./lib/addRecords";
 import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
@@ -334,17 +336,98 @@ export const startAccounts = action({
     const { accounts, invalid } = parseAccountList(args.text);
     if (!accounts.length) throw new ConvexError(invalid.length ? `No company domains found (for example "${invalid[0]}" is not a domain).` : "Paste at least one company domain.");
     if (accounts.length > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Add at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} companies at a time (this list has ${accounts.length.toLocaleString("en-US")}).`);
-    const domains = accounts.map((a) => normDomain(a.domain));
-    const roots: PopulateTask[] = [{ kind: "accounts", accounts }];
     const buyers = args.buyers !== false;
-    for (const q of buyers ? accountQueries(domains, args.persona, args.exclude) : []) {
-      roots.push({ kind: "people", source: "quickenrich", query: q.quickenrich });
-    }
-    const jobId = await startPopulation(ctx, undefined, orgId, roots, {
+    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(accounts, buyers ? args : null), {
       title: `Add ${accounts.length.toLocaleString("en-US")} ${accounts.length === 1 ? "account" : "accounts"}`,
       detail: buyers ? "Finding your accounts' buyers…" : "Checking your accounts…",
     }, { stage: true, starter });
     return { jobId, accounts: accounts.length, invalid: invalid.slice(0, 20) };
+  },
+});
+
+/** The companies named, and the people at them who match the persona: what every search at named companies starts. */
+const accountRoots = (accounts: NamedAccount[], buyers: { persona: Persona; exclude?: IcpExclude } | null): PopulateTask[] => [
+  { kind: "accounts", accounts },
+  ...(buyers ? accountQueries(accounts.map((a) => normDomain(a.domain)), buyers.persona, buyers.exclude) : [])
+    .map((q): PopulateTask => ({ kind: "people", source: "quickenrich", query: q.quickenrich })),
+];
+
+export type ChosenAccount = { id: string; name: string; domain: string | null; /** People the CRM already has there. */ people: number; skip: null | "no_website" | "do_not_contact" };
+/** `gone`: how many of the ids are archived, deleted or not the caller's to see. */
+export type ChosenAccounts = { accounts: ChosenAccount[]; gone: number };
+/** Reads of people per company in flight at once. */
+const PEOPLE_READS = 20;
+
+/** The accounts a person picked, each with the people already there and why it can't be searched, if it can't. */
+async function readChosen(ctx: ActionCtx, accountIds: readonly string[]): Promise<ChosenAccounts> {
+  const ids = [...new Set(accountIds.map((id) => id.trim()).filter(Boolean))];
+  if (!ids.length || ids.length > MAX_CHOSEN_ACCOUNTS) throw new ConvexError(`Choose between 1 and ${MAX_CHOSEN_ACCOUNTS} accounts at a time.`);
+  const caller = await requireCaller(ctx);
+  // The review adds through a role that sees every record: without one, the search would find people its starter can't add.
+  if (!isManager(caller)) throw new ConvexError("Only admins and managers can add records from data sources.");
+  refuseNarrowed(caller.access, "finding buyers at several accounts");
+  // Adding a person also writes their company, as the review does (staging.ts checkSelection).
+  if (!mayUpsertPeople(caller.access) || !may(caller.access, "account", "create") || !may(caller.access, "account", "edit")) throw new ConvexError("Your role can't add people and their companies, so it can't search for them. Ask an admin or manager.");
+  const orgId = caller.orgId as Id<"organizations">;
+  const client = callerClient(ctx, caller);
+  const { rows } = await client.listRegister(orgId, "account", { filter: [{ field: "id", op: "in", value: ids }], limit: MAX_CHOSEN_ACCOUNTS });
+  const found = new Map(rows.map((row) => [row.id, row]));
+  const named = ids.flatMap((id) => {
+    const row = found.get(id);
+    const domain = normDomain(text(row?.values.domain) ?? "");
+    return row ? [{ id, name: row.title, domain: DOMAIN_RE.test(domain) ? domain : null }] : [];
+  });
+  const reachable = named.filter((a) => a.domain !== null);
+  // A blocked domain blocks every address there. One nobody has asks about the domain alone, not a blocked person.
+  const verdicts = reachable.length ? await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId, purpose: "manual_action", identifiers: reachable.map((a) => ({ email: `canon-asks-about-the-domain@${a.domain}` })) }) : [];
+  const blocked = new Set(reachable.filter((_, i) => verdicts[i].email.blocked).map((a) => a.id));
+  const people = new Map<string, number>();
+  for (const some of batches(named, PEOPLE_READS)) {
+    const pages = await Promise.all(some.map((a) => client.listContacts(orgId, { filter: { accountIds: [a.id] }, limit: 1 })));
+    some.forEach((a, i) => people.set(a.id, pages[i].total));
+  }
+  return {
+    accounts: named.map((a) => ({ ...a, people: people.get(a.id) ?? 0, skip: a.domain === null ? "no_website" : blocked.has(a.id) ? "do_not_contact" : null })),
+    gone: ids.length - named.length,
+  };
+}
+
+/** What a search for buyers at these accounts would cover, before it starts. Nothing is written or spent. */
+export const chosenAccounts = action({
+  args: { accountIds: v.array(v.string()) },
+  handler: async (ctx, { accountIds }): Promise<ChosenAccounts> => readChosen(ctx, accountIds),
+});
+
+/** Find the people who match the persona at accounts picked in the CRM, and hold them for review. Free sources only. */
+export const startBuyers = action({
+  args: {
+    accountIds: v.array(v.string()),
+    /** Who to find; left out, the buyers of `icpKey`, or of the workspace's first active ICP. */
+    persona: v.optional(personaValidator), exclude: v.optional(icpExcludeValidator), icpKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; searched: number; skipped: ChosenAccount[]; gone: number }> => {
+    await requireWritableAgent(ctx);
+    const { orgId, starter } = await requireFill(ctx);
+    const { accounts, gone } = await readChosen(ctx, args.accountIds);
+    const companies = accounts.flatMap(({ id, name, domain, skip }) => (domain !== null && !skip ? [{ id, name, domain }] : []));
+    if (!companies.length) throw new ConvexError("None of these accounts can be searched. Each needs a website, and can't be archived or on your do-not-contact list.");
+    let buyers: { persona: Persona; exclude?: IcpExclude };
+    if (args.persona) buyers = { persona: args.persona, exclude: args.exclude };
+    else {
+      const setup = await ctx.runQuery(api.addRecords.context, {});
+      const spec = setup?.icps.find((icp) => (args.icpKey ? icp.key === args.icpKey : icp.active))?.spec;
+      if (!spec) throw new ConvexError(args.icpKey ? "That ICP is gone. Name one of the ICPs this workspace has, or the roles to find." : "This workspace has no active ICP. Name the roles to find.");
+      buyers = spec;
+    }
+    const { levels, departments, titles, countries } = buyers.persona;
+    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(companies.map(({ domain, name }) => ({ domain, name })), buyers), {
+      // Lists of jobs show it to members who may not see the account, so it names none.
+      title: `Buyers at ${companies.length} ${companies.length === 1 ? "account" : "accounts"}`, detail: "Finding your accounts' buyers…",
+    }, {
+      stage: true, starter, companies,
+      asked: { market: emptySpec().market, persona: { levels, departments, titles, ...(countries ? { countries } : {}) } },
+    });
+    return { jobId, searched: companies.length, skipped: accounts.filter((a) => a.skip), gone };
   },
 });
 
@@ -354,10 +437,11 @@ export const recentFills = query({
     const user = await getCurrentUser(ctx);
     if (!user || !isManager(user)) return [];
     const runs = ctx.db.query("stagedRuns");
-    const permitted = knowsExisting(await accessFor(ctx, user))
+    const knows = knowsExisting(await accessFor(ctx, user));
+    const permitted = knows
       ? runs.withIndex("by_orgId_and_createdAt", q => q.eq("orgId", user.orgId))
       : runs.withIndex("by_orgId_and_newRows_and_createdAt", q => q.eq("orgId", user.orgId).eq("newRows", undefined));
-    const visible = await permitted.order("desc").take(20);
+    const visible = (await permitted.order("desc").take(knows ? 20 : 100)).filter((run) => knows || !run.companies).slice(0, 20);
     return Promise.all(visible.map(async ({ jobId, title, state, createdAt }) => {
       const job = await ctx.db.get(jobId);
       const result = job?.orgId === user.orgId ? fillStatus(job) : { status: null, detail: null };

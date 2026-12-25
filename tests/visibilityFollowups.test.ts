@@ -418,9 +418,10 @@ test("a preview blocks a new staged approval but does not suspend an admitted on
   assert.ok(page.rows.some(r => r.values.domain === "new.example"));
 });
 
-test("daily imports cannot push a manual review out of a restricted manager's recent fills", async () => {
+test("a restricted manager's recent fills keep a manual review past daily imports, and leave out a search at picked accounts", async () => {
   const db = seed({ stagedRuns: [{ _id: "manual", orgId: ORG, jobId: "first" }] });
   for (let i = 0; i < 20; i++) await db.insert("stagedRuns", { orgId: ORG, jobId: String(i), newRows: { accounts: 0, contacts: 0 } });
+  await db.insert("stagedRuns", { orgId: ORG, jobId: "picked", companies: [{ id: "acc_1", domain: "one.test", name: "One" }] });
   const { ctx } = await as(db, MORGAN);
   const fills = await fn("addRecords.recentFills").handler(ctx, {});
   assert.deepEqual(fills.map((f: { jobId: string }) => f.jobId), ["first"]);

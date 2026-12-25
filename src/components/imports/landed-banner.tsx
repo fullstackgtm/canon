@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import Link from "next/link";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { CapabilityGate } from "@/components/integration-gate";
 import { LANDED_MAX } from "../../../convex/lib/staging";
 import { useBuyerSearch } from "@/components/icps/find-buyers";
 import { plural } from "@/components/crm/add-records/phrases";
@@ -13,10 +14,12 @@ import { LoadingRows } from "@/components/dashboard";
 import { recordHref } from "@/components/records/record-target";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 
-export function LandedBanner({ jobId, object, first, onFinished }: {
+export function LandedBanner({ jobId, object, first, emails, onFinished }: {
   jobId: string; object: "account" | "contact";
   /** The person at the top of the list. */
   first?: { id: string; fullName: string; email?: string | null };
+  /** Of the people listed, how many have no email yet, and the lookup for all of them at once. */
+  emails?: { missing: number; find: () => void };
   /** The import was still adding when the page opened, and now it is done. */
   onFinished: () => void;
 }) {
@@ -53,6 +56,7 @@ export function LandedBanner({ jobId, object, first, onFinished }: {
       {!added.listed && added.state !== "approving" && <p className="text-muted-foreground">The list of what this import added is only kept for a short time. They are still in your CRM.</p>}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {first && <Link className="view-action view-action-primary" href={recordHref("contact", first.id) + ANSWER_HASH}>{first.email ? `Write to ${first.fullName}` : `Find ${first.fullName}'s email`}</Link>}
+        {emails && emails.missing > (first?.email ? 0 : 1) && <CapabilityGate capability="email.find"><button type="button" className="view-action" onClick={emails.find}>Find emails for {plural(emails.missing, "person", "people")}</button></CapabilityGate>}
         {object === "account" && contacts > 0 && <Link className="view-action view-action-primary" href={`/dashboard/contacts?import=${jobId}`}>See the {plural(contacts, "person", "people")} to contact</Link>}
         {object === "contact" && accounts > 0 && <Link className="underline underline-offset-2" href={`/dashboard/accounts?import=${jobId}`}>See the {plural(accounts, "company", "companies")}</Link>}
         <Link className="underline underline-offset-2" href={all[0]}>{all[1]}</Link>
