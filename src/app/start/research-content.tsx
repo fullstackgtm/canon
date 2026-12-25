@@ -350,17 +350,18 @@ export function BuyersStage({
   const budget = compact ? 30 : 40;
   return (
     <div className="research-sections">
-      <section aria-label="Company target">
-        <h3>Companies</h3>
-        <dl className="research-facts research-facts--chips">
-          {query?.clauses
-            .filter((c) => c.key !== "field")
-            .map((clause, index) => (
-              <ClauseRow key={index} clause={clause} budget={budget} />
-            ))}
-        </dl>
-        {!query && <Unknown>The buyer profile has not arrived.</Unknown>}
-      </section>
+      {query && (
+        <section aria-label="Company target">
+          <h3>Companies</h3>
+          <dl className="research-facts research-facts--chips">
+            {query.clauses
+              .filter((c) => c.key !== "field")
+              .map((clause, index) => (
+                <ClauseRow key={index} clause={clause} budget={budget} />
+              ))}
+          </dl>
+        </section>
+      )}
       {people && (
         <section aria-label="Buyer persona">
           <h3>People</h3>
@@ -416,6 +417,13 @@ export function BuyersStage({
             </p>
           )}
         </section>
+      )}
+      {!query && (
+        <Unknown>
+          {session.status === "failed"
+            ? "Research stopped before we could confirm company filters and buyer roles."
+            : "Company filters and buyer roles will appear here if we find them."}
+        </Unknown>
       )}
     </div>
   );
@@ -564,7 +572,9 @@ export function PositioningStage({
           {session.briefStatus === "unavailable" ||
           session.briefStatus === "ready"
             ? "No positioning brief could be verified against your website. The rest of your research is unaffected."
-            : "We’re checking the positioning and email against your website. Continue to write your own email while you wait."}
+            : session.briefStatus === "pending"
+              ? "We’re checking the positioning and email against your website. Continue to write your own email while you wait."
+              : "Positioning starts after the rest of your research. Continue to write your own email while you wait."}
         </Unknown>
       </div>
     );
@@ -828,9 +838,14 @@ export function FinalStage({
         <p role="status" className="research-meta">
           {session.status === "failed"
             ? "Research stopped before a draft was ready."
-            : session.briefStatus === "pending" || !session.briefStatus
-              ? "We’re checking sources. A verified draft will appear here if available."
-              : "We couldn’t verify an email from your sources."}
+            : !session.briefStatus
+              ? "An example email comes after the rest of your research. You can write your own now."
+              : session.briefStatus === "pending"
+                ? "We’re checking sources. A verified draft will appear here if available."
+                : session.briefStatus === "ready"
+                  ? // A verified brief has one draft per matched sample account.
+                    "No account in the sample matched your buyers, so there is no example email. You can write your own."
+                  : "We couldn’t verify an email from your sources."}
         </p>
       )}
       <MessageEditor
@@ -860,6 +875,7 @@ function MessageEditor({
 }) {
   const [copied, setCopied] = useState("");
   const evidence = session.companyFinding?.evidence ?? [];
+  const role = message.role.trim();
   async function copy() {
     try {
       await navigator.clipboard.writeText(message.body);
@@ -879,24 +895,39 @@ function MessageEditor({
           {hasDraft && "Close this window to see the verified draft. "}
           Nothing is sent or saved. Copy your message before leaving this page.
         </DialogDescription>
-        {roles.length > 0 ? (
+        <div>
           <label>
-            Suggested buyer role
-            <select
+            Buyer role
+            <input
               className="block w-full border p-2"
-              value={message.role || roles[0]}
+              value={message.role}
+              maxLength={100}
+              placeholder="Who do you want to reach?"
               onChange={(event) =>
                 onMessage({ ...message, role: event.target.value })
               }
+            />
+          </label>
+          {roles.length > 0 && (
+            <div
+              className="flex flex-wrap gap-x-4"
+              role="group"
+              aria-label="Suggested buyer roles"
             >
               {roles.map((role) => (
-                <option key={role}>{role}</option>
+                <button
+                  key={role}
+                  type="button"
+                  className="research-text-button"
+                  aria-pressed={message.role === role}
+                  onClick={() => onMessage({ ...message, role })}
+                >
+                  {role}
+                </button>
               ))}
-            </select>
-          </label>
-        ) : (
-          <p>No buyer role confirmed. Choose who you want to reach.</p>
-        )}
+            </div>
+          )}
+        </div>
         {evidence.length > 0 && (
           <section>
             <h3>From {session.domain}</h3>
@@ -906,7 +937,7 @@ function MessageEditor({
           </section>
         )}
         <label>
-          Your message
+          {role ? `Your message to ${role}` : "Your message"}
           <textarea
             className="block w-full border p-2"
             rows={5}

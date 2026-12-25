@@ -14,7 +14,7 @@ import type { AccountRow, AccountStatus } from "../../../../convex/lib/recordCon
 import { explainFit, explainGates } from "../../../../convex/lib/fitExplain";
 import { priorityTier, TIER_PLAY, type PriorityTier, type SignalClass } from "../../../../convex/lib/signalBacktest";
 import { ViewFrame, ReadFailure, EmptyState, LoadingRows } from "@/components/dashboard";
-import { useDebouncedFilter, useListFilters } from "@/lib/list-filters";
+import { useDebouncedFilter, useListFilters, useTypedFilter } from "@/lib/list-filters";
 import { GrowthBadge, HeatBadge } from "@/components/crm/signals-ui";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
@@ -103,7 +103,9 @@ function AccountsView() {
   const viewer = useViewerSession();
   const { me } = useViewerSnapshot();
   const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
-  const q = useDebouncedFilter(state.q);
+  const q = useTypedFilter(state.q);
+  // The chart counts every match, so it waits for the typing to stop and leaves the list the first turn.
+  const chartQ = useDebouncedFilter(state.q);
   // Raw presence distinguishes an explicit empty key from ordinary Add records.
   const fillIcp = useSearchParams().get("fill") ?? undefined;
   const session = useOptionalQuery(api.researchView.forMyOrg);
@@ -138,6 +140,8 @@ function AccountsView() {
   const liveRows = useMemo(() => (rows ? overlay(rows) : null), [rows, overlay]);
   const shownRows = useMemo(() => liveRows?.map((row) => withPendingFlat(row, edits)) ?? null, [liveRows, edits]);
   const [total, setTotal] = useState(0);
+  // Every account the workspace has, as last read with no filter on.
+  const [allTotal, setAllTotal] = useState<number | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const canArchive = useCanArchive("account");
   const [cursor, setCursor] = useState<string | null>(null);
@@ -191,28 +195,35 @@ function AccountsView() {
     return /^\d$/.test(fit ?? "") && band ? { fit: Number(fit), size: band } : null;
   }, [state.cell]);
 
-  const request = useCallback(
-    (after?: string, limit = 50) => ({
+  const listed = useCallback(
+    (search: string) => ({
       filter: {
         ...JSON.parse(pathFilterKey),
         ...(state.segment ? { segmentId: state.segment } : {}),
         ...(state.status ? { status: state.status as AccountStatus } : {}),
         ...(state.icp ? { icpId: state.icp } : {}),
-        ...(q ? { q } : {}),
+        ...(search ? { q: search } : {}),
         // A chart bubble (`cell`, "fitBand:sizeBand"): one fit tenth and one size band, inside the Min fit pick.
         ...(state.minFit || cell ? { minFit: Math.max(state.minFit ? Number(state.minFit) / 100 : 0, cell ? cell.fit / 10 : 0) } : {}),
         ...(cell ? { maxFit: cell.fit === 9 ? 1.01 : (cell.fit + 1) / 10, sizeBand: [cell.size.key] } : {}),
       },
+      ...(state.line ? { lines: state.line.split(";").map((l) => l.trim()).filter(Boolean) } : {}),
+    }),
+    [pathFilterKey, state.segment, state.status, state.icp, state.minFit, cell, state.line],
+  );
+  const request = useCallback(
+    (after?: string, limit = 50) => ({
+      ...listed(q),
       sort: { field: (state.sort || "fit") as SortField, dir: (state.dir === "asc" ? "asc" : "desc") as "asc" | "desc" },
       limit,
       ...(after ? { cursor: after } : {}),
-      ...(state.line ? { lines: state.line.split(";").map((l) => l.trim()).filter(Boolean) } : {}),
     }),
-    [pathFilterKey, state.segment, state.status, state.icp, q, state.minFit, cell, state.sort, state.dir, state.line],
+    [listed, q, state.sort, state.dir],
   );
 
   const importStatus = session?.importStatus;
   const fillTick = useFillTick();
+  // Counts changes made from this page. Each reloads the list as it is filtered then, not as it was when a slow save began.
   const [added, setAdded] = useState(0);
   const [adding, setAdding] = useState(false);
   // A filter change loads the first page; anything else that adds accounts refreshes the loaded rows in place.
@@ -249,6 +260,7 @@ function AccountsView() {
           : { rows: page.rows, cursor: page.nextCursor };
         setRows(next.rows);
         setTotal(page.total);
+        if (!Object.keys(request().filter).length && !state.line) setAllTotal(page.total);
         setCursor(next.cursor);
         setError("");
         setPending(false);
@@ -273,9 +285,9 @@ function AccountsView() {
   useRecordsSaved(() => setChartTick((n) => n + 1));
   useEffect(() => {
     let on = true;
-    const { filter: listed, lines } = request();
+    const { filter: matched, lines } = listed(chartQ);
     // The bubbles show the list without a picked bubble's own cell, so the others stay in view to pick from.
-    const filter = { ...listed };
+    const filter = { ...matched };
     delete filter.maxFit;
     delete filter.sizeBand;
     // A Market pivot's size bands stay: only the bubble's own cell is taken off.
@@ -298,7 +310,7 @@ function AccountsView() {
       },
     );
     return () => { on = false; };
-  }, [viewer, request, state.minFit, pathFilterKey, chartTick, fillTick, importStatus]);
+  }, [viewer, listed, chartQ, state.minFit, pathFilterKey, chartTick, fillTick, importStatus]);
   // A quick view's edit arrives when its save starts, in flight, and again when the save answers: shown from the first.
   // A confirmed save reloads the list, as any save does, and reads again until the register has it: the read that
   // follows a save can come first, and a company the filters or search no longer match stays only until then.
@@ -344,7 +356,8 @@ function AccountsView() {
   }, [progress]);
 
   async function loadMore() {
-    if (!cursor || !viewer.isActive()) return;
+    // The cursor belongs to the loaded rows: while a new search is on its way, it would skip that search's rows.
+    if (!cursor || !viewer.isActive() || loadedFor.current !== request) return;
     setLoadingMore(true);
     const id = requestId.current;
     await viewer.run(client => client.action(api.records.list, request(cursor)), page => {
@@ -479,7 +492,8 @@ function AccountsView() {
         </div>
       )}
 
-      {!importing && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${hasFilters ? "" : total}`} onFilled={() => { setChartTick((n) => n + 1); void load(true); }} onAdd={() => setAdding(true)} />}
+      {/* Counts the whole workspace: after the first rows, and again only when the workspace changes, never for a filter. */}
+      {!importing && rows && <RankingGaps tick={`${chartTick}:${added}:${fillTick}:${allTotal ?? ""}`} onFilled={() => { setChartTick((n) => n + 1); setAdded((n) => n + 1); }} onAdd={() => setAdding(true)} />}
 
       {listBlocks.chart(<UniverseChart
         object="account"
@@ -528,7 +542,7 @@ function AccountsView() {
             <ArchiveSelected
               object="account"
               ids={rows.filter((r) => selected.has(r.id)).map((r) => r.id)}
-              onDone={() => { setSelected(new Set()); load(true); }}
+              onDone={() => { setSelected(new Set()); setAdded((n) => n + 1); }}
             />
             {selectedCount > 0 && <button type="button" onClick={() => setSelected(new Set())} className="text-muted-foreground hover:text-foreground">Clear selection</button>}
             {emptyCount > 0 && (

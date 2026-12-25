@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { recordViewer } from "./helpers/record-viewer.ts";
-import { readRegisterRow } from "../src/components/records/list-operations.ts";
+import { LOOKUP_BATCH, readRegisterRow } from "../src/components/records/list-operations.ts";
+import { useVisibleRefresh } from "../src/components/records/use-visible-refresh.ts";
+import { viewerHasUnrestrictedRecords } from "../src/lib/action-cache.ts";
 import * as remembered from "../src/components/records/remembered-saves.ts";
 import { getFunctionName } from "convex/server";
 import { randomUUID } from "node:crypto";
@@ -24,7 +26,7 @@ type Element = React.ReactElement<Record<string, unknown>>;
 
 function load(file: string, stubs: Record<string, unknown>) {
   const source = readFileSync(new URL(`../src/components/records/${file}.tsx`, import.meta.url), "utf8");
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } });
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
   const exports: Record<string, (...args: never[]) => Element> = {};
   runInNewContext(outputText, { exports, setTimeout, clearTimeout, crypto: { randomUUID }, require: (id: string) => {
     if (id === "react/jsx-runtime") return require(id);
@@ -216,4 +218,42 @@ test("a lookup never links a previous answer and Enter picks the active same-nam
   const options = document.querySelectorAll('[role="option"]');
   assert.match(options[0].textContent!, /Renewal due/);
   assert.equal(options[1].textContent, "Renewal pending");
+});
+
+test("linked titles go when a deal moves to someone else, and stay past 200 records", async (t) => {
+  const { window, document } = parseHTML("<html><body></body></html>");
+  Object.assign(document, { visibilityState: "visible" });
+  Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+  const { createRoot } = await import("react-dom/client");
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const readable = new Set(Array.from({ length: 201 }, (_, i) => `deal_${String(i).padStart(3, "0")}`));
+  const rows = [...readable].map((id) => ({ values: { f_deal: id } }));
+  const viewer = recordViewer(async (_ref, { filter, limit }: { filter: [{ value: string[] }]; limit: number }) => {
+    assert.ok(filter[0].value.length <= limit && limit <= 200);
+    return { rows: filter[0].value.filter((id) => readable.has(id)).map((id) => ({ id, title: `Title ${id}` })) };
+  });
+  const { useLookupTitles } = load("lookup-field", {
+    react: React, "@/components/shell/viewer-session": viewer,
+    "@/components/shell/viewer-snapshot": { useViewerSnapshot: () => ({ mine: { unrestricted: false } }) },
+    "@/lib/action-cache": { viewerHasUnrestrictedRecords }, "./list-operations": { LOOKUP_BATCH }, "./use-visible-refresh": { useVisibleRefresh },
+    "../../../convex/_generated/api": { api: { objects: { list: "list" } } },
+  }) as unknown as { useLookupTitles: (fields: unknown[], rows: unknown[]) => Record<string, string> };
+  let titles: Record<string, string> = {};
+  function Probe({ out }: { out: (read: typeof titles) => void }) {
+    out(useLookupTitles([{ apiName: "dealId", fieldId: "f_deal", lookupTo: "deal" }], rows));
+    return null;
+  }
+  const settle = () => React.act(async () => { await new Promise((resolve) => setImmediate(resolve)); });
+  const root = createRoot(document.body);
+  t.after(async () => {
+    await React.act(async () => { root.unmount(); });
+    for (const key of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) Reflect.deleteProperty(globalThis, key);
+  });
+  await React.act(async () => { root.render(React.createElement(Probe, { out: (read) => { titles = read; } })); });
+  await settle();
+  assert.deepEqual(Object.keys(titles).sort(), [...readable]);
+  readable.delete("deal_007");
+  await React.act(async () => { t.mock.timers.tick(30_000); });
+  await settle();
+  assert.deepEqual(Object.keys(titles).sort(), [...readable]);
 });

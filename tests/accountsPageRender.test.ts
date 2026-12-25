@@ -40,6 +40,7 @@ function renderAccounts(query = "") {
     "@/lib/list-filters": {
       useListFilters: (_list: string, _member: string | undefined, defaults: Record<string, string>) => [parseUrlState(new URLSearchParams(currentQuery), defaults), (patch: Record<string, string>) => { currentQuery = serializeUrlState(currentQuery, defaults, patch); }],
       useDebouncedFilter: (value: string) => value,
+      useTypedFilter: (value: string) => value,
     },
     "@/components/crm/signals-ui": {
       SignalsStatus: () => { signalStatusMounts++; return createElement("div", null, "Signal management"); },

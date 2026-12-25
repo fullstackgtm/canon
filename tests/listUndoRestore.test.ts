@@ -40,6 +40,7 @@ function viewerFor<Args>(read: (args: Args) => Promise<unknown>) {
 const pendingEdits = await import("../src/components/records/pending-edits.ts");
 const hotOverlay = await import("../src/components/records/hot-overlay.ts");
 const related = await import("../src/components/records/use-related-changes.ts");
+const visibleRefresh = await import("../src/components/records/use-visible-refresh.ts");
 const views = await import("../convex/lib/objects/views.ts");
 const operations = await import("../src/components/records/list-operations.ts");
 const actionCache = await import("../src/lib/action-cache.ts");
@@ -83,7 +84,7 @@ const listModule = (hooks: object, useViewerSnapshot: () => unknown = () => ({ m
   "./list-operations": operations,
   "../../../convex/_generated/api": { api: { permissions: { mine: "viewer" }, objects: { list: "objects.list", hotRows: "objects.hotRows" } } },
   "../../../convex/lib/objects/views": views,
-  "./record-context": context, "./hot-overlay": hotOverlay, "./use-related-changes": related, "@/lib/utils": { getErrorMessage: String },
+  "./record-context": context, "./hot-overlay": hotOverlay, "./use-related-changes": related, "./use-visible-refresh": visibleRefresh, "@/lib/utils": { getErrorMessage: String },
 }) as { useObjectList: (q: unknown, opts?: { watch?: string[] }) => Listed };
 
 const objectList = listModule({ useAction: () => list, useQuery: () => undefined, useQueries: () => ({}) });
