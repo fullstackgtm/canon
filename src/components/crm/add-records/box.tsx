@@ -135,6 +135,7 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
       ) : <>
         {!rest.picker && entry.kind === "empty" && (
           <div className={pad}>
+            {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
             {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
               : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
           </div>

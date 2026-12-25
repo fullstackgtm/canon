@@ -52,7 +52,7 @@ const ACTIVITY_FIELD: Readonly<Record<ActivityObject, Readonly<Record<string, st
 const ACTIVITY_DATE_FIELD: Readonly<Partial<Record<ActivityObject, string>>> = { call: "callAt", meeting: "startAt" };
 
 const ACTIVITY_COLUMNS: readonly Column[] = [
-  { apiName: "type", label: "Type (note, task, call, meeting)" },
+  { apiName: "type", label: "Type (note, task, call, meeting)", options: ACTIVITY_OBJECTS.map((value) => ({ value, label: STANDARD_OBJECTS[value].label })) },
   { apiName: "subject", label: "Subject or title" },
   { apiName: "body", label: "Body or notes" },
   DATE,
@@ -147,12 +147,16 @@ const KIND_NAMES: Readonly<Record<string, ActivityObject>> = {
 };
 
 /** An activity's type from a Type cell (a plural reads as its singular), else the wizard's default. */
+export function activityKind(cell: string): ActivityObject | undefined {
+  const key = norm(cell);
+  return KIND_NAMES[key] ?? KIND_NAMES[key.replace(/s$/, "")];
+}
+
 function kindOf(cell: string | undefined, fallback: string | undefined): { ok: true; kind: ActivityObject } | { ok: false; message: string } {
   if (cell === undefined) {
     return fallback && isActivityObject(fallback) ? { ok: true, kind: fallback } : { ok: false, message: "Add a Type column (note, task, call or meeting)" };
   }
-  const key = norm(cell);
-  const kind = KIND_NAMES[key] ?? KIND_NAMES[key.replace(/s$/, "")];
+  const kind = activityKind(cell);
   return kind ? { ok: true, kind } : { ok: false, message: `${JSON.stringify(cell)} is not a note, task, call or meeting` };
 }
 
@@ -191,7 +195,7 @@ export type TargetCells = { company: string | null; person: string | null; deal:
 
 /** A row read and typed, before its owner and targets are looked up. */
 export type RecordRead =
-  | { kind: "record"; row: number; object: string; values: RecordValues; createdAt: number | null; owner: string | null; targets: TargetCells }
+  | { kind: "record"; row: number; object: string; values: RecordValues; createdAt: number | null; owner: string | null; targets: TargetCells; oldId?: string; warnings?: string[] }
   | Exclude<ReadRow, { kind: "read" }>;
 
 /**
@@ -211,8 +215,11 @@ export function readRecordRows(
     });
     if (!cell.size) return { kind: "skip", row, reason: "Empty row" };
     const isActivity = object === ACTIVITY;
-    const typed = isActivity ? kindOf(cell.get("type"), opts.kind) : { ok: true as const, kind: object };
-    if (!typed.ok) return { kind: "error", row, errors: [{ field: "type", message: typed.message }] };
+    const type = cell.get("type");
+    const becomes = type === undefined ? undefined : choice("type", type);
+    if (isActivity && becomes === "") return { kind: "skip", row, reason: `Left out: ${type}` };
+    const typed = isActivity ? kindOf(becomes ?? type, opts.kind) : { ok: true as const, kind: object };
+    if (!typed.ok) return { kind: "error", row, errors: [{ field: "type", message: typed.message, ...(type !== undefined ? { unmapped: type } : {}) }] };
     const kind = typed.kind;
     const def = defs[kind];
     const input: Record<string, string | number> = {};
@@ -292,7 +299,7 @@ export type RecordLookups = {
 
 /** What one data row does: every row creates (a record has no key to match), and carries the records it is about. */
 export type RecordOutcome =
-  | { kind: "create"; row: number; object: string; values: RecordValues; createdAt: number | null; targets: string[]; misses: string[]; warnings: string[]; again?: true }
+  | { kind: "create"; row: number; object: string; values: RecordValues; createdAt: number | null; targets: string[]; misses: string[]; warnings: string[]; again?: true; ownerMiss?: string; oldId?: string }
   | { kind: "skip"; row: number; reason: string }
   | { kind: "error"; row: number; errors: readonly CoerceError[]; misses?: string[] };
 
@@ -306,6 +313,9 @@ export function classifyRecords(rows: readonly RecordRead[], defs: RecordDefs, l
   const seen = new Map<string, number>();
   return rows.map((r): RecordOutcome => {
     if (r.kind !== "record") return r;
+    const repeat = r.oldId ? seen.get(`id:${r.oldId}`) : undefined;
+    if (repeat !== undefined) return { kind: "skip", row: r.row, reason: `Same record as row ${repeat}` };
+    if (r.oldId) seen.set(`id:${r.oldId}`, r.row);
     const def = defs[r.object];
     for (const f of def.fields) {
       const value = r.values[f.apiName];
@@ -317,11 +327,13 @@ export function classifyRecords(rows: readonly RecordRead[], defs: RecordDefs, l
     const missing = missingRequired(def, r.values);
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
     const values: RecordValues = { ...r.values };
-    const warnings: string[] = [];
+    const warnings: string[] = [...(r.warnings ?? [])];
+    let ownerMiss: string | undefined;
     if (r.owner) {
       const ownerId = lookups.members.get(r.owner);
       if (ownerId) values.ownerId = ownerId;
       else warnings.push(`No active member is ${r.owner}; the row is left without an owner`);
+      if (!ownerId) ownerMiss = r.owner;
     }
     const ids: string[] = [];
     const misses: string[] = [];
@@ -339,7 +351,7 @@ export function classifyRecords(rows: readonly RecordRead[], defs: RecordDefs, l
         if (contactId) {
           ids.push(contactId);
           values.contactId = contactId;
-        } else misses.push(`No person has the email ${r.targets.person}`);
+        } else misses.push(r.targets.person.includes("@") ? `No person has the email ${r.targets.person}` : `No person at that company is named ${r.targets.person}`);
       }
       if (r.targets.deal) {
         const named = lookups.deals.get(r.targets.deal) ?? [];
@@ -351,13 +363,13 @@ export function classifyRecords(rows: readonly RecordRead[], defs: RecordDefs, l
         } else misses.push(refs.length ? `${refs.length} deals are named ${r.targets.deal}` : `No deal matches ${r.targets.deal}`);
       }
       if (!ids.length && !opts.allowUntargeted) {
-        const message = misses.length ? `No target matched: ${misses.join("; ")}` : "Name a company, person or deal, or import rows without a target";
+        const message = misses.length || r.warnings?.length ? `No target matched: ${[...misses, ...(r.warnings ?? [])].join("; ")}` : "Name a company, person or deal, or import rows without a target";
         return { kind: "error", row: r.row, errors: [{ field: "targets", message }], misses };
       }
     }
     return {
       kind: "create", row: r.row, object: r.object, values, createdAt: r.createdAt, targets: ids, misses, warnings: [...misses, ...warnings],
-      ...(lookups.again?.has(r.row) ? { again: true as const } : {}),
+      ...(lookups.again?.has(r.row) ? { again: true as const } : {}), ...(ownerMiss ? { ownerMiss } : {}), ...(r.oldId ? { oldId: r.oldId } : {}),
     };
   });
 }

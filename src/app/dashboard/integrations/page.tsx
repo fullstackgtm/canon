@@ -3,6 +3,7 @@
 import { IntegrationGate, IntegrationReport } from "@/components/integration-gate";
 import { INTEGRATION_FEATURES } from "./catalog";
 import { Suspense, useEffect, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -131,6 +132,15 @@ function IntegrationsContent() {
                   </button>
                 );
               })}
+              {group.title === "CRM" && (
+                <Link href="/dashboard/integrations/move" className="flex items-center justify-between gap-4 border-b border-border px-4 py-3 transition-colors last:border-b-0 hover:bg-muted/50">
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium">Another CRM</span>
+                    <span className="block text-xs text-muted-foreground">Move from Pipedrive, Zoho, Attio, Close or any other with the files it exports</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60" aria-hidden />
+                </Link>
+              )}
             </section>
           ))}
         </nav>

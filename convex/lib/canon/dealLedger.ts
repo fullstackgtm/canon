@@ -252,7 +252,7 @@ export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteR
   if ((row?.origin || row?.copyOf) && w.columns?.createdAt !== undefined) w = { ...w, columns: { ...w.columns, createdAt: row.createdAt } };
   const init = await ensureDealStream(s, {
     dealId: w.dealId, row, orgId: w.orgId, def: w.def, streamId: w.streamId, now: w.now,
-    ...(validCreationTime(createdAt) && !row?.origin && !row?.copyOf ? { createdAt } : {}),
+    ...(validCreationTime(createdAt) && (w.creates || (!row?.origin && !row?.copyOf)) ? { createdAt } : {}),
     ...(w.creates ? { creator: { source, actor } } : {}),
   });
   if (init.status === "deferred") return writeDealFactsOnly(s, w, row, source, actor, validFrom ?? w.asOf);

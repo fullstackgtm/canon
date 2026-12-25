@@ -96,6 +96,9 @@ export const unknownTeamShape = (): TeamShape => ({
   sizeBand: { value: null, evidence: [] },
 });
 
+/** Where a workspace brings in the files of a CRM Canon doesn't connect to. */
+export const MOVE_HREF = "/dashboard/integrations/move";
+
 export function buildStartingPlan(args: {
   team?: TeamShape;
   answers?: OnboardingAnswers;
@@ -215,6 +218,7 @@ export function buildStartingPlan(args: {
       label: `Connect ${crm === "salesforce" ? "Salesforce" : "HubSpot"}`,
       href: `/dashboard/integrations?selected=${crm}`,
     });
+  if (crm === "other") tasks.unshift({ id: "add_records", label: "Bring in your CRM's files", href: MOVE_HREF });
   return {
     archetypes,
     persona: "unknown",

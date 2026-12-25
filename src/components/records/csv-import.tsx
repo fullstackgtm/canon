@@ -20,6 +20,7 @@ import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers"
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
 import { announceRecordsSaved } from "./record-context";
+import { LeftBehind } from "./csv-left-behind";
 import { ImportResult } from "./import-undo";
 
 const btn = "inline-flex items-center justify-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -81,7 +82,10 @@ export function CsvImport({ object, label, kind, className = btn }: { object: st
 /** A file to start from. `review` opens it at the review step, for one whose columns Canon wrote and that may name new companies. */
 export type CsvStart = { file: File; review?: boolean };
 
-type DialogProps = { object: string; label: string; kind?: string; start?: CsvStart; onStarted?: () => void; onClose: () => void };
+/** The CRM a file was exported from (convex/lib/objects/csvMove.ts), and the answers its earlier files gave. */
+export type CsvMove = { source: string; label: string; choices: ValueMap; cents?: boolean };
+
+type DialogProps = { object: string; label: string; kind?: string; start?: CsvStart; move?: CsvMove; onStarted?: () => void; onClose: () => void };
 
 /**
  * The import itself, from the file step, or from a file already chosen. `onStarted` runs when the rows start importing.
@@ -92,7 +96,7 @@ export function CsvImportDialog({ object, label, start, ...rest }: DialogProps) 
   return <CsvImportOf key={now.object} {...rest} {...now} onGo={(next) => setNow({ ...next, done: next.imported ? [...now.done, now.object] : now.done })} />;
 }
 
-function CsvImportOf({ object, label, kind, start, done: imported, onStarted, onClose, onGo }: DialogProps & {
+function CsvImportOf({ object, label, kind, start, move, done: imported, onStarted, onClose, onGo }: DialogProps & {
   /** The objects this file has already brought in. */
   done: string[];
   onGo: (next: { object: string; label: string; start: CsvStart; imported: boolean }) => void;
@@ -126,7 +130,9 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   const at = jobId ? 4 : !file || !result ? 1 : step === "map" ? 2 : 3;
   // Cells that are no option of their picklist, or a stage no pipeline has: the review step maps each (valueMap), or adds the stage.
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
-  const [valueMap, setValueMap] = useState<ValueMap>([]);
+  const [valueMap, setValueMap] = useState<ValueMap>(move?.choices ?? []);
+  const members = useQuery(api.users.list, move ? {} : "skip");
+  const [cents, setCents] = useState(false);
   const [choices, setChoices] = useState<Record<string, string>>({});
   // The pipeline new stages go into: the default one, as a deal with no Pipeline cell imports into it.
   const target = pipelines?.find((p) => p.isDefault) ?? pipelines?.[0];
@@ -137,10 +143,10 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   const [firstStage, setFirstStage] = useState<string | null>(null);
   const [soon] = useState(() => new Date(Date.now() + CLOSE_DAYS * 86_400_000).toISOString().slice(0, 10));
   const defaults = {
-    closeDate: closeDate ?? (has("closeDate") ? "" : soon),
-    stage: firstStage ?? (has("stage") ? "" : target?.stages.find((st) => st.active)?.value ?? ""),
+    closeDate: closeDate ?? (has("closeDate") && !move ? "" : soon),
+    stage: firstStage ?? (has("stage") && !move ? "" : target?.stages.find((st) => st.active)?.value ?? ""),
   };
-  const missing = (REQUIRED[object] ?? []).filter((f) => !has(f) && !(object === "deal" && f === "name" && has("company"))).map((f) => result?.fields.find((x) => x.apiName === f)?.label ?? f);
+  const missing = (REQUIRED[object] ?? []).filter((f) => !has(f) && !(object === "deal" && f === "name" && has("company")) && !(f === "fullName" && (has("firstName") || has("lastName")))).map((f) => result?.fields.find((x) => x.apiName === f)?.label ?? f);
   // The first rows as the mapping reads them: one column per mapped field.
   const mapped = mapping.flatMap((m, i) => (m ? [{ i, label: result?.fields.find((f) => f.apiName === m)?.label ?? m }] : []));
   const isActivity = object === "activity";
@@ -151,7 +157,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   const after = also.filter((o) => ORDER.indexOf(o.object) > ORDER.indexOf(object))[0];
   const columnNames = (columns: readonly number[]) => columns.map((i) => result?.header[i] || `Column ${i + 1}`).join(", ");
 
-  const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, restoreArchived, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}) };
+  const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, restoreArchived, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}), ...(move ? { source: move.source } : {}), ...(cents ? { cents } : {}) };
   const request: Request = { ...options, mapping, valueMap: [...valueMap] };
   const [reviewed, setReviewed] = useState<Request | null>(null);
   const stale = JSON.stringify(request) !== JSON.stringify(reviewed);
@@ -164,11 +170,11 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
     setResult(next);
     setReviewed(asked);
   }
-  const read = (chosen: File, next: "map" | "review" = "map") => chooseCsvFile(session, chosen, options, ({ file, preview, samples }) => {
+  const read = (chosen: File, next: "map" | "review" = "map") => chooseCsvFile(session, chosen, { ...options, valueMap: [...valueMap] }, ({ file, preview, samples }) => {
     setPicked(chosen);
     setSamples(samples);
     setFile(file);
-    showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [] });
+    showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap] });
     const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
     setMapping(preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i])));
     setStep(next);
@@ -233,7 +239,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
   const applyChoices = () => {
     if (!file || !result || !session.isActive()) return;
     let pipeline: FunctionArgs<typeof api.pipelines.save> | null = null;
-    const chosen = result.unknownValues.flatMap(({ field, value }) => {
+    const chosen = [...result.unknownValues, ...ownersHere].flatMap(({ field, value }) => {
       const to = choices[choiceKey(field, value)];
       return to ? [{ field, from: value, to: to === LEAVE_OUT ? "" : to }] : [];
     });
@@ -262,19 +268,22 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
       refreshFailed: failed,
     });
   };
+  // Owners of a moved file no member is: the person names who takes over, once for every file of the move.
+  const ownersHere = move ? (result?.owners.unknown ?? []).map((value) => ({ field: "owner", value })) : [];
   // A choice that is picked but not applied would be lost by importing now, so it holds the Import button.
-  const unapplied = !!result?.unknownValues.some((u) => choices[choiceKey(u.field, u.value)]);
+  const unapplied = !!result && [...result.unknownValues, ...ownersHere].some((u) => choices[choiceKey(u.field, u.value)]);
   // Canon already has everything this step would bring in, so the file goes on to the next one.
   const nothingNew = !!result && result.counts.skip > 0 && result.counts.create + result.counts.update + result.counts.error === 0;
+  const optionsOf = (field: string) => (field === "pipeline" ? (pipelines ?? []).map((p) => ({ value: p.name, label: p.name })) : result?.fields.find((f) => f.apiName === field)?.options ?? []);
   const optionLabel = (field: string, value: string) =>
-    (object === "deal" && field === "stage" ? stageOptions : result?.fields.find((f) => f.apiName === field)?.options ?? []).find((o) => o.value === value)?.label ?? value;
+    (field === "owner" ? (members ?? []).map((m) => ({ value: m.email, label: m.name })) : object === "deal" && field === "stage" ? stageOptions : optionsOf(field)).find((o) => o.value === value)?.label ?? value;
   const rows = result ? result.counts.create + result.counts.update + result.counts.skip + result.counts.error : 0;
   const additions = new Set(unknownOwners === "add" && permissions?.canAddMembers ? result?.newOwners : []);
   const ownerWarning = (message: string) => {
     const email = /^No active member is (.+); /.exec(message)?.[1];
     return !!email && additions.has(email.toLowerCase());
   };
-  const problems = result ? result.problems.filter((p) => !(unknownOwners === "add" && p.kind === "warn" && ownerWarning(p.message)) && !p.unmapped) : [];
+  const problems = result ? result.problems.filter((p) => !(unknownOwners === "add" && p.kind === "warn" && ownerWarning(p.message)) && !p.unmapped && !(move && /^No active member is /.test(p.message))) : [];
   const done = job?.status === "completed";
   /** A file of companies alone leaves nobody to write to: the next step is their people. */
   const toBuyers = done && object === "account" && !after;
@@ -285,8 +294,8 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
     <Dialog open onOpenChange={(next) => { if (!next) close(); }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl [&>*]:min-w-0">
         <DialogHeader>
-          <DialogTitle ref={title} tabIndex={-1} className="outline-none">Import {label}</DialogTitle>
-          <DialogDescription>{MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
+          <DialogTitle ref={title} tabIndex={-1} className="outline-none">Import {label}{move && ` from ${move.label}`}</DialogTitle>
+          <DialogDescription className="max-w-none!">{move ? `The IDs in ${move.label}'s files say which rows are the same record and which belong together. Importing a file again adds nothing twice.` : MATCH_RULES[object] ?? RECORD_RULE} Empty cells never clear a value.</DialogDescription>
         </DialogHeader>
         <Steps at={at} />
 
@@ -294,9 +303,10 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
           <div className="space-y-2">
             <DropZone busy={busy} onFile={(picked) => void choose(picked)} />
             <p className="flex flex-wrap gap-x-4 text-xs">
-              {SAMPLES[object] && <a className="underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
+              {SAMPLES[object] && !move && <a className="underline" href={sampleHref(object)} download={`${object}-sample.csv`}>Download a sample CSV</a>}
               <Link className="underline" href="/dashboard/imports" onClick={close}>Past imports and undo</Link>
             </p>
+            {!move && ORDER.includes(object) && <p className="text-xs text-muted-foreground">Leaving another CRM? <Link href="/dashboard/integrations/move" className="underline">Bring in all its files</Link>, linked by their IDs.</p>}
           </div>
         )}
 
@@ -335,8 +345,9 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                       <span className="block max-w-36 truncate font-mono text-muted-foreground sm:hidden">{values}</span>
                     </td>
                     <td className="hidden max-w-48 truncate py-1 pr-2 font-mono text-muted-foreground sm:table-cell" title={samples.map((r) => r[i] ?? "").join("\n")}>{values}</td>
-                    <td className="py-1">
+                    <td className="w-full max-w-0 py-1 sm:w-auto sm:max-w-none">
                       <SelectField
+                        className="max-w-full"
                         aria-label={`Field for ${h}`}
                         value={mapping[i] ?? ""}
                         onValueChange={(v) => setMapping((cur) => cur.map((m, j) => (j === i ? v || null : m)))}
@@ -388,7 +399,18 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 Create companies that match none
               </label>
             )}
-            {object === "deal" && mapping.includes("owner") && (result.owners.unknown.length > 0 || unknownOwners !== "mine") && (
+            {move && !has("sourceId") && (
+              <p role="status" className="border-l-2 border-warning px-2 py-1 text-xs">
+                No column is mapped to ID in the old CRM. {isActivity ? "Canon tells these rows apart by what they say, so a changed row comes in as a new one." : `Export the file again with its ID column if you can. Without it, ${label} with the same name can't be told apart.`}
+              </p>
+            )}
+            {move?.cents && has("amount") && (
+              <label className="flex items-center gap-2 text-xs">
+                <input type="checkbox" checked={cents} onChange={(e) => setCents(e.target.checked)} />
+                Amounts are in cents (480000 means 4,800)
+              </label>
+            )}
+            {object === "deal" && !move && mapping.includes("owner") && (result.owners.unknown.length > 0 || unknownOwners !== "mine") && (
               <fieldset className="grid gap-1 text-xs">
                 <legend className="mb-1 font-medium">Owners no member has{result.owners.unknown.length ? `: ${result.owners.unknown.slice(0, 3).join(", ")}${result.owners.unknown.length > 3 ? ` and ${n(result.owners.unknown.length - 3)} more` : ""}` : ""}</legend>
                 {([["mine", "Import their deals, owned by you"], ["add", "Add as team members (no login), then import"], ["skip", "Skip their deals"]] as const).filter(([v]) => v !== "add" || (permissions?.canAddMembers && result.newOwners.length > 0)).map(([v, text]) => (
@@ -409,13 +431,26 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
 
         {at === 3 && result && (
           <div className="flex flex-col gap-2">
+            {move && result.owners.unknown.length > 0 && (
+              <div className="space-y-2 border border-border p-3 text-xs">
+                <p className="font-medium">People in {move.label} who aren&apos;t members here</p>
+                <p className="text-muted-foreground">Choose who takes over what each one owned. The next files use the same answers. To keep an owner, <Link href="/dashboard/settings/team" className="underline">add them to your team</Link> first.</p>
+                {result.owners.unknown.map((name) => (
+                  <div key={name} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-28 flex-1 break-words font-medium">{name}</span>
+                    <SelectField aria-label={`Owner for ${name}`} value={choices[choiceKey("owner", name)] ?? LEAVE_OUT} onValueChange={(v) => setChoices((c) => ({ ...c, [choiceKey("owner", name)]: v }))}
+                      options={[{ value: LEAVE_OUT, label: object === "deal" ? "Nobody (deals become yours)" : "Nobody" }, ...(members ?? []).filter((m) => m.email).map((m) => ({ value: m.email!, label: m.name }))]} />
+                  </div>
+                ))}
+              </div>
+            )}
             {[...new Set(result.unknownValues.map((u) => u.field))].map((field) => {
               const isStage = object === "deal" && field === "stage";
               const column = result.fields.find((f) => f.apiName === field);
               const values = result.unknownValues.filter((u) => u.field === field);
               const pick = (value: string, to: string) => setChoices((c) => ({ ...c, [choiceKey(field, value)]: to }));
-              const targets = (isStage ? stageOptions : column?.options ?? []).map((o) => ({ value: o.value, label: `Map to ${o.label}` }));
-              const leave = { value: LEAVE_OUT, label: isStage ? "Don't import these rows" : `Leave ${column?.label ?? field} blank` };
+              const targets = (isStage ? stageOptions : optionsOf(field)).map((o) => ({ value: o.value, label: `Map to ${o.label}` }));
+              const leave = { value: LEAVE_OUT, label: isStage || (move && field === "type") ? "Don't import these rows" : `Leave ${column?.label ?? field} blank` };
               const canAdd = isStage && permissions?.canEditPipeline;
               const picked = new Set(values.map((u) => choices[choiceKey(field, u.value)] ?? ""));
               return (
@@ -443,12 +478,12 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 </div>
               );
             })}
-            {result.unknownValues.length > 0 && (
+            {result.unknownValues.length + ownersHere.length > 0 && (
               <button type="button" className={cn(btn, "self-start")} disabled={busy || !unapplied} onClick={applyChoices}>{busy ? "Updating…" : "Apply"}</button>
             )}
             {valueMap.length > 0 && (
               <p className="text-xs text-muted-foreground">
-                Mapped: {valueMap.map((m) => `${m.from} → ${m.to ? optionLabel(m.field, m.to) : (m.field === "stage" && object === "deal" ? "not imported" : "blank")}`).join(", ")}.{" "}
+                Mapped: {valueMap.map((m) => `${m.from} → ${m.to ? optionLabel(m.field, m.to) : ((m.field === "stage" && object === "deal") || (move && m.field === "type") ? "not imported" : "blank")}`).join(", ")}.{" "}
                 <button type="button" className="underline" disabled={busy} onClick={() => void check({ ...request, valueMap: [] }, () => setValueMap([]))}>Change</button>
               </p>
             )}
@@ -482,14 +517,14 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
             )}
             {mapping.includes("owner") && (
               <div className="space-y-1 text-xs">
-                <p>Owner matches on {n(result.owners.matched)} rows.</p>
+                {!isActivity && <p>Owner matches on {n(result.owners.matched)} rows.</p>}
                 {additions.size > 0 && (
                   <details>
                     <summary className="cursor-pointer">Add {n(additions.size)} team {additions.size === 1 ? "member" : "members"} before importing deals. No login or invitation. Members stay if the import stops.</summary>
                     <p className="max-h-32 overflow-auto break-words">{[...additions].join(", ")}</p>
                   </details>
                 )}
-                {result.owners.unknown.some(owner => !additions.has(owner.toLowerCase())) && (
+                {!move && result.owners.unknown.some(owner => !additions.has(owner.toLowerCase())) && (
                   <p>Unmatched owners include {result.owners.unknown.filter(owner => !additions.has(owner.toLowerCase())).slice(0, 5).join(", ")}.
                     {object === "deal" && (skipUnknownOwners ? " These rows will be skipped." : " Existing deals keep their owners. You own new deals.")}</p>
                 )}
@@ -504,7 +539,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
               <ul className="max-h-48 overflow-y-auto border border-border text-xs">
                 {problems.map((p, i) => (
                   <li key={i} className="border-t border-border px-2 py-1 first:border-t-0">
-                    <span className="font-mono">Row {p.row}</span> {p.name && <span className="font-medium">{p.name}</span>} <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" && !isArchivedDealWarning(p.message) ? "Imports without this link: " : ""}{p.message}</span>
+                    <span className="font-mono">Row {p.row}</span> {p.name && <span className="font-medium">{p.name}</span>} <span className={p.kind === "error" ? "text-destructive" : "text-muted-foreground"}>{p.kind === "warn" && !move && !isArchivedDealWarning(p.message) ? "Imports without this link: " : ""}{p.message}</span>
                   </li>
                 ))}
               </ul>
@@ -545,7 +580,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 <p className="font-mono text-xs text-muted-foreground">{job.detail}</p>
               </>
             )}
-            {job && job.status !== "pending" && job.status !== "processing" && job.failures.length > 0 && (
+            {job && job.status !== "pending" && job.status !== "processing" && job.failures.length > 0 && (move && jobId ? <LeftBehind jobId={jobId} /> : (
               <div className="text-xs">
                 <p className="mb-1 font-medium">Not imported</p>
                 <ul className="max-h-48 overflow-y-auto border border-border">
@@ -557,7 +592,7 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                 </ul>
                 {job.nextPage !== null && <p className="mt-1">These are the first {n(job.failures.length)}.</p>}
               </div>
-            )}
+            ))}
             {jobId && job && job.status !== "pending" && job.status !== "processing" && <ImportResult jobId={jobId} />}
             {done && result && <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />}
             {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
@@ -604,7 +639,10 @@ function CsvImportOf({ object, label, kind, start, done: imported, onStarted, on
                     if (!file || !reviewed || !session.isActive()) return;
                     setBusy(true);
                     void session.run((client) => client.action(api.csvImports.start, {
-                      ...reviewed, storageId: file.storageId, fileName: file.name, ...(additions.size ? { addOwners: [...additions] } : {}),
+                      ...reviewed, storageId: file.storageId, fileName: file.name,
+                      // An owner nobody took over is an answer too, so the next file doesn't ask again.
+                      ...(move ? { sourceLabel: move.label, valueMap: [...reviewed.valueMap, ...ownersHere.map(({ field, value }) => ({ field, from: value, to: "" }))] } : {}),
+                      ...(additions.size ? { addOwners: [...additions] } : {}),
                     }), (started) => {
                       setBusy(false);
                       setJobId(started.jobId);

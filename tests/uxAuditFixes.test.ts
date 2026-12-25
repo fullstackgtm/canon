@@ -129,6 +129,9 @@ test("where companies can be searched for, setup asks who they sell to and then 
   assert.deepEqual([(await next())?.label, (await next())?.href], ["Say who you sell to", "/dashboard/icps"]);
   await ctx.db.insert("icps", { _id: "clinics", orgId: "org", name: "Clinics", active: true, spec: emptySpec() });
   assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
+  // Someone leaving a CRM Canon doesn't connect to brings its files in first.
+  await ctx.db.patch("org", { startingPlan: buildStartingPlan({ answers: { crm: "other", sellers: "3-10" } }) });
+  assert.deepEqual([(await next())?.label, (await next())?.href], ["Bring in your CRM's files", "/dashboard/integrations/move"]);
 });
 
 test("a core workspace offers only usable record entry paths and needs no research provider", async () => {

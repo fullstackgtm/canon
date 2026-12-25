@@ -105,9 +105,12 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
     let href = links[id];
     if (id !== "connect_agent" && !href) continue;
     let label = task?.label ?? LABELS[id];
+    // They told setup they use a CRM Canon doesn't connect to.
+    const moving = entry?.csv && task?.href.startsWith("/dashboard/integrations/") ? task.href : null;
     const find = steps.find((step) => step.entry)?.entry?.find;
     if (id === "review_icp" && find && !find.icp && !done) label = FIND.icp.label;
-    if (entry && hasAccounts === null) label = "Add an account";
+    if (moving) href = moving;
+    else if (entry && hasAccounts === null) label = "Add an account";
     else if (entry && !done && entry.find?.icp) {
       label = FIND.records.label;
       href = `/dashboard/accounts?fill=${encodeURIComponent(entry.find.icp)}`;
@@ -130,7 +133,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
       // Anyone may skip these, but the steps before or after them rest on them.
       optional: skippable && id !== "send_email" && id !== "connect_chatgpt",
-      hint: label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
+      hint: moving ? "Canon shows which files to export from it, and links the companies, people, deals and notes in them." : label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }

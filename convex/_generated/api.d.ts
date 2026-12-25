@@ -96,6 +96,7 @@ import type * as credits from "../credits.js";
 import type * as crmCompanies from "../crmCompanies.js";
 import type * as crmDisagreements from "../crmDisagreements.js";
 import type * as crmHistory from "../crmHistory.js";
+import type * as crmMoves from "../crmMoves.js";
 import type * as crons from "../crons.js";
 import type * as csvImports from "../csvImports.js";
 import type * as customObjects from "../customObjects.js";
@@ -462,6 +463,7 @@ import type * as lib_objects_automaticMerge from "../lib/objects/automaticMerge.
 import type * as lib_objects_calendar from "../lib/objects/calendar.js";
 import type * as lib_objects_createArgs from "../lib/objects/createArgs.js";
 import type * as lib_objects_csvImport from "../lib/objects/csvImport.js";
+import type * as lib_objects_csvMove from "../lib/objects/csvMove.js";
 import type * as lib_objects_csvRecords from "../lib/objects/csvRecords.js";
 import type * as lib_objects_customCsv from "../lib/objects/customCsv.js";
 import type * as lib_objects_customObjects from "../lib/objects/customObjects.js";
@@ -937,6 +939,7 @@ declare const fullApi: ApiFromModules<{
   crmCompanies: typeof crmCompanies;
   crmDisagreements: typeof crmDisagreements;
   crmHistory: typeof crmHistory;
+  crmMoves: typeof crmMoves;
   crons: typeof crons;
   csvImports: typeof csvImports;
   customObjects: typeof customObjects;
@@ -1303,6 +1306,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/calendar": typeof lib_objects_calendar;
   "lib/objects/createArgs": typeof lib_objects_createArgs;
   "lib/objects/csvImport": typeof lib_objects_csvImport;
+  "lib/objects/csvMove": typeof lib_objects_csvMove;
   "lib/objects/csvRecords": typeof lib_objects_csvRecords;
   "lib/objects/customCsv": typeof lib_objects_customCsv;
   "lib/objects/customObjects": typeof lib_objects_customObjects;
