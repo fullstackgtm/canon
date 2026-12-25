@@ -3,6 +3,7 @@ import type { Doc, Id } from "../../_generated/dataModel";
 import type { QueryCtx } from "../../_generated/server";
 import { roleBasesOf, roleIn } from "../../permissions";
 import type { Access } from "../access";
+import { isOwnMailbox } from "../email/ownMailbox";
 import { baseRole } from "../roles";
 
 export type Sender = {
@@ -13,7 +14,8 @@ const SCAN_MAX = 2000;
 export const senderFields = (sender: Sender, fields: readonly string[]) => Object.fromEntries(
   fields.filter((f) => ["ownerId", "name", "address", "status"].includes(f)).map((f) => [f, sender[f as keyof Sender]]),
 );
-const usableSender = (row: Doc<"emailAccounts">) => row.status === "ok" && row.unipileAccountId.trim().length > 0;
+/** A mailbox a module may send from by itself; one linked with an app password sends only what a person writes. */
+const usableSender = (row: Doc<"emailAccounts">) => row.status === "ok" && row.unipileAccountId.trim().length > 0 && !isOwnMailbox(row.unipileAccountId);
 
 export function senderReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null) {
   const members = new Map<string, Promise<boolean>>();

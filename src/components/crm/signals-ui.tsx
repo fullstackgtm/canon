@@ -197,7 +197,7 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       return (
         <>
           <span className="font-medium">Hot lead</span>
-          <span className="ml-2 text-xs text-muted-foreground">replied with interest · {item.provider === "explee" ? "Explee" : item.provider === "gmail" ? "Gmail" : item.provider}</span>
+          <span className="ml-2 text-xs text-muted-foreground">replied with interest · {item.provider === "explee" ? "Explee" : item.provider === "gmail" ? "Email" : item.provider}</span>
           {item.reply && <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-border pl-3 text-xs text-muted-foreground">{item.reply}</blockquote>}
         </>
       );

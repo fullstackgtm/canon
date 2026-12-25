@@ -114,7 +114,7 @@ function IntegrationsContent() {
                     <span className="flex min-w-0 items-center gap-3">
                       <IntegrationMark integration={item.key} />
                       <span className="min-w-0">
-                        <span className="block text-sm font-medium">{item.name}</span>
+                        <span className="block text-sm font-medium">{status.name ?? item.name}</span>
                         <span className="block truncate text-xs text-muted-foreground">{status.detail ?? item.summary}</span>
                       </span>
                     </span>

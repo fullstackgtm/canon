@@ -23,6 +23,8 @@ export type IntegrationStatus = {
   label: string;
   /** The connected account, number count and so on, under the name. */
   detail?: string;
+  /** Its name where that differs from the catalog's. */
+  name?: string;
 };
 
 /** Where an integration's reading stands, the same words on every page: off, reading the backlog, on, or stopped and waiting. */
@@ -167,8 +169,13 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
   };
   for (const [key, feature] of Object.entries(INTEGRATION_FEATURES)) {
     if (!available) statuses[key as IntegrationKey] = LOADING;
-    else if (!available[feature]) statuses[key as IntegrationKey] = { tone: "unavailable", label: "Off", detail: showKeys ? integrationNeeds(feature) : undefined };
+    else {
+      const [first, ...others] = typeof feature === "string" ? [feature] : feature;
+      if (![first, ...others].some((one) => available[one])) statuses[key as IntegrationKey] = { tone: "unavailable", label: "Off", detail: showKeys ? integrationNeeds(first) : undefined };
+    }
   }
+  // On a person's own install any mailbox but Outlook can be linked.
+  if (gmail?.link === "password") statuses.gmail.name = "Your mailbox";
   return statuses;
 }
 
@@ -240,7 +247,7 @@ export function IntegrationPage({ integration, tabs, children }: { integration: 
   const status = useIntegrationStatuses()[integration];
   return (
     <ViewFrame
-      title={def.name}
+      title={status.name ?? def.name}
       description={def.description}
       secondaryActions={status.tone !== "loading" && (
         <span className={cn("inline-flex items-center gap-2 text-sm", statusTextClass(status.tone))} data-testid="integration-status">

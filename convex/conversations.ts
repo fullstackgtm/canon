@@ -7,7 +7,7 @@
  * through lib/conversations/store.ts readableTexts. "Delete what was read" (`deleteRead`) erases it all, also
  * after the account was unlinked (`unlinkedReads` lists those accounts).
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
+import { mailboxEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -658,7 +658,7 @@ export const backfillAdvance = internalMutation({
 export const reconcile = internalMutation({
   args: {},
   handler: async (ctx) => {
-    if (!integrationEnabled("unipile")) return null;
+    if (!mailboxEnabled()) return null;
     const rows: Found[] = [
       ...(await ctx.db.query("linkedinAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "linkedin" as const, row })),
       ...(await ctx.db.query("emailAccounts").withIndex("by_status", (q) => q.eq("status", "ok")).take(ACCOUNTS_MAX)).map((row) => ({ channel: "email" as const, row })),

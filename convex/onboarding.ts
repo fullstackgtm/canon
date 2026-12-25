@@ -10,7 +10,7 @@ import { canSeeRecord, narrowsReads, permissionOf } from "./lib/access";
 import { can } from "./lib/capabilities";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { readIcps } from "./lib/icpsInterface";
-import { integrationEnabled } from "./lib/integrationsAvailable";
+import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable";
 import { activeRoleIn } from "./lib/membership";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
@@ -99,7 +99,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
     // Where a mailbox can be linked and a plan can look through it, for those who may add what it finds.
-    link_mailbox: integrationEnabled("unipile") && integrationEnabled("chatgpt") && manual && permissionOf(access, "contact").create,
+    link_mailbox: mailboxEnabled() && integrationEnabled("chatgpt") && manual && permissionOf(access, "contact").create,
     // Only where the deployment has no model of its own, so it is what the steps after it run on. A Claude plan does it too.
     connect_chatgpt: strategy && integrationEnabled("chatgpt") && !integrationEnabled("openrouter"),
     review_icp: strategy,
@@ -219,7 +219,7 @@ export const getSteps = query({
       crmProvider: id === "connect_crm" ? crmProvider : null,
       orClaude: id === "connect_chatgpt" && integrationEnabled("claude"),
       // No mailbox can be linked here: the email is written in Canon and sent from the person's own mail program.
-      handoff: id === "send_email" && !integrationEnabled("unipile"),
+      handoff: id === "send_email" && !mailboxEnabled(),
       entry: id === "add_records" ? { manual, csv, planned, find, scope: `${orgId}:${user._id}:${user.role}` } : null,
     }));
   },
@@ -259,7 +259,7 @@ export const emailHandedOff = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
-    if (!integrationEnabled("unipile")) await markOnboardingStep(ctx, user.orgId, "send_email");
+    if (!mailboxEnabled()) await markOnboardingStep(ctx, user.orgId, "send_email");
   },
 });
 

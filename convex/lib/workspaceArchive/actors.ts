@@ -254,7 +254,7 @@ export const CENSUS: readonly Mechanism[] = [
   },
   {
     key: "email", does: "send one email from a member's linked mailbox",
-    gate: "convex/emailAccounts.ts:177 claimSend (a linked emailAccounts row)",
+    gate: "convex/emailAccounts.ts:178 claimSend (a linked emailAccounts row)",
     arrives: "mailboxes are this deployment's; a send's history needs its mailbox, so it is left out and counted (the email itself moves as the person's email activity)",
     imported: [{ table: "emailSends", index: "by_orgId_and_contactId", open: (r) => r.state === "sending" || r.state === "unknown", checklist: { history: "left out: a send's log stays with its mailbox" } }],
     here: [any("emailAccounts")],
@@ -448,8 +448,8 @@ export const CENSUS: readonly Mechanism[] = [
     gate: "convex/conversationExtract.ts:56 (conversations due), connector links and integrations (this deployment's)",
     arrives: "conversations arrive with extraction off; mailboxes, LinkedIn senders, connector links and integrations never move",
     imported: [{ table: "conversations", index: "by_orgId", open: (r) => r.extractDueAt !== undefined, checklist: { history: "reading a thread for facts starts again with its next message" } }],
-    here: [any("connectorLinks", "by_orgId_and_connector_and_userId")],
-    runs: ["internal.conversationExtract.startDue", "internal.conversations.reconcile", "internal.granolaActions.tick", "internal.expleeActions.tick", "registerEmailLogRoutes", "registerConnectorWebhookRoutes"],
+    here: [any("connectorLinks", "by_orgId_and_connector_and_userId"), any("mailboxCredentials", "by_orgId")],
+    runs: ["internal.conversationExtract.startDue", "internal.conversations.reconcile", "internal.ownMailbox.sweep", "internal.granolaActions.tick", "internal.expleeActions.tick", "registerEmailLogRoutes", "registerConnectorWebhookRoutes"],
   },
 ];
 

@@ -1,13 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useQuery } from "convex/react";
 import { Loader2, Mail } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { MAIL_PRESETS, serversFor } from "../../../convex/lib/email/ownMailbox";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { viewerToast } from "@/lib/viewer-toast";
 
 export type MailboxProvider = "google" | "microsoft";
+
+/** The program a person opens to see a linked mailbox. */
+export const mailProgram = (provider: MailboxProvider | "imap") => ({ google: "Gmail", microsoft: "Outlook", imap: "your mail program" })[provider];
 
 /** Open the hosted Google or Microsoft sign-in. With `contactId` or `dealId`, it returns to that person's or deal's page, else to the Gmail and Outlook page. */
 export function useLinkMailbox(contactId?: string, dealId?: string) {
@@ -39,7 +47,89 @@ export function useMailboxReturn(): string | null {
   return returned;
 }
 
-export function LinkMailboxButtons({ contactId, dealId, disabled }: { contactId?: string; dealId?: string; disabled?: boolean }) {
+/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or an app password on the person's own install. */
+export function LinkMailbox({ contactId, dealId, disabled, address, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox to link again, with an app password. */ address?: string; /** After an app password was accepted. */ onLinked?: () => void }) {
+  const link = useQuery(api.emailAccounts.mine)?.link;
+  if (!link) return null;
+  // A mailbox linked with an app password is linked again with one, also after the install added Unipile.
+  return link === "hosted" && !address ? <LinkMailboxButtons contactId={contactId} dealId={dealId} disabled={disabled} /> : <LinkOwnMailbox key={address} address={address} onLinked={onLinked} />;
+}
+
+const OWN_WORKS = MAIL_PRESETS.map((p) => p.name).join(", ");
+
+/** Link the person's own mailbox with an app password (convex/ownMailboxActions.ts link). What went wrong shows beside its field. */
+function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLinked?: () => void }) {
+  const { busy, run, session } = useViewerTask();
+  const [address, setAddress] = useState(again ?? "");
+  const [password, setPassword] = useState("");
+  const [servers, setServers] = useState(false);
+  const [imapHost, setImapHost] = useState("");
+  const [smtpHost, setSmtpHost] = useState("");
+  const [wrong, setWrong] = useState<{ field: "address" | "password" | "servers"; message: string } | null>(null);
+  const found = serversFor(address.trim(), []);
+  const error = (field: "address" | "password" | "servers") => wrong?.field === field && <p id={`own-mailbox-${field}-error`} role="alert" className="text-sm text-destructive">{wrong.message}</p>;
+  const described = (field: "address" | "password" | "servers") => (wrong?.field === field ? { "aria-invalid": true, "aria-describedby": `own-mailbox-${field}-error` } : {});
+
+  function submit() {
+    setWrong(null);
+    void run((client) => client.action(api.ownMailboxActions.link, { address, password, ...(servers ? { imapHost, smtpHost } : {}) }), (result) => {
+      if (result.ok) {
+        setPassword("");
+        onLinked?.();
+        void viewerToast(session).success(`${address.trim()} linked. Canon sent it a test email.`);
+        return;
+      }
+      setWrong(result);
+      if (result.field === "servers") setServers(true);
+    });
+  }
+
+  return (
+    <form className="max-w-md space-y-3 text-foreground" data-testid="link-own-mailbox" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <p className="text-sm text-muted-foreground">
+        Works with {OWN_WORKS}, and other mailboxes that offer IMAP and SMTP. Outlook and Microsoft 365 don&apos;t work: Microsoft no longer allows it.
+      </p>
+      <div className="space-y-1.5">
+        <Label htmlFor="own-mailbox-address">Email address</Label>
+        <Input id="own-mailbox-address" type="email" autoComplete="email" required value={address} onChange={(e) => setAddress(e.target.value)} {...described("address")} />
+        {error("address")}
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="own-mailbox-password">App password</Label>
+        <Input id="own-mailbox-password" type="password" autoComplete="off" required value={password} onChange={(e) => setPassword(e.target.value)} {...described("password")} />
+        {error("password")}
+        <p className="text-xs text-muted-foreground">
+          {found.kind === "preset" ? found.preset.how : "A password your email provider makes for one program. It isn't the one you sign in with."}
+        </p>
+      </div>
+      {servers ? (
+        <div className="space-y-1.5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="own-mailbox-imap">Incoming server (IMAP)</Label>
+              <Input id="own-mailbox-imap" placeholder="imap.example.com" value={imapHost} onChange={(e) => setImapHost(e.target.value)} {...described("servers")} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="own-mailbox-smtp">Outgoing server (SMTP)</Label>
+              <Input id="own-mailbox-smtp" placeholder="smtp.example.com" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} {...described("servers")} />
+            </div>
+          </div>
+          {error("servers")}
+        </div>
+      ) : (
+        <button type="button" className="text-sm underline underline-offset-2" onClick={() => setServers(true)}>Enter the mail servers myself</button>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Canon signs in and sends you one test email before it links the mailbox. It keeps the password encrypted on this install, reads new mail in your inbox to tell you who answered, and forgets the password when you unlink.
+      </p>
+      <Button type="submit" size="sm" disabled={busy}>
+        {busy ? <Loader2 className="animate-spin" /> : <Mail />} {busy ? "Testing the mailbox…" : "Test and link"}
+      </Button>
+    </form>
+  );
+}
+
+function LinkMailboxButtons({ contactId, dealId, disabled }: { contactId?: string; dealId?: string; disabled?: boolean }) {
   const { busy, link } = useLinkMailbox(contactId, dealId);
   return (
     <div className="flex flex-wrap gap-2">

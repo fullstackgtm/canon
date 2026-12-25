@@ -99,6 +99,9 @@ test("sink mail never reaches the network and stand-ins cannot deliver live", as
   failed(await adapter.sendMailboxEmail(local, never), false);
   const live = fixture(); live.account.unipileAccountId = "local-gmail";
   failed(await adapter.sendMailboxEmail(live, never), false);
+  // A person's own mailbox (lib/email/ownMailbox.ts) sends only what they write by hand.
+  live.account.unipileAccountId = "own-1";
+  failed(await adapter.sendMailboxEmail(live, never), false);
   assert.equal(calls, 0);
 });
 

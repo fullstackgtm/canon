@@ -1,4 +1,4 @@
-import type { IntegrationFeature } from "../../../../convex/lib/integrationsAvailable.ts";
+import { MAILBOX_FEATURES, type IntegrationFeature } from "../../../../convex/lib/integrationsAvailable.ts";
 
 /** Every integration on the Integrations page, grouped the way the table shows them. */
 
@@ -235,6 +235,6 @@ export function isIntegrationKey(value: string | null | undefined): value is Int
   return INTEGRATIONS.some((item) => item.key === value);
 }
 
-export const INTEGRATION_FEATURES: Partial<Record<IntegrationKey, IntegrationFeature>> = {
-  chatgpt: "chatgpt", claude: "claude", gmail: "unipile", linkedin: "unipile", dialer: "dialer",
+export const INTEGRATION_FEATURES: Partial<Record<IntegrationKey, IntegrationFeature | readonly IntegrationFeature[]>> = {
+  chatgpt: "chatgpt", claude: "claude", gmail: MAILBOX_FEATURES, linkedin: "unipile", dialer: "dialer",
 };

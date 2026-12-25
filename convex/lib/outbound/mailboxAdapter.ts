@@ -1,5 +1,6 @@
 import type { Doc, Id } from "../../_generated/dataModel";
 import { BODY_MAX, SUBJECT_MAX, validAddress } from "../email/compose";
+import { isOwnMailbox } from "../email/ownMailbox";
 import { createUnipileClient, UnipileError } from "../linkedin/unipile";
 import { deliveryMode, type Delivery } from "./adapters";
 import { twinFetch, twinsE2eMode } from "../twins";
@@ -24,8 +25,12 @@ function providerEnv() {
   catch { return null; }
 }
 
+/** A mailbox linked with an app password sends what a person writes to one person; it has no unsubscribe handling. */
+const OWN_MAILBOX_BY_HAND = "This mailbox is linked with an app password, which sends one email at a time from a person's page. Sequences need Gmail or Outlook linked through Unipile.";
+
 export function mailboxTransportProblem(account: P4MailboxDelivery["account"]): string | null {
   if (!headerSafe(account.unipileAccountId, 250)) return "A live mailbox linkage is required.";
+  if (isOwnMailbox(account.unipileAccountId)) return OWN_MAILBOX_BY_HAND;
   const standIn = account.unipileAccountId.startsWith("local-");
   if (deliveryMode() === "sink" && !twinsE2eMode()) return standIn ? null : "A sink cannot deliver through a real mailbox.";
   if (standIn) return deliveryMode() === "sink" ? null : "A stand-in mailbox cannot deliver from a live deployment.";

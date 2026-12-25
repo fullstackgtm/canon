@@ -6,6 +6,7 @@ import { ArrowRight, MessagesSquare } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
+import { MAILBOX_FEATURES } from "../../../../convex/lib/integrationsAvailable";
 import { countsOf, FindingsText, useFindings } from "@/components/crm/conversation-findings";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useIntegrationAvailable } from "@/components/integration-gate";
@@ -17,9 +18,9 @@ const NONE = { companies: 0, people: 0, deals: 0 };
 export default function ConversationsPage() {
   const findings = useFindings();
   const suggestions = useQuery(api.callSuggestions.mine);
-  const unipile = useIntegrationAvailable("unipile");
+  const linkable = useIntegrationAvailable(MAILBOX_FEATURES);
   const chatgpt = useIntegrationAvailable("chatgpt");
-  const mailboxes = unipile && chatgpt;
+  const mailboxes = linkable && chatgpt;
   const [added, setAdded] = useState(NONE);
   const done = countsOf(added);
   const next = [
@@ -42,7 +43,7 @@ export default function ConversationsPage() {
           {findings && <FindingsText findings={findings} review={false}>{!findings.connected && <ChatgptConnect />}</FindingsText>}
           {!findings && !suggestions.groups.length && !done && (
             <EmptyState icon={MessagesSquare} title="Canon isn't reading your messages"
-              description={mailboxes ? "Let it read your Gmail or Outlook, and it suggests the companies, people and deals in it." : "Suggestions from your meetings and messages show here."}
+              description={mailboxes ? "Let it read your mailbox, and it suggests the companies, people and deals in it." : "Suggestions from your meetings and messages show here."}
               action={mailboxes ? { label: "Choose a mailbox", href: "/dashboard/integrations/gmail" } : undefined} />
           )}
         </>}

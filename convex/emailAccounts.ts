@@ -1,10 +1,10 @@
 /**
- * Gmail and Outlook accounts users link through Unipile's hosted login, and the emails
- * they send from them (docs/gmail-sending.md). A user may link several; only
- * the owner sends from an account. Canon stores only Unipile's account id.
- * The Unipile calls are in convex/emailActions.ts.
+ * Mailboxes users link, and the emails they send from them (docs/gmail-sending.md):
+ * Gmail and Outlook through Unipile's hosted login, or on a self-hosted install
+ * their own with an app password (convex/ownMailbox.ts). A user may link several;
+ * only the owner sends from an account. The calls are in convex/emailActions.ts.
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
+import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable.ts";
 
 import { callerOutreachPurpose, suppressionFor } from "./lib/suppressions/store";
 import { can, refusal } from "./lib/capabilities";
@@ -16,14 +16,17 @@ import { agentAttribution, getCurrentUser, requireUser, userBelongsToOrg } from 
 import { sentByCanon } from "./lib/email/canonSends";
 import { DAILY_SEND_CAP, SIGNATURE_MAX } from "./lib/email/compose";
 import { dealPart, giveBackFiles, readFiles, takeFiles, writableDeal } from "./lib/email/dealMail";
+import { isOwnMailbox } from "./lib/email/ownMailbox";
+import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
+import { sha256Hex } from "./lib/webCrypto";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
 import { appendObservations } from "./observations";
 import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
-import { answerReplies, tellReply } from "./lib/buyerReplies";
+import { answerReplies, tellReply, waitingReplies } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
 import { addressFailed, awaitAnswer, threadOf } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
@@ -37,9 +40,6 @@ async function noteStatus(ctx: MutationCtx, account: Doc<"emailAccounts">) {
   if (account.status === "disconnected") return forget(ctx, account._id);
   return stopped(ctx, { orgId: account.orgId, userId: account.userId, kind: "mailbox", ref: account._id, address: account.address, provider: account.provider }, { since: account.updatedAt, passing: account.status === "paused" });
 }
-
-/** Whether Canon's Unipile key is set on this deployment. */
-const configured = () => integrationEnabled("unipile");
 
 async function ownAccounts(ctx: QueryCtx, userId: Id<"users">, orgId: Id<"organizations">) {
   const rows = await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", userId)).take(ACCOUNTS_MAX);
@@ -58,6 +58,8 @@ export const mine = query({
       _id: r._id,
       address: r.address,
       provider: r.provider,
+      // Signed in to with an app password, whichever way a new mailbox is linked now.
+      own: isOwnMailbox(r.unipileAccountId),
       displayName: r.displayName ?? null,
       signature: r.signature ?? null,
       status: r.status,
@@ -67,7 +69,9 @@ export const mine = query({
       // Conversation intake (convex/conversations.ts): whether Canon reads this inbox, and whether any mail is stored.
       intake: await intakeView(ctx, r),
     })));
-    return { configured: configured(), dailyCap: DAILY_SEND_CAP, accounts };
+    // How a mailbox is linked here: through Unipile's hosted login, or with an app password on the person's own install.
+    const link: "hosted" | "password" | null = integrationEnabled("unipile") ? "hosted" : integrationEnabled("ownMailbox") ? "password" : null;
+    return { configured: mailboxEnabled(), link, dailyCap: DAILY_SEND_CAP, accounts };
   },
 });
 
@@ -95,9 +99,19 @@ export const disconnect = mutation({
     if (row.status === "disconnected") return;
     await ctx.db.patch(row._id, { status: "disconnected", statusReason: "Unlinked in Canon", updatedAt: Date.now() });
     await forget(ctx, row._id);
-    await ctx.scheduler.runAfter(0, internal.linkedinActions.deleteRemote, { unipileAccountId: row.unipileAccountId });
+    await dropConnection(ctx, row);
   },
 });
+
+/** End Canon's way into a mailbox: its account at Unipile, or its stored password. */
+export async function dropConnection(ctx: MutationCtx, row: Doc<"emailAccounts">): Promise<void> {
+  if (!isOwnMailbox(row.unipileAccountId)) {
+    await ctx.scheduler.runAfter(0, internal.linkedinActions.deleteRemote, { unipileAccountId: row.unipileAccountId });
+    return;
+  }
+  const credentials = await ctx.db.query("mailboxCredentials").withIndex("by_accountId", (q) => q.eq("accountId", row._id)).unique();
+  if (credentials) await ctx.db.delete(credentials._id);
+}
 
 // ───────────────────────────── Internal ─────────────────────────────
 
@@ -109,12 +123,6 @@ export const caller = internalQuery({
   },
 });
 
-/**
- * Unipile's notify callback, after verifying Canon's signed state: bind the
- * account to the user who started the link. An account bound to someone else
- * is refused. Linking an address again replaces its old Unipile account,
- * which is then removed from Unipile.
- */
 export const connected = internalMutation({
   args: {
     userId: v.id("users"),
@@ -125,41 +133,59 @@ export const connected = internalMutation({
     displayName: v.union(v.string(), v.null()),
     status: v.string(),
   },
-  handler: async (ctx, args): Promise<{ ok: boolean }> => {
-    const user = await ctx.db.get(args.userId);
-    if (!user || !(await userBelongsToOrg(ctx, user, args.orgId))) return { ok: false };
-    const bound = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", args.unipileAccountId)).first();
-    if (bound && (bound.userId !== args.userId || bound.orgId !== args.orgId)) return { ok: false };
-    const now = Date.now();
-    const fresh = {
-      unipileAccountId: args.unipileAccountId,
-      provider: args.provider ?? "google",
-      address: args.address,
-      ...(args.displayName ? { displayName: args.displayName } : {}),
-      status: statusFromUnipile(args.status, "ok"),
-      statusReason: undefined,
-      updatedAt: now,
-    };
-    const existing = bound ?? (await ownAccounts(ctx, args.userId, args.orgId)).find((r) => r.address === args.address);
-    if (existing) {
-      if (existing.unipileAccountId !== args.unipileAccountId && existing.status !== "disconnected") {
-        await ctx.scheduler.runAfter(0, internal.linkedinActions.deleteRemote, { unipileAccountId: existing.unipileAccountId });
-      }
-      await ctx.db.patch(existing._id, {
-        ...fresh,
-        // Consent to read the inbox was given before it was unlinked: linking it again asks again.
-        ...(existing.status === "disconnected"
-          ? { connectedAt: now, ingest: undefined, ingestSince: undefined, ingestBackfillCursor: undefined, ingestBackfilledAt: undefined, ingestSyncedAt: undefined }
-          : {}),
-      });
-      await noteStatus(ctx, (await ctx.db.get(existing._id))!);
-      if (fresh.status === "ok" && existing.status !== "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: existing._id });
-      return { ok: true };
-    }
-    await ctx.db.insert("emailAccounts", { orgId: args.orgId, userId: args.userId, ...fresh, connectedAt: now });
-    return { ok: true };
-  },
+  handler: async (ctx, args): Promise<{ ok: boolean }> => ({ ok: (await bindAccount(ctx, args)) !== null }),
 });
+
+/**
+ * Bind a linked mailbox to the user who started the link (after Unipile's
+ * notify callback and Canon's signed state, or a tested app password). An
+ * account bound to someone else is refused. Linking an address again
+ * replaces its old connection, which then ends.
+ */
+export async function bindAccount(ctx: MutationCtx, args: {
+  userId: Id<"users">; orgId: Id<"organizations">; unipileAccountId: string; provider?: Doc<"emailAccounts">["provider"]; address: string; displayName: string | null; status: string;
+}): Promise<Id<"emailAccounts"> | null> {
+  const user = await ctx.db.get(args.userId);
+  if (!user || !(await userBelongsToOrg(ctx, user, args.orgId))) return null;
+  const bound = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", args.unipileAccountId)).first();
+  if (bound && (bound.userId !== args.userId || bound.orgId !== args.orgId)) return null;
+  const now = Date.now();
+  const fresh = {
+    unipileAccountId: args.unipileAccountId,
+    provider: args.provider ?? "google",
+    address: args.address,
+    ...(args.displayName ? { displayName: args.displayName } : {}),
+    status: statusFromUnipile(args.status, "ok"),
+    statusReason: undefined,
+    updatedAt: now,
+  };
+  const existing = bound ?? (await ownAccounts(ctx, args.userId, args.orgId)).find((r) => r.address === args.address);
+  if (existing) {
+    if (existing.unipileAccountId !== args.unipileAccountId && existing.status !== "disconnected") {
+      await dropConnection(ctx, existing);
+    }
+    await ctx.db.patch(existing._id, {
+      ...fresh,
+      // Consent to read the inbox was given before it was unlinked: linking it again asks again.
+      ...(existing.status === "disconnected"
+        ? { connectedAt: now, ingest: undefined, ingestSince: undefined, ingestBackfillCursor: undefined, ingestBackfilledAt: undefined, ingestSyncedAt: undefined }
+        : {}),
+    });
+    await noteStatus(ctx, (await ctx.db.get(existing._id))!);
+    if (fresh.status === "ok" && existing.status !== "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: existing._id });
+    return existing._id;
+  }
+  return ctx.db.insert("emailAccounts", { orgId: args.orgId, userId: args.userId, ...fresh, connectedAt: now });
+}
+
+/** The email of the caller's own mailbox that a new one answers: the send it follows, else a reply that waits on Home under the same subject. */
+async function parentOf(ctx: QueryCtx, account: Doc<"emailAccounts">, next: Parameters<typeof threadOf>[1] & { contactId: string }): Promise<string | null> {
+  const parent = await threadOf(ctx, next);
+  if (parent || !isOwnMailbox(account.unipileAccountId)) return parent;
+  const waiting = (await waitingReplies(ctx, next.orgId, next.userId)).find((w) =>
+    w.contactId === next.contactId && w.reply.inbox === account.address && (next.subject === w.reply.subject || next.subject === answerSubject(w.reply.subject)));
+  return waiting?.reply.messageId ?? null;
+}
 
 /** Unipile's account-status webhook (shared with LinkedIn): pause, resume or ask for a new login. */
 export const applyStatus = internalMutation({
@@ -171,11 +197,16 @@ export const applyStatus = internalMutation({
     if (status === row.status) return;
     const reason =
       status === "credentials" ? `${row.provider === "microsoft" ? "Microsoft" : "Google"} needs you to sign in again.` : status === "paused" ? `${row.provider === "microsoft" ? "Outlook" : "Gmail"} connection stopped (${args.message.toUpperCase()}).` : undefined;
-    await ctx.db.patch(row._id, { status, statusReason: reason, updatedAt: Date.now() });
-    await noteStatus(ctx, (await ctx.db.get(row._id))!);
-    if (status === "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: row._id });
+    await setStatus(ctx, row._id, status, reason);
   },
 });
+
+/** A linked mailbox stopped or works again, whoever has word of it: its owner hears of a stop, and what it missed is read. */
+export async function setStatus(ctx: MutationCtx, id: Id<"emailAccounts">, status: Doc<"emailAccounts">["status"], statusReason?: string): Promise<void> {
+  await ctx.db.patch(id, { status, statusReason, updatedAt: Date.now() });
+  await noteStatus(ctx, (await ctx.db.get(id))!);
+  if (status === "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: id });
+}
 
 /** Mailboxes that stopped before Canon told anyone of it, or whose stop was missed. */
 export const sweepStopped = internalMutation({
@@ -214,6 +245,7 @@ export const claimSend = internalMutation({
     contactId: v.string(),
     to: v.string(),
     subject: v.string(),
+    body: v.string(),
     after: v.optional(v.id("emailSends")),
     /** The deal it is written on, with who is in copy, its files and its text, and the caller's access to judge it by. */
     onDeal: v.optional(dealMail),
@@ -238,6 +270,15 @@ export const claimSend = internalMutation({
       }
     }
     const now = Date.now();
+    // No key makes a mail server drop a second copy, so from a person's own mailbox one email goes once: the page may still
+    // offer it long after a send nobody confirmed. Only one known not to have gone can be sent again as it is.
+    const textKey = isOwnMailbox(account.unipileAccountId) ? await sha256Hex(JSON.stringify([args.to, args.subject, args.body, args.onDeal?.cc ?? [], args.onDeal?.files ?? []])) : undefined;
+    if (textKey) for (const state of ["sending", "unknown", "sent"] as const) {
+      const same = await ctx.db.query("emailSends").withIndex("by_accountId_textKey_state", (q) => q.eq("accountId", account._id).eq("textKey", textKey).eq("state", state)).order("desc").first();
+      if (same) throw new ConvexError(same.state === "sent" ? `This email already went out to ${same.to}. Change its text to send another.`
+        : same.state === "sending" && now - same.at < 5 * 60_000 ? "This email is still going out. Wait until it has."
+          : `This email to ${same.to} may have gone out. Look in your Sent folder, or ask them. If it didn't arrive, change its text and send it again.`);
+    }
     if ((await readMailboxDailyCapacity(ctx, account._id, now)).count >= DAILY_SEND_CAP) {
       throw new ConvexError(`${account.address} has sent ${DAILY_SEND_CAP} emails in the last 24 hours, Canon's cap. Try again later.`);
     }
@@ -246,14 +287,14 @@ export const claimSend = internalMutation({
     if (agent && (agent.orgId !== args.orgId || agent.userId !== args.userId)) throw new ConvexError("Not authenticated");
     const sendId = await ctx.db.insert("emailSends", {
       ...(agent && { via: agent.via }),
-      orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now,
+      orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now, ...(textKey ? { textKey } : {}),
       ...(args.onDeal ? { onDeal: { dealId: args.onDeal.dealId, files: args.onDeal.files, body: args.onDeal.body }, cc: args.onDeal.cc } : {}),
     });
     const files = args.onDeal ? await takeFiles(ctx, args, args.onDeal) : [];
     // Should the send stop without a word, its sender is asked about it: an action ends within ten minutes.
     if (args.onDeal) await ctx.scheduler.runAfter(SEND_LOST_MS, internal.emailAccounts.finishSend, { sendId, ok: false, unconfirmed: true, body: args.onDeal.body });
     return {
-      sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await threadOf(ctx, args),
+      sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await parentOf(ctx, account, args),
       files: files.map(({ storageId, name }) => ({ storageId, name })),
     };
   },
@@ -261,7 +302,7 @@ export const claimSend = internalMutation({
 
 /** One of the caller's own linked inboxes that can take a draft: the same ownership and status rules as a send, no daily cap. */
 export const draftAccount = internalQuery({
-  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")), onDeal: v.optional(dealMail), access: v.optional(v.any()) },
+  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), contactId: v.string(), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")), onDeal: v.optional(dealMail), access: v.optional(v.any()) },
   handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> & { replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
@@ -272,7 +313,7 @@ export const draftAccount = internalQuery({
     if (args.onDeal) await writableDeal(ctx, args, args.onDeal.dealId, args.access);
     // The mailbox keeps its own copy of a draft's files: here they stay unused, and go in a day.
     const files = args.onDeal ? await readFiles(ctx, args, args.onDeal) : [];
-    return { unipileAccountId: account.unipileAccountId, address: account.address, replyTo: await threadOf(ctx, args), files: files.map(({ storageId, name }) => ({ storageId, name })) };
+    return { unipileAccountId: account.unipileAccountId, address: account.address, replyTo: await parentOf(ctx, account, args), files: files.map(({ storageId, name }) => ({ storageId, name })) };
   },
 });
 
@@ -306,8 +347,9 @@ export async function endSend(ctx: MutationCtx, send: Doc<"emailSends">, word: {
     return true;
   }
   const error = word.error ?? "Send failed";
-  // One written on a deal keeps its text and files until its sender says what happened (dealEmails.settle).
-  if (word.is === "unsure" && send.onDeal) {
+  // One written on a deal keeps its text and files until its sender says what happened (dealEmails.settle). One from a
+  // person's own mailbox stays open too: Canon may still find it in their Sent folder (ownMailbox.settle).
+  if (word.is === "unsure" && (send.onDeal || send.textKey)) {
     await ctx.db.patch(send._id, { state: "unknown", error });
     return null;
   }
@@ -320,7 +362,7 @@ export async function endSend(ctx: MutationCtx, send: Doc<"emailSends">, word: {
 /** The email went: its row, the setup step, the replies it answers, and its exact text on the contact's timeline. */
 async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { providerId?: string; body: string }): Promise<void> {
   const { onDeal } = send;
-  await ctx.db.patch(send._id, { state: "sent", onDeal: undefined, ...(args.providerId ? { providerId: args.providerId } : {}) });
+  await ctx.db.patch(send._id, { state: "sent", error: undefined, onDeal: undefined, ...(args.providerId ? { providerId: args.providerId } : {}) });
   await markOnboardingStep(ctx, send.orgId, "send_email");
   await answerReplies(ctx, send);
   const key = `email:${send._id}`;

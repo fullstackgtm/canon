@@ -1,7 +1,8 @@
 /**
- * Gmail and Outlook through Unipile (docs/gmail-sending.md): link an account on
- * Unipile's hosted Google or Microsoft login, and send one email to a contact from it. Canon's
- * Unipile key goes nowhere but the X-API-KEY header (lib/linkedin/unipile.ts).
+ * Linked mailboxes (docs/gmail-sending.md): link Gmail or Outlook on Unipile's hosted Google or
+ * Microsoft login, and send one email to a contact from a linked mailbox, Unipile's or the person's
+ * own (lib/email/transport.ts). Canon's Unipile key goes nowhere but the X-API-KEY header
+ * (lib/linkedin/unipile.ts).
  *
  * A local stack shares Canon's Unipile key, so it never sends real email: it
  * sends only from the seeded `local-` account (devSeed.seedGmailAccount), and
@@ -17,6 +18,8 @@ import type { Id } from "./_generated/dataModel";
 import { bodyHtml, composeProblem } from "./lib/email/compose";
 import { readCc } from "./lib/email/deal";
 import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState } from "./lib/email/state";
+import { isOwnMailbox, MailboxError } from "./lib/email/ownMailbox";
+import { mailTransport } from "./lib/email/transport";
 import { intakeMailOf, sentMailOf, webhookEventOf } from "./lib/conversations/email";
 import { emailReplyOf } from "./lib/linkedin/inbound";
 import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
@@ -98,6 +101,7 @@ export async function finishEmailConnect(ctx: ActionCtx, event: { accountId: str
 
 /** Why Unipile refused a send, in words for the user. Never the response body. */
 function sendError(cause: unknown): string {
+  if (cause instanceof MailboxError) return cause.message;
   if (!(cause instanceof UnipileError)) return "Couldn't prepare the email. Nothing was sent; try again.";
   if (!mailRefused(cause)) return "Your mailbox didn't confirm this. Look there before you try again.";
   if (cause.status === 413) return "Your mailbox says the files are too large. Nothing was sent. Send them as a link instead.";
@@ -125,7 +129,7 @@ function onDealOf(args: { deal?: Infer<typeof deal>; body: string }, to: string)
 const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; name: string }>) => Promise.all(files.map(async ({ storageId, name }) => {
   const stored = await ctx.storage.get(storageId);
   if (!stored) throw new ConvexError(`${name} is no longer stored. Attach it again. Nothing was sent.`);
-  return { name, blob: new Blob([await stored.arrayBuffer()], { type: "application/pdf" }) };
+  return { storageId, name, blob: new Blob([await stored.arrayBuffer()], { type: "application/pdf" }) };
 }));
 
 /**
@@ -152,6 +156,7 @@ export const sendToContact = action({
       contactId: args.contactId,
       to,
       subject,
+      body,
       after: args.after,
       ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
@@ -167,8 +172,9 @@ export const sendToContact = action({
         providerId = `local-${sendId}`;
         threaded = replyTo !== null;
       } else {
-        if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
-        const { client } = clientOrThrow();
+        // A person's own mailbox is theirs to send from wherever Canon runs; a self-hosted install is often on localhost.
+        if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never send real email.");
+        const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
         posted = true;
         ({ out: { providerId }, threaded } = await inThread(replyTo, (replyTo, attempt) => client.sendEmail(account.unipileAccountId, {
           to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
@@ -181,7 +187,7 @@ export const sendToContact = action({
         })));
       }
     } catch (cause) {
-      const refused = !(cause instanceof UnipileError) && !posted || mailRefused(cause);
+      const refused = cause instanceof MailboxError ? cause.problem !== "unconfirmed" : !(cause instanceof UnipileError) && !posted || mailRefused(cause);
       const error = cause instanceof ConvexError ? String(cause.data) : refused ? sendError(cause)
         : "Your mailbox didn't confirm this email, so it may have gone out. Look in its Sent folder before you send it again.";
       await ctx.runMutation(internal.emailAccounts.finishSend, { sendId, ok: false, error, body, ...(refused ? {} : { unconfirmed: true }) });
@@ -208,7 +214,7 @@ export const draftToContact = action({
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
     const { onDeal } = onDealOf(args, to);
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
-      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, to, subject, after: args.after,
+      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after,
       ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
     if (account.unipileAccountId.startsWith("local-")) {
@@ -216,9 +222,9 @@ export const draftToContact = action({
       if (!isLocalStack()) throw new ConvexError("A stand-in account can't save drafts from a deployed site.");
       return { ok: true, address: account.address };
     }
-    if (isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
+    if (!isOwnMailbox(account.unipileAccountId) && isLocalStack() && !twinsE2eMode()) throw new ConvexError("Local stacks never write to a real mailbox.");
     try {
-      const { client } = clientOrThrow();
+      const client = mailTransport(ctx, account.unipileAccountId, () => clientOrThrow().client);
       const files = await load(ctx, account.files);
       await inThread(account.replyTo, (replyTo) => client.createDraft(account.unipileAccountId, {
         to: { address: to, ...(contact.fullName ? { name: contact.fullName } : {}) },
@@ -236,7 +242,7 @@ export const draftToContact = action({
 });
 
 /**
- * An email received in a linked inbox (Unipile webhook, DP4; G2 in docs/gmail-sending.md): a reply, an auto-reply or a
+ * An email received in a linked inbox (Unipile's webhook, or a read of a person's own; G2 in docs/gmail-sending.md): a reply, an auto-reply or a
  * bounce notice (lib/email/replies.ts). It is logged, without its text, on the one contact the inbox's owner can see
  * whose address sent it, or for a bounce the address that bounced. A reply the words can't place goes to the owner's
  * ChatGPT plan; a deal's play reads a real reply. Anyone else's mail is ignored here; conversation intake
@@ -248,7 +254,7 @@ const received = {
 };
 export const receive = internalAction({ args: received, handler: (ctx, args): Promise<boolean> => receiveMail(ctx, args) });
 
-async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>): Promise<boolean> {
+export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>): Promise<boolean> {
   const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: args.unipileAccountId });
   if (!inbox) return false;
   const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: inbox.orgId, userId: inbox.userId });
@@ -299,10 +305,12 @@ export const catchUp = internalAction({
     const oldest = endedAt - CATCH_UP_DAYS * 86_400_000;
     const again = (delayMs: number, next: Partial<typeof args>) => ctx.scheduler.runAfter(delayMs, internal.emailActions.catchUp, { ref, endedAt, ...next });
     const env = unipileEnv();
+    const own = isOwnMailbox(gap.unipileAccountId);
+    const client = gap.unipileAccountId.startsWith("local-") ? null : mailTransport(ctx, gap.unipileAccountId, () => (env ? createUnipileClient({ ...env, fetchImpl: twinFetch }) : null));
     let page: { items: unknown[]; cursor: string | null };
     try {
-      if (!env || gap.unipileAccountId.startsWith("local-")) throw new Error("No mailbox to read here");
-      page = await createUnipileClient({ ...env, fetchImpl: twinFetch }).listEmails(gap.unipileAccountId, {
+      if (!client) throw new Error("No mailbox to read here");
+      page = await client.listEmails(gap.unipileAccountId, {
         afterMs: Math.max(gap.from - CATCH_UP_OVERLAP_MS, oldest), limit: CATCH_UP_PAGE, ...(args.cursor ? { cursor: args.cursor } : {}),
       });
       for (const raw of page.items) {
@@ -319,7 +327,7 @@ export const catchUp = internalAction({
         });
       }
     } catch (cause) {
-      const retry = env && !gap.unipileAccountId.startsWith("local-") ? CATCH_UP_RETRIES_MS[failures] : undefined;
+      const retry = client ? CATCH_UP_RETRIES_MS[failures] : undefined;
       if (retry !== undefined) await again(retry, { cursor: args.cursor, second: args.second, failures: failures + 1 });
       else {
         console.warn(`Reading the mail a mailbox missed stopped: ${cause instanceof Error ? cause.message : "unknown error"}`);
@@ -328,7 +336,8 @@ export const catchUp = internalAction({
       return null;
     }
     if (page.cursor) await again(CATCH_UP_GAP_MS, { cursor: page.cursor, second: args.second });
-    else if (!args.second) await again(SECOND_PASS_MS, { second: true });
+    // A person's own mailbox answers from the mailbox itself: one pass has it all.
+    else if (!args.second && !own) await again(SECOND_PASS_MS, { second: true });
     else await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, ...(gap.from < oldest ? { missingUntil: oldest } : {}) });
     return null;
   },

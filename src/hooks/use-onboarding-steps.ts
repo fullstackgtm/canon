@@ -27,7 +27,7 @@ const LABELS: Record<Steps[number]["id"], string> = {
 };
 
 const HINTS: Partial<Record<Steps[number]["id"], string>> = {
-  link_mailbox: "Canon reads your Gmail or Outlook and suggests the companies, people and deals in it.",
+  link_mailbox: "Canon reads your mailbox and suggests the companies, people and deals in it.",
   connect_chatgpt: "Canon's AI runs on it: it suggests who to sell to, reads company websites and drafts emails.",
   triage_tam: "Give the ones you'll go after an owner or a status.",
   connect_agent: "Copy the prompt into Claude, Codex or Cursor. It connects, brings in who you sell to and gets you to a first email or call.",

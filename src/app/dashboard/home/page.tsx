@@ -7,6 +7,7 @@ import { api } from "../../../../convex/_generated/api";
 import { can } from "../../../../convex/lib/capabilities";
 import type { Capability } from "../../../../modules/kernel/capabilities";
 import { ActivityRow } from "@/components/background-activity-tray";
+import { useIntegrationAvailable } from "@/components/integration-gate";
 import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
@@ -41,6 +42,7 @@ export default function HomePage() {
   const enquiries = useEnquiries();
   const { me } = useViewerSnapshot();
   const activity = useQuery(api.activity.background, {});
+  const hostedMail = useIntegrationAvailable("unipile");
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
   const next = steps.find((step) => !step.done && !step.optional && step.href &&
     items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
@@ -100,7 +102,7 @@ export default function HomePage() {
           {destinations.length > 0 && <h2 className="text-sm font-medium">What would you like to do?</h2>}
           {!home ? <LoadingRows count={3} /> : <div className="divide-y divide-border">
             {mailbox && <Link href={mailbox} className="flex items-center gap-3 py-3 text-sm hover:underline">
-              <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">Gmail or Outlook</span>
+              <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">{hostedMail ? "Gmail or Outlook" : "With an app password"}</span>
             </Link>}
             {destinations.map(({ id, label, icon: Icon, item }) => (
               <Link key={id} href={item.href} className="flex items-center gap-3 py-3 text-sm hover:underline">
