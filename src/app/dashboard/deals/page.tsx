@@ -16,10 +16,12 @@ import type { ViewGroup } from "../../../../convex/lib/objects/views";
 import type { ViewFilter } from "../../../../modules/kernel/reportValidators";
 import { EmptyState, LoadingRows, ReadFailure, ViewFrame } from "@/components/dashboard";
 import { CsvImport } from "@/components/records/csv-import";
+import { AllFieldsLink } from "@/components/records/list-links";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { DealGapScan } from "@/components/crm/deal-gaps";
 import { overviewKey, useDealOverview } from "@/components/crm/use-deal-overview";
+import { useFirstSync } from "@/components/shell/first-sync";
 import { DealCreateDialog } from "@/components/records/deal-create";
 import type { FieldDescription, ObjectDescription, TeamMember } from "@/components/records/fields";
 import { GroupedRows } from "@/components/records/grouped-list";
@@ -75,6 +77,8 @@ const NO_FIELDS: readonly never[] = [];
 type Pipelines = readonly NonNullable<FunctionReturnType<typeof api.pipelines.list>>[number][];
 /** The fields a list's order or membership follows, so an edit made elsewhere reads the page again. */
 const WATCH = ["name", "amount", "closeDate", "stage", "ownerId", "dealType", "isClosed", "isWon", "companyId"];
+/** How often the list and its totals are read again while a CRM's first sync adds to them. */
+const FIRST_SYNC_REFRESH_MS = 10_000;
 /** Deals per read of an export, and how many one file holds. */
 const EXPORT_PAGE = 200;
 
@@ -307,7 +311,9 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
   const { data: overview, shown, error: overviewError, reload: reloadOverview } = useDealOverview(filter && overviewOf(filter), firstOverview);
   // The chart on screen reads by the split and period it was asked for, until the next one arrives.
   const drawnSplit = SPLITS.find((x) => x.field === shown?.split) ?? split, drawnGrain = shown?.grain ?? grain;
-  const list = useObjectList(filter && listOf ? listOf(filter) : null, { watch: WATCH, first: firstPage });
+  const firstSync = useFirstSync();
+  const firstSyncing = Boolean(firstSync);
+  const list = useObjectList(filter && listOf ? listOf(filter) : null, { watch: WATCH, first: firstPage, backgroundRefreshMs: firstSyncing ? FIRST_SYNC_REFRESH_MS : undefined });
   // A new filter keeps the rows on screen, dimmed, until its own arrive. Only for a role that sees every record: these
   // rows are no longer followed live, so one a restricted reader just lost would stay in view. Held outside state: the list's rows can be a new
   // array on every render, so storing them in state would render forever.
@@ -322,6 +328,19 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
   const updating = state.q.trim() !== q || !search || !shown || JSON.stringify(shown.filter) !== filterKey || (!grouping && list.rows === null);
   const [groupSaves, setGroupSaves] = useState<{ n: number; saves: Save[] }>({ n: 0, saves: [] });
   useRecordsSaved((saves) => setGroupSaves((was) => ({ n: was.n + 1, saves })));
+  const reread = useRef({ totals: reloadOverview, all: () => {} });
+  useEffect(() => {
+    reread.current = { totals: reloadOverview, all: () => { void list.reload(); reloadOverview(); setGroupSaves((was) => ({ n: was.n + 1, saves: [] })); } };
+  });
+  const wasFirstSyncing = useRef(false);
+  useEffect(() => {
+    // The deals that came in last, once the sync ends.
+    if (!firstSyncing && wasFirstSyncing.current) reread.current.all();
+    wasFirstSyncing.current = firstSyncing;
+    if (!firstSyncing) return;
+    const timer = setInterval(() => { if (document.visibilityState === "visible") reread.current.totals(); }, FIRST_SYNC_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [firstSyncing]);
 
   const money = overview?.money?.map(formatWholeDealAmount).join(" · ") || "—";
   const lanes = useMemo(() => {
@@ -477,6 +496,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
               <KanbanSquare aria-hidden className="h-3.5 w-3.5" />Board
             </Link>
           </span>
+          <AllFieldsLink object="deal" />
           {canArchive && (
             <Link href="/dashboard/records/deal?bin=1" className="view-action">
               <Archive className="h-3.5 w-3.5" /> Archived
@@ -570,7 +590,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
         <EmptyState
           icon={TrendingUp}
           title={overview.all ? "No deals match" : "No deals yet"}
-          description={overview.all ? "Change the status or clear the search." : "Create a deal here, import a spreadsheet saved as CSV, or connect HubSpot or Salesforce."}
+          description={overview.all ? "Change the status or clear the search." : firstSync ? `${firstSync.name} is still syncing. Its deals appear here as they come in.` : "Create a deal here, import a spreadsheet saved as CSV, or connect HubSpot or Salesforce."}
           action={overview.all || !canCreate ? undefined : { label: "New deal", onClick: () => setCreating(true) }}
         />
       ) : (
@@ -599,7 +619,7 @@ function Deals({ desc, pipelines, plural }: { desc: ObjectDescription; pipelines
           <div ref={footer} className={cn("sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border border-t-0 border-border bg-card px-3 py-2 text-xs max-md:pr-16", rowsBeneath && "border-t border-t-foreground/25 shadow-[0_-8px_10px_-6px_rgb(0_0_0/0.22)]")}>
             <span role="status" className="tabular-nums text-muted-foreground">
               {overview === null ? "Counting…" : <>
-                {!grouping && rows && rows.length < overview.count ? `${rows.length.toLocaleString()} of ` : ""}{overview.count.toLocaleString()} {overview.count === 1 ? "deal" : "deals"}
+                {!grouping && rows && rows.length < overview.count ? `${rows.length.toLocaleString()} of ` : ""}{overview.count.toLocaleString()} {overview.count === 1 ? "deal" : "deals"}{firstSync && " so far"}
                 {overview.money && <> · <span className="font-medium text-foreground">Total {money}</span></>}
                 {updating && " · Updating…"}
               </>}

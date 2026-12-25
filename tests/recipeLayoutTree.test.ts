@@ -27,8 +27,8 @@ test("first-party recipes and Velocity retain their compiled baselines", () => {
   "canon-base": "bee084fddb6920a22b8962f81172cab0ca56aa2c3c623119a4a5dbc5aed5e3d1",
   "canon-ledger": "b6b38d0d01fb242ce0527755dbf4d76e0e4ceb15c2c30ae5b9d1bf1c39f3dfc5",
   "canon-plain-html": "1e2a1ce08d9a4da80c781d4ccc7633eb9884ee7e80461e38685c9d1add97a55d",
-  "fsgtm-enterprise-deal": "8da8013944845320ed775236709c7a9b7df0a14e69c499468030f6f00f4e11c3",
-  "fsgtm-velocity-deal": "8b9f68dcfcd8052287ca07bf37ddd0795bb29fd5ce1df88793f2a980563dfc91"
+  "fsgtm-enterprise-deal": "16508d41901b823b32585b003da1a5ad070032c0b62f40fe3e210edf826a273b",
+  "fsgtm-velocity-deal": "0c619ef24f23b8459552a4135ae0d5c75aa02c56a35b6a3d432966382ad73d0a"
 };
   for (const [dir, expected] of Object.entries(hashes)) {
     const parsed = parseRecipe(readFileSync(`recipes/${dir}/recipe.md`, "utf8"));

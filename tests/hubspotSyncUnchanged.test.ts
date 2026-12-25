@@ -190,6 +190,25 @@ test("a deal HubSpot lost is archived once: its stage no longer counts as in use
   assert.equal(await archive(), 0);
 });
 
+test("a HubSpot stage id is never another pipeline's stage of the same name, in a sync or its history", async () => {
+  const db = memoryDb({ organizations: [{ _id: "org1", name: "Org" }] });
+  const ctx = { db, scheduler: { runAfter: async () => {} } };
+  const at = Date.UTC(2026, 10, 1);
+  const sync = (crmId: string, stage: string) => hubspot.upsertDeals.handler(ctx, { orgId: "org1", deals: [{ crmId, name: crmId, currency: "USD", closeDate: "2026-12-01", dealType: "new_business", revenueType: "one_time", isClosed: false, isWon: false, stage, rawData: { updatedAt: new Date(at).toISOString() } }] });
+  const stageOf = (crmId: string) => db.rows("deals").find((d) => d.crmId === crmId)!.stage;
+  // Renewals' stages are named while the sync is still running, before any deal in Sales' stages of those names is written.
+  await sync("renewal", "1234505");
+  await sync("renewal2", "1234506");
+  const names = [["1234505", "Contract Sent"], ["contractsent", "Contract Sent"], ["1234506", "Qualified To Buy"], ["qualifiedtobuy", "Qualified To Buy"]].map(([id, label]) => ({ id, stage: { label } }));
+  await hubspotImport.writeStageNames.handler(ctx, { orgId: "org1", names });
+  await sync("sale", "contractsent");
+  await sync("won", "closedwon");
+  assert.deepEqual(["renewal", "sale", "won"].map(stageOf), ["1234505", "contractsent", "closed_won"]);
+  await hubspotImport.writeHistory.handler(ctx, { orgId: "org1", rows: [{ object: "deal", crmId: "renewal2", field: "stage", value: "qualifiedtobuy", at: at - DAY, ref: "hubspot-history:deals:renewal2:dealstage:1" }] });
+  const past = db.rows("ledgerEntries").flatMap((e: any) => e.body.assertions ?? []).filter((a: any) => a.fieldId === "stage" && a.validFrom === at - DAY);
+  assert.deepEqual([...past.map((a: any) => a.value)], ["qualifiedtobuy"]);
+});
+
 test("owners held only on the deal row go on its stream once per workspace, dated before anything a CRM says", async () => {
   const db = memoryDb({
     organizations: [{ _id: "org1", name: "Org" }], users: [{ _id: "users:rep", orgId: "org1" }],

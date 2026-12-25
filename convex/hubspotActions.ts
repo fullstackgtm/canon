@@ -8,7 +8,7 @@ import { signInRefused, UNAUTHORIZED } from "./lib/signInRefused";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import type { FieldMappings } from "./lib/crmMappings";
 import { createHubspotConnector, hubspotTokenScopes, missingHubspotScopes } from "../engine/src/index.ts";
-import type { HubspotSyncPage, HubspotWritableConnector } from "../engine/src/connectors/hubspot.ts";
+import type { HubspotOpenDealPage, HubspotSyncPage, HubspotWritableConnector } from "../engine/src/connectors/hubspot.ts";
 import type { CanonicalAccount, CanonicalContact, CanonicalDeal } from "../engine/src/types.ts";
 import { CRM_SYNC_STAGES, type ProgressEmitter } from "../engine/src/progress.ts";
 import { SyncRunEnded, stopIfEnded, syncRunProgressEmitter } from "./lib/syncRunProgress";
@@ -18,7 +18,7 @@ import { writeInBatches } from "./lib/batchWrites";
 import { bulkWaker } from "./lib/heldWakes";
 import { shardLocks } from "./lib/shardLocks";
 import { SHARDS } from "./lib/objects/write";
-import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
+import { prefetchPages, writeInOrder, type PrefetchedPages } from "./lib/pagePrefetch";
 import { mergeSlice, planSlices, readSlicePage, SliceCursorUnsupported, sliceRanks, type SyncSlice } from "./lib/hubspotSlices";
 import type { CrmContact } from "./lib/crmLinks";
 import { leftOutDeals, NAMED_MAX } from "./lib/crmSyncNotes";
@@ -530,9 +530,13 @@ const syncStateValidator = v.object({
   }),
   step: v.number(),
   wakesPerStep: v.optional(v.boolean()),
+  // How many open deals a first sync wrote before everything else, and how many of their companies (writeFirstDeals).
+  first: v.optional(v.object({ accounts: v.number(), deals: v.number() })),
 });
 type SyncState = Infer<typeof syncStateValidator>;
 type SyncLane = SyncState["lanes"][number];
+
+const NO_TOTALS = { owners: 0, accounts: 0, accountsCreated: 0, contacts: 0, contactsCreated: 0, createdDeals: 0, updatedDeals: 0, skippedDeals: 0 };
 
 // One step reads and writes until this, then hands its cursors to the next. It leaves room inside the 10-minute action
 // limit for a first page that arrives late, after HubSpot retries (each lane writes one page per step regardless).
@@ -555,6 +559,8 @@ const OBJECTS_PUBLISH_MS = 3_000;
 // Pages an object reads ahead of its writes, as people and deals wait for companies (a page is 100-200 records),
 // shared among its id ranges.
 const PREFETCH_PAGES = 20;
+// Pages of open deals (100 each, with their companies) a first sync writes before everything else.
+const FIRST_DEAL_PAGES = 5;
 // Pages each id range of an object writes at once.
 const SLICE_PAGE_WRITES = 2;
 
@@ -567,6 +573,7 @@ const SLICE_PAGE_WRITES = 2;
  *   cursors to the next (syncStep), so a large portal never meets Convex's 10-minute action limit.
  * - Pages are written as they arrive, the next page read while one writes; people and deals run side by side once
  *   companies are in, and name their company by HubSpot id, resolved as they are written.
+ * - A workspace's first sync writes its open deals and their companies before the rest (writeFirstDeals).
  * - Unchanged rows write nothing (lib/syncUnchanged.ts).
  *
  * The connector owns HubSpot REST and field mapping; this owns the Convex boundary. Deals the org cannot own yet (an
@@ -590,6 +597,7 @@ async function syncAllForOrg(
   });
 
   const progress = syncRunProgressEmitter(ctx, syncRunId);
+  let firstDeals: FirstDeals | undefined;
   try {
     progress.note("planning the sync");
     const integration = await ctx.runQuery(internal.hubspot.getIntegration, { orgId });
@@ -616,6 +624,8 @@ async function syncAllForOrg(
     // Until this sync succeeds, the next one reads everything: records this one creates before it fails would read as
     // unchanged to an incremental sync, which would never count them.
     await ctx.runMutation(internal.hubspot.markSyncOpen, { orgId, at: until });
+    // Read while the rest is planned. Once a sync has read everything, the deals and their companies are here already.
+    if (plan.mode === "full" && baseline.firstSync) firstDeals = readFirstDeals(connector);
     progress.stage(CRM_SYNC_STAGES[0], 0, CRM_SYNC_STAGES.length); // owners
     const owners = (await connector.fetchUsers())
       .filter((user) => user.crmId && user.email)
@@ -648,12 +658,14 @@ async function syncAllForOrg(
         ...(totals[i] !== undefined ? { total: totals[i] } : {}),
         ...(plan.mode === "full" ? { slices: planSlices(bounds[i] ?? []) } : {}),
       })),
-      totals: { owners: owners.length, accounts: 0, accountsCreated: 0, contacts: 0, contactsCreated: 0, createdDeals: 0, updatedDeals: 0, skippedDeals: 0 },
+      totals: { ...NO_TOTALS, owners: owners.length },
       step: 0,
     };
-    return { ...await runSyncSteps(ctx, state, connector, progress), runId: syncRunId };
+    return { ...await runSyncSteps(ctx, state, connector, progress, firstDeals), runId: syncRunId };
   } catch (error) {
     return failSync(ctx, syncRunId, orgId, error);
+  } finally {
+    firstDeals?.stop();
   }
 }
 
@@ -673,7 +685,7 @@ export const syncStep = internalAction({
   },
 });
 
-async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritableConnector, progress: ProgressEmitter): Promise<SyncCounts> {
+async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritableConnector, progress: ProgressEmitter, firstDeals?: FirstDeals): Promise<SyncCounts> {
   const deadline = Date.now() + STEP_MS;
   const ownerMap: Record<string, Id<"users">> = Object.fromEntries(state.owners.map((o) => [o.crmOwnerId, o.userId]));
   // All lanes share the ledger heads. Only writes on disjoint shards can run together.
@@ -705,7 +717,7 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
     return ctx.runMutation(internal.integrations.updateRunObjects, {
       syncRunId: state.syncRunId,
       objects: state.lanes.map((l) => ({
-        object: l.object, done: l.read, finished: l.done, updatedAt: now,
+        object: l.object, done: shownDone(state, l), finished: l.done, updatedAt: now,
         ...(l.total !== undefined ? { total: l.total } : {}), ...(l.perSecond !== undefined ? { perSecond: l.perSecond } : {}),
       })),
     }).then((live: boolean) => {
@@ -718,10 +730,12 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
     if (!lane) return;
     if (lane.object !== shown) progress.stage(CRM_SYNC_STAGES[STAGE_INDEX[lane.object]], STAGE_INDEX[lane.object], CRM_SYNC_STAGES.length);
     shown = lane.object;
-    progress.items(lane.read, lane.total);
+    progress.items(shownDone(state, lane), lane.total);
   };
   // Published on a timer as well as on each page, so a stop lands while every lane waits on a slow page.
   const ticker = setInterval(() => void publishObjects(), OBJECTS_PUBLISH_MS);
+  // The lanes read ahead meanwhile and write once these are in.
+  const first = firstDeals ? writeFirstDeals(ctx, state, firstDeals, ownerMap, writeSlot, () => { show(); void publishObjects(true); }, run) : Promise.resolve(true);
   try {
     while (Date.now() < deadline && state.lanes.some((lane) => !lane.done)) {
       await stopIfEnded(ctx, state.syncRunId);
@@ -729,7 +743,7 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
       // Every object reads at once, but people and deals name their company by HubSpot id, resolved as they are
       // written: they read ahead while companies write, and write once companies are all in.
       const accounts = state.lanes.find((lane) => lane.object === "accounts")!;
-      const accountsRun = accounts.done ? Promise.resolve() : runSyncLane(ctx, state, accounts, connector, ownerMap, writeSlot, deadline, show, Promise.resolve(true), run);
+      const accountsRun = accounts.done ? Promise.resolve() : runSyncLane(ctx, state, accounts, connector, ownerMap, writeSlot, deadline, show, first, run);
       const companiesIn = accountsRun.then(() => accounts.done);
       const settled = await Promise.allSettled([
         accountsRun,
@@ -741,6 +755,9 @@ async function runSyncSteps(ctx: any, state: SyncState, connector: HubspotWritab
     }
   } finally {
     clearInterval(ticker);
+    // A stop found before the lanes waited on them: no write outlives the step.
+    run.ended = true;
+    await first;
     await wakes.finish();
   }
   await publishObjects(true);
@@ -869,6 +886,59 @@ async function runSyncLane(
   }
 }
 
+type FirstDeals = PrefetchedPages<HubspotOpenDealPage>;
+
+/** The first pages of the portal's open deals, soonest close date first as the Opportunities page lists them. */
+function readFirstDeals(connector: HubspotWritableConnector): FirstDeals {
+  let pages = 0;
+  return prefetchPages(null, async (after) => {
+    const page = await connector.readOpenDeals(after);
+    return ++pages < FIRST_DEAL_PAGES ? page : { ...page, next: null };
+  }, { max: FIRST_DEAL_PAGES, until: Date.now() + STEP_MS });
+}
+
+/** The records of a lane to say are in: those it read, or while they are fewer, those written first. */
+const shownDone = (state: SyncState, lane: SyncLane) => Math.max(lane.read, (lane.object !== "contacts" && state.first?.[lane.object]) || 0);
+
+/**
+ * A new workspace sees its open deals with their companies while the rest of the portal is still coming in. They are
+ * written as every record is, found by HubSpot id. The lanes read them again with everything else: one that has not
+ * changed since is not written twice (changedRows), and one that has is. Their stages are named, then only the record
+ * service is told of them: the ledger's other readers and the mirror's drain wait for the sync's own wakes
+ * (lib/heldWakes.ts). It never fails the sync, whose lanes write whatever it did not.
+ */
+async function writeFirstDeals(ctx: any, state: SyncState, pages: FirstDeals, ownerMap: Record<string, Id<"users">>, writeSlot: WriteSlot, publish: () => void, run: { ended: boolean }): Promise<true> {
+  const { orgId, totals } = state;
+  const written = { accounts: new Set<string>(), deals: new Set<string>() };
+  const put = async (object: "accounts" | "deals", rows: Array<CanonicalAccount | CanonicalDeal>) => {
+    // The lanes count every record. They meet a deal made here as one that was there, so it moves to the created now.
+    const part: SyncState = { ...state, totals: { ...NO_TOTALS } };
+    try {
+      await writeSyncPage(ctx, part, object, rows.filter((r) => !written[object].has(r.id)), ownerMap, writeSlot);
+    } finally {
+      totals.createdDeals += part.totals.createdDeals;
+      totals.updatedDeals -= part.totals.createdDeals;
+    }
+    for (const r of rows) written[object].add(r.id);
+    state.first = { accounts: written.accounts.size, deals: written.deals.size };
+  };
+  try {
+    for (let page = await pages.next(); page && !run.ended; page = await pages.next()) {
+      await put("accounts", page.companies);
+      // A deal whose company HubSpot did not return is its lane's to write.
+      await put("deals", page.deals.filter((d) => !d.accountId || written.accounts.has(d.accountId)));
+      // Reads HubSpot only when the page brought a stage without a name.
+      await ctx.runAction(internal.hubspotImportActions.nameStages, { orgId, listed: true }).catch(() => undefined);
+      await ctx.runAction(internal.ledgerFeed.nudge, { orgId }).catch(() => undefined);
+      publish();
+    }
+  } catch (error) {
+    if (!(error instanceof SyncRunEnded)) console.warn(`hubspot sync: could not write every open deal first: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    pages.stop();
+  }
+  return true;
+}
 
 /** Run an upsert once no earlier one holds any of `shards` (none named: any shard, so every earlier one). */
 type WriteSlot = <T>(task: () => Promise<T>, shards?: readonly number[]) => Promise<T>;

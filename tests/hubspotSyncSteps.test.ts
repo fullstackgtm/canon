@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHubspotConnector, type HubspotSyncObject, type HubspotSyncPage } from "../engine/src/connectors/hubspot.ts";
+import { createHubspotConnector, type HubspotOpenDealPage, type HubspotSyncObject, type HubspotSyncPage } from "../engine/src/connectors/hubspot.ts";
 import { fakeHubspotFetch, scaledPortal, touchRecords } from "../engine/src/sync/hubspotImport/testing/fakeHubspot.ts";
 import { FULL_SYNC_EVERY_MS, MODIFIED_OVERLAP_MS, mappingsKey, planHubspotSync } from "../convex/lib/hubspotSyncPlan.ts";
 import { sameValue, syncFingerprint, unchangedRow } from "../convex/lib/syncUnchanged.ts";
 import { prefetchPages, writeInOrder } from "../convex/lib/pagePrefetch.ts";
+import { loadConvex } from "./convexHandlers.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -61,6 +62,75 @@ test("page by page, a full read holds the same records as the snapshot", async (
   assert.deepEqual(await all("contacts"), snapshot.contacts);
   assert.deepEqual(await all("deals"), snapshot.deals);
   assert.equal(await connector.countRecords("contacts"), snapshot.contacts.length);
+  // Open deals read as the lists hold them, so a sync that reads both writes each record once.
+  const open: { deals: unknown[]; companies: unknown[] } = { deals: [], companies: [] };
+  let after: string | null = null;
+  do {
+    const page: HubspotOpenDealPage = await connector.readOpenDeals(after);
+    open.deals.push(...page.deals);
+    open.companies.push(...page.companies);
+    after = page.next;
+  } while (after);
+  const byId = (rows: readonly unknown[]) => [...rows as Array<{ id: string }>].sort((a, b) => Number(a.id) - Number(b.id));
+  const deals = snapshot.deals.filter((d) => !d.isClosed), named = new Set(deals.map((d) => d.accountId));
+  assert.deepEqual(byId(open.deals), byId(deals));
+  assert.deepEqual([...new Set(byId(open.companies).map((c) => c.id))], byId(snapshot.accounts.filter((c) => named.has(c.id))).map((c) => c.id));
+});
+
+test("a first sync writes its open deals and their companies first, and ends with every record as HubSpot has it last", async () => {
+  for (const turn of ["none", "HubSpot stops answering midway", "a deal moves to another company"]) {
+    const fails = turn.startsWith("HubSpot");
+    const portal = scaledPortal(300);
+    portal.objects.contacts = [];
+    // The fake's batch read returns this one company's history unasked, so it would read as changed.
+    delete portal.objects.companies.find((c) => c.id === "2001")!.propertiesWithHistory;
+    const answer = fakeHubspotFetch(portal);
+    const early = (init: RequestInit | undefined) => /"IN"/.test(String(init?.body));
+    const hubspot = async (url: string, init?: RequestInit) => {
+      // Read among the open deals with its first company, moved by the time all deals are listed.
+      if (turn.startsWith("a deal") && /\/objects\/deals\?/.test(url)) portal.associations["deals/companies"].find((x) => x.from === "300001")!.to = "100005";
+      return fails && early(init) && /"after"/.test(String(init?.body)) ? new Response("{}", { status: 400 }) : answer(url, init);
+    };
+    const actions = loadConvex(["hubspotActions.ts"], {
+      "lib/tokenHelpers.ts": (real) => ({ ...real, decryptFromStorage: async () => "t" }),
+      "lib/hubspotFixture.ts": (real) => ({ ...real, fixtureFetch: () => hubspot }),
+    }, { setInterval, clearInterval })["hubspotActions.ts"];
+    type Row = { crmId: string; accountCrmId?: string; isClosed?: boolean };
+    const writes: Row[] = [], kept = new Map<string, Row>();
+    let counts: any;
+    const same = (row: Row) => JSON.stringify(kept.get(row.crmId)) === JSON.stringify(row);
+    const unchanged = (rows: Row[]) => ({ unchanged: rows.filter(same).map((r) => r.crmId), stamp: [] });
+    const written = (rows: Row[]) => {
+      const created = rows.filter((r) => !kept.has(r.crmId)).length;
+      for (const row of rows) kept.set(row.crmId, row);
+      writes.push(...rows);
+      return { synced: rows.length, created, updated: rows.length - created, skipped: 0, skippedNames: [], unprocessed: [] };
+    };
+    const answers: Record<string, (a: any) => unknown> = {
+      "integrations.startSyncRun": () => "run", "integrations.syncRunLive": () => true, "integrations.updateRunObjects": () => true,
+      "integrations.finishSyncRun": (a) => (counts = a.counts),
+      "hubspot.getIntegration": () => ({ isActive: true, displayName: "HubSpot" }),
+      "hubspot.syncBaseline": () => ({ cursors: null, counts: null, connectedAt: 1, firstSync: true }),
+      "hubspot.upsertOwners": () => ({ ownerMap: {} }),
+      "hubspot.unchangedAccounts": (a) => unchanged(a.accounts), "hubspot.unchangedDeals": (a) => unchanged(a.deals),
+      "hubspot.prepareAccounts": () => [], "hubspot.prepareDeals": () => [],
+      "hubspot.upsertAccounts": (a) => written(a.accounts),
+      "hubspot.upsertDeals": (a) => written(a.deals),
+      "hubspot.dealTotalsPage": () => ({ totals: {}, gone: [], cursor: null }),
+    };
+    const run = async (ref: unknown, args: unknown) => answers[String(ref).replace("internal.", "")]?.(args) ?? null;
+    await actions.syncAllInternal.handler({ runQuery: run, runMutation: run, runAction: run, scheduler: { runAfter: async () => "job", cancel: async () => {} } }, { orgId: "org" });
+    const first = fails ? 100 : 153;
+    const deals = writes.slice(0, first * 2).filter((w) => w.isClosed !== undefined);
+    assert.equal(deals.length, first);
+    assert.ok(deals.every((w) => !w.isClosed));
+    const at = new Map(writes.map((w, i) => [w.crmId, i]).reverse() as Array<[string, number]>);
+    assert.ok(writes.every((w, i) => !w.accountCrmId || at.get(w.accountCrmId)! < i), "a deal is written after its company");
+    const moved = turn.startsWith("a deal") ? 1 : 0;
+    assert.deepEqual([writes.length, kept.size], [612 + moved, 612]);
+    assert.equal(kept.get("300001")!.accountCrmId, moved ? "100005" : "100001");
+    assert.deepEqual([counts.accounts, counts.deals, counts.createdDeals], [306, 306, 306]);
+  }
 });
 
 test("an incremental read pages by id through the records modified in its window, with their companies", async () => {

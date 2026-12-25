@@ -2527,11 +2527,6 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; exten
       {
         "component": "fieldGrid",
         "title": "Record details & history",
-        "when": {
-          "notStage": [
-            "in"
-          ]
-        },
         "collapsed": true
       },
       {

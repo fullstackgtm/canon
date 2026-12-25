@@ -170,6 +170,13 @@ function headerKey(object: MoveObject, header: string): string | null {
   return REFERENCE.test(rest) ? `${prefix}${rest}` : null;
 }
 
+/** Whether a column is a detail of another kind of record, which that record's own file brings. */
+export const isAnothers = (object: MoveObject, header: string) => headerKey(object, header) === null;
+
+/** A column's name without its own record's prefix: "Region" for a company file's "Organization - Region". */
+export const plainHeader = (object: MoveObject, header: string) =>
+  OWN_PREFIX[object].includes(PREFIX.exec(header.trim())?.[1].toLowerCase() ?? "") ? header.trim().replace(PREFIX, "") : header;
+
 /** Fields that take every column that names them: a second phone is one more phone. */
 const MANY: Readonly<Record<string, string>> = { email: "additionalEmails", phone: "additionalPhones", additionalEmails: "additionalEmails", additionalPhones: "additionalPhones" };
 

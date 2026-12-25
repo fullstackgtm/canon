@@ -691,18 +691,19 @@ const UNNAMED_RETRIES = 5;
 /**
  * Name the deal stages that show a raw HubSpot id. A sync registers a stage by the id its deals hold, so this runs
  * after each sync and import: first from the pipelines HubSpot lists, then one by one for a stage in none of them (an
- * archived pipeline's), found through a deal in it. Reads HubSpot only when a stage needs a name.
+ * archived pipeline's), found through a deal in it. Reads HubSpot only when a stage needs a name. `listed` stops at
+ * the pipelines HubSpot lists: one request, for a sync still running.
  */
 export const nameStages = internalAction({
-  args: { orgId: v.id("organizations") },
-  handler: async (ctx, { orgId }): Promise<null> => {
+  args: { orgId: v.id("organizations"), listed: v.optional(v.boolean()) },
+  handler: async (ctx, { orgId, listed }): Promise<null> => {
     const raw = await ctx.runQuery(internal.hubspotImport.unnamedStages, { orgId });
     if (!raw.any) return null;
     const { client } = await importClient(ctx, orgId);
     const names = new Map((await client.dealPipelines()).flatMap((p) => p.stages.map((s) => [String(s.id), s as HsStage | null] as const)));
     const unlisted = (ids: string[]) => ids.filter((id) => !names.has(id));
-    const retries = unlisted(raw.unnamed).map((id) => ({ id, at: Math.random() })).sort((a, b) => a.at - b.at).slice(0, UNNAMED_RETRIES);
-    for (const id of [...unlisted(raw.lookUp).slice(0, STAGE_LOOKUPS), ...retries.map((r) => r.id)]) {
+    const retries = listed ? [] : unlisted(raw.unnamed).map((id) => ({ id, at: Math.random() })).sort((a, b) => a.at - b.at).slice(0, UNNAMED_RETRIES);
+    for (const id of [...(listed ? [] : unlisted(raw.lookUp).slice(0, STAGE_LOOKUPS)), ...retries.map((r) => r.id)]) {
       const pipeline = await client.dealPipelineOf(id);
       names.set(id, pipeline ? await client.dealStage(pipeline, id) : null);
     }

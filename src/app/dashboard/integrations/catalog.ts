@@ -93,7 +93,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         name: "Claude",
         mark: "CL",
         summary: "Run supported actions on your Claude plan",
-        description: "Connect your Claude plan for Ask Canon, Challenge my ICP and deal drafts. Canon uses Claude Code when you start an action on your account.",
+        description: "Connect your Claude plan and press a button to have it suggest who you sell to, read company websites, draft emails and answers, brief you and answer questions. Canon runs Claude Code on your account only when you press. Work that runs by itself needs a ChatGPT plan: agents, signals, AI fields and suggestions from your messages.",
         href: "/dashboard/integrations/claude",
       },
     ],

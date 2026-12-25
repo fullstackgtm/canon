@@ -1,3 +1,4 @@
+import { ConvexError } from "convex/values";
 import type { ActionCtx } from "../_generated/server";
 import { integrationEnabled } from "./integrationsAvailable.ts";
 
@@ -102,3 +103,30 @@ export async function resolveClaudeLlm(
     },
   };
 }
+
+/**
+ * The plan one click runs on: the caller's Claude plan when the page says so (`useClaude`, from useClickPlan in
+ * src/lib/use-click-plan.ts), else their ChatGPT plan. Never the other one instead: the button named the plan. Only for
+ * an action a person starts and waits for, since resolveClaudeLlm answers nobody but the signed-in owner.
+ */
+export function clickLlm(ctx: ActionCtx, userId: Id<"users">, useClaude: true | undefined): Promise<LlmCallOptions | null> {
+  return useClaude ? resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId }) : resolveLlm(ctx, userId);
+}
+
+/** clickLlm, or an error that says what connecting a plan is for: "read company websites". */
+export async function requireClickLlm(ctx: ActionCtx, userId: Id<"users">, useClaude: true | undefined, to: string): Promise<LlmCallOptions> {
+  const llm = await clickLlm(ctx, userId, useClaude);
+  if (!llm) throw new ConvexError(`Connect your ${useClaude ? "Claude" : integrationEnabled("claude") ? "ChatGPT or Claude" : "ChatGPT"} plan in Integrations to ${to}.`);
+  return llm;
+}
+
+/** The plan as a person knows it. */
+export const planName = (llm: Pick<LlmCallOptions, "provider">) => (llm.provider === "claude-code" ? "Claude" : "ChatGPT");
+
+/** The Claude runner's own words for what went wrong (engine/src/llm.ts), such as a plan to check or a token to reconnect. Convex hides a plain error's text from the page. */
+export function claudeProblem(error: unknown): ConvexError<string> | null {
+  const said = error instanceof Error && !(error instanceof ConvexError) && /\bClaude Code\b/.test(error.message);
+  return said ? new ConvexError(error.message) : null;
+}
+/** A problem the next call would meet too, unlike one answer that came late or malformed. */
+export const claudeStopped = (error: unknown) => (/busy|could not complete|could not reach/i.test(error instanceof Error ? error.message : "") ? claudeProblem(error) : null);

@@ -5555,6 +5555,8 @@ export default defineSchema({
     picklistOptions: v.optional(v.record(v.string(), v.array(objectValidators.picklistOption))),
     // A standard object's own name in the org (People called Contacts).
     labels: v.optional(objectValidators.objectLabels),
+    // The CSV headers an import made fields from (csvNewFields.ts), at most one per custom field.
+    csvHeaders: v.optional(v.array(v.object({ header: v.string(), fieldId: v.string() }))),
     updatedAt: v.number(),
   }).index("by_orgId_apiName", ["orgId", "apiName"]),
 
@@ -6717,6 +6719,8 @@ export default defineSchema({
     scheduledId: v.optional(v.id("_scheduled_functions")),
     startedAt: v.number(),
     membersAdded: v.number(),
+    // The ids of the custom fields it made from the file's own columns. An undo leaves them.
+    fieldsMade: v.optional(v.array(v.string())),
     // Records by object. A record the run created and then changed counts once, as created.
     created: v.record(v.string(), v.number()),
     changed: v.record(v.string(), v.number()),

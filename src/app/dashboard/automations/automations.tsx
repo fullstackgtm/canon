@@ -234,7 +234,7 @@ function AskCanon({ standIn }: { standIn: boolean }) {
       </div>
       {!standIn && !onPlan ? (
         <p className="text-sm text-muted-foreground" data-testid="automation-ask-no-plan">
-          Ask Canon writes rules on your own ChatGPT plan, and you haven&apos;t connected one. <Link className="text-primary underline" href="/dashboard/integrations">Connect ChatGPT in Integrations</Link>, then ask here.
+          Ask Canon writes rules on your own ChatGPT plan, and you haven&apos;t connected one. <Link className="text-primary underline" href="/dashboard/integrations">Connect ChatGPT in Integrations</Link>, then ask here. Without it, you can still build a rule yourself on this page, and your rules keep running.
         </p>
       ) : (
         <>

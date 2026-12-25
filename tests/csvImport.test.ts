@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { autoMap, classify, classifyDeals, cleanCell, columnsFor, companyCells, dayFirstColumn, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { knownHeaders, planNewFields, typeOf } from "../convex/lib/objects/csvNewFields.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
 
@@ -237,4 +238,42 @@ test("a sheet with a row per contact and no website is one company, one person e
   const outcomes = classifyDeals(deals, new Map(), linked, pipelines, true, deal, people, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
   assert.deepEqual(outcomes.map((o) => (o.kind === "create" ? [o.values.amount, o.values.closeDate, o.members?.map((m) => m.contactId)] : o.kind)),
     ["skip", "skip", [6_000_000, "2026-12-15", ["con_ana", "con_bo"]]]);
+});
+
+test("a column Canon has no field for is proposed as the type every value reads as, and a code stays text", () => {
+  const typed = (header: string, ...cells: string[]) => typeOf(header, new Map(cells.map((c) => [c, 1]))).type;
+  assert.equal(typed("Zip", "02139", "94105"), "text");
+  assert.equal(typed("Account ID", "10442", "10443"), "text");
+  assert.equal(typed("Number of locations", "4", "46315"), "number");
+  assert.equal(typed("Renewal date", "46315", "2027-03-01"), "date");
+  assert.equal(typed("Visits", "46315", "46316"), "number");
+  assert.equal(typed("Renewal date", "2027-03-01", "TBD"), "text");
+  assert.equal(typed("Plan fee", "$450", "2,100"), "currency");
+  assert.equal(typed("Reference", "Yes", "no"), "checkbox");
+  assert.deepEqual(typeOf("Source", new Map([["Webinar", 3], ["webinar", 1], ["Referral", 2]])).type, "picklist");
+  assert.equal(typed("City", "Boston", "Lyon", "Quito"), "text");
+  assert.equal(typed("Blank"), null);
+});
+
+test("columns that share a header each find their own field, and a new field takes no other file's", () => {
+  const field = (id: string, label: string) => ({ fieldId: id as never, apiName: id, label, type: "text" as const });
+  // The second column's field was made first: only later rows filled the first.
+  const ext = { registryVersion: 2, customFields: [field("custom.b", "Billing"), field("custom.a", "Supplier")], csvHeaders: [{ header: "sourceid#2", fieldId: "custom.b" }, { header: "sourceid", fieldId: "custom.a" }] };
+  const file = [["Name", "Source ID", "Source-ID"], ["Acme", "1", "2"]];
+  assert.deepEqual(autoMap("account", resolveObjectDef(STANDARD_OBJECTS.account, ext), file[0], knownHeaders(ext)), ["name", "custom.a", "custom.b"]);
+  assert.throws(() => planNewFields("account", ext, [{ column: 1, label: "Supplier", type: "text" }], [["Name", "Vendor"], ["Acme", "1"]], ["name", null], new Set()), /already a field named Supplier/);
+});
+
+test("a lone currency sign clears nothing, and a list made from a column takes the column's own cells", () => {
+  const ext = { registryVersion: 1, customFields: [{ fieldId: "custom.arr" as never, apiName: "custom.arr", label: "ARR", type: "currency" as const }] };
+  const rows = [["Name", "Revenue", "ARR", "Plan"], ["Acme", "$", "$", "Big  Co"], ["Globex", "5", "7", "'+Growth"]];
+  const made = planNewFields("account", ext, [{ column: 3, label: "Plan", type: "picklist" }], rows, ["name", "annualRevenue", "custom.arr", null], new Set());
+  const [first, second] = readRows("account", made.def, made.mapping, rows);
+  assert.deepEqual(first.kind === "read" && Object.keys(first.values), ["name", "custom.plan"]);
+  assert.equal(second.kind, "read");
+});
+
+test("headers with no Latin letters are told apart", () => {
+  const def = resolveObjectDef(STANDARD_OBJECTS.account, { registryVersion: 1, customFields: [{ fieldId: "custom.f_field" as never, apiName: "custom.f_field", label: "\u0413\u043e\u0440\u043e\u0434", type: "text" }] });
+  assert.deepEqual(autoMap("account", def, ["Name", "\u0422\u0430\u0440\u0438\u0444", "\u0433\u043e\u0440\u043e\u0434", ""]), ["name", null, "custom.f_field", null]);
 });

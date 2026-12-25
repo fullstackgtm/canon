@@ -27,6 +27,7 @@ import { ContactResearchMenu } from "@/components/research/research-menu";
 import { AiFieldDialog } from "@/components/research/ai-field-dialog";
 import { storedContactColumn, contactTableRows, contactQuickTestIds, type ContactTableControls } from "@/lib/contact-table";
 import { BulkRevealDialog } from "./bulk-reveal-dialog";
+import { AllFieldsLink } from "@/components/records/list-links";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { PhoneLink } from "@/components/records/fields";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
@@ -340,7 +341,7 @@ function ContactsView() {
     ]} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search contacts", value: state.q, onChange: (q) => setState({ q }) },
-        actions: <ArchivedLink object="contact" />,
+        actions: <><AllFieldsLink object="contact" /><ArchivedLink object="contact" /></>,
         clearFilters,
         filters: [
           { key: "sort", label: "Sort", ariaLabel: "Sort contacts", value: controls.sort, onChange: (sort) => setState({ sort }),

@@ -78,6 +78,24 @@ test("activity shows the latest failed sync for this workspace and clears it aft
   assert.equal(recovered[0].status, "completed");
 });
 
+test("a running sync is the first only for a CRM that no sync has read in full since it was connected", async () => {
+  const now = Date.now();
+  const running = (provider: string) => ({ _id: `${provider}-run`, orgId: "org", provider, status: "in_progress", startedAt: now });
+  const db = memoryDb({
+    integrations: ["hubspot", "salesforce", "granola"].map((provider) => ({ _id: provider, orgId: "org", provider, connectedAt: now - 1000 })),
+    integrationSyncRuns: [
+      ...["hubspot", "salesforce", "granola"].map(running),
+      { _id: "before", orgId: "org", provider: "hubspot", status: "success", startedAt: now - 5000 },
+      { _id: "failed", orgId: "org", provider: "hubspot", status: "error", startedAt: now - 500 },
+    ],
+  });
+  const first = async () => (await background.handler({ db, user: { orgId: "org", role: "admin" } }, {})).flatMap((e: { firstSync?: string }) => e.firstSync ?? []).sort();
+  assert.deepEqual([...await first()], ["hubspot", "salesforce"]);
+  await db.insert("integrationSyncRuns", { orgId: "org", provider: "hubspot", status: "partial", startedAt: now - 400 });
+  await db.patch("salesforce", { syncCursors: { fullSyncAt: now } });
+  assert.deepEqual([...await first()], []);
+});
+
 test("the tray, run history and a module's run read keep an import's row values from members who can't run that import", async () => {
   const at = Date.now() - 1000;
   const job = { orgId: "org", kind: "contact_sweep", title: "Import", status: "failed", href: "/dashboard/records/contact", startedAt: at, updatedAt: at,

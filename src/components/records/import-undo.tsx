@@ -173,6 +173,7 @@ function UndoDialog({ jobId, only, onClose }: { jobId: JobId; only: boolean; onC
             )}
             {numbers.partly > 0 && <p>{numbers.partly === numbers.keep ? (numbers.keep === 1 ? "It still gets" : "They still get") : `${n(numbers.partly)} of them still ${numbers.partly === 1 ? "gets" : "get"}`} back the values nothing changed since.</p>}
             {numbers.membersAdded > 0 && <p>{n(numbers.membersAdded)} team {numbers.membersAdded === 1 ? "member" : "members"} the import added will stay.</p>}
+            {numbers.fieldsMade.length > 0 && <p>The {numbers.fieldsMade.length === 1 ? "field" : "fields"} it added ({numbers.fieldsMade.join(", ")}) will stay, so a corrected file can fill {numbers.fieldsMade.length === 1 ? "it" : "them"}. An admin can archive {numbers.fieldsMade.length === 1 ? "it" : "them"} under Customization, Data model.</p>}
             {numbers.crm.length > 0 && <p className="text-xs text-muted-foreground">This changes nothing in {new Intl.ListFormat("en-US").format(numbers.crm)}.</p>}
           </div>
         )}

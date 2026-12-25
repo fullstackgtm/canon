@@ -15,6 +15,11 @@ async function isClaudeServiceIdentity(ctx: QueryCtx | MutationCtx) {
   return Boolean(await agentClientOf(ctx));
 }
 
+/** The member's own Claude plan is connected, and it is they who ask: their agent's requests never count it. */
+export async function claudeConnected(ctx: QueryCtx, userId: Id<"users">) {
+  return integrationEnabled("claude") && !(await isClaudeServiceIdentity(ctx)) && (await rowFor(ctx, userId))?.status === "connected";
+}
+
 export const status = query({
   args: {},
   handler: async (ctx) => {

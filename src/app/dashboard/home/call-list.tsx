@@ -11,6 +11,7 @@ import { LoadingRows } from "@/components/dashboard";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { IntegrationGate } from "@/components/integration-gate";
+import { useClickPlan } from "@/lib/use-click-plan";
 import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
@@ -171,7 +172,7 @@ function NobodyToCall({ from }: { from: NonNullable<Calls["startFrom"]> }) {
 
 function Row({ row, place, today, noHistory, stage, onCalendar }: { row: CallRow; place: number; today: string; noHistory: boolean; stage: string | null; onCalendar: (open: boolean) => void }) {
   const session = useViewerSession();
-  const plan = useQuery(api.chatgptAuth.status);
+  const { plan } = useClickPlan();
   const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
   const due = row.task?.dueDate;
   const late = row.closeDate && row.closeDate < today;
@@ -214,7 +215,7 @@ function Row({ row, place, today, noHistory, stage, onCalendar }: { row: CallRow
             {row.phone.of === "company" && <span className="text-xs text-muted-foreground">company number</span>}
           </span>
         ) : <span className="text-xs text-muted-foreground">{row.reason === "blocked" ? "On your do-not-call list" : "No phone number"}</span>}
-        {plan?.status === "connected" && <IntegrationGate feature="chatgpt">
+        {plan && <IntegrationGate feature="chatgpt">
           <button type="button" aria-label={`Brief me on ${row.title}, number ${place}`} className="view-action shrink-0"
             onClick={() => openRecordBrief(session, { object: row.object, id: row.id, title: row.title })}>Brief me</button>
         </IntegrationGate>}

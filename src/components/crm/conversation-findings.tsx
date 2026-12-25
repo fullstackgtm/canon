@@ -51,7 +51,7 @@ export function FindingsText({ findings: f, review = true, children }: { finding
       {held > 0 && <p className="text-muted-foreground">{plural(held, "deal needs", "deals need")} an admin or manager to create {held === 1 ? "it" : "them"}.</p>}
       {!f.connected && (
         <p>
-          Suggestions need your ChatGPT plan.{" "}
+          Suggestions need your ChatGPT plan, because Canon looks for them in the background. Without it, your messages still show on people&apos;s pages.{" "}
           {f.conversations > 0 && `Canon has read ${many(f.conversations)} and looks through them once you connect it. `}
           {!children && <Link href="/dashboard/integrations/chatgpt" className="text-primary underline-offset-2 hover:underline">Connect ChatGPT</Link>}
         </p>

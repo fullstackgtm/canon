@@ -18,6 +18,7 @@ import { canImportDeals, importPermissions, requireImportAccess } from "./lib/cs
 import { importOf } from "./lib/csvImportJob";
 import { RANKS } from "./lib/importReceipts";
 import { groupOfReceipts, HAS_ACTIVITY, HAS_PEOPLE, keepFailed, knownRecordId, NOT_LISTED, outlook, type Outlook, undoGroup, undoRunning, undoStores, type Outcome, type Wait } from "./lib/importUndo";
+import { objectRow } from "./lib/objects/orgDefs";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
 import type { RecordClient } from "./lib/recordClient";
 import { accessFor } from "./permissions";
@@ -221,9 +222,11 @@ export const records = query({
 
 // ───────────────────────────── The numbers first ─────────────────────────────
 
+type Scope = { orgId: OrgId; runIds: Id<"csvImportRuns">[]; membersAdded: number; fieldsMade: string[]; crm: string[] };
+
 export const scope = internalQuery({
   args: { jobId: v.id("backgroundJobs"), only: v.boolean() },
-  handler: async (ctx, a): Promise<{ orgId: OrgId; runIds: Id<"csvImportRuns">[]; membersAdded: number; crm: string[] }> => {
+  handler: async (ctx, a): Promise<Scope> => {
     const user = await requireUser(ctx);
     const { runs } = await scopeOf(ctx, user, a.jobId, a.only);
     const crm = [];
@@ -231,7 +234,13 @@ export const scope = internalQuery({
       const row = await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", user.orgId).eq("provider", provider)).first();
       if (row?.isActive) crm.push(name);
     }
-    return { orgId: user.orgId, runIds: runs.map((r) => r._id), membersAdded: runs.reduce((n, r) => n + r.membersAdded, 0), crm };
+    // The fields the imports made and nobody archived since, by name.
+    const fieldsMade = [];
+    for (const run of runs) {
+      const row = run.fieldsMade?.length ? await objectRow(ctx, user.orgId, run.object) : null;
+      fieldsMade.push(...(row?.customFields ?? []).filter((f) => f.archivedAt === undefined && run.fieldsMade!.includes(f.fieldId)).map((f) => f.label));
+    }
+    return { orgId: user.orgId, runIds: runs.map((r) => r._id), fieldsMade, membersAdded: runs.reduce((n, r) => n + r.membersAdded, 0), crm };
   },
 });
 
@@ -341,10 +350,10 @@ export const preview = action({
     archive: v.record(v.string(), v.number()), restore: v.record(v.string(), v.number()), keep: v.number(),
     /** Of the kept records, those that get back the values nothing changed since. */
     partly: v.number(),
-    reasons: v.array(v.object({ reason: v.string(), count: v.number() })), membersAdded: v.number(), crm: v.array(v.string()),
+    reasons: v.array(v.object({ reason: v.string(), count: v.number() })), membersAdded: v.number(), fieldsMade: v.array(v.string()), crm: v.array(v.string()),
   }),
   handler: async (ctx, a) => {
-    const s: { orgId: OrgId; runIds: Id<"csvImportRuns">[]; membersAdded: number; crm: string[] } = await ctx.runQuery(internal.importUndo.scope, { jobId: a.jobId, only: a.only === true });
+    const s: Scope = await ctx.runQuery(internal.importUndo.scope, { jobId: a.jobId, only: a.only === true });
     const client = clientFor(ctx);
     const rows = new Map<string, Row & { rank: number }>();
     for (const runId of s.runIds) for (const state of ["active", "kept"] as const) {
@@ -390,7 +399,7 @@ export const preview = action({
       for (const reason of kept) why.set(reason, (why.get(reason) ?? 0) + 1);
     }
     const reasons = [...why].map(([reason, count]) => ({ reason, count })).sort((x, y) => y.count - x.count);
-    return { archive, restore, keep: reasons.reduce((n, r) => n + r.count, 0), partly, reasons, membersAdded: s.membersAdded, crm: s.crm };
+    return { archive, restore, keep: reasons.reduce((n, r) => n + r.count, 0), partly, reasons, membersAdded: s.membersAdded, fieldsMade: s.fieldsMade, crm: s.crm };
   },
 });
 

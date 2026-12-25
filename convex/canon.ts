@@ -283,6 +283,13 @@ function stageOptions(def: ResolvedObjectDef) {
   return stage && "options" in stage ? stage.options : [];
 }
 
+/**
+ * HubSpot says a deal's stage by its id (`contractsent`), in a sync and in the history an import brings
+ * (hubspotImport.ts writeHistory). Another pipeline can have a stage labelled "Contract Sent", so its ids match
+ * stages by value only, never by label.
+ */
+const saysStageId = (source: DealSource) => source.kind === "hubspot" || (source.kind === "csv" && source.actorId === "hubspot");
+
 /** Write explicit values of a deal through its ledger stream (see lib/canon/dealLedger.ts writeDeal). */
 export async function saveDealValues(
   ctx: MutationCtx,
@@ -294,7 +301,8 @@ export async function saveDealValues(
   const entityId = await dealEntity(ctx, deal, source);
   // A stage a CRM names in its own words ("Closed Won") is the stage Canon already has ("closed_won"), not a second column.
   if (typeof values.stage === "string") {
-    const known = matchPicklistOption(stageOptions(resolveObjectDef(STANDARD_OBJECTS.deal, (await readDealDef(ctx, deal.orgId)).ext)), values.stage);
+    const options = stageOptions(resolveObjectDef(STANDARD_OBJECTS.deal, (await readDealDef(ctx, deal.orgId)).ext));
+    const known = matchPicklistOption(saysStageId(source) ? options.map((o) => ({ ...o, label: o.value })) : options, values.stage);
     if (known) values = { ...values, stage: known };
   }
   const before = "stage" in values ? await projectedStage(ctx, deal.orgId, entityId) : null;

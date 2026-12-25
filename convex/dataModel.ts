@@ -34,7 +34,7 @@ async function readExt(ctx: QueryCtx, orgId: Id<"organizations">, object: string
 }
 
 /** The slugs of the org's AI fields: each answers into its own `custom.<slug>` field, which the AI fields page manages. They are companies' and people's; a custom object's `custom.name` is never one. */
-async function aiSlugs(ctx: QueryCtx, orgId: Id<"organizations">, object?: string): Promise<Set<string>> {
+export async function researchFieldSlugs(ctx: QueryCtx, orgId: Id<"organizations">, object?: string): Promise<Set<string>> {
   if (object !== undefined && isCustomObjectName(object)) return new Set();
   const agents = await ctx.db.query("researchAgents").withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId)).take(AI_FIELDS_MAX);
   return new Set(agents.map((a) => a.slug));
@@ -64,7 +64,7 @@ async function change(
   requireModeled(object, ext);
   let next: OrgObjectExtension;
   try {
-    next = run(ext, await aiSlugs(ctx, user.orgId, object));
+    next = run(ext, await researchFieldSlugs(ctx, user.orgId, object));
   } catch (e) {
     if (e instanceof RegistryError) throw new ConvexError(e.message);
     throw e;
@@ -177,7 +177,7 @@ export const fields = query({
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const { ext } = await readExt(ctx, user.orgId, args.object);
-    const ai = await aiSlugs(ctx, user.orgId, args.object);
+    const ai = await researchFieldSlugs(ctx, user.orgId, args.object);
     const def = (MODELED_OBJECTS as readonly string[]).includes(args.object) || ext?.object ? resolveOrgObject(args.object, ext) : null;
     if (!def) return null;
     const customIds = new Set((ext?.customFields ?? []).map((f) => f.fieldId as string));

@@ -37,6 +37,7 @@ import { GroupedRows, type RowContext } from "./grouped-list";
 import { AiCell, useContactAiFields, useContactAnswers } from "@/components/research/ai-cell";
 import { ContactAudienceActions } from "./audience-actions";
 import { CsvImport } from "./csv-import";
+import { columnsWith } from "./list-links";
 import { CustomCsvImport } from "./custom-csv-import";
 import { ExportView } from "./list-export";
 import { useObjectList, type ListedObject, type Save } from "./use-object-list";
@@ -68,6 +69,11 @@ function defaultSpec(desc: ObjectDescription): Spec {
   // Converted leads leave the default view; the Open, Converted and All switch changes that.
   return { filter: desc.apiName === "lead" ? [OPEN_LEADS] : [], columns: [...fields.map((f) => f.apiName), "updatedAt"], layout: "table" };
 }
+
+const openingSpec = (desc: ObjectDescription, columns: string): Spec => {
+  const spec = defaultSpec(desc);
+  return columns ? { ...spec, columns: columnsWith(columns, desc.fields, spec.columns) } : spec;
+};
 
 const OPEN_LEADS: ViewFilter = { field: "convertedAt", op: "empty" };
 const CONVERTED_LEADS: ViewFilter = { field: "convertedAt", op: "notEmpty" };
@@ -214,7 +220,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const team = useQuery(api.users.list) as TeamMember[] | undefined;
   const views = useQuery(api.savedViews.list, { object });
   const session = useViewerSession();
-  const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "", new: "" });
+  const [url, setUrl] = useUrlState({ view: "", bin: "", layout: "", pipeline: "", audience: "", filter: "", returnTo: "", month: "", new: "", columns: "" });
   const org = useQuery(api.shell.organization);
   const zone = calendarZone(org?.timezone);
   const search = useSearchParams();
@@ -270,7 +276,7 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   const inspection = useRecordInspection();
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
   const bin = url.bin === "1";
-  const [spec, setSpec] = useState<Spec>(() => defaultSpec(desc));
+  const [spec, setSpec] = useState<Spec>(() => openingSpec(desc, url.columns));
   const [dirty, setDirty] = useState(false);
   // Counts specs loaded from outside the filter bar, so its typed drafts reset then and only then.
   const [specLoads, setSpecLoads] = useState(0);
@@ -296,11 +302,11 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
   useEffect(() => {
     if ((object === "contact" && url.audience) || context.kind === "filter") return;
     if (activeView) setSpec(activeView.spec as Spec);
-    else if (!url.view) setSpec({ ...defaultSpec(desc), ...(url.layout === "board" || url.layout === "calendar" ? { layout: url.layout } : {}) });
+    else if (!url.view) setSpec({ ...openingSpec(desc, url.columns), ...(url.layout === "board" || url.layout === "calendar" ? { layout: url.layout } : {}) });
     setSpecLoads((n) => n + 1);
     setDirty(false);
     setSelected(new Set());
-  }, [activeView, url.view, url.audience, url.layout, context.kind, desc, object]);
+  }, [activeView, url.view, url.audience, url.layout, url.columns, context.kind, desc, object]);
 
   // Editing an audience (?audience=<id>, from Audiences): its filter loads into the list, and the audience buttons save it back.
   const audience = useQuery(api.audiences.byId, object === "contact" && url.audience ? { audienceId: url.audience as Id<"audiences"> } : "skip") ?? null;

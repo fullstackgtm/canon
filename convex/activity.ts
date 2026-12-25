@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { query } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
+import { crmReadInFull } from "./lib/crmReadInFull";
 import { importReader } from "./lib/csvImportAccess";
 import { accessFor, dealVisible } from "./permissions";
 import { artifactItem, auditItem, cliRunItem, crmSyncHref, healthItem, jobEntry, jobItem, jobShownTo, researchDetail, researchItem, syncItem, type JobPhase, type RunItem } from "./lib/runs";
@@ -91,12 +92,14 @@ export type BackgroundActivityEntry = {
   completedAt?: number;
   href: string;
   phases?: JobPhase[];
+  /** On a running CRM sync: this CRM's records have not all been read since it was connected, so what the workspace counts is not final. */
+  firstSync?: "hubspot" | "salesforce";
 };
 
 /**
  * Everything the background activity tray shows: background jobs (contact
  * sweeps, ...), live and latest CRM syncs, live CLI runs, and research: AI field runs and
- * deals' account and people research. Read budget: 12 + 50 + 20 + 3 × 6 (+ their fields and deals).
+ * deals' account and people research. Read budget: 12 + 50 + 20 + 3 per running CRM sync + 3 × 6 (+ their fields and deals).
  */
 export const background = query({
   args: {},
@@ -137,9 +140,12 @@ export const background = query({
       }
       if (!fresh(sync.startedAt, sync.progress)) continue;
       const p = sync.progress;
+      const crm = sync.provider === "hubspot" || sync.provider === "salesforce" ? sync.provider : null;
+      const connection = crm && await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", user.orgId).eq("provider", crm)).first();
+      const first = crm && connection && !(await crmReadInFull(ctx.db, connection)) ? crm : undefined;
       entries.push({
         id: sync._id, kind: "crm_sync", title: `${sync.provider} sync`, status: "processing", startedAt: sync.startedAt,
-        href: crmSyncHref(sync.provider),
+        href: crmSyncHref(sync.provider), ...(first ? { firstSync: first } : {}),
         detail: p ? [p.stage, p.itemsTotal ? `${(p.itemsDone ?? 0).toLocaleString("en-US")} of ${p.itemsTotal.toLocaleString("en-US")}` : undefined].filter(Boolean).join(" · ") : undefined,
       });
     }

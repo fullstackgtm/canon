@@ -500,7 +500,7 @@ shows: canEdit
 LinkedIn, email, calls and meetings with the people on this deal, newest
 first: in (←), out (→) or both (↔).
 
-### Record details & history {section=fieldGrid when="stage != in" collapsed=true}
+### Record details & history {section=fieldGrid collapsed=true}
 
 The deal's own fields, its timeline, history and related records, folded.
 

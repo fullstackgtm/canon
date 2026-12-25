@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery } from "convex/react";
-import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
+import { useAction, useMutation, useQuery } from "convex/react";
+import { ConnectPlan, ConnectPlanLink, usePlanNames } from "@/components/connect-plan";
+import { useClickPlan } from "@/lib/use-click-plan";
 import { Loader2, Target } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -73,13 +74,17 @@ function DescribeIcp({ start, submit, onSaved, onCancel }: { start?: IcpSpec; su
 
 /**
  * "Who do you sell to?": shown where a workspace with no ICP would otherwise see an empty page. It starts a suggestion
- * from the workspace's domain on its own (once per domain), and saves it only when accepted. Someone with no company
+ * from the workspace's domain on its own (once per domain), or when pressed if it would run on a Claude plan, and saves
+ * it only when accepted. Someone with no company
  * website gives one here, or describes their market. Either way the saved ICP opens the search for who fits it.
  */
 export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: Id<"icps">) => void; className?: string }) {
   const state = useQuery(api.icpSuggestions.current);
   const list = useQuery(api.icps.list);
   const request = useMutation(api.icpSuggestions.request);
+  const suggestWithClaude = useAction(api.icpActions.suggestWithClaude);
+  const plan = useClickPlan();
+  const planNames = usePlanNames();
   const accept = useMutation(api.icpSuggestions.accept);
   const dismiss = useMutation(api.icpSuggestions.dismiss);
   const importResearch = useMutation(api.icps.importFromResearch);
@@ -91,7 +96,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const [requestError, setRequestError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const asked = useRef("");
-  // ChatGPT had to be connected first, so a failure from before then is asked again.
+  // A plan had to be connected first, so a failure from before then is asked again.
   const [waited, setWaited] = useState(false);
   // A lost derivation never updates its row, so re-check its age on a timer rather than wait for the query.
   useEffect(() => {
@@ -104,11 +109,12 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const domain = state?.domain?.domain ?? null;
   const stale = suggestion?.status === "running" && now - suggestion.updatedAt > STALE_RUNNING_MS;
   const unasked = !suggestion || suggestion.domain !== domain || suggestion.status === "accepted";
-  // A suggestion asked for without a model fails and spends one of the day's, so ChatGPT is connected first.
-  const connectFirst = Boolean(state?.needsChatgpt && domain && !research && (unasked || suggestion?.status === "failed"));
-  const shouldAsk = Boolean(state && state.canEdit && !state.hasIcps && !research && domain && !connectFirst && (unasked || (waited && suggestion?.status === "failed")));
+  // A suggestion asked for without a model fails and spends one of the day's, so a plan is connected first. Claude does it only when pressed.
+  const onClaude = plan.useClaude;
+  const needsPress = Boolean(state?.needsChatgpt && domain && !research && (unasked || suggestion?.status === "failed"));
+  const shouldAsk = Boolean(state && state.canEdit && !state.hasIcps && !research && domain && !needsPress && (unasked || (waited && suggestion?.status === "failed")));
 
-  if (connectFirst && !waited) setWaited(true);
+  if (needsPress && !waited) setWaited(true);
   useEffect(() => {
     if (!shouldAsk || !domain || asked.current === domain) return;
     asked.current = domain;
@@ -159,37 +165,46 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => {
         event.preventDefault();
         setRequestError("");
-        void run(() => request({ domain: website }));
+        void run(() => onClaude ? suggestWithClaude({ domain: website }) : request({ domain: website }));
       }}>
         <label className="grid min-w-0 flex-1 basis-56 gap-1 text-sm">Your company&apos;s website
           <input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="acme.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
         </label>
-        <button type="submit" className={cn(primary, "py-2")} disabled={busy || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
+        <button type="submit" className={cn(primary, "py-2")} disabled={busy || plan.loading || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
       </form>
-      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website and suggests your ideal customer. Nothing is saved until you accept it.</p>
-    </>);
-  }
-
-  if (connectFirst) {
-    return frame(<>
-      <p className="mt-2 text-sm">Canon reads {domain} with your ChatGPT plan to suggest who you sell to. Connect it here and the suggestion starts by itself.</p>
-      <div className="mt-3"><ChatgptConnect /></div>
+      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website{onClaude && " with your Claude plan"} and suggests your ideal customer. Nothing is saved until you accept it.</p>
     </>);
   }
 
   const retry = () => {
     setBusy(true);
     setRequestError("");
-    request({ retry: true }).catch((cause) => setRequestError(getErrorMessage(cause))).finally(() => setBusy(false));
+    (onClaude ? suggestWithClaude({}) : request({ retry: true })).catch((cause) => setRequestError(getErrorMessage(cause))).finally(() => setBusy(false));
   };
+
+  if (needsPress && plan.loading) return frame(null);
+  if (needsPress && !onClaude) {
+    return frame(<>
+      <p className="mt-2 text-sm">Canon reads {domain} with your {planNames} to suggest who you sell to. Connect {plan.offersClaude ? "one" : "it"} here{plan.offersClaude ? ": with ChatGPT the suggestion starts by itself, with Claude when you press the button." : " and the suggestion starts by itself."}</p>
+      <div className="mt-3"><ConnectPlan /></div>
+    </>);
+  }
+  const again = onClaude ? "Try again with Claude" : "Try again";
 
   if (requestError || stale) {
     return frame(<>
       <p className="mt-2 text-sm text-destructive" role="alert">{requestError || `Reading ${domain} is taking far longer than it should.`}</p>
       <div className="mt-3 flex gap-2">
-        <button type="button" className={btn} disabled={busy} onClick={retry}>Try again</button>
+        <button type="button" className={btn} disabled={busy} onClick={retry}>{again}</button>
         <Link className={btn} href="/dashboard/settings">Change domain</Link>
       </div>
+    </>);
+  }
+
+  if (needsPress && unasked) {
+    return frame(<>
+      <p className="mt-2 text-sm">Canon can read {domain} with your Claude plan and suggest who you sell to. Nothing is saved until you accept it.</p>
+      <div className="mt-3"><button type="button" className={primary} disabled={busy} onClick={retry}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest with Claude</button></div>
     </>);
   }
 
@@ -203,7 +218,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     return frame(<>
       <p className="mt-2 text-sm text-destructive" role="alert">{suggestion.error}</p>
       <div className="mt-3 flex gap-2">
-        <button type="button" className={btn} disabled={busy} onClick={retry}>Try again</button>
+        <button type="button" className={btn} disabled={busy} onClick={retry}>{again}</button>
         <Link className={btn} href="/dashboard/settings">Change domain</Link>
       </div>
     </>);
@@ -212,7 +227,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   if (suggestion.status === "dismissed") {
     return frame(<div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
       You dismissed the ICP suggested from {suggestion.domain}.
-      <button type="button" className={btn} disabled={busy} onClick={retry}>Suggest again</button>
+      {state.needsChatgpt && !onClaude ? !plan.loading && <span><ConnectPlanLink /> to have one suggested again.</span>
+        : <button type="button" className={btn} disabled={busy} onClick={retry}>Suggest again{onClaude && " with Claude"}</button>}
     </div>);
   }
 

@@ -172,6 +172,8 @@ export type OrgObjectExtension = {
   picklistOptions?: Readonly<Record<string, readonly PicklistOption[]>>;
   /** A standard object's own name in this org (People called Contacts); a custom object's names are in `object`. */
   labels?: ObjectLabels;
+  /** The CSV headers whose columns made these fields (csvNewFields.ts), so the same file finds them after a rename. */
+  csvHeaders?: readonly { header: string; fieldId: string }[];
 };
 
 export type ObjectLabels = { label: string; pluralLabel: string };
@@ -760,6 +762,9 @@ const isEmpty = (raw: unknown) => raw === null || raw === undefined || (typeof r
 const DECIMAL = /^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
 const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d))?$/;
+
+/** Whether a value reads as the field's type. */
+export const readsAs = (field: FieldDef, raw: unknown): boolean => parseValue(field, raw).ok;
 
 function parseValue(field: FieldDef, raw: unknown): Parsed {
   const listy = field.type === "multipicklist" || isMultiValueType(field.type);

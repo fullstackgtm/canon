@@ -4,7 +4,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { applyCsvStages, chooseCsvFile } from "./csv-operations";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
@@ -19,6 +19,8 @@ import { isArchivedDealWarning, type ValueMap } from "../../../convex/lib/object
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
+import { columnKey, fieldTypeName, MadeFieldLinks, useMadeColumns, NewFieldEditor, newColumns, proposed, UnknownColumns, type KeptColumn, type KeptColumns, type MadeFields } from "./csv-new-fields";
+import { customColumnsHref } from "./list-links";
 import { announceRecordsSaved } from "./record-context";
 import { LeftBehind } from "./csv-left-behind";
 import { ImportResult } from "./import-undo";
@@ -28,7 +30,7 @@ const n = (x: number) => x.toLocaleString("en-US");
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
 /** What a preview was asked for, and so what its import runs with. */
-type Request = Omit<FunctionArgs<typeof api.csvImports.preview>, "storageId" | "mapping" | "valueMap" | "stageMap"> & { mapping: (string | null)[]; valueMap: { field: string; from: string; to: string }[] };
+type Request = Omit<FunctionArgs<typeof api.csvImports.preview>, "storageId" | "mapping" | "valueMap" | "stageMap" | "newFields"> & { mapping: (string | null)[]; valueMap: { field: string; from: string; to: string }[]; newFields: { column: number; label: string; type: KeptColumn["type"] }[] };
 
 const MATCH_RULES: Record<string, string> = {
   account: "Companies match by domain.",
@@ -58,6 +60,8 @@ const sampleHref = (object: string) => `data:text/csv;charset=utf-8,${encodeURIC
 const STEPS = ["Upload", "Match columns", "Review", "Import"] as const;
 /** The review step's choice that adds an unknown stage to the pipeline rather than mapping it to one. */
 const ADD_STAGE = "__add_stage__";
+/** A Field choice that keeps the column as a new field on a record: `new:account`. */
+const NEW_FIELD = "new:";
 /** The choice that leaves a value out: a blank field, or no deal for a stage. */
 const LEAVE_OUT = "__leave_out__";
 const choiceKey = (field: string, value: string) => `${field}\u0000${value.toLowerCase()}`;
@@ -93,10 +97,18 @@ type DialogProps = { object: string; label: string; kind?: string; start?: CsvSt
  */
 export function CsvImportDialog({ object, label, start, ...rest }: DialogProps) {
   const [now, setNow] = useState<{ object: string; label: string; start?: CsvStart; done: string[] }>({ object, label, start, done: [] });
-  return <CsvImportOf key={now.object} {...rest} {...now} onGo={(next) => setNow({ ...next, done: next.imported ? [...now.done, now.object] : now.done })} />;
+  // A column is asked about once: what it was kept as, and that it was passed over, hold for every import of the file.
+  const [kept, setKept] = useState<KeptColumns>({});
+  const [made, setMade] = useState<MadeFields>([]);
+  return <CsvImportOf key={now.object} {...rest} {...now} kept={kept} onKeep={setKept} made={made} onMade={(next) => setMade((cur) => [...cur.filter((m) => m.object !== next.object), next])}
+    onGo={(next) => setNow({ ...next, done: next.imported ? [...now.done, now.object] : now.done })} />;
 }
 
-function CsvImportOf({ object, label, kind, start, move, done: imported, onStarted, onClose, onGo }: DialogProps & {
+function CsvImportOf({ object, label, kind, start, move, done: imported, kept: keptColumns, onKeep, made, onMade, onStarted, onClose, onGo }: DialogProps & {
+  kept: KeptColumns;
+  onKeep: (next: KeptColumns) => void;
+  made: MadeFields;
+  onMade: (next: MadeFields[number]) => void;
   /** The objects this file has already brought in. */
   done: string[];
   onGo: (next: { object: string; label: string; start: CsvStart; imported: boolean }) => void;
@@ -116,6 +128,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
   // The first values of each column, read from the file here, so a mapping can be checked against what it holds.
   const [samples, setSamples] = useState<string[][]>([]);
   const [mapping, setMapping] = useState<(string | null)[]>([]);
+  // The fields there were when the file was read: a review's own list also holds the ones the import would make.
+  const [fields, setFields] = useState<Preview["fields"]>([]);
   // A corrected copy of the file keeps the choices made for the columns it still has.
   const kept = useRef<Map<string, string | null>>(new Map());
   const [createCompanies, setCreateCompanies] = useState(start?.review === true);
@@ -148,17 +162,38 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
   };
   const missing = (REQUIRED[object] ?? []).filter((f) => !has(f) && !(object === "deal" && f === "name" && has("company")) && !(f === "fullName" && (has("firstName") || has("lastName")))).map((f) => result?.fields.find((x) => x.apiName === f)?.label ?? f);
   // The first rows as the mapping reads them: one column per mapped field.
-  const mapped = mapping.flatMap((m, i) => (m ? [{ i, label: result?.fields.find((f) => f.apiName === m)?.label ?? m }] : []));
+  const newFields = newColumns(keptColumns, result?.header ?? [], mapping, object);
+  const mapped = mapping.flatMap((m, i) => {
+    const label = m ? fields.find((f) => f.apiName === m)?.label ?? m : newFields.find((f) => f.column === i)?.label;
+    return label ? [{ i, label }] : [];
+  });
   const isActivity = object === "activity";
   const companyMapped = !isActivity && (has("company") || has("companies"));
   // What else the file holds: imports to run before this one, and the one to go on to.
   const also = (result?.also ?? []).filter((o) => !imported.includes(o.object));
   const before = also.filter((o) => ORDER.indexOf(o.object) < ORDER.indexOf(object))[0];
   const after = also.filter((o) => ORDER.indexOf(o.object) > ORDER.indexOf(object))[0];
+  // The records a column can be kept on: this import's, and those the file goes on to.
+  const homes = [object, ...also.filter((o) => ORDER.indexOf(o.object) > ORDER.indexOf(object)).map((o) => o.object)];
+  const keptOf = (i: number) => (result ? keptColumns[columnKey(result.header, i)] : undefined);
+  const keep = (columns: Array<[number, KeptColumn | null]>) => {
+    if (!result) return;
+    const next = { ...keptColumns };
+    for (const [i, k] of columns) {
+      if (k) next[columnKey(result.header, i)] = k;
+      else delete next[columnKey(result.header, i)];
+    }
+    onKeep(next);
+    // What a kept column's values were matched to was for the type it had.
+    setValueMap((map) => map.filter((m) => !result.kept.includes(m.field)));
+  };
+  const unknown = imported.length ? [] : (result?.columns ?? []).filter((c) => c.unknown && mapping[c.column] === null && !keptOf(c.column));
+  const unnamed = newFields.some((f) => !f.label.trim());
+  const keptFor = (o: string) => (result?.columns ?? []).filter((c) => mapping[c.column] === null && (keptOf(c.column)?.object ?? (c.unknown ? c.object : null)) === o).map((c) => c.column);
   const columnNames = (columns: readonly number[]) => columns.map((i) => result?.header[i] || `Column ${i + 1}`).join(", ");
 
   const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, restoreArchived, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}), ...(move ? { source: move.source } : {}), ...(cents ? { cents } : {}) };
-  const request: Request = { ...options, mapping, valueMap: [...valueMap] };
+  const request: Request = { ...options, mapping, valueMap: [...valueMap], newFields };
   const [reviewed, setReviewed] = useState<Request | null>(null);
   const stale = JSON.stringify(request) !== JSON.stringify(reviewed);
   function failed(cause: unknown): undefined {
@@ -174,7 +209,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
     setPicked(chosen);
     setSamples(samples);
     setFile(file);
-    showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap] });
+    setFields(preview.fields);
+    showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap], newFields: [] });
     const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
     setMapping(preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i])));
     setStep(next);
@@ -285,6 +321,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
   };
   const problems = result ? result.problems.filter((p) => !(unknownOwners === "add" && p.kind === "warn" && ownerWarning(p.message)) && !p.unmapped && !(move && /^No active member is /.test(p.message))) : [];
   const done = job?.status === "completed";
+  const madeHere = useMadeColumns(made.find((m) => m.object === object));
   /** A file of companies alone leaves nobody to write to: the next step is their people. */
   const toBuyers = done && object === "account" && !after;
   const pct = job?.total ? Math.min(100, Math.round(((job.done ?? 0) / job.total) * 100)) : null;
@@ -325,13 +362,15 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
 
         {at === 2 && before && (
           <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-muted/50 px-3 py-2 text-xs">
-            <p className="min-w-0 flex-1">This file also lists {plural(before.object)} ({columnNames(before.columns)}). Bring them in first, so these {label} link to them.</p>
+            <p className="min-w-0 flex-1">This file also lists {plural(before.object)} ({columnNames([...new Set([...before.columns, ...keptFor(before.object)])])}). Bring them in first, so these {label} link to them.</p>
             <button type="button" className={btn} disabled={busy} onClick={() => go(before.object)}>Start with {plural(before.object)}</button>
           </div>
         )}
 
         {at === 2 && result && (
           <>
+            <UnknownColumns names={unknown.map((c) => result.header[c.column] || `Column ${c.column + 1}`)} mayCreate={!!permissions?.canCreateFields} admins={permissions?.fieldAdmins ?? []}
+              disabled={busy} onKeep={() => keep(unknown.map((c) => [c.column, proposed(c, object, homes)]))} />
             <table className="w-full text-xs">
               <thead className="text-left text-xs font-medium text-muted-foreground">
                 <tr><th className="py-1">Column</th><th className="hidden py-1 sm:table-cell">First values</th><th className="py-1">Field</th></tr>
@@ -339,7 +378,18 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
               <tbody>
                 {result.header.map((h, i) => {
                   const values = samples.map((r) => r[i] ?? "").filter(Boolean).join(" · ") || "Empty";
-                  return <tr key={i} className="border-t border-border">
+                  const proposal = result.columns.find((c) => c.column === i);
+                  const kept = mapping[i] === null ? keptOf(i) : undefined;
+                  // A column with no values has nothing to keep, and one an earlier import of this file brought in is settled.
+                  const mayKeep = permissions?.canCreateFields && proposal?.type && !(kept && imported.includes(kept.object));
+                  const choose = (v: string) => {
+                    const on = v.startsWith(NEW_FIELD) ? v.slice(NEW_FIELD.length) : null;
+                    setMapping((cur) => cur.map((m, j) => (j === i ? (on ? null : v || null) : m)));
+                    const p = proposal && on ? proposed(proposal, on, [on]) : null;
+                    // Moving a field to another record keeps the name and type already chosen for it.
+                    if (!kept || on !== kept.object) keep([[i, p && kept ? { ...kept, object: p.object } : p]]);
+                  };
+                  return <Fragment key={i}><tr className="border-t border-border">
                     <td className="py-1 pr-2">
                       {h || `Column ${i + 1}`}
                       <span className="block max-w-36 truncate font-mono text-muted-foreground sm:hidden">{values}</span>
@@ -349,12 +399,15 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                       <SelectField
                         className="max-w-full"
                         aria-label={`Field for ${h}`}
-                        value={mapping[i] ?? ""}
-                        onValueChange={(v) => setMapping((cur) => cur.map((m, j) => (j === i ? v || null : m)))}
-                        options={[{ value: "", label: "Skip" }, ...result.fields.map((f) => ({ value: f.apiName, label: f.label }))]}
+                        value={mapping[i] ?? (kept && mayKeep ? `${NEW_FIELD}${kept.object}` : "")}
+                        onValueChange={choose}
+                        options={[{ value: "", label: "Skip" }, ...(mayKeep ? homes.map((o) => ({ value: `${NEW_FIELD}${o}`, label: homes.length > 1 ? `New field on ${plural(o)}` : "New field" })) : []), ...fields.map((f) => ({ value: f.apiName, label: f.label }))]}
                       />
                     </td>
-                  </tr>;
+                  </tr>
+                  {kept && mayKeep && proposal && (
+                    <tr><td colSpan={3}><NewFieldEditor header={h || `Column ${i + 1}`} kept={kept} proposal={proposal} where={kept.object === object ? null : plural(kept.object)} onChange={(next) => keep([[i, next]])} /></td></tr>
+                  )}</Fragment>;
                 })}
               </tbody>
             </table>
@@ -392,7 +445,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                 </table>
               </div>
             )}
-            <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />
+            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />
             {companyMapped && (
               <label className="flex items-center gap-2 text-xs">
                 <input type="checkbox" checked={createCompanies} onChange={(e) => setCreateCompanies(e.target.checked)} />
@@ -449,14 +502,17 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
               const column = result.fields.find((f) => f.apiName === field);
               const values = result.unknownValues.filter((u) => u.field === field);
               const pick = (value: string, to: string) => setChoices((c) => ({ ...c, [choiceKey(field, value)]: to }));
-              const targets = (isStage ? stageOptions : optionsOf(field)).map((o) => ({ value: o.value, label: `Map to ${o.label}` }));
+              const options = isStage ? stageOptions : optionsOf(field);
+              // A new or custom field that is no list: its misfits can only be left blank.
+              const typed = !isStage && !options.length;
+              const targets = options.map((o) => ({ value: o.value, label: `Map to ${o.label}` }));
               const leave = { value: LEAVE_OUT, label: isStage || (move && field === "type") ? "Don't import these rows" : `Leave ${column?.label ?? field} blank` };
               const canAdd = isStage && permissions?.canEditPipeline;
               const picked = new Set(values.map((u) => choices[choiceKey(field, u.value)] ?? ""));
               return (
                 <div key={field} className="space-y-2 border border-border p-3 text-xs">
-                  <p className="font-medium">{isStage ? "Stages your pipeline doesn't have" : `${column?.label ?? field} values Canon doesn't have`}</p>
-                  <p className="text-muted-foreground">Rows with these can&apos;t import yet. Choose what each one becomes{canAdd ? `, or add it to ${target?.name ?? "your pipeline"}` : ""}.</p>
+                  <p className="font-medium">{isStage ? "Stages your pipeline doesn't have" : typed ? `${column?.label ?? field} values that don't fit the field` : `${column?.label ?? field} values Canon doesn't have`}</p>
+                  <p className="text-muted-foreground">Rows with these can&apos;t import yet. {typed ? "Leave them blank, or go back and keep the column as text" : "Choose what each one becomes"}{canAdd ? `, or add it to ${target?.name ?? "your pipeline"}` : ""}.</p>
                   {values.length > 1 && (
                     <div className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
                       <span className="min-w-28 flex-1">All {n(values.length)} at once</span>
@@ -515,6 +571,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                 Create the companies Canon doesn&apos;t have
               </button>
             )}
+            {newFields.length > 0 && <p className="break-words text-xs">New fields on {plural(object)}: {newFields.map((f) => `${f.label} (${fieldTypeName(f.type)})`).join(", ")}. Canon adds each with the first row that fills it.</p>}
             {mapping.includes("owner") && (
               <div className="space-y-1 text-xs">
                 {!isActivity && <p>Owner matches on {n(result.owners.matched)} rows.</p>}
@@ -544,7 +601,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                 ))}
               </ul>
             )}
-            <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />
+            <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />
           </div>
         )}
 
@@ -593,11 +650,12 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                 {job.nextPage !== null && <p className="mt-1">These are the first {n(job.failures.length)}.</p>}
               </div>
             ))}
+            {done && <MadeFieldLinks made={made} plural={plural} onOpen={close} />}
             {jobId && job && job.status !== "pending" && job.status !== "processing" && <ImportResult jobId={jobId} />}
-            {done && result && <LeftOut result={result} mapping={mapping} imported={imported} plural={plural} />}
+            {done && result && <LeftOut result={result} mapping={mapping} kept={keptColumns} object={object} imported={imported} plural={plural} />}
             {toBuyers && <p>{search.mayRun ? "Next: the people to contact at these companies. Canon can look for them, and you choose who to add."
               : search.on ? `Next: the people to contact at these companies. ${WHO_CAN_SEARCH}` : "Next: add the people you know at these companies, by hand or from a file."}</p>}
-            {done && after && <p>Next in this file: {plural(after.object)} ({columnNames(after.columns)}).</p>}
+            {done && after && <p>Next in this file: {plural(after.object)} ({columnNames([...new Set([...after.columns, ...keptFor(after.object)])])}).</p>}
           </div>
         )}
 
@@ -611,6 +669,9 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
               {toBuyers && (search.mayRun || (!search.on && search.mayAdd)) && (
                 <button type="button" onClick={() => { close(); router.push(FIND_BUYERS_HREF); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>{search.mayRun ? "Find their buyers" : "Add their people"}</button>
               )}
+              {done && !after && !toBuyers && madeHere.length > 0 && (
+                <button type="button" onClick={() => { close(); router.push(customColumnsHref(object, madeHere.map((c) => c.apiName))); }} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>See {madeHere.length === 1 ? "it" : "them"} in {plural(object)}</button>
+              )}
               {done && after && (
                 <button type="button" onClick={() => go(after.object)} className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}>Next: {plural(after.object)}</button>
               )}
@@ -621,7 +682,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
               {at === 2 && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || unnamed}
                   className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
                   onClick={() => void review()}
                 >
@@ -646,6 +707,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
                     }), (started) => {
                       setBusy(false);
                       setJobId(started.jobId);
+                      if (result.kept.length) onMade({ object, columns: result.kept.map((apiName) => ({ apiName, label: result.fields.find((f) => f.apiName === apiName)?.label ?? apiName })) });
                       onStarted?.();
                     }, failed);
                   }}
@@ -662,8 +724,11 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, onStart
 }
 
 /** The file's columns this import does not take: those another import of the same file does, and those none will. */
-function LeftOut({ result, mapping, imported, plural }: { result: Preview; mapping: readonly (string | null)[]; imported: readonly string[]; plural: (object: string) => string }) {
-  const left = result.header.flatMap((h, i) => (mapping[i] === null && h ? [{ h, by: result.also.find((o) => o.columns.includes(i))?.object }] : []));
+function LeftOut({ result, mapping, kept, object, imported, plural }: { result: Preview; mapping: readonly (string | null)[]; kept: KeptColumns; object: string; imported: readonly string[]; plural: (object: string) => string }) {
+  const left = result.header.flatMap((h, i) => {
+    const on = kept[columnKey(result.header, i)]?.object;
+    return mapping[i] === null && h && on !== object ? [{ h, by: on ?? result.also.find((o) => o.columns.includes(i))?.object }] : [];
+  });
   if (!left.length) return null;
   const named = (by: string | undefined) => left.filter((c) => c.by === by).map((c) => c.h).join(", ");
   return (

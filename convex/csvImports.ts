@@ -48,19 +48,23 @@ import {
   rowCompanyCells, type CompanyInstruction, type CompanyLink, type CompanyMatch, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
+import { companyColumnOf, knownHeaders, planNewFields, proposeColumns, type ColumnProposal, type NewColumn, type PlannedField } from "./lib/objects/csvNewFields";
+import { isCustomField } from "./lib/objects/listSpec";
+import { newColumnArg, openNewFields, plannedFieldArg } from "./lib/csvNewFieldStore";
+import { researchFieldSlugs } from "./dataModel";
 import {
   ACTIVITY, autoMapRecord, classifyRecords, isActivityObject, isRecordObject, readRecordRows, recordColumns, recordKeys,
   parseDateCell, type Column, type DealRef, type RecordDefs, type RecordOutcome, type RecordRead,
 } from "./lib/objects/csvRecords";
 import {
-  addressesOf, annotate, autoMapMove, MOVE_COLUMNS, MOVE_VALUES, moveProvider, readMove, rowIds, settleAddresses,
+  addressesOf, annotate, autoMapMove, isAnothers, plainHeader, MOVE_COLUMNS, MOVE_VALUES, moveProvider, readMove, rowIds, settleAddresses,
   type Claims, type Holder, type Moved, type MoveObject, type References,
 } from "./lib/objects/csvMove";
 import { ACTIVITY_OBJECTS, targetObjectOf } from "./lib/activities";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, edgeShowing } from "./lib/objects/associations";
 import { save, type SaveCommand, type SaveContext } from "./lib/objects/write";
 import type { RegisterListRow } from "./lib/objects/listSpec";
-import { allValuesOf, resolveObjectDef, STANDARD_OBJECTS, type DealRole, type OrgObjectExtension, type ResolvedObjectDef, type StandardObjectName } from "./lib/objects/registry";
+import { allValuesOf, RegistryError, resolveObjectDef, STANDARD_OBJECTS, type DealRole, type OrgObjectExtension, type ResolvedObjectDef, type StandardObjectName } from "./lib/objects/registry";
 import { fieldValue, fromStored, toStored } from "./lib/objects/validators";
 import type { RecordClient } from "./lib/recordClient";
 
@@ -100,13 +104,14 @@ const mappingArg = v.array(v.union(v.string(), v.null()));
 const importScope = v.object({ orgId: v.id("organizations"), userId: v.id("users") });
 type ImportScope = typeof importScope.type;
 
-async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?: ImportScope) {
+async function requireImporter(ctx: QueryCtx, object: string | undefined, scope?: ImportScope, newFields = false) {
   if (!scope) {
     const user = await requireUser(ctx);
     scope = { orgId: user.orgId, userId: user._id };
   }
   const { actor, access } = await requireImportAccess(ctx, scope);
   if (object === "deal" && !canImportDeals(actor, access)) throw new ConvexError(refusal("deals.write"));
+  if (newFields && !can(actor, "dataModel.edit")) throw new ConvexError(refusal("dataModel.edit"));
   return { actor, access };
 }
 
@@ -117,8 +122,8 @@ export const permissions = query({
 
 type ImportRights = { access: Access; ownership: readonly OwnershipOverride[] };
 
-async function importRights(ctx: QueryCtx, object: string, scope?: ImportScope): Promise<ImportScope & ImportRights> {
-  const { actor, access } = await requireImporter(ctx, object, scope);
+async function importRights(ctx: QueryCtx, object: string, scope?: ImportScope, newFields = false): Promise<ImportScope & ImportRights> {
+  const { actor, access } = await requireImporter(ctx, object, scope, newFields);
   const ownership = object === "contact" || object === "account" || object === "deal" ? await importOwnership(ctx, actor.orgId) : [];
   return { orgId: actor.orgId, userId: actor._id, access, ownership };
 }
@@ -133,8 +138,8 @@ async function importOwnership(ctx: QueryCtx, orgId: Id<"organizations">): Promi
 }
 
 export const importer = internalQuery({
-  args: { object: objectArg, scope: v.optional(importScope) },
-  handler: (ctx, { object, scope }) => importRights(ctx, object, scope),
+  args: { object: objectArg, scope: v.optional(importScope), newFields: v.optional(v.boolean()) },
+  handler: (ctx, { object, scope, newFields }) => importRights(ctx, object, scope, newFields),
 });
 
 /** The org's extension of the object (custom fields, its own picklist options). */
@@ -144,6 +149,12 @@ export const objectExtension = internalQuery({
     const ext = await ctx.db.query("objectDefs").withIndex("by_orgId_apiName", (q) => q.eq("orgId", args.orgId).eq("apiName", args.object)).unique();
     return ext ? fromStored<OrgObjectExtension>(ext) : null;
   },
+});
+
+/** The names a new field can't take: an AI field's answers land in a field named for it. */
+export const reservedFields = internalQuery({
+  args: { orgId: v.id("organizations"), object: v.string() },
+  handler: async (ctx, args) => [...await researchFieldSlugs(ctx, args.orgId, args.object)],
 });
 
 /** What a new deal takes from the workspace: its pipelines, and the currency of one that names none. */
@@ -724,7 +735,8 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
   }
 }
 
-type PlanBase = { move?: string; archived: Map<string, string>; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
+/** `fields`: the custom fields this import makes, saved with the first rows that fill them. */
+type PlanBase = { move?: string; archived: Map<string, string>; records: readonly string[][]; fields: PlannedField[]; kept: string[]; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; currency: string; invitations: Map<string, OwnerRequest> }
@@ -747,16 +759,17 @@ type PlanArgs = {
   stageMap?: Record<string, string>;
   /** The close date and stage of new deals whose row has none. */
   defaults?: DealDefaults;
+  /** Columns to keep as new custom fields. */
+  newFields?: readonly NewColumn[];
   /** The CRM the file was exported from (docs/crm-move.md): its ids say which record a row is. */
   source?: string;
   /** The file's amounts are in cents. */
   cents?: boolean;
 };
 
-const defOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string) => {
-  const ext = await ctx.runQuery(internal.csvImports.objectExtension, { orgId, object });
-  return resolveObjectDef(STANDARD_OBJECTS[object as StandardObjectName], ext ?? undefined);
-};
+const extOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string) => await ctx.runQuery(internal.csvImports.objectExtension, { orgId, object }) ?? undefined;
+const defOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string) =>
+  resolveObjectDef(STANDARD_OBJECTS[object as StandardObjectName], await extOf(ctx, orgId, object));
 
 const listKey = { orgId: v.id("organizations"), importId: v.string(), emailColumn: v.number() };
 
@@ -872,6 +885,16 @@ function dropCompanies(rows: readonly ReadRow[], companies: ReadonlyMap<string, 
   });
 }
 
+/** The field each header fills: by the old CRM's own names when the file came from one, and always the fields an earlier import made from it. */
+function matchHeader(object: ImportObject, ext: OrgObjectExtension | undefined, header: readonly string[], moved: boolean): ImportMapping {
+  const def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
+  const auto = autoMap(object, def, header, knownHeaders(ext));
+  if (!moved) return auto;
+  const mapping = autoMapMove(object, [...importColumns(object, def), ...MOVE_COLUMNS[object]], header);
+  const custom = new Set(def.fields.filter(isCustomField).map(f => f.apiName));
+  return mapping.map((m, i) => m ?? (custom.has(auto[i] ?? "") ? auto[i] : null));
+}
+
 /** Read the uploaded file and decide what every row does, as the job will. */
 async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): Promise<Plan> {
   const target = targetOf(a.object);
@@ -897,6 +920,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   };
 
   if (target.kind === "records") {
+    if (a.newFields?.length) throw new ConvexError("An import makes new fields on companies, people and deals only. Add the field in Customization first, then match the column to it.");
     if (a.kind !== undefined && !isActivityObject(a.kind)) throw new ConvexError(`${a.kind} is not an activity type`);
     const names = target.object === ACTIVITY ? [...ACTIVITY_OBJECTS] : [target.object];
     const defs: RecordDefs = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await defOf(ctx, a.orgId, n)] as const)));
@@ -949,16 +973,30 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const outcomes = classifyRecords(read, defs, {
       members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies, people: people.ids, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
-    return { archived: new Map(), ...(move ? { move: move.provider } : {}), nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
+    return { archived: new Map(), ...(move ? { move: move.provider } : {}), records, fields: [], kept: [], nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
   }
 
-  const def = await defOf(ctx, a.orgId, a.object);
-  const columns = [...importColumns(target.kind === "deal" ? "deal" : target.object, def), ...(moving ? MOVE_COLUMNS[moving] : [])];
-  const mapping = a.mapping ?? (moving ? autoMapMove(moving, columns, header) : null) ?? autoMap(target.kind === "deal" ? "deal" : target.object, def, header);
-  fit(columns, mapping);
+  const object: ImportObject = target.kind === "deal" ? "deal" : target.object;
+  const ext = await extOf(ctx, a.orgId, object);
+  let def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
+  const own = moving ? MOVE_COLUMNS[moving] : [];
+  let mapping = a.mapping ?? matchHeader(object, ext, header, !!from);
+  fit([...importColumns(object, def), ...own], mapping);
+  let fields: PlannedField[] = [];
+  let kept: string[] = [];
+  if (a.newFields?.length) {
+    const reserved = await ctx.runQuery(internal.csvImports.reservedFields, { orgId: a.orgId, object });
+    try {
+      ({ def, mapping, planned: fields, kept } = planNewFields(object, ext, a.newFields, records, mapping, new Set(reserved)));
+    } catch (error) {
+      if (error instanceof RegistryError) throw new ConvexError(error.message);
+      throw error;
+    }
+  }
+  const columns = [...importColumns(object, def), ...own];
   const { pipelines, currency } = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.dealSettings, { orgId: a.orgId }) : { pipelines: [], currency: "" };
   const move = from && moving ? await planMove(ctx, client, from, moving, mapping, records, valueMap, pipelines) : null;
-  let read = readRows(target.kind === "deal" ? "deal" : target.object, def, move?.read.mapping ?? mapping, move?.read.records ?? records, pipelines, valueMap);
+  let read = readRows(object, def, move?.read.mapping ?? mapping, move?.read.records ?? records, pipelines, valueMap);
   if (move) read = annotate(read, move.read);
   const sourceOf = (r: { oldId?: string }) => (move && r.oldId ? { provider: move.provider, externalId: r.oldId } : undefined);
   const contact = target.kind === "party" && target.object === "contact";
@@ -1150,7 +1188,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       ? { kind: "skip", row: r.row, reason: "Already in Canon. Add its website to update it from a file." } : r);
   }
   const named = move && target.kind === "party" ? await sameNames(client, a.orgId, target.object, read.filter(r => !again.has(r.row)), companies, matches, move.claims) : new Map<number, ImportMatch>();
-  const base = { archived, ...(move ? { move: move.provider } : {}), nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
+  const base = { archived, ...(move ? { move: move.provider } : {}), records, fields, kept, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
     const names = read.flatMap(r => r.kind === "read" ? [r.person, ...(r.others ?? [])].flatMap(p => p?.name ?? []) : []);
@@ -1272,7 +1310,7 @@ function recordWriteError(access: Access, row: { object: string; values: object;
 }
 
 async function planImport(ctx: ActionCtx, args: Omit<PlanArgs, "orgId">, scope?: ImportScope): Promise<Plan> {
-  const actor = { object: args.object, scope };
+  const actor = { object: args.object, scope, newFields: !!args.newFields?.length };
   // Matching reads the entire register, even for a preview. Recheck access after the potentially long read.
   const initial = await ctx.runQuery(internal.csvImports.importer, actor);
   refuseNarrowed(initial.access, "a CSV import, which matches every record");
@@ -1312,15 +1350,27 @@ function newOwnerEmails(plan: Plan): string[] {
   return [...plan.invitations.keys()];
 }
 
-/** The other imports this file has columns for, and which: a list of prospects holds companies, people and deals. */
-async function alsoIn(ctx: ActionCtx, plan: Plan): Promise<Array<{ object: ImportObject; columns: number[] }>> {
-  if (plan.object === "records") return [];
-  const others = IMPORT_OBJECTS.filter(object => object !== plan.object);
-  const held = await Promise.all(others.map(async object => {
-    const { orgId } = await ctx.runQuery(internal.csvImports.importer, { object }).catch(() => ({ orgId: null }));
-    return { object, columns: orgId ? columnsFor(object, await defOf(ctx, orgId, object), plan.header) : [] };
+/** The other imports this file has columns for, and which: a list of prospects holds companies, people and deals. And what each column could be kept as. */
+async function alsoIn(ctx: ActionCtx, plan: Plan, moved: boolean): Promise<{ also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }> }> {
+  if (plan.object === "records") return { also: [], columns: [] };
+  const current = plan.object;
+  // Another CRM exports each kind of record in a file of its own.
+  const held = await Promise.all(IMPORT_OBJECTS.filter(object => !moved || object === current).map(async object => {
+    const rights = await ctx.runQuery(internal.csvImports.importer, { object }).catch(() => null);
+    if (!rights) return { object, ext: undefined, columns: [] };
+    const ext = await extOf(ctx, rights.orgId, object);
+    const def = resolveObjectDef(STANDARD_OBJECTS[object], ext);
+    const known = knownHeaders(ext);
+    return { object, ext, columns: object === current ? matchHeader(object, ext, plan.header, moved).flatMap((m, i) => m ? [i] : []) : columnsFor(object, def, plan.header, known) };
   }));
-  return held.filter(o => o.columns.length);
+  const here = held.filter(o => o.object === current || o.columns.length);
+  const matched = new Set(here.flatMap(o => o.columns));
+  const company = companyColumnOf(resolveObjectDef(STANDARD_OBJECTS.account, undefined), plan.header);
+  const columns = proposeColumns(current, new Map(here.map(o => [o.object, o.ext])), moved ? [plan.header.map(h => plainHeader(current, h)), ...plan.records.slice(1)] : plan.records, plan.header.map((_, i) => i), company);
+  return {
+    also: here.flatMap(({ object, columns }) => object === current ? [] : [{ object, columns }]),
+    columns: columns.map(c => ({ ...c, unknown: c.type !== null && !matched.has(c.column) && !(moved && isAnothers(current, plan.header[c.column])) })),
+  };
 }
 
 const reviewArgs = {
@@ -1330,19 +1380,21 @@ const reviewArgs = {
   valueMap: v.optional(v.array(v.object({ field: v.string(), from: v.string(), to: v.string() }))),
   stageMap: v.optional(v.record(v.string(), v.string())),
   defaults: v.optional(v.object({ closeDate: v.optional(v.string()), stage: v.optional(v.string()) })),
+  /** Columns with no field to keep as new custom fields. The import makes each with the first row that fills it. */
+  newFields: v.optional(v.array(newColumnArg)),
   /** The CRM the file was exported from, by its key (lib/objects/csvMove.ts moveKey): its ids then say which record a row is. */
   source: v.optional(v.string()),
   /** The file's amounts are in cents. */
   cents: v.optional(v.boolean()),
 };
 
-/** The file's columns, their mapping (auto-matched when none is given), and what the import would do. Nothing is written. */
+/** The file's columns, their mapping (auto-matched when none is given; empty for a column kept as a new field, as start takes it), and what the import would do. Nothing is written. */
 export const preview = action({
   args: {
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? "Canon read this file as Windows-1252. Check accented names and symbols before importing. If you combined exports, save each as CSV UTF-8 before joining them."
@@ -1351,7 +1403,7 @@ export const preview = action({
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
     const { access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object });
     const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
-    return { ...summary, archived, problems, also: args.source === undefined ? await alsoIn(ctx, plan) : [], encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping, fields: plan.columns };
+    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns };
   },
 });
 
@@ -1375,7 +1427,7 @@ export const start = action({
 export const enqueue = internalMutation({
   args: startArgs,
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
-    const { actor: who } = await requireImporter(ctx, args.object);
+    const { actor: who } = await requireImporter(ctx, args.object, undefined, !!args.newFields?.length);
     const target = targetOf(args.object);
     if (args.addOwners) {
       if (!can(who, "members.manage")) throw new ConvexError(refusal("members.manage"));
@@ -1414,7 +1466,7 @@ export const enqueue = internalMutation({
     const fileId = (await ctx.db.system.get(args.storageId))?.sha256 ?? args.storageId;
     const runId = await ctx.db.insert("csvImportRuns", {
       orgId: who.orgId, jobId, userId: who._id, object: args.object, fileId, ...(args.fileName?.trim() ? { fileName: args.fileName.trim().slice(0, 200) } : {}),
-      reading: importIdOf(args.object, JSON.stringify([args.kind ?? null, args.mapping, args.valueMap ?? [], args.stageMap ?? [], args.defaults ?? null, ...(args.source === undefined ? [] : [args.source])])),
+      reading: importIdOf(args.object, JSON.stringify([args.kind ?? null, args.mapping, args.valueMap ?? [], args.stageMap ?? [], args.defaults ?? null, ...(args.newFields?.length ? [args.newFields] : []), ...(args.source === undefined ? [] : [args.source])])),
       startedAt: now, membersAdded: 0, created: {}, changed: {},
     });
     const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, runId, orgId: who.orgId, userId: who._id });
@@ -2026,7 +2078,7 @@ export const run = internalAction({
           const batch = rows.slice(i, i + WRITE_BATCH);
           const streams: { row: number; streamId: string }[] = [];
           await writeSplitting(batch, async rows => {
-            const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeDeals, { orgId: a.orgId, userId: a.userId, runId: a.runId, importId: plan.importId, rows }));
+            const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeDeals, { orgId: a.orgId, userId: a.userId, runId: a.runId, importId: plan.importId, rows, newFields: toStored(plan.fields) }));
             tally(out);
             streams.push(...out.streams);
           });
@@ -2086,7 +2138,7 @@ export const run = internalAction({
         const pending: PendingLink[] = [];
         for (const batch of batchesByCost(writes, row => row.link ? checkCost(row.link.fields) : 1)) {
           await writeSplitting(batch, async rows => {
-            const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows, ...during(a) }));
+            const out = await withoutLost(rows, (rows) => ctx.runMutation(internal.csvImports.writeBatch, { orgId: a.orgId, userId: a.userId, object, importId: plan.importId, rows, newFields: toStored(plan.fields), ...during(a) }));
             tally(out);
             for (const saved of out.streams) {
               const accepted = originals.get(saved.row);
@@ -2172,7 +2224,8 @@ type PartyBatch = ImportRun & {
   rows: Array<Extract<PartyRow, { kind: "update" }> | (Extract<PartyRow, { kind: "create" }> & { createOnce?: string })>;
 };
 type SavedParty = { row: number; streamId: string; seed?: string; unlinked?: boolean };
-type PartyTally = Tally & { unprocessed: number[]; streams: SavedParty[] };
+/** `saved`: the rows whose values reached the ledger, one that then failed for another reason included. */
+type PartyTally = Tally & { unprocessed: number[]; streams: SavedParty[]; saved: number[] };
 
 export async function writePartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access, rec: ImportRecorder | null = null): Promise<PartyTally> {
   refuseNarrowed(access, "a company or person import");
@@ -2193,7 +2246,7 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
   const unique = a.object === "contact" ? ID.email : ID.domain;
   const partyDef = access ? await s.defWith(a.orgId, a.object, {}) : null;
   let accountSaved = false;
-  const out: PartyTally = { created: 0, updated: 0, unchanged: 0, failed: [], unprocessed: [], streams: [] };
+  const out: PartyTally = { created: 0, updated: 0, unchanged: 0, failed: [], unprocessed: [], streams: [], saved: [] };
   const { unprocessed } = await syncPartyBatch(a.rows, {
     hasBudget: () => partySyncHasBudget(ctx),
     visit: async (row) => {
@@ -2296,6 +2349,7 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
         created: !edit && res.result.status === "applied", wasArchived,
         ...(res.result.status === "deferred" ? { blocked: "Its history is too long to put back" } : {}),
       });
+      if (!["invalid", "conflict"].includes(res.result.status)) out.saved.push(row.row);
       if (row.source && !claimed) await rec?.claim(res.entityId, a.object, { stream: res.entityId, ...row.source });
       if (why) return fail(why);
       if (access && (res.result.status === "conflict" || (once && res.result.status !== "applied"))) {
@@ -2329,8 +2383,8 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
 
 /** Write up to WRITE_BATCH planned company or person rows. Rows past the transaction's read budget come back to resubmit. */
 export const writeBatch = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow), ...duringArgs },
-  handler: (ctx, a) => recorded(ctx, a.runId, async (rec) => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), object: partyArg, importId: v.string(), rows: v.array(writeRow), newFields: v.optional(v.array(plannedFieldArg)), ...duringArgs },
+  handler: (ctx, { newFields, ...a }) => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, a.object, a);
     const rows: (typeof writeRow.type)[] = [];
     const failed: Tally["failed"] = [];
@@ -2369,7 +2423,9 @@ export const writeBatch = internalMutation({
       if (denied) failed.push({ row: row.row, message: denied });
       else rows.push(row);
     }
+    const keepFilled = await openNewFields(ctx, { ...a, rows }, newFields);
     const out = await writePartyBatch(ctx, { ...a, rows }, rights.access, rec);
+    await keepFilled(out.saved);
     return { ...out, failed: [...failed, ...out.failed] };
   }),
 });
@@ -2383,11 +2439,13 @@ const DEAL_ROW_ONLY = ["contractLengthMonths", "products", "revenueType", "close
  * importer), a matched one as a record edit changes it.
  */
 export const writeDeals = internalMutation({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow), runId: v.optional(v.id("csvImportRuns")) },
-  handler: (ctx, a): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => recorded(ctx, a.runId, async (rec) => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), importId: v.string(), rows: v.array(dealRow), newFields: v.optional(v.array(plannedFieldArg)), runId: v.optional(v.id("csvImportRuns")) },
+  handler: (ctx, { newFields, ...a }): Promise<Tally & { streams: Array<{ row: number; streamId: string }> }> => recorded(ctx, a.runId, async (rec) => {
     const rights = await importRights(ctx, "deal", a);
     const out: Tally & { streams: Array<{ row: number; streamId: string }> } = { created: 0, updated: 0, unchanged: 0, failed: [], streams: [] };
     const pipelines = await orgPipelines(ctx, a.orgId), currency = await workspaceCurrency(ctx, a.orgId);
+    const keepFilled = await openNewFields(ctx, { ...a, object: "deal" }, newFields);
+    const saved: number[] = [];
     const def = await dealDef(ctx, a.orgId);
     const reads = edgeStore(ctx);
     const gate = idGate(ctx);
@@ -2468,6 +2526,7 @@ export const writeDeals = internalMutation({
           if (res.result.status === "unchanged") res = { ...res, result: { ...res.result, status: "applied" } } as typeof res;
         }
       }
+      if (!["invalid", "conflict"].includes(res.result.status)) saved.push(row.row);
       const problems = problemsOf(res);
       if (!await tookAll(reads, a.orgId, freed, res.entityId)) throw rowLost(row.row, problems.map((p) => p.message).join("; ") || NOT_TAKEN);
       const after = before && await ctx.db.get(before._id);
@@ -2483,6 +2542,7 @@ export const writeDeals = internalMutation({
         else out[row.kind === "create" ? "created" : "updated"]++;
       }
     }
+    await keepFilled(saved);
     return out;
   }),
 });

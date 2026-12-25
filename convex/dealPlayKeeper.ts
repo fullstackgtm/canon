@@ -16,7 +16,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { callGate, type CallGate } from "../engine/src/callGate.ts";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
-import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
+import { claudeProblem, requireClickLlm, resolveLlm } from "./lib/llmResolver";
 import { requireCaller } from "./records";
 import { may } from "./lib/access";
 import { decryptFromStorage } from "./lib/tokenHelpers";
@@ -245,13 +245,8 @@ export const draftStep = action({
       throw new ConvexError("Only a planned email, LinkedIn or call step for someone on the deal can be drafted");
     }
     const userId = caller.userId as Id<"users">;
-    const llm = args.useClaude
-      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
-      : await resolveLlm(ctx, userId);
-    if (!llm) throw new ConvexError(args.useClaude
-      ? "Connect your Claude plan under Integrations → Claude."
-      : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
-    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner", (call) => call());
+    const llm = await requireClickLlm(ctx, userId, args.useClaude, "draft messages");
+    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner", (call) => call()).catch((error) => { throw claudeProblem(error) ?? error; });
     if (!draft) throw new ConvexError("The model returned no draft. Try again.");
     const saved = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
     if (!saved) throw new ConvexError("The step changed. Reload the deal to see the current draft.");
@@ -273,12 +268,7 @@ export const firstTouches = action({
     const caller = await editor(ctx, args.streamId);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
-    const llm = args.useClaude
-      ? await resolveClaudeLlm(ctx, userId, { trigger: "user-click", actingUserId: userId })
-      : await resolveLlm(ctx, userId);
-    if (!llm) throw new ConvexError(args.useClaude
-      ? "Connect your Claude plan under Integrations → Claude."
-      : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
+    const llm = await requireClickLlm(ctx, userId, args.useClaude, "draft messages");
     let plane = await buildPlane(ctx, caller, args.streamId);
     if (!plane) throw new ConvexError("Deal not found");
     // Only people this deal's page offers: on the deal already, or at its company and visible to the caller.
