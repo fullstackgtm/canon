@@ -42,6 +42,17 @@ source, and your own HTTPS setup. Canon sends no telemetry.
 (`canon` by default) and find **Track your first deal**. That copy matches
 your release. GitHub’s main branch may show newer buttons.
 
+**Using the public image on Render, Railway, or another host?** Open
+`/api/public/version` on your Canon domain. Copy the full commit ID from
+`sha` and replace `SHA` in this address with it.
+
+`https://github.com/fullstackgtm/canon/blob/SHA/README.md#track-your-first-deal`
+
+If `sha` is missing or empty, or reads `null`, you can’t confirm a match.
+Older releases such as `release/2026-12-05` have no **Track your first deal**
+section. In either case, use the steps below as a reference only. Button
+names may differ.
+
 <details>
 <summary>Steps for the version in this README</summary>
 
