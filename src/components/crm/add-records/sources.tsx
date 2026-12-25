@@ -6,7 +6,7 @@ import type { FunctionReturnType } from "convex/server";
 import { Check, Loader2, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
-import { count, credits, plural } from "./phrases";
+import { count, credits } from "@/lib/plural";
 import { quiet, textLink } from "./shell";
 
 export type Catalog = NonNullable<FunctionReturnType<typeof api.providerTests.catalog>>;

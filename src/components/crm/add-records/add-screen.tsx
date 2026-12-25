@@ -1,0 +1,39 @@
+"use client";
+
+/** What Add accounts and Add people hold once open, downloaded then (add-records-dialog.tsx). */
+import { useEffect, useRef, useState } from "react";
+import { TurnOnSearch } from "@/components/crm/turn-on-search";
+import type { PickedRecord } from "@/components/records/lookup-field";
+import type { AddObject } from "../add-records-dialog";
+import { AddBox, type AddContext, type Details, type Search } from "./box";
+import { MarketView } from "./market";
+import { focusScreen, Head, pad } from "./shell";
+
+/** The box, or the search it opened. Mounted once the workspace has loaded, so a search starts from a saved ICP. */
+export function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, onDetails, picker, onAdded, onClear, onDone, onImport }: {
+  picker?: { select: (picked: PickedRecord) => void };
+  title: string; object: AddObject; ctx: AddContext; nouns: { account: string; contact: string }; initial?: Search;
+  text: string; onText: (text: string) => void; details: Details; onDetails: (details: Details) => void;
+  onAdded?: () => void; onClear: () => void; onDone: () => void; onImport: (file: File, review?: boolean) => void;
+}) {
+  const [search, setSearch] = useState(initial);
+  // A save that ends after the dialog was closed, or after its text was changed, leaves what is there now alone.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    shown.current = text;
+    return () => { shown.current = null; };
+  }, [text]);
+  // Each screen replaces the one that had focus, the loading one included.
+  useEffect(focusScreen, [search, ctx.configured]);
+  return (
+    <>
+      <Head title={search?.name ?? title} onBack={search && (() => setSearch(undefined))} />
+      <div className="flex min-h-0 flex-1 scroll-pb-28 flex-col overflow-y-auto overscroll-contain">
+        {search && !ctx.configured ? <div className={pad}><TurnOnSearch /></div>
+          : search ? <MarketView object={object} start={search.spec} icpKey={search.key} onStarted={onDone} />
+          : <AddBox picker={!!picker} object={object} ctx={ctx} nouns={nouns} text={text} onText={onText} details={details} onDetails={onDetails} onSearch={setSearch} onImport={onImport} onAdded={onAdded}
+              onDone={(picked) => { if (shown.current === text) { onClear(); onDone(); if (picked) picker?.select(picked); } }} />}
+      </div>
+    </>
+  );
+}

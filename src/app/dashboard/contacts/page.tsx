@@ -31,7 +31,7 @@ import { BulkRevealDialog } from "./bulk-reveal-dialog";
 import { AllFieldsLink } from "@/components/records/list-links";
 import { ArchiveSelected, ArchivedLink } from "@/components/records/archive-records";
 import { PhoneLink } from "@/components/records/fields";
-import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
+import { AddRecordsDialog, useFillTick, warmAddRecords } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { LandedBanner } from "@/components/imports/landed-banner";
@@ -338,7 +338,7 @@ function ContactsView() {
     <ViewFrame title={plural} actions={[
       { id: "people-refresh", label: "Refresh", onClick: () => void load(true), disabled: read.kind === "loading" },
       { id: "people-ai-field", label: "Add AI column / tag", onClick: () => setFieldOpen(true) },
-      { id: "people-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), primary: true },
+      { id: "people-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), onReach: warmAddRecords, primary: true },
     ]} filterReset={{ onClick: () => setState(DEFAULT_FILTERS), disabled: !state.q && !controls.field && !controls.sort }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search contacts", value: state.q, onChange: (q) => setState({ q }) },

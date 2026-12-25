@@ -11,7 +11,9 @@ export type ViewAction = {
   disabled?: boolean;
   icon?: ReactNode;
   primary?: boolean;
-} & ({ onClick: () => void; href?: never } | { href: string; onClick?: never });
+  /** The pointer or focus reached the button: start downloading what it opens. */
+  onReach?: () => void;
+} &({ onClick: () => void; href?: never } | { href: string; onClick?: never });
 
 export function ViewFrame({ title, description, actions = [], secondaryActions, controls, filterReset, compact = false, children }: {
   title: string; description?: string; compact?: boolean; actions?: ViewAction[]; secondaryActions?: ReactNode;
@@ -37,7 +39,7 @@ export function ViewFrame({ title, description, actions = [], secondaryActions, 
             const content = <>{action.icon ?? (action.primary ? <Plus className="size-3.5" /> : null)}{action.label}</>;
             return action.href !== undefined && !action.disabled
               ? <Link key={action.id} href={action.href} className={className}>{content}</Link>
-              : <button key={action.id} type="button" disabled={action.disabled} onClick={action.onClick} className={className}>{content}</button>;
+              : <button key={action.id} type="button" disabled={action.disabled} onPointerEnter={action.onReach} onFocus={action.onReach} onClick={action.onClick} className={className}>{content}</button>;
           })}
         </div>}
       </div>

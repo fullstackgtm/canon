@@ -67,7 +67,7 @@ const stubs: Record<string, unknown> = {
   "./board-move": {},
   "./grouped-list": { GroupedRows: empty },
   "./audience-actions": { ContactAudienceActions: empty },
-  "./csv-import": { CsvImport: empty },
+  "./csv-import-button": { CsvImport: empty },
   "./custom-csv-import": { CustomCsvImport: empty },
   "./list-export": { ExportView: empty },
   "./list-links": {},

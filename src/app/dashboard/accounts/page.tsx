@@ -20,12 +20,12 @@ import { GrowthBadge, HeatBadge } from "@/components/crm/signal-badges";
 import { heatChunks, signalDomain } from "../../../../convex/lib/signals/heat";
 import { FIT_BANDS, SIZE_BANDS } from "../../../../convex/lib/chartBins";
 import { buyerSearchHref, useBuyerSearch } from "@/components/icps/find-buyers";
-import { SuggestedIcp } from "@/components/icps/suggested-icp";
+import { FirstIcp } from "@/components/icps/first-icp";
 import { LandedBanner } from "@/components/imports/landed-banner";
 import { RankingGaps } from "@/components/icps/ranking-gaps";
 import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
-import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
+import { AddRecordsDialog, useFillTick, warmAddRecords } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { AllFieldsLink } from "@/components/records/list-links";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
@@ -47,9 +47,9 @@ import { narrowed } from "../../../../convex/lib/accountSearch";
 import { getErrorMessage } from "@/lib/utils";
 import { DEFAULT_PV, parsePivot, pivotFilter, serializePivot } from "@/lib/tam-levels";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { TamExplorer } from "@/components/tam/tam-explorer";
+import { MarketTab, warmMarket } from "@/components/tam/market-tab";
 import { UniverseChart, type UniverseRing } from "@/components/records/universe-chart";
-import { formatUsd } from "@/components/tam/treemap";
+import { formatUsd } from "@/lib/compact-usd";
 import { CallSuggestions } from "@/components/crm/call-suggestions";
 import { RecordLink, RecordQuickView, useRecordsSaved } from "@/components/records/record-context";
 import { refreshLimit, refreshRows, useKeepSettled } from "@/components/records/live-rows";
@@ -514,7 +514,7 @@ function AccountsView() {
   return (
     <ViewFrame title={plural} actions={[
       { id: "accounts-refresh", label: "Refresh", icon: <RefreshCw className="size-3.5" />, onClick: () => load(true), disabled: pending },
-      { id: "accounts-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), primary: true },
+      { id: "accounts-add", label: `Add ${plural.toLowerCase()}`, onClick: () => setAdding(true), onReach: warmAddRecords, primary: true },
     ]} filterReset={{ onClick: () => { setState(DEFAULTS); setSelected(new Set()); }, disabled: !hasFilters && state.pv === DEFAULT_PV && state.sort === DEFAULTS.sort && state.dir === DEFAULTS.dir }} controls={(clearFilters) => (
       listBlocks.toolbar({
         search: { label: "Search accounts", value: state.q, onChange: (q) => setState({ q }) },
@@ -607,8 +607,8 @@ function AccountsView() {
           selected: cell ? { x: cell.fit, y: SIZE_BANDS.indexOf(cell.size) } : undefined,
           pick: (x, y) => setState({ cell: cell && cell.fit === x && SIZE_BANDS.indexOf(cell.size) === y ? "" : `${x}:${SIZE_BANDS[y].key}` }) }}
         note={fitChart ? chartNote(fitChart) : chartError ? "The chart could not load. Change a filter or refresh to try again." : "Loading the chart…"}
-        extra={{ id: "market", label: "Market", node: (
-          <TamExplorer pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
+        extra={{ id: "market", label: "Market", warm: warmMarket, node: (
+          <MarketTab pivot={pivot} onPivot={(next) => setState({ pv: serializePivot(next) })} starterSegments={segments} />
         ) }}
       />)}
 
@@ -621,15 +621,14 @@ function AccountsView() {
       {rows === null ? (
         error ? null : <LoadingRows />
       ) : rows.length === 0 ? (
-        <>
-        {fresh && icps.length === 0 && <SuggestedIcp className="mb-4" />}
+        <FirstIcp ask={!fresh ? false : icpResult === undefined ? undefined : icps.length === 0}>
         <EmptyState
           icon={Building2}
           title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : importJob ? "No companies from this import to list" : "No accounts yet"}
           description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : importJob ? "They may have been removed since, or belong to someone whose records you can't see." : fresh && search.mayRun && first ? `Canon can find companies and buyers that fit ${first.name}. You choose who to keep. Or add your own by name, website or spreadsheet.` : "Add a company by name or website, or bring in a spreadsheet. Add accounts takes either."}
           action={fresh && search.mayRun && first ? { label: "Find companies and buyers", href: buyerSearchHref(first.key) } : fresh && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
-        </>
+        </FirstIcp>
       ) : (
         <>
           {/* The table's own toolbar: the count, and what to do with a selection. No band of its own. */}

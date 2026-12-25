@@ -2,10 +2,7 @@
 import { SIZE_BANDS } from "../../../../modules/kernel/dimensions";
 import { COUNTRIES, LEVELS, type Persona } from "../../../../convex/lib/addRecords";
 import { splitTitles } from "../../../../convex/lib/quickenrich";
-
-export const count = (n: number) => n.toLocaleString("en-US");
-export const plural = (n: number, one: string, many: string) => `${count(n)} ${n === 1 ? one : many}`;
-export const credits = (n: number) => plural(Math.floor(n), "credit", "credits");
+import { count } from "@/lib/plural";
 
 export function oneOf(values: readonly string[], none: string): string {
   if (!values.length) return none;

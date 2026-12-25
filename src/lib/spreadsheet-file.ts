@@ -8,9 +8,6 @@ import { toCsv } from "../../convex/lib/addEntry.ts";
 import { decodeCsvWithEncoding, IMPORT_ROWS_MAX, parseCsv, READ_AS_WINDOWS } from "../../convex/lib/objects/csvImport.ts";
 import type { XlsxRow, XlsxTab } from "./xlsx-read.ts";
 
-/** For a file input: the older and other formats can be picked, to be told what to do with them. */
-export const SHEET_ACCEPT = ".xlsx,.xlsm,.csv,.xls,.xlsb,.ods,.numbers,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
 const SAVE_AS = "Open it, choose Save As, pick Excel Workbook (.xlsx), and choose that file.";
 /** Why a file can't be imported, from its name alone, or null when it may be one that can. */
 export function refusedByName(file: Pick<File, "name" | "type">): string | null {

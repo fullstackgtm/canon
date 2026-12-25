@@ -9,6 +9,8 @@ import { recordHref } from "@/components/records/record-target";
 export const ANSWER_HASH = "#answer";
 /** Where a list sends someone to write on LinkedIn: that box, open. Answer lands there too for someone with no address. */
 export const LINKEDIN_HASH = "#linkedin";
+/** The box for how a list says someone can be written to. */
+export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH } as const;
 
 const ASKED = "canon:write-to";
 /** `about`: the call or meeting to follow up on, when they said which by where they pressed. */

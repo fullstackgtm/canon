@@ -17,14 +17,16 @@ import { emptySpec } from "../../../../convex/lib/icps";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
-import { refusedByName, SHEET_ACCEPT } from "@/lib/spreadsheet-file";
+import { SHEET_ACCEPT } from "@/lib/sheet-accept";
+import { refusedByName } from "@/lib/spreadsheet-file";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
 import { TurnOnSearch, WithoutKey } from "../turn-on-search";
 import { CompanyEntry, type Buyers } from "./companies";
 import { PeopleEntry } from "./people";
-import { buyersPhrase, count, countryNames, oneOf, plural } from "./phrases";
+import { buyersPhrase, countryNames, oneOf } from "./phrases";
+import { count, plural } from "@/lib/plural";
 import { field, Foot, heading, pad, quiet, textLink } from "./shell";
 import { missing, useMarketSizes } from "./use-market";
 

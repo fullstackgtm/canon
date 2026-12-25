@@ -37,17 +37,29 @@ const MODULE_PAGES = /^src\/components\/modules\/module-page\.tsx$/;
 const DEAL_PLAY = /^src\/components\/crm\/deal-play\.tsx$/;
 const SETTINGS_FORMS = /^src\/app\/dashboard\/settings\/workspace-form\.tsx$/;
 
+const ADD_RECORDS = /^src\/components\/crm\/add-records\/(box|market|buyers)\.tsx$/;
+const CSV_WIZARD = /^src\/components\/records\/csv-(import\.tsx|operations\.ts)$/;
+const CALENDAR = /^(react-day-picker|date-fns)(\/|$)/;
+const RECIPES = /^recipes\/(md\/parse|_recipes\.generated)\.ts$|^zod(\/|$)/;
+/** What reads a chosen file; module pages still carry it (module-csv-import.tsx). */
+const SHEET_READER = /^src\/lib\/spreadsheet-file\.ts$/;
+const REPLIES = /^src\/components\/crm\/buyer-replies\.tsx$/;
+const MARKET_CHART = /^src\/components\/tam\/(tam-explorer|treemap)\.tsx$/;
+const FIRST_ICP = /^src\/components\/icps\/suggested-icp\.tsx$/;
+/** What waits for a press on every page. */
+const PRESSED = [ADD_RECORDS, CSV_WIZARD, CALENDAR, RECIPES];
+
 const PAGE_LIMITS: Record<string, readonly RegExp[]> = {
-  "layout": [SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
-  "home/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
-  "accounts/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
-  "contacts/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
-  "deals/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
-  "tasks/page": [SEARCHABLE_SELECT, RECORD_TIMELINE],
-  "settings/page": [SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
-  "accounts/[id]/layout": [SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
-  "records/[object]/[id]/layout": [SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
-  "m/[module]/[[...path]]/page": [SEARCHABLE_SELECT],
+  "layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
+  "home/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE],
+  "accounts/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, REPLIES, MARKET_CHART, FIRST_ICP],
+  "contacts/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, REPLIES],
+  "deals/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE],
+  "tasks/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE],
+  "settings/page": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, RECORD_TIMELINE, CHARTS, SETTINGS_FORMS],
+  "accounts/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
+  "records/[object]/[id]/layout": [...PRESSED, SHEET_READER, SEARCHABLE_SELECT, MODULE_PAGES, DEAL_PLAY],
+  "m/[module]/[[...path]]/page": [...PRESSED, SEARCHABLE_SELECT],
 };
 
 test("dashboard pages don't download features they never draw", async () => {

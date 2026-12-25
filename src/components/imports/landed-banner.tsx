@@ -9,7 +9,7 @@ import { CapabilityGate, useCapability } from "@/components/integration-gate";
 import { publicIdentifierOf } from "../../../convex/lib/linkedin/cadence";
 import { LANDED_MAX } from "../../../convex/lib/staging";
 import { useBuyerSearch } from "@/components/icps/find-buyers";
-import { plural } from "@/components/crm/add-records/phrases";
+import { plural } from "@/lib/plural";
 import { ANSWER_HASH } from "@/components/crm/write-to";
 import { LoadingRows } from "@/components/dashboard";
 import { recordHref } from "@/components/records/record-target";
