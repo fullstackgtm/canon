@@ -74,6 +74,7 @@ function ActivityEntry({ item }: { item: ActivityItem }) {
 function activityDetail(item: ActivityItem): string | null {
   if (item.kind === "task" && item.status) return optionLabel("task", "status", item.status);
   if (item.kind === "call" && item.outcome) return optionLabel("call", "outcome", item.outcome);
+  if (item.kind === "meeting" && item.outcome) return optionLabel("meeting", "outcome", item.outcome);
   if (item.kind === "module") return item.status;
   if (item.kind === "email") {
     const event = item.event;

@@ -17,17 +17,18 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, clientFor } from "./records";
-import type { Access } from "./lib/access";
+import { hiddenFields, narrowsReads, type Access } from "./lib/access";
 import { WRITE_CHUNK } from "./audiences";
 import { accountNamesByList } from "./lib/recordClient";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import { listFilter } from "../modules/kernel/reportValidators";
-import { AUDIENCE_MAX, csvOf, emailKey, planPush, readAll, summaryOf, type OutboundContact } from "./lib/outbound/audience";
+import { AUDIENCE_MAX, csvOf, emailKey, readAll, type OutboundContact } from "./lib/outbound/audience";
+import { countable, countAudience, type AudienceCount } from "./lib/outbound/count";
 import { SequencerError, type SequencerCampaign, type SequencerClient } from "./lib/outbound/client";
 import { previewPush, pushTo, type MemberRow, type PushPorts, type PushPreview, type PushResult } from "./lib/outbound/push";
 import { normalizeInstanceUrl, SEQUENCERS, targetOf, type SequencerId } from "./lib/outbound/sequencers";
 import { sequencerId } from "./audiences";
-import { resolveContacts, type Resolved } from "./lib/outbound/resolve";
+import { contactsById, customValuesOf, resolveContacts, type Resolved, type ResolvePorts } from "./lib/outbound/resolve";
 
 export type Caller = { orgId: Id<"organizations">; userId: Id<"users">; role: string; capabilities?: readonly string[]; access?: Access };
 
@@ -45,33 +46,70 @@ async function requireIntegrations(ctx: ActionCtx): Promise<Caller> {
   return caller;
 }
 
-/** The audience's people: as a person sees them when `who` is a person's (CP14), else (the system) the whole workspace. */
-async function contactsFor(ctx: ActionCtx, who: { orgId: Id<"organizations">; access?: Access }, filter: Parameters<typeof resolveContacts>[1], addedIds: string[] = [], related: RelatedCondition[] = []): Promise<Resolved> {
+/** Whose eyes an audience is read through: a person's (CP14), or with no `access` the system's, which sees the whole workspace. */
+type Reader = { orgId: Id<"organizations">; access?: Access };
+
+const clientOf = (ctx: ActionCtx, who: Reader) => (who.access ? callerClient(ctx, { orgId: who.orgId as string, access: who.access }) : clientFor(ctx));
+
+function peoplePorts(ctx: ActionCtx, who: Reader): ResolvePorts {
   const orgId = who.orgId;
-  const client = who.access ? callerClient(ctx, { orgId: who.orgId as string, access: who.access }) : clientFor(ctx);
+  const client = clientOf(ctx, who);
   const ws = orgId as string;
-  return resolveContacts(
-    {
-      related: relatedPorts(client, ws, (companies, continuation) => ctx.runQuery(internal.deals.crmDealIdsOfCompanies, { orgId, access: who.access ?? null, companies, ...(continuation ? { continuation } : {}) })),
-      listContacts: (req) => client.listRegister(ws, "contact", req),
-      getContact: (id) => client.getContact(ws, id),
-      accountNames: (ids) => accountNamesByList(client, ws, ids),
-      customValues: (streamIds): Promise<Record<string, Record<string, string | number | boolean>>> => ctx.runQuery(internal.objects.customFieldValues, { orgId, streamIds, accesses: who.access ? [who.access] : [] }),
+  return {
+    related: relatedPorts(client, ws, (companies, continuation) => ctx.runQuery(internal.deals.crmDealIdsOfCompanies, { orgId, access: who.access ?? null, companies, ...(continuation ? { continuation } : {}) })),
+    listContacts: (req) => client.listRegister(ws, "contact", req),
+    getContact: (id) => client.getContact(ws, id),
+    accountNames: (ids) => accountNamesByList(client, ws, ids),
+    customValues: (streamIds): Promise<Record<string, Record<string, string | number | boolean>>> => ctx.runQuery(internal.objects.customFieldValues, { orgId, streamIds, accesses: who.access ? [who.access] : [] }),
+  };
+}
+
+/** The audience's people as `who` sees them. */
+const contactsFor = (ctx: ActionCtx, who: Reader, filter: Parameters<typeof resolveContacts>[1], addedIds: string[] = [], related: RelatedCondition[] = []): Promise<Resolved> =>
+  resolveContacts(peoplePorts(ctx, who), filter, addedIds, related);
+
+const countOf = (contacts: readonly OutboundContact[]): AudienceCount => ({
+  total: contacts.length,
+  withEmail: contacts.filter((c) => emailKey(c.email)).length,
+  customVariables: [...new Set(contacts.flatMap((c) => Object.keys(c.custom)))].sort(),
+});
+
+/** How many people the audience holds as `who` sees them: counted by the record service, or person by person when a condition reads other records. */
+async function countFor(ctx: ActionCtx, who: Reader, audience: Pick<Doc<"audiences">, "filter" | "related">, addedIds: string[]): Promise<AudienceCount> {
+  const ports = peoplePorts(ctx, who);
+  if (!countable(audience.filter, audience.related)) {
+    // A size needs no company names.
+    const resolved = await resolveContacts({ ...ports, accountNames: async () => ({}) }, audience.filter, addedIds, audience.related);
+    if (resolved.tooLarge) throw tooLarge(resolved);
+    return countOf(resolved.contacts);
+  }
+  const client = clientOf(ctx, who);
+  const customFields: string[] = await ctx.runQuery(internal.objects.contactCustomFields, { orgId: who.orgId, accesses: who.access ? [who.access] : [] });
+  return countAudience({
+    lists: (requests) => client.listBatch(who.orgId as string, requests.map((body) => ({ kind: "register" as const, object: "contact" as const, body }))),
+    seesEmail: !who.access || !hiddenFields(who.access, "contact").includes("email"),
+    customFields,
+    added: async (ids) => {
+      const people = [...(await contactsById(ports, ids)).values()];
+      const custom = await customValuesOf(ports, people);
+      return people.map((c) => ({ email: c.email, customFields: Object.keys((c.stream && custom[c.stream]) || {}) }));
     },
-    filter,
-    addedIds,
-    related,
-  );
+  }, audience.filter, addedIds);
 }
 
 const tooLarge = (r: Resolved) => new ConvexError(`This audience has ${r.total.toLocaleString("en-US")} contacts; the limit is ${AUDIENCE_MAX.toLocaleString("en-US")}. Edit its filter to narrow it.`);
 
-/** The audience's contacts now. A person reads only audiences they can see; the system (`{ orgId }` alone) reads any in the org. */
-export async function audienceContacts(ctx: ActionCtx, caller: Caller | Pick<Caller, "orgId">, audienceId: Id<"audiences">): Promise<{ audience: Doc<"audiences">; contacts: OutboundContact[] }> {
+/** An audience and the people added to it one at a time. A person reads only audiences they can see; the system (`{ orgId }` alone) reads any in the org. */
+async function audienceOf(ctx: ActionCtx, caller: Caller | Pick<Caller, "orgId">, audienceId: Id<"audiences">): Promise<{ audience: Doc<"audiences">; added: string[] }> {
   const viewer = "userId" in caller ? { userId: caller.userId, role: caller.role, ...(caller.capabilities ? { capabilities: [...caller.capabilities] } : {}) } : undefined;
   const audience: Doc<"audiences"> | null = await ctx.runQuery(internal.audiences.get, { orgId: caller.orgId, audienceId, ...(viewer ? { viewer } : {}) });
   if (!audience) throw new ConvexError("Audience not found");
-  const added: string[] = await ctx.runQuery(internal.audiences.addedContactIds, { audienceId: audience._id });
+  return { audience, added: await ctx.runQuery(internal.audiences.addedContactIds, { audienceId: audience._id }) };
+}
+
+/** The audience's contacts now. */
+export async function audienceContacts(ctx: ActionCtx, caller: Caller | Pick<Caller, "orgId">, audienceId: Id<"audiences">): Promise<{ audience: Doc<"audiences">; contacts: OutboundContact[] }> {
+  const { audience, added } = await audienceOf(ctx, caller, audienceId);
   const resolved = await contactsFor(ctx, caller, audience.filter, added, audience.related);
   if (resolved.tooLarge) throw tooLarge(resolved);
   return { audience, contacts: resolved.contacts };
@@ -149,37 +187,45 @@ export const campaigns = action({
   },
 });
 
+/** Only a count of the whole workspace is kept, and "view as" and a read-only agent write nothing. */
+const keepsCount = (who: Caller | Pick<Caller, "orgId">) =>
+  !("access" in who) || (who.access !== undefined && !narrowsReads(who.access) && !who.access.preview && !who.access.readOnly);
+
+/** Count the audience as `who` sees it, and keep the count as the audience's summary, which others read, when it is one to keep. */
+async function countAndKeep(ctx: ActionCtx, who: Caller | Pick<Caller, "orgId">, audienceId: Id<"audiences">): Promise<AudienceCount & { computedAt: number }> {
+  const computedAt = Date.now();
+  const { audience, added } = await audienceOf(ctx, who, audienceId);
+  const summary = { ...await countFor(ctx, who, audience, added), computedAt };
+  if (keepsCount(who)) {
+    await ctx.runMutation(internal.audiences.storeSummary, { orgId: who.orgId, audienceId, filter: audience.filter, related: audience.related, summary });
+  }
+  return summary;
+}
+
+/** Count a new or edited audience. Opening it counts it again (`preview`). */
 export const refreshSummary = internalAction({
   args: { orgId: v.id("organizations"), audienceId: v.id("audiences") },
-  handler: async (ctx, args) => {
-    const computedAt = Date.now();
-    const { audience, contacts } = await audienceContacts(ctx, { orgId: args.orgId }, args.audienceId);
-    const base = summaryOf(planPush(contacts, new Set()));
-    await ctx.runMutation(internal.audiences.storeSummary, {
-      ...args, filter: audience.filter, related: audience.related,
-      summary: {
-        total: base.total,
-        withEmail: base.total - base.skippedNoEmail,
-        customVariables: [...new Set(contacts.flatMap((c) => Object.keys(c.custom)))].sort(),
-        computedAt,
-      },
-    });
+  handler: async (ctx, args): Promise<void> => {
+    await countAndKeep(ctx, { orgId: args.orgId }, args.audienceId);
   },
 });
 
-/** What the audience holds now, and (with a campaign) what a push to it would do. Writes nothing. */
+/**
+ * What the audience holds now, as the caller sees it, and (with a campaign) what a push to it would do. Changes no
+ * record; without a campaign, a caller who sees everyone also renews the audience's kept summary.
+ */
 export const preview = action({
   args: { audienceId: v.id("audiences"), campaignId: v.optional(v.string()), provider: v.optional(sequencerId) },
-  handler: async (ctx, args): Promise<{ total: number; withEmail: number; customVariables: string[]; push: PushPreview | null }> => {
-    const provider = args.provider ?? "instantly";
+  handler: async (ctx, args): Promise<AudienceCount & { computedAt: number; push: PushPreview | null }> => {
     const caller = await requireMember(ctx, { read: true });
+    if (!args.campaignId) return { ...await countAndKeep(ctx, caller, args.audienceId), push: null };
+    const provider = args.provider ?? "instantly";
+    const computedAt = Date.now();
     const { contacts } = await audienceContacts(ctx, caller, args.audienceId);
-    const base = summaryOf(planPush(contacts, new Set()));
     return {
-      total: base.total,
-      withEmail: base.total - base.skippedNoEmail,
-      customVariables: [...new Set(contacts.flatMap((c) => Object.keys(c.custom)))].sort(),
-      push: args.campaignId ? await previewPush(provider, contacts, campaignOrThrow(provider, args.campaignId), portsFor(ctx, caller, args.audienceId)) : null,
+      ...countOf(contacts),
+      computedAt,
+      push: await previewPush(provider, contacts, campaignOrThrow(provider, args.campaignId), portsFor(ctx, caller, args.audienceId)),
     };
   },
 });

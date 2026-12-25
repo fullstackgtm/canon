@@ -246,9 +246,15 @@ export async function settlePlan(ctx: MutationCtx, patchPlanId: Id<"patchPlans">
     status, updatedAt: at,
     ...(accepted ? { appliedAt: at, ...(userId ? { appliedBy: userId, approvedBy: userId, approvedAt: at } : {}) } : {}),
   });
-  await ctx.db.insert("operationAuditLog", {
+  // A batch that grew after auto-accept closed it (submitProposalBatch `into`) closes again: that entry takes the new
+  // counts. What a person decided always gets its own entry.
+  const last = (await ctx.db.query("operationAuditLog").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", patchPlanId)).order("desc").take(20))
+    .find((row) => row.operation === plan.operation);
+  const details = { accepted, total: ops.length };
+  if (!userId && last && !last.userId && last.status === status) await ctx.db.patch(last._id, { details });
+  else await ctx.db.insert("operationAuditLog", {
     orgId: plan.orgId, userId, patchPlanId, verb: plan.verb, operation: plan.operation,
-    status, details: { accepted, total: ops.length }, createdAt: at, ...(plan.agentId ? { agentId: plan.agentId } : {}),
+    status, details, createdAt: at, ...(plan.agentId ? { agentId: plan.agentId } : {}),
   });
 }
 
@@ -338,6 +344,12 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
    * the rule's mark in their source ref, so the rule's own writes never start it again (lib/automations.ts entryOrigin).
    */
   automation?: AutomationMark;
+  /**
+   * Trusted callers only: a batch the same agent made earlier, which these facts join instead of starting another (an
+   * AI field run saves each answer as it is found). A closed batch opens again when a fact is proposed. Facts are
+   * always decided one by one, so a decision never reaches a fact that joined after it was made.
+   */
+  into?: Doc<"patchPlans">;
 }) {
   {
     if (!args.facts.length) throw new ConvexError("A batch needs at least one fact");
@@ -345,9 +357,14 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
     const p = provenanceOf(args.attribution);
     const orgId = p.orgId;
     const now = Date.now();
-    const patchPlanId = await ctx.db.insert("patchPlans", {
+    const into = args.into;
+    if (into && (into.orgId !== orgId || into.operation !== CANON_PROPOSAL_OP || !p.agentId || into.agentId !== p.agentId)) {
+      throw new ConvexError("These facts can only join a batch of the same agent");
+    }
+    const about = { sourceKind: args.sourceKind, agentId: p.refKey, title: args.title.slice(0, 200) };
+    const patchPlanId = into?._id ?? await ctx.db.insert("patchPlans", {
       orgId, createdBy: p.createdBy, verb: "set", operation: CANON_PROPOSAL_OP,
-      args: { sourceKind: args.sourceKind, agentId: p.refKey, title: args.title.slice(0, 200) },
+      args: about,
       reason: args.reason?.slice(0, 2000), status: "pending_approval", riskLevel: "medium", approvalRequirement: "required",
       createdAt: now, updatedAt: now, source: "cli", cliTokenId: p.cliTokenId, totalOperationCount: args.facts.length,
       ...(p.agentId ? { agentId: p.agentId } : {}),
@@ -362,7 +379,8 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
     if (!principals) throw new ConvexError("The person this batch writes for is no longer a member of this workspace");
     const admitted = new Set(args.admitted);
     const rejected: Array<{ index: number; attribute: string; reason: TargetMiss | "unknown_attribute" | "not_owned" | "invalid_value" | "field_locked" }> = [];
-    let proposed = 0, unchanged = 0, toVerify = 0;
+    let proposed = 0, unchanged = 0;
+    const toVerify: Array<Id<"facts">> = [];
     const readScores: Array<{ factId: Id<"facts">; score: number }> = [];
     const customOf = new Map<"account" | "contact", Set<string>>();
     const knownCustom = async (entityType: "account" | "contact", attribute: string) => {
@@ -406,7 +424,7 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
       await mirrorGateProposal(ctx, factId, ownership, p.cliTokenId);
       const read = args.reads?.[index];
       if (typeof read === "number" && Number.isFinite(read)) readScores.push({ factId: factId as Id<"facts">, score: Math.min(1, Math.max(0, read)) });
-      else if (needsVerification({ sourceKind: args.sourceKind, attribute: f.attribute, evidence, entityType, sourceRef: proposalSourceRefBase(args.sourceKind, p, target.objectKey) + ":" }, rules)) toVerify++;
+      else if (needsVerification({ sourceKind: args.sourceKind, attribute: f.attribute, evidence, entityType, sourceRef: proposalSourceRefBase(args.sourceKind, p, target.objectKey) + ":" }, rules)) toVerify.push(factId as Id<"facts">);
       await ctx.db.insert("patchOperations", {
         orgId, patchPlanId, objectType: entityType, objectId: target.objectKey, fieldOrAction: f.attribute,
         beforeValue: before?.value ?? (deal ? ((deal as Record<string, unknown>)[f.attribute] ?? null) : null), afterValue: value,
@@ -414,22 +432,32 @@ export async function submitProposalBatch(ctx: MutationCtx, args: {
         status: "pending", packageOpId: factId, createdAt: now, updatedAt: now,
       });
     }
-    await ctx.db.patch(patchPlanId, { storedOperationCount: proposed, ...(proposed ? {} : { status: "rejected" as const, error: "No facts were proposed" }) });
+    if (!into) await ctx.db.patch(patchPlanId, { storedOperationCount: proposed, ...(proposed ? {} : { status: "rejected" as const, error: "No facts were proposed" }) });
+    else {
+      await ctx.db.patch(patchPlanId, {
+        args: about, updatedAt: now,
+        totalOperationCount: (into.totalOperationCount ?? 0) + args.facts.length, storedOperationCount: (into.storedOperationCount ?? 0) + proposed,
+        ...(proposed ? { status: "pending_approval" as const, error: undefined, appliedAt: undefined, appliedBy: undefined, approvedAt: undefined, approvedBy: undefined } : {}),
+      });
+    }
     if (readScores.length) await applyScores(ctx, patchPlanId, readScores, "read");
-    if (toVerify) await ctx.scheduler.runAfter(0, internal.canonGate.verifyProposals, { patchPlanId });
-    return { patchPlanId, proposed, unchanged, rejected, verifying: toVerify };
+    if (toVerify.length) await ctx.scheduler.runAfter(0, internal.canonGate.verifyProposals, { patchPlanId, factIds: toVerify });
+    return { patchPlanId, proposed, unchanged, rejected, verifying: toVerify.length };
   }
 }
 
 export const verificationCandidates = internalQuery({
-  args: { patchPlanId: v.id("patchPlans") },
+  // `factIds`: only these, the ones a save just added; another check may already be on the batch's others.
+  args: { patchPlanId: v.id("patchPlans"), factIds: v.optional(v.array(v.id("facts"))) },
   handler: async (ctx, args) => {
     const plan = await ctx.db.get(args.patchPlanId);
     if (!plan) return [];
     const rules = await orgRules(ctx, plan.orgId);
     const facts = await ctx.db.query("facts").withIndex("by_patchPlanId", (q) => q.eq("patchPlanId", args.patchPlanId)).take(MAX_FACTS_PER_BATCH);
+    const only = args.factIds && new Set(args.factIds);
     const out = [];
     for (const f of facts) {
+      if (only && !only.has(f._id)) continue;
       if (f.status !== "proposed" || f.verification || !needsVerification(f, rules)) continue;
       out.push({ factId: f._id, entityType: f.entityType, attribute: f.attribute, value: f.value, evidence: f.evidence ?? "", field: await customField(ctx, plan.orgId, f) });
     }
@@ -456,7 +484,7 @@ async function customField(ctx: { db: QueryCtx["db"] }, orgId: Id<"organizations
 
 /** Jev checks each candidate's value against its evidence; scores feed the auto-accept rules. */
 export const verifyProposals = internalAction({
-  args: { patchPlanId: v.id("patchPlans") },
+  args: { patchPlanId: v.id("patchPlans"), factIds: v.optional(v.array(v.id("facts"))) },
   handler: async (ctx, args) => {
     const candidates = await ctx.runQuery(internal.canonGate.verificationCandidates, args);
     if (!candidates.length) return { verified: 0 };

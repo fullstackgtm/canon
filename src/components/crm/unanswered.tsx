@@ -16,23 +16,26 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
 import { ANSWER_HASH, LOG, OpenDeals } from "./buyer-replies";
-import { LogActivity, type Save } from "./log-activity";
+import { LogActivity } from "./log-activity";
 import { tomorrow } from "./signals-ui";
-import { readPast, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
+import { useHeld, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
 const idsOf = (row: HomeUnanswered) => [row.id];
-const read = async (client: ViewerClient, saves: readonly Save[], current: () => boolean) => (await readPast(client, saves, async () => {
+const read = async (client: ViewerClient) => {
   const next = await client.action(api.unanswered.forHome, {});
   // Nobody to look up: there is no save to wait for.
-  return next.rows.length || Object.keys(next.projectedThrough).length ? next : null;
-}, current))?.rows ?? [];
+  return { rows: next.rows, projectedThrough: Object.keys(next.projectedThrough).length ? next.projectedThrough : null };
+};
 /** How often an open page checks whether someone came due. */
 const DUE_CHECK_MS = 60_000;
 /** How often it reads who is still listed: someone met, written to, unsubscribed or back from leave changes no id it watches. */
 const STILL_LISTED_MS = 5 * 60_000;
 
+export type UnansweredRows = WaitingRows<HomeUnanswered> & Pick<ReturnType<typeof useHeld<HomeUnanswered>>, "hold">;
+
 /** People the viewer emailed by hand and heard nothing from (convex/unanswered.ts). */
-export function useUnanswered(): WaitingRows<HomeUnanswered> {
+export function useUnanswered(): UnansweredRows {
+  const { keep, hold } = useHeld<HomeUnanswered>();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), DUE_CHECK_MS);
@@ -50,7 +53,7 @@ export function useUnanswered(): WaitingRows<HomeUnanswered> {
     document.addEventListener("visibilitychange", again);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", again); };
   }, [due, reload]);
-  return rows;
+  return { ...rows, rows: keep(rows.rows), hold };
 }
 
 /** Who is listed, as Home says it. */
@@ -59,7 +62,7 @@ export const WHO_IS_SILENT = `people you emailed ${SILENT_DAYS} or more days ago
 export const sentOn = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 /** On their own, for someone who has no call list to put them in. */
-export function Unanswered({ unanswered }: { unanswered: WaitingRows<HomeUnanswered> }) {
+export function Unanswered({ unanswered }: { unanswered: UnansweredRows }) {
   if (!unanswered.rows.length && !unanswered.failed) return null;
   return (
     <section aria-label="No reply seen" className="min-w-0">
@@ -67,14 +70,14 @@ export function Unanswered({ unanswered }: { unanswered: WaitingRows<HomeUnanswe
       <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {WHO_IS_SILENT}.</p>
       <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
       {unanswered.rows.length > 0 && <ul className="divide-y divide-border border border-border">
-        {unanswered.rows.map((row) => <UnansweredRow key={row.id} row={row} />)}
+        {unanswered.rows.map((row, i) => <UnansweredRow key={row.id} row={row} onCalendar={unanswered.hold(row, i)} />)}
       </ul>}
     </section>
   );
 }
 
 /** One person who never answered: what was sent and when, and what to do about it. `place` is its number in Home's call list. */
-export function UnansweredRow({ row, place }: { row: HomeUnanswered; place?: number }) {
+export function UnansweredRow({ row, place, onCalendar }: { row: HomeUnanswered; place?: number; onCalendar: (open: boolean) => void }) {
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const { person, company, deals } = row;
@@ -102,6 +105,7 @@ export function UnansweredRow({ row, place }: { row: HomeUnanswered; place?: num
           <Link className="view-action" href={recordHref("contact", row.contactId) + (canWrite ? ANSWER_HASH : "")}>{canWrite ? "Write again" : "Fix the address"}</Link>
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
+            onCalendar={onCalendar}
             composer={{ draftKey: `unanswered:${row.contactId}`, controls: LOG, due: tomorrow }} />
         </div>
       </div>

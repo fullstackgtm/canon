@@ -4,7 +4,7 @@
  *
  * The order is one a person can check by eye: a follow-up that is due, then a note that asks for a call, then the
  * largest value weighted by its stage. After those come deals already handled (contacted today or yesterday, or with a
- * follow-up planned), then rows with no number to call, in the same order, and numbers on the do-not-call list. Nothing is inferred: a deal with no facts says so.
+ * follow-up or a meeting planned), then rows with no number to call, in the same order, and numbers on the do-not-call list. Nothing is inferred: a deal with no facts says so.
  *
  * What is read about a row never moves it up, so among equal rows the ones nobody has called come before those called
  * long ago, and a reader that has read the first rows in full knows no other row belongs before them.
@@ -26,6 +26,8 @@ export type CallFacts = {
   task: { subject: string; dueDate: string | null } | null;
   /** The latest call, meeting, email or message with the buyer. */
   lastContactAt: number | null;
+  /** The next meeting planned with the buyer. */
+  meetingAt: number | null;
   /** The latest call that reached nobody. */
   triedAt: number | null;
   /** Nobody on it, nor its company, has a number: known once the row is read in full. */
@@ -71,7 +73,7 @@ function reasonOf(c: CallFacts, today: string, now: number): { reason: CallReaso
   const asking = c.notes.find((n) => !(c.lastContactAt !== null && n.at !== null && c.lastContactAt >= n.at) && asksForCall(n.text) !== null);
   const asked = asking ? asksForCall(asking.text) : null;
   const recent = c.lastContactAt !== null && now - c.lastContactAt < 2 * DAY;
-  if (c.task?.dueDate || (recent && !(asking && asking.at !== null))) return { reason: "handled", quote: asked ?? newest };
+  if (c.task?.dueDate || c.meetingAt !== null || (recent && !(asking && asking.at !== null))) return { reason: "handled", quote: asked ?? newest };
   if (asked) return { reason: "asked", quote: asked };
   return { reason: hasFacts(c) || c.lastContactAt !== null ? "value" : "none", quote: newest };
 }

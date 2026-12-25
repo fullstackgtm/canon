@@ -1,0 +1,61 @@
+import { plannedUid } from "../../convex/lib/calendar/uid.ts";
+
+/** A planned meeting as a calendar needs it. Nothing private goes in: the guest reads all of it. */
+export type CalendarMeeting = {
+  id: string;
+  /** The record's version, so a calendar takes a moved meeting's file for the newer one. */
+  version: number;
+  title: string; startAt: number; endAt: number; location: string | null;
+  guest: { name: string; email: string } | null;
+};
+
+const stamp = (at: number) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g, "");
+/** Text as RFC 5545 writes it. A line break left as it is would start a property of its own. */
+const escaped = (text: string) => text.replace(/[\\;,]/g, "\\$&").replace(/\r\n|[\r\n]/g, "\\n");
+/** A parameter's quoted value, which can hold neither quotes nor control characters. */
+const quoted = (text: string) => `"${text.replace(/["\u0000-\u001f\u007f]/g, " ").trim()}"`;
+const address = (email: string) => email.replace(/[\s\u0000-\u001f\u007f]/g, "");
+
+/** A line of at most 75 bytes, continued on the next. */
+function folded(line: string): string {
+  const bytes = new TextEncoder();
+  let out = "", room = 75;
+  for (const char of line) {
+    const size = bytes.encode(char).length;
+    if (size > room) { out += "\r\n "; room = 74; }
+    out += char;
+    room -= size;
+  }
+  return out;
+}
+
+/** The meeting as a calendar file, in UTC so every calendar shows its own time. */
+export function calendarFile(m: CalendarMeeting, organizer: { name: string; email: string }, now: number): string {
+  return [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Canon//Meetings//EN", "CALSCALE:GREGORIAN",
+    "BEGIN:VEVENT", `UID:${plannedUid(m.id)}`, `SEQUENCE:${m.version}`, `DTSTAMP:${stamp(now)}`,
+    `DTSTART:${stamp(m.startAt)}`, `DTEND:${stamp(m.endAt)}`, `SUMMARY:${escaped(m.title)}`,
+    ...(m.location ? [`LOCATION:${escaped(m.location)}`] : []),
+    ...(m.guest ? [
+      `ORGANIZER;CN=${quoted(organizer.name)}:mailto:${address(organizer.email)}`,
+      `ATTENDEE;CN=${quoted(m.guest.name)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${address(m.guest.email)}`,
+    ] : []),
+    "END:VEVENT", "END:VCALENDAR", "",
+  ].map(folded).join("\r\n");
+}
+
+/** Google Calendar's new event, filled in. It is saved, and the guest asked, only when the person does so there. */
+export function googleCalendarUrl(m: CalendarMeeting): string {
+  return `https://calendar.google.com/calendar/render?${new URLSearchParams({
+    action: "TEMPLATE", text: m.title, dates: `${stamp(m.startAt)}/${stamp(m.endAt)}`,
+    ...(m.location ? { location: m.location } : {}), ...(m.guest ? { add: address(m.guest.email) } : {}),
+  })}`;
+}
+
+/** The same in Outlook on the web, for a work account. */
+export function outlookCalendarUrl(m: CalendarMeeting): string {
+  return `https://outlook.office.com/calendar/0/deeplink/compose?${new URLSearchParams({
+    path: "/calendar/action/compose", rru: "addevent", subject: m.title, startdt: new Date(m.startAt).toISOString(), enddt: new Date(m.endAt).toISOString(),
+    ...(m.location ? { location: m.location } : {}), ...(m.guest ? { to: address(m.guest.email) } : {}),
+  }).toString().replace(/\+/g, "%20")}`;
+}

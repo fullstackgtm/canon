@@ -10,8 +10,6 @@ crons.cron("check current employers", "0 0 * * *", internal.nightlyPeople.sweep,
 crons.cron("find verified emails for ICP buyers", "0 0 * * *", internal.nightlyEmails.sweep, {});
 
 crons.interval("recover stalled event turns", { minutes: 5 }, internal.agentTurns.sweepStale, {});
-
-crons.interval("refresh audience summaries", { minutes: 15 }, internal.audiences.refreshSummaries, {});
 // Deal page edits on /operatortools (convex/lib/pageEditsDashboard.ts); a refusal or error also refreshes it at once.
 crons.interval("seed default modules", { hours: 1 }, internal.moduleDefaults.sweep, {});
 // Audiences move into a module: copy each workspace's audiences into it wherever it is on (convex/audienceImport.ts).

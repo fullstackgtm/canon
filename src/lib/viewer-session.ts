@@ -12,6 +12,8 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "associations:related",
   "associations:relatedBatch",
   "audienceActions:exportViewCsv",
+  // Renews an audience's kept count, which no cached action returns.
+  "audienceActions:preview",
   "audienceActions:previewDefinition",
   "buyerReplies:forHome",
   "callList:forHome",
@@ -32,6 +34,8 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "employmentChecks:forPerson",
   "employmentChecks:suggestions",
   "leadConversion:preview",
+  "meetings:about",
+  "meetings:forHome",
   "modules:pacing",
   "modules:pagePdf",
   "modules:previewDevelopment",

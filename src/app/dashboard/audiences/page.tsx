@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { Copy, Download, Filter, Lock, Pencil, Send, Users } from "lucide-react";
+import { ConvexError } from "convex/values";
+import { Copy, Download, Filter, Loader2, Lock, Pencil, Send, Users } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import { AUDIENCE_MAX } from "../../../../convex/lib/outbound/audience";
 import { SEQUENCER_IDS, SEQUENCERS, targetLabel, type SequencerId } from "../../../../convex/lib/outbound/sequencers";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { downloadCsv } from "@/components/records/audience-actions";
@@ -16,6 +18,8 @@ import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { AudienceRelated } from "@/components/records/audience-related";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { formatRelativeTime } from "@/lib/background-activity";
 import { viewerToast } from "@/lib/viewer-toast";
 import { SelectField } from "@/components/ui/select";
 
@@ -94,9 +98,65 @@ export default function AudiencesPage() {
   );
 }
 
+const MINUTE = 60_000;
+/** Opening an audience counts it again unless its count is younger than this. A related condition is read person by person, so it waits longer. */
+const recountAfter = (audience: Listed) => (audience.related?.length ? 15 * MINUTE : MINUTE);
+/** A new or edited audience is counted in the background: the page waits this long for that count before it asks for its own. */
+const BACKGROUND_COUNT = 15_000;
+const beingCounted = (audience: Listed) => !audience.summaryHidden && Date.now() - audience.definedAt < BACKGROUND_COUNT;
+
+/** How many people the audience holds and when they were counted: the kept count at once, then a new one. Mounted anew for each definition. */
+function AudienceSize({ audience, editHref }: { audience: Listed; editHref?: string }) {
+  const { _id: id, summary: kept } = audience;
+  const session = useViewerSession();
+  // A count made here is not always the kept one: a role that sees less, or an admin viewing as someone, counts for itself alone.
+  const [own, setOwn] = useState<Summary | null>(null);
+  const summary: Summary | undefined = own && (!kept || own.computedAt > kept.computedAt) ? own : kept;
+  const [counting, setCounting] = useState(() => (kept ? Date.now() - kept.computedAt >= recountAfter(audience) : !beingCounted(audience)));
+  const [failed, setFailed] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!counting) return;
+    void session.run((client) => client.action(api.audienceActions.preview, { audienceId: id }),
+      (count) => { setOwn(count); setFailed(""); setNow(Date.now()); setCounting(false); },
+      (cause) => { setFailed(cause instanceof ConvexError ? getErrorMessage(cause) : "Canon could not reach its records. Try again in a moment."); setCounting(false); });
+  }, [counting, session, id]);
+  const waiting = !summary && !counting && !failed;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setCounting(true), BACKGROUND_COUNT);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), MINUTE);
+    return () => clearInterval(timer);
+  }, []);
+
+  const again = <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setCounting(true)}>Count again</button>;
+  return (
+    <div className="mt-3 text-sm" data-testid="audience-summary" aria-live="polite">
+      {summary && (
+        <p>
+          {summary.total.toLocaleString()} {summary.total === 1 ? "contact" : "contacts"}, {summary.withEmail.toLocaleString()} with an email.
+          {summary.customVariables.length > 0 && <> Custom fields in use: {summary.customVariables.join(", ")}.</>}
+          {summary.total > AUDIENCE_MAX && (
+            <span className="block">Over the {AUDIENCE_MAX.toLocaleString()}-person limit to export or push. {editHref ? <Link className="underline underline-offset-2" href={editHref}>Narrow its filter</Link> : "Its filter needs narrowing"}.</span>
+          )}
+        </p>
+      )}
+      {failed && <p role="alert" className="text-destructive">Could not count this audience: {failed}</p>}
+      <p className="text-xs text-muted-foreground">
+        {summary && <span title={new Date(summary.computedAt).toLocaleString()}>Counted {formatRelativeTime(summary.computedAt, now)}. </span>}
+        {counting || waiting ? <span className="inline-flex items-center gap-1"><Loader2 className="size-3 animate-spin" /> {summary ? "Counting again…" : "Counting…"}</span> : <>{again}.</>}
+        {" "}Exports and pushes read the current contacts.
+      </p>
+    </div>
+  );
+}
+
 function AudienceDetail({ audience }: { audience: Listed }) {
   const { _id: id, name } = audience;
-  const summary: Summary | undefined = audience.summary;
   const canEdit = audience.canEdit !== false;
   const preview = useAction(api.audienceActions.preview);
   const exportCsv = useAction(api.audienceActions.exportCsv);
@@ -104,6 +164,8 @@ function AudienceDetail({ audience }: { audience: Listed }) {
   const push = useAction(api.audienceActions.push);
   const update = useMutation(api.audiences.update);
   const session = useViewerSession();
+  // Whose eyes a count is for: an admin's "view as" preview changes them.
+  const viewer = useViewerSnapshot().mine.preview?.asUserId ?? "self";
   const uses = useQuery(api.audiences.usedIn, { audienceId: id });
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -213,14 +275,8 @@ function AudienceDetail({ audience }: { audience: Listed }) {
         <p className="mt-4 text-sm text-destructive">
           {error} <Link className="underline underline-offset-2" href={editHref}>Edit the filter</Link>
         </p>
-      ) : !summary ? (
-        <p className="mt-3 text-sm text-muted-foreground">Audience summary pending background refresh. You can still export current contacts.</p>
       ) : (
-        <p className="mt-3 text-sm" data-testid="audience-summary">
-          {summary.total.toLocaleString()} contacts, {summary.withEmail.toLocaleString()} with an email.
-          {summary.customVariables.length > 0 && <> Custom variables sent: {summary.customVariables.join(", ")}.</>}
-          <span className="block text-xs text-muted-foreground">Updated {new Date(summary.computedAt).toLocaleString()}. Refreshed every 15 minutes. Exports and pushes use current contacts.</span>
-        </p>
+        <AudienceSize key={`${viewer} ${audience.definedAt}`} audience={audience} editHref={canEdit ? editHref : undefined} />
       )}
 
       {deleting && <ConfirmDialog

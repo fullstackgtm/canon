@@ -1,28 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { projectedPast } from "../../../convex/lib/objects/views";
 import type { ProjectedThrough } from "../../../convex/lib/objects/listSpec";
-import { waitForList } from "@/components/records/list-operations";
-import { useRecordsSaved } from "@/components/records/record-context";
-import { useViewerSession } from "@/components/shell/viewer-session";
+import { useProjectedRead } from "@/components/records/use-projected-read";
 import type { ViewerClient } from "@/lib/viewer-session";
-import type { Save } from "./log-activity";
-
-/** How long to wait for a save made on the page to reach a list, and how often to look. */
-const CATCH_UP_MS = 10_000;
-const CATCH_UP_POLL_MS = 1_000;
-
-/** Read a list again until it reflects these saves, or waiting is no longer worth it. */
-export async function readPast<T extends { projectedThrough: ProjectedThrough } | null>(client: ViewerClient, saves: readonly Save[], read: () => Promise<T>, current: () => boolean): Promise<T> {
-  const started = Date.now();
-  for (;;) {
-    const next = await read();
-    if (!next || !saves.length || !current() || projectedPast(next.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return next;
-    await waitForList(client, CATCH_UP_POLL_MS);
-  }
-}
 
 export type WaitingRows<R> = { rows: readonly R[]; failed: boolean; reload: () => Promise<void> };
 
@@ -30,25 +12,27 @@ export type WaitingRows<R> = { rows: readonly R[]; failed: boolean; reload: () =
  * The buyers one of Home's reasons lists. `live` is the ids that wait, from a live query that names nobody; `read`
  * says who they are to this viewer. Nothing is read while none waits, and a new one arrives by itself.
  */
-export function useWaitingRows<R>(live: readonly string[], read: (client: ViewerClient, saves: readonly Save[], current: () => boolean) => Promise<readonly R[]>, idsOf: (row: R) => readonly string[]): WaitingRows<R> {
-  const session = useViewerSession();
-  const [rows, setRows] = useState<readonly R[]>([]);
-  const [failed, setFailed] = useState(false);
-  const latest = useRef(0);
-  /** Saves no list shown yet is known to include. */
-  const saves = useRef<readonly Save[]>([]);
+export function useWaitingRows<R>(live: readonly string[], read: (client: ViewerClient) => Promise<{ rows: readonly R[]; projectedThrough: ProjectedThrough | null }>, idsOf: (row: R) => readonly string[]): WaitingRows<R> {
   const ids = live.join();
-  const load = useCallback(async (saved: readonly Save[]) => {
-    const id = ++latest.current;
-    const wanted = saves.current = [...saves.current, ...saved];
-    await session.run((client) => read(client, wanted, () => id === latest.current),
-      (next) => { if (id === latest.current) { saves.current = []; setRows(next); setFailed(false); } },
-      () => { if (id === latest.current) setFailed(true); });
-  }, [session, read]);
-  useEffect(() => { if (ids) void load([]); }, [load, ids]);
-  useRecordsSaved((saved) => { if (ids && !saved.provisional) void load(saved); });
-  const reload = useCallback(() => load([]), [load]);
-  return { rows: rows.filter((r) => idsOf(r).some((id) => live.includes(id))), failed: failed && live.length > 0, reload };
+  const { value, failed, load } = useProjectedRead(useCallback(async (client: ViewerClient) => (ids ? read(client) : { rows: [], projectedThrough: null }), [ids, read]));
+  const reload = useCallback(() => load(), [load]);
+  return { rows: (value?.rows ?? []).filter((r) => idsOf(r).some((id) => live.includes(id))), failed: failed && live.length > 0, reload };
+}
+
+/** A row whose new meeting is being put in a calendar, kept where it was: a list moves a buyer with a meeting down, or takes them off. */
+export function useHeld<R extends { id: string }>() {
+  const [held, setHeld] = useState<{ row: R; at: number } | null>(null);
+  return {
+    keep(rows: readonly R[]): R[] {
+      const kept = [...rows];
+      if (held) {
+        const at = kept.findIndex((row) => row.id === held.row.id);
+        kept.splice(held.at, 0, at < 0 ? held.row : kept.splice(at, 1)[0]);
+      }
+      return kept;
+    },
+    hold: (row: R, at: number) => (open: boolean) => setHeld(open ? { row, at } : null),
+  };
 }
 
 export function WaitingFailed({ waiting, what }: { waiting: WaitingRows<unknown>; what: string }) {

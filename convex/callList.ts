@@ -17,6 +17,7 @@ import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
 import { phoneHref, splitExtension } from "./lib/dialer/telnyx";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
+import { meetingState } from "./lib/meetings";
 import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
 import { touchesFromLog, type Touch } from "./lib/plays/model";
@@ -63,6 +64,8 @@ export type CallRow = {
   lastContact: Whom & { channel: Touch["channel"] } | null;
   /** The latest call that reached nobody, when nobody was in touch since. */
   tried: Whom | null;
+  /** The next meeting planned with them. */
+  meeting: Whom | null;
 };
 export type CallList = {
   rows: CallRow[];
@@ -150,7 +153,7 @@ export const forHome = action({
           // An amount with no currency to say it in is no reason to show.
           amount: text(row.values.currency) ? num(row.values.amount) : null, currency: text(row.values.currency)?.toUpperCase() ?? null, probability: num(row.values.probability) }),
         notes: NOTE_FIELDS.flatMap((f) => { const words = note(row, f); return words ? [{ text: words, at: at[f] ?? null }] : []; }),
-        task: null, lastContactAt: null, triedAt: null, noNumber: false, doNotCall: false,
+        task: null, lastContactAt: null, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
       });
       // Tasks are read for every row, so one with a follow-up due is never cut for its size.
       const link = people ? "contactId" : "dealId";
@@ -205,11 +208,12 @@ export const forHome = action({
         const links = ([["dealId", dealIds], ["contactId", contactIds], ["accountId", people ? [] : companyIds]] as const).filter(([, on]) => on.length);
         const kinds = ([["call", "callAt"], ["meeting", "startAt"]] as const).filter(([object, at]) =>
           may(caller.access, object, "read") && !hiddenFields(caller.access, object).some((f) => f === at || f === "outcome" || links.some(([field]) => field === f)));
-        const reads = kinds.flatMap(([object, at]) => links.map(([field, on]) => ({ object, at, field, on })));
+        const past = kinds.flatMap(([object, at]) => links.map(([field, on]) => ({ object, at, field, on, ahead: false })));
+        const reads = [...past, ...past.filter((r) => r.object === "meeting").map((r) => ({ ...r, ahead: true }))];
         const asking = dealIds.filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
         const [pages, logs, noteTimes] = await Promise.all([
-          reads.length ? asListError(() => client.listBatch(orgId, reads.map(({ object, at, field, on }): ListBatchItem => ({ kind: "projection", object, body: {
-            fields: [field, at, "outcome"], skipCount: true, filter: [{ field, op: "in", value: [...on] }, { field: at, op: "lte", value: now }], sort: { field: at, dir: "desc" }, limit: LIST_LIMIT_MAX,
+          reads.length ? asListError(() => client.listBatch(orgId, reads.map(({ object, at, field, on, ahead }): ListBatchItem => ({ kind: "projection", object, body: {
+            fields: [field, at, "outcome"], skipCount: true, filter: [{ field, op: "in", value: [...on] }, { field: at, op: ahead ? "gt" : "lte", value: now }], sort: { field: at, dir: ahead ? "asc" : "desc" }, limit: LIST_LIMIT_MAX,
           } })))) : [],
           messages(ctx, orgId, contactIds, now),
           asking.length ? ctx.runQuery(internal.callList.noteTimes, { orgId, streamIds: asking }) : {} as Awaited<ReturnType<typeof ctx.runQuery<typeof internal.callList.noteTimes>>>,
@@ -220,9 +224,17 @@ export const forHome = action({
         const met = (by: typeof lastBy, id: string | null, at: number | null, channel: Touch["channel"]) => {
           if (id && at !== null && at > (by.get(id)?.at ?? 0)) by.set(id, { at, channel });
         };
+        const nextBy = new Map<string, number>();
         pages.forEach((page, i) => page.rows.forEach((row) => {
-          const missed = NOT_REACHED.has(String(row.values.outcome));
-          if (!missed || reads[i].object === "call") met(missed ? triedBy : lastBy, text(row.values[reads[i].field]), num(row.values[reads[i].at]), reads[i].object);
+          const { object, field, ahead } = reads[i];
+          const id = text(row.values[field]), at = num(row.values[reads[i].at]);
+          if (ahead) {
+            if (id && at !== null && meetingState(row, now) === "ahead") nextBy.set(id, Math.min(at, nextBy.get(id) ?? Infinity));
+            return;
+          }
+          // A meeting still marked planned is no sign they came. With no outcome, as a CRM's often are, it counts.
+          const missed = NOT_REACHED.has(String(row.values.outcome)) || (object === "meeting" && row.values.outcome === "scheduled");
+          if (!missed || object === "call") met(missed ? triedBy : lastBy, id, at, object);
         }));
         for (const t of logs) met(lastBy, t.contactId, t.at, t.channel);
 
@@ -239,7 +251,9 @@ export const forHome = action({
         return first.map((d, i) => {
           const row = byId.get(d.id)!;
           const company = companyFor(d.id);
-          const latest = (by: typeof lastBy) => [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].flatMap((id) => { const met = id && by.get(id); return met ? [{ ...met, id }] : []; }).sort((a, b) => b.at - a.at)[0] ?? null;
+          const theirs = [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].filter((id) => id !== undefined);
+          const latest = (by: typeof lastBy) => theirs.flatMap((id) => { const met = by.get(id); return met ? [{ ...met, id }] : []; }).sort((a, b) => b.at - a.at)[0] ?? null;
+          const next = theirs.flatMap((id) => { const at = nextBy.get(id); return at ? [{ at, id }] : []; }).sort((a, b) => a.at - b.at)[0] ?? null;
           const last = latest(lastBy);
           const tried = latest(triedBy);
           // Someone at the company who is not read by name is said as the company.
@@ -256,7 +270,7 @@ export const forHome = action({
           const phone: CallRow["phone"] = withPhone ? { number: phoneOf(withPhone)!, of: "person" } : callable(office) ? { number: office!, of: "company" } : null;
           const facts = factsOf(row, noteTimes[d.id]);
           return {
-            ...facts, task: d.task, lastContactAt: last?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
+            ...facts, task: d.task, lastContactAt: last?.at ?? null, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
             // Every number on record is on the list: say so rather than show none.
             doNotCall: !phone && [...peopleOf[i].map(phoneOf), office].some(barred),
             row: {
@@ -266,6 +280,7 @@ export const forHome = action({
               person: person ? { id: person.id, name: person.title || person.id, title: text(person.values.title) } : null,
               phone, task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
+              meeting: next && whom(next),
             },
           };
         });

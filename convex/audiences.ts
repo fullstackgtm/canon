@@ -91,7 +91,9 @@ export const list = query({
     for (const id of new Set(rows.map((a) => a.createdBy))) owners.set(id, (await ctx.db.get(id))?.name ?? "Former member");
     return rows
       .map((a) => ({
-        _id: a._id, name: a.name, filterCount: a.filter.length, related: a.related, createdAt: a.createdAt, lastSentAt: a.lastSentAt, summary: showSummary ? a.summary : undefined,
+        _id: a._id, name: a.name, filterCount: a.filter.length, related: a.related, createdAt: a.createdAt, definedAt: a.definedAt ?? a.createdAt, lastSentAt: a.lastSentAt, summary: showSummary ? a.summary : undefined,
+        // The kept count is of the whole workspace: a role that sees less counts its own (audienceActions.preview).
+        ...(showSummary ? {} : { summaryHidden: true }),
         shared: isShared(a), mine: a.createdBy === user._id, ownerName: owners.get(a.createdBy) ?? "Former member", canEdit: canChange(user, a),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -271,7 +273,7 @@ export const update = mutation({
     const audience = await ctx.db.get(args.audienceId);
     if (!audience || !canSee(user, audience)) throw new ConvexError("Audience not found");
     if (!canChange(user, audience)) throw new ConvexError("Only the audience's creator, an admin or a manager can change it");
-    const patch: { name?: string; filter?: ViewFilter[]; related?: RelatedCondition[]; summary?: undefined; shared?: boolean } = {};
+    const patch: { name?: string; filter?: ViewFilter[]; related?: RelatedCondition[]; definedAt?: number; summary?: undefined; shared?: boolean } = {};
     if (args.name !== undefined) patch.name = nameOrThrow(args.name);
     if (args.shared !== undefined && args.shared !== isShared(audience)) {
       if (args.shared && (await sharedAudiences(ctx, user.orgId, AUDIENCES_MAX)).length >= AUDIENCES_MAX) {
@@ -280,28 +282,14 @@ export const update = mutation({
       patch.shared = args.shared;
     }
     if (args.filter !== undefined || args.related !== undefined) await checkDefinition(ctx, user, args.filter ?? audience.filter, args.related ?? audience.related);
-    if (args.related !== undefined) { patch.related = args.related; patch.summary = undefined; }
-    if (args.filter !== undefined) {
-      patch.filter = args.filter;
-      patch.summary = undefined;
-    }
+    if (args.related !== undefined) patch.related = args.related;
+    if (args.filter !== undefined) patch.filter = args.filter;
+    const redefined = args.filter !== undefined || args.related !== undefined;
+    if (redefined) Object.assign(patch, { definedAt: Date.now(), summary: undefined });
     await ctx.db.patch(audience._id, patch);
-    if (args.filter !== undefined || args.related !== undefined) {
+    if (redefined) {
       await ctx.scheduler.runAfter(0, internal.audienceActions.refreshSummary, { orgId: user.orgId, audienceId: audience._id });
       await checkIcpGaps(ctx, user.orgId, args.filter ?? audience.filter);
-    }
-  },
-});
-
-export const refreshSummaries = internalMutation({
-  args: { cursor: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<void> => {
-    const page = await ctx.db.query("audiences").paginate({ numItems: 50, cursor: args.cursor ?? null });
-    for (const audience of page.page) {
-      await ctx.scheduler.runAfter(0, internal.audienceActions.refreshSummary, { orgId: audience.orgId, audienceId: audience._id });
-    }
-    if (!page.isDone) {
-      await ctx.scheduler.runAfter(0, internal.audiences.refreshSummaries, { cursor: page.continueCursor });
     }
   },
 });

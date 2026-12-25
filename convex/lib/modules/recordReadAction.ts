@@ -14,6 +14,7 @@ import { inReadOrder, ProjectionBehind, readRecord, withIdsFrom, type AddedSourc
 import { SNAPSHOT_PAGE } from "../../../modules/kernel/manifest.ts";
 import type { ReadValue } from "../../../modules/kernel/calls.ts";
 import { admitThenRead } from "../scopedRecordClient";
+import { hiddenFields } from "../access";
 import type { PendingSight } from "../../permissions";
 import type { Snapshot } from "./scope";
 import { treeValue } from "./territories";
@@ -84,6 +85,10 @@ export async function readRecordsOf(ctx: ActionCtx, snap: Pick<Snapshot, "record
     recordingContent: (id: string) => ctx.runQuery(internal.moduleActivityContent.recordingContent, { orgId, id }),
     observationsOf: (contactIds: string[], since: number | null, until: number | null) => ctx.runQuery(internal.observations.forPeople, { orgId, contactIds, since, until }),
     ...(caller ? { factsOf: (facts: NonNullable<RecordReadSpec["facts"]>, ids: string[], admitted: string[]) => ctx.runQuery(internal.canonGate.factsForRecords, { orgId, accesses: [caller.access], ...facts, ids, admitted }) } : {}),
+    countedFields: async (): Promise<{ customFields: string[]; seesEmail: boolean }> => ({
+      customFields: await ctx.runQuery(internal.objects.contactCustomFields, { orgId, accesses: caller ? [caller.access] : [], formulas: true }),
+      seesEmail: !caller || !hiddenFields(caller.access, "contact").includes("email"),
+    }),
     addedTo: (source: string | AddedSource) => addedTo(ctx, orgId, source),
     snapshot: (moduleId: string, source: SnapshotSource, ids: string[]) => storeSnapshot(ctx, orgId, moduleId, source, ids),
   };

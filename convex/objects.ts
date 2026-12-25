@@ -6,6 +6,7 @@ import { CREDIT_RATES, MICRO } from "./lib/creditPacks";
  * through `save` in lib/objects/write.ts inside one mutation.
  */
 import { can, refusal } from "./lib/capabilities";
+import { syncPlanned } from "./lib/calendar/links";
 import { ConvexError, v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -30,7 +31,7 @@ import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type Autom
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, rowRefusal, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
-import { isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
+import { isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
 import { AGENT_SOURCES } from "./lib/canon/gate";
 import { BULK_MAX, groupsFromCurrencyLeaves, countOnlyGroups, type GroupsResponse } from "./lib/objects/views";
 import { DEAL_READ_ONLY, describeObject, EDITABLE_OBJECTS, isGenericObject, LEAD_READ_ONLY, LINE_INPUT_FIELDS } from "./lib/objects/describe";
@@ -422,7 +423,11 @@ export async function saveAsCaller(ctx: MutationCtx, user: Caller, object: strin
     if (!deal) throw new ConvexError("Line item or deal not found");
     return (await saveDealLinesAsCaller(ctx, user, deal, [cmd], opts))[0];
   }
-  return save(convexObjectStore(ctx), await userSaveContext(ctx, user, object, opts), cmd);
+  const result = await save(convexObjectStore(ctx), await userSaveContext(ctx, user, object, opts), cmd);
+  if (object === "meeting" && result.status === "applied" && (cmd.op === "update" || cmd.op === "delete")) {
+    await syncPlanned(ctx, user.orgId, cmd.streamId, { deleted: cmd.op === "delete", startAt: cmd.op === "update" ? cmd.values.startAt : undefined });
+  }
+  return result;
 }
 
 /** referenceErrors for `user` in their workspace. */
@@ -2403,6 +2408,20 @@ async function registerRowAsOf<R extends { id: string; version: number; stream: 
   return { ...row, stream: row.stream ?? now.stream, version: now.version, registerVersion: row.version, title: now.title ?? row.title, updatedAt: now.updatedAt, values: { ...row.values, ...values } };
 }
 
+/** The custom contact fields in use that every one of `accesses` sees, by apiName: what an audience's count asks about. */
+export const contactCustomFields = internalQuery({
+  args: { orgId: v.id("organizations"), accesses: v.array(v.any()), formulas: v.optional(v.boolean()) },
+  handler: async (ctx, args): Promise<string[]> => {
+    const accesses = args.accesses as Access[];
+    const hidden = new Set(accesses.flatMap((a) => hiddenFields(a, "contact")));
+    // A formula is withheld with any field it reads.
+    if (args.formulas) for (const access of accesses) for (const f of (await metadataFields(ctx, args.orgId, access)).get("contact") ?? []) hidden.add(f);
+    return (await loadDef(ctx, args.orgId, "contact")).fields
+      .filter((f) => isCustomField(f) && !f.system && (args.formulas || f.type !== "formula") && f.archivedAt === undefined && !hidden.has(f.apiName))
+      .map((f) => f.apiName);
+  },
+});
+
 /**
  * The custom fields (`custom.<slug>`) of contact streams, by stream id, for outbound audiences.
  * The register's list rows carry no custom values; the ledger stream does.
@@ -2412,7 +2431,7 @@ export const customFieldValues = internalQuery({
   handler: async (ctx, args) => {
     const def = await loadDef(ctx, args.orgId, "contact");
     const hidden = new Set((args.accesses as Access[]).flatMap((a) => hiddenFields(a, "contact")));
-    const custom = def.fields.filter((f) => !hidden.has(f.apiName) && !f.system && f.type !== "formula" && f.apiName.startsWith("custom."));
+    const custom = def.fields.filter((f) => !hidden.has(f.apiName) && !f.system && f.type !== "formula" && f.archivedAt === undefined && f.apiName.startsWith("custom."));
     const out: Record<string, Record<string, string | number | boolean>> = {};
     if (!custom.length) return out;
     for (const streamId of args.streamIds) {

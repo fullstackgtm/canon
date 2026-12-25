@@ -384,8 +384,8 @@ export const setNightlyEmails = mutation({
   },
 });
 
-/** Spend `amountMicro` from the workspace, free allowance first, as one ledger row; false when it can't pay. */
-async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: string; amountMicro: number; note: string }, row: Partial<Doc<"creditLedger">>): Promise<boolean> {
+/** Spend `amountMicro` from the workspace, free allowance first, as one ledger row, or added to the row `onto`; false when it can't pay. */
+async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: string; amountMicro: number; note: string }, row: Partial<Doc<"creditLedger">>, onto?: Doc<"creditLedger">): Promise<boolean> {
   if (!Number.isSafeInteger(a.amountMicro) || a.amountMicro < 0) throw new ConvexError("Invalid credit amount.");
   const at = Date.now();
   const state = creditState(org, at);
@@ -394,7 +394,8 @@ async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: strin
   if (state.freeLeftMicro + (row.background ? 0 : state.paidMicro) < a.amountMicro) return false;
   const { freeMicro, paidMicro } = splitSpend(a.amountMicro, state.freeLeftMicro);
   const balance = state.paidMicro - paidMicro;
-  await ctx.db.insert("creditLedger", {
+  if (onto) await ctx.db.patch(onto._id, { amountMicro: onto.amountMicro - a.amountMicro, freeMicro: (onto.freeMicro ?? 0) + freeMicro, balanceAfterMicro: balance, at });
+  else await ctx.db.insert("creditLedger", {
     orgId: org._id, kind: "spend", amountMicro: -a.amountMicro, freeMicro, unit: "credits", balanceAfterMicro: balance, ref: a.ref, note: a.note, at, ...row,
   });
   await ctx.db.patch(org._id, {
@@ -407,17 +408,20 @@ async function take(ctx: MutationCtx, org: Doc<"organizations">, a: { ref: strin
 /**
  * Charge a research run's answers when they land, as one settled ledger row (no hold beforehand, so a balance
  * never drops for research that finds nothing). Never more than what is left of the run's cap or the workspace's
- * balance, in whole `unitMicro`s. Returns what it charged.
+ * balance, in whole `unitMicro`s. Returns what it charged. A ref the run already used adds to that row, so the ledger
+ * holds one line per page of records, not one per answer; once the row is reported to Metronome, nothing is added.
  */
 export async function chargeLanded(ctx: MutationCtx, run: Doc<"researchRuns">, a: { ref: string; amountMicro: number; unitMicro: number; note: string }): Promise<number> {
-  if (a.amountMicro <= 0 || await ctx.db.query("creditLedger").withIndex("by_ref", (q) => q.eq("ref", a.ref)).first()) return 0;
+  if (a.amountMicro <= 0) return 0;
+  const onto = await ctx.db.query("creditLedger").withIndex("by_ref", (q) => q.eq("ref", a.ref)).first() ?? undefined;
+  if (onto && (onto.researchRunId !== run._id || onto.meteredAt !== undefined)) return 0;
   const org = await ctx.db.get(run.orgId);
   if (!org) throw new Error("workspace not found");
   const state = creditState(org, Date.now());
   const spent = run.spentMicro ?? 0;
   const room = Math.min(a.amountMicro, run.capMicro === undefined ? Infinity : run.capMicro - spent, state.freeLeftMicro + state.paidMicro, await monthlyRoom(ctx, org));
   const charge = Math.floor(room / a.unitMicro) * a.unitMicro;
-  if (charge <= 0 || !(await take(ctx, org, { ref: a.ref, amountMicro: charge, note: a.note }, { researchRunId: run._id }))) return 0;
+  if (charge <= 0 || !(await take(ctx, org, { ref: a.ref, amountMicro: charge, note: a.note }, { researchRunId: run._id }, onto))) return 0;
   await ctx.db.patch(run._id, { spentMicro: spent + charge });
   return charge;
 }
@@ -551,10 +555,13 @@ export const staleHolds = internalQuery({
 });
 
 export const unmetered = internalQuery({
-  args: { spender: spenderValidator },
+  // `refs`: only these charges; the run may still be adding to another.
+  args: { spender: spenderValidator, refs: v.optional(v.array(v.string())) },
   handler: async (ctx, a) => {
     // Only rows not yet reported: each report marks its rows, so the next read starts after them.
-    const rows = await ledgerOf(ctx, a.spender, { meteredAt: undefined }).take(500);
+    const rows = a.refs
+      ? (await Promise.all(a.refs.map((ref) => ctx.db.query("creditLedger").withIndex("by_ref", (q) => q.eq("ref", ref)).first()))).flatMap((r) => (r && r.meteredAt === undefined ? [r] : []))
+      : await ledgerOf(ctx, a.spender, { meteredAt: undefined }).take(500);
     return rows.filter((r) => !r.pending && r.amountMicro < 0).slice(0, 100)
       .map((r) => ({ ref: r.ref, orgId: r.orgId as string, chargeCents: (-ledgerMicro(r) - (r.freeMicro ?? 0)) / MICRO, at: r.at, note: r.note ?? "" }));
   },
@@ -572,12 +579,17 @@ export const markMetered = internalMutation({
   },
 });
 
+/** A minute, then twice as long each time. */
+const METER_RETRIES = 6;
+
 /**
  * Report a run's settled charges to Metronome; safe to repeat (each charge's ref is its idempotency key).
  * `releaseAll`: the run has ended, so every hold still pending is given back, however recent.
+ * `refs`: report only these charges, while the run may still be adding to another. Nothing else reports them later, so
+ * a failure is tried again here, for about an hour.
  */
 export const meterRun = internalAction({
-  args: { spender: spenderValidator, provider: v.string(), releaseAll: v.optional(v.boolean()) },
+  args: { spender: spenderValidator, provider: v.string(), releaseAll: v.optional(v.boolean()), refs: v.optional(v.array(v.string())), attempt: v.optional(v.number()) },
   handler: async (ctx, a): Promise<number> => {
     // A call that never settled (its action died) is released in the workspace's favor.
     for (const ref of await ctx.runQuery(internal.credits.staleHolds, { spender: a.spender, ...(a.releaseAll ? { olderThanMs: -1 } : {}) })) {
@@ -587,12 +599,20 @@ export const meterRun = internalAction({
     if (!m) return 0;
     let reported = 0;
     for (;;) {
-      const batch = await ctx.runQuery(internal.credits.unmetered, { spender: a.spender });
+      const batch = await ctx.runQuery(internal.credits.unmetered, { spender: a.spender, ...(a.refs ? { refs: a.refs } : {}) });
       if (!batch.length) return reported;
       // Spend the free allowance covered isn't billing: it is marked but not reported.
       const paid = batch.filter((r) => r.chargeCents > 0);
       const runId = "jobId" in a.spender ? a.spender.jobId : a.spender.researchRunId;
-      if (paid.length) await ingestCharges(m, paid.map((r) => ({ ...r, provider: a.provider, jobId: runId })));
+      try {
+        if (paid.length) await ingestCharges(m, paid.map((r) => ({ ...r, provider: a.provider, jobId: runId })));
+      } catch (error) {
+        const attempt = a.attempt ?? 0;
+        if (!a.refs || attempt >= METER_RETRIES) throw error;
+        console.warn(`Metronome report failed, tried again later: ${error instanceof Error ? error.message.slice(0, 160) : error}`);
+        await ctx.scheduler.runAfter(60_000 * 2 ** attempt, internal.credits.meterRun, { ...a, attempt: attempt + 1 });
+        return reported;
+      }
       await ctx.runMutation(internal.credits.markMetered, { refs: batch.map((r) => r.ref) });
       reported += batch.length;
     }

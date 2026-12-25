@@ -17,6 +17,7 @@ import { useCommands } from "@/components/shell/command-palette";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
+import { CalendarPanel, localInput, MeetingFields, useMeetingPlan, type SavedMeeting } from "./meeting-plan";
 export type Save = { shard: number; seq: number };
 
 export function optionsOf(object: ActivityObject, field: string): readonly PicklistOption[] {
@@ -30,20 +31,18 @@ export const optionLabel = (object: ActivityObject, field: string, value: string
 export const KIND_LABEL: Record<ActivityObject, string> = ACTIVITY_LABELS;
 const input = "w-full border border-border bg-background px-2 py-1 text-sm";
 
-function nowLocal(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+const nowLocal = () => localInput(Date.now());
 
 /** Log a note, task, call or meeting about `targets` (this record and the ones it implies, such as its company), and optionally one of `contacts`. */
-export function LogActivity({ targets, contacts = [], onLogged, label = (kind) => KIND_LABEL[kind], composer }: {
+export function LogActivity({ targets, contacts = [], onLogged, onCalendar, label = (kind) => KIND_LABEL[kind], composer }: {
   targets: ReadonlyArray<{ object: string; id: string }>;
   /** Each kind's button, as the page names it. */
   label?: (kind: ActivityObject) => string;
   contacts?: ReadonlyArray<{ id: string; fullName: string }>;
   /** After a save. The record's timeline re-reads by itself (useActivities). */
   onLogged?: () => void;
+  /** A meeting was planned here and its calendar options are open, or they were closed: a list keeps the row in place meanwhile. */
+  onCalendar?: (open: boolean) => void;
   composer?: {
     draftKey: string;
     controls: ReadonlyArray<{ kind: ActivityComposerKind; label: string; disabled: boolean }>;
@@ -61,30 +60,44 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
   const available = ACTIVITY_OBJECTS.filter((object) => !permissions?.preview && permissions?.objects[object]?.create);
   const prefix = composer?.draftKey ?? "activity";
   const [kind, setKind] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-kind`, null);
+  // The kind last folded: its button opens it again on the same draft.
+  const [folded, setFolded] = useRecordDraft<ActivityComposerKind | null>(`${prefix}-folded`, null);
   const [text, setText] = useRecordDraft(`${prefix}-text`, "");
   const [date, setDate] = useRecordDraft(`${prefix}-date`, "");
   const [when, setWhen] = useRecordDraft(`${prefix}-when`, nowLocal());
   const [outcome, setOutcome] = useRecordDraft(`${prefix}-outcome`, "");
   const [contactId, setContactId] = useRecordDraft(`${prefix}-contact`, "");
+  const [calendar, setCalendar] = useRecordDraft<SavedMeeting | null>(`${prefix}-calendar`, null);
   const [saving, setSaving] = useState(false);
   const [confirmDialog, ask] = useConfirm();
   const controls = composer?.controls ?? available.map((kind) => ({ kind, label: label(kind), disabled: false }));
   const enabled = (kind: ActivityComposerKind) => controls.some((control) => control.kind === kind && !control.disabled) &&
     (kind === "email" ? Boolean(composer?.email) : available.includes(kind));
   const active = kind !== null && enabled(kind) ? kind : null;
+  const about = (["contact", "deal", "account"] as const).flatMap((object) => { const t = targets.find((x) => x.object === object); return t ? [{ object, id: t.id }] : []; });
+  // A deal's own row knows more than its company's.
+  const source = targets[0]?.object === "deal" ? about.find((t) => t.object === "deal") : about[0];
+  const plan = useMeetingPlan({ draftKey: prefix, source, open: active === "meeting", contactId: contactId || undefined, title: text });
+  const typed = Boolean(text.trim()) || ((kind ?? folded) === "meeting" && plan.typed);
   const fieldClass = composer ? "w-full min-w-0 max-w-full border border-border bg-background px-2 record-field-row record-value" : input;
+
+  function closeCalendar() {
+    if (!calendar) return;
+    setCalendar(null);
+    onCalendar?.(false);
+  }
 
   async function open(next: ActivityComposerKind) {
     if (!session.isActive() || saving || !enabled(next)) return;
-    // With one kind, its button folds the form and opens it on the same draft.
-    const resumes = controls.length === 1 && Boolean(text.trim());
-    if (next !== kind && text.trim() && !resumes && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
+    const resumes = kind === null && next === folded && typed;
+    if (next !== kind && typed && !resumes && !(await ask({ title: "Discard the activity draft?", description: "The draft is lost and another activity starts.", confirmLabel: "Discard draft", destructive: true }))) return;
     if (!session.isActive()) return;
+    setFolded(kind);
     setKind(next === kind ? null : next);
     if (next !== kind) {
       composer?.onOpen?.();
       if (resumes) return;
-      setText(""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome("");
+      setText(""); setDate(composer?.due?.() ?? ""); setWhen(nowLocal()); setOutcome(""); plan.reset(); closeCalendar();
       if (composer?.contactId) setContactId(composer.contactId);
     }
   }
@@ -97,18 +110,17 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
       case "note": return { body: text };
       case "task": return { subject: text, dueDate: date || null, status: "not_started" };
       case "call": return { subject: text || null, outcome: outcome || null, callAt: at };
-      case "meeting": return { title: text, startAt: at };
+      case "meeting": return plan.values();
     }
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!session.isActive() || !kind || kind === "email" || !enabled(kind) || saving) return;
+    if (!session.isActive() || !kind || kind === "email" || !enabled(kind) || saving || plan.loading) return;
     setSaving(true);
     const values = { ...valuesFor(kind), ownerId: me._id };
-    const about = contacts.some((contact) => contact.id === contactId)
-      ? [...targets, { object: "contact" as const, id: contactId }]
-      : [...targets];
+    const planned = kind === "meeting" ? plan.targets : contacts.some((contact) => contact.id === contactId) ? [{ object: "contact", id: contactId }] : [];
+    const about = [...targets, ...planned.filter((t) => !targets.some((x) => x.id === t.id))];
     await session.run((client) => client.action(api.activityTargets.logScoped, { object: kind, values, targets: about }), (r) => {
       setSaving(false);
       if (r.status === "applied" || r.status === "proposed") {
@@ -118,6 +130,11 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
         if (r.status === "proposed") void viewerToast(session).success(`${KIND_LABEL[kind]} proposed for review`);
         else {
           void viewerToast(session).success(`${KIND_LABEL[kind]} saved`);
+          const meeting = kind === "meeting" ? plan.saved(r.streamId, r.version) : null;
+          if (meeting) {
+            setCalendar(meeting);
+            onCalendar?.(true);
+          }
           announceRecordsSaved(session, [save]);
           if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
         }
@@ -145,25 +162,27 @@ export function LogActivity({ targets, contacts = [], onLogged, label = (kind) =
           {kind === "note" ? (
             <textarea aria-label="Note" required autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} className={fieldClass} />
           ) : (
-            <input aria-label={kind === "meeting" ? "Title" : "Subject"} placeholder={kind === "meeting" ? "Title" : "Subject"} required={kind !== "call"} autoFocus value={text} onChange={(e) => setText(e.target.value)} className={fieldClass} />
+            <input aria-label={kind === "meeting" ? "Title" : "Subject"} placeholder={kind === "meeting" ? plan.titleHint : "Subject"} required={kind === "task"} autoFocus value={text} onChange={(e) => setText(e.target.value)} className={fieldClass} />
           )}
+          {kind === "meeting" && <MeetingFields plan={plan} fieldClass={fieldClass} />}
           <div className="flex flex-wrap gap-2">
             {kind === "task" && <input type="date" aria-label="Due date" value={date} onChange={(e) => setDate(e.target.value)} className={cn(fieldClass, "w-auto")} />}
             {kind === "call" && (
               <SelectField aria-label="Outcome" className={composer ? "record-value" : undefined} value={outcome} onValueChange={setOutcome}
                 options={[{ value: "", label: "Outcome" }, ...optionsOf("call", "outcome").map((o) => ({ value: o.value, label: o.label }))]} />
             )}
-            {(kind === "call" || kind === "meeting") && (
-              <input type="datetime-local" aria-label={kind === "call" ? "Call time" : "Start time"} required value={when} onChange={(e) => setWhen(e.target.value)} className={cn(fieldClass, "w-auto")} />
+            {kind === "call" && (
+              <input type="datetime-local" aria-label="Call time" required value={when} onChange={(e) => setWhen(e.target.value)} className={cn(fieldClass, "w-auto")} />
             )}
-            {contacts.length > 0 && (
+            {kind !== "meeting" && contacts.length > 0 && (
               <SelectField aria-label="Contact" className={composer ? "record-value" : undefined} value={contactId} onValueChange={setContactId}
                 options={[{ value: "", label: "No contact" }, ...contacts.map((c) => ({ value: c.id, label: c.fullName }))]} />
             )}
-            {composer ? <button type="submit" disabled={saving} className={cn(btn, "ml-auto self-center")}>Save</button> : <Button type="submit" size="xs" disabled={saving} className="ml-auto self-center">Save</Button>}
+            {composer ? <button type="submit" disabled={saving || plan.loading} className={cn(btn, "ml-auto self-center")}>Save</button> : <Button type="submit" size="xs" disabled={saving || plan.loading} className="ml-auto self-center">Save</Button>}
           </div>
         </form>
       )}
+      {calendar && <div className={composer ? undefined : "mt-2"}><CalendarPanel meeting={calendar} onClose={closeCalendar} /></div>}
     </div>
   );
 }

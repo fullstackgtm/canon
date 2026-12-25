@@ -72,7 +72,7 @@ export function estimateRun(args: { inScope: number; autoAccept: boolean; seedPa
     // Each web search is one more model call and reads up to SEARCH_READS of its results.
     modelCallsMax: records * (MAX_READS + (args.factual ? 0 : 1) + MAX_SEARCHES),
     pagesMax: records * (1 + (args.seedPages ?? 0) + MAX_READS * MAX_PER_READ + MAX_SEARCHES * SEARCH_READS),
-    // Pages run one after another, each in waves of RESEARCH_CONCURRENCY accounts.
+    // A ceiling: as if each page waited for the one before, in waves of RESEARCH_CONCURRENCY accounts.
     secondsMax: (Math.floor(records / RESEARCH_PAGE) * Math.ceil(RESEARCH_PAGE / RESEARCH_CONCURRENCY) + Math.ceil((records % RESEARCH_PAGE) / RESEARCH_CONCURRENCY)) * (ACCOUNT_MS / 1000),
     concurrency: RESEARCH_CONCURRENCY,
     accountSeconds: ACCOUNT_MS / 1000,

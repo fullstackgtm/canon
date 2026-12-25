@@ -22,7 +22,8 @@ import { principalClient } from "./records";
 import { pickDeal, domainOfEmail } from "./lib/calls/granola";
 import { planSuggestions, teamOf } from "./lib/calls/suggestions";
 import { decideEvent, meetingValuesOf, type CalendarEvent, type EventDecision } from "./lib/calendar/events";
-import { granolaMeetingFor } from "./lib/calendar/links";
+import { calendarMeetingFor, granolaMeetingFor } from "./lib/calendar/links";
+import { isPlannedUid } from "./lib/calendar/uid";
 import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
 
 const EVENTS_MAX = 200;
@@ -41,7 +42,7 @@ export const calendarEventV = v.object({
 /**
  * Write one event the member's calendar logs as a meeting. The same event again (its UID and first scheduled start)
  * updates its meeting: a moved start moves it, a cancellation sets it `canceled`. A first sighting of a meeting a
- * Granola note already logged links to that meeting instead of adding a second. A cancellation of an event Canon
+ * Granola note already logged, or a person planned in Canon, links to that meeting instead of adding a second. A cancellation of an event Canon
  * never logged stores nothing.
  */
 export const logEvent = internalMutation({
@@ -54,25 +55,33 @@ export const logEvent = internalMutation({
     if (!user) return { status: "skipped", meetingStreamId: null };
     const { event } = args;
     const link = await ctx.db.query("calendarEventLinks")
-      .withIndex("by_orgId_ownerUserId_icalUid_instanceStart", (q) => q.eq("orgId", args.orgId).eq("ownerUserId", user._id).eq("icalUid", event.icalUid).eq("instanceStart", event.instanceStart))
+      .withIndex("by_orgId_ownerUserId_icalUid_instanceStart", (q) => {
+        const uid = q.eq("orgId", args.orgId).eq("ownerUserId", user._id).eq("icalUid", event.icalUid);
+        // A meeting planned in Canon is one event, wherever the calendar moved it before Canon first read it.
+        return isPlannedUid(event.icalUid) ? uid : uid.eq("instanceStart", event.instanceStart);
+      })
       .first();
     const now = Date.now();
     const accountIds = args.companies.map((c) => c.id);
     if (link) {
-      const moved = link.startAt !== event.startAt;
+      // A planned meeting can be moved in Canon too, so only a start the calendar has not said before moves it.
+      const planned = isPlannedUid(link.icalUid);
+      const moved = (planned ? link.instanceStart : link.startAt) !== event.startAt;
       if (!moved && !event.cancelled) return { status: "skipped", meetingStreamId: link.meetingStreamId };
       const values = event.cancelled ? { outcome: "canceled" } : { startAt: event.startAt, ...(event.endAt !== null && event.endAt > event.startAt ? { endAt: event.endAt } : {}) };
       const result = await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: link.meetingStreamId, values });
       if (result.status === "invalid" || result.status === "conflict") return { status: "skipped", meetingStreamId: link.meetingStreamId };
-      await ctx.db.patch(link._id, { startAt: event.startAt, updatedAt: now });
+      await ctx.db.patch(link._id, { startAt: event.startAt, ...(planned ? { instanceStart: event.startAt } : {}), updatedAt: now });
       return { status: "updated", meetingStreamId: link.meetingStreamId };
     }
     if (event.cancelled) return { status: "skipped", meetingStreamId: null };
     const access = await accessFor(ctx, user);
     const deal = pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies));
     const targets = [...args.contactIds, ...accountIds, ...(deal ? [deal.streamId] : [])];
-    const granola = await granolaMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds);
-    let streamId = granola;
+    // One a Granola note logged, or a person planned in Canon, is this meeting.
+    const known = await granolaMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds)
+      ?? await calendarMeetingFor(ctx, args.orgId, user._id, event.startAt, args.contactIds, true);
+    let streamId = known;
     if (!streamId) {
       const result = await saveAsCaller(ctx, user, "meeting", {
         op: "create",
@@ -89,7 +98,7 @@ export const logEvent = internalMutation({
       orgId: args.orgId, ownerUserId: user._id, icalUid: event.icalUid, instanceStart: event.instanceStart,
       meetingStreamId: streamId, startAt: event.startAt, contactIds: args.contactIds, updatedAt: now,
     });
-    return { status: granola ? "linked" : "logged", meetingStreamId: streamId };
+    return { status: known ? "linked" : "logged", meetingStreamId: streamId };
   },
 });
 

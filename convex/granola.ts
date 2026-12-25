@@ -14,7 +14,7 @@ import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser, memberInOrg } from "./lib";
 import { encryptForStorage } from "./lib/tokenHelpers";
 import type { Doc, Id } from "./_generated/dataModel";
-import { saveAsCaller } from "./objects";
+import { saveAsCaller, view } from "./objects";
 import { calendarMeetingFor } from "./lib/calendar/links";
 import { attachTargets } from "./activityTargets";
 import { dealsOfCompany } from "./deals";
@@ -629,12 +629,21 @@ export async function candidateDeals(ctx: QueryCtx, orgId: Id<"organizations">, 
   return [...byStream.values()];
 }
 
+/** What the meeting already says, before this note of it is written. */
+async function meetingSoFar(ctx: QueryCtx, orgId: Id<"organizations">, meetingStreamId: string) {
+  const id = ctx.db.normalizeId("canonEntities", meetingStreamId);
+  const values = (id && (await view(ctx, orgId, id, 200, new Map()))?.values) ?? {};
+  const text = (field: string) => { const x = values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
+  return { notes: text("notes"), contactId: text("contactId"), accountId: text("accountId"), dealId: text("dealId") };
+}
+
 /**
  * Log one Granola meeting: a `meeting` activity, written as `userId`, about
  * the matched people, their companies and their open deal; the call recording
  * is linked to that deal. A note seen again (Granola regenerated its summary)
  * updates its meeting instead of adding a second, and so does a note of a
- * meeting the writer's calendar logged (lib/calendar/links.ts calendarMeetingFor).
+ * meeting the writer's calendar logged or they planned in Canon (lib/calendar/links.ts calendarMeetingFor).
+ * The person, company and deal that meeting already names stay: someone may have chosen them.
  */
 export const logMeeting = internalMutation({
   args: {
@@ -658,23 +667,27 @@ export const logMeeting = internalMutation({
       return { status: "skipped", dealId: null, reason: "writer or call is gone" };
     }
     const access = await accessFor(ctx, user);
-    const deal = pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies));
     const accountIds = args.companies.map((c) => c.id);
     const metadata = (call.sourceMetadata ?? {}) as Record<string, unknown>;
+    const joined = typeof metadata.meetingStreamId === "string" ? metadata.meetingStreamId : null;
+    const known = joined ?? await calendarMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds);
+    const held = known ? await meetingSoFar(ctx, args.orgId, known) : null;
+    // What the person wrote when they planned it stays above what was said.
+    const planned = joined ? metadata.planNotes : held?.notes;
+    const heldDeal = held?.dealId ? await dealOfStream(ctx, args.orgId, held.dealId) : null;
+    const deal = !held?.dealId ? pickDeal(await candidateDeals(ctx, args.orgId, access, args.contactIds, args.companies))
+      : heldDeal && dealVisible(access, heldDeal) ? { streamId: held.dealId, dealId: heldDeal._id } : null;
     const values: Record<string, unknown> = {
       title: args.title.slice(0, 500),
       startAt: args.startAt,
       ...(args.endAt !== undefined && args.endAt > args.startAt ? { endAt: args.endAt } : {}),
       outcome: "completed",
-      notes: args.notes,
-      ...(args.contactIds[0] ? { contactId: args.contactIds[0] } : {}),
-      ...(accountIds[0] ? { accountId: accountIds[0] } : {}),
-      ...(deal ? { dealId: deal.streamId } : {}),
+      notes: planned ? `${planned}\n\n${args.notes}` : args.notes,
+      ...(args.contactIds[0] && !held?.contactId ? { contactId: args.contactIds[0] } : {}),
+      ...(accountIds[0] && !held?.accountId ? { accountId: accountIds[0] } : {}),
+      ...(deal && !held?.dealId ? { dealId: deal.streamId } : {}),
     };
     const targets = [...args.contactIds, ...accountIds, ...(deal ? [deal.streamId] : [])];
-    const known = typeof metadata.meetingStreamId === "string" ? metadata.meetingStreamId
-      : await calendarMeetingFor(ctx, args.orgId, user._id, args.scheduledStartAt ?? args.startAt, args.contactIds);
-
     const result = known
       ? await saveAsCaller(ctx, user, "meeting", { op: "update", streamId: known, values })
       : await saveAsCaller(ctx, user, "meeting", { op: "create", values: { ...values, ownerId: user._id } });
@@ -685,7 +698,7 @@ export const logMeeting = internalMutation({
     await ctx.db.patch(call._id, {
       ownerId: user._id,
       ...(deal ? { dealId: deal.dealId as Id<"deals"> } : {}),
-      sourceMetadata: { ...metadata, meetingStreamId: result.streamId, contactIds: args.contactIds, accountIds, ...(args.scheduledStartAt !== undefined ? { scheduledStartAt: args.scheduledStartAt } : {}) },
+      sourceMetadata: { ...metadata, meetingStreamId: result.streamId, contactIds: args.contactIds, accountIds, ...(planned ? { planNotes: planned } : {}), ...(args.scheduledStartAt !== undefined ? { scheduledStartAt: args.scheduledStartAt } : {}) },
       updatedAt: Date.now(),
     });
     if (deal) await ctx.scheduler.runAfter(0, internal.dealState.onDeal, { dealId: deal.dealId as Id<"deals"> });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -10,12 +10,14 @@ import { LoadingRows } from "@/components/dashboard";
 import { IntegrationGate } from "@/components/integration-gate";
 import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
+import { meetingTime } from "@/components/crm/meeting-plan";
 import { tomorrow } from "@/components/crm/signals-ui";
 import { Unanswered, UnansweredRow, useUnanswered, WHO_IS_SILENT } from "@/components/crm/unanswered";
-import { readPast, WaitingFailed } from "@/components/crm/waiting-rows";
+import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { PhoneLink } from "@/components/records/fields";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { isCurrentSave, RecordLink, useRecordsSaved } from "@/components/records/record-context";
+import { isCurrentSave, RecordLink } from "@/components/records/record-context";
+import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
@@ -67,24 +69,9 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
   const today = useLocalDay();
   const labels = useObjectLabels();
   const description = useQuery(api.objects.describe, { object, includeMethods: false });
-  /** Undefined until the first answer; null when the caller may not see it. */
-  const [list, setList] = useState<Calls | null>();
-  const [failed, setFailed] = useState(false);
   const [all, setAll] = useState(false);
-
-  // The last read asked for is the one shown.
-  const latest = useRef(0);
-  /** Saves no list shown yet is known to include. */
-  const waiting = useRef<Save[]>([]);
-  const load = useCallback(async (saved: readonly Save[] = []) => {
-    const id = ++latest.current;
-    const saves = waiting.current = [...waiting.current, ...saved];
-    await session.run((client) => readPast<Calls | null>(client, saves, () => client.action(api.callList.forHome, { today }), () => id === latest.current),
-      (next) => { if (id === latest.current) { waiting.current = []; setList(next); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
-  }, [session, today]);
-  useEffect(() => { void load(); }, [load]);
-  // A call logged or a follow-up saved here.
-  useRecordsSaved((saves) => { if (!saves.provisional) void load(saves); });
+  const held = useHeld<CallRow>();
+  const { value: list, failed, load } = useProjectedRead<Calls>(useCallback((client) => client.action(api.callList.forHome, { today }), [today]));
   // A task finished or moved in My work above.
   useEffect(() => {
     const onTask = (event: Event) => { if (isCurrentSave(session, event)) void load([(event as CustomEvent<Save>).detail]); };
@@ -101,7 +88,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
   const showsPeople = list?.of === "people" && object === "deal" && !!people;
   const stages = description.fields.find((f) => f.apiName === "stage");
   const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
-  const calls = list?.rows.filter((row) => ![...replies.rows, ...silent].some((r) => r.contactId === row.person?.id)) ?? [];
+  const calls = held.keep(list?.rows.filter((row) => ![...replies.rows, ...silent].some((r) => r.contactId === row.person?.id)) ?? []);
   const shown = calls.slice(0, all ? undefined : FIRST);
   const shownSilent = silent.slice(0, all ? undefined : FIRST_SILENT);
   const more = calls.length - shown.length + silent.length - shownSilent.length;
@@ -129,15 +116,15 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
             {silent.length > 0 && `${replies.rows.length ? "Then come" : "First come"} ${WHO_IS_SILENT}. `}
             {list && calls.length > 0 && <>
               {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
-                : `${before ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${before ? "" : " come first"}, then the largest amount for its stage. Ones with no number to call come after.`}
+                : `${before ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${before ? "" : " come first"}, then the largest amount for its stage. Ones with a meeting planned, and ones with no number to call, come after.`}
               {list.whose === "everyone" && ` These are everyone’s you can see.`}
               {list.partial && ` Ranked from ${list.ranked} of them.`}
             </>}
           </p>
           <ol className="divide-y divide-border border border-border">
             {replies.rows.map((row, i) => <ReplyRow key={row.contactId} row={row} place={i + 1} reload={replies.reload} />)}
-            {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} />)}
-            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
+            {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} onCalendar={unanswered.hold(row, i)} />)}
+            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} stage={row.stage && stageOf(row.stage)} onCalendar={held.hold(row, i)} />)}
           </ol>
           {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
@@ -157,7 +144,7 @@ function ago(at: number, today: string): string {
   return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
 }
 
-function Row({ row, place, today, stage }: { row: CallRow; place: number; today: string; stage: string | null }) {
+function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: number; today: string; stage: string | null; onCalendar: (open: boolean) => void }) {
   const session = useViewerSession();
   const plan = useQuery(api.chatgptAuth.status);
   const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
@@ -180,6 +167,7 @@ function Row({ row, place, today, stage }: { row: CallRow; place: number; today:
           {row.person && who && <span className="text-muted-foreground"> · {who}</span>}
         </p>
         {row.reason === "due" && due && <p className={due < today ? "text-destructive" : undefined}>Follow-up due {due === today ? "today" : dayOf(due)}: {row.task!.subject}</p>}
+        {row.meeting && <p>{[`Meeting planned: ${meetingTime(row.meeting.at)}`, row.meeting.with && `with ${row.meeting.with}`].filter(Boolean).join(", ")}</p>}
         {row.reason === "handled" && due && <p className="text-muted-foreground">Follow-up planned for {dayOf(due)}: {row.task!.subject}</p>}
         {row.task && !due && <p className="text-muted-foreground">Open follow-up: {row.task.subject}</p>}
         {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
@@ -190,6 +178,7 @@ function Row({ row, place, today, stage }: { row: CallRow; place: number; today:
             {late && <> · <span className="text-destructive">Close date passed {dayOf(row.closeDate!)}</span></>}
           </p>}
         <LogActivity targets={[{ object: row.object, id: row.id }, ...(row.company ? [{ object: "account", id: row.company.id }] : [])]}
+          onCalendar={onCalendar}
           contacts={row.person && row.object === "deal" ? [{ id: row.person.id, fullName: row.person.name }] : []}
           composer={{ draftKey: `call-list:${row.id}`, controls: LOG, due: tomorrow, contactId: row.object === "deal" ? row.person?.id : undefined }} />
       </div>

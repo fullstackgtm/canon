@@ -28,6 +28,7 @@ test("a thread reads untouched, waiting, replied, engaged or quiet from its touc
   assert.deepEqual(log.map((t) => t.direction), ["out", "in"]);
   // A meeting booked for tomorrow is not a touch yet.
   assert.deepEqual(touchesFromActivities([{ kind: "meeting", at: now + DAY, title: "Demo", targets: [{ object: "contact", id: "a" }] }], new Set(["a"]), now), []);
+  assert.deepEqual(touchesFromActivities([{ kind: "meeting", at: now - DAY, title: "Demo", outcome: "no_show" }], new Set(), now), []);
 });
 
 test("a planned step is done by the first outbound touch to its person on its channel after it was made", () => {

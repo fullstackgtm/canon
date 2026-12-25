@@ -17,6 +17,7 @@ import { BODY_MAX, SUBJECT_MAX } from "./lib/email/compose";
 import { SILENT_DAYS } from "./lib/email/silence";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
+import { didNotHappen } from "./lib/plays/model";
 import { awaitAnswer, sentEmail, unansweredBy, waitingRows } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { appendObservations } from "./observations";
@@ -31,8 +32,6 @@ const WAITING_READ = 1000;
 const PEOPLE_PER_READ = 10;
 /** Activities read from the people's own links. */
 const EDGE_ACTIVITIES = 200;
-/** A meeting that ended so never happened. */
-const NOT_MET = new Set(["no_show", "canceled", "rescheduled"]);
 
 type Email = {
   id: Id<"unansweredEmails">; contactId: string; subject: string; sentAt: number;
@@ -140,7 +139,7 @@ async function followedUp(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requ
   const linked = await ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: activities.map((a) => a.id) });
   const about = new Map(activities.map((a) => [a.id, new Set([...(named[a.id] ?? []), ...(linked[a.id] ?? [])])]));
   const follows = (a: LedgerActivity, sentAt: number) => a.kind === "call" ? a.at >= sentAt
-    : a.kind === "meeting" ? a.startAt >= sentAt && !NOT_MET.has(a.outcome ?? "")
+    : a.kind === "meeting" ? a.startAt >= sentAt && !didNotHappen(a.outcome)
       : a.kind === "task" && a.status !== "completed" && a.dueDate !== null;
   const ids = new Set(emails.filter(({ contactId, sentAt }) => activities.some((a) => {
     if (!follows(a, sentAt)) return false;

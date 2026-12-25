@@ -8,7 +8,7 @@ import ts from "typescript";
 import { loadConvex } from "./convexHandlers.ts";
 
 const require = createRequire(import.meta.url);
-const internal = { audiences: { refreshSummaries: "page" }, audienceActions: { refreshSummary: "refresh" } };
+const internal = { audienceActions: { refreshSummary: "refresh" } };
 const user = { orgId: "org", _id: "user" };
 const register = (definition: unknown) => definition;
 const stubs: Record<string, unknown> = {
@@ -54,26 +54,20 @@ test("summary publication rejects another tenant, changed filters, and older cal
   assert.deepEqual(plain(writes), [["audience", { summary: args.summary }]]);
 });
 
-test("cadence refresh pages existing audiences, and editing a filter invalidates and schedules its summary", async () => {
+test("editing a filter invalidates its summary and schedules a count", async () => {
   const scheduled: unknown[] = [];
   const writes: unknown[] = [];
   const ctx = {
     scheduler: { runAfter: async (...args: unknown[]) => scheduled.push(args) },
     db: {
-      query: () => ({ paginate: async (opts: unknown) => {
-        assert.deepEqual(plain(opts), { numItems: 50, cursor: null });
-        return { page: [{ _id: "audience", orgId: "org" }], isDone: false, continueCursor: "next" };
-      } }),
       get: async () => ({ _id: "audience", orgId: "org", createdBy: "user" }),
       patch: async (_id: string, patch: unknown) => writes.push(patch),
     },
   };
-  await exports.refreshSummaries.handler(ctx, {});
-  assert.deepEqual(plain(scheduled), [[0, "refresh", { audienceId: "audience", orgId: "org" }], [0, "page", { cursor: "next" }]]);
-  scheduled.length = 0;
   await exports.update.handler(ctx, { audienceId: "audience", filter: [] });
   assert.ok(Object.hasOwn(writes[0]!, "summary"));
   assert.equal((writes[0] as { summary?: unknown }).summary, undefined);
+  assert.equal(typeof (writes[0] as { definedAt?: unknown }).definedAt, "number", "an open page counts the new definition");
   assert.deepEqual(plain(scheduled), [[0, "refresh", { audienceId: "audience", orgId: "org" }]]);
 });
 
