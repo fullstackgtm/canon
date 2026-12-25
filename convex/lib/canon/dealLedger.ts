@@ -54,8 +54,7 @@ export const isHistoricalSource = (source: DealSource): boolean =>
 /**
  * Deal fields the projection writes to the deals row: the `facts`-tracked
  * attributes, the company link and the owner. The company comes from a person
- * or from Salesforce (its AccountId; HubSpot's account is the row's own
- * `accountId`), and the owner from a person or a CRM sync; neither is a `facts`
+ * or from the CRM's account (convex/crmCompanies.ts), and the owner from a person or a CRM sync; neither is a `facts`
  * attribute, so a ledger write keeps them out of `facts`. A deferred write
  * (writeDealFactsOnly) holds them in `facts` until conversion reads them back.
  */
@@ -181,6 +180,8 @@ export type DealWrite = {
    * patched with the projection in one write. A `closedAt` follows the closed state: left out when a person holds it.
    */
   columns?: Record<string, unknown>;
+  /** When the CRM's snapshot these values follow from was taken: dates them without counting as that snapshot again, which would be refused as seen. */
+  asOf?: number;
   /** For a CRM's write: the field groups it always wins, an admin's "always follow this CRM" (lib/canon/personHold.ts). */
   crmFollows?: (group: string) => boolean;
 };
@@ -252,7 +253,7 @@ export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteR
     ...(validCreationTime(createdAt) && !row?.origin && !row?.copyOf ? { createdAt } : {}),
     ...(w.creates ? { creator: { source, actor } } : {}),
   });
-  if (init.status === "deferred") return writeDealFactsOnly(s, w, row, source, actor, validFrom);
+  if (init.status === "deferred") return writeDealFactsOnly(s, w, row, source, actor, validFrom ?? w.asOf);
 
   // A deal a CRM import created holds its owner on the row only. Before an owner change, its stream takes that owner
   // as the import's fact, so the change's entry has the owner before it (a module's deal feed dirties both).
@@ -283,6 +284,7 @@ export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteR
   const { result, resolved, rejected, incoming } = await appendWrite(s, {
     orgId: w.orgId, def: w.def, streamId: w.streamId, entityType: "opportunity", source, actor, values: w.values, now: w.now,
     ...(validFrom !== undefined ? { validFrom } : {}), ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
+    ...(w.asOf !== undefined ? { validFromOf: Object.fromEntries(Object.keys(w.values).map((f) => [f, w.asOf!])) } : {}),
     ...(w.deferMirror ? { deferMirror: true as const } : {}), ...(taken ? { reassert: true as const } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}),
   });
 

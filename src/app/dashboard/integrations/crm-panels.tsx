@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { ExternalLink, History, KeyRound, Loader2, RefreshCw, Square, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -12,6 +13,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime, statusMeta } from "./call-provider-card";
 import { SelectField } from "@/components/ui/select";
 import { chipProgress, OBJECT_LABEL, SyncObjectBars } from "./sync-object-bars";
+import { ImportNote, runCount, sharedDomainNote, SyncResult } from "./sync-result";
 import { useIntegrationAvailable } from "@/components/integration-gate";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { safeHttpUrl } from "@/lib/safeUrl";
@@ -60,7 +62,7 @@ export function useCrm(provider: CrmProvider) {
 
 /** Last sync, schedule, live progress, Sync now and (for HubSpot) Full resync and Disconnect. */
 export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: CrmProvider; canDisconnect?: boolean }) {
-  const { connection, inFlight } = useCrm(provider);
+  const { connection, runs, inFlight } = useCrm(provider);
   const syncHubspot = useAction(api.hubspotActions.syncAll);
   const syncSalesforce = useAction(api.salesforceActions.syncAll);
   const disconnectHubspot = useAction(api.hubspot.disconnectWithRevocation);
@@ -70,6 +72,7 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
   const [asking, setAsking] = useState<"full" | "disconnect" | null>(null);
 
   if (!connection?.isActive) return null;
+  const finished = runs?.[0]?.finishedAt ? runs[0] : undefined;
   const status = statusMeta(connection.lastSyncStatus);
   const StatusIcon = status.icon;
   const schedule: Schedule = connection.syncConfig?.schedule ?? "manual";
@@ -195,12 +198,23 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
           )}
         </div>
       </div>
-      {connection.lastSyncError && (
-        <div className="mt-4 border border-warning/40 bg-warning/15 p-3 text-sm text-warning">
-          {connection.lastSyncError}
-          {connection.lastSyncStatus === "error" && <p className="mt-1">After resolving the issue, choose Sync now to retry.</p>}
+      {/* The connection's own trouble (a lapsed sign-in, say), when the last sync does not say it already. */}
+      {connection.lastSyncError && connection.lastSyncError !== finished?.error && (
+        <div className="mt-4 border border-warning/40 bg-warning/15 p-3 text-sm text-warning">{connection.lastSyncError}</div>
+      )}
+      {finished && (
+        <div className="mt-4 border-t border-border/70 pt-4">
+          <SyncResult run={finished} provider={provider} />
+          {finished.status !== "error" && (
+            <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+              <Link href="/dashboard/accounts" className="text-primary underline-offset-2 hover:underline">See your accounts</Link>
+              <Link href="/dashboard/deals" className="text-primary underline-offset-2 hover:underline">See your opportunities</Link>
+              <Link href="/dashboard/home" className="text-primary underline-offset-2 hover:underline">See who to call first</Link>
+            </div>
+          )}
         </div>
       )}
+      <ImportNote provider={provider} className="mt-4" />
       {inFlight && (
         <div className="mt-4 border border-border/70 bg-background/40 px-3 py-2">
           <ProgressChip status={inFlight.status} progress={chipProgress(inFlight.progress, inFlight.objects, provider)} startedAt={inFlight.startedAt} />
@@ -293,15 +307,17 @@ export function SalesforceConnectPanel() {
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [busy, setBusy] = useState<"oauth" | "key" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const ready = domainUrl.trim() && clientId.trim() && clientSecret.trim();
   const input = "h-10 rounded-lg border border-input bg-background px-3 text-sm outline-none focus:border-primary";
 
   async function run(kind: "oauth" | "key", work: () => Promise<void>) {
     setBusy(kind);
+    setError(null);
     try {
       await work();
-    } catch (error) {
-      toast.error(getErrorMessage(error));
+    } catch (cause) {
+      setError(getErrorMessage(cause));
     } finally {
       setBusy(null);
     }
@@ -331,11 +347,18 @@ export function SalesforceConnectPanel() {
           });
         }}
       >
-        <p className="text-xs text-muted-foreground">
-          {`${oauthAvailable ? "Or connect" : "Connect"} with your own Salesforce app: in Setup, create an External Client App with ` +
-            "OAuth, the api scope and Client Credentials Flow enabled, and a run-as user with API access. Paste your My Domain " +
-            "URL and the app's consumer key and secret."}
-        </p>
+        <div className="mb-2 space-y-2 text-sm text-muted-foreground">
+          <p>
+            {oauthAvailable ? "Or connect with an app you make in Salesforce." : "Connect with an app you make in Salesforce."} You need a Salesforce admin, once. The import only reads: nothing is written to Salesforce.
+          </p>
+          <ol className="list-decimal space-y-1 pl-5">
+            <li>In Salesforce, open Setup, search for External Client App Manager and choose New External Client App. Name it Canon.</li>
+            <li>Under API, turn on OAuth. The callback address is not used here, so any https address works. Add the scope Manage user data via APIs (api).</li>
+            <li>Turn on Enable Client Credentials Flow, then save the app.</li>
+            <li>In the app&apos;s Policies tab, turn on Client Credentials Flow again and pick the user it runs as. That user needs the API Enabled permission, and Canon sees what they can see: accounts, contacts and opportunities.</li>
+            <li>In the app&apos;s OAuth settings, open Consumer Key and Secret and copy both here. Your My Domain URL is in Setup, under My Domain.</li>
+          </ol>
+        </div>
         <input
           aria-label="Salesforce My Domain URL"
           autoComplete="off"
@@ -360,13 +383,14 @@ export function SalesforceConnectPanel() {
             value={clientSecret}
             onChange={(event) => setClientSecret(event.target.value)}
             placeholder="Consumer secret"
-            className={cn(input, "flex-1 font-mono")}
+            className={cn(input, "min-w-0 flex-1 font-mono")}
           />
           <button type="submit" disabled={busy !== null || !ready} className={secondary}>
             {busy === "key" ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
             Connect
           </button>
         </div>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </form>
     </Panel>
   );
@@ -377,9 +401,9 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
   const { runs } = useCrm(provider);
   return (
     <Panel title="Recent sync runs" testId={`${provider}-runs`}>
-      {provider === "hubspot" && runs?.length ? (
+      {runs?.length ? (
         <p className="mb-3 text-sm text-muted-foreground">
-          Running or interrupted syncs show records read. Final counts exclude skipped deals. Companies that share a domain can appear as one account in Canon.
+          The first sync reads everything; later ones usually count only what changed since. Running or interrupted syncs show records read, and final counts leave out skipped {OBJECT_LABEL[provider].deals.toLowerCase()}. {sharedDomainNote(provider)}
         </p>
       ) : null}
       {runs === undefined ? (
@@ -440,14 +464,4 @@ export function CrmSyncRunsPanel({ provider }: { provider: CrmProvider }) {
       )}
     </Panel>
   );
-}
-
-/**
- * A run's count of one object: its final count once it finished, else the records its per-object progress has done
- * so far (a running or stopped sync, as its bars show them); undefined when the run says neither.
- */
-function runCount(run: { counts?: unknown; objects?: Array<{ object: string; done: number }> }, object: "accounts" | "contacts" | "deals"): number | undefined {
-  const counts = run.counts as Record<string, unknown> | undefined;
-  if (counts && counts[object] !== undefined) return Number(counts[object]);
-  return run.objects?.find((o) => o.object === object)?.done;
 }

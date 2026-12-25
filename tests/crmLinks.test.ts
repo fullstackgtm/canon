@@ -13,9 +13,11 @@ test("a CRM sync links each emailed contact to its company in the register, maki
       { crmId: "c3", firstName: "No", lastName: "Email", accountCrmId: "a1" },
       { crmId: "c4", email: "cy@acme.example" },
     ],
-    [{ crmId: "c1", stream: "s1" }],
+    [{ crmId: "c1", stream: "s1" }, { crmId: "c2", stream: "s2" }, { crmId: "c3", stream: "s3" }, { crmId: "c4", stream: "s4" }],
   );
-  assert.deepEqual(links, { accounts: [{ domain: "acme.example", name: "Acme" }], links: [{ accountDomain: "acme.example", email: "ann@gmail.com", fullName: "Ann Lee", stream: "s1" }] });
+  assert.deepEqual(links, { accounts: [{ domain: "acme.example", name: "Acme" }], links: [{ accountDomain: "acme.example", email: "ann@gmail.com", fullName: "Ann Lee", stream: "s1" }],
+    // A company with no website and a person with no email are linked by the register's own ids.
+    byId: [{ crmId: "c2", accountCrmId: "a2", stream: "s2", fullName: "bo@nodomain.example", email: "bo@nodomain.example" }, { crmId: "c3", accountCrmId: "a1", stream: "s3", fullName: "No Email" }] });
 
   const client = recordClient({ store: createMemoryRecordStore(), env: {} });
   assert.equal(await linkCrmContacts(client, "ws", "hubspot", "run1", links), 1);

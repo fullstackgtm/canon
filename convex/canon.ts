@@ -288,7 +288,7 @@ export async function saveDealValues(
   deal: Doc<"deals">,
   source: DealSource,
   values: DealValues,
-  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown> } = {},
+  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown>; asOf?: number } = {},
 ): Promise<DealWriteResult & { entityId: string }> {
   const entityId = await dealEntity(ctx, deal, source);
   // A stage a CRM names in its own words ("Closed Won") is the stage Canon already has ("closed_won"), not a second column.
@@ -302,7 +302,7 @@ export async function saveDealValues(
   const out = await writeDeal(dealStores(ctx), {
     orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage, isHistoricalSource(source)), dealId: deal._id, streamId: entityId,
     source, values, now: opts.now ?? Date.now(), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.creates ? { creates: opts.creates } : {}),
-    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}),
+    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}), ...(opts.asOf !== undefined ? { asOf: opts.asOf } : {}),
     ...(follows?.size ? { crmFollows: (group: string) => follows.has(group) } : {}),
   });
   // A person's edit of a field that follows the deal's CRM lasts until that CRM's next sync: the deal's fingerprint is
@@ -1097,6 +1097,25 @@ export const crmContactStreams = internalQuery({
     const own = await ctx.db.query("canonExternalIds").withIndex("by_entityId", (q) => q.eq("entityId", stream)).take(50);
     return [{ crmId, stream: own.some((id) => id.provider === named.provider) ? null : stream }];
   }))).flat(),
+});
+
+/**
+ * Each CRM company's or person's ledger stream (merged records resolve to their survivor) and the key the register
+ * lists it by: its domain or email.
+ */
+export const crmPartyRefs = internalQuery({
+  args: { orgId: v.id("organizations"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), object: v.union(v.literal("account"), v.literal("contact")), crmIds: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const provider = args.object === "account" ? ID.crmAccount(args.provider) : ID.crmContact(args.provider);
+    return Promise.all(args.crmIds.map(async (crmId) => {
+      const ext = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", args.orgId).eq("provider", provider).eq("externalId", crmId)).first();
+      const row = args.object === "account"
+        ? await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first()
+        : await ctx.db.query("crmContacts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first();
+      const key = row ? (args.object === "account" ? (row as Doc<"crmAccounts">).domain : (row as Doc<"crmContacts">).email) : undefined;
+      return { crmId, streamId: ext ? await survivorOf(ctx, ext.entityId) : null, key: key?.trim().toLowerCase() || null };
+    }));
+  },
 });
 
 /**

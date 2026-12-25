@@ -70,10 +70,14 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
     assert.ok(people.some((person) => person.fullName === `Morgan Buyer${id}` && !person.email));
     const company = await canon.client.action(api.records.get, { id: alpha.id });
     assert.ok(company.contacts.some((person: { id: string }) => person.id === buyer?.id));
-    const deals = (await canon.client.query(api.deals.list, {})).filter((deal: { name: string }) => deal.name.endsWith(id));
+    // The sync sets a deal's company once the register has it, a moment after the run ends.
+    const deals = await canon.eventually("the HubSpot deal at its company", async () => {
+      const rows = (await canon.client.query(api.deals.list, {})).filter((deal: { name: string }) => deal.name.endsWith(id));
+      return rows.some((deal: { name: string; companyId?: string }) => deal.name === name("Sale") && deal.companyId) && rows;
+    });
     assert.equal(deals.length, 2);
     const sale = deals.find((deal: { name: string }) => deal.name === name("Sale"));
-    assert.equal(sale.company.kind, "crm");
+    assert.equal(sale.companyId, alpha.id);
     assert.equal(sale.amount, 123456);
     assert.equal(sale.closeDate, "2027-03-01");
     assert.equal(sale.primaryRepName, "Morgan Lee");

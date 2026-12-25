@@ -23,8 +23,10 @@ import { SHARDS } from "./lib/objects/write";
 import { prefetchPages, writeInOrder } from "./lib/pagePrefetch";
 import { mappingsKey, planHubspotSync } from "./lib/hubspotSyncPlan";
 import { nextRate, RATE_MIN_INTERVAL_MS, type RateSample } from "./lib/syncObjectProgress";
-import { crmContactLinks, crmStreams, linkCrmContacts } from "./lib/crmLinks";
-import { clientFor, requireCaller } from "./records";
+import type { CrmContact } from "./lib/crmLinks";
+import { leftOutDeals, NAMED_MAX } from "./lib/crmSyncNotes";
+import { linkPeople } from "./crmCompanies";
+import { requireCaller } from "./records";
 import { createHash, randomBytes } from "crypto";
 import {
   mintClientCredentialsToken,
@@ -45,6 +47,8 @@ type SyncCounts = {
   createdDeals: number;
   updatedDeals: number;
   skippedDeals: number;
+  /** Names of the first few left out. */
+  leftOut?: string[];
   mode?: "full" | "incremental";
   // The sync goes on in further steps after this call returns (salesforceActions.ts syncStep).
   continuing?: boolean;
@@ -569,6 +573,7 @@ const syncStateValidator = v.object({
     createdDeals: v.number(),
     updatedDeals: v.number(),
     skippedDeals: v.number(),
+    skippedNames: v.optional(v.array(v.string())),
   }),
   step: v.number(),
 });
@@ -834,7 +839,7 @@ async function runSyncLane(
   run: SyncRun,
 ) {
   const time = { pages: 0, readMs: 0, writeMs: 0, rows: 0, started: Date.now() };
-  const links = { accounts: new Set<string>(), contacts: [] as LinkContact[] };
+  const links = { accounts: new Set<string>(), contacts: [] as CrmContact[] };
   const window = state.mode === "incremental" ? { since: state.since!, until: state.until } : undefined;
   const read = async (after: string | null) => {
     const at = Date.now();
@@ -866,7 +871,7 @@ async function runSyncLane(
             if (c.accountId) links.accounts.add(c.accountId);
             links.contacts.push({ crmId: c.crmId ?? c.id, email: c.email, firstName: c.firstName, lastName: c.lastName, accountCrmId: c.accountId });
           }
-          if (links.contacts.length >= LINK_FLUSH) await linkPeople(ctx, state, links);
+          if (links.contacts.length >= LINK_FLUSH) await linkSyncedPeople(ctx, state, links);
         }
       },
       commit: (page) => {
@@ -877,7 +882,7 @@ async function runSyncLane(
         show();
       },
     });
-    if (links.contacts.length) await linkPeople(ctx, state, links);
+    if (links.contacts.length) await linkSyncedPeople(ctx, state, links);
   } finally {
     pages.stop();
     const perPage = time.pages ? Math.round(time.readMs / time.pages) : 0;
@@ -890,7 +895,6 @@ async function runSyncLane(
 
 type SyncRun = { ended: boolean; writing: Map<SyncObject, number> };
 
-type LinkContact = { crmId: string; email?: string; firstName?: string; lastName?: string; accountCrmId?: string };
 
 function mirrorAccount(account: CanonicalAccount, ownerMap: Record<string, Id<"users">>) {
   return {
@@ -1014,6 +1018,7 @@ async function writeSyncPage(
         totals.createdDeals += result.created as number;
         totals.updatedDeals += result.updated as number;
         totals.skippedDeals += result.skipped as number;
+        totals.skippedNames = [...(totals.skippedNames ?? []), ...result.skippedNames].slice(0, NAMED_MAX);
         wrote(batch.length);
       },
     });
@@ -1084,18 +1089,11 @@ async function changedRows<R extends { crmId: string }>(ctx: any, rows: R[], unc
   return rows.filter((r) => !same.has(r.crmId));
 }
 
-/** The register links each person to their account, as the CRM associates them (lib/crmLinks.ts). Never fails the sync. */
-async function linkPeople(ctx: any, state: SyncState, links: { accounts: Set<string>; contacts: LinkContact[] }) {
+async function linkSyncedPeople(ctx: any, state: SyncState, links: { accounts: Set<string>; contacts: CrmContact[] }) {
   const contacts = links.contacts.splice(0);
   const crmIds = [...links.accounts];
   links.accounts.clear();
-  try {
-    const accounts = await ctx.runQuery(internal.salesforce.accountsByCrmIds, { orgId: state.orgId, crmIds });
-    const streams = await crmStreams(contacts, (ids) => ctx.runQuery(internal.canon.crmContactStreams, { orgId: state.orgId, provider: "salesforce", crmIds: ids }));
-    await linkCrmContacts(clientFor(ctx), state.orgId as string, "salesforce", state.syncRunId, crmContactLinks(accounts, contacts, streams));
-  } catch (cause) {
-    console.warn(`salesforce sync: linking contacts to accounts in the register failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-  }
+  await linkPeople(ctx, { orgId: state.orgId, provider: "salesforce" }, state.syncRunId, () => ctx.runQuery(internal.salesforce.accountsByCrmIds, { orgId: state.orgId, crmIds }), contacts);
 }
 
 function syncCounts(state: SyncState): SyncCounts {
@@ -1108,6 +1106,7 @@ function syncCounts(state: SyncState): SyncCounts {
     createdDeals: t.createdDeals,
     updatedDeals: t.updatedDeals,
     skippedDeals: t.skippedDeals,
+    ...(t.skippedNames?.length ? { leftOut: t.skippedNames } : {}),
     mode: state.mode,
   };
 }
@@ -1194,7 +1193,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
     for (const k of Object.keys(deals) as Array<keyof typeof deals>) deals[k] += page.totals[k];
     cursor = page.cursor;
   } while (cursor);
-  const error = totals.skippedDeals > 0 ? `${totals.skippedDeals} opportunity rows skipped (owner belongs to another org)` : undefined;
+  const error = totals.skippedDeals > 0 ? leftOutDeals(totals.skippedDeals, { one: "opportunity", many: "opportunities" }) : undefined;
   const status = totals.skippedDeals > 0 ? "partial" : "success";
   await ctx.runMutation(internal.salesforce.updateSyncStatus, { orgId, status, error, dealCount: deals.deals });
   await ctx.runMutation(internal.organizations.updateCrmCounts, {
@@ -1209,6 +1208,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   // scoring failure never fails the sync, and capture starts after the run ends.
   progress.stage(CRM_SYNC_STAGES[5], 5, CRM_SYNC_STAGES.length); // health
   await ctx.scheduler.runAfter(0, internal.deals.seedOwners, { orgId });
+  await ctx.scheduler.runAfter(0, internal.crmCompanies.linkDeals, { orgId, provider: "salesforce" });
   await ctx.scheduler.runAfter(0, internal.dealCopiesActions.archiveCopies, { orgId });
   progress.flush();
 

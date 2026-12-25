@@ -132,6 +132,89 @@ test("Salesforce client-credentials connect, sync, and external edit resync thro
   await canon.salesforce.disconnect();
 });
 
+test("A first Salesforce import that fails, then brings in opportunities a rep can call on", { timeout: 300_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const name = (n: string) => `SF ${n} ${id}`;
+  const cred = { domainUrl: "https://twin.my.salesforce.com", clientId: "twin_sf_key", clientSecret: "twin_sf_secret" };
+  await canon.twins.reset({ salesforce: { seed: 13, accounts: 2, contacts: 2, leads: 0, opportunities: 2, users: 2, domain: cred.domainUrl, clientId: cred.clientId, clientSecret: cred.clientSecret } });
+
+  // One company has a website; the other has none, and its person has no email, so only the Salesforce ids tie them together.
+  const seeded = await canon.twins.state("salesforce");
+  const ids = (rows: unknown[]) => (rows as { Id: string }[]).map((r) => r.Id);
+  const [withSite, noSite] = ids(seeded.accounts);
+  const [reachable, noEmail] = ids(seeded.contacts);
+  const [sale, renewal] = ids(seeded.opportunities);
+  const [owner, otherOwner] = seeded.users as { Id: string; Name: string }[];
+  await canon.twins.salesforceEdit("Account", withSite, { Name: name("Site"), Website: `https://site-${id}.example` });
+  await canon.twins.salesforceEdit("Account", noSite, { Name: name("No Site"), Website: null });
+  await canon.twins.salesforceEdit("Contact", reachable, { FirstName: "Rae", LastName: `Caller${id}`, Name: `Rae Caller${id}`, Email: `rae@site-${id}.example`, Phone: "+14155550134", AccountId: withSite });
+  await canon.twins.salesforceEdit("Contact", noEmail, { FirstName: "Noor", LastName: `Caller${id}`, Name: `Noor Caller${id}`, Email: null, Phone: "+14155550135", AccountId: noSite });
+  // Large enough to head Home's list, whatever else this workspace holds.
+  await canon.twins.salesforceEdit("Opportunity", sale, { Name: name("Sale"), AccountId: withSite, Amount: 987654321.55, CurrencyIsoCode: "EUR", CloseDate: "2027-03-01", StageName: "Proposal", IsClosed: false, IsWon: false, OwnerId: owner.Id });
+  await canon.twins.salesforceEdit("Opportunity", renewal, { Name: name("Renewal"), AccountId: noSite, Amount: 987654320, CurrencyIsoCode: "USD", CloseDate: "2027-04-15", StageName: "Qualification", IsClosed: false, IsWon: false, OwnerId: otherOwner.Id });
+
+  // The day's API calls are used up: connecting works, and the import says what stopped it.
+  await canon.twins.injectFault({ service: "salesforce", path: "/services/data/v59.0/query*", status: 403, body: [{ errorCode: "REQUEST_LIMIT_EXCEEDED", message: "TotalRequests Limit exceeded." }] });
+  try {
+    const startedAt = Date.now();
+    assert.equal((await canon.salesforce.connectWithCredentials(cred)).ok, true);
+    const runs = await canon.syncsSettled("salesforce", startedAt);
+    const failed = runs.find((r) => r.trigger !== "scheduled");
+    assert.equal(failed?.status, "error");
+    assert.match(failed.error ?? "", /API calls/);
+  } finally {
+    await canon.twins.clearFaults();
+  }
+
+  const retriedAt = Date.now();
+  await canon.salesforce.syncAll();
+  const [retried] = await canon.syncsSettled("salesforce", retriedAt);
+  assert.equal(retried.status, "success", JSON.stringify(retried));
+  assert.deepEqual([retried.counts?.accounts, retried.counts?.contacts, retried.counts?.deals], [2, 2, 2], "the counts are what Salesforce holds");
+
+  /** Waits for the register to settle: an account whose website changed can show under two ids for a moment. */
+  const imported = (saleAt = "Site") => canon.eventually("both opportunities and people at their companies", async () => {
+    const [accounts, people, deals] = await Promise.all([canon.crm.findAccounts("SF "), canon.crm.findContacts(`Caller${id}`), canon.client.query(api.deals.list, {})]);
+    const company = (n: string) => accounts.find((r) => r.name === name(n))?.id;
+    const mine = (deals as { _id: string; name: string; companyId?: string; accountId?: string; amount?: number; currency?: string; closeDate?: string; stage?: string; primaryRepName?: string }[]).filter((d) => [name("Sale"), name("Renewal")].includes(d.name));
+    const at = (n: string, id?: string) => id !== undefined && id === company(n);
+    const linked = mine.length === 2 && mine.every((d) => at(d.name === name("Sale") ? saleAt : "No Site", d.companyId))
+      && people.length === 2 && people.every((p) => at(p.fullName.startsWith("Rae") ? "Site" : "No Site", p.accountId));
+    return linked && { accounts, people, mine, site: company("Site"), noSite: company("No Site") };
+  }, 120_000);
+  const first = await imported();
+  assert.equal(first.accounts.filter((r) => [name("Site"), name("No Site")].includes(r.name)).length, 2, "each company once, though the import ran twice");
+  const shown = (n: string) => {
+    const deal = first.mine.find((d) => d.name === name(n));
+    return { companyId: deal?.companyId, amount: deal?.amount, currency: deal?.currency, closeDate: deal?.closeDate, owner: deal?.primaryRepName };
+  };
+  assert.deepEqual(shown("Sale"), { companyId: first.site, amount: 98765432155, currency: "EUR", closeDate: "2027-03-01", owner: owner.Name });
+  assert.deepEqual(shown("Renewal"), { companyId: first.noSite, amount: 98765432000, currency: "USD", closeDate: "2027-04-15", owner: otherOwner.Name });
+
+  await canon.eventually("the stage reads as Salesforce names it in search", async () => {
+    const deal = await canon.client.query(api.objects.describe, { object: "deal", includeMethods: false });
+    const stages = deal.fields.find((field: { apiName: string }) => field.apiName === "stage")?.options;
+    const result = await canon.client.action(api.objects.search, { q: name("Sale"), limit: 30, perObject: 5 });
+    const hit = result.hits.find((row: { title: string }) => row.title === name("Sale"));
+    return stages?.some((o: { value: string; label: string }) => o.value === hit?.detail?.stage && o.label === "Proposal");
+  });
+  await canon.eventually("Home says who to call about each opportunity", async () => {
+    const list = await canon.client.action(api.callList.forHome, { today: new Date().toISOString().slice(0, 10) });
+    const text = JSON.stringify(list?.rows ?? []);
+    return [name("Sale"), name("Renewal"), "+14155550134", "+14155550135"].every((part) => text.includes(part));
+  }, 90_000);
+
+  // Salesforce moves the opportunity to the other account, and Canon's company follows on the next sync.
+  await canon.twins.salesforceEdit("Opportunity", sale, { AccountId: noSite });
+  await canon.salesforce.syncAll();
+  const moved = await imported("No Site");
+  assert.deepEqual(moved.mine.map((d) => d._id).sort(), first.mine.map((d) => d._id).sort(), "still the same two opportunities");
+
+  assert.equal((await canon.twins.state("salesforce")).writeCount, 0, "nothing is written to Salesforce");
+  await canon.salesforce.disconnect();
+});
+
 test("Salesforce OAuth 2.0 + PKCE connect flow exchanges code against twin", { timeout: 90_000 }, async () => {
   const canon = createDriver();
   const id = runId();

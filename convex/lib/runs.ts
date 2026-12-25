@@ -3,6 +3,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { memberInOrg } from "../lib";
 import { narrowsReads, type Access } from "./access";
+import { withoutNames } from "./crmSyncNotes";
 import { importReader } from "./csvImportAccess";
 import { abandonedOutcome, importAbandoned, importOf, JOB_STALL_MS } from "./csvImportJob";
 import { researchRecords } from "./research/runVisibility";
@@ -119,7 +120,7 @@ export function artifactItem(artifact: Doc<"cliArtifacts">): RunItem | null {
 export function syncItem(sync: Doc<"integrationSyncRuns">): RunItem {
   return {
     id: sync._id, kind: "sync", title: `${sync.provider} sync`, detail: sync.trigger, status: sync.status, at: sync.startedAt,
-    durationMs: sync.finishedAt ? sync.finishedAt - sync.startedAt : undefined, counts: sync.counts, error: sync.error,
+    durationMs: sync.finishedAt ? sync.finishedAt - sync.startedAt : undefined, counts: withoutNames(sync.counts), error: sync.error,
     href: crmSyncHref(sync.provider), startedAt: sync.startedAt, progress: sync.status === "in_progress" ? sync.progress : undefined,
   };
 }

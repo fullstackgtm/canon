@@ -15,6 +15,8 @@ import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
 import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealLifecycle, saveDealValues } from "./canon";
 import { crmDealValues } from "./lib/canon/dealLedger";
 import { shardOf } from "./lib/objects/write";
+import { clearCrmCompany } from "./crmCompanies";
+import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { crmCreatedAt } from "./lib/crmCreatedAt";
 import { NOT_WRITTEN, SYNC_STAMP_MS, syncFingerprint, unchangedRow } from "./lib/syncUnchanged";
@@ -870,7 +872,7 @@ export const upsertDeals = internalMutation({
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
     const now = Date.now();
-    const results = { created: 0, updated: 0, skipped: 0 };
+    const results = { created: 0, updated: 0, skipped: 0, skippedNames: [] as string[] };
     // The fields this workspace set to always follow Salesforce: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
     const follows = await crmFollowsKey(ctx, args.orgId, "salesforce");
     const accountOf = accountResolver(ctx, args.orgId);
@@ -883,6 +885,7 @@ export const upsertDeals = internalMutation({
         if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
         if (repOrg.get(deal.primaryRepId) !== args.orgId) {
           results.skipped++;
+          if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
           continue;
         }
       }
@@ -918,10 +921,12 @@ export const upsertDeals = internalMutation({
       if (!existing || prepared) results.created++;
       else results.updated++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
+      const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
       if (row) {
         await saveDealValues(ctx, row, { kind: "salesforce", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(!existing || prepared ? { currency: deal.currency ?? "USD" } : {}), ownerId: deal.primaryRepId ?? null }, {
           now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
+        if (moved) await clearCrmCompany(ctx, row, { kind: "salesforce", crmId: deal.crmId });
       }
     }
 

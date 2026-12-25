@@ -13,6 +13,8 @@ import { awaitsLogin } from "./lib/clerkRoles";
 import { getCurrentUser, requireCap, scopeUserToActiveOrg } from "./lib";
 import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyncHasBudget, saveCrmAccount, saveCrmContact, saveDealValues } from "./canon";
 import { shardOf } from "./lib/objects/write";
+import { clearCrmCompany } from "./crmCompanies";
+import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
 
 import { syncPartyBatch } from "./lib/canon/partyLedger";
@@ -890,7 +892,7 @@ export const upsertDeals = internalMutation({
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
     const now = Date.now();
-    const results = { created: 0, updated: 0, skipped: 0 };
+    const results = { created: 0, updated: 0, skipped: 0, skippedNames: [] as string[] };
     // The fields this workspace set to always follow HubSpot: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
     const follows = await crmFollowsKey(ctx, args.orgId, "hubspot");
     const accountOf = accountResolver(ctx, args.orgId);
@@ -904,6 +906,7 @@ export const upsertDeals = internalMutation({
         if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
         if (repOrg.get(deal.primaryRepId) !== args.orgId) {
           results.skipped++;
+          if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
           continue;
         }
       }
@@ -941,10 +944,12 @@ export const upsertDeals = internalMutation({
       if (existing && !prepared) results.updated++;
       else results.created++;
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
+      const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
       if (row) {
         await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ownerId: deal.primaryRepId ?? null }, {
           now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
+        if (moved) await clearCrmCompany(ctx, row, { kind: "hubspot", crmId: deal.crmId });
       }
       // Custom values carry no snapshot time, so the snapshot just written cannot refuse them (canon.ts saveCrmContact).
       if (row && deal.extra && Object.keys(deal.extra).length) await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId }, deal.extra as DealValues, { now, deferMirror: true });

@@ -19,9 +19,9 @@ import { applyEdgeCommand, seedDealRoles, type EdgeCommand } from "./lib/objects
 import { DEAL_ROLES, STANDARD_OBJECTS, resolveObjectDef, type DealRole, type OrgObjectExtension } from "./lib/objects/registry";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { ID } from "./lib/canon/identity";
-import { asEntry, asState, loadDef, readStore } from "./objects";
+import { asEntry, asState, loadDef } from "./objects";
 import { appendObservations } from "./observations";
-import { materialize, save, type SaveCommand, WRITE_FOLD_CAP } from "./lib/objects/write";
+import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
 import { fieldValue, picklistOption } from "./lib/objects/validators";
 import { IMPORT_OBJECTS, nameStages, planHubspotPipelines, rawStages, retireUnnamedStages, unseenDeal, type CustomField, type ImportObject } from "./lib/hubspotImport";
@@ -29,6 +29,7 @@ import { addField, updateField } from "./lib/objects/fieldBuilder";
 import { RegistryError } from "./lib/objects/registry";
 import { scheduleNudge } from "./ledgerFeed";
 import { saveDealLifecycle, saveDealValues, saveParty, survivorOf } from "./canon";
+import { activeParty } from "./crmCompanies";
 import type { DealValues } from "./lib/canon/dealLedger";
 
 /** A run whose heartbeat is older than this stopped (its step failed or was lost); it may be resumed. */
@@ -196,25 +197,6 @@ export const accountRows = internalQuery({
   },
 });
 
-/**
- * Each HubSpot company's or person's ledger stream (merged records resolve to their survivor) and the key the
- * register lists it by: its domain or email.
- */
-export const partyRefs = internalQuery({
-  args: { orgId: v.id("organizations"), object: v.union(v.literal("account"), v.literal("contact")), crmIds: v.array(v.string()) },
-  handler: async (ctx, args) => {
-    const provider = args.object === "account" ? ID.crmAccount("hubspot") : ID.crmContact("hubspot");
-    return Promise.all(args.crmIds.map(async (crmId) => {
-      const ext = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", args.orgId).eq("provider", provider).eq("externalId", crmId)).first();
-      const row = args.object === "account"
-        ? await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first()
-        : await ctx.db.query("crmContacts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first();
-      const key = row ? (args.object === "account" ? (row as Doc<"crmAccounts">).domain : (row as Doc<"crmContacts">).email) : undefined;
-      return { crmId, streamId: ext ? await survivorOf(ctx, ext.entityId) : null, key: key?.trim().toLowerCase() || null };
-    }));
-  },
-});
-
 /** A deal stream's custom field values, from its hot row (deals keep one). */
 async function dealProjection(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">) {
   const row = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q: any) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
@@ -337,13 +319,6 @@ export const retireStages = internalMutation({
     return null;
   },
 });
-
-async function activeParty(ctx: QueryCtx, orgId: Id<"organizations">, stream: Id<"canonEntities">, object: "account" | "contact") {
-  const entity = await ctx.db.get(stream);
-  if (!entity || entity.orgId !== orgId || entity.entityType !== object || entity.mergedInto) return false;
-  const record = await materialize(readStore(ctx), stream, WRITE_FOLD_CAP);
-  return record?.complete && record.state.lifecycle.status === "active";
-}
 
 async function hubspotContactId(ctx: QueryCtx, orgId: Id<"organizations">, stream: Id<"canonEntities">) {
   async function directId(entityId: Id<"canonEntities">) {

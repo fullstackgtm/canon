@@ -212,7 +212,7 @@ export function createSalesforceConnector(
         }
         const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
         throw new Error(
-          `Cannot reach Salesforce at ${instanceUrl}${cause}. Check SALESFORCE_INSTANCE_URL (your My Domain URL, e.g. https://yourco.my.salesforce.com) and network access.`,
+          `Cannot reach Salesforce at ${instanceUrl}${cause}. Check your My Domain URL (SALESFORCE_INSTANCE_URL for the CLI), e.g. https://yourco.my.salesforce.com, and network access.`,
         );
       }
       // Writes and transport failures are never replayed: their outcome can be uncertain.
@@ -230,10 +230,9 @@ export function createSalesforceConnector(
       await sleep(delay);
     }
     if (!response.ok) {
-      // Status line only — the body echoes submitted field values and the
-      // request, and these errors are persisted into scheduled-run records.
-      await response.text().catch(() => undefined);
-      throw new Error(`Salesforce API error ${response.status}. Check the token and request.`);
+      // Only the error code, and on a read the name of what was read: the body echoes submitted
+      // field values and the request, and these errors are persisted into scheduled-run records.
+      throw new Error(salesforceErrorMessage(response.status, await response.text().catch(() => ""), read ? path : undefined));
     }
     // Salesforce PATCH returns 204 No Content on success.
     const text = await response.text();
@@ -1180,6 +1179,34 @@ export function createSalesforceConnector(
     applyBatchLimit: 200,
     readField,
   };
+}
+
+/**
+ * What a refused Salesforce request means and what to change, from its error code. Never the body's own words, which
+ * can repeat record values. `readPath`: the query that was refused, named by its object (schema, not data).
+ */
+export function salesforceErrorMessage(status: number, body: string, readPath?: string): string {
+  let error: { errorCode?: unknown; message?: unknown } = {};
+  try {
+    const parsed = JSON.parse(body);
+    error = (Array.isArray(parsed) ? parsed[0] : parsed) ?? {};
+  } catch {
+    // Not JSON: an HTML error page.
+  }
+  const code = typeof error.errorCode === "string" && /^[A-Z_]{1,60}$/.test(error.errorCode) ? error.errorCode : "";
+  const soql = readPath?.includes("?q=") ? decodeURIComponent(readPath.split("?q=")[1]) : "";
+  const object = /\bFROM (\w+)/i.exec(soql)?.[1];
+  const said = `(Salesforce API error ${status}${code ? ` ${code}` : ""})`;
+  if (code === "REQUEST_LIMIT_EXCEEDED") return `Salesforce refused because your org reached its limit on API calls. The limit frees up over 24 hours, or an admin can raise it. ${said}`;
+  if (code === "API_DISABLED_FOR_ORG" || code === "API_CURRENTLY_DISABLED") return `The connected Salesforce user can't use the API. In Salesforce, give that user the API Enabled permission. ${said}`;
+  if (status === 401) return `Salesforce no longer accepts this connection. Disconnect and connect Salesforce again, or give the CLI a new token. ${said}`;
+  if (object && (code === "INVALID_TYPE" || code.startsWith("INSUFFICIENT_ACCESS"))) return `The connected Salesforce user can't read ${object} records. In Salesforce, give that user read access to them. ${said}`;
+  if (object && code === "INVALID_FIELD") {
+    const field = typeof error.message === "string" ? /No such column '(\w{1,80})'/.exec(error.message)?.[1] : undefined;
+    return `The connected Salesforce user can't read ${field ? `the ${field} field` : "a field"} on ${object}, or it doesn't exist. In Salesforce, give that user read access to it. ${said}`;
+  }
+  if (status === 429 || status >= 500) return `Salesforce is not answering right now. Try again in a few minutes. ${said}`;
+  return `Salesforce refused the request. Check that the connected user can use the API and read accounts, contacts and opportunities. ${said}`;
 }
 
 function stringOrUndefined(value: unknown): string | undefined {

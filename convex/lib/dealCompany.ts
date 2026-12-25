@@ -1,9 +1,10 @@
 /**
  * Which register company a deal belongs to. A person links a deal to a
  * company with its `companyId` field (a register id, `acc_…`). A deal synced
- * from a CRM carries its CRM account (`accountId`, a `crmAccounts` row), which
- * resolves to the company whose ledger stream holds that account's CRM id.
- * The person's link wins: it is an explicit choice, the CRM's is inferred.
+ * from a CRM carries its CRM account (`accountId`, a `crmAccounts` row), and
+ * after each sync `companyId` too, unless a person chose it (crmCompanies.ts).
+ * Until then the account resolves to the company whose ledger stream holds its
+ * CRM id.
  *
  * Pure: no database access.
  */

@@ -97,7 +97,7 @@ async function settle(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations
  * stream, found by its domain or email, else by the id the register gives a stream with neither.
  */
 async function registerIds(ctx: ActionCtx, rc: RecordClient, orgId: Id<"organizations">, object: "account" | "contact", crmIds: readonly string[]): Promise<Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>> {
-  const refs = crmIds.length ? await ctx.runQuery(internal.hubspotImport.partyRefs, { orgId, object, crmIds: [...new Set(crmIds)] }) : [];
+  const refs = crmIds.length ? await ctx.runQuery(internal.canon.crmPartyRefs, { orgId, provider: "hubspot", object, crmIds: [...new Set(crmIds)] }) : [];
   const byStream = new Map<string, string[]>();
   const out = new Map<string, { id: string; accountId?: string; viaAccountId?: string; values: Record<string, unknown> }>();
   for (const r of refs) {
