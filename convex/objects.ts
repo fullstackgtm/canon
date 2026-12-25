@@ -24,10 +24,10 @@ import { isAutomationObject } from "../modules/kernel/automation";
 import { scheduleAutomationFanout } from "./lib/automationWake";
 import { scheduleModuleFeed } from "./lib/modules/jobs";
 import { wakesHeld } from "./lib/heldWakes";
-import { employmentOf } from "./employmentChecks";
+import { checkOf, employmentOf } from "./employmentChecks";
 import { commitNightlyEmail, nightlyTarget } from "./nightlyEmails";
 import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
-import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, writeDeferred, type ActionCaller } from "./records";
+import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, rowRefusal, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
 import { normalizeDomain } from "./lib/recordClient";
 import { isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
@@ -88,6 +88,8 @@ const MAX_IMPORT_BATCH = 100;
  * reads a handful of index rows, so this leaves room for them.
  */
 const IMPORT_ENTRY_READ_BUDGET = 16_000;
+/** Ledger entries one query of several records may fold before the caller asks again for the rest: well inside the 16 MiB a query may read. */
+const READ_MANY_ENTRY_BUDGET = 1_000;
 const MAX_HISTORY_PAGE = 100;
 
 
@@ -486,13 +488,19 @@ export async function saveDealLinesAsCaller(ctx: MutationCtx, user: Caller, deal
   return results;
 }
 
+/** The version a stream is at: its hot row's, which is written with every entry, else its last entry's. 0 for one with no entries. */
+async function streamVersion(ctx: QueryCtx, orgId: Id<"organizations">, streamId: Id<"canonEntities">): Promise<number> {
+  const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", orgId).eq("streamId", streamId)).unique();
+  return hot?.version ?? (await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).order("desc").first())?.version ?? 0;
+}
+
 /**
  * A person's edit of a deal from a list or record page: the deal's own writer
  * appends to its stream, mirrors `facts` and patches the `deals` row. Like the
  * Deals page, only admins and managers edit deals. A stage sets its
  * pipeline's probability and forecast category, and the category sets closed
- * and won (lib/pipelines.ts withStageOutcome). `expectedVersion` is checked against the hot
- * row, as `save` checks it.
+ * and won (lib/pipelines.ts withStageOutcome). `expectedVersion` is checked against the
+ * stream's version, as `save` checks it.
  */
 export async function saveDealAsCaller(
   ctx: MutationCtx, user: Caller, streamId: Id<"canonEntities"> | undefined, values: Record<string, unknown>, expectedVersion?: number, automation?: AutomationMark, references?: ReadonlySet<string>, access?: Access,
@@ -523,10 +531,9 @@ export async function saveDealAsCaller(
   const dealId = entity && entity.orgId === user.orgId && entity.projectionTable === "deals" ? ctx.db.normalizeId("deals", entity.projectionId) : null;
   const deal = dealId ? await ctx.db.get(dealId) : null;
   if (!deal) return { status: "invalid", errors: [{ field: "streamId", message: "Deal not found" }] };
-  const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", streamId)).unique();
-  const version = hot?.version ?? (Object.hasOwn(values, "splitAllocations") ? (await view(ctx, user.orgId, streamId, GET_FOLD_CAP, new Map()))?.version ?? 0 : null);
-  if (expectedVersion !== undefined && version !== null && version !== expectedVersion) {
-    return { status: "conflict", streamId, version, expectedVersion };
+  if (expectedVersion !== undefined) {
+    const version = await streamVersion(ctx, user.orgId, streamId);
+    if (version !== expectedVersion) return { status: "conflict", streamId, version, expectedVersion };
   }
   const def = await loadDef(ctx, user.orgId, "deal");
   const readOnly = Object.keys(values).filter((k) => (DEAL_READ_ONLY as readonly string[]).includes(k));
@@ -1000,30 +1007,35 @@ export const writeScoped = action({
     const id = args.id ?? args.streamId;
     // A company or person: the caller and the register row the write needs read, in one query.
     const target = isParty(args.object) && id ? await ctx.runQuery(internal.objects.writeTarget, { object: args.object, id }) : null;
-    const caller = target ? admitCaller(target.caller) : await requireCaller(ctx);
-    const fields = Object.keys(args.values);
-    let handedOver: boolean | undefined;
-    if (target) {
-      const object = args.object as Party;
-      if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("source applies to ledger objects, not companies and people");
-      requireRowAccess(caller.access, object, "edit", null);
-      refuseLockedWrite(caller.access, object, fields);
-      const unknown = partyFieldErrors(object, fields);
-      if (unknown.length) return { status: "invalid", errors: unknown };
-      handedOver = await handedOverFor(clientFor(ctx), object, fields);
-      const handover = handoverRefusal(object, fields, handedOver);
-      if (handover) throw new ConvexError(handover);
-    }
-    const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
-    // Read whole: the mutation judges the caller by it.
-    const row = target?.rowId ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, target.rowId) : undefined;
-    const saved = await handingOver(ctx, caller, { object: args.object, ids: id ? [id] : [], values: args.values, tell: true });
-    const wrote = await ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
-    const out = wrote.status === "deferred" ? await writeDeferred(ctx, { orgId: caller.orgId, userId: caller.userId }, args.object as Party, wrote, args.values as RecordPatch) : wrote;
-    if (id && out.status === "applied") await saved([id]);
-    return out;
+    return writeAsCaller(ctx, target ? admitCaller(target.caller) : await requireCaller(ctx), args, target);
   },
 });
+
+/** writeScoped once its caller is known. `target`: the company or person it edits, with the register row to read first. */
+async function writeAsCaller(ctx: ActionCtx, caller: ActionCaller, args: WriteArgs & { values: Infer<typeof inputValues> }, target: { rowId: string | null } | null): Promise<SaveResult | AccountWriteResult> {
+  const fields = Object.keys(args.values);
+  let handedOver: boolean | undefined;
+  if (target) {
+    const object = args.object as Party;
+    if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("source applies to ledger objects, not companies and people");
+    requireRowAccess(caller.access, object, "edit", null);
+    refuseLockedWrite(caller.access, object, fields);
+    const unknown = partyFieldErrors(object, fields);
+    if (unknown.length) return { status: "invalid", errors: unknown };
+    handedOver = await handedOverFor(clientFor(ctx), object, fields);
+    const handover = handoverRefusal(object, fields, handedOver);
+    if (handover) throw new ConvexError(handover);
+  }
+  const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
+  // Read whole: the mutation judges the caller by it.
+  const row = target?.rowId ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, target.rowId) : undefined;
+  const id = args.id ?? args.streamId;
+  const saved = await handingOver(ctx, caller, { object: args.object, ids: id ? [id] : [], values: args.values, tell: true });
+  const wrote = await ctx.runMutation(internal.objects.writeAdmitted, { ...args, admitted, ...(handedOver !== undefined ? { handedOver } : {}), ...(row ? { row } : {}) });
+  const out = wrote.status === "deferred" ? await writeDeferred(ctx, { orgId: caller.orgId, userId: caller.userId }, args.object as Party, wrote, args.values as RecordPatch) : wrote;
+  if (id && out.status === "applied") await saved([id]);
+  return out;
+}
 
 /** `id` names the record a `record` method runs on, `ids` the records a `records` method runs on; an `object` method takes neither. */
 const callArgs = { object: v.string(), id: v.optional(v.string()), ids: v.optional(v.array(v.string())), method: v.string(), args: v.optional(v.record(v.string(), v.any())), idempotencyKey: v.optional(v.string()) };
@@ -1203,7 +1215,10 @@ const replaceLineItems: Handler = async (ctx, user, call, _admitted, scope) => {
     productId: l.productId as Id<"canonEntities">, quantity: l.quantity, unitPrice: l.unitPrice, totalPrice: l.totalPrice,
   }));
   const stale = await replaceLines(ctx, user, deal[0], expected, input, scope);
-  return stale ? linesConflict(id, stale) : { status: "applied", id };
+  if (stale) return linesConflict(id, stale);
+  // The versions the next change of these lines must name.
+  const now = await currentLines(ctx, user.orgId, deal[0]);
+  return { status: "applied", id, value: { expected: now.map((l) => ({ id: l.streamId, version: l.version })) } };
 };
 
 const applyLineItemsAmount: Handler = async (ctx, user, call, _admitted, scope) => {
@@ -1781,6 +1796,114 @@ async function bulkAs(
   }
 }
 
+const updateRowsArgs = {
+  object: editableValidator,
+  rows: v.array(v.object({ id: v.string(), values: inputValues, expectedVersion: v.optional(v.number()) })),
+};
+const rowAnswer = v.object({ status: v.string(), version: v.optional(v.number()), expectedVersion: v.optional(v.number()), errors: v.optional(writeError) });
+const updateRowsResult = v.object({ results: v.array(v.object({ id: v.string(), result: rowAnswer })), unprocessed: v.array(v.string()) });
+type RowAnswer = Infer<typeof rowAnswer>;
+type RowsAnswer = Infer<typeof updateRowsResult>;
+
+const answerOf = (r: SaveResult | AccountWriteResult): RowAnswer => r.status === "invalid" ? { status: r.status, errors: r.errors }
+  : { status: r.status, version: r.version, ...(r.status === "conflict" ? { expectedVersion: r.expectedVersion } : {}) };
+
+/**
+ * Edit up to BULK_MAX records of one object, each with its own values and the version it was read at (canon_records
+ * update_rows). Every row is judged as a single edit is (writeScoped): its record, fields, references and version, and a
+ * row refused does not stop the others. `id` is a company's or person's register id, any other record's stream id.
+ * Companies and people take one transaction each; other records share one.
+ */
+export const updateRowsScoped = action({
+  args: updateRowsArgs,
+  returns: updateRowsResult,
+  handler: async (ctx, args): Promise<RowsAnswer> => {
+    const { object, rows } = args;
+    if (rows.length > BULK_MAX) throw new ConvexError(`Save at most ${BULK_MAX} records at a time`);
+    if (new Set(rows.map((r) => r.id)).size !== rows.length) throw new ConvexError("Name each record once");
+    const caller = await requireCaller(ctx);
+    if (!isParty(object)) {
+      // One lookup for the companies and people every row names: only ids matter, so the keys are the rows' own.
+      const named = Object.fromEntries(rows.flatMap((r, i) => Object.entries(r.values).map(([field, value]) => [`${i}.${field}`, value])));
+      const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, named);
+      return ctx.runMutation(internal.objects.updateRowsAdmitted, { ...args, admitted });
+    }
+    const { needs } = await ctx.runQuery(internal.objects.rowsNeeded, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object, ids: rows.map((r) => r.id) });
+    const results: RowsAnswer["results"] = [];
+    for (const [i, row] of rows.entries()) {
+      const result = await writeAsCaller(ctx, caller, { object, ...row, idempotencyKey: crypto.randomUUID() }, { rowId: needs[i] ?? null }).then(answerOf, (cause: unknown): RowAnswer => {
+        if (cause instanceof ConvexError) return rowRefusal(cause);
+        // Not a refusal: the record service or a transaction failed, maybe after the row was saved.
+        console.error("update_rows: a row's save failed", cause);
+        return { status: "invalid", errors: [{ field: "", message: "Canon could not tell whether this row was saved. Read it before sending it again", retryable: true }] };
+      });
+      results.push({ id: row.id, result });
+    }
+    return { results, unprocessed: [] };
+  },
+});
+
+export const updateRowsAdmitted = internalMutation({
+  args: { ...updateRowsArgs, admitted: v.array(v.string()) },
+  returns: updateRowsResult,
+  handler: async (ctx, { object, rows, admitted }): Promise<RowsAnswer> => {
+    if (object === "lineItem") throw new ConvexError("Change line items individually with expectedVersion, or from their deal's Products section");
+    const user = await requireUser(ctx);
+    requireEditable(object);
+    const access = await requireWriteAccess(ctx, user);
+    await requireWritable(ctx, user, access, object, "edit");
+    if (object === "deal" && !can(user, "deals.write")) throw new ConvexError(refusal("deals.write"));
+    const references = new Set(admitted);
+    const reads = { entries: 0 };
+    const store = convexObjectStore(ctx, reads);
+    const saveCtx = await userSaveContext(ctx, user, object);
+    const defs = new Map([[object, saveCtx.def]]);
+
+    /** Whether the caller sees this row's record. A hidden record and a missing one answer alike. */
+    const sees = async (streamId: Id<"canonEntities">) => {
+      if (object === "deal") {
+        const deal = await dealOfStream(ctx, user.orgId, streamId);
+        return deal !== null && dealVisible(access, deal);
+      }
+      const record = await view(ctx, user.orgId, streamId, GET_FOLD_CAP, defs);
+      if (record && !record.hot) reads.entries += Math.min(record.version, GET_FOLD_CAP);
+      return record !== null && record.object === object && recordVisible(ctx, access, record);
+    };
+    const saveRow = async ({ id, values, expectedVersion }: (typeof rows)[number]): Promise<RowAnswer> => {
+      try {
+        refuseConversionFields(object, values);
+        refuseLockedWrite(access, object, Object.keys(values));
+      } catch (cause) {
+        return rowRefusal(cause);
+      }
+      const streamId = ctx.db.normalizeId("canonEntities", id);
+      if (!streamId || !await sees(streamId)) return { status: "invalid", errors: [{ field: "id", message: "Record not found" }] };
+      if (object === "deal") {
+        if (expectedVersion === undefined && Object.hasOwn(values, "splitAllocations")) return { status: "invalid", errors: [{ field: "expectedVersion", message: "A credit split edit needs its expectedVersion" }] };
+        return answerOf(await saveDealAsCaller(ctx, user, streamId, values, expectedVersion, undefined, references, access));
+      }
+      const errors = await callerReferenceErrors(ctx, user, references, saveCtx.def, values, access);
+      if (errors.length) return { status: "invalid", errors };
+      return answerOf(await save(store, saveCtx, { op: "update", streamId, values, ...(expectedVersion !== undefined ? { expectedVersion } : {}) }));
+    };
+
+    const out: RowsAnswer = { results: [], unprocessed: [] };
+    for (const row of rows) {
+      const spent = reads.entries >= IMPORT_ENTRY_READ_BUDGET || (object === "deal" && !partySyncHasBudget(ctx));
+      if (out.results.length > 0 && spent) {
+        out.unprocessed.push(row.id);
+        continue;
+      }
+      const result = await saveRow(row).catch((cause: unknown) => {
+        // A save that throws may have written part of its row, so this call throws too: every row is undone.
+        throw cause instanceof ConvexError && typeof cause.data === "string" ? new ConvexError(`${row.id}: ${cause.data}. No row was saved.`) : cause;
+      });
+      out.results.push({ id: row.id, result });
+    }
+    return out;
+  },
+});
+
 /** Rows one `createMany` call creates: each is a ledger entry, and a CSV import sends them one call after another. */
 export const CREATE_MANY_MAX = 25;
 
@@ -2114,23 +2237,27 @@ export const registerRowNow = internalQuery({
   returns: registerNow,
   handler: async (ctx, args) => {
     const user = await getCurrentUser(ctx);
-    if (!user) return null;
-    const rawStreamId = (args.stream ? ctx.db.normalizeId("canonEntities", args.stream) : null) ?? await registerStreamOf(ctx, user.orgId, args.object, args.id);
-    const streamId = rawStreamId ? await survivorOf(ctx, rawStreamId) : null;
-    if (!streamId) return null;
-    const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", streamId)).unique();
-    // Companies and people keep a hot row only once read or saved: without one, the stream's last entry is its version.
-    const head = hot?.version ?? (await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", streamId)).order("desc").first())?.version ?? 0;
-    if (head <= args.version) return null;
-    const defs = new Map<string, ResolvedObjectDef>();
-    const record = await view(ctx, user.orgId, streamId, GET_FOLD_CAP, defs, true);
-    if (!record || record.object !== args.object) return null;
-    // The caller's scoped client listed the register row this read lays over.
-    const shown = partyForCaller(await accessFor(ctx, user), defs.get(args.object)!, record, true);
-    if (!shown) return { hidden: true as const };
-    return { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
+    return user && registerNowOf(ctx, user, () => accessFor(ctx, user), args, new Map(), { entries: 0 });
   },
 });
+
+type RegisterAt = { object: Party; id: string; stream: string | null; version: number };
+
+/** registerRowNow for `user`. `reads` counts the entries it folded. */
+async function registerNowOf(ctx: QueryCtx, user: Caller, access: () => Promise<Access>, args: RegisterAt, defs: Map<string, ResolvedObjectDef>, reads: { entries: number }): Promise<Infer<typeof registerNow>> {
+  const rawStreamId = (args.stream ? ctx.db.normalizeId("canonEntities", args.stream) : null) ?? await registerStreamOf(ctx, user.orgId, args.object, args.id);
+  const streamId = rawStreamId ? await survivorOf(ctx, rawStreamId) : null;
+  if (!streamId) return null;
+  const head = await streamVersion(ctx, user.orgId, streamId);
+  if (head <= args.version) return null;
+  const record = await view(ctx, user.orgId, streamId, GET_FOLD_CAP, defs, true);
+  if (record && !record.hot) reads.entries += Math.min(record.version, GET_FOLD_CAP);
+  if (!record || record.object !== args.object) return null;
+  // The caller's scoped client listed the register row this read lays over.
+  const shown = partyForCaller(await access(), defs.get(args.object)!, record, true);
+  if (!shown) return { hidden: true as const };
+  return { stream: streamId, version: shown.version, title: shown.title || null, updatedAt: shown.updatedAt, values: shown.values };
+}
 
 /**
  * What one fake overlay transaction (records.ts fakeOverlay) may spend: index queries and documents read, each well
@@ -2591,60 +2718,131 @@ export const fakeObjectRows = internalQuery({
   },
 });
 
-/** Resolve a stream or projection id, admitting register-backed entities through the scoped client. */
-export const readById = internalQuery({
-  args: { id: v.string(), admitted: v.array(v.string()) },
-  handler: async (ctx, { id, admitted }): Promise<{ value: Awaited<ReturnType<typeof view>> | null; pending: ReturnType<typeof sightJudge>["pending"] }> => {
+type StreamRead = {
+  record: Awaited<ReturnType<typeof view>>;
+  /** A person's register id, and whether a job check is saved for them. */
+  person?: { contactId: string | null; checked: boolean };
+};
+
+/**
+ * Each stream or projection id's record as the caller sees it, null for one with none, admitting register-backed
+ * entities through the scoped client. Stops once it has folded READ_MANY_ENTRY_BUDGET entries, after at least one id:
+ * the caller sends the rest again (inTurns).
+ */
+export const readStreams = internalQuery({
+  args: { ids: v.array(v.string()), admitted: v.array(v.string()) },
+  handler: async (ctx, { ids, admitted }): Promise<{ value: StreamRead[]; pending: ReturnType<typeof sightJudge>["pending"] }> => {
     const user = await getCurrentUser(ctx);
-    if (!user) return { value: null, pending: [] };
-    const streamId = ctx.db.normalizeId("canonEntities", id);
-    const entity = streamId ? await ctx.db.get(streamId) : await ctx.db.query("canonEntities")
-      .withIndex("by_orgId_projectionId", (q) => q.eq("orgId", user.orgId).eq("projectionId", id)).first();
-    if (!entity || entity.orgId !== user.orgId) return { value: null, pending: [] };
+    if (!user) return { value: ids.map(() => ({ record: null })), pending: [] };
     const access = await accessFor(ctx, user);
     const judge = sightJudge(ctx, [access], new Set(admitted));
-    const record = await view(ctx, user.orgId, entity._id, GET_FOLD_CAP, new Map(), true);
-    const visible = record && (isRegisterObject(record.object) ? await judge.entity(entity) : await recordVisible(ctx, access, record));
-    return { value: visible ? forCaller(access, record!) : null, pending: judge.pending };
+    const defs = new Map<string, ResolvedObjectDef>();
+    const value: StreamRead[] = [];
+    let folded = 0;
+    for (const id of ids) {
+      if (value.length && folded >= READ_MANY_ENTRY_BUDGET) break;
+      const streamId = ctx.db.normalizeId("canonEntities", id);
+      const entity = streamId ? await ctx.db.get(streamId) : await ctx.db.query("canonEntities")
+        .withIndex("by_orgId_projectionId", (q) => q.eq("orgId", user.orgId).eq("projectionId", id)).first();
+      const record = entity && entity.orgId === user.orgId ? await view(ctx, user.orgId, entity._id, GET_FOLD_CAP, defs, true) : null;
+      if (record && !record.hot) folded += Math.min(record.version, GET_FOLD_CAP);
+      const visible = record && (isRegisterObject(record.object) ? await judge.entity(entity) : await recordVisible(ctx, access, record));
+      if (!visible) { value.push({ record: null }); continue; }
+      if (record!.object !== "contact") { value.push({ record: forCaller(access, record!) }); continue; }
+      const contactId = await registerIdOf(ctx, entity!, "contact");
+      value.push({ record: forCaller(access, record!), person: { contactId, checked: contactId !== null && await hasCheck(ctx, user.orgId, contactId) } });
+    }
+    return { value, pending: judge.pending };
   },
 });
 
-/** Single-record tools accept register ids as well as stream ids; reads never start a stream. */
+const hasCheck = async (ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) => Boolean((await checkOf(ctx, orgId, contactId))?.result);
+
+/** registerRowNow for several rows, and whether a job check is saved for each person. Stops as readStreams does. */
+export const registerRowsNow = internalQuery({
+  args: { rows: v.array(v.object({ object: partyObject, id: v.string(), stream: v.union(v.string(), v.null()), version: v.number() })) },
+  handler: async (ctx, { rows }): Promise<Array<{ now: Infer<typeof registerNow>; checked: boolean }>> => {
+    const user = await getCurrentUser(ctx);
+    if (!user) return rows.map(() => ({ now: { hidden: true as const }, checked: false }));
+    let access: Promise<Access> | undefined;
+    const defs = new Map<string, ResolvedObjectDef>();
+    const reads = { entries: 0 };
+    const out: Array<{ now: Infer<typeof registerNow>; checked: boolean }> = [];
+    for (const row of rows) {
+      if (out.length && reads.entries >= READ_MANY_ENTRY_BUDGET) break;
+      out.push({
+        now: await registerNowOf(ctx, user, () => (access ??= accessFor(ctx, user)), row, defs, reads),
+        checked: row.object === "contact" && await hasCheck(ctx, user.orgId, row.id),
+      });
+    }
+    return out;
+  },
+});
+
+/** Ask a query that may stop early for every item: each turn sends what the last left. */
+async function inTurns<T, R>(items: readonly T[], ask: (rest: T[]) => Promise<R[]>): Promise<R[]> {
+  const out: R[] = [];
+  while (out.length < items.length) out.push(...await ask(items.slice(out.length)));
+  return out;
+}
+
+/** Each id's record as the caller sees it, null for a missing or hidden one alike. Accepts register ids as well as stream ids; a read never starts a stream. */
+async function readRecords(ctx: ActionCtx, ids: readonly string[]): Promise<unknown[]> {
+  const caller = await requireCaller(ctx, { read: true });
+  const client = callerClient(ctx, caller);
+  const streams = await inTurns(ids, (rest) => {
+    // The second read of a turn asks only for the ids the first one reached: no other id has been admitted.
+    let turn = rest;
+    return admitThenRead(client, caller.orgId, async (admitted) => {
+      const read: { value: StreamRead[]; pending: ReturnType<typeof sightJudge>["pending"] } = await ctx.runQuery(internal.objects.readStreams, { ids: turn, admitted });
+      turn = turn.slice(0, read.value.length);
+      return read;
+    });
+  });
+  // Only a person with a saved check costs more reads. A check that cannot be read leaves the person without one.
+  const employment = async (contactId: string, checked: boolean) => {
+    try { return { employment: checked ? await employmentOf(ctx, caller, contactId) : null }; } catch { return {}; }
+  };
+  const worked = await Promise.all(streams.map(async ({ record, person }) =>
+    person?.contactId ? { ...record, ...await employment(person.contactId, person.checked) } : record));
+
+  // A company or person with no stream reads at version 0; a linked one at its stream's version, as a list reads it.
+  // When the stream is past the register, its standard fields come with its version, so the two always match.
+  const registered = (await Promise.all(ids.map(async (id, i) => {
+    // The record service refuses an id it could never have issued, which would fail the other ids too: it names no record.
+    if (worked[i] || !id.trim() || id.length > 64) return [];
+    const account = id.startsWith("con_") ? null : await client.get(caller.orgId, id);
+    if (account) return [{ i, object: "account" as const, row: account.account, wrap: (current: object) => ({ ...account, account: current }) }];
+    const contact = await client.getContact(caller.orgId, id);
+    return contact ? [{ i, object: "contact" as const, row: contact, wrap: (current: object) => ({ contact: current }) }] : [];
+  }))).flat();
+  const at = registered.map(({ object, row }) => ({ object, id: row.id, stream: row.stream ?? null, version: row.stream ? row.ledgerVersion ?? 0 : 0 }));
+  const nows = await inTurns(at, (rows) => ctx.runQuery(internal.objects.registerRowsNow, { rows }));
+  const out: unknown[] = [...worked];
+  await Promise.all(registered.map(async ({ i, object, row, wrap }, n) => {
+    const { now, checked } = nows[n]!;
+    if (now && "hidden" in now) return;
+    const values = !now ? {} : object === "contact" ? overContactRow(row, now.values) : now.values;
+    const current = { ...row, ...Object.fromEntries(Object.entries(values).filter(([field]) => isStandardEditField(object, field))), version: now ? now.version : at[n]!.version };
+    out[i] = { ...wrap(current), ...(object === "contact" ? await employment(row.id, checked) : {}) };
+  }));
+  return out;
+}
+
+/** One record by its stream id or register id. */
 export const read = action({
   args: { id: v.string() },
-  handler: async (ctx, { id }): Promise<unknown> => {
-    const caller = await requireCaller(ctx, { read: true });
-    const client = callerClient(ctx, caller);
-    const record: Awaited<ReturnType<typeof view>> = await admitThenRead(client, caller.orgId,
-      (admitted) => ctx.runQuery(internal.objects.readById, { id, admitted }));
-    if (record?.object === "contact") {
-      try {
-        const contactId = await ctx.runQuery(internal.employmentChecks.registerId, { streamId: record.streamId });
-        return contactId ? { ...record, employment: await employmentOf(ctx, caller, contactId) } : record;
-      } catch { return record; }
-    }
-    if (record) return record;
-    // A company or person with no stream reads at version 0; a linked one at its stream's version, as a list reads it.
-    // When the stream is past the register, its standard fields come with its version, so the two always match.
-    const asOf = async <R extends { id: string; stream?: string; ledgerVersion?: number }>(object: "account" | "contact", row: R): Promise<(R & { version: number }) | null> => {
-      const base = row.stream ? row.ledgerVersion ?? 0 : 0;
-      const now = await ctx.runQuery(internal.objects.registerRowNow, { object, id: row.id, stream: row.stream ?? null, version: base });
-      if (!now) return { ...row, version: base };
-      if ("hidden" in now) return null;
-      const values = object === "contact" ? overContactRow(row, now.values) : now.values;
-      return { ...row, ...Object.fromEntries(Object.entries(values).filter(([field]) => isStandardEditField(object, field))), version: now.version };
-    };
-    const account = await client.get(caller.orgId, id);
-    if (account) {
-      const current = await asOf("account", account.account);
-      return current ? { ...account, account: current } : null;
-    }
-    const contact = await client.getContact(caller.orgId, id);
-    if (!contact) return null;
-    const current = await asOf("contact", contact);
-    if (!current) return null;
-    try { return { contact: current, employment: await employmentOf(ctx, caller, id) }; }
-    catch { return { contact: current }; }
+  handler: async (ctx, { id }): Promise<unknown> => (await readRecords(ctx, [id]))[0],
+});
+
+/** Up to BULK_MAX records in one call, each as `read` answers it, in the order asked. */
+export const readMany = action({
+  args: { ids: v.array(v.string()) },
+  handler: async (ctx, args): Promise<{ records: Array<{ id: string; record: unknown }> }> => {
+    const ids = [...new Set(args.ids)];
+    if (ids.length > BULK_MAX) throw new ConvexError(`Read at most ${BULK_MAX} records at a time`);
+    const records = await readRecords(ctx, ids);
+    return { records: ids.map((id, i) => ({ id, record: records[i] })) };
   },
 });
 

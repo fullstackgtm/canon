@@ -16,7 +16,10 @@ import type { ResolvedObjectDef } from "./core/objects/registry.ts";
 import { enqueueContacts, queueProjectedContacts } from "./associations.ts";
 import { REGISTER_COLUMNS } from "./core/objects/listSpec.ts";
 import { all, lit, SETTLE_LINKS } from "./db.ts";
-import { accountIdFor, linkContactsByDomain, normDomain, refitAccountsOfContacts, refitSql, parseFua, writeChanges, writeHistory } from "./upsert.ts";
+import {
+  accountIdFor, linkContactsByDomain, normDomain, refitAccountsOfContacts, refitSql, parseFua, writeChangeRows, writeChanges, writeHistory, writeHistoryRows,
+  type AttributedChange, type AttributedHistory,
+} from "./upsert.ts";
 
 export type RegisterObject = "account" | "contact";
 export const REGISTER_OBJECTS: readonly RegisterObject[] = ["account", "contact"];
@@ -151,9 +154,10 @@ function ownedValues(object: RegisterObject, def: ResolvedObjectDef, st: FoldSta
   return { values, byColumn, custom: Object.keys(custom).length ? custom : null, deletedAt, winners };
 }
 
-/** Register columns that hold a list (a person's other emails and phones, 1.28.0): bound as JSON and read back as VARCHAR[]. */
+/** Register columns that hold a list (a person's other emails and phones, 1.28.0), stored as VARCHAR[]. */
 const LIST_COLUMNS: ReadonlySet<string> = new Set(["additionalEmails", "additionalPhones"]);
-const listParam = (v: unknown) => (Array.isArray(v) && v.length ? JSON.stringify(v) : null);
+/** A value as its column is written: `custom` as JSON text, an empty list as null. */
+const stored = (column: string, v: unknown) => (v == null || LIST_COLUMNS.has(column) && !(Array.isArray(v) && v.length) ? null : column === "custom" ? JSON.stringify(v) : v);
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const str = (v: unknown) => (v === null || v === undefined ? null : typeof v === "string" ? v : JSON.stringify(v));
@@ -166,11 +170,31 @@ function cell(column: string, v: unknown): unknown {
   return v;
 }
 
+/** Streams decided and written together. It bounds what one round of statements holds in memory. */
+const SLICE = 500;
+
+type Found = Record<string, unknown>;
+type Out = {
+  written: Map<string, string>;
+  refit: string[];
+  /** Contacts whose buyer inputs (title, deletedAt; gateBuyers) changed. */
+  buyerChanged: Set<string>;
+  /** Restored contacts whose companies are on the ledger: their primary link is resolved again. */
+  relink: string[];
+  /** Domains an account row took: the contacts waiting for them link once every slice is written. */
+  domains: string[];
+  /** Streams with a row in register_pending. */
+  waiting: Set<string>;
+  settle: boolean;
+};
+
 /**
  * Link each stream to its register row and write the ledger's values back.
  * Each changed field's outbox row and history name the source and actor of its
  * winning value, so the Salesforce sync skips its own changes.
- * Returns the ids written, per stream.
+ * `states` holds each stream once. Returns the ids written, per stream. `slice` changes only how many streams
+ * share a round of statements, never what is written (register.test.ts holds
+ * a slice of one against a full one).
  */
 export async function writeBackRegister(
   c: DuckDBConnection,
@@ -179,18 +203,81 @@ export async function writeBackRegister(
   states: readonly FoldState[],
   now: number,
   reverted: ReadonlyMap<string, RevertedFields> = new Map(),
+  slice = SLICE,
 ): Promise<Map<string, string>> {
+  const waiting = object === "account" ? (await all(c, `SELECT DISTINCT stream FROM register_pending`)).map((r) => String(r.stream)) : [];
+  const out: Out = { written: new Map(), refit: [], buyerChanged: new Set(), relink: [], domains: [], waiting: new Set(waiting), settle: false };
+  for (let n = 0; n < states.length; n += slice) await writeSlice(c, object, def, states.slice(n, n + slice), now, reverted, out);
+  const { written, refit, buyerChanged, relink, domains } = out;
+  if (out.settle) await c.run(SETTLE_LINKS);
+  if (object === "contact") {
+    if (relink.length) await enqueueContacts(c, relink);
+    await queueProjectedContacts(c, [...written.values()]);
+    await refitAccountsOfContacts(c, [...buyerChanged]);
+  } else {
+    const landed = await retryPendingDomains(c, now, refit);
+    await linkContactsByDomain(c, now, { domains: [...domains, ...landed] });
+  }
+  if (refit.length) {
+    await c.run(refitSql(`WHERE a.id IN (${refit.map(lit).join(", ")})`));
+  }
+  return written;
+}
+
+/**
+ * Decide these streams in order against rows read once, then write the changes with one statement per table.
+ *
+ * Deciding from rows read at the start gives what a read per stream would. A stream takes only a row no other
+ * stream holds, and a row written here is held from then on, so an earlier stream can only take a row away
+ * from a later one: `row.stream` is set as it is taken. The ids and Salesforce ids taken are tracked the same way.
+ * A company moving to another domain is the exception: any row can hold that domain, so the table is asked, after
+ * writing what is queued if any of it involves that domain. A holder folded away is gone for the streams after it, and its id is free again.
+ */
+async function writeSlice(
+  c: DuckDBConnection, object: RegisterObject, def: ResolvedObjectDef, states: readonly FoldState[], now: number,
+  reverted: ReadonlyMap<string, RevertedFields>, out: Out,
+): Promise<void> {
   const spec = SPECS[object];
-  const written = new Map<string, string>();
-  const refit: string[] = [];
-  // Contacts whose buyer inputs (title, deletedAt; gateBuyers) changed here, and each written contact's company
-  // as this loop left it: linking below may still move it.
-  const buyerChanged = new Set<string>();
-  // Domains an account row took here: the contacts waiting for them link once the loop is done.
-  const domains: string[] = [];
-  let settle = false;
-  for (const st of states) {
-    const { values, byColumn, custom, deletedAt, winners } = ownedValues(object, def, st, reverted.get(st.streamId));
+  const items = states.map((st) => {
+    const owned = ownedValues(object, def, st, reverted.get(st.streamId));
+    return { st, ...owned, key: spec.key(owned.values)?.value ?? null, newId: spec.idFor(owned.values, st.streamId), seeded: seededFrom(object, st), sfIds: salesforceIds(object, st) };
+  });
+  // One object per row, whichever lookup found it, so a row taken through one is taken in all.
+  const rows = new Map<string, Found>();
+  const lookup = async (column: string, values: readonly string[]) => {
+    const found = new Map<string, Found[]>();
+    if (!values.length) return found;
+    // A literal IN on the bare column is what lets DuckDB use its index. `lower(email)` has none, and its values travel as a parameter.
+    const list = column === "lower(email)" ? `SELECT unnest(from_json($k, '["VARCHAR"]'))` : [...new Set(values)].map(lit).join(", ");
+    for (const { matched, ...r } of await all(c, `SELECT *, ${column} AS matched FROM ${spec.table} WHERE ${column} IN (${list})`,
+      column === "lower(email)" ? { k: JSON.stringify(values) } : {})) {
+      const row = rows.get(String(r.id)) ?? r;
+      rows.set(String(r.id), row);
+      found.set(String(matched), [...(found.get(String(matched)) ?? []), row]);
+    }
+    return found;
+  };
+  const taken = async (column: "id" | "sfId", values: readonly string[]) => new Set(values.length
+    ? (await all(c, `SELECT ${column} AS v FROM ${spec.table} WHERE ${column} IN (${[...new Set(values)].map(lit).join(", ")})`)).map((r) => String(r.v)) : []);
+  const byStream = await lookup("stream", items.map((i) => i.st.streamId));
+  const unlinked = items.filter((i) => !byStream.has(i.st.streamId));
+  const bySeed = await lookup("id", unlinked.flatMap((i) => i.seeded));
+  const bySf = await lookup("sfId", unlinked.flatMap((i) => i.sfIds));
+  const byKey = await lookup(object === "account" ? "domain" : "lower(email)", unlinked.flatMap((i) => i.key ?? []));
+  const idTaken = await taken("id", unlinked.map((i) => i.newId));
+  const sfTaken = await taken("sfId", items.flatMap((i) => (i.sfIds.length === 1 && byStream.get(i.st.streamId)?.[0].sfId == null ? i.sfIds : [])));
+
+  let queue: Queue = { inserts: [], updates: [], history: [], changes: [], domains: new Set() };
+  const flush = async () => {
+    const { inserts, updates, history, changes } = queue;
+    queue = { inserts: [], updates: [], history: [], changes: [], domains: new Set() };
+    await insertRows(c, spec.table, inserts);
+    await updateRows(c, spec.table, updates);
+    await writeHistoryRows(c, history, now);
+    await writeChangeRows(c, changes, now);
+  };
+
+  for (const { st, values, byColumn, custom, deletedAt, winners, key, newId, seeded, sfIds } of items) {
     const kindOf = (column: string) => winners.get(column)?.kind ?? "ledger";
     const actorOf = (column: string) => winners.get(column)?.actor ?? "ledger";
     // Changed columns grouped by the source each value came from: each group's history and outbox row name it,
@@ -201,51 +288,42 @@ export async function writeBackRegister(
       return groups;
     };
     const valueOf = (col: string) => (col === "custom" ? custom : byColumn.get(col));
+    const pick = (cols: readonly string[]) => Object.fromEntries(cols.map((col) => [col, valueOf(col)]));
+    const free = (found: readonly Found[]) => found.filter((r) => r.stream == null).sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1))[0];
 
-    let row: Record<string, unknown> | undefined = (await all(c, `SELECT * FROM ${spec.table} WHERE stream = $s LIMIT 1`, { s: st.streamId }))[0];
-    if (!row) {
-      const seeded = seededFrom(object, st);
-      if (seeded.length) {
-        row = (await all(c, `SELECT * FROM ${spec.table} WHERE id IN (${seeded.map(lit).join(", ")}) AND (stream IS NULL OR stream = $s) ORDER BY id LIMIT 1`, { s: st.streamId }))[0];
-      }
-    }
-    // A Salesforce-imported row is the record its Salesforce id names, whatever else it lacks (a contact with no email).
-    const sfIds = salesforceIds(object, st);
-    if (!row && sfIds.length) {
-      row = (await all(c, `SELECT * FROM ${spec.table} WHERE sfId IN (${sfIds.map(lit).join(", ")}) AND stream IS NULL ORDER BY id LIMIT 1`))[0];
-    }
-    const key = spec.key(values);
-    if (!row && key) {
-      const match = object === "account" ? `domain = $k` : `lower(email) = $k`;
+    let row = byStream.get(st.streamId)?.[0]
+      ?? free(seeded.flatMap((id) => bySeed.get(id) ?? []))
+      // A Salesforce-imported row is the record its Salesforce id names, whatever else it lacks (a contact with no email).
+      ?? free(sfIds.flatMap((id) => bySf.get(id) ?? []))
       // A row another Salesforce record holds is not this one, whatever its domain or email says.
-      const sameSf = sfIds.length ? ` AND (sfId IS NULL OR sfId IN (${sfIds.map(lit).join(", ")}))` : "";
-      row = (await all(c, `SELECT * FROM ${spec.table} WHERE ${match} AND stream IS NULL${sameSf} ORDER BY id LIMIT 1`, { k: key.value }))[0];
-    }
+      ?? free((key === null ? [] : byKey.get(key) ?? []).filter((r) => !sfIds.length || r.sfId == null || sfIds.includes(String(r.sfId))));
+    // The Salesforce id this stream may give its row: exactly one names it and no other row holds it.
+    const freeSfId = sfIds.length === 1 && !sfTaken.has(sfIds[0]) ? sfIds[0] : null;
 
     if (!row) {
       if (deletedAt !== null && st.lifecycle.status !== "deleted") continue; // merged or erased before it ever had a row
-      let id = spec.idFor(values, st.streamId);
-      const taken = (await all(c, `SELECT id FROM ${spec.table} WHERE id = $id LIMIT 1`, { id }))[0];
-      if (taken) id = `${spec.table === "accounts" ? "acc" : "con"}_s_${h(st.streamId)}`;
+      const id = idTaken.has(newId) ? `${spec.table === "accounts" ? "acc" : "con"}_s_${h(st.streamId)}` : newId;
+      idTaken.add(id);
+      if (freeSfId) sfTaken.add(freeSfId);
       const latest = [...winners.entries()].filter(([col]) => byColumn.has(col)).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))[0]?.[1];
-      // Keep the Salesforce link on a new row, when exactly one id names it and no other row holds it.
-      const sfId = sfIds.length === 1 && !(await all(c, `SELECT id FROM ${spec.table} WHERE sfId = $sf LIMIT 1`, { sf: sfIds[0] }))[0] ? sfIds[0] : null;
-      await insertRow(c, object, id, st, byColumn, custom, deletedAt, values, `ledger:${latest?.kind ?? "ledger"}`, now, winners, sfId);
-      for (const [kind, cols] of bySource([...byColumn.keys()])) {
-        await writeChanges(c, [{ object, id, values: Object.fromEntries(cols.map((col) => [col, valueOf(col)])) }], "upsert", kind, now);
+      queue.inserts.push(newRow(object, id, st, byColumn, custom, deletedAt, values, `ledger:${latest?.kind ?? "ledger"}`, now, winners, freeSfId));
+      for (const [origin, cols] of bySource([...byColumn.keys()])) queue.changes.push({ object, id, values: pick(cols), op: "upsert", origin });
+      if (object === "account") out.refit.push(id);
+      if (object === "account" && byColumn.get("domain")) {
+        out.domains.push(byColumn.get("domain") as string);
+        queue.domains.add(byColumn.get("domain") as string);
       }
-      if (object === "account") refit.push(id);
-      if (object === "account" && byColumn.get("domain")) domains.push(byColumn.get("domain") as string);
-      if (object === "contact") buyerChanged.add(id);
-      written.set(st.streamId, id);
+      if (object === "contact") out.buyerChanged.add(id);
+      out.written.set(st.streamId, id);
       continue;
     }
 
     // A row already past this state (an imported register row while its stream's history replays) keeps its columns.
     if (row.stream === st.streamId && Number(row.ledgerVersion ?? 0) > st.version) continue;
     const id = String(row.id);
+    row.stream = st.streamId;
     // A domain waiting for its holder is dropped once the ledger wants another (or none).
-    if (object === "account") {
+    if (out.waiting.has(st.streamId)) {
       await c.run(`DELETE FROM register_pending WHERE stream = $s AND domain IS DISTINCT FROM $d`, { s: st.streamId, d: (byColumn.get("domain") as string | undefined) ?? null });
     }
     // The row's status is about the row's address: the ledger's other one, which it holds no status for, has none.
@@ -261,6 +339,7 @@ export async function writeBackRegister(
     // Only a real domain is an identity: a cleared one ("") matches nothing.
     if (object === "account" && changed.includes("domain") && byColumn.get("domain")) {
       const domain = byColumn.get("domain") as string;
+      if (queue.domains.has(domain)) await flush();
       const holder = (await all(c, `SELECT * FROM accounts WHERE domain = $d AND id <> $id AND mergedInto IS NULL LIMIT 1`, { d: domain, id }))[0];
       // Two Salesforce records cannot be one company here: keep the row's domain rather than lose either link.
       // The stream's own Salesforce ids count, even when the row was linked by its record id and has none yet.
@@ -274,102 +353,90 @@ export async function writeBackRegister(
           await c.run(`INSERT INTO register_pending VALUES ($s, $d, $at, $kind, $actor)`, {
             s: st.streamId, d: domain, at: winners.get("domain")?.at ?? now, kind: kindOf("domain"), actor: actorOf("domain"),
           });
+          out.waiting.add(st.streamId);
         }
-      }
-      else if (holder) {
+      } else if (holder) {
         await foldAccount(c, row, holder, now);
         row = (await all(c, `SELECT * FROM accounts WHERE id = $id`, { id }))[0];
-        await writeChanges(c, [{ object: "account", id: String(holder.id), values: { mergedInto: id } }], "delete", kindOf("domain"), now);
+        queue.changes.push({ object: "account", id: String(holder.id), values: { mergedInto: id }, op: "delete", origin: kindOf("domain") });
+        const gone = rows.get(String(holder.id));
+        if (gone) gone.stream = st.streamId;
+        idTaken.delete(String(holder.id));
       }
     }
 
-    const sets = [`stream = $s`, `ledgerVersion = $lv`, `deletedAt = $del`, `mergedInto = $mi`];
-    const params: Record<string, unknown> = {
-      id, s: st.streamId, lv: st.version, del: deletedAt === null ? null : deletedAt, mi: st.lifecycle.status === "merged" ? st.lifecycle.into : null,
-    };
+    const mergedInto = st.lifecycle.status === "merged" ? st.lifecycle.into : null;
+    const set: Found = { id, stream: st.streamId, ledgerVersion: st.version, deletedAt, mergedInto };
     // A row linked by domain or email takes the stream's Salesforce identity, as a new row does: the sync finds it by it.
-    if (row.sfId == null && sfIds.length === 1 && !(await all(c, `SELECT id FROM ${spec.table} WHERE sfId = $sf LIMIT 1`, { sf: sfIds[0] }))[0]) {
-      sets.push(`sfId = $sf`);
-      params.sf = sfIds[0];
+    if (row.sfId == null && freeSfId) {
+      set.sfId = freeSfId;
+      sfTaken.add(freeSfId);
     }
+    const fua = parseFua(row.fieldUpdatedAt);
+    const before = JSON.stringify(fua);
+    for (const column of changed) {
+      set[column] = stored(column, valueOf(column));
+      // When the value became true at its source (a Salesforce commit time), not when it was written back:
+      // the Salesforce sync compares these against later events.
+      fua[column] = winners.get(column)?.at ?? now;
+    }
+    // Every owned column's time is when its winning value became true, changed or not (a newer confirmation
+    // of the same value, or a link to a row that already had it): the Salesforce sync compares these.
+    for (const col of byColumn.keys()) if (!changed.includes(col) && winners.get(col)?.at != null) fua[col] = winners.get(col)!.at!;
+    if (changed.length || JSON.stringify(fua) !== before) set.fieldUpdatedAt = JSON.stringify(fua);
     if (changed.length) {
-      const fua = parseFua(row.fieldUpdatedAt);
-      changed.forEach((column, i) => {
-        sets.push(LIST_COLUMNS.has(column) ? `${column} = from_json($v${i}, '["VARCHAR"]')` : `${column} = $v${i}`);
-        params[`v${i}`] = column === "custom" ? (custom === null ? null : JSON.stringify(custom)) : LIST_COLUMNS.has(column) ? listParam(byColumn.get(column)) : byColumn.get(column);
-        // When the value became true at its source (a Salesforce commit time), not when it was written back:
-        // the Salesforce sync compares these against later events.
-        fua[column] = winners.get(column)?.at ?? now;
-      });
-      for (const col of byColumn.keys()) if (!changed.includes(col) && winners.get(col)?.at != null) fua[col] = winners.get(col)!.at!;
       const latest = changed.map((col) => winners.get(col)).sort((a, b) => (b?.at ?? 0) - (a?.at ?? 0))[0];
-      sets.push(`fieldUpdatedAt = $fua::JSON`, `source = $src`, `updatedAt = $now`, `version = version + 1`);
-      Object.assign(params, { fua: JSON.stringify(fua), src: `ledger:${latest?.kind ?? "ledger"}`, now });
+      Object.assign(set, { source: `ledger:${latest?.kind ?? "ledger"}`, updatedAt: now, version: Number(row.version) + 1 });
       for (const [kind, cols] of bySource(changed)) {
         // Each field's history names whoever set its winning value.
-        for (const who of new Set(cols.map(actorOf))) {
-          await writeHistory(c, cols.filter((col) => actorOf(col) === who).map((column) => ({
-            object, id, field: column, oldValue: str(cell(column, row![column])), newValue: str(valueOf(column)),
-          })), who, `ledger:${kind}`, now);
+        for (const actor of new Set(cols.map(actorOf))) {
+          for (const field of cols) {
+            if (actorOf(field) === actor) queue.history.push({ object, id, field, oldValue: str(cell(field, row[field])), newValue: str(valueOf(field)), actor, source: `ledger:${kind}` });
+          }
         }
         // A value a merge picked goes out as op `merge`, which no CRM sync pushes (a merge never writes to a CRM).
         for (const merged of [false, true]) {
           const part = cols.filter((col) => Boolean(winners.get(col)?.merged) === merged);
-          if (part.length) await writeChanges(c, [{ object, id, values: Object.fromEntries(part.map((col) => [col, valueOf(col)])) }], merged ? "merge" : "edit", kind, now);
+          if (part.length) queue.changes.push({ object, id, values: pick(part), op: merged ? "merge" : "edit", origin: kind });
         }
       }
-      if (object === "account" && changed.some((col) => col === "industry" || col === "country" || col === "employees" || col === "custom")) refit.push(id);
+      if (object === "account" && changed.some((col) => col === "industry" || col === "country" || col === "employees" || col === "custom")) out.refit.push(id);
     }
-    // Every owned column's time is when its winning value became true, changed or not (a newer confirmation
-    // of the same value, or a link to a row that already had it): the Salesforce sync compares these.
-    if (!changed.length) {
-      const fua = parseFua(row.fieldUpdatedAt);
-      const synced = { ...fua };
-      for (const col of byColumn.keys()) if (winners.get(col)?.at != null) synced[col] = winners.get(col)!.at!;
-      if (JSON.stringify(synced) !== JSON.stringify(fua)) {
-        sets.push(`fieldUpdatedAt = $fua::JSON`);
-        params.fua = JSON.stringify(synced);
+    queue.updates.push(set);
+    if (object === "account") for (const d of [row.domain, set.domain]) if (d) queue.domains.add(String(d));
+    if (object === "account" && changed.includes("domain")) {
+      if (out.waiting.has(st.streamId)) await c.run(`DELETE FROM register_pending WHERE stream = $s`, { s: st.streamId });
+      if (byColumn.get("domain")) {
+        out.domains.push(byColumn.get("domain") as string);
+        // Domain changes can link waiting buyer contacts below, so refit this account too.
+        out.refit.push(id);
       }
     }
-    await c.run(`UPDATE ${spec.table} SET ${sets.join(", ")} WHERE id = $id`, params as never);
-    if (object === "account" && changed.includes("domain")) await c.run(`DELETE FROM register_pending WHERE stream = $s`, { s: st.streamId });
-    if (object === "account" && changed.includes("domain") && byColumn.get("domain")) {
-      domains.push(byColumn.get("domain") as string);
-      // Domain changes can link waiting buyer contacts below, so refit this account too.
-      refit.push(id);
-    }
-    if (object === "account" && row.mergedInto !== params.mi) {
-      settle = true;
-      if (params.mi === null) refit.push(id);
+    if (object === "account" && row.mergedInto !== mergedInto) {
+      out.settle = true;
+      if (mergedInto === null) out.refit.push(id);
     }
     if (object === "contact") {
-      if (row.deletedAt != null && deletedAt === null && row.accountLedger) await enqueueContacts(c, [id]);
+      if (row.deletedAt != null && deletedAt === null && row.accountLedger) out.relink.push(id);
       const deletedBefore = row.deletedAt == null ? null : Number(row.deletedAt);
-      if (changed.includes("title") || deletedBefore !== deletedAt) buyerChanged.add(id);
+      if (changed.includes("title") || deletedBefore !== deletedAt) out.buyerChanged.add(id);
     }
-    written.set(st.streamId, id);
+    out.written.set(st.streamId, id);
   }
-  if (settle) await c.run(SETTLE_LINKS);
-  if (object === "contact") {
-    await queueProjectedContacts(c, [...written.values()]);
-    await refitAccountsOfContacts(c, [...buyerChanged]);
-  } else {
-    const landed = await retryPendingDomains(c, now, refit);
-    await linkContactsByDomain(c, now, { domains: [...domains, ...landed] });
-  }
-  if (refit.length) {
-    await c.run(refitSql(`WHERE a.id IN (${refit.map(lit).join(", ")})`));
-  }
-  return written;
+  await flush();
 }
 
-async function insertRow(
-  c: DuckDBConnection, object: RegisterObject, id: string, st: FoldState, byColumn: Map<string, unknown>,
+/** What a slice has decided and not yet written. A row is in it at most once. `domains`: every one a queued row holds, takes or leaves. */
+type Queue = { inserts: Found[]; updates: Found[]; history: AttributedHistory[]; changes: AttributedChange[]; domains: Set<string> };
+
+/** A new register row's columns. */
+function newRow(
+  object: RegisterObject, id: string, st: FoldState, byColumn: Map<string, unknown>,
   custom: Record<string, unknown> | null, deletedAt: number | null, values: Record<string, unknown>, source: string, now: number,
   winners: ReadonlyMap<string, Winner>,
   sfId: string | null,
-) {
-  const cols: Record<string, unknown> = Object.fromEntries(byColumn);
+): Found {
+  const cols: Found = Object.fromEntries([...byColumn].map(([column, v]) => [column, stored(column, v)]));
   if (object === "account") {
     cols.domain ??= "";
     cols.name ??= text(values.name) ?? "";
@@ -380,15 +447,37 @@ async function insertRow(
     cols.accountId = "";
     cols.status = "new";
   }
-  Object.assign(cols, {
-    id, stream: st.streamId, ledgerVersion: st.version, deletedAt, sfId, custom: custom === null ? null : JSON.stringify(custom),
+  return Object.assign(cols, {
+    id, stream: st.streamId, ledgerVersion: st.version, deletedAt, sfId, custom: stored("custom", custom),
     source, updatedAt: now, version: 1, fieldUpdatedAt: JSON.stringify(Object.fromEntries([...byColumn.keys()].map((k) => [k, winners.get(k)?.at ?? now]))),
   });
-  const names = Object.keys(cols);
-  const casts: Record<string, string> = { custom: "::JSON", fieldUpdatedAt: "" };
-  const placeholder = (n: string, i: number) => (LIST_COLUMNS.has(n) ? `from_json($p${i}, '["VARCHAR"]')` : `$p${i}${casts[n] ?? ""}`);
-  await c.run(`INSERT INTO ${SPECS[object].table} (${names.join(", ")}) VALUES (${names.map(placeholder).join(", ")})`,
-    Object.fromEntries(names.map((n, i) => [`p${i}`, (LIST_COLUMNS.has(n) ? listParam(cols[n]) : cols[n]) as never])));
+}
+
+/** Register columns that hold a number, read as DOUBLE and stored as the column's own type. */
+const NUMBER_COLUMNS: ReadonlySet<string> = new Set(["employees", "annualRevenue", "ledgerVersion", "deletedAt", "updatedAt", "version"]);
+
+/** A subquery with one struct `r` per row of the JSON parameter $j. */
+const staged = (cols: readonly string[], more: Record<string, unknown> = {}) => `(SELECT unnest(from_json($j, '[${JSON.stringify({
+  ...Object.fromEntries(cols.map((n) => [n, LIST_COLUMNS.has(n) ? ["VARCHAR"] : NUMBER_COLUMNS.has(n) ? "DOUBLE" : "VARCHAR"])), ...more,
+})}]')) AS r)`;
+
+/**
+ * Insert rows. A column one row has and another lacks is stored as null, not as the column's default: `newRow`
+ * sets every column it can own that has a default or cannot be null.
+ */
+async function insertRows(c: DuckDBConnection, table: Spec["table"], rows: readonly Found[]) {
+  if (!rows.length) return;
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  await c.run(`INSERT INTO ${table} (${cols.join(", ")}) SELECT ${cols.map((n) => `r.${n}`).join(", ")} FROM ${staged(cols)}`, { j: JSON.stringify(rows) });
+}
+
+/** Update rows by id, each only in the columns it names. */
+async function updateRows(c: DuckDBConnection, table: Spec["table"], rows: readonly Found[]) {
+  if (!rows.length) return;
+  const cols = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const sets = cols.filter((n) => n !== "id").map((n) => `${n} = ${rows.every((r) => Object.hasOwn(r, n)) ? `r.${n}` : `CASE WHEN list_contains(r.sets, '${n}') THEN r.${n} ELSE ${table}.${n} END`}`);
+  await c.run(`UPDATE ${table} SET ${sets.join(", ")} FROM ${staged(cols, { sets: ["VARCHAR"] })} WHERE ${table}.id = r.id`,
+    { j: JSON.stringify(rows.map((r) => ({ ...r, sets: Object.keys(r) }))) });
 }
 
 /**

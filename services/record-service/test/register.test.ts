@@ -3,8 +3,11 @@
 // the projector's write-back, and nothing else writes those fields.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { fold, type FoldState, type LedgerEntry } from "../src/core/objects/fold.ts";
+import { resolveObjectDef, STANDARD_OBJECTS } from "../src/core/objects/registry.ts";
 import { all, REAPPLY_ASSOCIATIONS } from "../src/db.ts";
-import { contactIdFor } from "../src/upsert.ts";
+import { writeBackRegister } from "../src/register.ts";
+import { accountIdFor, contactIdFor } from "../src/upsert.ts";
 import { shardOf, FakeLedger } from "./ledgerFake.ts";
 import { startApp } from "./helpers.ts";
 
@@ -1218,5 +1221,75 @@ describe("one register of accounts and contacts", () => {
     // A TAM upsert naming the second email is the same person, not a new row.
     const again = await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Lou Lane", email: "lou@home.example" }], source: "pdl", idempotencyKey: "p3" });
     assert.deepEqual(again.json.ids, [con]);
+  });
+
+  it("matches an import to the live company with the lowest id when two hold its domain, whichever was written last", async () => {
+    const w = "r-tie";
+    await ws(w).post("provision");
+    for (const s of ["s-1", "s-2"]) ledger.set(w, "account", s, { name: s, domain: "twin.example" }, 1000, { kind: "hubspot", ref: `hubspot:account:${s}` });
+    await nudge(w);
+    const [first, second] = (await sql(w, `SELECT id, stream FROM accounts ORDER BY id`)) as Array<{ id: string; stream: string }>;
+    for (const [i, s] of ["s-1", "s-2"].entries()) {
+      ledger.set(w, "account", s, { industry: "Retail" }, 1100 + i, { kind: "hubspot", ref: `hubspot:account:${s}` });
+      await nudge(w);
+      assert.deepEqual((await upsert(w, [{ domain: "twin.example", name: "Twin" }], `t${i}`)).json.ids, [first.id]);
+    }
+    ledger.append(w, "account", first.stream, { kind: "lifecycle", op: "delete" }, 1200);
+    await nudge(w);
+    assert.deepEqual((await upsert(w, [{ domain: "twin.example", name: "Twin" }], "t2")).json.ids, [second.id], "never the archived one");
+  });
+
+  // Deciding a page from rows read once must land what deciding one record at a time lands. Few domains, emails and
+  // Salesforce ids for many records, so records claim, contest, swap, fold and release the same rows within a page.
+  it("writes a page of generated records as it would write them one at a time", async () => {
+    const defs = { account: resolveObjectDef(STANDARD_OBJECTS.account), contact: resolveObjectDef(STANDARD_OBJECTS.contact) };
+    let seed = 18; // reaches every way a record in a page changes what a later one may take
+    const n = (k: number) => (seed = (seed * 48271) % 2147483647) % k;
+    const mail = () => [`p${n(20)}@d${n(5)}.test`, `P${n(20)}@D${n(5)}.test`, null][n(3)];
+    const pages = Array.from({ length: 24 }, (_, page) => {
+      const object = n(3) ? "account" as const : "contact" as const;
+      return { object, entries: Array.from({ length: 1 + n(60) }, (_, i) => {
+        const account = object === "account", streamId = `${object}-${n(80)}`;
+        const values: Record<string, unknown> = account
+          ? { ...(n(3) ? { domain: n(6) ? `d${n(46)}.test` : null } : {}), ...(n(2) ? { industry: ["Retail", "Software", null][n(3)] } : {}), name: `Co ${n(9)}` }
+          : { ...(n(3) ? { email: mail() } : {}), ...(n(4) ? {} : { additionalEmails: [`alt${n(4)}@d0.test`] }), fullName: `Pat ${n(9)}` };
+        const source = [
+          { kind: "user", ref: `user:u${n(2)}:${streamId}:k` }, { kind: "hubspot", ref: `hubspot:${object}:${n(5)}` },
+          { kind: "salesforce", ref: `salesforce:${object}:00${account ? 1 : 3}00000000000${n(10)}AAA` }, { kind: "import", ref: `record:${object}:${account ? accountIdFor(`d${n(40)}.test`) : `contact-row-${n(40)}`}` },
+        ][n(4)];
+        const body = n(12) ? { kind: "assert", status: "accepted", assertions: Object.entries(values).map(([fieldId, value]) => ({ fieldId, value })) } : { kind: "lifecycle", op: n(2) ? "delete" : "restore" };
+        return { streamId, object, source, actor: { kind: "unrecorded" }, body, observedAt: 1000 + (page * 60 + i) * 10 - n(3000) };
+      }) };
+    });
+    const run = async (id: string, slice?: number) => {
+      await ws(id).post("provision");
+      const states = new Map<string, FoldState>();
+      await ctx.app.registry.with(id, async (w) => {
+        await w.write(async (c) => {
+          for (let i = 0; i < 40; i++) {
+            await c.run(`INSERT INTO accounts (id, domain, name, fit, status, segmentIds, source, updatedAt, version, fieldUpdatedAt, sfId) VALUES ($id, $d, 'Row', 0, 'new', [$d], 'pdl', 1, 1, '{"city":5}', $sf)`,
+              { id: accountIdFor(`d${i}.test`), d: `d${i}.test`, sf: i % 4 ? null : `00100000000000${i % 10}AAA` });
+            await c.run(`INSERT INTO contacts (id, accountId, fullName, email, status, source, updatedAt, version) VALUES ($id, $a, 'Row', $e, 'new', 'pdl', 1, 1)`, { id: `contact-row-${i}`, a: accountIdFor(`d${i}.test`), e: `P${i % 20}@d${i % 5}.test` });
+          }
+        }, "exclusive");
+        for (const [at, page] of pages.entries()) {
+          const touched = new Map<string, FoldState>();
+          for (const e of page.entries) {
+            const st = fold(states.get(e.streamId) ?? null, { ...e, version: (states.get(e.streamId)?.version ?? 0) + 1 } as LedgerEntry);
+            states.set(e.streamId, st);
+            touched.set(e.streamId, st);
+          }
+          await w.write((c) => writeBackRegister(c, page.object, defs[page.object], [...touched.values()], 10_000 + at, undefined, slice), "exclusive");
+        }
+      });
+      const tables: Record<string, string[]> = {};
+      for (const t of ["accounts", "contacts", "register_pending"]) tables[t] = (await sql(id, `SELECT * FROM ${t}`)).map((r) => JSON.stringify(r)).sort();
+      // Each record's log in its own order. A link by domain numbers different people's rows in table order, which the writes above may change.
+      for (const t of ["changes", "field_history"]) tables[t] = (await sql(id, `SELECT * EXCLUDE (seq) FROM ${t} ORDER BY object, id, seq`)).map((r) => JSON.stringify(r));
+      return tables;
+    };
+    const single = await run("r-singly", 1);
+    assert.deepEqual(await run("r-paged"), single);
+    assert.ok(single.changes.filter((r) => r.includes('"op":"delete"')).length > 3 && single.register_pending.length > 0, "the pages folded companies together and left domains contested");
   });
 });

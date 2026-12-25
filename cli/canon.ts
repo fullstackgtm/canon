@@ -628,7 +628,9 @@ const USAGE = `canon ${VERSION} — Canon from the command line (talks to <url>/
   canon plans [<planId>] [--status <s>]
   canon automations <list|get|check|propose|proposals|runs|dry_run|matches_now> [--args <json>]
                                        automation rules; propose waits for an admin to approve it
-  canon records <create|update|archive|restore> [--args <json>]   bulk ledger edits, at most 25 records
+  canon records <create|update|update_rows|archive|restore> [--args <json>]   bulk ledger edits, at most 25 records
+                                       update_rows gives each record its own values and expectedVersion, e.g.
+                                       canon records update_rows --args '{"object":"lead","rows":[{"id":"<stream id>","values":{"status":"working"},"expectedVersion":3}]}'
   canon integrations <list_runs|stop_sync> [--args <json>]   inspect and stop provider sync work
   canon tam <action> [--args <json>]   TAM segments, jobs and recommendation acceptance
   canon audiences <action> [--args <json>]   audiences and filtered contact CSV exports

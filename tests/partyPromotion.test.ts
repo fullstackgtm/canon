@@ -34,13 +34,16 @@ const service = {
   edits: [] as Array<{ id: string; patch: Record<string, unknown>; key: string }>,
   /** A waited projector nudge fails (a timeout or a 5xx). */
   failWait: false,
+  /** A company the service fails to read. */
+  down: null as string | null,
 };
 const stubClient = {
   mode: "http" as "http" | "fake",
   contractVersion: async () => service.version,
   get: async (_ws: string, id: string) => {
     service.calls.push(`get:${id}`);
-    const account = service.accounts.get(id);
+    if (id === service.down) throw new Error("accounts/get: 503");
+    const account = service.accounts.get(id.trim()); // as the service trims an id
     return account ? { account: { ...account }, contacts: [] } : null;
   },
   getContact: async (_ws: string, id: string) => {
@@ -80,6 +83,7 @@ async function world(opts: { members?: Member[] } = {}) {
   service.calls.length = 0;
   service.edits.length = 0;
   service.failWait = false;
+  service.down = null;
   stubClient.mode = "http";
   const members = opts.members ?? [];
   const db = memoryDb({
@@ -528,6 +532,41 @@ test("through records.bulkRegister a team member edits their team's companies, a
   assert.deepEqual(plain(out.results.map((r: any) => r.result.errors?.[0]?.message ?? r.result.status)), ["applied", "Account not found"]);
   const locked = await w.bulk({ op: "update", ids: ["acc_ana"], values: { country: "US" }, batchKey: "c" });
   assert.match(locked.results[0].result.errors[0].message, /country is read-only/);
+});
+
+test("a rows edit of companies checks each row's owner, fields and version, and saves the others", async () => {
+  const w = await world({ members: [{ id: "users:sam", role: "rep_sam" }, { id: "users:ana", role: "rep", rules: [{ object: "account", visibility: "own", fields: [{ apiName: "country", level: "readOnly" }] }] }] });
+  for (const id of ["acc_a", "acc_b", "acc_locked"]) w.company(id, { ownerId: "users:ana" });
+  w.company("acc_zed", { ownerId: ADMIN });
+  await w.as("users:ana");
+  const rows = async (...edits: unknown[]) => plain((await M["objects.ts"]!.updateRowsScoped!.handler(w.ctx, { object: "account", rows: edits })).results) as Array<{ id: string; result: any }>;
+  // acc_a and acc_b have no stream yet: version 0.
+  const out = await rows(
+    { id: "acc_a", values: { industry: "Fintech" }, expectedVersion: 0 },
+    { id: " acc_a ", values: { industry: "Padded" } },
+    { id: "acc_zed", values: { industry: "Taken" } },
+    { id: "acc_none", values: { industry: "None" } },
+    { id: "acc_locked", values: { country: "US" } },
+    { id: "acc_b", values: { industry: "Retail" }, expectedVersion: 0 },
+  );
+  assert.deepEqual(out.map((r) => r.result.errors?.[0]?.message ?? r.result.status), ["applied", "Account not found", "Account not found", "Account not found", "country is read-only for your role", "applied"]);
+  assert.equal(await w.streamOf("account", "acc_zed"), undefined);
+  const version = out[0]!.result.version;
+  assert.equal(version, (await w.hot("account", "acc_a")).version);
+  // The version an edit answers is the one the next edit names; the old one is refused with where the record is now.
+  const next = await rows({ id: "acc_a", values: { industry: "Banking" }, expectedVersion: version }, { id: "acc_b", values: { industry: "Lost" }, expectedVersion: 0 });
+  assert.deepEqual([next[0]!.result.status, next[0]!.result.version > version], ["applied", true]);
+  assert.deepEqual(next[1]!.result, { status: "conflict", version: out[5]!.result.version, expectedVersion: 0 });
+  assert.equal((await w.hot("account", "acc_b")).values.industry, "Retail");
+  // An outage on one row is not a refused value: it says to read the row and send it again, and the rest still save.
+  service.down = "acc_locked";
+  const outage = await rows({ id: "acc_locked", values: { industry: "Down" } }, { id: "acc_b", values: { industry: "Energy" }, expectedVersion: out[5]!.result.version });
+  assert.deepEqual([outage[0]!.result.errors[0].retryable, outage[1]!.result.status], [true, "applied"]);
+  assert.match(outage[0]!.result.errors[0].message, /could not tell whether this row was saved/);
+  // Accounts handed over row by row are one notice to their new owner, as a list's selection is.
+  await w.as(ADMIN);
+  await rows({ id: "acc_a", values: { ownerId: "users:sam" } }, { id: "acc_b", values: { ownerId: "users:sam" } });
+  assert.deepEqual(plain(w.db.rows("notifications").map((n: any) => [n.userId, n.handover.accountIds])), [["users:sam", ["acc_a", "acc_b"]]]);
 });
 
 test("a hand-over tells its new owner once however many saves it takes, follows accounts that move on, and is kept from a role that can't see them", async () => {

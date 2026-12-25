@@ -350,8 +350,10 @@ async function withLines(w: ReturnType<typeof world>) {
   w.as(ADMIN.id);
   const product = await w.fn("objects.write", { object: "product", values: { name: "Seat", unitPrice: 500, active: true } });
   const line = { productId: product.streamId, quantity: 2, unitPrice: 500, totalPrice: 1000 };
-  assert.deepEqual(plain(await w.callScoped({ object: "deal", id: DEAL, method: "replaceLineItems", args: { expected: [], lines: [line] } })), { status: "applied", id: DEAL });
+  const saved = plain(await w.callScoped({ object: "deal", id: DEAL, method: "replaceLineItems", args: { expected: [], lines: [line] } }));
   const lines = async () => (await w.fn("dealLineItems.forDeal", { deal: DEAL })).lines.map((l: { id: string; version: number; totalPrice: number }) => ({ id: l.id, version: l.version, totalPrice: l.totalPrice }));
+  // The answer carries the versions the next change needs, so nothing has to read the lines again.
+  assert.deepEqual(saved, { status: "applied", id: DEAL, value: { expected: (await lines()).map(({ id, version }: { id: string; version: number }) => ({ id, version })) } });
   return { line, lines };
 }
 

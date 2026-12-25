@@ -101,23 +101,34 @@ export const parseFua = (v: unknown): Record<string, number> => {
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-export async function writeHistory(c: DuckDBConnection, rows: HistoryRow[], actor: string, source: string, now: number) {
+/** A history row with the actor and source that set its value. */
+export type AttributedHistory = HistoryRow & { actor: string; source: string };
+/** An outbox row with its op and the source its values came from. */
+export type AttributedChange = ChangeRow & { op: string; origin: string };
+
+export const writeHistory = (c: DuckDBConnection, rows: HistoryRow[], actor: string, source: string, now: number) =>
+  writeHistoryRows(c, rows.map((r) => ({ ...r, actor, source })), now);
+
+export async function writeHistoryRows(c: DuckDBConnection, rows: AttributedHistory[], now: number) {
   if (!rows.length) return;
-  const shape = JSON.stringify({ object: "VARCHAR", id: "VARCHAR", field: "VARCHAR", oldValue: "VARCHAR", newValue: "VARCHAR", ord: "BIGINT" });
+  const shape = JSON.stringify({ object: "VARCHAR", id: "VARCHAR", field: "VARCHAR", oldValue: "VARCHAR", newValue: "VARCHAR", actor: "VARCHAR", source: "VARCHAR", ord: "BIGINT" });
   await c.run(`INSERT INTO field_history (seq, object, id, field, oldValue, newValue, actorId, ts, source)
-    SELECT nextval('history_seq'), object, id, field, oldValue, newValue, $actor, $now, $src
+    SELECT nextval('history_seq'), object, id, field, oldValue, newValue, actor, $now, source
     FROM (SELECT unnest(from_json($j, '[${shape}]'), recursive := true)) ORDER BY ord`,
-  { j: JSON.stringify(rows.map((r, ord) => ({ ...r, ord }))), actor, now, src: source });
+  { j: JSON.stringify(rows.map((r, ord) => ({ ...r, ord }))), now });
 }
 
-export async function writeChanges(c: DuckDBConnection, rows: ChangeRow[], op: string, origin: string, now: number) {
+export const writeChanges = (c: DuckDBConnection, rows: ChangeRow[], op: string, origin: string, now: number) =>
+  writeChangeRows(c, rows.map((r) => ({ ...r, op, origin })), now);
+
+export async function writeChangeRows(c: DuckDBConnection, rows: AttributedChange[], now: number) {
   if (!rows.length) return;
   // Assign seqs one statement per row block in a deterministic order.
-  const shape = JSON.stringify({ object: "VARCHAR", id: "VARCHAR", fields: "VARCHAR", ord: "BIGINT" });
+  const shape = JSON.stringify({ object: "VARCHAR", id: "VARCHAR", op: "VARCHAR", fields: "VARCHAR", origin: "VARCHAR", ord: "BIGINT" });
   await c.run(`INSERT INTO changes (seq, object, id, op, fields, ts, origin)
-    SELECT nextval('change_seq'), object, id, $op, fields::JSON, $now, $origin
+    SELECT nextval('change_seq'), object, id, op, fields::JSON, $now, origin
     FROM (SELECT unnest(from_json($j, '[${shape}]'), recursive := true)) ORDER BY ord`,
-  { j: JSON.stringify(rows.map((r, ord) => ({ object: r.object, id: r.id, fields: JSON.stringify(r.values), ord }))), op, now, origin });
+  { j: JSON.stringify(rows.map(({ values, ...r }, ord) => ({ ...r, fields: JSON.stringify(values), ord }))), now });
 }
 
 const inList = (xs: Iterable<string>) => {
@@ -204,6 +215,13 @@ function samePerson(name: string, row: Row) {
   return key !== "" && key === personKey(String(row.fullName));
 }
 
+/**
+ * Two rows can hold one key (two CRM records of one company), and the last one added to an index wins. So a live row
+ * comes after an archived or merged one, and the lowest id last. Without it the choice follows the table's order,
+ * which any write changes.
+ */
+const BEST_LAST = "ORDER BY mergedInto IS NULL, deletedAt IS NULL, id DESC";
+
 /** A live key wins over a merged alias. Only the live index can receive changes. */
 class Matches extends Index {
   private hidden: Index;
@@ -271,7 +289,7 @@ export async function upsertAccounts(ws: Workspace, body: UpsertAccountsBody): P
     const sfIds = recs.map((r) => r.sfId).filter((x): x is string => !!x);
     const domains = recs.map((r) => r.domain).filter(Boolean);
     const existing = await all(c, `SELECT ${ACCOUNT_ALL} FROM accounts
-      WHERE sfId IN (${inList(sfIds)}) OR domain IN (${inList(domains)}) OR id IN (${inList(domains.map(accountIdFor))})`);
+      WHERE sfId IN (${inList(sfIds)}) OR domain IN (${inList(domains)}) OR id IN (${inList(domains.map(accountIdFor))}) ${BEST_LAST}`);
     const redirects = body.followMerged && await loadSurvivors(c, "accounts", existing, ACCOUNT_ALL);
     const idx = new Matches(["sfId", "domain"], existing, redirects);
     if (body.createOnly) {
@@ -536,7 +554,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
     const accCols = "id, sfId, domain, ownerId, mergedInto";
     const accRows = await all(c, `SELECT ${accCols} FROM accounts WHERE id IN (${inList(recs.flatMap((r) => (r.accountId ? [r.accountId] : [])))})
       OR domain IN (${inList(recs.flatMap((r) => (r.accountDomain ? [r.accountDomain] : [])))})
-      OR sfId IN (${inList(recs.flatMap((r) => (r.accountSfId ? [r.accountSfId] : [])))})`);
+      OR sfId IN (${inList(recs.flatMap((r) => (r.accountSfId ? [r.accountSfId] : [])))}) ${BEST_LAST}`);
     const accountRedirects = body.followMerged && await loadSurvivors(c, "accounts", accRows, accCols);
     const accounts = new Matches(["sfId", "domain"], accRows, accountRedirects);
     const originals = recs.map(r => r.accountId ? (accounts.hasId(r.accountId) ? r.accountId : undefined)
@@ -565,7 +583,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
         OR lower(linkedinUrl) IN (${inList(recs.flatMap((r) => (r.linkedinUrl ? [r.linkedinUrl.toLowerCase()] : [])))})
         OR stream IN (${inList(recs.flatMap((r) => (r.stream ? [r.stream] : [])))})
         OR id IN (${inList(candIds)})
-        OR (accountId IN (${inList(byNameAccounts)}) AND lower(fullName) IN (${inList(byNameNames)}))`);
+        OR (accountId IN (${inList(byNameAccounts)}) AND lower(fullName) IN (${inList(byNameNames)})) ${BEST_LAST}`);
     const idOfStream = new Map(existing.flatMap((r) => (r.stream ? [[String(r.stream), String(r.id)] as const] : [])));
     const redirects = body.followMerged ? await loadSurvivors(c, "contacts", existing, CONTACT_ALL) : new Map<string, string | null>();
     const idx = new Matches(["sfId", "email", "linkedinUrl"], existing, body.followMerged && redirects);

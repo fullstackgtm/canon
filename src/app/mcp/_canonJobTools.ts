@@ -105,13 +105,14 @@ export const canonJobTools: CanonTool[] = [
   }),
   groupTool(
     "canon_records",
-    "Create up to 25 custom-object records, or change up to 25 ledger records per call. Create checks every row before saving and refuses the whole batch on an invalid row. Each record must be visible and writable by your role. Archive is soft delete; restore returns archived records. Unprocessed ids can be retried. Companies and people use canon_update_record and canon_delete_record instead.",
+    "Create up to 25 custom-object records, or change up to 25 ledger records per call. Create checks every row before saving and refuses the whole batch on an invalid row. Each record must be visible and writable by your role. Archive is soft delete; restore returns archived records. Unprocessed ids can be retried. update sets one change on every record; update_rows gives each its own. update, archive and restore refuse companies and people: change those with update_rows and archive them with canon_delete_record.",
     {
       employment: readAction(api.employmentChecks.forPerson, "{ contactId } -> last applicable job check, including its time and decision, or null. Reads saved results only."),
       job_changes: readAction(api.employmentChecks.suggestions, "{ cursor: null | next cursor } -> proposed job changes and cursor"),
       decide_job_change: a(api.employmentChecks.respond, "{ contactId, at, destinationId, destinationName, decision: accept | dismiss }. Copy at, destinationId (null for a new company) and result.company as destinationName from the suggestion. Accept adds a missing company and moves the profile to a new contact."),
       create: a(api.objects.createManyScoped, "{ object: custom object apiName, rows: [{ <field apiName>: value }] } -> save results (max 25)", savedRows),
       update: { ...a(api.objects.bulkScoped, "{ object, streamIds: string[], values: { <field apiName>: value } }", bulk), fixed: { op: "update" } },
+      update_rows: a(api.objects.updateRowsScoped, "{ object: any but lineItem and a module's, account and contact included, rows: [{ id, values: { <field apiName>: value }, expectedVersion? }] } (max 25) -> { results: [{ id, result: { status, version, errors? } }], unprocessed: ids to send again }. Each row takes its own values and the version it was read at: a stale one answers conflict with the version it is at, and the other rows still save. id: register id for an account or contact, else stream id. canon_get_record { ids } reads the rows and versions.", bulk),
       archive: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "delete" } }),
       restore: dangerous({ ...a(api.objects.bulkScoped, "{ object, streamIds: string[] }", bulk), fixed: { op: "restore" } }),
     },

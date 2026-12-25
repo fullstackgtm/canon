@@ -5,7 +5,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { accessFor, requireWriteAccess } from "./permissions";
 import { can } from "./lib/capabilities";
 import { fieldLevel, may, refuseLockedWrite, withoutHidden, type Access } from "./lib/access";
-import { GET_FOLD_CAP, saveDealLinesAsCaller, saveDealAsCaller, view } from "./objects";
+import { saveDealLinesAsCaller, saveDealAsCaller } from "./objects";
 import { LINE_EDIT_FIELDS, lineTotal, MAX_DEAL_LINES } from "./lib/objects/lineItems";
 import { currentLines, parentDeal } from "./lib/objects/lineItemRecords";
 import type { SaveCommand, SaveResult } from "./lib/objects/write";
@@ -101,11 +101,6 @@ export async function amountFromLines(ctx: MutationCtx, user: Doc<"users">, deal
   const stale = changed(rows, expected);
   if (stale) return stale;
   if (!rows.length) throw new ConvexError("Add line items first");
-  // saveDealAsCaller checks expectedVersion against the deal's hot row; a deal written before hot rows has none, so it
-  // is checked here against the version objects.get reports for it (#1569).
-  const hot = await ctx.db.query("recordRows").withIndex("by_orgId_streamId", (q) => q.eq("orgId", user.orgId).eq("streamId", deal)).unique();
-  const version = hot ? null : (await view(ctx, user.orgId, deal, GET_FOLD_CAP, new Map()))?.version ?? 0;
-  if (version !== null && version !== expectedVersion) return { status: "conflict", streamId: deal, version, expectedVersion };
   return saveDealAsCaller(ctx, user, deal, { amount: lineTotal(rows.map((r) => ({ totalPrice: Number(r.values.totalPrice) }))) }, expectedVersion, scope?.automation);
 }
 

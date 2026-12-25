@@ -21,6 +21,7 @@ const CHECKED = [
   "convex/objects.ts#createBatchRows",
   "convex/objects.ts#createManyAdmitted", // scoped create batch admits each row before the shared single writer
   "convex/objects.ts#bulkAs", // a list's bulk edit (objects.bulk, bulkScoped)
+  "convex/objects.ts#updateRowsAdmitted", // canon_records update_rows (objects.updateRowsScoped): each row's own values
   "convex/deals.ts#create", "convex/deals.ts#createAdmitted", // New deal, the API's and MCP's deal create (deals.createScoped)
   "convex/automations.ts#perform", // A create_record checks references; create_task derives its links from the run.
   "convex/activityTargets.ts#logAsUser", // Log activity, POST /api/v1/activities, canon_activities log

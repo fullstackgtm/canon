@@ -727,10 +727,17 @@ const bulkResult = v.object({
   streamId: v.string(),
   result: v.object({
     status: v.string(), errors: v.optional(v.array(v.object({ field: v.string(), message: v.string(), rule: v.optional(v.string()), retryable: v.optional(v.boolean()) }))),
-    /** An archive or restore's version, or with `conflict` the version the record is at. */
+    /** The version the change left the record at, or with `conflict` the version it is at. */
     version: v.optional(v.number()), expectedVersion: v.optional(v.number()),
   }),
 });
+
+/** One row's refusal in a change of several, from what its write threw. */
+export function rowRefusal(cause: unknown): { status: "invalid"; errors: Array<{ field: string; message: string }> } {
+  const data: unknown = cause instanceof ConvexError ? cause.data : null;
+  const errors = data && typeof data === "object" && Array.isArray((data as { errors?: unknown }).errors) ? (data as { errors: Array<{ field: string; message: string }> }).errors : null;
+  return { status: "invalid", errors: errors ?? [{ field: "", message: typeof data === "string" ? data : cause instanceof EditConflictError ? "Someone changed it since" : "Could not save this record" }] };
+}
 
 /**
  * One change to up to 25 register rows (a list view's selection): set `values`
@@ -793,16 +800,14 @@ export const bulkRegister = action({
         if (args.op === "update") {
           const out = await editRecord(ctx, caller, { object: args.object, id, patch: args.values!, idempotencyKey: `${args.batchKey}:${id}`, ...(args.expect ? { expect: args.expect } : {}) }, "edit", { needsRow: needs[i] ?? null, access, handedOver });
           unsettled ||= !out.settled;
-          results.push({ streamId: id, result: { status: "applied" } });
+          results.push({ streamId: id, result: { status: "applied", version: out.version } });
           continue;
         }
         const out = await writeLifecycle(ctx, client, caller, { object: args.object, id, op: args.op, rowId: needs[i] ?? null, ...(args.expectedVersion !== undefined ? { expectedVersion: args.expectedVersion } : {}) });
         const { message, ...answer } = out;
         results.push({ streamId: id, result: out.status === "invalid" ? { status: "invalid", errors: [{ field: "", message: message ?? "Not saved" }] } : answer });
       } catch (cause) {
-        const data: unknown = cause instanceof ConvexError ? cause.data : null;
-        const errors = data && typeof data === "object" && Array.isArray((data as { errors?: unknown }).errors) ? (data as { errors: Array<{ field: string; message: string }> }).errors : null;
-        results.push({ streamId: id, result: { status: "invalid", errors: errors ?? [{ field: "", message: typeof data === "string" ? data : cause instanceof EditConflictError ? "Someone changed it since" : "Could not save this record" }] } });
+        results.push({ streamId: id, result: rowRefusal(cause) });
       }
     }
     await saved(results.flatMap((r) => (r.result.status === "applied" ? [r.streamId] : [])));
@@ -862,7 +867,9 @@ export function registerReadOf(object: "account" | "contact", row: AccountRow | 
 
 /** The register row a write needs (objects.rowsNeeded), read whole: never through a caller's scope, since the mutation judges the caller by it. */
 export async function registerRowOf(client: RecordClient, orgId: string, object: "account" | "contact", id: string, missing?: string): Promise<RegisterRead> {
-  const row = object === "account" ? await client.get(orgId, id).then((detail) => detail?.account ?? null) : await client.getContact(orgId, id);
+  // The service trims an id before it looks it up, and a stream is keyed by the id as sent: a padded one would start a second stream for the row.
+  const valid = id !== "" && id === id.trim() && id.length <= 64;
+  const row = !valid ? null : object === "account" ? await client.get(orgId, id).then((detail) => detail?.account ?? null) : await client.getContact(orgId, id);
   if (!row) throw new ConvexError(missing ?? `${object === "account" ? "Account" : "Contact"} not found`);
   return registerReadOf(object, row);
 }

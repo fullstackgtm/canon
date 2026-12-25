@@ -363,11 +363,15 @@ export const canonRecordTools: CanonTool[] = [
   },
   {
     name: "canon_get_record", title: "Get record",
-    description: "Current role-visible values, including custom fields, and version. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. A person includes employment when checked. Use canon_records decide_job_change for a suggested move. Use register ids for company/person edits and lookups, stream ids for other edits.",
-    inputSchema: { id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: z.string().regex(MODULE_OBJECT).optional().describe("Only for a module's record, with its id: module.<slug>.<collection>") },
+    description: "Current role-visible values, including custom fields, and version. ids reads up to 25 records in one call -> { records: [{ id, record }] }, record null when missing or not visible. id is an alias of streamId. streamId accepts a Canon entity/stream id or company/person register record id; accountRecordId accepts a company register id and preserves contacts, adding the ledger view as record. Worked records return values keyed by field id, including custom.<slug>; unworked records return register details. A person includes employment when checked. Use canon_records decide_job_change for a suggested move. Use register ids for company/person edits and lookups, stream ids for other edits.",
+    inputSchema: { ids: z.array(z.string()).min(1).max(25).optional().describe("Several records of any objects except a module's, instead of id"), id: z.string().optional(), streamId: z.string().optional(), accountRecordId: z.string().optional(), object: z.string().regex(MODULE_OBJECT).optional().describe("Only for a module's record, with its id: module.<slug>.<collection>") },
     risk: "read",
     run: async (convex, args) => {
       const id = args.streamId ?? args.id;
+      if (Array.isArray(args.ids)) {
+        if (id !== undefined || args.accountRecordId !== undefined || args.object !== undefined) throw new ToolArgumentError("ids", "Pass ids alone, without id, streamId, accountRecordId or object");
+        return convex.action(api.objects.readMany, { ids: args.ids as string[] });
+      }
       if (isModuleObject(args.object)) {
         if (typeof args.id !== "string") throw new ToolArgumentError("id", "Pass the module record's id");
         return convex.query(api.moduleObjects.read, { object: args.object, id: args.id });
@@ -379,7 +383,7 @@ export const canonRecordTools: CanonTool[] = [
         const record = await convex.action(api.objects.read, { id: args.accountRecordId });
         return { ...account, record };
       }
-      throw new ToolArgumentError("id", "Pass id, streamId or accountRecordId");
+      throw new ToolArgumentError("id", "Pass id, ids, streamId or accountRecordId");
     },
   },
   {
@@ -436,7 +440,7 @@ export const canonRecordTools: CanonTool[] = [
   {
     name: "canon_update_record", title: "Update record",
     description:
-      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id. Pass expectedVersion, the version a read or the last write answered (0 for an account or contact not yet edited), to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field.",
+      "Money is in cents; dates are YYYY-MM-DD; picklist values are option values from canon_describe_object, not labels. Change fields of one record. Accounts and contacts: pass the register record id as `id` (a first edit moves the record onto the ledger). Other objects: pass the stream id. Pass expectedVersion, the version a read or the last write answered (0 for an account or contact not yet edited), to fail on a concurrent change (status conflict) instead of overwriting it. Line-item changes and deal splitAllocations require expectedVersion. Credit splits are [{userId,percentage,kind:revenue|overlay}], with revenue totaling 100%; null clears splits. A line item's dealId cannot change. A null value clears an optional field. For several records, canon_records update_rows.",
     inputSchema: {
       object: z.union([z.enum(["account", "contact", "deal", ...LEDGER_OBJECTS]), CUSTOM_OBJECT]),
       id: z.string(),
