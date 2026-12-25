@@ -29,6 +29,7 @@ import { filterValidator, runScopeValidator } from "./lib/scopeValidators";
 import { outcomeFields, traceValidator } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
 import { sealedV } from "./lib/sealed";
+import { historyRead } from "./lib/crmHistory";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
 import { icpGapCheckValidator } from "./lib/icpGapCheck";
 import { proposalItem, proposalSourceContext, proposalStatus } from "./lib/workspaceProposalItems";
@@ -1432,6 +1433,10 @@ export default defineSchema({
         oneCursor: v.optional(v.boolean()),
       }),
     ),
+    // The CRM's calls, meetings, notes, emails, tasks and deal people (convex/crmHistory.ts): who it comes in for with
+    // each sync (absent: only when someone asks), and the last read of it.
+    historyBy: v.optional(v.id("users")),
+    historyRead: v.optional(historyRead),
     fieldMappings: v.optional(v.any()),
     syncConfig: v.optional(v.any()),
     isActive: v.boolean(),
@@ -1650,6 +1655,12 @@ export default defineSchema({
     // Set on runs that write a person's companies, a deal's people and what an activity is about as HubSpot too.
     linksAs: v.optional(v.literal("hubspot")),
     objects: v.array(v.string()),
+    // A read of the history that changed since then, with the phases in `whole` read from the start (lib/crmHistory.ts).
+    since: v.optional(v.number()),
+    whole: v.optional(v.array(v.string())),
+    // Records the history names that Canon has none of, and the phases the connection may not read.
+    missed: v.optional(v.number()),
+    skipped: v.optional(v.array(v.string())),
     phase: v.string(),
     cursor: v.union(v.string(), v.null()),
     // While the run is at a stage whose phases run side by side (links, engagements): each phase's cursor and whether it finished.
@@ -6893,10 +6904,15 @@ export default defineSchema({
         locator: v.optional(v.string()),
         chunksDone: v.optional(v.number()),
         seen: v.optional(v.number()),
+        since: v.optional(v.number()),
         error: v.optional(v.string()),
       }),
     ),
     requestedObjects: v.optional(v.array(v.string())),
+    startedBy: v.optional(v.id("users")),
+    // As on crmImports: a read of the history (lib/crmHistory.ts) that changed since then, but for the objects in `whole`.
+    history: v.optional(v.object({ since: v.optional(v.number()), whole: v.array(v.string()) })),
+    missed: v.optional(v.number()),
     rejectedSample: v.array(v.object({ object: v.string(), sfId: v.optional(v.string()), reason: v.string() })),
     rejectedCount: v.optional(v.number()),
     // CP11: each Salesforce owner the imported records held, with the member

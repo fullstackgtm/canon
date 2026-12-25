@@ -13,7 +13,7 @@ import { can, refusal } from "./lib/capabilities";
 import { requestCompanyFill } from "./lib/companyFillWake";
 import { ConvexError, v } from "convex/values";
 import { requireWritableAgent } from "./agentIdentityData";
-import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { bulkWaker } from "./lib/heldWakes";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -22,7 +22,10 @@ import { accessFor } from "./permissions";
 import { narrowsReads } from "./lib/access";
 import { clientFor } from "./records";
 import { rowsById } from "./associations";
+import { crmRegister } from "./crmCompanies";
+import { bringsHistory, CRM_CHANGED, HISTORY, historyFinished } from "./lib/crmHistory";
 import { OWNERS_CAP, REJECTED_SAMPLE_CAP, RUN_SLICE_MS, compact, mergeOwners, objectStateValidator, ownerTallyValidator, rejectedRowValidator } from "./lib/sfImportMapping";
+import { twinFetch } from "./lib/twins";
 import { planObjects, runImport } from "../engine/src/sync/salesforceImport/engine.ts";
 import { httpSink } from "../engine/src/sync/salesforceImport/sinks.ts";
 import type { CanonSink, ImportSink, ObjectImportState, OwnerTally, SfConn, UpsertResult } from "../engine/src/sync/salesforceImport/contracts.ts";
@@ -37,7 +40,7 @@ export const importCaller = internalQuery({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    return { orgId: user.orgId, role: user.role as string, ...(user.capabilities ? { capabilities: user.capabilities } : {}) };
+    return { orgId: user.orgId, userId: user._id, role: user.role as string, ...(user.capabilities ? { capabilities: user.capabilities } : {}) };
   },
 });
 
@@ -65,8 +68,7 @@ export const start = action({
     await ctx.runQuery(internal.permissions.requireUnrestrictedCaller, { what: "the Salesforce import" });
     const integration = await ctx.runQuery(internal.salesforce.getIntegration, { orgId: caller.orgId });
     if (!integration || !integration.isActive) throw new ConvexError("Connect Salesforce before importing");
-    const jobId = await ctx.runMutation(internal.salesforceImport.createJob, { orgId: caller.orgId, objects: args.objects });
-    await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId });
+    const jobId = await ctx.runMutation(internal.salesforceImport.createJob, { orgId: caller.orgId, startedBy: caller.userId, objects: args.objects });
     return { jobId };
   },
 });
@@ -162,7 +164,7 @@ export const dealCrmIdOfStream = internalQuery({
 
 export const latestJobInternal = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: (ctx, args) => ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", args.orgId)).order("desc").first(),
+  handler: (ctx, args) => latestImport(ctx, args.orgId),
 });
 
 /** Each member's email by user id. */
@@ -206,7 +208,7 @@ export const latest = query({
   handler: async (ctx) => {
     const reader = await readerOf(ctx);
     if (!reader) return null;
-    const job = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", reader.orgId)).order("desc").first();
+    const job = await latestImport(ctx, reader.orgId);
     return job ? publicJob(job, reader.whole) : null;
   },
 });
@@ -242,27 +244,57 @@ function publicJob(job: Doc<"sfImportJobs">, whole: boolean) {
 
 // ───────────────────────────── Internal ─────────────────────────────
 
+/** The org's newest jobs, newest first. */
+export const recentJobs = (ctx: QueryCtx, orgId: Id<"organizations">) =>
+  ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", orgId)).order("desc").take(20);
+
+/** The newest import, passing over what a sync brought since (lib/crmHistory.ts), which nobody started here. */
+const latestImport = async (ctx: QueryCtx, orgId: Id<"organizations">) => (await recentJobs(ctx, orgId)).find((j) => j.history?.since === undefined) ?? null;
+
+export const jobRunning = (job: Doc<"sfImportJobs">) => job.status === "queued" || job.status === "running";
+/** An action ends within ten minutes: a job quiet for longer than this has stopped. */
+export const jobStale = (job: Doc<"sfImportJobs">) => jobRunning(job) && Date.now() - (job.heartbeatAt ?? job.startedAt) >= 15 * 60_000;
+
+/**
+ * Carry on a stopped job. An object that failed is read again from its start, which changes nothing it already wrote;
+ * the one it was in the middle of goes on from its last page.
+ */
+export async function continueJob(ctx: MutationCtx, job: Doc<"sfImportJobs">) {
+  await ctx.db.patch(job._id, {
+    status: "queued", heartbeatAt: Date.now(), finishedAt: undefined, error: undefined,
+    objects: job.objects.map((o) => (o.state === "failed" ? { apiName: o.apiName, sfTotal: o.sfTotal, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0, state: "pending" as const, ...(o.since !== undefined ? { since: o.since } : {}) } : o)),
+  });
+  await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId: job._id });
+}
+
 export const createJob = internalMutation({
-  args: { orgId: v.id("organizations"), objects: v.optional(v.array(v.string())) },
-  handler: async (ctx, args) => {
-    const prev = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", args.orgId)).order("desc").first();
-    const now = Date.now();
-    if (prev && (prev.status === "queued" || prev.status === "running")) {
-      if (now - (prev.heartbeatAt ?? prev.startedAt) < 15 * 60_000) throw new ConvexError("A Salesforce import is already running");
-      await ctx.db.patch(prev._id, { status: "failed", finishedAt: now, error: "Import stopped reporting progress; start a new import to retry" });
-    }
-    return ctx.db.insert("sfImportJobs", {
-      orgId: args.orgId,
-      status: "queued",
-      objects: [],
-      requestedObjects: args.objects,
-      rejectedSample: [],
-      rejectedCount: 0,
-      startedAt: now,
-      heartbeatAt: now,
-    });
-  },
+  args: { orgId: v.id("organizations"), startedBy: v.optional(v.id("users")), objects: v.optional(v.array(v.string())) },
+  handler: (ctx, args) => beginJob(ctx, args),
 });
+
+/** Begin a job, unless one is running. The caller has checked who asks. */
+export async function beginJob(ctx: MutationCtx, args: { orgId: Id<"organizations">; startedBy?: Id<"users">; objects?: string[]; history?: Doc<"sfImportJobs">["history"] }): Promise<Id<"sfImportJobs">> {
+  const [prev] = await recentJobs(ctx, args.orgId);
+  const now = Date.now();
+  if (prev && jobRunning(prev)) {
+    if (!jobStale(prev)) throw new ConvexError(prev.history?.since === undefined ? "A Salesforce import is already running" : "Canon is bringing in what changed in Salesforce. Try again in a few minutes.");
+    await ctx.db.patch(prev._id, { status: "failed", finishedAt: now, error: "Import stopped reporting progress; start a new import to retry" });
+  }
+  const jobId = await ctx.db.insert("sfImportJobs", {
+    orgId: args.orgId,
+    startedBy: args.startedBy,
+    history: args.history,
+    status: "queued",
+    objects: [],
+    requestedObjects: args.objects,
+    rejectedSample: [],
+    rejectedCount: 0,
+    startedAt: now,
+    heartbeatAt: now,
+  });
+  await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId });
+  return jobId;
+}
 
 export const getJobInternal = internalQuery({
   args: { jobId: v.id("sfImportJobs") },
@@ -275,6 +307,7 @@ export const checkpoint = internalMutation({
     objects: v.array(objectStateValidator),
     rejected: v.array(rejectedRowValidator),
     owners: v.optional(v.array(ownerTallyValidator)),
+    missed: v.optional(v.number()),
     status: v.optional(v.union(v.literal("running"), v.literal("done"), v.literal("failed"))),
     error: v.optional(v.string()),
   },
@@ -292,12 +325,22 @@ export const checkpoint = internalMutation({
       ...(owners?.length ? { owners: mergeOwners(job.owners ?? [], owners, OWNERS_CAP) } : {}),
       rejectedSample: room ? [...job.rejectedSample, ...args.rejected.slice(0, room).map((r) => ({ ...r, reason: r.reason.slice(0, 300) }))] : job.rejectedSample,
       rejectedCount: (job.rejectedCount ?? 0) + args.rejected.length,
+      ...(args.missed ? { missed: (job.missed ?? 0) + args.missed } : {}),
       ...(args.status ? { status: args.status } : {}),
       ...(args.error ? { error: args.error.slice(0, 500) } : {}),
       ...(args.status === "done" || args.status === "failed" ? { finishedAt: Date.now() } : {}),
     });
-    // The bulk writes go straight to the record service, so nothing on the way asked to look the new companies up.
-    if (args.status === "done" || args.status === "failed") await requestCompanyFill(ctx, job.orgId);
+    // The bulk writes go straight to the record service, so nothing on the way asked to look the new companies up. A read of the history adds none.
+    if (!job.history && (args.status === "done" || args.status === "failed")) await requestCompanyFill(ctx, job.orgId);
+    if (args.status !== "done" || !bringsHistory("salesforce", job.requestedObjects)) return;
+    const read = new Map(args.objects.map((o) => [o.apiName, o]));
+    await historyFinished(ctx, "salesforce", {
+      orgId: job.orgId, startedBy: job.startedBy, startedAt: job.startedAt, since: job.history?.since, whole: job.history?.whole, missed: (job.missed ?? 0) + (args.missed ?? 0),
+      // An object the connected user can't read is left out of the plan, or done with the reason.
+      skipped: HISTORY.salesforce.filter((o) => !read.has(o) || read.get(o)!.error !== undefined),
+    });
+    // Each sync adds a job: only the last one of changes is kept.
+    if (job.history?.since !== undefined) for (const old of await recentJobs(ctx, job.orgId)) if (old._id !== job._id && old.history?.since !== undefined && !jobRunning(old)) await ctx.db.delete(old._id);
   },
 });
 
@@ -308,7 +351,7 @@ export const run = internalAction({
     if (!job || job.status === "done" || job.status === "failed") return null;
     const save = (
       objects: ObjectImportState[], rejected: Array<{ object: string; sfId?: string; reason: string }>,
-      extra: { status?: "running" | "done" | "failed"; error?: string; owners?: OwnerTally[] } = {},
+      extra: { status?: "running" | "done" | "failed"; error?: string; owners?: OwnerTally[]; missed?: number } = {},
     ) =>
       ctx.runMutation(internal.salesforceImport.checkpoint, {
         jobId: args.jobId,
@@ -318,14 +361,16 @@ export const run = internalAction({
         ...(extra.owners ? { owners: extra.owners.map((o) => compact(o)) } : {}),
       });
     let objects = job.objects as ObjectImportState[];
+    let missed = 0;
     try {
+      if (!(await ctx.runQuery(internal.crmHistory.stillConnected, { orgId: job.orgId, provider: "salesforce", startedAt: job.startedAt }))) throw new Error(CRM_CHANGED);
       await save(objects, [], { status: "running" });
       const conn = await connFor(ctx, job.orgId);
       const sink = sinkFor(ctx, job.orgId);
       const wakes = bulkWaker(ctx, job.orgId);
-      const canon = canonSinkFor(ctx, job.orgId, conn.instanceUrl, wakes);
+      const canon = canonSinkFor(ctx, job.orgId, conn.instanceUrl, wakes, (n) => { missed += n; });
       if (!objects.length) {
-        objects = await planObjects(conn, job.requestedObjects ?? undefined);
+        objects = await planObjects(conn, job.requestedObjects ?? undefined, job.history);
         await save(objects, [], { status: "running" });
       }
       const { done } = await runImport({
@@ -337,7 +382,9 @@ export const run = internalAction({
         deadlineAt: Date.now() + RUN_SLICE_MS,
         checkpoint: async (objs, rejected, owners) => {
           await wakes.flush().catch(() => undefined);
-          await save(objs, rejected, owners ? { owners } : {});
+          const n = missed;
+          await save(objs, rejected, { ...(owners ? { owners } : {}), ...(n ? { missed: n } : {}) });
+          missed -= n;
         },
       }).finally(wakes.finish);
       if (!done) {
@@ -364,6 +411,7 @@ async function connFor(ctx: ActionCtx, orgId: Id<"organizations">): Promise<SfCo
   return {
     instanceUrl: creds.instanceUrl,
     apiVersion: SF_API_VERSION,
+    fetchImpl: twinFetch,
     getToken: async () => creds.accessToken,
     refreshToken: async () => {
       const r = await ctx.runAction(internal.salesforceActions.refreshAccessToken, { orgId });
@@ -381,7 +429,21 @@ const HISTORY_BATCH = 60;
 const ACTIVITY_BATCH = 25;
 
 /** The import's writes into Canon's own tables (convex/salesforceImportCanon.ts). */
-function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: string, wakes: ReturnType<typeof bulkWaker>): CanonSink {
+function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: string, wakes: ReturnType<typeof bulkWaker>, onMissing: (n: number) => void): CanonSink {
+  const registerIds = crmRegister(ctx, clientFor(ctx), { orgId, provider: "salesforce" }, AbortSignal.timeout(9 * 60_000));
+  const found = new Map<string, string | null>();
+  /** The register ids of the accounts and people these name, which the sync brought in without a row in sfImportIds. */
+  async function knownOf(sfIds: Iterable<string>): Promise<{ known?: Record<string, string> }> {
+    const all = [...new Set(sfIds)];
+    for (const [prefix, object] of [["001", "account"], ["003", "contact"]] as const) {
+      const ask = all.filter((id) => id.startsWith(prefix) && !found.has(id));
+      if (!ask.length) continue;
+      const ids = await registerIds(object, ask);
+      for (const id of ask) found.set(id, ids.get(id)?.id ?? null);
+    }
+    const known = Object.fromEntries(all.flatMap((id) => { const at = found.get(id); return at ? [[id, at]] : []; }));
+    return Object.keys(known).length ? { known } : {};
+  }
   return {
     membersByEmail: (emails) => ctx.runQuery(internal.salesforceImportCanon.membersByEmail, { orgId, emails }),
     prepareCustomFields: (object, specs) => ctx.runMutation(internal.salesforceImportCanon.prepareCustomFields, { orgId, object, specs: specs.map((x) => compact(x)) }),
@@ -405,14 +467,36 @@ function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: s
     async upsertActivities(rows) {
       const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
       for (let i = 0; i < rows.length; i += ACTIVITY_BATCH) {
-        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.upsertActivities, { orgId, hold: true, rows: rows.slice(i, i + ACTIVITY_BATCH).map((a) => compact(a)) }));
+        const batch = rows.slice(i, i + ACTIVITY_BATCH);
+        const known = await knownOf(batch.flatMap((a) => a.targetSfIds));
+        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.upsertActivities, { orgId, hold: true, rows: batch.map((a) => compact(a)), ...known }));
+        onMissing(r.missing);
         out.created += r.created;
         out.updated += r.updated;
         out.rejected.push(...r.rejected.map((x) => ({ ...x, index: x.index + i })));
       }
       return out;
     },
-    setDealRoles: (deals) => wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.setDealRoles, { orgId, hold: true, deals: deals.map((d) => ({ ...d, roles: d.roles.map((r) => compact(r)) })) })),
+    async logEmails(rows) {
+      const out = { logged: 0, rejected: [] as Array<{ index: number; reason: string }> };
+      for (let i = 0; i < rows.length; i += ACTIVITY_BATCH) {
+        const batch = rows.slice(i, i + ACTIVITY_BATCH);
+        const known = await knownOf(batch.flatMap((r) => r.targetSfIds));
+        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.logEmails, {
+          orgId, hold: true, ...known,
+          rows: batch.map(({ sfId, at, memberId, direction, from, to, subject, body, targetSfIds }) => ({ id: sfId, occurredAt: at, direction, from, to, subject, body, targetSfIds, ...(memberId ? { userId: memberId as Id<"users"> } : {}) })),
+        }));
+        out.logged += r.logged;
+        out.rejected.push(...r.rejected.map((x) => ({ ...x, index: x.index + i })));
+      }
+      return out;
+    },
+    setDealRoles: async (deals) => {
+      const known = await knownOf(deals.flatMap((d) => d.roles.map((r) => r.contactSfId)));
+      const { missing, ...out } = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.setDealRoles, { orgId, hold: true, deals: deals.map((d) => ({ ...d, roles: d.roles.map((r) => compact(r)) })), ...known }));
+      onMissing(missing);
+      return out;
+    },
     setAccountParents: (links) => wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.setAccountParents, { orgId, hold: true, links })),
   };
 }

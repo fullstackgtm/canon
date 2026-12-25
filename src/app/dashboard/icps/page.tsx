@@ -5,7 +5,7 @@ import { SuggestedIcp } from "@/components/icps/suggested-icp";
 import { OfferingsPanel } from "@/components/offerings/offerings-panel";
 import { recordHref } from "@/components/records/record-target";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAction, useMutation, useQuery } from "convex/react";
@@ -59,33 +59,40 @@ function rowsOf(tree: Tree): Row[] {
   ];
 }
 
-/** Every row's counts, read again a moment after the tree changes (icpTree.counts). Null when the record service can't count trees. */
-function useCounts(key: string): IcpTreeCounts | null | undefined {
-  const run = useAction(api.icpTree.counts);
-  const [counts, setCounts] = useState<IcpTreeCounts | null | undefined>(undefined);
+/** Runs `read` as soon as there is a tree, then `wait` ms after each later change, so typing a query line asks once. Null = no tree yet. */
+function useTreeRead(key: string | null, wait: number, read: (live: () => boolean) => void) {
+  const asked = useRef(false);
+  const latest = useRef(read);
   useEffect(() => {
+    latest.current = read;
+  });
+  useEffect(() => {
+    if (key === null) return;
     let live = true;
-    const timer = setTimeout(() => run({}).then((r) => live && setCounts(r), () => live && setCounts(null)), 400);
+    const timer = setTimeout(() => {
+      asked.current = true;
+      latest.current(() => live);
+    }, asked.current ? wait : 0);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [key, run]);
+  }, [key, wait]);
+}
+
+/** Every row's counts, read again a moment after the tree changes (icpTree.counts). Null when the record service can't count trees. */
+function useCounts(key: string | null): IcpTreeCounts | null | undefined {
+  const run = useAction(api.icpTree.counts);
+  const [counts, setCounts] = useState<IcpTreeCounts | null | undefined>(undefined);
+  useTreeRead(key, 400, (live) => void run({}).then((r) => live() && setCounts(r), () => live() && setCounts(null)));
   return counts;
 }
 
 /** Each ICP's market (companies that exist for its industries, countries and sizes), from the shared cache. */
-function useMarkets(key: string): Record<string, number | null> {
+function useMarkets(key: string | null): Record<string, number | null> {
   const load = useAction(api.icps.sizes);
   const [markets, setMarkets] = useState<Record<string, number | null>>({});
-  useEffect(() => {
-    let live = true;
-    const timer = setTimeout(() => load({}).then((r) => live && setMarkets(Object.fromEntries(Object.entries(r).map(([id, s]) => [id, s.market]))), () => undefined), 1500);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [key, load]);
+  useTreeRead(key, 1500, (live) => void load({}).then((r) => live() && setMarkets(Object.fromEntries(Object.entries(r).map(([id, s]) => [id, s.market]))), () => undefined));
   return markets;
 }
 
@@ -117,9 +124,9 @@ export default function IcpsPage() {
   const [moving, setMoving] = useState(false);
   const updateNode = useMutation(api.icpTree.updateNode);
   const rows = useMemo(() => (tree ? rowsOf(tree) : []), [tree]);
-  const countsKey = JSON.stringify(rows.map((r) => [r.id, r.parent, r.query, r.on]));
+  const countsKey = tree ? JSON.stringify(rows.map((r) => [r.id, r.parent, r.query, r.on])) : null;
   const counts = useCounts(countsKey);
-  const markets = useMarkets(JSON.stringify(rows.filter((r) => r.kind === "icp").map((r) => [r.id, r.query])));
+  const markets = useMarkets(tree ? JSON.stringify(rows.filter((r) => r.kind === "icp").map((r) => [r.id, r.query])) : null);
   const byId = new Map((counts?.nodes ?? []).map((n) => [n.id, n]));
   const selected = rows.find((r) => r.id === (url.sel || url.icp)) ?? rows[0] ?? null;
 

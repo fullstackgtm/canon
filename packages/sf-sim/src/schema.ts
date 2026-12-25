@@ -126,7 +126,12 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
     fields: [...SYSTEM, ["WhoId", "reference", { ref: ["Contact", "Lead"] }], ["WhatId", "reference", { ref: ["Account", "Opportunity"] }], ["Subject", "string"], ["ActivityDate", "date"],
       ["Status", "picklist", { pick: ["Not Started", "In Progress", "Completed", "Waiting on someone else", "Deferred"] }], ["Priority", "picklist", { pick: ["High", "Normal", "Low"] }],
       ["TaskSubtype", "picklist", { pick: ["Task", "Call", "Email"] }], ["CallType", "picklist", { pick: ["Inbound", "Outbound", "Internal"] }], ["CallDurationInSeconds", "int"],
-      ["CallDisposition", "string"], ["Description", "textarea"], OWNER],
+      ["CallDisposition", "string"], ["Description", "textarea"], ["IsClosed", "boolean", { ro: true }], OWNER],
+  },
+  // Enhanced Email: the message behind a Task of subtype Email (ActivityId).
+  EmailMessage: {
+    label: "Email Message", prefix: "02s",
+    fields: [...SYSTEM, ["ActivityId", "reference", { ref: ["Task"] }], ["Incoming", "boolean"], ["FromAddress", "string"], ["ToAddress", "string"], ["Subject", "string"], ["TextBody", "textarea"], ["MessageDate", "datetime"]],
   },
   Event: {
     label: "Event", prefix: "00U",
@@ -391,7 +396,7 @@ function seedActivities(data: Map<string, Map<string, Record<string, unknown>>>,
     const n = (counters[prefix] = (counters[prefix] ?? 0) + 1);
     const created = now - Math.floor(rnd() * 300) * 86_400_000;
     const Id = makeId(prefix, n);
-    const row = { Id, IsDeleted: false, CreatedDate: sfDateTime(created), LastModifiedDate: sfDateTime(created), SystemModstamp: sfDateTime(created), CreatedById: users[0] ?? null, LastModifiedById: users[0] ?? null, OwnerId: pick(users), ...fields };
+    const row = { Id, IsDeleted: false, CreatedDate: sfDateTime(created), LastModifiedDate: sfDateTime(created), SystemModstamp: sfDateTime(created), CreatedById: users[0] ?? null, LastModifiedById: users[0] ?? null, OwnerId: pick(users), ...fields, ...(object === "Task" ? { IsClosed: fields.Status === "Completed" } : {}) };
     data.get(object)!.set(Id, row);
     return row;
   };

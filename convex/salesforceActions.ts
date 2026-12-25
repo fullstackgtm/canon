@@ -1215,6 +1215,7 @@ async function finishSync(ctx: any, state: SyncState, progress: ProgressEmitter)
   const counts = syncCounts(state);
   await ctx.runMutation(internal.integrations.finishSyncRun, { syncRunId, status, counts, error });
   await ctx.scheduler.runAfter(0, internal.healthSnapshots.captureForOrg, { orgId, syncRunId });
+  await ctx.scheduler.runAfter(0, internal.crmHistory.afterSync, { orgId, provider: "salesforce", syncRunId });
   // Only a sync that wrote every record moves the mark: the next reads what changed since this one started. A partial
   // sync (opportunities skipped) leaves it, so the next reads those again.
   if (status === "success") {

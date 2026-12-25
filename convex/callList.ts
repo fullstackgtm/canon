@@ -12,7 +12,7 @@ import { asListError, readStore } from "./objects";
 import { companiesSeen, contactHistory, dialable, IDS_PER_READ, inBatches, latestOf, peopleOnDeals } from "./contactHistory";
 import { agentClientOf } from "./lib";
 import { callerClient, requireCaller } from "./records";
-import { asksForCall, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
+import { asksForCall, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
 import { splitExtension } from "./lib/dialer/telnyx";
@@ -135,19 +135,20 @@ export const forHome = action({
       const link = people ? "contactId" : "dealId";
       const taskFields = new Set(hiddenFields(caller.access, "task"));
       const readsTasks = may(caller.access, "task", "read") && ![link, "status", "dueDate"].some((f) => taskFields.has(f));
-      const tasks = readsTasks ? await asListError(() => client.listObjects(orgId, "task", {
-        filter: [{ field: link, op: "in", value: [...byId.keys()] }, { field: "status", op: "neq", value: "completed" }],
+      // One long overdue, as a CRM holds by the hundred, is no reason to call today, and would crowd out the rest.
+      const taskPages = readsTasks ? await asListError(() => Promise.all(([{ op: "gte", value: overdueFrom(Date.parse(today)) }, { op: "empty" }] as const).map((due) => client.listObjects(orgId, "task", {
+        filter: [{ field: link, op: "in", value: [...byId.keys()] }, { field: "status", op: "neq", value: "completed" }, { field: "dueDate", ...due }],
         sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX,
-      })) : null;
+      })))) : [];
       const taskOf = new Map<string, NonNullable<CallFacts["task"]>>();
-      for (const row of tasks?.rows ?? []) {
+      for (const row of taskPages.flatMap((p) => p.rows)) {
         const id = text(row.values[link]);
         const task = { subject: text(row.values.subject) ?? row.title, dueDate: text(row.values.dueDate) };
         const held = id ? taskOf.get(id) : undefined;
         if (id && (!held || (!held.dueDate && task.dueDate))) taskOf.set(id, task);
       }
       const unread = rankCalls(found.rows.map((r) => ({ ...factsOf(r), task: taskOf.get(r.id) ?? null })), today, now);
-      const through: ProjectedThrough[] = [...dealsThrough, ...(tasks ? [tasks.projectedThrough] : [])];
+      const through: ProjectedThrough[] = [...dealsThrough, ...taskPages.map((p) => p.projectedThrough)];
       const companyOf = (id: string) => { const row = byId.get(id)!; return people ? text((row as RegisterListRow).accountId) : text(row.values.companyId); };
 
       /** These rows with their people, numbers and last contact. */

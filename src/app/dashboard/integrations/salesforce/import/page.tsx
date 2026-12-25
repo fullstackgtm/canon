@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { CrmHistory } from "@/components/crm/crm-history";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -15,9 +16,9 @@ const LANDS_IN: Record<string, string> = {
   Contact: "People",
   Lead: "People (with a company from the lead's domain)",
   Opportunity: "Deals, with a pipeline per sales process and their custom fields",
-  OpportunityContactRole: "Roles on deals (comes with Opportunity)",
+  OpportunityContactRole: "Roles on deals",
   OpportunityHistory: "Stage and field history in each deal's record history (comes with Opportunity)",
-  Task: "Tasks and logged calls, on their people, companies and deals",
+  Task: "Tasks and logged calls, on their people, companies and deals; logged emails on their people",
   Event: "Meetings, on their people, companies and deals",
   Note: "Notes (classic Salesforce notes)",
   ContentDocument: "Notes, and files as links to Salesforce (Canon stores no files yet)",
@@ -84,6 +85,7 @@ export default function SalesforceImportPage() {
 
   return (
     <div>
+      <CrmHistory provider="salesforce" onImport className="mb-6" />
       <Panel title="Bring a Salesforce org across" testId="sf-import-pick">
         <p className="mb-3 max-w-[70ch] text-sm text-muted-foreground">
           Pick what to import, then run it. Re-running updates what is already here and adds nothing twice. The import only reads Salesforce.

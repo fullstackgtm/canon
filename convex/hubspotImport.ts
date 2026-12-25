@@ -20,7 +20,8 @@ import { DEAL_ROLES, STANDARD_OBJECTS, resolveObjectDef, type DealRole, type Org
 import { fromStored, toStored } from "./lib/objects/validators";
 import { ID } from "./lib/canon/identity";
 import { asEntry, asState, loadDef } from "./objects";
-import { appendObservations } from "./observations";
+import { crmEmail, logCrmEmails } from "./lib/crmEmails";
+import { bringsHistory, historyFinished } from "./lib/crmHistory";
 import { save, type SaveCommand } from "./lib/objects/write";
 import { foldAll, project } from "./lib/objects/fold";
 import { fieldValue, picklistOption } from "./lib/objects/validators";
@@ -54,10 +55,11 @@ const customFieldArg = v.object({
 const hubspotOf = (ctx: { db: any }, orgId: Id<"organizations">) =>
   ctx.db.query("integrations").withIndex("by_orgId_provider", (q: any) => q.eq("orgId", orgId).eq("provider", "hubspot")).first() as Promise<Doc<"integrations"> | null>;
 
-const latestRun = (ctx: { db: any }, orgId: Id<"organizations">) =>
-  ctx.db.query("crmImports").withIndex("by_orgId_startedAt", (q: any) => q.eq("orgId", orgId)).order("desc").first() as Promise<Doc<"crmImports"> | null>;
+/** The org's newest runs, newest first. */
+export const recentRuns = (ctx: QueryCtx, orgId: Id<"organizations">) =>
+  ctx.db.query("crmImports").withIndex("by_orgId_startedAt", (q) => q.eq("orgId", orgId)).order("desc").take(20);
 
-const isStale = (run: Doc<"crmImports">) => run.status === "running" && Date.now() - run.heartbeatAt > STALE_MS;
+export const isStale = (run: Doc<"crmImports">) => run.status === "running" && Date.now() - run.heartbeatAt > STALE_MS;
 
 /** The import screen: whether HubSpot is connected, and the latest run. */
 export const latest = query({
@@ -65,7 +67,9 @@ export const latest = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const [integration, run] = await Promise.all([hubspotOf(ctx, user.orgId), latestRun(ctx, user.orgId)]);
+    const [integration, runs] = await Promise.all([hubspotOf(ctx, user.orgId), recentRuns(ctx, user.orgId)]);
+    // What a sync brought since is not an import someone looks at here, unless it is what holds one up.
+    const run = runs.find((r) => r.since === undefined) ?? null;
     // A failure and a spot-check mismatch name a record: only a role that sees every record is shown them (CP14).
     const access = await accessFor(ctx, user);
     const whole = !narrowsReads(access) && !access.preview;
@@ -78,6 +82,31 @@ export const latest = query({
   },
 });
 
+const refuseRunning = async (ctx: QueryCtx, orgId: Id<"organizations">) => {
+  const [newest] = await recentRuns(ctx, orgId);
+  if (newest?.status === "running" && !isStale(newest)) {
+    throw new ConvexError(newest.since === undefined ? "An import is already running" : "Canon is bringing in what changed in HubSpot. Try again in a few minutes.");
+  }
+};
+
+/** Begin a run. The caller has checked who asks and that no other is running. */
+export async function beginRun(ctx: MutationCtx, run: { orgId: Id<"organizations">; startedBy: Id<"users">; objects: ImportObject[]; since?: number; whole?: string[] }): Promise<Id<"crmImports">> {
+  const now = Date.now();
+  const runId = await ctx.db.insert("crmImports", {
+    ...run, provider: "hubspot", status: "running", startedAt: now, heartbeatAt: now, parentLinksAs: "hubspot", linksAs: "hubspot",
+    phase: "owners", cursor: null, lease: 1, results: [], failures: [], owners: [], notices: [],
+  });
+  await ctx.scheduler.runAfter(0, internal.hubspotImportActions.step, { runId, lease: 1 });
+  return runId;
+}
+
+/** Carry a stopped run on from the phase and page it reached. */
+export async function continueRun(ctx: MutationCtx, run: Doc<"crmImports">) {
+  const lease = run.lease + 1;
+  await ctx.db.patch(run._id, { status: "running", lease, heartbeatAt: Date.now(), error: undefined });
+  await ctx.scheduler.runAfter(0, internal.hubspotImportActions.step, { runId: run._id, lease });
+}
+
 /** Start importing the chosen objects from the connected portal. Admins and managers; one run at a time. */
 export const start = mutation({
   args: { objects: objectsArg },
@@ -88,15 +117,8 @@ export const start = mutation({
     if (!integration?.isActive) connectRequired("hubspot", "/dashboard/integrations/hubspot", "Connect HubSpot before continuing.");
     const objects = IMPORT_OBJECTS.filter((o) => args.objects.includes(o));
     if (!objects.length) throw new ConvexError("Pick something to import");
-    const running = await latestRun(ctx, user.orgId);
-    if (running?.status === "running" && !isStale(running)) throw new ConvexError("An import is already running");
-    const now = Date.now();
-    const runId = await ctx.db.insert("crmImports", {
-      orgId: user.orgId, provider: "hubspot", status: "running", startedBy: user._id, startedAt: now, heartbeatAt: now, parentLinksAs: "hubspot", linksAs: "hubspot",
-      objects, phase: "owners", cursor: null, lease: 1, results: [], failures: [], owners: [], notices: [],
-    });
-    await ctx.scheduler.runAfter(0, internal.hubspotImportActions.step, { runId, lease: 1 });
-    return runId;
+    await refuseRunning(ctx, user.orgId);
+    return beginRun(ctx, { orgId: user.orgId, startedBy: user._id, objects });
   },
 });
 
@@ -109,9 +131,8 @@ export const resume = mutation({
     const run = await ctx.db.get(args.runId);
     if (!run || run.orgId !== user.orgId) throw new ConvexError("Import not found");
     if (run.status === "completed" || (run.status === "running" && !isStale(run))) throw new ConvexError("This import is not stopped");
-    const lease = run.lease + 1;
-    await ctx.db.patch(run._id, { status: "running", lease, heartbeatAt: Date.now(), error: undefined });
-    await ctx.scheduler.runAfter(0, internal.hubspotImportActions.step, { runId: run._id, lease });
+    await refuseRunning(ctx, user.orgId);
+    await continueRun(ctx, run);
     return null;
   },
 });
@@ -159,6 +180,8 @@ export const advance = internalMutation({
     owners: v.optional(v.array(ownerArg)),
     customFields: v.optional(v.array(customFieldArg)),
     ownerRecords: v.optional(v.array(v.object({ crmOwnerId: v.string(), records: v.number() }))),
+    missed: v.optional(v.number()),
+    skipped: v.optional(v.array(v.string())),
     error: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
@@ -169,11 +192,18 @@ export const advance = internalMutation({
     const notices = [...run.notices];
     for (const n of a.notices) if (!notices.some((x) => x.object === n.object && x.message === n.message)) notices.push(n);
     const done = a.phase === "done";
+    const missed = (run.missed ?? 0) + (a.missed ?? 0);
+    const skipped = [...new Set([...(run.skipped ?? []), ...(a.skipped ?? [])])];
     await ctx.db.patch(run._id, {
       phase: a.phase, cursor: a.cursor, lanes: a.lanes, heartbeatAt: now, results: addResults(run.results, a.results),
-      failures: [...run.failures, ...a.failures].slice(0, FAILURES_MAX), notices, owners, ...(a.customFields ? { customFields: a.customFields } : {}),
+      failures: [...run.failures, ...a.failures].slice(0, FAILURES_MAX), notices, owners, missed, skipped, ...(a.customFields ? { customFields: a.customFields } : {}),
       ...(a.error !== undefined ? { status: "failed" as const, error: a.error.slice(0, 500) } : done ? { status: "completed" as const, finishedAt: now } : {}),
     });
+    if (a.error === undefined && done && bringsHistory("hubspot", run.objects)) {
+      await historyFinished(ctx, "hubspot", { ...run, missed, skipped });
+      // Each sync adds a run: only the last one of changes is kept.
+      if (run.since !== undefined) for (const old of await recentRuns(ctx, run.orgId)) if (old._id !== run._id && old.since !== undefined && old.status !== "running") await ctx.db.delete(old._id);
+    }
     if (a.error === undefined && !done) await ctx.scheduler.runAfter(0, internal.hubspotImportActions.step, { runId: run._id, lease: a.lease });
     return null;
   },
@@ -445,32 +475,10 @@ export const writeActivities = internalMutation({
   },
 });
 
-const loggedEmailArg = v.object({
-  hubspotId: v.string(), contactIds: v.array(v.string()), occurredAt: v.number(), userId: v.optional(v.id("users")),
-  direction: v.union(v.literal("inbound"), v.literal("outbound")), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
-});
-
-/**
- * Log a page of HubSpot emails on each of their people's timelines, as the emails a member sends from Canon are
- * (observations of type `email`). An email already logged for a person (its key) is not logged twice.
- */
+/** Log a page of HubSpot emails on each of their people's timelines (lib/crmEmails.ts). */
 export const writeEmails = internalMutation({
-  args: { orgId: v.id("organizations"), rows: v.array(loggedEmailArg) },
-  handler: async (ctx, a) => {
-    let logged = 0;
-    const now = Date.now();
-    for (const r of a.rows) {
-      const key = `hubspot:email:${r.hubspotId}`;
-      for (const contactId of r.contactIds) {
-        const seen = await ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", a.orgId).eq("subject.contactId", contactId).eq("body.key", key)).first();
-        if (seen) continue;
-        const event = { kind: "logged" as const, provider: "hubspot" as const, direction: r.direction, from: r.from, to: r.to, subject: r.subject, body: r.body, ...(r.userId ? { userId: r.userId } : {}) };
-        await appendObservations(ctx, a.orgId, { object: "contact", contactId }, { kind: "pipeline", ref: "hubspot" }, [{ body: { type: "email", key, event }, observedAt: now, occurredAt: r.occurredAt }]);
-        logged++;
-      }
-    }
-    return { logged };
-  },
+  args: { orgId: v.id("organizations"), rows: v.array(crmEmail) },
+  handler: async (ctx, a) => ({ logged: await logCrmEmails(ctx, a.orgId, "hubspot", a.rows) }),
 });
 
 /** What Canon holds for these engagements: each activity's values and targets, or each email's logged people. */

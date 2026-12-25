@@ -99,11 +99,12 @@ test("a second email joins a thread only from the same mailbox, to the same addr
   assert.deepEqual([await joins({ subject: "Something else" }), await joins({ to: "new@buyer.example" }), await joins({ accountId: "emailAccounts:b" }), await joins({ userId: "users:bob", accountId: "emailAccounts:bob" })], [null, null, null, null]);
 });
 
-test("a do-not-contact number leaves a person out even when the member's role hides it", async () => {
+test("a do-not-contact number leaves a person out even when the member's role hides it, and so does a planned task but not one left long ago", async () => {
   const store = createMemoryRecordStore();
   await store.putContacts("org", ["free", "barred"].map((id, i) => ({ id, fullName: id, email: `${id}@buyer.example`, phone: `+1 415 555 012${i}`, ownerId: "u", status: "new", updatedAt: 1 }) as ContactRow));
   const access = accessOf({ userId: "u", role: "rep", rules: [{ object: "contact", fields: [{ apiName: "phone", level: "hidden" }] }, { object: "call", fields: [{ apiName: "contactId", level: "hidden" }] }] });
-  const empty = async (_ws: string, queries: readonly { object: string }[]) => queries.map(() => ({ rows: [], total: 0, nextCursor: null, projectedThrough: {} })) as never;
+  let due = "2024-01-05";
+  const empty = async (_ws: string, queries: readonly { object: string }[]) => queries.map(({ object }) => ({ rows: object === "task" ? [{ id: "t", title: "Follow up", createdAt: 1, values: { dueDate: due, status: "not_started" } }] : [], total: 0, nextCursor: null, projectedThrough: {} })) as never;
   const all = { ...createFakeRecordClient({ store }), listBatch: empty };
   const H = loadConvex(["unanswered.ts", "suppressions.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
@@ -114,9 +115,11 @@ test("a do-not-contact number leaves a person out even when the member's role hi
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return H["suppressions.ts"].checkIdentifiers.handler({ db }, args);
     if (name.endsWith("unanswered.unanswered")) return ["free", "barred"].map((id) => ({ id, contactId: id, subject: "Pricing", sentAt: 1, own: false, failed: false, backOn: null, to: `${id}@buyer.example` }));
-    return name.endsWith("targetsOf") ? {} : [];
+    return name.endsWith("targetsOf") ? { t: ["free"] } : name.endsWith("aboutRecords") ? ["t"] : [];
   };
   const { rows } = plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {}));
   assert.deepEqual(rows.map((r: { contactId: string; phone: string | null }) => [r.contactId, r.phone]), [["free", null]]);
   assert.doesNotMatch(JSON.stringify(rows), /415/);
+  due = new Date(Date.now() + DAY).toISOString().slice(0, 10);
+  assert.deepEqual(plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {})).rows, []);
 });

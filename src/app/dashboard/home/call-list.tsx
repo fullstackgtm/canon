@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -9,6 +9,7 @@ import type { CallList as Calls, CallRow } from "../../../../convex/callList";
 import { LoadingRows } from "@/components/dashboard";
 import { IntegrationGate } from "@/components/integration-gate";
 import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
+import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
 import { tomorrow } from "@/components/crm/signals-ui";
@@ -78,6 +79,14 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
     window.addEventListener(TASKS_CHANGED, onTask);
     return () => window.removeEventListener(TASKS_CHANGED, onTask);
   }, [session, load]);
+  // What a CRM brings in changes who comes first.
+  const missing = useMissingHistory();
+  const notIn = missing?.length;
+  const hadMissing = useRef(notIn);
+  useEffect(() => {
+    if (hadMissing.current && notIn !== undefined && notIn < hadMissing.current) void load();
+    hadMissing.current = notIn;
+  }, [notIn, load]);
 
   if (!description?.readable || list === null) return <OnlyEmails replies={replies} unanswered={unanswered} />;
   // A follow-up on a listed deal comes before writing again.
@@ -107,6 +116,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
           <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
         </div>
       )}
+      {missing && <MissingHistory missing={missing} />}
       <WaitingFailed waiting={replies} what="who replied" />
       <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
       {(before > 0 || calls.length > 0) && (
@@ -124,7 +134,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
           <ol className="divide-y divide-border border border-border">
             {replies.rows.map((row, i) => <ReplyRow key={row.contactId} row={row} place={i + 1} reload={replies.reload} />)}
             {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} onCalendar={unanswered.hold(row, i)} />)}
-            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} stage={row.stage && stageOf(row.stage)} onCalendar={held.hold(row, i)} />)}
+            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} noHistory={Boolean(notIn)} stage={row.stage && stageOf(row.stage)} onCalendar={held.hold(row, i)} />)}
           </ol>
           {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
@@ -136,7 +146,7 @@ function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { rep
   );
 }
 
-function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: number; today: string; stage: string | null; onCalendar: (open: boolean) => void }) {
+function Row({ row, place, today, noHistory, stage, onCalendar }: { row: CallRow; place: number; today: string; noHistory: boolean; stage: string | null; onCalendar: (open: boolean) => void }) {
   const session = useViewerSession();
   const plan = useQuery(api.chatgptAuth.status);
   const amount = formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined });
@@ -163,7 +173,7 @@ function Row({ row, place, today, stage, onCalendar }: { row: CallRow; place: nu
         {row.reason === "handled" && due && <p className="text-muted-foreground">Follow-up planned for {dayOf(due)}: {row.task!.subject}</p>}
         {row.task && !due && <p className="text-muted-foreground">Open follow-up: {row.task.subject}</p>}
         {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
-        {row.reason === "none" && !row.tried && <p className="text-muted-foreground">{row.object === "deal" ? "No amount, note or contact" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
+        {row.reason === "none" && !row.tried && <p className="text-muted-foreground">{row.object === "deal" ? `No amount${noHistory ? " or note" : ", note or contact"}` : noHistory ? "No follow-up" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
         {(row.object === "deal" || facts) && <p className="break-words text-xs text-muted-foreground">
             {row.object === "deal" && <RecordLink object="deal" id={row.id} recordName={row.title} className="underline hover:text-foreground">{row.title}</RecordLink>}
             {facts && (row.object === "deal" ? ` · ${facts}` : facts)}

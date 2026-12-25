@@ -84,7 +84,8 @@ async function importing(ctx: QueryCtx, orgId: Id<"organizations">) {
  */
 async function salesforceImporting(ctx: QueryCtx, orgId: Id<"organizations">) {
   const job = await ctx.db.query("sfImportJobs").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", orgId)).order("desc").first();
-  return (job?.status === "queued" || job?.status === "running") && (job.heartbeatAt ?? job.startedAt) > Date.now() - 15 * MINUTE;
+  // A read of the history alone adds no company.
+  return !job?.history && (job?.status === "queued" || job?.status === "running") && (job.heartbeatAt ?? job.startedAt) > Date.now() - 15 * MINUTE;
 }
 
 /** Take the workspace's waiting requests as one run, or wait for what is in its way. */

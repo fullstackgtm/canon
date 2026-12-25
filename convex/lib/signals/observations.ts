@@ -47,9 +47,9 @@ export const replyClassValidator = v.union(v.literal("interested"), v.literal("n
 export const emailEventValidator = v.union(
   // `own`: the member sent it from their own mail program and says so (convex/unanswered.ts); Canon didn't see it go, so `from` is "".
   v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), own: v.optional(v.literal(true)), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
-  // An email a CRM logged (a HubSpot import, CP12): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
+  // An email a CRM logged (lib/crmEmails.ts): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
   v.object({
-    kind: v.literal("logged"), provider: v.literal("hubspot"), direction: v.union(v.literal("inbound"), v.literal("outbound")),
+    kind: v.literal("logged"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), direction: v.union(v.literal("inbound"), v.literal("outbound")),
     userId: v.optional(v.id("users")), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
   }),
   // An email that landed in a user's linked inbox about the contact (Unipile webhook, DP4; G2 in docs/gmail-sending.md):

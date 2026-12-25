@@ -25,6 +25,7 @@ import { mergedAwayEntity } from "./lib/mergedAway";
 import { normalizeSfId } from "../engine/src/sync/salesforceImport/mapping.ts";
 import { DEAL_ROLES, RegistryError, resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension, type PicklistOption } from "./lib/objects/registry";
 import { addField, updateField } from "./lib/objects/fieldBuilder";
+import { crmEmail, logCrmEmails } from "./lib/crmEmails";
 import { fromStored, toStored } from "./lib/objects/validators";
 import { foldAll, project, type LedgerEntry } from "./lib/objects/fold";
 import { FORECAST_CATEGORIES, planImportedPipelines, stageOf, type Pipeline } from "./lib/pipelines";
@@ -79,9 +80,26 @@ function mergedParty(ctx: MutationCtx, row: Doc<"sfImportIds">) {
   return mergedAwayEntity(ctx, row.orgId, row.object === "Account" ? "account" : "contact", row.canonId);
 }
 
-async function canonIdOf(ctx: MutationCtx, orgId: Id<"organizations">, sfId: string): Promise<string | null> {
+/**
+ * The register ids of the accounts and people a batch names, by Salesforce id (salesforceImport.ts canonSinkFor). The
+ * sync brings those in without remembering them here, and a mutation cannot ask the record service.
+ */
+const known = v.optional(v.record(v.string(), v.string()));
+type Known = Readonly<Record<string, string>> | undefined;
+
+/** The stream of the deal the sync or an import made of an opportunity. */
+async function dealStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, sfId: string): Promise<string | null> {
+  const deal = await ctx.db.query("deals").withIndex("by_orgId_crmId", (q) => q.eq("orgId", orgId).eq("crmId", sfId)).first();
+  const stream = deal && await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", orgId).eq("projectionId", deal._id)).first();
+  return stream?._id ?? null;
+}
+
+/** A record the sync brings, so one that is not in Canon yet can still come; a lead or a case comes only from Import. */
+const syncBrings = (sfId: string) => /^00[136]/.test(sfId);
+
+async function canonIdOf(ctx: MutationCtx, orgId: Id<"organizations">, sfId: string, known?: Known): Promise<string | null> {
   const row = await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", (q) => q.eq("orgId", orgId).eq("sfId", sfId)).first();
-  if (!row) return null;
+  if (!row) return known?.[sfId] ?? (sfId.startsWith("006") ? dealStreamOf(ctx, orgId, sfId) : null);
   let party = await mergedParty(ctx, row);
   if (!party) return row.canonId;
   const seen = new Set<string>();
@@ -327,6 +345,26 @@ export const activityImport = v.object({
   modifiedAt: v.optional(v.number()),
 });
 
+type Store = ReturnType<typeof edgeStore>;
+type ActivityObject = "task" | "call" | "meeting" | "note";
+const asSalesforce = (sfId: string) => ({ source: { kind: "salesforce" as const, ref: `salesforce:${sfId}` }, actor: { kind: "integration" as const, id: "salesforce" } });
+
+/**
+ * Where a Salesforce activity lives. A call someone plans is an open task and becomes a call once it is made, under
+ * the same Salesforce id, while a Canon record keeps its object: so the second of the two gets a stream and an
+ * external id of its own, and `other` is the one it stops being.
+ */
+async function activityStream(ctx: MutationCtx, store: Store, orgId: Id<"organizations">, object: ActivityObject, sfId: string) {
+  const find = (provider: string) => store.findByExternalId(orgId, provider, sfId);
+  const typed = (o: string) => `${ACTIVITY_PROVIDER}:${o}`;
+  const first = await find(ACTIVITY_PROVIDER);
+  const firstIs = first && (await ctx.db.get(first as Id<"canonEntities">))?.entityType as ActivityObject | undefined;
+  if (first && firstIs && firstIs !== object) return { provider: typed(object), existing: await find(typed(object)), other: { id: first, object: firstIs } };
+  const swap = object === "task" ? "call" as const : object === "call" ? "task" as const : null;
+  const second = first && swap ? await find(typed(swap)) : null;
+  return { provider: ACTIVITY_PROVIDER, existing: first, other: second && swap ? { id: second, object: swap } : null };
+}
+
 /** The Canon object a target id names: a register id carries its prefix; a deal's is a stream id. */
 const lookupFor = (id: string) => (id.startsWith("acc_") ? "accountId" : id.startsWith("con_") ? "contactId" : "dealId");
 
@@ -338,19 +376,24 @@ const lookupFor = (id: string) => (id.startsWith("acc_") ? "accountId" : id.star
  * gets an `activity_target` edge. A target that did not import is left out.
  */
 export const upsertActivities = internalMutation({
-  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), rows: v.array(activityImport) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), rows: v.array(activityImport), known },
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
-    const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
+    const out = { created: 0, updated: 0, missing: 0, rejected: [] as Array<{ index: number; reason: string }> };
     const defs = new Map<string, Awaited<ReturnType<typeof loadDef>>>();
+    const defOf = async (object: ActivityObject) => {
+      const def = defs.get(object) ?? (await loadDef(ctx, args.orgId, object));
+      defs.set(object, def);
+      return def;
+    };
     for (const [index, a] of args.rows.entries()) {
-      const def = defs.get(a.object) ?? (await loadDef(ctx, args.orgId, a.object));
-      defs.set(a.object, def);
+      const def = await defOf(a.object);
       const targets: string[] = [];
       for (const sfId of a.targetSfIds) {
-        const id = await canonIdOf(ctx, args.orgId, sfId);
+        const id = await canonIdOf(ctx, args.orgId, sfId, args.known);
         if (id && !targets.includes(id)) targets.push(id);
+        if (!id && syncBrings(sfId)) out.missing++;
       }
       // Every lookup is asserted, null when Salesforce no longer names one, so a re-import that moved the activity clears it.
       const lookups: Record<string, string | null> = { accountId: null, contactId: null, dealId: null };
@@ -360,13 +403,26 @@ export const upsertActivities = internalMutation({
       const owner = ownerId ? await ctx.db.get(ownerId) : null;
       if (owner?.orgId !== args.orgId) values.ownerId = null;
       const now = Date.now();
-      const saveCtx = { orgId: args.orgId, def, source: { kind: "salesforce" as const, ref: `salesforce:${a.sfId}` }, actor: { kind: "integration" as const, id: "salesforce" }, now };
+      const saveCtx = { orgId: args.orgId, def, ...asSalesforce(a.sfId), now };
       // One store for the saves and the edges: it caches the shard heads its appends bump.
-      const existing = await store.findByExternalId(args.orgId, ACTIVITY_PROVIDER, a.sfId);
+      const { provider, existing, other } = await activityStream(ctx, store, args.orgId, a.object, a.sfId);
+      // A call, meeting or note on nothing Canon has would show on no timeline. A task still shows in its owner's work.
+      if (!existing && !targets.length && a.targetSfIds.length && a.object !== "task") {
+        // The task it was is done, and is all Canon has of the call.
+        if (other?.object === "task") await save(store, { ...saveCtx, def: await defOf("task") }, { op: "update", streamId: other.id, values: { status: "completed" } });
+        out.rejected.push({ index, reason: "None of the records it is about are in Canon" });
+        continue;
+      }
+      const otherCtx = other && { ...saveCtx, def: await defOf(other.object) };
+      const swapped = other && otherCtx ? (await save(store, otherCtx, { op: "delete", streamId: other.id })).status === "applied" : false;
+      if (swapped && existing) await save(store, saveCtx, { op: "restore", streamId: existing });
       const result = await save(store, saveCtx, existing
         ? { op: "update", streamId: existing, values, ...(a.modifiedAt ? { validFrom: a.modifiedAt } : {}) }
-        : { op: "create", values, externalId: { provider: ACTIVITY_PROVIDER, externalId: a.sfId }, ...(a.createdAt ? { createdAt: a.createdAt } : {}), ...(a.modifiedAt ? { validFrom: a.modifiedAt } : {}) });
+        : { op: "create", values, externalId: { provider, externalId: a.sfId }, ...(a.createdAt ? { createdAt: a.createdAt } : {}), ...(a.modifiedAt ? { validFrom: a.modifiedAt } : {}) });
       if (result.status === "invalid" || result.status === "conflict") {
+        // What it was stays when what it becomes is refused.
+        if (swapped && existing) await save(store, saveCtx, { op: "delete", streamId: existing });
+        if (swapped && other && otherCtx) await save(store, otherCtx, { op: "restore", streamId: other.id });
         out.rejected.push({ index, reason: result.status === "invalid" ? result.errors.map((e) => `${e.field}: ${e.message}`).join("; ").slice(0, 300) : "version conflict" });
         continue;
       }
@@ -380,6 +436,34 @@ export const upsertActivities = internalMutation({
       await rememberId(ctx, args.orgId, a.object, a.sfId, result.streamId);
       if (existing) out.updated++;
       else out.created++;
+    }
+    return out;
+  },
+});
+
+/**
+ * Emails Salesforce logged as completed tasks, on the timelines of the people they were with (lib/crmEmails.ts). One
+ * with nobody in Canon is refused, and stays a task. A task an earlier import made of a logged one goes.
+ */
+export const logEmails = internalMutation({
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), rows: v.array(v.object({ ...crmEmail.omit("contactIds").fields, targetSfIds: v.array(v.string()) })), known },
+  handler: async (ctx, args) => {
+    if (args.hold) holdWakes(ctx);
+    const store = edgeStore(ctx);
+    const out = { logged: 0, rejected: [] as Array<{ index: number; reason: string }> };
+    for (const [index, { targetSfIds, ...email }] of args.rows.entries()) {
+      const contactIds: string[] = [];
+      for (const sfId of targetSfIds) {
+        const id = await canonIdOf(ctx, args.orgId, sfId, args.known);
+        if (id?.startsWith("con_")) contactIds.push(id);
+      }
+      if (!contactIds.length) {
+        out.rejected.push({ index, reason: "This email has no person in Canon to log it on" });
+        continue;
+      }
+      out.logged += await logCrmEmails(ctx, args.orgId, "salesforce", [{ ...email, contactIds }]);
+      const task = await store.findByExternalId(args.orgId, ACTIVITY_PROVIDER, email.id);
+      if (task) await save(store, { orgId: args.orgId, def: await loadDef(ctx, args.orgId, "task"), ...asSalesforce(email.id), now: Date.now() }, { op: "delete", streamId: task });
     }
     return out;
   },
@@ -477,24 +561,26 @@ export const setAccountParents = internalMutation({
  * disagreement for the deal page.
  */
 export const setDealRoles = internalMutation({
-  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), deals: v.array(dealRoles) },
+  args: { hold: v.optional(v.boolean()), orgId: v.id("organizations"), deals: v.array(dealRoles), known },
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
     const store = edgeStore(ctx);
-    const out = { applied: 0, rejected: [] as Array<{ sfId: string; reason: string }> };
+    const out = { applied: 0, missing: 0, rejected: [] as Array<{ sfId: string; reason: string }> };
     for (const d of args.deals) {
       const streamId = await canonIdOf(ctx, args.orgId, d.opportunitySfId);
       const deal = await ctx.db.query("deals").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", d.opportunitySfId)).first();
       if (!streamId || !deal) {
         for (const r of d.roles) out.rejected.push({ sfId: r.roleSfId, reason: `Opportunity ${d.opportunitySfId} was not imported` });
+        out.missing += d.roles.length;
         continue;
       }
       const legacy = await ctx.db.query("dealContacts").withIndex("by_dealId", (q) => q.eq("dealId", deal._id)).take(50);
       await seedDealRoles(store, args.orgId, streamId, legacy.map((r) => ({ contactId: r.contactId, role: r.slot, reason: r.reason ?? null, setBy: r.setBy, at: r.updatedAt })));
       const wanted: string[] = [];
       for (const r of d.roles) {
-        const contactId = await canonIdOf(ctx, args.orgId, r.contactSfId);
+        const contactId = await canonIdOf(ctx, args.orgId, r.contactSfId, args.known);
         if (!contactId) {
+          out.missing++;
           out.rejected.push({ sfId: r.roleSfId, reason: `Contact ${r.contactSfId} was not imported` });
           continue;
         }

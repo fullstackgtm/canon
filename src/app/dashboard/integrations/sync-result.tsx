@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { OBJECT_LABEL } from "./sync-object-bars";
 
@@ -13,12 +12,6 @@ const ONE: Record<Provider, Record<SyncObject, string>> = {
   hubspot: { accounts: "company", contacts: "contact", deals: "deal" },
   salesforce: { accounts: "account", contacts: "contact", deals: "opportunity" },
 };
-/** What a CRM's Import brings that its sync does not. */
-const ONLY_IMPORT: Record<Provider, string> = {
-  hubspot: "Activities, custom properties, field history and the people on each deal come from Import.",
-  salesforce: "Activities, notes, leads, custom fields, custom objects and the people on each opportunity come from Import.",
-};
-
 /**
  * A run's count of one object: its final count once it finished, else the records its per-object progress has done
  * so far (a running or stopped sync, as its bars show them); undefined when the run says neither.
@@ -73,15 +66,5 @@ export function SyncResult({ run, provider, className }: { run: FinishedRun; pro
         </>
       )}
     </div>
-  );
-}
-
-/** What the sync does not cover, and where to get it. */
-export function ImportNote({ provider, className }: { provider: Provider; className?: string }) {
-  return (
-    <p className={cn("text-sm text-muted-foreground", className)}>
-      {ONLY_IMPORT[provider]}{" "}
-      <Link href={`/dashboard/integrations/${provider}/import`} className="text-primary underline-offset-2 hover:underline">Open Import</Link>
-    </p>
   );
 }

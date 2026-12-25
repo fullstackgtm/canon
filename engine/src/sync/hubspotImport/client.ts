@@ -57,8 +57,8 @@ export interface HubspotImportClient {
   missing(object: HsRecordObject, ids: readonly string[]): Promise<string[]>;
   /** One property of these records, by record id; a record without a value for it, or that could not be read, is left out. */
   propertyOf(object: HsRecordObject, ids: readonly string[], property: string): Promise<Map<string, string>>;
-  /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). */
-  page(object: HsObject, opts: { after: string | null; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
+  /** One page of an object's records with these properties, and the history of `history` (HubSpot then pages by 50). With `since`, only those changed since then (without history or associations). */
+  page(object: HsObject, opts: { after: string | null; since?: number; properties: readonly string[]; history?: readonly string[]; associations?: readonly HsRecordObject[] }): Promise<HsPage>;
   /** An object's property definitions. */
   properties(object: HsRecordObject): Promise<HsProperty[]>;
   /** How many records of an object the portal holds (a search's total; a search is a read). */
@@ -81,6 +81,9 @@ export type HubspotClientOptions = {
 
 const PAGE = 100;
 const HISTORY_PAGE = 50;
+const SEARCH_PAGE = 200;
+/** HubSpot holds search to five requests a second per portal and sends no rate-limit headers on it for the pacer to read. */
+const SEARCH_SPACING_MS = 220;
 
 export function createHubspotImportClient(o: HubspotClientOptions): HubspotImportClient {
   const base = (o.apiBaseUrl ?? HUBSPOT_API).replace(/\/$/, "");
@@ -117,6 +120,27 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
       after = page.paging?.next?.after;
     } while (after);
     return out;
+  }
+
+  let nextSearchAt = 0;
+  async function searchSlot() {
+    const now = Date.now();
+    const at = Math.max(now, nextSearchAt);
+    nextSearchAt = at + SEARCH_SPACING_MS;
+    if (at > now) await sleep(at - now);
+  }
+
+  /** By record id from the last one read: HubSpot's own search paging stops at 10,000 results, and a record changed meanwhile would move in it. */
+  async function changedPage(object: HsObject, since: number, after: string | null, properties: readonly string[]): Promise<HsPage> {
+    await searchSlot();
+    const { results = [] } = await call<{ results?: HsRecord[] }>(object, `/crm/v3/objects/${object}/search`, {
+      limit: SEARCH_PAGE, properties, sorts: [{ propertyName: "hs_object_id", direction: "ASCENDING" }],
+      filterGroups: [{ filters: [
+        { propertyName: object === "contacts" ? "lastmodifieddate" : "hs_lastmodifieddate", operator: "GTE", value: String(since) },
+        ...(after ? [{ propertyName: "hs_object_id", operator: "GT", value: after }] : []),
+      ] }],
+    });
+    return { results, after: results.length === SEARCH_PAGE ? results[results.length - 1].id : null };
   }
 
   return {
@@ -180,6 +204,7 @@ export function createHubspotImportClient(o: HubspotClientOptions): HubspotImpor
       return out;
     },
     async page(object, opts) {
+      if (opts.since !== undefined) return changedPage(object, opts.since, opts.after, opts.properties);
       const q = new URLSearchParams({ limit: String(opts.history?.length ? HISTORY_PAGE : PAGE), archived: "false" });
       if (opts.properties.length) q.set("properties", opts.properties.join(","));
       if (opts.history?.length) q.set("propertiesWithHistory", opts.history.join(","));

@@ -33,6 +33,7 @@ export const objectStateValidator = v.object({
   locator: v.optional(v.string()),
   chunksDone: v.optional(v.number()),
   seen: v.optional(v.number()),
+  since: v.optional(v.number()),
   error: v.optional(v.string()),
 });
 

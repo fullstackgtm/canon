@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { CrmHistory } from "@/components/crm/crm-history";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/toast";
 import { cn, getErrorMessage } from "@/lib/utils";
@@ -108,6 +109,7 @@ export function HubspotImport() {
 
   return (
     <div data-testid="hubspot-import">
+      <CrmHistory provider="hubspot" onImport className="mb-6" />
       <Section title={`Bring ${state.displayName ?? "HubSpot"} across`}>
         <p className="mb-4 text-sm text-muted-foreground">
           Reads your whole portal and writes it into Canon. Running it again updates what changed and never duplicates a record. Nothing is written to HubSpot.

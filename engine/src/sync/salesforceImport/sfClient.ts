@@ -38,9 +38,9 @@ export async function describeSObject(c: SfConn, name: string): Promise<{ name: 
   return (await res.json()) as { name: string; label: string; custom: boolean; fields: DescribeField[] };
 }
 
-/** REST SOQL query, following nextRecordsUrl. */
-export async function soql<T = Record<string, unknown>>(c: SfConn, q: string): Promise<{ totalSize: number; records: T[] }> {
-  let res = await sfFetch(c, `${base(c)}/query?q=${encodeURIComponent(q)}`);
+/** REST SOQL query, following nextRecordsUrl. `all` also reads archived and deleted rows (queryAll). */
+export async function soql<T = Record<string, unknown>>(c: SfConn, q: string, all = false): Promise<{ totalSize: number; records: T[] }> {
+  let res = await sfFetch(c, `${base(c)}/${all ? "queryAll" : "query"}?q=${encodeURIComponent(q)}`);
   let page = (await res.json()) as { totalSize: number; records: T[]; nextRecordsUrl?: string; done: boolean };
   const records = [...page.records];
   while (!page.done && page.nextRecordsUrl) {
@@ -61,17 +61,17 @@ export async function restGetText(c: SfConn, path: string): Promise<string> {
   return (await sfFetch(c, `${base(c)}${path}`)).text();
 }
 
-export async function countRecords(c: SfConn, object: string): Promise<number> {
-  return (await soql(c, `SELECT COUNT() FROM ${object}`)).totalSize;
+export async function countRecords(c: SfConn, object: string, where = "", all = false): Promise<number> {
+  return (await soql(c, `SELECT COUNT() FROM ${object}${where}`, all)).totalSize;
 }
 
 // ---------- Bulk API 2.0 query ----------
 
-export async function createBulkQueryJob(c: SfConn, q: string): Promise<string> {
+export async function createBulkQueryJob(c: SfConn, q: string, all = false): Promise<string> {
   const res = await sfFetch(c, `${base(c)}/jobs/query`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ operation: "query", query: q, contentType: "CSV", columnDelimiter: "COMMA", lineEnding: "LF" }),
+    body: JSON.stringify({ operation: all ? "queryAll" : "query", query: q, contentType: "CSV", columnDelimiter: "COMMA", lineEnding: "LF" }),
   });
   return ((await res.json()) as { id: string }).id;
 }

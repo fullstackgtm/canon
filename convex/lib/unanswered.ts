@@ -1,6 +1,6 @@
 /**
  * The buyers who never answered (docs/gmail-sending.md, "No reply"): a member's latest email to each person, sent by
- * hand from Canon or recorded as sent from their own mail program. One `unansweredEmails` row per member and person
+ * hand from Canon, recorded as sent from their own mail program, or logged by their CRM. One `unansweredEmails` row per member and person
  * says which email, when Home may bring it up, and whether the member is done with them.
  *
  * Whether it is still unanswered is never stored: it is read from the person's log each time (readSilence), so a reply,
@@ -11,11 +11,11 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { currentContact } from "../dealCommittee";
 import { emailReceivedKey } from "./conversations/intake";
 import { answerSubject } from "./email/replies";
-import { readSilence, SILENT_DAYS, type Silence } from "./email/silence";
+import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
 
 const DAY = 86_400_000;
 /** Home stops bringing up an email this long after it first could. */
-const LISTED_DAYS = 30;
+export const LISTED_DAYS = 30;
 /** People one member's Home considers, and rows read to find them. */
 const PEOPLE_READ = 40;
 const ROWS_READ = 100;
@@ -27,12 +27,16 @@ const SAID_READ = 30;
 const rowOf = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string) => ctx.db.query("unansweredEmails")
   .withIndex("by_orgId_and_userId_and_contactId", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("contactId", contactId)).first();
 
-/** The member emailed this person: from now on it is this email that waits for an answer. `key` is its line on their timeline. */
-export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizations">; userId: Id<"users">; contactId: string; key: string; at: number }): Promise<void> {
+/**
+ * The member emailed this person: from now on it is this email that waits for an answer. `key` is its line on their
+ * timeline. `copy`: a CRM's record of it, which can be of an email the member already sent from Canon, put off or was
+ * done with, so it never replaces one from about the same time.
+ */
+export async function awaitAnswer(ctx: MutationCtx, sent: { orgId: Id<"organizations">; userId: Id<"users">; contactId: string; key: string; at: number; copy?: true }): Promise<void> {
   const held = await rowOf(ctx, sent.orgId, sent.userId, sent.contactId);
   const fresh = { key: sent.key, at: sent.at, showAt: sent.at + SILENT_DAYS * DAY, state: "waiting" as const };
   // Two sends can finish out of order: the later one waits.
-  if (held && held.at > sent.at) return;
+  if (held && held.at > sent.at - (sent.copy ? SAME_EMAIL_MS : 0)) return;
   if (held) await ctx.db.patch(held._id, fresh);
   else await ctx.db.insert("unansweredEmails", { orgId: sent.orgId, userId: sent.userId, contactId: sent.contactId, ...fresh });
 }
@@ -54,8 +58,11 @@ export type SentEmail = { row: Doc<"unansweredEmails">; contactId: string; to: s
 export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Promise<SentEmail | null> {
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
-  if (line?.body.type !== "email" || line.body.event.kind !== "sent") return null;
-  const { to, subject, body, own } = line.body.event;
+  const event = line?.body.type === "email" ? line.body.event : null;
+  if (event?.kind !== "sent" && !(event?.kind === "logged" && event.direction === "outbound")) return null;
+  const { to, subject, body } = event;
+  // One a CRM logged went out of the member's own mail program too.
+  const own = event.kind === "logged" || event.own === true;
   const contactId = await currentContact(ctx, row.orgId, row.contactId) ?? row.contactId;
   // What was logged on a person before a merge stays under their old id.
   const ids = [...new Set([contactId, row.contactId])];
@@ -66,7 +73,7 @@ export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">): Pr
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("body.key", emailReceivedKey("")).lt("body.key", emailReceivedKey("\uffff"))).take(SAID_READ),
   ]));
   const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body }));
-  return { row, contactId, to, subject, body, own: own === true, silence: readSilence(log, { key: row.key, at: row.at, subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
+  return { row, contactId, to, subject, body, own, silence: readSilence(log, { key: row.key, at: row.at, subject, userId: row.userId }, told.flat().flatMap(({ reply }) => (reply?.class ? [{ at: reply.receivedAt, class: reply.class }] : []))) };
 }
 
 /** Whether a sequence, a LinkedIn cadence or a deal's plan writes to them next. */

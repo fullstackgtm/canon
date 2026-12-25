@@ -25,7 +25,30 @@ export function createDriver() {
         return runs.some((r) => r.trigger !== "scheduled") && runs.every((r) => r.status !== "in_progress") && runs;
       }, timeoutMs),
 
+    /** Wait for the calls, meetings, notes, emails, tasks and deal people each sync brings after it, read from the CRM since `since`. */
+    historyIn: (provider: "hubspot" | "salesforce", since: number) =>
+      eventually(`${provider} history to come in`, async () => {
+        const history = await client.query(api.crmHistory.status, { provider });
+        return history?.state === "done" && !history.refreshing && (history.asOf ?? 0) >= since && history;
+      }, 180_000),
+
     crm: {
+      async timeline(object: "account" | "contact" | "deal", id: string) {
+        const { activities } = await client.action(api.activityTargets.forRecord, { object, id });
+        return activities as Array<{ id: string; kind: string; [k: string]: unknown }>;
+      },
+      /** The emails on a person's timeline. */
+      async emails(contactId: string) {
+        const { log } = await client.action(api.observations.forContactScoped, { contactId });
+        return (log as Array<{ occurredAt?: number; body: { type: string; event: { direction?: string; subject?: string } } }>).flatMap(({ occurredAt, body }) =>
+          (body.type === "email" ? [{ at: occurredAt, direction: body.event.direction, subject: body.event.subject }] : []));
+      },
+      /** An opportunity by name, with its people's names. */
+      async dealWithPeople(name: string) {
+        const { rows } = await client.action(api.objects.list, { object: "deal", filter: [{ field: "name", op: "eq", value: name }] }) as { rows: Array<{ id: string }> };
+        const people = rows[0] && await client.action(api.dealCommittee.forDeal, { streamId: rows[0].id }) as { members: Array<{ fullName?: string; name?: string; contactId: string }> } | null;
+        return rows[0] && { id: rows[0].id, people: people?.members.map((m) => m.contactId) ?? [] };
+      },
       async upsertAccount(record: { name: string; domain: string; industry?: string; employees?: number; status?: string }, idempotencyKey: string) {
         return client.action(api.records.upsert, {
           object: "account",

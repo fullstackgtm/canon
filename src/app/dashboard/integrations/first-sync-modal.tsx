@@ -3,11 +3,12 @@
 import { useState } from "react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
+import { CrmHistory } from "@/components/crm/crm-history";
 import { ProgressChip, StageTimeline } from "@/components/dashboard";
 import { CRM_SYNC_STAGES } from "../../../../engine/src/progress";
 import { cn } from "@/lib/utils";
 import { chipProgress, SyncObjectBars } from "./sync-object-bars";
-import { ImportNote, SyncResult } from "./sync-result";
+import { SyncResult } from "./sync-result";
 
 /** After the first OAuth connect of a CRM: live progress, then how many fixes Canon found. Shown once per run. */
 export function FirstSyncModal() {
@@ -66,7 +67,7 @@ export function FirstSyncModal() {
           <>
             {failed && <p className="mt-3 text-sm text-muted-foreground">The connection is saved. Sync now is in the sync settings.</p>}
             <SyncResult run={run} provider={candidateProvider} className="mt-3" />
-            {!failed && <ImportNote provider={candidateProvider} className="mt-2" />}
+            {!failed && <CrmHistory provider={candidateProvider} className="mt-3" />}
           </>
         )}
         {!failed && <div className="mt-6 rounded-xl border border-border bg-background/60 p-4">
@@ -100,11 +101,11 @@ export function FirstSyncModal() {
           <button
             onClick={() => {
               if (!syncing) dismiss();
-              window.location.href = failed || syncing ? `/dashboard/integrations/${run.provider}` : "/dashboard/accounts";
+              window.location.href = failed || syncing ? `/dashboard/integrations/${run.provider}` : "/dashboard/home";
             }}
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
           >
-            {failed ? "Open sync settings" : syncing ? "View sync progress" : "Explore accounts"}
+            {failed ? "Open sync settings" : syncing ? "View sync progress" : "See who to call first"}
           </button>
         </div>
       </div>

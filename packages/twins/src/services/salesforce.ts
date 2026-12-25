@@ -206,13 +206,14 @@ export class SalesforceTwin {
   }
 
   state() {
-    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], opportunities: [], users: [], writeCount: 0 };
+    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], opportunities: [], tasks: [], users: [], writeCount: 0 };
     return {
       started: true,
       domain: this.domain,
       accounts: this.sim.records("Account"),
       contacts: this.sim.records("Contact"),
       opportunities: this.sim.records("Opportunity"),
+      tasks: this.sim.records("Task"),
       users: this.sim.records("User"),
       writeCount: this.sim.writeCount(),
       cdcCount: this.sim.cdcEvents().length,

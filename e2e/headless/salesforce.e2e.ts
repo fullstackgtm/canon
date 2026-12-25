@@ -215,6 +215,69 @@ test("A first Salesforce import that fails, then brings in opportunities a rep c
   await canon.salesforce.disconnect();
 });
 
+test("Connecting Salesforce brings in who was already spoken to, once, and each sync what changed", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  // An org of its own, so that the first read is of everything.
+  const cred = { domainUrl: `https://twin-${id}.my.salesforce.com`, clientId: "twin_sf_key", clientSecret: "twin_sf_secret" };
+  await canon.twins.reset({ salesforce: { seed: 17, accounts: 2, contacts: 6, leads: 0, opportunities: 12, users: 2, domain: cred.domainUrl, clientId: cred.clientId, clientSecret: cred.clientSecret } });
+  const seeded = await canon.twins.state("salesforce");
+  const [account] = seeded.accounts as { Id: string }[];
+  const [person] = seeded.contacts as { Id: string }[];
+  await canon.twins.salesforceEdit("Account", account.Id, { Name: `History Co ${id}`, Website: `https://history-${id}.example` });
+  await canon.twins.salesforceEdit("Contact", person.Id, { FirstName: "Hana", LastName: `History${id}`, Name: `Hana History${id}`, Email: `hana@history-${id}.example`, Phone: "+14155550177", AccountId: account.Id });
+  // The first task's opportunity: the seeded org gives those people.
+  const opportunity = { Id: (seeded.tasks as { WhatId: string }[])[0]!.WhatId };
+  await canon.twins.salesforceEdit("Opportunity", opportunity.Id, { Name: `History Deal ${id}`, AccountId: account.Id });
+  const tasks = (seeded.tasks as { Id: string }[]).map((t) => t.Id);
+  assert.ok(tasks.length >= 3, "the seeded org has tasks");
+  const [planned, emailed, made] = tasks;
+  const on = { WhoId: person.Id, WhatId: opportunity.Id };
+  await canon.twins.salesforceEdit("Task", planned, { ...on, Subject: `Call Hana ${id}`, TaskSubtype: "Call", Status: "Not Started", IsClosed: false, ActivityDate: "2026-12-20" });
+  await canon.twins.salesforceEdit("Task", emailed, { ...on, Subject: `Email: Quote ${id}`, TaskSubtype: "Email", Status: "Completed", IsClosed: true, ActivityDate: "2026-11-05" });
+  await canon.twins.salesforceEdit("Task", made, { ...on, Subject: `Pricing call ${id}`, TaskSubtype: "Call", Status: "Completed", IsClosed: true, ActivityDate: "2026-11-02", CallDisposition: "Connected" });
+
+  const connectedAt = Date.now();
+  assert.equal((await canon.salesforce.connectWithCredentials(cred)).ok, true);
+  const first = await canon.historyIn("salesforce", connectedAt);
+  assert.deepEqual([first.skipped, first.keeps, first.error], [[], true, undefined]);
+  const hana = await canon.eventually("Hana", async () => (await canon.crm.findContacts(`History${id}`)).find((p) => p.fullName === `Hana History${id}`));
+  const tasksAndCalls = async () => (await canon.crm.timeline("contact", hana.id)).filter((a) => String(a.subject).endsWith(id));
+  const shown = () => canon.eventually("Hana's planned and made calls", async () => {
+    const rows = await tasksAndCalls();
+    return rows.length >= 2 && rows;
+  });
+  const before = await shown();
+  assert.deepEqual(before.map((a) => [a.kind, a.subject]).sort(), [["call", `Pricing call ${id}`], ["task", `Call Hana ${id}`]], "a call someone plans is still to do");
+  const call = await canon.client.query(api.objects.get, { streamId: before.find((a) => a.kind === "call")!.id });
+  assert.equal(new Date(call.values.callAt).toISOString().slice(0, 10), "2026-11-02");
+  const quotes = async () => (await canon.crm.emails(hana.id)).filter((e) => e.subject?.endsWith(id));
+  const quote = [{ at: Date.parse("2026-11-05T12:00:00Z"), direction: "outbound", subject: `Quote ${id}` }];
+  assert.deepEqual(await quotes(), quote, "an email Salesforce logged as a task is an email here");
+  await canon.eventually("the opportunity with its people and activities", async () => {
+    const found = await canon.crm.dealWithPeople(`History Deal ${id}`);
+    return found?.people.length && (await canon.crm.timeline("deal", found.id)).filter((a) => String(a.subject).endsWith(id)).length === 2 && found;
+  });
+
+  // The planned call is made in Salesforce. The next sync turns it into a call, once, and one more changes nothing.
+  await canon.twins.salesforceEdit("Task", planned, { Status: "Completed", IsClosed: true, CallDisposition: "Connected" });
+  let after: string[] | undefined;
+  for (const round of [1, 2]) {
+    const since = Date.now();
+    await canon.salesforce.syncAll();
+    assert.equal((await canon.historyIn("salesforce", since)).error, undefined, `sync ${round}`);
+    const rows = await canon.eventually("both calls", async () => {
+      const found = await tasksAndCalls();
+      return found.length === 2 && found.every((a) => a.kind === "call") && found;
+    });
+    after ??= rows.map((a) => a.id).sort();
+    assert.deepEqual(rows.map((a) => a.id).sort(), after, "nothing is added twice");
+    assert.deepEqual(await quotes(), quote);
+  }
+  assert.equal((await canon.twins.state("salesforce")).writeCount, 0, "nothing is written to Salesforce");
+  await canon.salesforce.disconnect();
+});
+
 test("Salesforce OAuth 2.0 + PKCE connect flow exchanges code against twin", { timeout: 90_000 }, async () => {
   const canon = createDriver();
   const id = runId();

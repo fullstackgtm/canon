@@ -6,6 +6,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { ExternalLink, History, KeyRound, Loader2, RefreshCw, Square, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { DataTable, EmptyState, LoadingRows, ProgressChip, StageTimeline } from "@/components/dashboard";
+import { CrmHistory } from "@/components/crm/crm-history";
 import { Panel } from "@/components/salesforce-sync/ui";
 import { CRM_SYNC_STAGES } from "../../../../engine/src/progress";
 import { toast } from "@/lib/toast";
@@ -13,7 +14,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { formatRelativeTime, statusMeta } from "./call-provider-card";
 import { SelectField } from "@/components/ui/select";
 import { chipProgress, OBJECT_LABEL, SyncObjectBars } from "./sync-object-bars";
-import { ImportNote, runCount, sharedDomainNote, SyncResult } from "./sync-result";
+import { runCount, sharedDomainNote, SyncResult } from "./sync-result";
 import { useIntegrationAvailable } from "@/components/integration-gate";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { safeHttpUrl } from "@/lib/safeUrl";
@@ -214,7 +215,7 @@ export function CrmSyncPanel({ provider, canDisconnect = false }: { provider: Cr
           )}
         </div>
       )}
-      <ImportNote provider={provider} className="mt-4" />
+      <CrmHistory provider={provider} className="mt-4" />
       {inFlight && (
         <div className="mt-4 border border-border/70 bg-background/40 px-3 py-2">
           <ProgressChip status={inFlight.status} progress={chipProgress(inFlight.progress, inFlight.objects, provider)} startedAt={inFlight.startedAt} />
