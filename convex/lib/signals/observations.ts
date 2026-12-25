@@ -45,7 +45,8 @@ export const linkedinEventValidator = v.union(
 export const replyClassValidator = v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"));
 
 export const emailEventValidator = v.union(
-  v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
+  // `own`: the member sent it from their own mail program and says so (convex/unanswered.ts); Canon didn't see it go, so `from` is "".
+  v.object({ kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), own: v.optional(v.literal(true)), from: v.string(), to: v.string(), subject: v.string(), body: v.string() }),
   // An email a CRM logged (a HubSpot import, CP12): which way it went, as the CRM kept it. `userId` is its owner, when one maps.
   v.object({
     kind: v.literal("logged"), provider: v.literal("hubspot"), direction: v.union(v.literal("inbound"), v.literal("outbound")),

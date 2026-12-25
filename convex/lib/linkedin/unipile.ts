@@ -35,6 +35,24 @@ export type UnipileMailboxEmail = {
   to: string; subject: string; html: string; idempotencyKey: string;
   headers: { listUnsubscribe: string; listUnsubscribePost: "List-Unsubscribe=One-Click" } | null;
 };
+/** Unipile's refusals of `reply_to`: the earlier email can't be found or continued, and nothing was sent. */
+const THREAD_LOST = new Set(["errors/parent_mail_not_found", "errors/parent_mail_invalid_provider_id", "errors/invalid_reply_subject"]);
+
+/**
+ * Post an email as a reply to `replyTo`, or as a new one when the mail service can't find that email or continue it.
+ * `attempt` sets the second try's idempotency key apart from the refused first's.
+ */
+export async function inThread<T>(replyTo: string | null, post: (replyTo: string | null, attempt: string) => Promise<T>): Promise<{ out: T; threaded: boolean }> {
+  if (replyTo) {
+    try {
+      return { out: await post(replyTo, ""), threaded: true };
+    } catch (cause) {
+      if (!(cause instanceof UnipileError && cause.status === 422 && THREAD_LOST.has(cause.type ?? ""))) throw cause;
+    }
+  }
+  return { out: await post(null, replyTo ? ":new" : ""), threaded: false };
+}
+
 const MAIL_DEFINITIVE_HTTP = new Set([400, 401, 403, 404, 429]);
 const MAIL_DEFINITIVE_422 = new Set(["errors/invalid_account", "errors/invalid_recipient", "errors/invalid_message", "errors/invalid_headers", "errors/send_as_denied", "errors/sender_rejected", "errors/recipient_rejected"]);
 
@@ -261,12 +279,14 @@ export function createUnipileClient(config: UnipileConfig) {
       }
     },
 
-    async sendEmail(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; idempotencyKey: string }): Promise<{ providerId: string | null }> {
+    /** `replyTo`: the provider's id of an email from this account to answer in its thread. The subject must be that email's, or "Re: " and that. */
+    async sendEmail(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; idempotencyKey: string; replyTo?: string | null }): Promise<{ providerId: string | null }> {
       const form = new FormData();
       form.append("account_id", accountId);
       form.append("to", JSON.stringify([{ identifier: email.to.address, ...(email.to.name ? { display_name: email.to.name } : {}) }]));
       form.append("subject", email.subject);
       form.append("body", email.html);
+      if (email.replyTo) form.append("reply_to", email.replyTo);
       const out = await call<{ provider_id?: unknown; tracking_id?: unknown }>("POST", "/emails", form, { "Idempotency-Key": email.idempotencyKey });
       return { providerId: str(out.provider_id) ?? str(out.tracking_id) };
     },
@@ -294,12 +314,13 @@ export function createUnipileClient(config: UnipileConfig) {
     },
 
     /** Save an email as a draft in the account's mailbox (Gmail drafts): nothing is sent. */
-    async createDraft(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string }): Promise<{ draftId: string | null }> {
+    async createDraft(accountId: string, email: { to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null }): Promise<{ draftId: string | null }> {
       const form = new FormData();
       form.append("account_id", accountId);
       form.append("to", JSON.stringify([{ identifier: email.to.address, ...(email.to.name ? { display_name: email.to.name } : {}) }]));
       form.append("subject", email.subject);
       form.append("body", email.html);
+      if (email.replyTo) form.append("reply_to", email.replyTo);
       const out = await call<{ draft_id?: unknown }>("POST", "/drafts", form);
       return { draftId: str(out.draft_id) };
     },

@@ -6,15 +6,15 @@ import { ArrowRight, Phone, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls, CallRow } from "../../../../convex/callList";
-import { projectedPast } from "../../../../convex/lib/objects/views";
 import { LoadingRows } from "@/components/dashboard";
 import { IntegrationGate } from "@/components/integration-gate";
-import { BuyerReplies, LEAVES, RepliesFailed, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
+import { BuyerReplies, LEAVES, LOG, ReplyRow, useReplies } from "@/components/crm/buyer-replies";
 import { LogActivity, type Save } from "@/components/crm/log-activity";
 import { tomorrow } from "@/components/crm/signals-ui";
+import { Unanswered, UnansweredRow, useUnanswered, WHO_IS_SILENT } from "@/components/crm/unanswered";
+import { readPast, WaitingFailed } from "@/components/crm/waiting-rows";
 import { PhoneLink } from "@/components/records/fields";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { waitForList } from "@/components/records/list-operations";
 import { isCurrentSave, RecordLink, useRecordsSaved } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -23,32 +23,46 @@ import { useLocalDay } from "@/components/tasks/use-local-day";
 import { formatDealAmount } from "@/lib/deal-money";
 import { localDay } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
+import { YourAccounts, type YourAccountsState } from "./your-accounts";
 
 /** Shown before "Show more". */
 const FIRST = 5;
-/** How long to wait for a save made on the page to reach the list, and how often to look. */
-const CATCH_UP_MS = 10_000;
-const CATCH_UP_POLL_MS = 1_000;
+const FIRST_SILENT = 3;
 
-const LOG = [{ kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
 const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
 
-/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the buyers who replied (convex/buyerReplies.ts). It needs no AI plan. */
-export function CallList({ deals, people }: { deals?: string; people?: string }) {
+/** Open deals, or people when there are none, in the order to call them, each with why, the number and a follow-up (convex/callList.ts), after the viewer's own accounts to start, the buyers who replied (convex/buyerReplies.ts) and the people who never answered an email (convex/unanswered.ts). It needs no AI plan. */
+export function CallList(props: { deals?: string; people?: string; accounts?: YourAccountsState }) {
+  return <WhoFirst key={useViewerSnapshot().mine.scope} {...props} />;
+}
+
+function WhoFirst({ deals, people, accounts }: { deals?: string; people?: string; accounts?: YourAccountsState }) {
   const { mine } = useViewerSnapshot();
+  const replies = useReplies();
+  const unanswered = useUnanswered();
+  // Nobody is listed twice: a reply comes before all.
+  const emails: Emails = { replies, unanswered: { ...unanswered, rows: unanswered.rows.filter((row) => !replies.rows.some((r) => r.contactId === row.contactId)) } };
   const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
   const seesDeals = reads("deal", "isClosed");
   const href = (seesDeals && deals) || people;
-  if (!href || (!seesDeals && !reads("contact", "phone"))) return <OnlyReplies key={mine.scope} />;
-  return <OpenCalls key={mine.scope} href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} />;
+  return <>
+    {accounts && <YourAccounts accounts={accounts} listed={[...replies.rows, ...emails.unanswered.rows].map((r) => r.contactId)} />}
+    {!href || (!seesDeals && !reads("contact", "phone")) ? <OnlyEmails {...emails} />
+      : <OpenCalls href={href} people={people} object={href === deals ? "deal" : "contact"} seesDeals={seesDeals} hasAccounts={Boolean(accounts?.list?.rows.length)} emails={emails} />}
+  </>;
 }
 
-/** Home for someone with no call list still says who replied. */
-function OnlyReplies() {
-  return <BuyerReplies replies={useReplies()} heading="They replied" />;
+type Emails = { replies: ReturnType<typeof useReplies>; unanswered: ReturnType<typeof useUnanswered> };
+
+/** Home for someone with no call list still says who replied and who never did. */
+function OnlyEmails({ replies, unanswered }: Emails) {
+  return <>
+    <BuyerReplies replies={replies} heading="They replied" />
+    <Unanswered unanswered={unanswered} />
+  </>;
 }
 
-function OpenCalls({ href, people, object, seesDeals }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean }) {
+function OpenCalls({ href, people, object, seesDeals, hasAccounts, emails: { replies, unanswered } }: { href: string; people?: string; object: "deal" | "contact"; seesDeals: boolean; hasAccounts: boolean; emails: Emails }) {
   const session = useViewerSession();
   const today = useLocalDay();
   const labels = useObjectLabels();
@@ -65,14 +79,8 @@ function OpenCalls({ href, people, object, seesDeals }: { href: string; people?:
   const load = useCallback(async (saved: readonly Save[] = []) => {
     const id = ++latest.current;
     const saves = waiting.current = [...waiting.current, ...saved];
-    await session.run(async (client): Promise<Calls | null> => {
-      const started = Date.now();
-      for (;;) {
-        const next = await client.action(api.callList.forHome, { today });
-        if (!next || !saves.length || id !== latest.current || projectedPast(next.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return next;
-        await waitForList(client, CATCH_UP_POLL_MS);
-      }
-    }, (next) => { if (id === latest.current) { waiting.current = []; setList(next); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
+    await session.run((client) => readPast<Calls | null>(client, saves, () => client.action(api.callList.forHome, { today }), () => id === latest.current),
+      (next) => { if (id === latest.current) { waiting.current = []; setList(next); setFailed(false); } }, () => { if (id === latest.current) setFailed(true); });
   }, [session, today]);
   useEffect(() => { void load(); }, [load]);
   // A call logged or a follow-up saved here.
@@ -84,15 +92,20 @@ function OpenCalls({ href, people, object, seesDeals }: { href: string; people?:
     return () => window.removeEventListener(TASKS_CHANGED, onTask);
   }, [session, load]);
 
-  const replies = useReplies();
-  if (!description?.readable || list === null) return <BuyerReplies replies={replies} heading="They replied" />;
+  if (!description?.readable || list === null) return <OnlyEmails replies={replies} unanswered={unanswered} />;
+  // A follow-up on a listed deal comes before writing again.
+  const silent = unanswered.rows.filter((row) => !list?.rows.some((r) => r.task?.dueDate && r.person?.id === row.contactId));
+  // With nobody to call, their own accounts above are the next step, not adding records.
+  if (hasAccounts && list && !list.rows.length && !replies.rows.length && !replies.failed && !silent.length && !unanswered.failed && !failed) return null;
   const plural = description.pluralLabel.toLowerCase();
   const showsPeople = list?.of === "people" && object === "deal" && !!people;
   const stages = description.fields.find((f) => f.apiName === "stage");
   const stageOf = (value: string) => (stages && "options" in stages ? stages.options.find((o) => o.value === value)?.label : undefined) ?? value;
-  // Someone who replied is listed once, by their reply.
-  const calls = list?.rows.filter((row) => !replies.rows.some((r) => r.contactId === row.person?.id)) ?? [];
+  const calls = list?.rows.filter((row) => ![...replies.rows, ...silent].some((r) => r.contactId === row.person?.id)) ?? [];
   const shown = calls.slice(0, all ? undefined : FIRST);
+  const shownSilent = silent.slice(0, all ? undefined : FIRST_SILENT);
+  const more = calls.length - shown.length + silent.length - shownSilent.length;
+  const before = replies.rows.length + shownSilent.length;
   return (
     <section aria-label="Who to call first" className="min-w-0">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
@@ -107,26 +120,29 @@ function OpenCalls({ href, people, object, seesDeals }: { href: string; people?:
           <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
         </div>
       )}
-      <RepliesFailed replies={replies} />
-      {(replies.rows.length > 0 || calls.length > 0) && (
+      <WaitingFailed waiting={replies} what="who replied" />
+      <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
+      {(before > 0 || calls.length > 0) && (
         <>
           <p className="mb-2 text-xs text-muted-foreground">
             {replies.rows.length > 0 && `Buyers who replied come first, and stay ${LEAVES}. `}
+            {silent.length > 0 && `${replies.rows.length ? "Then come" : "First come"} ${WHO_IS_SILENT}. `}
             {list && calls.length > 0 && <>
               {list.of === "people" ? `${seesDeals && object === "deal" ? list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so these are people with one.` : `No open ${plural}, so these are people with a phone number.` : "People with a phone number."} Follow-ups due come first, then people nobody has called or written to yet, then the longest since anyone did.`
-                : `${replies.rows.length ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${replies.rows.length ? "" : " come first"}, then the largest amount for its stage. Ones with no number to call come after.`}
+                : `${before ? "Then follow-ups" : "Follow-ups"} due and notes that ask for a call${before ? "" : " come first"}, then the largest amount for its stage. Ones with no number to call come after.`}
               {list.whose === "everyone" && ` These are everyone’s you can see.`}
               {list.partial && ` Ranked from ${list.ranked} of them.`}
             </>}
           </p>
           <ol className="divide-y divide-border border border-border">
             {replies.rows.map((row, i) => <ReplyRow key={row.contactId} row={row} place={i + 1} reload={replies.reload} />)}
-            {shown.map((row, i) => <Row key={row.id} row={row} place={replies.rows.length + i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
+            {shownSilent.map((row, i) => <UnansweredRow key={row.id} row={row} place={replies.rows.length + i + 1} />)}
+            {shown.map((row, i) => <Row key={row.id} row={row} place={before + i + 1} today={today} stage={row.stage && stageOf(row.stage)} />)}
           </ol>
-          {calls.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {calls.length - shown.length} more</button>}
+          {more > 0 && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {more} more</button>}
         </>
       )}
-      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !replies.rows.length && (
+      {!list ? failed ? null : <LoadingRows count={3} /> : !list.rows.length && !before && (
         <p className="border border-border p-4 text-sm text-muted-foreground">{object === "deal" ? `No open ${plural}, and no one of yours with a phone number. Add or import ${plural} or people to see who to call.` : "No one of yours has a phone number yet. Add or import people with one to see who to call."} <Link className="underline" href={href}>Go to {plural}</Link></p>
       )}
     </section>

@@ -20,7 +20,7 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
-import { ANY, type JobDecl, type ModuleManifest } from "../../../modules/kernel/manifest.ts";
+import { ANY, type FeedDecl, type JobDecl, type ModuleManifest, type ScheduleDecl } from "../../../modules/kernel/manifest.ts";
 import type { FeedItem } from "../../../modules/kernel/calls.ts";
 import { jobKeyProblem } from "../../../modules/kernel/calls.ts";
 import { projectedCollections } from "../../../modules/kernel/reports.ts";
@@ -89,14 +89,32 @@ export function sortText(value: unknown, fallback: string): string {
   return `~${fallback}`;
 }
 
+/** The modules one transaction starts no further run for: it scheduled one, or a live run covers it (leaveToRun). */
 const runners = new WeakMap<object, Set<string>>();
-/** Start a run for the module after this transaction, once per transaction. The one-minute sweep covers a lost one. */
-export async function wakeJobs(ctx: MutationCtx, orgId: Org, moduleId: string) {
+const awakeIn = (ctx: MutationCtx) => {
   const seen = runners.get(ctx) ?? new Set<string>();
   runners.set(ctx, seen);
+  return seen;
+};
+/** Start a run for the module after this transaction, once per transaction. The one-minute sweep covers a lost one. */
+export async function wakeJobs(ctx: MutationCtx, orgId: Org, moduleId: string) {
+  const seen = awakeIn(ctx);
   if (seen.has(`${orgId}:${moduleId}`)) return;
   seen.add(`${orgId}:${moduleId}`);
   await ctx.scheduler.runAfter(0, internal.moduleJobs.run, { orgId, moduleId });
+}
+
+/**
+ * For the mutations a run makes: while the module's run slot is held (or the runner is paused), the keys this
+ * transaction dirties start no run. One was scheduled per applied key, and each found the slot held and ended: 1,649
+ * runs in 26 s for ten jobs' work on dev (Dec 2026). No key is missed: a run leases again until it finds nothing, and
+ * frees the slot in the transaction that found nothing, so a key dirtied under a held slot is seen before the slot is
+ * free. Under a lapsed slot the keys wake a run as any write does. Writes from outside a run don't call this: each
+ * would then read the row that every lease writes, and retry behind it.
+ */
+export async function leaveToRun(ctx: MutationCtx, orgId: Org, moduleId: string) {
+  const row = await slotRow(ctx.db, orgId, moduleId), now = Date.now();
+  if (row && (row.seq > now || pausedBy(row, now))) awakeIn(ctx).add(`${orgId}:${moduleId}`);
 }
 
 /**
@@ -481,8 +499,8 @@ export async function hasFeeds(db: Db, orgId: Org): Promise<boolean> {
 }
 
 /**
- * One run per module at a time, and a ceiling on what its leases read. Every dirty and every sweep schedules a run,
- * and each lease reads up to LEASE_SCAN rows whatever it hands out, so a bulk sync once started hundreds of runs that
+ * One run per module at a time, and a ceiling on what its leases read. Every dirty from outside a run and every sweep schedules
+ * one, and each lease reads up to LEASE_SCAN rows whatever it hands out, so a bulk sync once started hundreds of runs that
  * read the same waiting rows over and over: 1.5 TB of database reads on dev in a day (Nov 2026). The slot row
  * (`#jobs:run`, shard 0) holds the running run's token in `cursor` until `seq`; `at` starts the hour that
  * `throughSeq` counts lease reads in, and `error` says why the runner is paused when it is over budget.
@@ -546,7 +564,7 @@ async function stamp(ctx: MutationCtx, orgId: Org, moduleId: string, name: strin
 }
 
 /** Registration and the original period stamp commit together; a pending slot is never replaced. */
-export async function dueSchedules(ctx: MutationCtx, orgId: Org, moduleId: string, m: ModuleManifest, now: number): Promise<string[]> {
+export async function dueSchedules(ctx: MutationCtx, orgId: Org, moduleId: string, m: { schedules?: Record<string, Pick<ScheduleDecl, "everyMinutes" | "dailyAt">> }, now: number): Promise<string[]> {
   const out: string[] = [];
   for (const [name, sc] of Object.entries(m.schedules ?? {})) {
     const row = await ctx.db.query("moduleCursors").withIndex("by_orgId_moduleId_watch_shard", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("watch", SCHEDULE(name)).eq("shard", 0)).unique();
@@ -728,7 +746,7 @@ async function ensureConnectorCursors(ctx: MutationCtx, orgId: Org, moduleId: st
 }
 
 export type ConnectorFeedStatus = { name: string; behind: number; backfill: boolean; error: string | null };
-export async function connectorFeedStatus(db: Db, orgId: Org, moduleId: string, m: ModuleManifest): Promise<ConnectorFeedStatus[]> {
+export async function connectorFeedStatus(db: Db, orgId: Org, moduleId: string, m: { feeds?: Record<string, Pick<FeedDecl, "feed">> }): Promise<ConnectorFeedStatus[]> {
   const out: ConnectorFeedStatus[] = [];
   for (const [name, f] of Object.entries(m.feeds ?? {})) {
     const row = await feedCursor(db, orgId, moduleId, FEED(name));

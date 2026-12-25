@@ -21,6 +21,7 @@ import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { answerReplies, tellReply } from "./lib/buyerReplies";
+import { addressFailed, awaitAnswer, threadOf } from "./lib/unanswered";
 import { replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
@@ -157,8 +158,9 @@ export const claimSend = internalMutation({
     contactId: v.string(),
     to: v.string(),
     subject: v.string(),
+    after: v.optional(v.id("emailSends")),
   },
-  handler: async (ctx, args): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> }> => {
+  handler: async (ctx, args): Promise<{ sendId: Id<"emailSends">; account: Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">; replyTo: string | null }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
@@ -177,20 +179,20 @@ export const claimSend = internalMutation({
       ...(agent && { via: agent.via }),
       orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now,
     });
-    return { sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address } };
+    return { sendId, account: { unipileAccountId: account.unipileAccountId, address: account.address }, replyTo: await threadOf(ctx, args) };
   },
 });
 
 /** One of the caller's own linked inboxes that can take a draft: the same ownership and status rules as a send, no daily cap. */
 export const draftAccount = internalQuery({
-  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts") },
-  handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address">> => {
+  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")) },
+  handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> & { replyTo: string | null }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't take drafts right now. Link it again on the Integrations page.`);
-    return { unipileAccountId: account.unipileAccountId, address: account.address };
+    return { unipileAccountId: account.unipileAccountId, address: account.address, replyTo: await threadOf(ctx, args) };
   },
 });
 
@@ -213,12 +215,14 @@ export const finishSend = internalMutation({
     await ctx.db.patch(send._id, { state: "sent", ...(args.providerId ? { providerId: args.providerId } : {}) });
     await markOnboardingStep(ctx, send.orgId, "send_email");
     await answerReplies(ctx, send);
+    const key = `email:${send._id}`;
+    await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
     const account = await ctx.db.get(send.accountId);
     await appendObservations(ctx, send.orgId, { object: "contact", contactId: send.contactId }, { kind: "user", ref: send.userId }, [{
       observedAt: Date.now(),
       body: {
         type: "email",
-        key: `email:${send._id}`,
+        key,
         event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body },
       },
     }]);
@@ -258,6 +262,7 @@ export const logReceived = internalMutation({
     const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     if (!(await logged(emailMessageKey(args.messageId)))) {
+      if (args.hardBounce) await addressFailed(ctx, orgId, userId, contactId);
       await appendObservations(ctx, orgId, { object: "contact", contactId }, { kind: "pipeline", ref: "email" }, [
         { observedAt: Date.now(), occurredAt, body: { type: "email", key, event: { kind: "received", userId, from, to, subject, body: "", ...detail } } },
         ...(args.class === "interested" ? [{ observedAt: Date.now(), occurredAt, body: { type: "hot_lead" as const, key: `gmail:${args.messageId}`, provider: "gmail" as const, userId, reply: "" } }] : []),

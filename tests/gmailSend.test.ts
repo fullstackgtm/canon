@@ -3,7 +3,7 @@ import test from "node:test";
 import { bodyHtml, composeProblem } from "../convex/lib/email/compose.ts";
 import { signEmailState, verifyEmailState } from "../convex/lib/email/state.ts";
 import { signState } from "../convex/lib/linkedin/state.ts";
-import { createUnipileClient, mailAccountOf } from "../convex/lib/linkedin/unipile.ts";
+import { createUnipileClient, inThread, mailAccountOf } from "../convex/lib/linkedin/unipile.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 test("only a Google or Microsoft account with a readable address is a mail account", () => {
@@ -33,6 +33,25 @@ test("a send posts one multipart email with the idempotency key and returns Gmai
   assert.equal(seen!.headers["Idempotency-Key"], "send-1");
   assert.equal(seen!.form.get("account_id"), "acc");
   assert.deepEqual(JSON.parse(String(seen!.form.get("to"))), [{ identifier: "sam@atlas.example", display_name: "Sam" }]);
+});
+
+test("a second email joins the first one's thread, and goes out once as a new email only when that thread is lost", async () => {
+  const sends = async (refusal: string | null) => {
+    const seen: Array<[string | null, string]> = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const replyTo = (init.body as FormData).get("reply_to") as string | null;
+      seen.push([replyTo, (init.headers as Record<string, string>)["Idempotency-Key"]]);
+      return replyTo && refusal ? Response.json({ type: refusal, status: 422 }, { status: 422 }) : Response.json({ provider_id: "p2" }, { status: 201 });
+    }) as typeof fetch;
+    const client = createUnipileClient({ apiKey: "k", dsn: "api1.unipile.com:13111", fetchImpl });
+    const out = await inThread("p1", (replyTo, attempt) => client.sendEmail("acc", { to: { address: "sam@atlas.example" }, subject: "Re: Hi", html: "<p>Hello</p>", idempotencyKey: `s${attempt}`, replyTo }))
+      .then((r) => r.threaded, () => "refused");
+    return [out, seen];
+  };
+  assert.deepEqual(await sends(null), [true, [["p1", "s"]]]);
+  assert.deepEqual(await sends("errors/parent_mail_not_found"), [false, [["p1", "s"], [null, "s:new"]]]);
+  // Any other refusal may be about the email itself: never a second try.
+  assert.deepEqual(await sends("errors/invalid_recipient"), ["refused", [["p1", "s"]]]);
 });
 
 test("a draft posts the same email to the mailbox's drafts and sends nothing", async () => {

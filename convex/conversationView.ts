@@ -9,7 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor, sightJudge } from "./permissions";
-import { callerClient, requireCaller } from "./records";
+import { admitCaller, callerClient, callerOf, requireCaller, type ActionCaller } from "./records";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { peopleOfCompany, rowsById } from "./associations";
 import { entityInfo, factJudge } from "./canonGate";
@@ -80,6 +80,16 @@ async function peopleOf(ctx: Parameters<typeof callerClient>[0], caller: Awaited
   return [...rows.values()].map((r) => ({ id: r.id, name: r.title || r.id }));
 }
 
+/** The caller, and whether their workspace has any conversation on a person: with none, no record has one to list. */
+export const start = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<{ caller: ActionCaller | null; any: boolean }> => {
+    const caller = await callerOf(ctx);
+    const orgId = caller?.orgId as Id<"organizations">;
+    return { caller, any: caller !== null && (await ctx.db.query("conversationContacts").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", orgId)).first()) !== null };
+  },
+});
+
 /**
  * A contact's, company's (its people's) or deal's (the people on it) email and LinkedIn conversations, newest
  * first. The record page merges in its calls and meetings (lib/conversations/view.ts conversationRows).
@@ -87,7 +97,9 @@ async function peopleOf(ctx: Parameters<typeof callerClient>[0], caller: Awaited
 export const forRecord = action({
   args: { object: v.union(v.literal("contact"), v.literal("account"), v.literal("deal")), id: v.string() },
   handler: async (ctx, args): Promise<Array<ConversationSummary & { ownerName: string }>> => {
-    const caller = await requireCaller(ctx, { read: true });
+    const { caller: signedIn, any } = await ctx.runQuery(internal.conversationView.start, {});
+    const caller = admitCaller(signedIn, { read: true });
+    if (!any) return [];
     const people = await peopleOf(ctx, caller, args.object, args.id);
     if (!people.length) return [];
     return ctx.runQuery(internal.conversationView.listFor, { people, admitted: people.map((p) => p.id) });

@@ -12,7 +12,7 @@ import type { PageSection } from "./kernel.ts";
 export const PAGE_OBJECTS = ["deal", "account", "contact"] as const;
 export type PageObject = (typeof PAGE_OBJECTS)[number];
 export const LIST_FILTERS = {
-  accounts: { segment: "Segment", icp: "ICP", status: "Status", minFit: "Min fit", sort: "Sort" },
+  accounts: { segment: "Segment", icp: "ICP", status: "Status", owner: "Owner", minFit: "Min fit", sort: "Sort" },
   contacts: { sort: "Sort", field: "Column" },
   deals: { status: "Status", owner: "Owner", type: "Type", pipeline: "Pipeline", stage: "Stage", group: "Group", closeDate: "Close date" },
 } as const;

@@ -1,0 +1,64 @@
+/**
+ * Whether an email a member sent by hand is still unanswered, from what the person's log says since
+ * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
+ */
+import { touchesFromLog } from "../plays/model.ts";
+import type { ReplyClass } from "./replies.ts";
+import type { Observation } from "../signals/observations.ts";
+
+/** Days without a reply before Home brings a person up, and how long putting them off lasts. */
+export const SILENT_DAYS = 3;
+/** The same email, logged again by a CRM or an inbox Canon reads, is dated about when it was sent. */
+const SAME_EMAIL_MS = 3_600_000;
+
+/** Mail is dated by its sender's clock, often to the whole second, so an answer can be dated just before the email. */
+const CLOCK_SLACK_MS = 60_000;
+
+/** `at` is when it happened, `loggedAt` when Canon wrote it down. */
+export type Logged = { at: number; loggedAt: number; body: Observation };
+export type Silence = {
+  /** They wrote back since the email. An out-of-office is not an answer. */
+  answered: boolean;
+  /** Someone wrote to them since, or they reached out in another way. */
+  touched: boolean;
+  /** Their last reply Canon could read asked not to be written to, or not now. */
+  refused: boolean;
+  /** The address the email went to failed. */
+  failed: boolean;
+  /** The day (YYYY-MM-DD) their auto-reply says they are back. */
+  backOn: string | null;
+};
+
+/**
+ * What a person's log says about one email to them. `told` is the class of each reply a teammate or the member was told
+ * of, which the log lacks when conversation intake logged that reply first. Pure.
+ */
+export function readSilence(log: readonly Logged[], email: { key: string; at: number; subject: string; userId: string }, told: ReadonlyArray<{ at: number; class: ReplyClass }> = []): Silence {
+  const out: Silence = { answered: false, touched: false, refused: false, failed: false, backOn: null };
+  const said = [...told];
+  // A colleague's inbox holds only their own email.
+  const same = (event: Extract<Observation, { type: "email" }>["event"] | null, at: number) => event !== null && event.kind !== "sent" &&
+    !(event.kind === "message" && event.userId !== email.userId) && event.subject === email.subject && at - email.at < SAME_EMAIL_MS;
+  for (const { at, loggedAt, body } of log) {
+    const event = body.type === "email" ? body.event : null;
+    if (event?.kind === "received") {
+      const since = loggedAt >= email.at && at >= email.at - CLOCK_SLACK_MS;
+      const kind = event.reply ?? "reply";
+      if (kind === "reply") {
+        if (event.class) said.push({ at, class: event.class });
+        if (since) out.answered = true;
+      } else if (since && kind === "bounce" && event.hardBounce) out.failed = true;
+      else if (since && kind === "auto_reply" && event.returnOn && event.returnOn > (out.backOn ?? "")) out.backOn = event.returnOn;
+      continue;
+    }
+    if (at < email.at || body.key === email.key) continue;
+    for (const touch of touchesFromLog(null, [{ observedAt: at, body }])) {
+      if (touch.direction === "in") out.answered = true;
+      else if (!same(event, at)) out.touched = true;
+    }
+  }
+  const latest = said.reduce<(typeof said)[number] | null>((a, b) => (a && a.at >= b.at ? a : b), null);
+  // An unsubscribe holds whatever they said after it.
+  out.refused = said.some((s) => s.class === "unsubscribe") || (latest !== null && latest.class !== "interested");
+  return out;
+}

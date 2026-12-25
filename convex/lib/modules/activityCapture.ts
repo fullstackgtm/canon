@@ -8,6 +8,7 @@ import { coreOf } from "../../../modules/kernel/schema.ts";
 import type { ActivityDecl, ModuleManifest } from "../../../modules/kernel/manifest.ts";
 import { holdsWrites } from "../../../modules/kernel/upgrade.ts";
 import { isEnabled, manifestOf } from "./packages";
+import { dropWakePlan } from "./wakes";
 
 export const ACTIVITY_PART_BYTES = 65_536;
 type Pkg = Doc<"modulePackages">;
@@ -167,7 +168,9 @@ async function openSource(ctx: MutationCtx, source: ModuleSourceState, member?: 
   return out;
 }
 export async function capturePackageState<T>(ctx: MutationCtx, source: ModuleSourceState, write: () => Promise<T>): Promise<T> {
-  return writeModuleState(ctx, source, { kind: "metadata" }, write);
+  const result = await writeModuleState(ctx, source, { kind: "metadata" }, write);
+  await dropWakePlan(ctx, source.pkg);
+  return result;
 }
 async function rootBefore(ctx: MutationCtx, source: Source, collection: string, key: string) {
   const s = session(ctx), pkg = source.source.pkg;
@@ -352,6 +355,8 @@ export async function capturePendingActivityDescriptor<T>(ctx: MutationCtx, pkg:
   return capturePackageState(ctx, state.source, write);
 }
 
-export function captureInstalledPackage<T>(ctx: MutationCtx, write: () => Promise<T>) {
-  return writeModuleState(ctx, null, { kind: "install" }, write);
+export async function captureInstalledPackage(ctx: MutationCtx, write: () => Promise<Id<"modulePackages">>) {
+  const id = await writeModuleState(ctx, null, { kind: "install" }, write);
+  await dropWakePlan(ctx, (await ctx.db.get(id))!);
+  return id;
 }

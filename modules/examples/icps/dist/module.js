@@ -1691,9 +1691,9 @@ function researchTree(spec) {
 }
 
 var IcpEvidenceError = class extends Error {
-  constructor(verified, rejected) {
+  constructor(matched, rejected) {
     super("icp derive: model returned fewer than two website-verifiable evidence quotes.");
-    this.verified = verified;
+    this.matched = matched;
     this.rejected = rejected;
   }
 };
@@ -1727,6 +1727,14 @@ function normalizeTriggerHypotheses(value) {
     }];
   }).slice(0, 5);
 }
+var quotesOf = (raw) => {
+  const rows = raw && typeof raw === "object" && "evidence" in raw ? raw.evidence : null;
+  return (Array.isArray(rows) ? rows : []).flatMap((row) => {
+    if (!row || typeof row !== "object" || !("quote" in row) || typeof row.quote !== "string") return [];
+    const quote = row.quote.replace(/\s+/g, " ").trim();
+    return quote ? [{ ...row, quote }] : [];
+  });
+};
 function normalizeWebsiteIcpModelResult(args) {
   const { raw } = args;
   const companyName = typeof raw.companyName === "string" ? raw.companyName.trim().slice(0, 100) : args.domain;
@@ -1750,22 +1758,22 @@ function normalizeWebsiteIcpModelResult(args) {
     scoring: { threshold: 0.6 }
   }));
   const evidence = [];
-  const rejected = [];
+  const matched = [], rejected = [];
   const haystacks = args.sources.map((source) => ({ ...source, text: normalized(source.text) }));
-  for (const item of Array.isArray(raw.evidence) ? raw.evidence : []) {
-    if (!item || typeof item !== "object") continue;
-    const row = item;
-    const quote = typeof row.quote === "string" ? row.quote.replace(/\s+/g, " ").trim() : "";
-    if (!quote) continue;
+  for (const row of quotesOf(raw)) {
+    const { quote } = row;
     const needle = normalized(quote);
     const found = quote.length >= 12 ? [...haystacks].sort((a, b) => Number(b.id === row.source) - Number(a.id === row.source)).find((source) => source.text.includes(needle)) : void 0;
     if (!found) {
-      rejected.push(quote);
+      rejected.push(row);
       continue;
     }
-    evidence.push({ label: typeof row.label === "string" ? row.label.slice(0, 80) : "Website evidence", excerpt: quote.slice(0, 320), sourceUrl: found.url });
+    const excerpt = quote.slice(0, 320), shown = normalized(excerpt);
+    if (evidence.some((kept) => normalized(kept.excerpt).includes(shown) || shown.includes(normalized(kept.excerpt)))) continue;
+    matched.push(row);
+    evidence.push({ label: typeof row.label === "string" ? row.label.slice(0, 80) : "Website evidence", excerpt, sourceUrl: found.url });
   }
-  if (evidence.length < 2) throw new IcpEvidenceError(evidence.length, rejected);
+  if (evidence.length < 2) throw new IcpEvidenceError(matched, rejected);
   const confidence = typeof raw.confidence === "number" ? Math.max(0, Math.min(1, raw.confidence)) : 0.5;
   return {
     company: { name: companyName, domain: args.domain, summary: typeof raw.summary === "string" ? raw.summary.slice(0, 400) : "" },

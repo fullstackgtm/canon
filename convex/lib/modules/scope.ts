@@ -315,6 +315,8 @@ export type ModuleScope = {
   failingRows(collection: string, docs: readonly ModuleDoc[], when: Predicate): Promise<Array<{ key: string; title: string }>>;
   /** The docs a timed transition is due on now (Canon only), at most `max`. */
   timedDue(now: number, max: number): Promise<Array<{ machine: string; name: string; key: string; version: number }>>;
+  /** Where each timed transition's due docs sit, for a check that needs no manifest (anyTimedDue). */
+  timedAt(): Array<TimedAt & { machine: string; name: string }>;
   /** Mark a job key stale (Canon's own: a watch's keys), at the sort value its job's `orderBy` reads. */
   dirty(job: string, key: string): Promise<void>;
   /** A list view's docs for a page, at most `limit`, and whether that is all of them; with each row's joins and counts. */
@@ -607,6 +609,19 @@ export const readsOnly = (call: Pick<CallDecl, "writes" | "canon">) => !call.can
 
 /** Whether an upgrade's cutover is swapping migrated docs in: nothing reads or writes the module for those seconds. */
 export const cuttingOver = (pkg: Pick<Doc<"modulePackages">, "pending">) => pkg.pending?.phase === "cutover" && !pkg.pending.error;
+/** Where a timed transition's due docs sit: its index's slot on state and time, whether the time is in ms, and the states it leaves. */
+export type TimedAt = { collection: string; slot: number; ms: boolean; from: string[] };
+/** The docs in state `from` whose time is now or past, at most `max`. The lower bound leaves out docs without one. */
+function timedRows(db: QueryCtx["db"], orgId: Id<"organizations">, moduleId: string, t: TimedAt, from: string, now: number, max: number): Promise<Row[]> {
+  const i = t.slot, [low, high] = t.ms ? [0, now] : ["", new Date(now).toISOString().slice(0, 10)];
+  return (db.query("moduleDocs") as unknown as Loose)
+    .withIndex(slotIndexName(i), (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", t.collection).eq(`s${i}a`, from).gte(`s${i}b`, low).lte(`s${i}b`, high)).order("asc").take(max);
+}
+/** Whether any timed transition is due: the sweep's check (convex/moduleJobs.ts), which starts the run that reads them through a scope. */
+export async function anyTimedDue(db: QueryCtx["db"], orgId: Id<"organizations">, moduleId: string, timed: readonly TimedAt[], now: number): Promise<boolean> {
+  for (const t of timed) for (const from of t.from) if ((await timedRows(db, orgId, moduleId, t, from, now, 1)).length) return true;
+  return false;
+}
 
 export async function shareDocs(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations">, moduleId: string, manifest: ModuleManifest, share: ShareDecl, rootKey: string, rootOnly = false): Promise<Record<string, ModuleDoc[]> | null> {
   const root = rememberModuleRow(ctx, await ctx.db.query("moduleDocs").withIndex("by_orgId_moduleId_collection_key", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", share.collection).eq("key", rootKey)).unique());
@@ -3119,27 +3134,27 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     return out;
   }
 
+  function timedAt() {
+    const out: Array<TimedAt & { machine: string; name: string }> = [];
+    for (const [machine, mc] of Object.entries(manifest.machines ?? {})) {
+      const c = collectionOf(mc.collection);
+      for (const [name, t] of Object.entries(mc.transitions)) {
+        if (t.at === undefined || c.setOf) continue;
+        const ix = Object.entries(c.indexes).find(([, f]) => f[0] === mc.field && f[1] === t.at);
+        if (ix) out.push({ machine, name, collection: mc.collection, slot: slotIndex(mc.collection, ix[0]), ms: c.schema.value[t.at]?.fieldType.type === "number", from: [...t.from] });
+      }
+    }
+    return out;
+  }
+
   async function timedDue(now: number, max: number) {
     if (!system) return refuse("Timed transitions run only as Canon.");
     const out: Array<{ machine: string; name: string; key: string; version: number }> = [];
     // Due again once the upgrade releases writes.
     if (migrating) return out;
-    for (const [mn, mc] of Object.entries(manifest.machines ?? {})) {
-      const c = collectionOf(mc.collection);
-      for (const [tn, t] of Object.entries(mc.transitions)) {
-        if (t.at === undefined || c.setOf) continue;
-        const ix = Object.entries(c.indexes).find(([, f]) => f[0] === mc.field && f[1] === t.at);
-        if (!ix) continue;
-        const i = slotIndex(mc.collection, ix[0]);
-        // A time in ms, or a date: due once it is now or past. The lower bound leaves out docs without one.
-        const ms = c.schema.value[t.at]?.fieldType.type === "number";
-        const [low, high] = ms ? [0, now] : ["", new Date(now).toISOString().slice(0, 10)];
-        for (const from of t.from) {
-          const rows = await docs().withIndex(slotIndexName(i), (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).eq("collection", mc.collection).eq(`s${i}a`, from).gte(`s${i}b`, low).lte(`s${i}b`, high)).order("asc").take(max - out.length);
-          for (const r of rows) out.push({ machine: mn, name: tn, key: r.key, version: r.version });
-          if (out.length >= max) return out;
-        }
-      }
+    for (const t of timedAt()) for (const from of t.from) {
+      for (const r of await timedRows(ctx.db, orgId, moduleId, t, from, now, max - out.length)) out.push({ machine: t.machine, name: t.name, key: r.key, version: r.version });
+      if (out.length >= max) return out;
     }
     return out;
   }
@@ -3568,7 +3583,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
     // Which of Canon's call records the caller reads (lib/modules/transcripts.ts): a system scope reads every one.
     callSeen: system ? async () => true : callReader(ctx, orgId, access).callSeen,
     sequenceVariables,
-    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, pick, suggest, refLabels,
+    shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,
     unadmitted: () => [...unadmitted.values()],
     dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
   };

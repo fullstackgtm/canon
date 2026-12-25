@@ -87,8 +87,8 @@ export function changeSelection(
     const sleep = (ms: number) => waitForList(client, ms);
     return runBulk<string, SaveResult>(ids, BULK_MAX, (batch) => {
       if (change.register) {
-        const { object, op, values } = change;
-        return client.action(api.records.bulkRegister, { object, op, ids: batch, batchKey, ...(values ? { values } : {}) });
+        const { object, op, values, expect, undo } = change;
+        return client.action(api.records.bulkRegister, { object, op, ids: batch, batchKey, ...(values ? { values } : {}), ...(expect ? { expect } : {}), ...(undo ? { undo } : {}) });
       }
       const { object, op, values } = change;
       return client.action(api.objects.bulkScoped, { object, op, streamIds: batch as Id<"canonEntities">[], ...(values ? { values } : {}) });

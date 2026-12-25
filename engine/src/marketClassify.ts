@@ -1,3 +1,4 @@
+import { callGate } from "./callGate.ts";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "./llm.ts";
 import {
   loadCaptureTexts,
@@ -30,6 +31,8 @@ import { MARKET_CAPTURE_STAGES, nullProgressEmitter, type ProgressEmitter } from
 
 // Bound cost and context: a vendor's pages are classified in one call.
 const MAX_DOSSIER_CHARS = 48_000;
+/** Vendors classified at once, one model call each. */
+const VENDORS_AT_ONCE = 4;
 
 const CLASSIFY_INSTRUCTIONS = `Classify this vendor's messaging intensity for EVERY claim listed.
 Rules:
@@ -117,7 +120,7 @@ export type ClassifyMarketOptions = {
   /** Storage seam: when given, captures are read through it instead of the file layout. */
   store?: MarketStore;
   now?: () => Date;
-  /** Per-vendor progress (presentation only — a throwing callback never fails the run). */
+  /** Called as each vendor starts, with how many are done (presentation only — a throwing callback never fails the run). */
   onVendor?: (done: number, total: number, vendorId: string) => void;
   /**
    * Progress emission over MARKET_CAPTURE_STAGES (the "classify" stage, items
@@ -154,19 +157,29 @@ export async function classifyMarket(
   const vendorIds = options.vendors ?? config.vendors.map((vendor) => vendor.id);
   const claimIds = config.claims.map((claim) => claim.id);
 
-  const observations: MarketObservation[] = [];
-  const retriedVendorIds: string[] = [];
+  const unknown = vendorIds.find((id) => !config.vendors.some((vendor) => vendor.id === id));
+  if (unknown !== undefined) throw new Error(`Unknown vendor "${unknown}"`);
 
-  progress.stage(MARKET_CAPTURE_STAGES[2], 2, MARKET_CAPTURE_STAGES.length);
-  for (const [vendorIndex, vendorId] of vendorIds.entries()) {
+  // One vendor that can't be classified fails the whole set, so its failure also ends every other call.
+  const stop = new AbortController();
+  const gate = callGate(options.llm, VENDORS_AT_ONCE, { signal: stop.signal });
+  const send = options.llm.fetchImpl ?? fetch;
+  const llm: LlmCallOptions = {
+    ...options.llm,
+    fetchImpl: (input, init) => send(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, stop.signal]) : stop.signal }),
+  };
+  let done = 0;
+  const started = (vendorId: string) => {
     try {
-      options.onVendor?.(vendorIndex, vendorIds.length, vendorId);
+      options.onVendor?.(done, vendorIds.length, vendorId);
     } catch {
       // progress is presentation-only
     }
     progress.note(vendorId);
-    const vendor = config.vendors.find((candidate) => candidate.id === vendorId);
-    if (!vendor) throw new Error(`Unknown vendor "${vendorId}"`);
+  };
+
+  const classifyVendor = async (vendor: MarketConfig["vendors"][number]): Promise<{ observations: MarketObservation[]; retried: boolean }> => {
+    const vendorId = vendor.id;
     const vendorEntries = runEntries.filter((entry) => entry.vendorId === vendorId);
     const hashByUrl = new Map(
       vendorEntries.filter((entry) => entry.captureHash).map((entry) => [entry.url, entry.captureHash as string]),
@@ -176,29 +189,31 @@ export async function classifyMarket(
     if (!dossier) {
       // Deterministic: no usable captures means UNOBSERVABLE everywhere — never
       // ask a model to judge pages that were never read.
-      for (const claim of config.claims) {
-        observations.push({
-          id: observationId(config.category, options.runLabel, vendorId, claim.id),
-          vendorId,
-          claimId: claim.id,
-          observedAt,
-          intensity: "unobservable",
-          confidence: "high",
-          reason: `No usable captures for ${vendor.name} in run ${captureRun} — cannot judge.`,
-          evidence: [],
-        });
-      }
-      progress.items(vendorIndex + 1, vendorIds.length);
-      continue;
+      started(vendorId);
+      const observations = config.claims.map((claim): MarketObservation => ({
+        id: observationId(config.category, options.runLabel, vendorId, claim.id),
+        vendorId,
+        claimId: claim.id,
+        observedAt,
+        intensity: "unobservable",
+        confidence: "high",
+        reason: `No usable captures for ${vendor.name} in run ${captureRun} — cannot judge.`,
+        evidence: [],
+      }));
+      return { observations, retried: false };
     }
 
     const prompt = (feedback: string) =>
       `${CLASSIFY_INSTRUCTIONS}\n\nSurface rule for this category:\n${config.surfaceRule ?? "(default rule above)"}\n\nClaims to classify (all of them):\n${claimsBlock(config.claims)}\n${feedback}\nVendor: ${vendor.name}\nCaptured pages:\n${dossier}`;
 
+    let reported = false;
     const attempt = async (feedback: string): Promise<{ readings: LlmReading[]; problems: string[]; failures: SpanVerificationFailure[] }> => {
-      const result = (await forcedToolCall(prompt(feedback), "classify_market_claims", classifySchema(claimIds), model, options.llm)) as {
-        readings?: LlmReading[];
-      };
+      const result = (await gate(() => {
+        // Once, though the gate may make the call again.
+        if (!reported) started(vendorId);
+        reported = true;
+        return forcedToolCall(prompt(feedback), "classify_market_claims", classifySchema(claimIds), model, llm);
+      }, feedback !== "")) as { readings?: LlmReading[] };
       const readings = (result.readings ?? []).filter((reading) => claimIds.includes(reading.claimId));
       const seen = new Set(readings.map((reading) => reading.claimId));
       const problems = claimIds.filter((claimId) => !seen.has(claimId)).map((claimId) => `missing reading for ${claimId}`);
@@ -227,8 +242,8 @@ export async function classifyMarket(
     });
 
     let outcome = await attempt("");
-    if (outcome.problems.length > 0 || outcome.failures.length > 0) {
-      retriedVendorIds.push(vendorId);
+    const retried = outcome.problems.length > 0 || outcome.failures.length > 0;
+    if (retried) {
       const failureLines = [
         ...outcome.problems,
         ...outcome.failures.map((failure) => `${failure.claimId}: ${failure.problem} (your quote: "${failure.quote.slice(0, 80)}")`),
@@ -243,10 +258,24 @@ export async function classifyMarket(
         `Classification for ${vendor.name} failed mechanical verification after a retry:\n  ${detail.join("\n  ")}\nNothing was stored. Re-run, try another --model, or classify this vendor by hand via the worksheet.`,
       );
     }
-    for (const reading of outcome.readings) observations.push(toObservation(reading, vendorId));
-    progress.items(vendorIndex + 1, vendorIds.length);
-  }
+    return { observations: outcome.readings.map((reading) => toObservation(reading, vendorId)), retried };
+  };
+
+  progress.stage(MARKET_CAPTURE_STAGES[2], 2, MARKET_CAPTURE_STAGES.length);
+  const results = await Promise.all(vendorIds.map(async (id) => {
+    try {
+      const result = await classifyVendor(config.vendors.find((vendor) => vendor.id === id)!);
+      progress.items(++done, vendorIds.length);
+      return result;
+    } catch (error) {
+      stop.abort(error);
+      return null;
+    }
+  }));
   progress.flush();
+  // The first failure: the calls it ended failed with the same error.
+  stop.signal.throwIfAborted();
+  const classified = results.map((result) => result!);
 
   return {
     set: {
@@ -255,10 +284,10 @@ export async function classifyMarket(
       runLabel: options.runLabel,
       runAt: observedAt,
       extractor: `llm:${options.llm.provider}:${model}`,
-      observations,
+      observations: classified.flatMap((vendor) => vendor.observations),
     },
     model,
-    retriedVendorIds,
+    retriedVendorIds: vendorIds.filter((_, i) => classified[i].retried),
   };
 }
 

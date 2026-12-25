@@ -102,6 +102,9 @@ test("readChatgptFunctionArguments: falls back to deltas and surfaces response.f
   assert.equal(await readChatgptFunctionArguments(deltasOnly.body!, "x"), "{}");
   const failed = sse([{ type: "response.failed", response: { error: { message: "model not supported" } } }]);
   await assert.rejects(readChatgptFunctionArguments(failed.body!, "x"), /model not supported/);
+  // An `error` event holds its code and message at its own top level: callGate.ts reads the rate limit from them.
+  const limited = sse([{ type: "error", code: "rate_limit_exceeded", message: "Slow down" }]);
+  await assert.rejects(readChatgptFunctionArguments(limited.body!, "x"), /Slow down \(rate_limit_exceeded\)/);
 });
 
 test("device flow: usercode → pending → approved → token exchange", async () => {

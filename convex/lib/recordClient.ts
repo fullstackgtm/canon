@@ -1071,7 +1071,10 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
     return checkedResult(req, out);
   };
   async function batches<Q, R>(ws: string, path: string, queries: Q[], version: string, singles: (items: Q[]) => Promise<R[]>, check?: (item: Q, result: R) => R): Promise<R[]> {
-    if (!queries.length || !atLeastVersion(await contractVersion(), version)) return singles(queries);
+    // Only a version known to be too old skips the route. With none known (an action's first call) a check would be one
+    // more round trip: a service without the route answers 404, which falls back below.
+    const known = versions.get(base);
+    if (!queries.length || (known && known.expires > Date.now() && !atLeastVersion(known.version, version))) return singles(queries);
     const out: R[] = [];
     for (let i = 0; i < queries.length; i += 20) {
       const chunk = queries.slice(i, i + 20);

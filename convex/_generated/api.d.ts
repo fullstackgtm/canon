@@ -9,6 +9,7 @@
  */
 
 import type * as abm from "../abm.js";
+import type * as accountHandovers from "../accountHandovers.js";
 import type * as accountHierarchy from "../accountHierarchy.js";
 import type * as accountHierarchyActions from "../accountHierarchyActions.js";
 import type * as accountThesis from "../accountThesis.js";
@@ -179,6 +180,7 @@ import type * as ledgerFeed from "../ledgerFeed.js";
 import type * as lib from "../lib.js";
 import type * as lib_abm from "../lib/abm.js";
 import type * as lib_access from "../lib/access.js";
+import type * as lib_accountHandovers from "../lib/accountHandovers.js";
 import type * as lib_activities from "../lib/activities.js";
 import type * as lib_addEntry from "../lib/addEntry.js";
 import type * as lib_addRecords from "../lib/addRecords.js";
@@ -296,6 +298,7 @@ import type * as lib_email_compose from "../lib/email/compose.js";
 import type * as lib_email_draft from "../lib/email/draft.js";
 import type * as lib_email_messageIds from "../lib/email/messageIds.js";
 import type * as lib_email_replies from "../lib/email/replies.js";
+import type * as lib_email_silence from "../lib/email/silence.js";
 import type * as lib_email_state from "../lib/email/state.js";
 import type * as lib_emailFinder from "../lib/emailFinder.js";
 import type * as lib_emailLog_attribute from "../lib/emailLog/attribute.js";
@@ -420,6 +423,7 @@ import type * as lib_modules_territories from "../lib/modules/territories.js";
 import type * as lib_modules_transcripts from "../lib/modules/transcripts.js";
 import type * as lib_modules_uploadRoute from "../lib/modules/uploadRoute.js";
 import type * as lib_modules_visitors from "../lib/modules/visitors.js";
+import type * as lib_modules_wakes from "../lib/modules/wakes.js";
 import type * as lib_nameCache from "../lib/nameCache.js";
 import type * as lib_notifications from "../lib/notifications.js";
 import type * as lib_objects_associations from "../lib/objects/associations.js";
@@ -460,6 +464,7 @@ import type * as lib_objects_write from "../lib/objects/write.js";
 import type * as lib_offerings from "../lib/offerings.js";
 import type * as lib_onboardingBrand from "../lib/onboardingBrand.js";
 import type * as lib_onboardingBrief from "../lib/onboardingBrief.js";
+import type * as lib_orgKeys from "../lib/orgKeys.js";
 import type * as lib_orgPlays from "../lib/orgPlays.js";
 import type * as lib_organizationReadiness from "../lib/organizationReadiness.js";
 import type * as lib_outbound_adapters from "../lib/outbound/adapters.js";
@@ -647,6 +652,7 @@ import type * as lib_timeline from "../lib/timeline.js";
 import type * as lib_tokenHelpers from "../lib/tokenHelpers.js";
 import type * as lib_treg from "../lib/treg.js";
 import type * as lib_twins from "../lib/twins.js";
+import type * as lib_unanswered from "../lib/unanswered.js";
 import type * as lib_usage from "../lib/usage.js";
 import type * as lib_waitlistSlackText from "../lib/waitlistSlackText.js";
 import type * as lib_webCrypto from "../lib/webCrypto.js";
@@ -709,6 +715,7 @@ import type * as observations from "../observations.js";
 import type * as offerings from "../offerings.js";
 import type * as onboarding from "../onboarding.js";
 import type * as opportunities from "../opportunities.js";
+import type * as orgKeys from "../orgKeys.js";
 import type * as organizations from "../organizations.js";
 import type * as outbound from "../outbound.js";
 import type * as outboundDispatch from "../outboundDispatch.js";
@@ -785,6 +792,7 @@ import type * as tamSuggestActions from "../tamSuggestActions.js";
 import type * as tamSuggestions from "../tamSuggestions.js";
 import type * as targets from "../targets.js";
 import type * as templates from "../templates.js";
+import type * as unanswered from "../unanswered.js";
 import type * as uniqueFields from "../uniqueFields.js";
 import type * as usage from "../usage.js";
 import type * as users from "../users.js";
@@ -804,6 +812,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   abm: typeof abm;
+  accountHandovers: typeof accountHandovers;
   accountHierarchy: typeof accountHierarchy;
   accountHierarchyActions: typeof accountHierarchyActions;
   accountThesis: typeof accountThesis;
@@ -974,6 +983,7 @@ declare const fullApi: ApiFromModules<{
   lib: typeof lib;
   "lib/abm": typeof lib_abm;
   "lib/access": typeof lib_access;
+  "lib/accountHandovers": typeof lib_accountHandovers;
   "lib/activities": typeof lib_activities;
   "lib/addEntry": typeof lib_addEntry;
   "lib/addRecords": typeof lib_addRecords;
@@ -1091,6 +1101,7 @@ declare const fullApi: ApiFromModules<{
   "lib/email/draft": typeof lib_email_draft;
   "lib/email/messageIds": typeof lib_email_messageIds;
   "lib/email/replies": typeof lib_email_replies;
+  "lib/email/silence": typeof lib_email_silence;
   "lib/email/state": typeof lib_email_state;
   "lib/emailFinder": typeof lib_emailFinder;
   "lib/emailLog/attribute": typeof lib_emailLog_attribute;
@@ -1215,6 +1226,7 @@ declare const fullApi: ApiFromModules<{
   "lib/modules/transcripts": typeof lib_modules_transcripts;
   "lib/modules/uploadRoute": typeof lib_modules_uploadRoute;
   "lib/modules/visitors": typeof lib_modules_visitors;
+  "lib/modules/wakes": typeof lib_modules_wakes;
   "lib/nameCache": typeof lib_nameCache;
   "lib/notifications": typeof lib_notifications;
   "lib/objects/associations": typeof lib_objects_associations;
@@ -1255,6 +1267,7 @@ declare const fullApi: ApiFromModules<{
   "lib/offerings": typeof lib_offerings;
   "lib/onboardingBrand": typeof lib_onboardingBrand;
   "lib/onboardingBrief": typeof lib_onboardingBrief;
+  "lib/orgKeys": typeof lib_orgKeys;
   "lib/orgPlays": typeof lib_orgPlays;
   "lib/organizationReadiness": typeof lib_organizationReadiness;
   "lib/outbound/adapters": typeof lib_outbound_adapters;
@@ -1442,6 +1455,7 @@ declare const fullApi: ApiFromModules<{
   "lib/tokenHelpers": typeof lib_tokenHelpers;
   "lib/treg": typeof lib_treg;
   "lib/twins": typeof lib_twins;
+  "lib/unanswered": typeof lib_unanswered;
   "lib/usage": typeof lib_usage;
   "lib/waitlistSlackText": typeof lib_waitlistSlackText;
   "lib/webCrypto": typeof lib_webCrypto;
@@ -1504,6 +1518,7 @@ declare const fullApi: ApiFromModules<{
   offerings: typeof offerings;
   onboarding: typeof onboarding;
   opportunities: typeof opportunities;
+  orgKeys: typeof orgKeys;
   organizations: typeof organizations;
   outbound: typeof outbound;
   outboundDispatch: typeof outboundDispatch;
@@ -1580,6 +1595,7 @@ declare const fullApi: ApiFromModules<{
   tamSuggestions: typeof tamSuggestions;
   targets: typeof targets;
   templates: typeof templates;
+  unanswered: typeof unanswered;
   uniqueFields: typeof uniqueFields;
   usage: typeof usage;
   users: typeof users;

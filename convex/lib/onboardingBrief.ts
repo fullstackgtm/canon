@@ -2,6 +2,7 @@ import { z } from "zod";
 import { v, type Infer } from "convex/values";
 import { evidenceValidator } from "./startingPlan.ts";
 import { segmentFor } from "./researchPipeline.ts";
+import { wellFormed } from "./segments/jev.ts";
 
 export const briefValidator = v.object({
   positioning: v.array(
@@ -29,7 +30,16 @@ export const briefValidator = v.object({
   ),
 });
 export type OnboardingBrief = Infer<typeof briefValidator>;
-export type BriefSource = { url: string; text: string };
+export const briefPageValidator = v.object({ url: v.string(), text: v.string() });
+export type BriefSource = Infer<typeof briefPageValidator>;
+/**
+ * A run's pages as Convex accepts them in a scheduled call: half an emoji at a page's cut is replaced. Undefined when
+ * they are too large (a site's links can be any length), and the brief then reads the site itself.
+ */
+export function briefPages(sources: BriefSource[]): BriefSource[] | undefined {
+  const pages = sources.map(({ url, text }) => ({ url: wellFormed(url), text: wellFormed(text) }));
+  return new TextEncoder().encode(JSON.stringify(pages)).length <= 500_000 ? pages : undefined;
+}
 const accountSchema = z.object({
   name: z.string().min(1),
   domain: z.string().min(1),

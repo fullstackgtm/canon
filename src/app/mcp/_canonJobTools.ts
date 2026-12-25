@@ -334,8 +334,10 @@ export const canonJobTools: CanonTool[] = [
     {
       accounts: q(api.emailAccounts.mine, "{} -> your accounts and daily cap, use account _id"),
       write_first: a(api.emailDraftActions.firstEmail, "{ contactId } -> { subject, body, read, quote }: a first email written on your ChatGPT plan, with the sentence on their site it is based on. Nothing is saved or sent.", ran),
-      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body } -> finish in your mailbox", ran),
-      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body } -> sends now, check contact timeline", ran)),
+      draft: a(api.emailActions.draftToContact, "{ accountId, contactId, subject, body, after? } -> finish in your mailbox", ran),
+      send: dangerous(a(api.emailActions.sendToContact, "{ accountId, contactId, subject, body, after? (last's sent.id) } -> { ok, threaded }: sends now, check contact timeline. With after it joins that email's thread when the mailbox, address and subject (or \"Re: \" and it) are the same", ran)),
+      last: readAction(api.unanswered.last, "{ contactId } -> { subject, body, to, sentAt, failed, backOn, own, sent: { id, accountId } | null } | null: your person's latest email to them that has no reply seen, to write a second one after"),
+      record_sent: a(api.unanswered.recordSent, "{ contactId, subject, body }: your person says they sent this from their own mail program, so it goes on the timeline and Home brings the person up in 3 days. Never record one they didn't say they sent", ran),
     },
   ),
   groupTool(

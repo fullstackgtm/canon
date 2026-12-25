@@ -714,6 +714,15 @@ export async function chatgptWebSearch(query: string, model: string, options: Ll
   return readChatgptSearchHits(response.body);
 }
 
+/** A streamed answer's failure: `response.failed` holds it under the response, an `error` event at its own top level. */
+type StreamFailure = { code?: string | null; message?: string; response?: { error?: { code?: string; message?: string } } };
+
+/** What the backend said went wrong, with its code: the code is what tells a rate limit apart (callGate.ts). */
+function streamFailure(event: StreamFailure): string {
+  const { message, code } = event.response?.error ?? event;
+  return [message, message && code ? `(${code})` : code].filter(Boolean).join(" ") || "unknown error";
+}
+
 /** The pages a web-search response found: its search calls' sources, then its answer's URL citations. Exported for tests. */
 export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): Promise<WebSearchHit[]> {
   const hits = new Map<string, string>();
@@ -723,9 +732,9 @@ export async function readChatgptSearchHits(body: ReadableStream<Uint8Array>): P
     if (!hits.has(clean) || (!hits.get(clean) && typeof t === "string")) hits.set(clean, typeof t === "string" ? t : "");
   };
   for await (const raw of readSseEvents(body)) {
-    const event = raw as { type?: string; item?: Record<string, unknown>; response?: { error?: { message?: string } } };
+    const event = raw as { type?: string; item?: Record<string, unknown> } & StreamFailure;
     if (event.type === "response.failed" || event.type === "error") {
-      throw new Error(`ChatGPT web search failed: ${event.response?.error?.message ?? "unknown error"}`);
+      throw new Error(`ChatGPT web search failed: ${streamFailure(event)}`);
     }
     if (event.type !== "response.output_item.done" || !event.item) continue;
     const item = event.item as { type?: string; action?: { sources?: Array<{ url?: unknown; title?: unknown }> }; content?: Array<{ annotations?: Array<{ type?: string; url?: unknown; title?: unknown }> }> };
@@ -742,14 +751,14 @@ export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Arr
   let deltas = "";
   let done = "";
   for await (const raw of readSseEvents(body)) {
-    const event = raw as { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string }; response?: { error?: { message?: string } } };
+    const event = raw as { type?: string; delta?: string; item?: { type?: string; name?: string; arguments?: string } } & StreamFailure;
     if (event.type === "response.function_call_arguments.delta") deltas += event.delta ?? "";
     if (event.type === "response.output_item.done" && event.item?.type === "function_call" && event.item.name === toolName) {
       done = event.item.arguments ?? "";
     }
     if (event.type === "response.failed" || event.type === "error") {
       // The backend's own message (model/plan errors); never request content.
-      throw new Error(`ChatGPT request failed: ${event.response?.error?.message ?? "unknown error"}`);
+      throw new Error(`ChatGPT request failed: ${streamFailure(event)}`);
     }
   }
   return done || deltas;

@@ -1062,6 +1062,7 @@ Some grammar changes add to format 3 without refusing anything it read, so they 
 | C1 | The deal page's `header`, `products`, `splits` and `apps` components, so a recipe places everything on a deal's page; a deal page that names none of them still draws them where they were. `kernel.archive` and `kernel.restore` sit in a deal's header. A section's `show="…"` picks which of its component's parts it draws (`PARTS` in `recipes/kernel.ts`; the summary's are `health`, `amount`, `closeDate`, `owner` and `research`). |
 | DS1 | The plays data key `qualification`: the deal state's qualification framework. A recipe without it reads BANT+. |
 | DS4 | Optional Plays `data.terms` with keyed label, rule and severity for workspace deal terms. Existing packages inherit defaults. |
+| #2171 | The `owner` filter of an accounts list block. |
 
 Canon doesn't translate format 1. P3's renames would fit a small table, but
 format 1's prose conditions and P4's new blocks have no mechanical

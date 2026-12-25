@@ -2,15 +2,17 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useHandover } from "@/components/shell/use-handover";
 import { useNav } from "@/components/shell/use-nav-sections";
 
-/** The dashboard opens on the workspace's landing page (workspace.nav). */
+/** The dashboard opens on the workspace's landing page (workspace.nav), or on Home for someone just given accounts, which says so. */
 export default function DashboardIndex() {
   const { home } = useNav();
+  const handover = useHandover();
   const router = useRouter();
   useEffect(() => {
-    if (home) router.replace(home);
-  }, [home, router]);
+    if (home && handover !== undefined) router.replace(handover ? "/dashboard/home" : home);
+  }, [home, handover, router]);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), 8000);

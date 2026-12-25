@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { discoverBrand } from "../convex/lib/onboardingBrand.ts";
+import { discoverBrand, siteName } from "../convex/lib/onboardingBrand.ts";
+import { briefPages } from "../convex/lib/onboardingBrief.ts";
 
 test("brand discovery reuses homepage assets and isolates customer logos", async () => {
   const brand = await discoverBrand(
@@ -86,4 +87,18 @@ test("customer logo walls retain nested logos, lazy sources and a bounded previe
     }),
   );
   assert.equal(fallback.logoUrl, "https://acme.example/social.png");
+});
+
+test("a hostile homepage cannot put anything in a session that Convex refuses", () => {
+  assert.equal(siteName('<meta name="og:site_name" content=""><meta property="og:site_name" content="Acme &amp; Co">', "acme.com"), "Acme & Co");
+  assert.equal(siteName("<title>Ship faster | Acme</title>", "acme.com"), "Acme");
+  assert.equal(siteName(`<title>acme ${"★".repeat(600_000)}</title>`, "acme.com"), undefined);
+  assert.equal(siteName('<meta property="og:site_name" content="Acme &#xD83D;">', "acme.com"), "Acme \uFFFD");
+  const started = Date.now();
+  assert.equal(siteName("<meta ".repeat(300_000) + "<title".repeat(300_000), "acme.com"), undefined);
+  assert.ok(Date.now() - started < 2_000);
+
+  const url = "https://acme.com/";
+  assert.deepEqual(briefPages([{ url, text: "Freight 🚚".slice(0, -1) }]), [{ url, text: "Freight \uFFFD" }]);
+  assert.equal(briefPages([{ url: url + "a".repeat(600_000), text: "" }]), undefined);
 });

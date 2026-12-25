@@ -125,6 +125,28 @@ test("expiry settles lost signup and rule tasks once, preserving only actual rev
   });
 });
 
+test("the first email search starts once a workspace's first people are all in the CRM", async () => {
+  const cases = [
+    { name: "owner", org: { nightlyEmailOwner: "users:admin" }, starts: 1 },
+    { name: "switched off", org: {}, starts: 0 },
+    { name: "already searched", org: { nightlyEmailOwner: "users:admin", nightlyEmailRun: { startedAt: 1, lookups: 0, found: 0 } }, starts: 0 },
+    { name: "held for review", org: { nightlyEmailOwner: "users:admin" }, options: { stage: true, icpKey: "market" }, starts: 0 },
+    { name: "nobody found", org: { nightlyEmailOwner: "users:admin" }, people: 0, starts: 0 },
+  ];
+  for (const { name, org, options, people = 1, starts } of cases) {
+    const w = fixture();
+    await w.db.patch(orgId, org);
+    const jobId = await w.begin(options);
+    const { task } = w.queue.shift()!.args;
+    const searches = () => w.queue.filter((q) => q.ref === "internal.nightlyEmails.start").map((q) => ({ ...q.args }));
+    // The company-name worker is still running; another page is still to come.
+    await w.call("internal.populateActions.recordTask", { jobId, task, taskId: "t1", people, children: [task], startNames: true });
+    assert.deepEqual(searches(), [], name);
+    await w.call("internal.populateActions.recordTask", { jobId, task, taskId: "t2", people: 0, children: [] });
+    assert.deepEqual(searches(), Array(starts).fill({ orgId, first: true }), name);
+  }
+});
+
 test("a rule finding only known people on its successful page does not retry or alert on a partial search", async () => {
   const w = fixture();
   const jobId = await w.begin({ stage: true, icpKey: "market", ruleId: "automationRules:one", actsAs: "users:admin" });

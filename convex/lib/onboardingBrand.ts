@@ -1,3 +1,5 @@
+import { websiteText } from "../../modules/kernel/websiteSources.ts";
+import { wellFormed } from "./segments/jev.ts";
 import type { CompanyFinding } from "./startingPlan.ts";
 
 type Page = { text: string; finalUrl: string };
@@ -13,6 +15,23 @@ function attributes(tag: string): Record<string, string> {
     ),
   );
 }
+
+/**
+ * The name a homepage's own markup gives the site: og:site_name, application-name, or the part of the title that is
+ * the domain's name. Undefined when it says none of these. No model reads it, so it can show as soon as the page loads.
+ */
+export function siteName(html: string, domain: string): string | undefined {
+  // `[^<>]`, not `[^>]`: a page of unclosed tags would otherwise take quadratic time.
+  const metas = [...html.matchAll(/<meta\b[^<>]*>/gi)].map((m) => attributes(m[0]));
+  const clean = (text = "") => wellFormed(websiteText(text));
+  const label = letters(domain.split(".")[0]);
+  return [
+    ...["og:site_name", "application-name"].flatMap((key) => metas.filter((a) => [a.property, a.name].some((k) => k?.toLowerCase() === key)).map((a) => clean(a.content))),
+    ...clean(html.match(/<title\b[^<>]*>([^<]*)/i)?.[1]).split(/\s+[|·•–—-]\s+|:\s+/).filter((part) => letters(part) === label),
+  ].find((name) => name && name.length <= 80);
+}
+
+const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 export function imageUrl(
   value: string | undefined,

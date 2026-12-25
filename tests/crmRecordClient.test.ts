@@ -25,10 +25,10 @@ test("aggregate batches negotiate both routes and retry only a missing older rou
     const path = object === "account" ? "register/account" : "p/deal";
     for (const version of [null, "1.61.0", "1.62.0"]) {
       const calls: string[] = [];
-      let missing: string | null | undefined;
+      let missing = version === "1.62.0" ? undefined : version;
       const client = createHttpRecordClient({ baseUrl: "https://rs.test", token: "fixture", fetchImpl: async (url, init) => {
-        if (String(url).endsWith("/healthz")) return Response.json({ version });
-        calls.push(String(url).split("/workspaces/ws/")[1]);
+        // The first call of an action asks the route itself, never /healthz before it.
+        calls.push(String(url).split("/workspaces/ws/")[1] ?? String(url));
         if (String(url).endsWith("-batch")) {
           assert.deepEqual(JSON.parse(String(init?.body)), { queries: [req, req] });
           if (missing !== undefined) return new Response(null, { status: 404, headers: missing ? { "X-Record-Contract-Version": missing } : {} });
@@ -39,7 +39,7 @@ test("aggregate batches negotiate both routes and retry only a missing older rou
       const read = () => client.aggregateBatch("ws", object, [req, req]);
       const singles = [path + "/aggregate", path + "/aggregate"];
       assert.deepEqual(await read(), [result, result]);
-      assert.deepEqual(calls.splice(0), version === "1.62.0" ? [path + "/aggregate-batch"] : singles);
+      assert.deepEqual(calls.splice(0), [path + "/aggregate-batch", ...(version === "1.62.0" ? [] : singles)]);
       if (version !== "1.62.0") continue;
       missing = "1.62.0";
       await assert.rejects(read(), /HTTP 404/);

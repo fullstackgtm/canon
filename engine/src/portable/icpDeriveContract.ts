@@ -4,13 +4,16 @@ export type WebsiteIcpEvidence = { label: string; excerpt: string; sourceUrl: st
 /** One page of the company's own site the model reads: the homepage, /llms.txt, or a linked key page. */
 export type WebsiteSource = { id: string; url: string; text: string };
 
-/** The model's quotes matched fewer than two sources verbatim; `rejected` are the ones that didn't match. */
+/** One quote as the model gave it: `label` and `source` are unchecked. */
+export type WebsiteIcpQuote = { quote: string; label?: unknown; source?: unknown };
+
+/** Fewer than two different quotes from the model are on the site word for word: the ones that are, and the ones that aren't. */
 export class IcpEvidenceError extends Error {
-  readonly verified: number;
-  readonly rejected: string[];
-  constructor(verified: number, rejected: string[]) {
+  readonly matched: WebsiteIcpQuote[];
+  readonly rejected: WebsiteIcpQuote[];
+  constructor(matched: WebsiteIcpQuote[], rejected: WebsiteIcpQuote[]) {
     super("icp derive: model returned fewer than two website-verifiable evidence quotes.");
-    this.verified = verified;
+    this.matched = matched;
     this.rejected = rejected;
   }
 }
@@ -21,6 +24,10 @@ export type WebsiteIcpDerivation = {
   confidence: number;
   derivation: { mode: "model"; model: string };
 };
+
+const EVIDENCE_SCHEMA = { type: "array", items: { type: "object", required: ["label", "quote", "source"], properties: {
+  label: { type: "string" }, quote: { type: "string" }, source: { type: "string", description: "The id of the <source> the quote is copied from." },
+} } } as const;
 
 export const WEBSITE_ICP_DERIVE_SCHEMA = {
   type: "object",
@@ -49,11 +56,12 @@ export const WEBSITE_ICP_DERIVE_SCHEMA = {
     } },
     confidence: { type: "number" },
     traceSummary: { type: "array", items: { type: "string" }, description: "2-5 concise, user-facing observations that explain which offer, account, and buyer signals drove the ICP. Do not reveal hidden chain-of-thought." },
-    evidence: { type: "array", items: { type: "object", required: ["label", "quote", "source"], properties: {
-      label: { type: "string" }, quote: { type: "string" }, source: { type: "string", description: "The id of the <source> the quote is copied from." },
-    } } },
+    evidence: EVIDENCE_SCHEMA,
   },
 } as const;
+
+/** The answer to `buildWebsiteIcpQuotePrompt`: quotes only. */
+export const WEBSITE_ICP_QUOTES_SCHEMA = { type: "object", required: ["evidence"], properties: { evidence: EVIDENCE_SCHEMA } } as const;
 
 function strings(value: unknown, max = 10): string[] {
   return [...new Set((Array.isArray(value) ? value : []).filter((item): item is string => typeof item === "string")
@@ -84,7 +92,24 @@ function normalizeTriggerHypotheses(value: unknown): NonNullable<Icp["signals"]>
   }).slice(0, 5);
 }
 
-export { buildWebsiteIcpPrompt, buildWebsiteIcpRepairPrompt } from "./websiteIcpPrompt.ts";
+export { buildWebsiteIcpPrompt, buildWebsiteIcpQuotePrompt } from "./websiteIcpPrompt.ts";
+
+const quotesOf = (raw: unknown): WebsiteIcpQuote[] => {
+  const rows: unknown = raw && typeof raw === "object" && "evidence" in raw ? raw.evidence : null;
+  return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) => {
+    if (!row || typeof row !== "object" || !("quote" in row) || typeof row.quote !== "string") return [];
+    const quote = row.quote.replace(/\s+/g, " ").trim();
+    return quote ? [{ ...row, quote }] : [];
+  });
+};
+
+/**
+ * The first answer with its failed quotes swapped for the ones asked for again. Nothing here counts as checked:
+ * `normalizeWebsiteIcpModelResult` puts every quote through the same gate.
+ */
+export function withRepairedQuotes(raw: Record<string, unknown>, failed: IcpEvidenceError, repaired: unknown): Record<string, unknown> {
+  return { ...raw, evidence: [...failed.matched, ...quotesOf(repaired)] };
+}
 
 export function normalizeWebsiteIcpModelResult(args: {
   domain: string;
@@ -102,22 +127,23 @@ export function normalizeWebsiteIcpModelResult(args: {
   }, persona: { jobLevels: strings(raw.jobLevels, 8), departments: strings(raw.departments, 8).map((value) => value.toLowerCase()),
     titleKeywords: strings(raw.titleKeywords, 10) }, signals: { intentTopics: strings(raw.intentTopics, 10), triggerHypotheses: normalizeTriggerHypotheses(raw.triggerHypotheses) }, scoring: { threshold: 0.6 } }));
   const evidence: WebsiteIcpEvidence[] = [];
-  const rejected: string[] = [];
+  const matched: WebsiteIcpQuote[] = [], rejected: WebsiteIcpQuote[] = [];
   const haystacks = args.sources.map((source) => ({ ...source, text: normalized(source.text) }));
-  for (const item of Array.isArray(raw.evidence) ? raw.evidence : []) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    const quote = typeof row.quote === "string" ? row.quote.replace(/\s+/g, " ").trim() : "";
-    if (!quote) continue;
+  for (const row of quotesOf(raw)) {
+    const { quote } = row;
     // The named source first; a quote filed under the wrong id is still on the site.
     const needle = normalized(quote);
     const found = quote.length >= 12
       ? [...haystacks].sort((a, b) => Number(b.id === row.source) - Number(a.id === row.source)).find((source) => source.text.includes(needle))
       : undefined;
-    if (!found) { rejected.push(quote); continue; }
-    evidence.push({ label: typeof row.label === "string" ? row.label.slice(0, 80) : "Website evidence", excerpt: quote.slice(0, 320), sourceUrl: found.url });
+    if (!found) { rejected.push(row); continue; }
+    // One passage given twice, whole or in part, is one quote. Compared as shown, so no excerpt appears twice.
+    const excerpt = quote.slice(0, 320), shown = normalized(excerpt);
+    if (evidence.some((kept) => normalized(kept.excerpt).includes(shown) || shown.includes(normalized(kept.excerpt)))) continue;
+    matched.push(row);
+    evidence.push({ label: typeof row.label === "string" ? row.label.slice(0, 80) : "Website evidence", excerpt, sourceUrl: found.url });
   }
-  if (evidence.length < 2) throw new IcpEvidenceError(evidence.length, rejected);
+  if (evidence.length < 2) throw new IcpEvidenceError(matched, rejected);
   const confidence = typeof raw.confidence === "number" ? Math.max(0, Math.min(1, raw.confidence)) : 0.5;
   return { company: { name: companyName, domain: args.domain, summary: typeof raw.summary === "string" ? raw.summary.slice(0, 400) : "" },
     icp, evidence: evidence.slice(0, 6), confidence, derivation: { mode: "model", model: args.model } };

@@ -4,29 +4,36 @@ import Link from "next/link";
 import { ArrowRight, ChartColumn, Combine, Mail, Plug, Search, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
+import { can } from "../../../../convex/lib/capabilities";
+import type { Capability } from "../../../../modules/kernel/capabilities";
 import { ActivityRow } from "@/components/background-activity-tray";
 import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
 import { useNav } from "@/components/shell/use-nav-sections";
+import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { MyTasks } from "@/components/tasks/my-tasks";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { CallList } from "./call-list";
 import { DailyBriefs } from "./daily-briefs";
+import { useYourAccounts } from "./your-accounts";
 
-const goals = [
+/** `needs`: what a role must be able to do for the shortcut to lead anywhere. */
+const goals: { id: string; label: string; icon: typeof Search; needs?: Capability }[] = [
   { id: "accounts", label: "Find customers", icon: Search },
   { id: "people", label: "Find a contact", icon: Users },
-  { id: "integrations", label: "Bring in CRM data", icon: Plug },
+  { id: "integrations", label: "Bring in CRM data", icon: Plug, needs: "integrations.manage" },
   { id: "deals", label: "Manage pipeline", icon: TrendingUp },
   { id: "reports", label: "Explore insights", icon: ChartColumn },
-  { id: "automations", label: "Automate a workflow", icon: Zap },
+  { id: "automations", label: "Automate a workflow", icon: Zap, needs: "automations.manage" },
 ];
 
 export default function HomePage() {
   const { sections, tools, home } = useNav();
   const steps = useOnboardingSteps();
+  const accounts = useYourAccounts();
+  const { me } = useViewerSnapshot();
   const activity = useQuery(api.activity.background, {});
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
   const next = steps.find((step) => !step.done && !step.optional && step.href &&
@@ -37,7 +44,7 @@ export default function HomePage() {
   const failed = recent.filter((entry) => entry.status === "failed");
   const destinations = goals.flatMap((goal) => {
     const item = items.find((entry) => entry.id === goal.id);
-    return item ? [{ ...goal, item }] : [];
+    return item && (!goal.needs || can(me, goal.needs)) ? [{ ...goal, item }] : [];
   });
   const mailbox = steps.find((step) => step.id === "link_mailbox" && !step.done)?.href;
   const groups = [
@@ -53,7 +60,7 @@ export default function HomePage() {
           {home && <HomeFindings />}
           <DailyImports />
           <DailyBriefs />
-          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} />}
+          {home && <CallList deals={hrefOf("deals")} people={hrefOf("people")} accounts={hrefOf("accounts") ? accounts : undefined} />}
           <section aria-label="Activity" id="activity" className="space-y-6">
             {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
               <div className="border border-border p-5">

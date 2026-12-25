@@ -46,9 +46,9 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
     "Counts and samples staged rows without approving or discarding them": ["staging.countSelection"],
     "Plans Stripe bookings without applying them": ["stripeBookings.preview"],
     "Reads, previews and aggregates with no workspace write or paid run": [
-      "activityTargets.forRecord", "associations.related", "associations.relatedBatch", "audienceActions.campaigns",
+      "accountHandovers.toStart", "activityTargets.forRecord", "associations.related", "associations.relatedBatch", "audienceActions.campaigns",
       "audienceActions.exportViewCsv", "audienceActions.preview", "audienceActions.previewDefinition",
-      "automations.preview", "buyerReplies.forHome", "buyerReplies.named", "callList.forHome", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
+      "automations.preview", "buyerReplies.forHome", "buyerReplies.named", "unanswered.forHome", "unanswered.last", "callList.forHome", "canonEntities.findScoped", "canonGate.entityReceiptsScoped",
       "canonGate.myBatchStatusScoped", "canonGate.reviewQueueScoped", "companyPeople.read",
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
       "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal",

@@ -5,6 +5,7 @@ import { query, mutation, internalMutation, internalAction, type MutationCtx } f
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
+import { createOrganization } from "./lib/orgKeys";
 import { seedEnablements } from "./lib/recipes";
 import { seedDefaultModules } from "./moduleDefaults";
 import { enabledModules } from "./lib/modules/packages";
@@ -238,7 +239,7 @@ export const upsertFromClerk = internalMutation({
       return existing._id;
     }
 
-    const orgId = await ctx.db.insert("organizations", {
+    const orgId = await createOrganization(ctx, {
       clerkOrgId: args.clerkOrgId,
       nightlyEmailSignup: true,
       nightlyPeopleSignup: true,

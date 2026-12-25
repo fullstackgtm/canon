@@ -21,8 +21,10 @@ import { asListError, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
-import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, linkedActivityPages, targetNames, targetObjectOf, type Activity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
-import type { ProjectedThrough } from "./lib/objects/listSpec";
+import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivityPages, targetNames, targetObjectOf, type Activity, type LedgerActivity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
+import type { ListResponse, ProjectedThrough } from "./lib/objects/listSpec";
+import type { ListBatchItem } from "./lib/recordClient";
+import { lowestThrough } from "./lib/collections";
 import { fieldValue } from "./lib/objects/validators";
 import { readModuleActivities } from "./lib/modules/activities";
 import { createOnce, createdOrProposed } from "./lib/idempotency";
@@ -214,15 +216,10 @@ const activity = v.union(
   v.object({ ...activityCommon, kind: v.literal("note"), body: v.string() }),
   v.object({ ...activityCommon, kind: v.literal("task"), subject: v.string(), dueDate: nullableString, status: nullableString }),
   v.object({ ...activityCommon, kind: v.literal("call"), subject: nullableString, outcome: nullableString }),
-  v.object({ ...activityCommon, kind: v.literal("meeting"), title: v.string(), startAt: v.number() }),
+  v.object({ ...activityCommon, kind: v.literal("meeting"), title: v.string(), startAt: v.number(), outcome: v.optional(v.string()) }),
   v.object({ ...activityCommon, kind: v.literal("module"), activityKind: v.string(), subject: v.string(), status: nullableString, dueDate: nullableString, date: v.optional(v.string()),
     source: v.object({ moduleId: v.string(), collection: v.string(), key: v.string(), href: v.string() }) }),
 );
-
-function lowest(all: readonly ProjectedThrough[]): ProjectedThrough {
-  const shards = new Set(all.flatMap((p) => Object.keys(p)));
-  return Object.fromEntries([...shards].map((s) => [s, Math.min(...all.map((p) => p[s] ?? 0))]));
-}
 
 /**
  * The activities on a company, person or deal, newest first: those with an edge to it, and those naming it in an
@@ -246,62 +243,92 @@ export async function activitiesForRecord(
   const standard = isStandardTarget(object);
   const empty = { activities: [], projectedThrough: {} };
   if ((!standard && !isCustomObjectName(object)) || !may(caller.access, object, "read")) return empty;
-  const targetRequest = { filter: [{ field: "id", op: "eq" as const, value: id }], limit: 1 };
-  const readTarget = (deleted: boolean) => object === "account" || object === "contact"
-    ? client.listRegister(caller.orgId, object, { ...targetRequest, deleted })
-    : client.listObjects(caller.orgId, object, { ...targetRequest, deleted });
-  if (!(await readTarget(false)).rows.length && !(await readTarget(true)).rows.length) return empty;
-  const read = async () => {
+  /** Live, then in the recycle bin: a deleted record keeps its timeline. Only whether the caller sees it is read. */
+  const target = [false, true].map((deleted): ListBatchItem => {
+    const body = { fields: [], skipCount: true, filter: [{ field: "id", op: "eq" as const, value: id }], limit: 1, deleted };
+    return object === "account" || object === "contact" ? { kind: "register", object, body } : { kind: "projection", object, body };
+  });
+  const seen = (pages: readonly ListResponse[]) => pages.slice(0, target.length).some((p) => p.rows.length > 0);
+  const lookupReads = (on: Record<TargetObject, string[]>) => activityReads((Object.keys(on) as TargetObject[]).flatMap((o) => {
+    const field = lookupOf[o];
+    return field && on[o].length ? [{ field, id: on[o] }] : [];
+  }));
+  const aboutAny = (toIds: string[]) => ctx.runQuery(internal.activityTargets.aboutRecords, { orgId, toIds, limit: EDGE_ACTIVITIES_MAX });
+  const moduleRows = async (on: Record<TargetObject, string[]>): Promise<ModuleActivityRow[] | "over limit"> => {
+    const targets = (Object.keys(on) as TargetObject[]).flatMap((o) => on[o].map((id) => ({ object: o, id })));
+    if (!targets.length) return [];
+    try {
+      return await readModuleActivities(ctx, client, caller.orgId, { targets, since: null, limit: 1000 });
+    } catch (error) {
+      if (error instanceof ConvexError && typeof error.data === "object" && error.data !== null && "kind" in error.data && error.data.kind === "module_activity_limit") return "over limit";
+      throw error;
+    }
+  };
+  // Read beside the ledger's. A failure there says nothing about the ledger, so it leaves null, to be read again alone.
+  const modulesBeside = (on: Record<TargetObject, string[]>) => moduleRows(on).catch(() => null);
+
+  /** The record's own activities, and for a company its people's and deals'. Null when the caller does not see the record. */
+  const linked = async () => {
     const on: Record<TargetObject, string[]> = { account: [], contact: [], deal: [], lead: [] };
     if (standard) on[object].push(id);
-    if (object === "account") {
-      const [inbound, primary, deals] = await Promise.all([
-        ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id }),
-        client.listContacts(caller.orgId, { filter: { accountId: id }, limit: RELATED_MAX }),
-        client.listObjects(caller.orgId, "deal", { filter: [{ field: "companyId", op: "eq", value: id }], limit: RELATED_MAX }),
-      ]);
-      on.contact.push(...new Set([...primary.rows.map((c) => c.id), ...inbound.active.map((e) => e.fromId)].slice(0, RELATED_MAX)));
-      on.deal.push(...deals.rows.map((r) => r.id));
+    if (object !== "account") {
+      // What this record's timeline reads is known from its id, so it goes with the check that the caller sees it.
+      const reads = lookupReads(on);
+      const [pages, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, [...target, ...reads.queries]), aboutAny([id]), modulesBeside(on)]);
+      return seen(pages) ? { on, byLookup: reads.pagesOf(pages.slice(target.length)), edgeIds, modules } : null;
     }
-    const [byLookup, edgeIds] = await Promise.all([
-      linkedActivityPages(client, caller.orgId, (Object.keys(on) as TargetObject[]).flatMap((o) => {
-        const field = lookupOf[o];
-        return field && on[o].length ? [{ field, id: on[o] }] : [];
-      })),
-      ctx.runQuery(internal.activityTargets.aboutRecords, { orgId, toIds: standard ? Object.values(on).flat() : [id], limit: EDGE_ACTIVITIES_MAX }),
+    // A company's timeline is also its people's and deals', whose ids have to be read first.
+    const [pages, primary, inbound] = await Promise.all([
+      client.listBatch(caller.orgId, [...target, { kind: "projection", object: "deal", body: { fields: [], skipCount: true, filter: [{ field: "companyId", op: "eq", value: id }], limit: RELATED_MAX } }]),
+      // The register's list has no filter by company.
+      client.listContacts(caller.orgId, { filter: { accountId: id }, limit: RELATED_MAX }),
+      ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id }),
     ]);
-    const known = new Set(byLookup.flatMap((l) => l.activities.map((a) => a.id)));
-    const byEdge = await linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeIds.filter((id) => !known.has(id)) }]);
-    const pages = [...byLookup, ...byEdge];
-    const merged = new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a]));
+    if (!seen(pages)) return null;
+    const deals = pages[target.length];
+    on.contact.push(...new Set([...primary.rows.map((c) => c.id), ...inbound.active.map((e) => e.fromId)].slice(0, RELATED_MAX)));
+    on.deal.push(...deals.rows.map((r) => r.id));
+    const reads = lookupReads(on);
+    const [found, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, reads.queries), aboutAny(Object.values(on).flat()), modulesBeside(on)]);
+    return { on, byLookup: reads.pagesOf(found), edgeIds, modules };
+  };
+  const newest = (pages: readonly { activities: LedgerActivity[] }[]) =>
+    [...new Map(pages.flatMap((p) => p.activities).map((a) => [a.id, a])).values()].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX);
+  const read = async () => {
+    const own = await linked();
+    if (!own) return null;
+    const known = new Set(own.byLookup.flatMap((l) => l.activities.map((a) => a.id)));
+    const edgeOnly = own.edgeIds.filter((id) => !known.has(id));
+    const [byEdge, edges] = await Promise.all([
+      linkedActivityPages(client, caller.orgId, [{ field: "id", id: edgeOnly }]),
+      ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: [...newest(own.byLookup).map((a) => a.id), ...edgeOnly] }),
+    ]);
+    const pages = [...own.byLookup, ...byEdge];
     const lookups = Object.assign({}, ...pages.map((p) => p.lookups)) as Record<string, string[]>;
-    const activities = [...merged.values()].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX);
-    const edges = await ctx.runQuery(internal.activityTargets.targetsOf, { orgId, activityIds: activities.map((a) => a.id) });
+    const activities = newest(pages);
     const aboutIds = activities.map((a) => [...new Set([...(edges[a.id] ?? []), ...(lookups[a.id] ?? [])])]);
     const names = await targetNames(client, caller.orgId, aboutIds.flat());
     return {
       activities: activities.map((a, i) => ({ ...a, targets: aboutIds[i].flatMap((id) => names.get(id) ?? []) })),
-      targets: (Object.keys(on) as TargetObject[]).flatMap((object) => on[object].map((id) => ({ object, id }))),
-      projectedThrough: lowest(pages.map((p) => p.projectedThrough).filter((p) => Object.keys(p).length > 0)),
+      on: own.on,
+      modules: own.modules,
+      projectedThrough: lowestThrough(pages.map((p) => p.projectedThrough).filter((p) => Object.keys(p).length > 0)),
     };
   };
   let ledger: Awaited<ReturnType<typeof read>>;
   try {
     ledger = await asListError(read);
   } catch {
+    // The batch fails whole, so ask about the record alone first: one the caller does not see still reads as empty.
+    if (!seen(await client.listBatch(caller.orgId, target))) return empty;
     // A deploy that adds lookup columns is caught up by the projector's next run, which an idle org never triggers;
     // a waiting nudge runs it, then read again.
     const heads = await ctx.runQuery(internal.objects.callerShardHeads, {});
     await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
     ledger = await asListError(read);
   }
-  let modules: ModuleActivityRow[] = [];
-  let moduleActivityUnavailable = false;
-  try {
-    if (ledger.targets.length) modules = await readModuleActivities(ctx, client, caller.orgId, { targets: ledger.targets, since: null, limit: 1000 });
-  } catch (error) {
-    if (!(error instanceof ConvexError) || typeof error.data !== "object" || error.data === null || !("kind" in error.data) || error.data.kind !== "module_activity_limit") throw error;
-    moduleActivityUnavailable = true;
-  }
-  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), activities: [...ledger.activities, ...modules.map((r) => r.activity)].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX), projectedThrough: ledger.projectedThrough };
+  if (!ledger) return empty;
+  const modules = ledger.modules ?? await moduleRows(ledger.on);
+  const moduleActivityUnavailable = modules === "over limit";
+  return { ...(moduleActivityUnavailable ? { moduleActivityUnavailable: true } : {}), activities: [...ledger.activities, ...(modules === "over limit" ? [] : modules).map((r) => r.activity)].sort((a, b) => b.at - a.at).slice(0, ACTIVITIES_MAX), projectedThrough: ledger.projectedThrough };
 }

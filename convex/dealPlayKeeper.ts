@@ -14,6 +14,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { callGate, type CallGate } from "../engine/src/callGate.ts";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
 import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
 import { requireCaller } from "./records";
@@ -37,6 +38,8 @@ import { runPlays } from "./lib/recipeRuntime";
 const CHECK_EVERY_MS = 20 * 3_600_000;
 const PLAYS_PER_TICK = 8;
 const DAY = 86_400_000;
+/** Model calls one set of drafts makes at once. */
+const DRAFT_CALLS_AT_ONCE = 3;
 
 /** Steps worth drafting: planned, not yet done by a touch, for a person, on a drafted channel, with no draft yet. */
 function draftable(plane: ControlPlane, s: PlayStep, horizon: string | null): boolean {
@@ -48,21 +51,35 @@ function draftable(plane: ControlPlane, s: PlayStep, horizon: string | null): bo
  * Draft one step on the resolved plan, then have the model review it (emails and LinkedIn notes). A review that
  * fails leaves the draft without one; the rule checks still run on it.
  */
-async function writeDraft(ctx: ActionCtx, orgId: Id<"organizations">, llm: LlmCallOptions | null, plane: ControlPlane, step: PlayStep, sender: string): Promise<{ subject?: string; body: string; review?: DraftReview } | null> {
-  if (!llm) return null;
+async function writeDraft(ctx: ActionCtx, orgId: Id<"organizations">, llm: LlmCallOptions, plane: ControlPlane, step: PlayStep, sender: string, gate: CallGate): Promise<{ subject?: string; body: string; review?: DraftReview } | null> {
   const plays = playsFor(plane.recipe);
   const model = llm.model ?? DEFAULT_MODELS[llm.provider];
   const input = draftInputOf(plane, step, sender, Date.now(), plays);
-  // A prompt per call: each waits on the model's draft before it, which takes seconds against the runtime's milliseconds.
+  // A prompt per call: the runtime's milliseconds are nothing next to the seconds the model takes to draft.
   const [prompt] = await runPlays(ctx, plane.recipe, [{ fn: "drafts.prompt", input: [input] }], orgId);
-  const draft = cleanDraft(step.channel, await forcedToolCall(prompt, DRAFT_TOOL, draftSchema(plays, plane.recipe.settings), model, llm));
+  const draft = cleanDraft(step.channel, await gate(() => forcedToolCall(prompt, DRAFT_TOOL, draftSchema(plays, plane.recipe.settings), model, llm)));
   if (!draft || !plays.drafts.reviewed.includes(step.channel)) return draft;
   const [reviewPrompt] = await runPlays(ctx, plane.recipe, [{ fn: "drafts.reviewPrompt", input: [input, draft] }], orgId);
-  const review = await forcedToolCall(termReviewPrompt(reviewPrompt, draft, termsFor(plays)), REVIEW_TOOL, reviewSchema(plays, plane.recipe.settings), model, llm)
+  const review = await gate(() => forcedToolCall(termReviewPrompt(reviewPrompt, draft, termsFor(plays)), REVIEW_TOOL, reviewSchema(plays, plane.recipe.settings), model, llm), true)
     .then((raw) => cleanReview(raw, input.pointOfView !== null, termsFor(plays)))
     .catch((cause) => { console.warn(`keeper review ${plane.streamId}: ${cause instanceof Error ? cause.message : cause}`); return null; });
   return review ? { ...draft, review } : draft;
 }
+
+/** Draft several steps side by side, in the steps' order. A step whose draft fails loses only its own; `error` is the last failure. */
+async function writeDrafts(ctx: ActionCtx, orgId: Id<"organizations">, llm: LlmCallOptions, plane: ControlPlane, steps: PlayStep[], sender: string) {
+  const gate = callGate(llm, DRAFT_CALLS_AT_ONCE);
+  const written = await Promise.allSettled(steps.map((step) => writeDraft(ctx, orgId, llm, plane, step, sender, gate)));
+  const drafts: Array<{ stepId: Id<"dealPlaySteps">; contactId: string; subject?: string; body: string; review?: DraftReview }> = [];
+  let error: string | null = null;
+  written.forEach((out, i) => {
+    if (out.status === "rejected") error = reasonOf(out.reason);
+    else if (out.value) drafts.push({ stepId: steps[i].id, contactId: steps[i].targetId!, ...out.value });
+  });
+  return { drafts, error: error as string | null };
+}
+
+const reasonOf = (cause: unknown) => (cause instanceof Error ? cause.message.slice(0, 300) : String(cause));
 
 /**
  * Prep before the rep lands (docs/deal-prep-loop.md PL1): research the deal's open questions on the owner's plan when
@@ -129,16 +146,13 @@ async function check(ctx: ActionCtx, caller: PlaneCaller, streamId: string, opts
     })) console.log(`keeper people research ${streamId}: started`);
   }
   if (opts.llmUserId) {
-    const drafts: Array<{ stepId: Id<"dealPlaySteps">; contactId: string; subject?: string; body: string; review?: DraftReview }> = [];
-    for (const step of plane.steps.filter((s) => draftable(plane, s, horizon) && !(researching && s.channel === "call")).slice(0, plays.drafts.perCheck)) {
-      try {
-        const d = await writeDraft(ctx, orgId, await resolveLlm(ctx, opts.llmUserId), plane, step, caller.name ?? "the account owner");
-        if (d) drafts.push({ stepId: step.id, contactId: step.targetId!, ...d });
-      } catch (cause) {
-        error = cause instanceof Error ? cause.message.slice(0, 300) : String(cause);
-      }
+    const steps = plane.steps.filter((s) => draftable(plane, s, horizon) && !(researching && s.channel === "call")).slice(0, plays.drafts.perCheck);
+    const llm = steps.length ? await resolveLlm(ctx, opts.llmUserId).catch((cause) => { error = reasonOf(cause); return null; }) : null;
+    if (llm) {
+      const out = await writeDrafts(ctx, orgId, llm, plane, steps, caller.name ?? "the account owner");
+      error = out.error ?? undefined;
+      if (out.drafts.length) drafted = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId, streamId, drafts: out.drafts });
     }
-    if (drafts.length) drafted = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId, streamId, drafts });
   }
   const urgent = plane.keeper.flags.filter((f) => highs.has(f.key) && !told.includes(f.key));
   let notifiedAt: number | undefined;
@@ -237,7 +251,7 @@ export const draftStep = action({
     if (!llm) throw new ConvexError(args.useClaude
       ? "Connect your Claude plan under Integrations → Claude."
       : "Drafts are written on your ChatGPT plan. Sign in with ChatGPT under Integrations → ChatGPT.");
-    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner");
+    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner", (call) => call());
     if (!draft) throw new ConvexError("The model returned no draft. Try again.");
     const saved = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
     if (!saved) throw new ConvexError("The step changed. Reload the deal to see the current draft.");
@@ -287,19 +301,10 @@ export const firstTouches = action({
       await ctx.runMutation(internal.dealPlays.apply, { orgId, userId, streamId: args.streamId, command: { op: "saveStep", title: `First touch: ${person.name}`, channel, contactId, dueOn: today } });
     }
     plane = (await buildPlane(ctx, caller, args.streamId))!;
-    const drafts: Array<{ stepId: Id<"dealPlaySteps">; contactId: string; subject?: string; body: string; review?: DraftReview }> = [];
-    let error: string | null = null;
-    for (const step of plane.steps.filter((s) => s.targetId && ids.includes(s.targetId) && draftable(plane!, { ...s, draft: s.draft?.by === "keeper" ? null : s.draft }, null))) {
-      try {
-        const d = await writeDraft(ctx, orgId, llm, plane, step, caller.name ?? "the account owner");
-        if (d) drafts.push({ stepId: step.id, contactId: step.targetId!, ...d });
-      } catch (cause) {
-        error = cause instanceof Error ? cause.message.slice(0, 300) : String(cause);
-      }
-    }
+    const steps = plane.steps.filter((s) => s.targetId && ids.includes(s.targetId) && draftable(plane!, { ...s, draft: s.draft?.by === "keeper" ? null : s.draft }, null));
+    const { drafts, error } = await writeDrafts(ctx, orgId, llm, plane, steps, caller.name ?? "the account owner");
     const drafted = drafts.length ? await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId, streamId: args.streamId, drafts }) : 0;
-    if (!drafted) error ??= "No new drafts were saved.";
-    return { drafted, error };
+    return { drafted, error: error ?? (drafted ? null : "No new drafts were saved.") };
   },
 });
 

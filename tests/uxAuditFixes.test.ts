@@ -102,6 +102,9 @@ test("checklist writes refuse preview and unauthorized members and mark only the
   assert.ok(!(await checklist(ctx)).some((step) => ["invite_team", "watch_signals"].includes(step.id)));
   await assert.rejects(skip);
   await assert.rejects(complete);
+  await db.patch("membership", { role: "rep" });
+  assert.equal((await checklist(ctx)).length, 0);
+  await assert.rejects(() => onboarding.skipStep.handler(ctx, { stepId: "send_email" }));
   await db.patch("membership", { role: "admin" });
   await assert.rejects(onboarding.skipStep.handler(ctx, { stepId: "triage_tam" }));
   await assert.rejects(onboarding.completePlanTask.handler(ctx, { stepId: "add_records" }));

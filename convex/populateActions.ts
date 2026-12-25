@@ -1411,6 +1411,7 @@ export const recordTask = internalMutation({
     }
     add("pending", worker - 1);
     await scheduleChildren(ctx, c, a, children);
+    if (task && c.people > 0 && c.pending <= (c.namesWorker ?? 0)) await startFirstEmailSearch(ctx, job);
     const finished = c.pending <= 0;
     const now = Date.now();
     if ((c.waitingUntil ?? 0) <= now) delete c.waitingUntil;
@@ -1431,6 +1432,17 @@ export const recordTask = internalMutation({
     return { finished };
   },
 });
+
+/**
+ * Every person of this fill is in the CRM (at most company names are still being looked up), so a workspace that has
+ * never searched for emails starts now rather than at midnight. People held for review are not in the CRM yet.
+ */
+async function startFirstEmailSearch(ctx: MutationCtx, job: Doc<"backgroundJobs">) {
+  const org = await ctx.db.get(job.orgId);
+  if (!org?.nightlyEmailOwner || org.nightlyEmailRun) return;
+  if (await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", job._id)).first()) return;
+  await ctx.scheduler.runAfter(0, internal.nightlyEmails.start, { orgId: org._id, first: true });
+}
 
 /** Older scheduled callers can still supply workspace totals. Only this fill counts. */
 export const finishJob = internalMutation({

@@ -22,6 +22,7 @@ import { RankingGaps } from "@/components/icps/ranking-gaps";
 import { AddRecordsDialog, useFillTick } from "@/components/crm/add-records-dialog";
 import { useListPageBlocks } from "@/components/records/list-page-blocks";
 import { ArchiveSelected, ArchivedLink, useCanArchive } from "@/components/records/archive-records";
+import { useAssignOwner } from "@/components/records/assign-owner";
 import {
   ACCOUNT_STATUSES,
   FitBar,
@@ -68,10 +69,13 @@ const ACCOUNT_RINGS: { status: AccountStatus; ring: UniverseRing }[] = [
   { status: "disqualified", ring: { label: "Disqualified", color: "var(--stage-lost)" } },
 ];
 
-const DEFAULTS = { segment: "", status: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
+const DEFAULTS = { segment: "", status: "", owner: "", icp: "", q: "", minFit: "", cell: "", sort: "fit", dir: "desc", pv: DEFAULT_PV, line: "", of: "", fill: "" };
 const ICP_QUERIES = { icps: { query: api.icpsInterface.list, args: {} } };
 /** The row owner picker uses a nonempty value for its Unassigned option. */
 const ANY = "any";
+/** The Owner filter's values that name no member. `me` keeps a link to "your accounts" the same for everyone. */
+const MINE = "me";
+const NO_OWNER = "none";
 type SortField = "fit" | "name" | "employees" | "updatedAt";
 const SORTS = [
   { value: "fit:desc", label: "Best fit" },
@@ -101,7 +105,7 @@ function AccountsView() {
   const listBlocks = useListPageBlocks("accounts", "Search name or domain");
   const plural = useObjectLabels()("account")!.pluralLabel;
   const viewer = useViewerSession();
-  const { me } = useViewerSnapshot();
+  const { me, mine } = useViewerSnapshot();
   const [state, setState] = useListFilters("accounts", me?._id, DEFAULTS, { urlOnly: ["fill"] });
   const q = useTypedFilter(state.q);
   // The chart counts every match, so it waits for the typing to stop and leaves the list the first turn.
@@ -120,6 +124,11 @@ function AccountsView() {
   const strong = useOptionalQuery(api.shell.strongSignals);
   const tierOf = (row: AccountRow): PriorityTier | null =>
     scoredWith?.gates && strong ? priorityTier((row.fit ?? 0) > 0, heat[signalDomain(row.domain)]?.classes ?? [], strong.classes) : null;
+
+  // In a "view as" preview, `me` is the member previewed: their accounts are the ones the list reads.
+  const seesOwners = mine.objects.account?.fields.ownerId !== "hidden";
+  const self = mine.preview?.asUserId ?? me?._id;
+  const owner = !seesOwners ? "" : state.owner === MINE ? self ?? "" : state.owner;
 
   const [rows, setRows] = useState<AccountRow[] | null>(null);
   // Edits a quick view hands the list, shown before the live rows or a read have them (pending-edits.ts): in flight from
@@ -203,14 +212,16 @@ function AccountsView() {
         ...(state.segment ? { segmentId: state.segment } : {}),
         ...(state.status ? { status: state.status as AccountStatus } : {}),
         ...(state.icp ? { icpId: state.icp } : {}),
+        ...(owner && owner !== NO_OWNER ? { ownerId: owner } : {}),
         ...(search ? { q: search } : {}),
         // A chart bubble (`cell`, "fitBand:sizeBand"): one fit tenth and one size band, inside the Min fit pick.
         ...(state.minFit || cell ? { minFit: Math.max(state.minFit ? Number(state.minFit) / 100 : 0, cell ? cell.fit / 10 : 0) } : {}),
         ...(cell ? { maxFit: cell.fit === 9 ? 1.01 : (cell.fit + 1) / 10, sizeBand: [cell.size.key] } : {}),
       },
-      ...(state.line ? { lines: state.line.split(";").map((l) => l.trim()).filter(Boolean) } : {}),
+      ...(state.line || owner === NO_OWNER
+        ? { lines: [...state.line.split(";").map((l) => l.trim()).filter(Boolean), ...(owner === NO_OWNER ? ["owner:none"] : [])] } : {}),
     }),
-    [pathFilterKey, state.segment, state.status, state.icp, state.minFit, cell, state.line],
+    [pathFilterKey, state.segment, state.status, state.icp, owner, state.minFit, cell, state.line],
   );
   const request = useCallback(
     (after?: string, limit = 50) => ({
@@ -261,7 +272,7 @@ function AccountsView() {
           : { rows: page.rows, cursor: page.nextCursor };
         setRows(next.rows);
         setTotal(page.total);
-        if (!Object.keys(request().filter).length && !state.line) setAllTotal(page.total);
+        if (!Object.keys(request().filter).length && !request().lines) setAllTotal(page.total);
         setCursor(next.cursor);
         setError("");
         setPending(false);
@@ -393,7 +404,10 @@ function AccountsView() {
     });
   }
 
-  const selectedCount = rows?.filter((row) => selected.has(row.id)).length ?? 0;
+  const selectedRows = (shownRows ?? rows ?? []).filter((row) => selected.has(row.id));
+  const selectedCount = selectedRows.length;
+  const assign = useAssignOwner({ selected: selectedRows, onDone: (left) => { setSelected(new Set(left)); setAdded((n) => n + 1); } });
+  const selectable = canArchive || assign.canAssign;
   // The table scrolls sideways on a narrow screen: a pinned name column's edge once scrolled, a fade while more is right.
   const scroller = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -423,7 +437,7 @@ function AccountsView() {
   const emptyCount = Object.values(empty).filter(Boolean).length;
   const shown = (col: keyof typeof empty) => showEmpty || !empty[col];
   const segments = session?.segments ?? [];
-  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
+  const hasFilters = Boolean(state.q.trim() || state.segment || state.status || owner || state.icp || state.minFit || state.cell || state.line || pathFilterKey !== "{}");
   const importing = importStatus === "pending" || importStatus === "running";
   const ownerName = (id?: string) => team?.find((u) => u._id === id)?.name;
 
@@ -448,6 +462,10 @@ function AccountsView() {
           }] : []),
           { key: "status", label: "Status", value: state.status, onChange: (status) => setState({ status }),
             options: [{ value: "", label: "All" }, ...ACCOUNT_STATUSES.map((status) => ({ value: status, label: titleCase(status) }))] },
+          ...(seesOwners ? [{ key: "owner", label: "Owner", value: state.owner, onChange: (value: string) => setState({ owner: value }), options: [
+            { value: "", label: "All" }, { value: MINE, label: "Me" }, { value: NO_OWNER, label: "Unassigned" },
+            ...(team ?? []).filter((u) => u._id === state.owner || (u.isActive && u._id !== self)).map((u) => ({ value: u._id as string, label: u.name })),
+          ] }] : []),
           { key: "minFit", label: "Min fit", value: state.minFit, onChange: (minFit) => setState({ minFit }),
             options: [{ value: "", label: "All" }, ...["50", "70", "90"].map((v) => ({ value: v, label: `${v}+` }))] },
           { key: "sort", label: "Sort", value: `${state.sort}:${state.dir}`, options: SORTS, onChange: (value) => {
@@ -517,13 +535,14 @@ function AccountsView() {
       {pending && rows === null && <p role="status" className="mb-2 text-xs text-muted-foreground">Loading accounts…</p>}
       {error && <ReadFailure message={error} retry={() => load(true)} retained={rows !== null} />}
 
+      {assign.report}
       {rows === null ? (
         error ? null : <LoadingRows />
       ) : rows.length === 0 ? (
         <EmptyState
           icon={Building2}
           title={importing ? "Your TAM is importing" : hasFilters ? "No accounts match" : "No accounts yet"}
-          description={importing ? "Accounts will appear here in a few seconds." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
+          description={importing ? "Accounts will appear here in a few seconds." : state.owner === MINE ? "None of yours match. Clear filters to see everyone's." : hasFilters ? "Clear filters to see more accounts." : "Add a company by name or website, or bring in a spreadsheet saved as CSV. Add accounts takes either."}
           action={!importing && !hasFilters && mailbox ? { label: "Start from your mailbox", href: "/dashboard/integrations/gmail" } : undefined}
         />
       ) : (
@@ -541,9 +560,10 @@ function AccountsView() {
               </button>
             )}
             {selectedCount > 0 && <span className="font-medium tabular-nums">{selectedCount} selected</span>}
+            {assign.control}
             <ArchiveSelected
               object="account"
-              ids={rows.filter((r) => selected.has(r.id)).map((r) => r.id)}
+              ids={selectedRows.map((r) => r.id)}
               onDone={() => { setSelected(new Set()); setAdded((n) => n + 1); }}
             />
             {selectedCount > 0 && <button type="button" onClick={() => setSelected(new Set())} className="text-muted-foreground hover:text-foreground">Clear selection</button>}
@@ -560,7 +580,7 @@ function AccountsView() {
             <table className="w-full text-sm">
               <thead className="bg-muted/50 text-left text-xs font-medium text-muted-foreground">
                 <tr>
-                  {canArchive && (
+                  {selectable && (
                     <th className={`${STICKY} left-0 w-10 min-w-10 ${STICKY_HEAD} px-3 py-2`}>
                       <input
                         type="checkbox"
@@ -570,7 +590,7 @@ function AccountsView() {
                       />
                     </th>
                   )}
-                  <th className={`${STICKY} ${canArchive ? "left-10" : "left-0"} ${STICKY_HEAD} px-3 py-2 ${scrolled ? "shadow-[1px_0_0_var(--border)]" : ""}`}>Account</th>
+                  <th className={`${STICKY} ${selectable ? "left-10" : "left-0"} ${STICKY_HEAD} px-3 py-2 ${scrolled ? "shadow-[1px_0_0_var(--border)]" : ""}`}>Account</th>
                   <th className="min-w-32 px-3 py-2">Industry</th>
                   <th className="min-w-20 px-3 py-2">Employees</th>
                   <th className="min-w-24 px-3 py-2">Country</th>
@@ -589,7 +609,7 @@ function AccountsView() {
                     key={row.id}
                     className="group border-t border-border hover:bg-muted/30"
                   >
-                    {canArchive && (
+                    {selectable && (
                       <td className={`${STICKY} ${STICKY_CELL} left-0 w-10 min-w-10 px-3 py-2`} onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
@@ -604,7 +624,7 @@ function AccountsView() {
                       </td>
                     )}
                     {/* One line each with an ellipsis (the full name in the title), pinned while the columns scroll. */}
-                    <td className={`${STICKY} ${STICKY_CELL} ${canArchive ? "left-10" : "left-0"} min-w-48 max-w-52 px-3 py-2 ${scrolled ? "shadow-[1px_0_0_var(--border)]" : ""}`}>
+                    <td className={`${STICKY} ${STICKY_CELL} ${selectable ? "left-10" : "left-0"} min-w-48 max-w-52 px-3 py-2 ${scrolled ? "shadow-[1px_0_0_var(--border)]" : ""}`}>
                       <div className="min-w-0">
                         <RecordLink object="account" id={row.id} title={row.name} className="record-name block truncate underline-offset-2 hover:underline group-hover:underline focus-visible:underline">
                           {row.name}
@@ -636,7 +656,7 @@ function AccountsView() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value={ANY}>Unassigned</SelectItem>
-                          {me && <SelectItem value={me._id}>Me ({me.name})</SelectItem>}
+                          {me && <SelectItem value={me._id}>{`Me (${me.name})`}</SelectItem>}
                           {team?.filter((u) => u._id !== me?._id && u.isActive).map((u) => (
                             <SelectItem key={u._id} value={u._id}>{u.name}</SelectItem>
                           ))}

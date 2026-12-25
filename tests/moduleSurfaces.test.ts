@@ -16,7 +16,9 @@ const ALLOWED = new Set(["convex/schema.ts", "convex/lib/modules/scope.ts", "con
 const JOB_TABLES = /["'`](moduleJobs|moduleCursors)["'`]/;
 const JOB_ALLOWED = new Set(["convex/schema.ts", "convex/lib/modules/jobs.ts"]);
 /** convex/moduleJobs.ts: its queries and mutations build Canon's system scope (scopeIn); its actions reach data only through them. */
-const JOB_DATA = ["lease", "stageKey", "applyKey", "finishEmpty", "failed", "bulkBatch", "initializeReports", "projectRead", "projectPage", "projectDone", "manifestFor", "feedPlan", "feedApply", "feedModules", "connectorFeedModules", "connectorItemsPlan", "connectorItemsApply", "timedDue", "sweep", "claimRun"];
+const JOB_DATA = ["lease", "stageKey", "applyKey", "finishEmpty", "failed", "bulkBatch", "initializeReports", "projectRead", "projectPage", "projectDone", "manifestFor", "feedPlan", "feedApply", "feedModules", "connectorFeedModules", "connectorItemsPlan", "connectorItemsApply", "timedDue", "sweepModule", "claimRun"];
+/** The sweep and the package walk: they read wake rows and packages, and start the functions above. */
+const JOB_SWEEPS = ["sweep", "walkWakes"];
 const JOB_ACTIONS = ["run", "feed", "feedItems", "scheduled", "timed"];
 const EPOCH_OUTPUTS = ["stageSet", "applyCall", "dryApply", "proposeCall", "dropGeneration", "aiFinish"];
 const EPOCH_PLANS = ["callPlan", "callEpoch", "aiQueue", "aiCompletionPlan"];
@@ -89,7 +91,7 @@ test("only moduleScope names the module data tables, and every module function i
 
   const jobs = readFileSync(join(root, "convex/moduleJobs.ts"), "utf8");
   const jobExports = [...jobs.matchAll(/^export const (\w+) = (?:query|mutation|action|internalQuery|internalMutation|internalAction)\(/gm)].map((m) => m[1]);
-  assert.deepEqual(jobExports.filter((n) => !JOB_DATA.includes(n) && !JOB_ACTIONS.includes(n)), [], "a new function in convex/moduleJobs.ts is listed here");
+  assert.deepEqual(jobExports.filter((n) => !JOB_DATA.includes(n) && !JOB_ACTIONS.includes(n) && !JOB_SWEEPS.includes(n)), [], "a new function in convex/moduleJobs.ts is listed here");
   const jobBody = (name: string) => jobs.slice(jobs.indexOf(`export const ${name} = `)).split(/^export const /m)[1];
   for (const name of JOB_DATA) assert.match(jobBody(name), /\bscopeIn\(/, `${name} builds Canon's scope`);
   for (const name of JOB_ACTIONS) assert.doesNotMatch(jobBody(name), /ctx\.db\b/, `${name} is an action: no database of its own`);
@@ -304,6 +306,8 @@ test("module physical and lifecycle writers share the mandatory capture boundary
   assert.match(capture, /sessions\.get\(ctx\.db\)/);
   assert.match(capture, /!s\.depth/);
   assert.doesNotMatch(capture, /TRUSTED_MAINTENANCE|faultFlag|skipCapture|captureEnabled/);
+  // Every package change drops the sweep's plan for it (wakes.ts), so a stale one can't hold a module's work back.
+  for (const name of ["capturePackageState", "captureInstalledPackage"]) assert.match(find(sourceOf("convex/lib/modules/activityCapture.ts"), name).getText(), /await dropWakePlan\(/);
   const publisher = readFileSync("convex/lib/modules/activityPublication.ts", "utf8");
   assert.doesNotMatch(publisher, /\.op\(|\.apply\(|\.transition\(|moduleScope\(|personScope\(|systemScope\(/);
 });

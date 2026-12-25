@@ -53,9 +53,13 @@ type Values = Record<string, unknown>;
 type Home = { of: string; partial: boolean; rows: Array<{ id: string; object: string; reason: string; company: { name: string } | null; person: { id: string } | null; phone: { number: string; of: string } | null; lastContact: { with: string | null; onDeal: boolean } | null; tried: { with: string | null; onDeal: boolean } | null }> };
 
 /** `forHome` as one member, over their open deals, a company of theirs with 30 people and another rep's company. */
-async function home({ rules = [], doNotCall = [], calls = [], deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
+async function home(options: Parameters<typeof load>[0] = {}): Promise<Home> {
+  const { M, runQuery } = await load(options);
+  return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
+}
+async function load({ rules = [], doNotCall = [], calls = [], deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, office = "+1 415 555 0100" }: {
   rules?: ObjectRule[]; doNotCall?: string[]; calls?: Values[]; deals?: Array<Values & { id: string }>; phone?: string; people?: number; office?: string;
-} = {}): Promise<Home> {
+} = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
     ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1 }) as AccountRow));
@@ -79,7 +83,7 @@ async function home({ rules = [], doNotCall = [], calls = [], deals = [{ id: "sm
     listObjects: async (_ws, object, req) => (object === "deal" && req.filter?.some((f) => f.op === "empty") ? page("none") : page(object, req.filter)) as never,
     listBatch: async (_ws, queries) => queries.map((q) => page(q.object, q.body.filter)) as never,
   }, [access], async () => null);
-  const M = loadConvex(["callList.ts", "suppressions.ts"], {
+  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), callerClient: () => client }),
   });
@@ -89,7 +93,7 @@ async function home({ rules = [], doNotCall = [], calls = [], deals = [{ id: "sm
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
     return name.endsWith("forPeople") ? [] : name.endsWith("noteTimes") ? {} : null;
   };
-  return JSON.parse(JSON.stringify(await M["callList.ts"].forHome.handler({ runQuery }, { today: TODAY })));
+  return { M, runQuery };
 }
 const ownCompanies: ObjectRule[] = [{ object: "account", visibility: "own", unowned: false }];
 
@@ -119,6 +123,18 @@ test("a number on the do-not-call list is never offered, with or without an exte
 test("someone on the do-not-call list is not offered through their company's number", async () => {
   const { rows } = await home({ doNotCall: ["+14155550129"], people: 1 });
   assert.deepEqual(rows.filter((r) => r.id === "small").map((r) => [r.person, r.phone]), [[null, { number: "+1 415 555 0100", of: "company" }]]);
+});
+
+test("accounts to start are the member's own alone, with no number or address they may not use", async () => {
+  const start = async (options: Parameters<typeof load>[0]) => {
+    const { M, runQuery } = await load(options);
+    return JSON.parse(JSON.stringify(await M["accountHandovers.ts"].toStart.handler({ runQuery }, {})));
+  };
+  const found = await start({});
+  assert.deepEqual([found.total, found.rows.map((r: any) => [r.id, r.person.id, r.person.phone, r.person.canEmail])], [1, [["birch", "p29", "+1 415 555 0129", false]]]);
+  assert.equal((await start({ doNotCall: ["+14155550129"] })).rows[0].person.phone, null);
+  assert.deepEqual((await start({ rules: [...ownCompanies, { object: "contact", read: false }] })).rows.map((r: any) => [r.id, r.person]), [["birch", null]]);
+  assert.equal(await start({ rules: [{ object: "account", fields: [{ apiName: "ownerId", level: "hidden" }] }] }), null);
 });
 
 test("a call nobody answered is not a contact", async () => {

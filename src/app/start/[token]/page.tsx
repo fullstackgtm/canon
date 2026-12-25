@@ -171,7 +171,7 @@ function SessionProgress({ token }: { token: string }) {
                 reduced={flow.reduced}
               />
             )}
-            <span>{company?.name ?? session?.domain ?? "Company research"}</span>
+            <span>{company?.name ?? session?.siteName ?? session?.domain ?? "Company research"}</span>
             {screen !== "market" &&
               flow.revealed.includes("market") &&
               session?.tamTotal !== null &&
@@ -297,7 +297,7 @@ function SessionProgress({ token }: { token: string }) {
                     }}
                   >
                     {!shown && !failed && screen !== "plan" && (
-                      <PendingStage screen={screen} waiting={flow.elapsed >= 30000} />
+                      <PendingStage screen={screen} waiting={flow.elapsed >= 30000} session={session} reduced={flow.reduced} />
                     )}
                     {(shown || screen === "plan") && session && (
                       <>

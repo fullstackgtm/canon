@@ -17,6 +17,7 @@ import { hiddenFields, may } from "./lib/access";
 import { winningFact } from "./lib/canon/personHold";
 import { phoneHref, splitExtension } from "./lib/dialer/telnyx";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
+import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
 import { touchesFromLog, type Touch } from "./lib/plays/model";
 import type { ListBatchItem } from "./lib/recordClient";
@@ -97,7 +98,7 @@ export const noteTimes = internalQuery({
 async function theirsFirst<R extends { rows: ListRow[]; total: number; projectedThrough: ProjectedThrough }>(list: (filter: ListFilter[]) => Promise<R>, userId: string, ownerHidden: boolean) {
   if (!ownerHidden) {
     const [mine, unowned] = await Promise.all([list([{ field: "ownerId", op: "eq", value: userId }]), list([{ field: "ownerId", op: "empty" }])]);
-    if (mine.rows.length + unowned.rows.length > 0) return { rows: [...mine.rows, ...unowned.rows], total: mine.total + unowned.total, whose: "mine" as const, through: lowest([mine.projectedThrough, unowned.projectedThrough]) };
+    if (mine.rows.length + unowned.rows.length > 0) return { rows: [...mine.rows, ...unowned.rows], total: mine.total + unowned.total, whose: "mine" as const, through: lowestThrough([mine.projectedThrough, unowned.projectedThrough]) };
   }
   const all = await list([]);
   return { rows: all.rows, total: all.total, whose: "everyone" as const, through: all.projectedThrough };
@@ -110,8 +111,6 @@ async function messages(ctx: ActionCtx, orgId: Id<"organizations">, contactIds: 
 }
 
 const inBatches = <T,>(all: readonly T[], size: number): T[][] => Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
-const lowest = (all: readonly ProjectedThrough[]): ProjectedThrough =>
-  Object.fromEntries([...new Set(all.flatMap((p) => Object.keys(p)))].map((s) => [s, Math.min(...all.map((p) => p[s] ?? 0))]));
 
 export const forHome = action({
   /** The caller's calendar day (YYYY-MM-DD): what "due" counts from. */
@@ -142,7 +141,7 @@ export const forHome = action({
 
     async function listOf(found: Awaited<ReturnType<typeof theirsFirst>>, people: boolean): Promise<CallList> {
       const base = { of: people ? "people" as const : "deals" as const, whose: found.whose };
-      if (!found.rows.length) return { ...base, deals: 0, ranked: 0, partial: false, rows: [], projectedThrough: lowest(dealsThrough) };
+      if (!found.rows.length) return { ...base, deals: 0, ranked: 0, partial: false, rows: [], projectedThrough: lowestThrough(dealsThrough) };
 
       const byId = new Map(found.rows.map((r) => [r.id, r]));
       const note = (row: ListRow, f: (typeof NOTE_FIELDS)[number]) => (people ? null : text(row.values[f]));
@@ -284,7 +283,7 @@ export const forHome = action({
       return {
         ...base, deals: 0, ranked: settled ? found.rows.length : read.length, partial: !settled || found.total > found.rows.length,
         rows: (settled ? top : rankCalls(read, today, now).slice(0, LISTED)).map(({ row, reason, quote }) => ({ ...row!, reason, quote })),
-        projectedThrough: lowest(through),
+        projectedThrough: lowestThrough(through),
       };
     }
 
@@ -301,7 +300,7 @@ export const forHome = action({
     }
     if (!ofDeals?.rows.length) return ofPeople;
     // The answer rests on both reads.
-    const projectedThrough = lowest([ofDeals.projectedThrough, ofPeople.projectedThrough]);
+    const projectedThrough = lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]);
     return ofPeople.rows.some((r) => r.phone) ? { ...ofPeople, deals: ofDeals.ranked, projectedThrough } : { ...ofDeals, projectedThrough };
   },
 });

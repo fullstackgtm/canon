@@ -251,6 +251,99 @@ test("a run stops at ten saves or twenty attempts, whichever comes first", async
   }
 });
 
+test("a first search when people arrive and the night after it share one night's twenty lookups and ten emails", async () => {
+  const midnight = Date.UTC(2026, 5, 10), memberVisitAt = midnight;
+  try {
+    for (const [prefix, early, attempts, saved] of [["Miss", 8, 20, 0], ["Buyer", 6, 10, 10]] as const) {
+      const { db, start, drain, mutation, store, ctx } = setup([], { planTier: "growth", memberVisitAt });
+      const search = (first?: boolean) => mutation("internal.nightlyEmails.start", { orgId, first });
+      const names = Array.from({ length: 44 }, (_, i) => prefix + String(i).padStart(2, "0"));
+      now = midnight + 82_800_000;
+      await start();
+      await db.patch(orgId, { nightlyEmailRun: undefined });
+      await store.putContacts(orgId, names.slice(0, early).map(person));
+      await search(true);
+
+      // The next night comes while the first search is still running: it waits rather than run beside it.
+      const waiting: number[] = [];
+      const later = ctx.scheduler.runAfter;
+      ctx.scheduler.runAfter = async (delay, ref, args) => { if (String(ref).endsWith(".start")) waiting.push(delay); return later(delay, ref, args); };
+      now += 1800_000;
+      await search();
+      assert.deepEqual(waiting, [1860_000]);
+      assert.equal((await drain()).lastRun.lookups, early);
+      // Stopped or not, the first search keeps the hour: one of its calls may still be out.
+      await search();
+      assert.deepEqual(waiting, [1860_000, 1860_000]);
+      await search(true);
+      assert.equal((await drain()).lastRun.lookups, early);
+
+      await store.putContacts(orgId, names.map(person));
+      now += 7200_000;
+      await search();
+      let status = await drain();
+      assert.deepEqual([status.lastRun.lookups, status.lastRun.found, status.emails, calls.length], [attempts, saved, saved, attempts]);
+      assert.deepEqual(calls, names.slice(0, attempts));
+      await Promise.all([search(), search(true)]);
+      await drain();
+      assert.equal(calls.length, attempts);
+
+      now += 86_400_000;
+      await search();
+      status = await drain();
+      assert.equal(calls.length, attempts * 2);
+      assert.equal(status.lastRun.lookups, attempts);
+    }
+
+    // A first search between midnight's sweep and that night's own start leaves the night after it a full allowance, as without it.
+    {
+      const { start, drain, mutation, store, db } = setup([], { memberVisitAt });
+      const names = Array.from({ length: 44 }, (_, i) => "Miss" + String(i).padStart(2, "0"));
+      now = midnight + 3600_000;
+      await start();
+      await db.patch(orgId, { nightlyEmailRun: undefined });
+      await store.putContacts(orgId, names.slice(0, 8).map(person));
+      await mutation("internal.nightlyEmails.start", { orgId, first: true });
+      await drain();
+      await store.putContacts(orgId, names.map(person));
+      for (const [at, total] of [[4 * 3600_000, 20], [5 * 3600_000, 20], [28 * 3600_000, 40]]) {
+        now = midnight + at;
+        await mutation("internal.nightlyEmails.start", { orgId });
+        await drain();
+        assert.equal(calls.length, total);
+      }
+    }
+
+    // A first search that used the whole allowance leaves nothing for that night, however often it is started.
+    const { start, drain, mutation, db } = setup(Array.from({ length: 44 }, (_, i) => "Miss" + String(i).padStart(2, "0")), { memberVisitAt });
+    now = midnight + 43_200_000;
+    await start();
+    await drain();
+    await db.patch(orgId, { nightlyEmailRun: { ...(await db.get(orgId))!.nightlyEmailRun as object, early: true } });
+    now += 43_200_000;
+    for (let i = 0; i < 2; i++) await mutation("internal.nightlyEmails.start", { orgId });
+    assert.equal((await drain()).lastRun.reason, "Reached 20 lookups.");
+    assert.equal(calls.length, 20);
+
+    // Nor does an outage across both buy a second set of failed lookups.
+    const outage = setup(Array.from({ length: 9 }, (_, i) => "Fail" + i), { memberVisitAt });
+    now = midnight + 3600_000;
+    await outage.start();
+    await outage.drain();
+    await outage.db.patch(orgId, { nightlyEmailRun: { ...(await outage.db.get(orgId))!.nightlyEmailRun as object, early: true } });
+    now += 86_400_000;
+    await outage.mutation("internal.nightlyEmails.start", { orgId });
+    assert.equal((await outage.drain()).lastRun.reason, "Three searches failed in a row.");
+    assert.equal(calls.length, 3);
+
+    // On a month's last day the night belongs to the next month's allowance, so nothing starts early.
+    await db.patch(orgId, { nightlyEmailRun: undefined });
+    now = Date.UTC(2026, 5, 30, 12);
+    await mutation("internal.nightlyEmails.start", { orgId, first: true });
+    assert.equal((await db.get(orgId))!.nightlyEmailRun, undefined);
+  } finally { now = undefined; }
+});
+
 test("the second half of paid hits and daily attempts stays available for a click", async () => {
   for (const [planTier, hits] of [["free", 10], ["growth", 50], ["free", 0]] as const) {
     const { db, start, drain, mutation } = setup(["Buyer"], { planTier });
@@ -585,7 +678,7 @@ test("addresses the checker is still deciding on don't stop the night as failure
     await start();
     const { lastRun } = await drain();
     assert.equal(calls.includes("Zoe"), reached);
-    assert.equal(lastRun.reason, reached ? "No more eligible people tonight." : "Three searches failed in a row.");
+    assert.equal(lastRun.reason, reached ? "No more eligible people." : "Three searches failed in a row.");
     assert.deepEqual(db.rows("nightlyEmailAttempts").map(r => r.outcome), ["failed", "failed", "failed", ...reached ? ["saved"] : []]);
   }
 });

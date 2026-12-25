@@ -9,7 +9,7 @@ import { edgesOf } from "./associations";
 import { hiddenFields, mayWriteField, permissionOf } from "./lib/access";
 import { can } from "./lib/capabilities";
 import { backgroundCredits, notifyCreditAdmins } from "./credits";
-import { CREDIT_RATES } from "./lib/creditPacks";
+import { CREDIT_RATES, creditMonth } from "./lib/creditPacks";
 import { DAY_MS, reserveBackgroundStep, type PaidLookupReservationId } from "./lib/spendLimits";
 import { paidCallsAllowed } from "./lib/treg";
 import { readIcps } from "./lib/icpsInterface";
@@ -30,7 +30,7 @@ const runArgs = { orgId: v.id("organizations"), startedAt: v.number() };
 const day = (at: number) => Math.floor(at / DAY_MS);
 const MAX_DURATION = 60 * 60_000;
 const cost = CREDIT_RATES.verifiedEmail;
-const limit = (run: Run) => (run.failures ?? 0) >= 3 ? "Three searches failed in a row." : run.found >= 10 ? "Found 10 emails tonight." : run.lookups >= 20 ? "Reached 20 lookups tonight." : undefined;
+const limit = (run: Run) => (run.failures ?? 0) >= 3 ? "Three searches failed in a row." : run.found >= 10 ? "Found 10 emails." : run.lookups >= 20 ? "Reached 20 lookups." : undefined;
 
 export const visit = mutation({
   args: {},
@@ -99,18 +99,33 @@ export async function buyers(ctx: QueryCtx, orgId: Org["_id"]) {
   });
 }
 
+/**
+ * One night's search. `first` runs it when a workspace's first people arrive instead of at the next midnight.
+ * That night then carries on from the first search's lookups, emails and failures in a row, so starting early buys no more.
+ */
 export const start = internalMutation({
-  args: { orgId: v.id("organizations") },
-  handler: async (ctx, { orgId }) => {
+  args: { orgId: v.id("organizations"), first: v.optional(v.boolean()) },
+  handler: async (ctx, { orgId, first }) => {
     const org = await ctx.db.get(orgId);
     const startedAt = Date.now();
     if (!org?.nightlyEmailOwner || org.clerkDeletedAt || !paidCallsAllowed()) return;
-    if (org.nightlyEmailRun && (day(org.nightlyEmailRun.startedAt) === day(startedAt) || startedAt - org.nightlyEmailRun.startedAt < MAX_DURATION)) return;
-    const run = { startedAt, lookups: 0, found: 0 };
+    const prior = org.nightlyEmailRun;
+    // On a month's last day the night's search would use the next month's allowance, so an early one would add to it.
+    if (first && (prior || creditMonth(startedAt) !== creditMonth(startedAt + DAY_MS))) return;
+    if (prior && !prior.early && (day(prior.startedAt) === day(startedAt) || startedAt - prior.startedAt < MAX_DURATION)) return;
+    let run: Run = first ? { startedAt, lookups: 0, found: 0, early: true } : { startedAt, lookups: 0, found: 0 };
+    if (prior?.early) {
+      // An hour, stopped or not, as between any two runs; a minute more lets `finish` settle the first one.
+      const left = prior.startedAt + MAX_DURATION + 60_000 - startedAt;
+      if (left > 0) return void await ctx.scheduler.runAfter(left, internal.nightlyEmails.start, { orgId });
+      run = { startedAt, lookups: prior.lookups, found: prior.found, failures: prior.failures };
+    }
     const transfer = await ctx.db.query("workspaceImports").withIndex("by_orgId", q => q.eq("orgId", orgId)).order("desc").first();
     if (transfer?.status === "running") return stop(ctx, orgId, run, "Workspace import in progress.");
     if (!await owner(ctx, org, run)) return;
     if (startedAt - (org.memberVisitAt ?? 0) > 14 * DAY_MS) return stop(ctx, orgId, run, "No workspace visits in the last 14 days.");
+    const spent = limit(run);
+    if (spent) return stop(ctx, orgId, run, spent);
     // Each new night gives new arrivals priority, without losing our place among retries.
     const scan = org.nightlyEmailScan;
     await ctx.db.patch(orgId, { nightlyEmailRun: run, nightlyEmailScan: scan?.retry ?
@@ -317,7 +332,7 @@ export const advance = internalMutation({
       run = { ...run, failures: outcome === "failed" ? (run.failures ?? 0) + 1 : 0 };
       if (!await owner(ctx, org, run)) return false;
     }
-    const reason = limit(run) ?? (more === false ? "No more eligible people tonight." : undefined);
+    const reason = limit(run) ?? (more === false ? "No more eligible people." : undefined);
     const saved = org.nightlyEmailScan?.resumeRetries;
     const position = scan.retry ? { ...scan, ...saved } : { ...scan, resumeRetries: saved };
     await ctx.db.patch(orgId, { nightlyEmailRun: { ...run, reason }, nightlyEmailScan: position });
