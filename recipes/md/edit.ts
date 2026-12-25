@@ -1,6 +1,6 @@
 import { validPageSlug, PAGE_ICONS } from "../pages.ts";
 import { isDataComponent, validateDataQuery, type DataQuery } from "../data.ts";
-import { CONTAINERS, CONTAINER_PATCHES, PAGE_STYLE, completeTree, pageKeys, printLayout, sectionKey, validateTree, type LayoutNode, type LayoutTree, type ContainerKind, type ContainerProps, type ContainerPropsPatch, type PageStyle } from "../layout.ts";
+import { CONTAINERS, CONTAINER_PATCHES, pageStyle, completeTree, pageKeys, printLayout, sectionKey, validateTree, type LayoutNode, type LayoutTree, type ContainerKind, type ContainerProps, type ContainerPropsPatch, type PageStyle } from "../layout.ts";
 /**
  * Layout edits to a recipe.md, made in its text (docs/recipes.md, "Writing a recipe"). A visual layout editor and an
  * agent editing the file write the same recipe.md, so it stays the one source of truth: each operation rewrites only
@@ -646,7 +646,7 @@ function containers(tree: LayoutTree): LayoutTree[] {
 }
 function applyTree(markdown: string, recipe: CompiledRecipe, doc: Doc, op: TreeOp): EditResult {
   if (op.op === "setPageStyle") return treeEdit(markdown, recipe, doc, op.object, (tree) => {
-    tree.style = PAGE_STYLE.parse(op.style);
+    tree.style = pageStyle().parse(op.style);
   }, true);
   return treeEdit(markdown, recipe, doc, op.object, (tree) => {
     const all = containers(tree);

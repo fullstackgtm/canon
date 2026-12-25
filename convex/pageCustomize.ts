@@ -25,7 +25,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
 import { DEFAULT_IMAGE_REQUEST, IMAGE_REFERENCE_INSTRUCTIONS, referenceImageError } from "../recipes/imageReferences.ts";
-import { PAGE_STYLE, PAGE_STYLE_GUIDE } from "../recipes/layout.ts";
+import { pageStyle, PAGE_STYLE_GUIDE } from "../recipes/layout.ts";
 import { z } from "zod";
 import { DEAL_STAGES, type DealStage } from "./lib/plays/model";
 import { KERNEL_ACTIONS, type ActionId } from "../recipes/actions.ts";
@@ -227,7 +227,7 @@ const opsSchema = (object: string) => ({
           ...(object === "deal" ? { when: { description: "setWhen: {stage:[...]} to show only in those stages, {notStage:[...]} to hide in them, or null for every stage. Stages: in, case, close." } } : {}),
           title: { type: "string", description: "renameSection/addSection: the section's title." },
           component: { type: "string", description: "addSection: one of the layout's addable components." },
-          style: z.toJSONSchema(PAGE_STYLE),
+          style: z.toJSONSchema(pageStyle()),
           props: { type: "object", description: "Container props for wrapSections/setContainerProps, or record block settings for addSection/setProps. Use the schema and available fields and relationships." },
           query: { type: "object", description: "addSection/setQuery: declarative data query; object, filter (ListFilter[]), sort {field,dir}, columns for table/list, limit 1–200; aggregate {fn:count} or {fn:sum|avg,field} for metric/chart; chart groupBy {field,bucket?:day|week|month|quarter|year}. Filter values may be {record:id} or {record:fieldId}." },
           action: { type: "string", description: "The action's id, for action ops." },

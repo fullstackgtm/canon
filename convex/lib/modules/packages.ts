@@ -88,3 +88,8 @@ export async function enabledModules(ctx: Db, orgId: Id<"organizations">, exact 
   const packages = await Promise.all(rows.filter((row) => row.contributionKey === MODULE_CONTRIBUTION).map((row) => installedModule(ctx, orgId, row.recipeId)));
   return packages.flatMap((pkg) => pkg ? [{ pkg, manifest: manifestOf(pkg) }] : []);
 }
+
+/** Whether the workspace has never had the module: no package row and no on or off row. */
+export async function neverHad(ctx: Db, orgId: Id<"organizations">, moduleId: string): Promise<boolean> {
+  return !(await packageRow(ctx, orgId, moduleId)) && !(await enablementRow(ctx, orgId, moduleId));
+}

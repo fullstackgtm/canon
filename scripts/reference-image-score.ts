@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { RecordProps } from "../recipes/blocks.ts";
-import { PAGE_STYLE, sectionKey, type LayoutNode, type LayoutTree } from "../recipes/layout.ts";
+import { pageStyle, sectionKey, type LayoutNode, type LayoutTree } from "../recipes/layout.ts";
 import { describeLayout } from "../recipes/md/edit.ts";
 
 const REGION_NAMES = {
@@ -29,7 +29,7 @@ export const referenceExpectation = z.strictObject({
     right: z.array(region).min(1).refine(distinct),
   }),
   activityTabs: z.strictObject({ details: region, activity: region }),
-  style: PAGE_STYLE.omit({ accent: true }).required().extend({ accentHue: hue }),
+  style: pageStyle().omit({ accent: true }).required().extend({ accentHue: hue }),
 }).refine(
   (expected) => [...expected.topStrip, ...expected.columns.left, ...expected.columns.right, ...Object.values(expected.activityTabs)]
     .every((block) => expected.blocks.includes(block)),

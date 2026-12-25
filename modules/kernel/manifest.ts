@@ -4,6 +4,7 @@
  * path, as `recipes/manifest.ts` checks a recipe. Pure, with no Node-only imports: Convex queries and mutations, the
  * browser and tests all import it.
  */
+import { lazy, lazyFunction } from "./lazy.ts";
 import { CAPABILITIES, type Capability } from "./capabilities.ts";
 import { canonCallProblems, CANON_OPERATIONS, type CanonOperation } from "./canonOperations.ts";
 import { EVERY_CANON_SOURCE, MAX_DIMENSIONS, MAX_MEASURES, RECORD_GRANT, grantsSource, isCanonSource, isMeasure, joinedDimension, recordObjectName, recordObjectOf, reportReads, reportType, sourceFields, type ReportDecl } from "./reports.ts";
@@ -1964,20 +1965,20 @@ const effect: Check = either(
   }, ["set", "children", "related", "as", "when"]),
   (x, p, e) => (isRecord(x) && "send" in x ? sendEffect(x, p, e) : notifyEffect(x, p, e)),
 );
-const transitionCheck = obj({
+const transitionCheck: Check = lazyFunction(() => obj({
   label: text(60), from: list(str(1, 40), 20, 1),
   to: either(str(1, 40), obj({ restore: str(1, 40, FIELD), fallback: str(1, 40) }), obj({ cases: list(obj({ when: predicate(0), to: str(1, 40) }), 10, 1), else: str(1, 40) })),
   capability: oneOf(Object.keys(CAPABILITIES)), roles: list(oneOf(WRITE_ROLES), WRITE_ROLES.length), share: str(1, 40, NAME, "a share name"), system: oneOf([true]), agent: oneOf(AGENT_MODES), reason: text(300), confirm: text(300),
   guards, args: validator, set: dict(setExpr, 20, FIELD), seal: oneOf([true]), effects: list(effect, 10), dirties, at: fieldName,
   evidence: list(oneOf(EVIDENCE), EVIDENCE.length, 1), ai: str(1, 60, DOTTED, "a call name"), run: str(1, 60, DOTTED, "a call name"), review: oneOf(TRANSITION_REVIEW_NAMES),
-}, ["review", "capability", "share", "to", "system", "reason", "confirm", "guards", "args", "set", "seal", "effects", "dirties", "at", "evidence", "ai", "run"]);
+}, ["review", "capability", "share", "to", "system", "reason", "confirm", "guards", "args", "set", "seal", "effects", "dirties", "at", "evidence", "ai", "run"]));
 const machineCheck = obj({
   collection: str(1, 40), field: str(1, 40, FIELD), states: list(str(1, 40, STATE, "a state name (a-z first)"), 20, 1), initial: str(1, 40),
   transitions: dict(transitionCheck, 30),
 });
 const common = { roles, when: either(obj({ bind: str(1, 40), field: str(1, 40), in: list(scalar, 50, 1) }), obj({ bind: str(1, 40), field: str(1, 40), set: oneOf([true, false]) }), obj({ bind: str(1, 40), empty: oneOf([true, false]) })) };
 const commonKeys = ["roles", "when"];
-const NODE: Record<ComponentName, Check> = {
+const NODE = lazy((): Record<ComponentName, Check> => ({
   header: obj({ c: oneOf(["header"]), title: text(200), subtitle: text(300), actions: list(actionRef, 10), ...common }, ["subtitle", "actions", ...commonKeys]),
   prose: obj({ c: oneOf(["prose"]), text: text(20000), ...common }, commonKeys),
   recordEditor: obj({ c: oneOf(["recordEditor"]), title: text(200), from: str(1, 40), rows: fieldName, selection: rowFocus, model: rowPath, options: fieldName, version: rowPath, versionArg: fieldName,
@@ -2085,10 +2086,10 @@ const NODE: Record<ComponentName, Check> = {
     c: oneOf(["flow"]), from: str(1, 40), rows: str(1, 40, FIELD, "a field of the value"), id: rowPath, parent: rowPath, title: text(300), action: text(120), metric: text(60), card: text(300), tone: text(60), empty: text(300), ...common,
     details: list(obj({ label: text(60), value: text(300) }), 12, 1),
   }, ["rows", "id", "parent", "action", "metric", "card", "tone", "empty", "details", ...commonKeys]),
-};
+}));
 const node: Check = (x, p, e) => {
   if (!isRecord(x) || typeof x.c !== "string" || !(COMPONENTS as readonly string[]).includes(x.c)) return must(e, `${p}.c`, `one of ${COMPONENTS.join(", ")}`);
-  NODE[x.c as ComponentName](x, p, e);
+  NODE()[x.c as ComponentName](x, p, e);
 };
 const nodes = list(node, 40);
 
@@ -2103,7 +2104,7 @@ const shareWhere: Check = (x, p, e) => either(
   obj({ field: fieldName, in: list(scalar, 50, 1) }), obj({ field: fieldName, neq: scalar }),
   obj({ all: list(shareWhere, 10, 1) }),
 )(x, p, e);
-const shareCheck = obj({
+const shareCheck: Check = lazyFunction(() => obj({
   label: text(80), collection: fieldName, when: shareWhere,
   identity: obj({ default: oneOf(["link", "email"]), allow: list(oneOf(["link", "email"]), 2, 1), domains: list(str(1, 253), 10) }, ["domains"]),
   expiresDays: obj({ default: num(1, 120), max: num(1, 120) }),
@@ -2114,9 +2115,9 @@ const shareCheck = obj({
   issue: obj({ roles: list(oneOf(ROLES), ROLES.length, 1), agent: oneOf(["human"]), notify: oneOf(["owner"]) }, ["notify"]),
   record: obj({ collection: fieldName }), signals: oneOf([true]),
   limits: obj({ writesPerHour: num(1, 1000), uploadsPerDay: num(0, 1000), uploadBytes: num(0, 104857600) }),
-}, ["when", "record", "signals"]);
+}, ["when", "record", "signals"]));
 
-const MANIFEST = obj({
+const MANIFEST: Check = lazyFunction(() => obj({
   kind: oneOf(["module"]),
   visibility: oneOf(["open", "private"]),
   catalog: oneOf(["hidden", "beta"]),
@@ -2271,7 +2272,7 @@ const MANIFEST = obj({
       link: obj({ label: text(60), path: str(1, 200) }),
     }, ["roles", "replaces", "bind", "link"]), MAX_PANELS, 1) })])),
   }, ["people", "deals", "team", ...PANEL_PAGES.map((p) => `${p}Page`)]),
-}, ["visibility", "catalog", "shares", "nav", "links", "default", "imports", "reports", "dashboards", "machines", "reads", "facts", "proposes", "outbound", "templates", "provides", "uses", "needs", "server", "calls", "jobs", "watches", "feeds", "schedules", "exports", "csvImports", "migrations", "upgrade", "contributes"]);
+}, ["visibility", "catalog", "shares", "nav", "links", "default", "imports", "reports", "dashboards", "machines", "reads", "facts", "proposes", "outbound", "templates", "provides", "uses", "needs", "server", "calls", "jobs", "watches", "feeds", "schedules", "exports", "csvImports", "migrations", "upgrade", "contributes"]));
 
 const fieldsOf = (c: CollectionDecl) => c.schema.value;
 

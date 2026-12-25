@@ -21,7 +21,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { FIELD_EDITOR, InlineField, typedValue, type CellValue, type FieldDescription, type FieldSave, type ObjectDescription, type TeamMember } from "./fields";
 import { DealFollowUp, DealTimeline, LeadTimeline } from "@/components/crm/signals-ui";
 import { DealPlay, NO_PLAY, type RecordRenderers } from "@/components/crm/deal-play";
-import { DEAL_FRAME, DEFAULT_DEAL_PAGE, groupFields, isFieldsSection, offered, sectionActions, shows, type PageSection, type PageSpec } from "../../../recipes";
+import { DEAL_FRAME, defaultDealPage, groupFields, isFieldsSection, offered, sectionActions, shows, type PageSection, type PageSpec } from "../../../recipes";
 import { PageSections, type Inner } from "./page-sections";
 import { ConvertLeadDialog } from "./convert-lead";
 import { saveOf, saveProblem } from "./list-view";
@@ -216,7 +216,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const toGroups = (groups: ReturnType<typeof groupFields<FieldDescription>>) =>
     groups.filter((g) => g.fields.length > 0).map((g) => ({ section: g.section, title: g.section.title, collapsed: Boolean(g.section.collapsed), fields: g.fields }));
   const sectionGroups = toGroups(groupFields(page, shownFields));
-  const gridGroups = object === "deal" ? toGroups(groupFields(DEFAULT_DEAL_PAGE, shownFields)) : [{ title: "Details", collapsed: false, fields: shownFields }];
+  const gridGroups = object === "deal" ? toGroups(groupFields(defaultDealPage(), shownFields)) : [{ title: "Details", collapsed: false, fields: shownFields }];
   const lastFields = page.filter(isFieldsSection).at(-1);
   const stage = shown.values.stage;
   const stageSteps = pipelines ? dealStagePath(pipelines, typeof stage === "string" ? stage : undefined).steps : undefined;

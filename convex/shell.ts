@@ -13,8 +13,8 @@ import { refuseNarrowed } from "./lib/access";
 import { isFillJob } from "./lib/jobPhases";
 import { moduleRuntimeAvailable } from "./lib/integrationsAvailable";
 import { autoUpgradeOf, linksOf, navOf, upgradeOf } from "./lib/modules/navRows";
-import { enabledModules } from "./lib/modules/packages";
-import { examplesForOrg, neverHad } from "./lib/modules/shipped";
+import { cardsForOrg } from "./lib/modules/cards";
+import { enabledModules, neverHad } from "./lib/modules/packages";
 import { overnightItems } from "./lib/overnight";
 import { emptyOrganizationReadiness, organizationReadinessFromRow } from "./lib/organizationReadiness";
 import { DEFAULT_STRONG, isSignalClass } from "./lib/signalBacktest";
@@ -79,7 +79,7 @@ export const modules = query({
     if (!user) return [];
     const on = (await enabledModules(ctx, user.orgId)).filter(({ manifest }) => moduleRuntimeAvailable(manifest)).map(({ pkg, manifest: m }) => ({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: upgradeOf(pkg), reportsTakeover: reportsTakeover(pkg), autoUpgrade: autoUpgradeOf(pkg) }));
     const waiting = [];
-    for (const { manifest: m } of await examplesForOrg(ctx, user.orgId)) {
+    for (const m of await cardsForOrg(ctx, user.orgId)) {
       if (!moduleRuntimeAvailable(m)) continue;
       if (!on.some((x) => x.moduleId === m.id) && (await neverHad(ctx, user.orgId, m.id))) {
         waiting.push({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: null, reportsTakeover: false, autoUpgrade: null });

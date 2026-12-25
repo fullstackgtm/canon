@@ -4,6 +4,7 @@
  * installed from a package is built from its manifest instead (manifest.ts); convex/lib/recipes.ts resolves either.
  */
 import { FIRST_PARTY } from "./_recipes.generated.ts";
+import { lazyObject } from "../modules/kernel/lazy.ts";
 import { recipeOf } from "./compose.ts";
 import { MODEL_POINTS, modelValues, type ModelPointId, type ModelValues } from "./models.ts";
 import { resolveData, type BoundData, type PageSpec, type PlayCode, type Plays, type PlaysData, type RecipeDefinition, type RecipeId, type Settings } from "./kernel.ts";
@@ -21,12 +22,13 @@ export {
   type FitModel, type ForecastModel, type HealthModel, type HeatModel, type HygieneModel, type LeadModel, type LeadRule, type ModelPointId, type ModelValues,
 } from "./models.ts";
 
-export const RECIPES: Readonly<Record<RecipeId, RecipeDefinition>> = Object.freeze(
-  Object.fromEntries(Object.entries(FIRST_PARTY).map(([id, { recipe, extensions }]) => [id, recipeOf(recipe, extensions)])) as Record<RecipeId, RecipeDefinition>,
-);
+/** Each recipe is put together when it is first read: most runs read none or one. */
+export const RECIPES: Readonly<Record<RecipeId, RecipeDefinition>> = Object.freeze(lazyObject<Record<RecipeId, RecipeDefinition>>(
+  Object.fromEntries(Object.entries(FIRST_PARTY).map(([id, { recipe, extensions }]) => [id, () => recipeOf(recipe(), extensions)])) as Record<RecipeId, () => RecipeDefinition>,
+));
 
 /** The field sections a deal shows where its recipe names none (the enterprise page's field grid, its dialog). */
-export const DEFAULT_DEAL_PAGE: PageSpec = RECIPES["canon-base"].dealPage;
+export const defaultDealPage = (): PageSpec => RECIPES["canon-base"].dealPage;
 
 /** FSGTM's enterprise recipe: what a package stored before later recipe data fills its gaps from. */
 export const FSGTM_RECIPE: RecipeId = "fsgtm-enterprise-deal";

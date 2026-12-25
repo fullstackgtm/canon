@@ -1,4 +1,5 @@
 import { isListPage, componentsOf, isRecordBlock, parseRecordProps, pageKind as kindOfPage, type PageKind } from "./blocks.ts";
+import { lazyFunction } from "../modules/kernel/lazy.ts";
 import { isComponentOf } from "./kernel.ts";
 import { validPageSlug, PAGE_ICONS } from "./pages.ts";
 import { isDataComponent, validateDataQuery } from "./data.ts";
@@ -142,7 +143,7 @@ const output = (prompt: keyof typeof OUTPUTS) => obj(Object.fromEntries(OUTPUTS[
 const capped = (path: keyof typeof CEILINGS, min: number) => num(min, CEILINGS[path], true);
 const question = obj({ type: oneOf(["choice", "noul"]), instructions: str(1, 4000), criteria: dict(str(1, 500), 10) }, ["criteria"]);
 /** PlaysData once its bindings are resolved: what queries, mutations and the kernel's actions read. */
-const PLAYS_DATA = obj({
+const PLAYS_DATA: Check = lazyFunction(() => obj({
   terms: list(obj({ key: SLUG, label: str(1, 100), rule: str(1, 300), severity: oneOf(["high", "medium", "low"]) }), 30),
   qualification: obj({ name: str(1, 80), lines: list(obj({ key: SLUG, group: str(1, 80), label: str(1, 100) }), 50, 1) }),
   coreRoles: subset(DEAL_ROLES),
@@ -169,14 +170,14 @@ const PLAYS_DATA = obj({
     buyers: capped("people.buyers", 1),
     fit: question,
   }),
-}, ["qualification", "terms"]);
+}, ["qualification", "terms"]));
 
 const text = (max: number) => str(1, max);
-const ACTION = obj({
+const ACTION: Check = lazyFunction(() => obj({
   id: str(1, 40, /^[a-z][A-Za-z0-9]*$/, "an id of letters and digits"), label: text(120), runs: oneOf(ACTION_IDS), labelAfter: text(120), panel: oneOf(Object.keys(PANELS)),
   shows: text(400), enabled: text(400), prompts: list(text(80), 10), fields: list(text(40), 10),
   llm: text(600), gate: text(600), done: text(300), note: text(600),
-}, ["labelAfter", "panel", "shows", "enabled", "prompts", "fields", "llm", "gate", "done", "note"]);
+}, ["labelAfter", "panel", "shows", "enabled", "prompts", "fields", "llm", "gate", "done", "note"]));
 
 /** An object's page: sections of its own components; only a deal's sections pick stages. */
 const pageCheck = (object: PageKind, min: number) => list(obj({
@@ -196,7 +197,7 @@ function checkRecordProps(section: PageSpec[number], kind: PageKind) {
   } else if ("props" in section) throw new Error("Only record building blocks take props");
 }
 
-const MANIFEST = obj({
+const MANIFEST: Check = lazyFunction(() => obj({
   id: str(3, 104, PACKAGE_ID, "a namespaced id like @agency/customization-name"),
   version: str(5, 32, SEMVER, "a version like 1.2.0"),
   title: str(1, 80),
@@ -220,7 +221,7 @@ const MANIFEST = obj({
   templates: list(obj({ kind: oneOf(TEMPLATE_KIND_IDS), key: str(1, 63), title: str(1, 80), spec: any }), 100),
   fields: list(any, 50),
   data: any,
-}, ["workspacePages", "layouts", "accountPage", "contactPage", "models", "templates", "fields", "theme"]);
+}, ["workspacePages", "layouts", "accountPage", "contactPage", "models", "templates", "fields", "theme"]));
 
 /** What Jev's buyer-fit question answers: the kernel orders buyers by it. */
 export const FIT_CHOICES = ["left", "right", "tie"];

@@ -4,8 +4,8 @@ import type { CompiledRecipe } from "./md/parse.ts";
 import type { Extension } from "./sdk.ts";
 import fsgtmEnterpriseDealFsgtm from "./fsgtm-enterprise-deal/fsgtm.ts";
 
-export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions: readonly Extension[] }> = {
-  "canon-base": { extensions: [], recipe: {
+export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; extensions: readonly Extension[] }> = {
+  "canon-base": { extensions: [], recipe: (): CompiledRecipe => ({
     "meta": {
       "id": "canon-base",
       "version": "1.6.0",
@@ -1722,8 +1722,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
     "logic": {},
     "evals": [],
     "code": []
-  } },
-  "fsgtm-enterprise-deal": { extensions: [fsgtmEnterpriseDealFsgtm], recipe: {
+  }) },
+  "fsgtm-enterprise-deal": { extensions: [fsgtmEnterpriseDealFsgtm], recipe: (): CompiledRecipe => ({
     "meta": {
       "id": "fsgtm-enterprise-deal",
       "version": "1.2.0",
@@ -3502,8 +3502,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
       }
     ],
     "code": []
-  } },
-  "canon-ledger": { extensions: [], recipe: {
+  }) },
+  "canon-ledger": { extensions: [], recipe: (): CompiledRecipe => ({
     "meta": {
       "id": "canon-ledger",
       "version": "1.0.0",
@@ -3656,8 +3656,8 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
     "logic": {},
     "evals": [],
     "code": []
-  } },
-  "canon-plain-html": { extensions: [], recipe: {
+  }) },
+  "canon-plain-html": { extensions: [], recipe: (): CompiledRecipe => ({
     "meta": {
       "id": "canon-plain-html",
       "version": "1.0.0",
@@ -3810,5 +3810,5 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions:
     "logic": {},
     "evals": [],
     "code": []
-  } },
+  }) },
 };

@@ -133,7 +133,7 @@ export async function generate(): Promise<{ recipes: string; bundles: string }> 
       imports.push(`import ${name} from ${JSON.stringify(`./${relative(join(ROOT, "recipes"), f)}`)};`);
       return name;
     });
-    recipes.push(`  ${JSON.stringify(id)}: { extensions: [${names.join(", ")}], recipe: ${JSON.stringify(r.recipe, null, 2).replaceAll("\n", "\n  ")} },`);
+    recipes.push(`  ${JSON.stringify(id)}: { extensions: [${names.join(", ")}], recipe: (): CompiledRecipe => (${JSON.stringify(r.recipe, null, 2).replaceAll("\n", "\n  ")}) },`);
     markdowns.push(`  ${JSON.stringify(id)}: ${JSON.stringify(r.markdown)},`);
     if (r.recipe.data) {
       const code = await bundleRecipeDir(r);
@@ -150,7 +150,7 @@ export async function generate(): Promise<{ recipes: string; bundles: string }> 
       `import type { Extension } from "./sdk.ts";`,
       ...imports,
       ``,
-      `export const FIRST_PARTY: Record<RecipeId, { recipe: CompiledRecipe; extensions: readonly Extension[] }> = {`,
+      `export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; extensions: readonly Extension[] }> = {`,
       ...recipes,
       `};`,
       ``,

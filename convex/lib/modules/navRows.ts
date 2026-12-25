@@ -7,12 +7,12 @@ import { migrates } from "../../../modules/kernel/upgrade.ts";
  * The module's nav entry, if it has pages. With a landing page per role, it opens the module's root, which lands each
  * on theirs. One that takes a place in the nav (NAV_SLOTS) carries its id, and the old URL that now opens the module.
  */
-export const navOf = (m: ModuleManifest) => (m.nav ? {
+export const navOf = (m: Pick<ModuleManifest, "id" | "nav">) => (m.nav ? {
   label: m.nav.label, icon: m.nav.icon, section: m.nav.section, href: `/dashboard/m/${moduleSlug(m.id)}${typeof m.nav.landing === "string" ? `/${m.nav.landing}` : ""}`,
   ...(m.nav.slot ? { id: m.nav.slot as string, legacy: NAV_SLOTS[m.nav.slot].href as string } : {}),
 } : null);
 /** The places in the nav where the module shows Canon's own page, each with the id workspace.nav hides it by. */
-export const linksOf = (m: ModuleManifest) => (m.links ?? []).map((slot) => ({ id: slot as string, ...(NAV_SLOTS[slot] as { section: string; label: string; icon: NavIcon; href: string; badge?: "dueTasks" }) }));
+export const linksOf = (m: Pick<ModuleManifest, "links">) => (m.links ?? []).map((slot) => ({ id: slot as string, ...(NAV_SLOTS[slot] as { section: string; label: string; icon: NavIcon; href: string; badge?: "dueTasks" }) }));
 /** A pending upgrade as the Recipes row and canon_module show it: how far it is, or the doc that stopped it. */
 export const upgradeOf = (pkg: Doc<"modulePackages">) => {
   const p = pkg.pending;

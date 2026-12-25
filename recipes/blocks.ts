@@ -1,6 +1,7 @@
 import { DATA_QUERIES, type DataQuery } from "./data.ts";
 /** The page block vocabulary shared by recipes, the editor and renderer coverage types. Pure: no Node imports. */
 import { z } from "zod";
+import { lazy, lazyObject } from "../modules/kernel/lazy.ts";
 import { DEAL_STAGES, type DealStage } from "../convex/lib/plays/model.ts";
 import { isCustomObjectName } from "../modules/kernel/reportLanguage.ts";
 import { ACTIVITY_COMPOSER_KINDS, ACTIVITY_OBJECTS } from "../convex/lib/activities.ts";
@@ -177,16 +178,21 @@ function headingSchema(id: string, parts?: readonly string[]) {
 function block<const I extends string, const G extends string, const O extends Partial<Record<PageKind, number>>>(
   id: I, group: G, objects: O, title: string, purpose: string, parts?: readonly string[], asQuery?: Partial<Record<PageKind, DataQuery>>,
 ) {
-  const actions = Object.entries(ACTION_CATALOG).flatMap(([action, spec]) => Object.entries(spec.hosts).flatMap(([object, hosts]) =>
+  const actions = lazy(() => Object.entries(ACTION_CATALOG).flatMap(([action, spec]) => Object.entries(spec.hosts).flatMap(([object, hosts]) =>
     Object.keys(hosts).filter((host) => host === id || PANELS[host as keyof typeof PANELS] === id).map((host) => ({ id: action as keyof typeof ACTION_CATALOG, object: object as PageKind, host })),
-  ));
-  let props: ReturnType<typeof headingSchema> | undefined;
-  return { id, group, objects, title, purpose, parts, asQuery, actions, get props() { return (props ??= headingSchema(id, parts)); } };
+  )));
+  const props = lazy(() => headingSchema(id, parts));
+  return { id, group, objects, title, purpose, parts, asQuery, get actions() { return actions(); }, get props() { return props(); } };
+}
+
+/** A block with its schema under `key`, read from `schemas` only when asked. */
+function withSchema<B extends object, N extends string, S extends object, K extends keyof S>(target: B, id: K, key: N, schemas: S): B & { readonly [P in N]: S[K] } {
+  return Object.defineProperty(target, key, { get: () => schemas[id], enumerable: true }) as B & { readonly [P in N]: S[K] };
 }
 
 function dataObjects(rank: number) { return { deal: rank, account: rank, contact: rank, workspace: rank }; }
 function dataBlock<K extends keyof typeof DATA_QUERIES, const O extends Partial<Record<PageKind, number>>>(id: K, title: string, objects: O) {
-  return Object.assign(block(id, "data", objects, title, "Read records through a declarative query."), { query: DATA_QUERIES[id] });
+  return withSchema(block(id, "data", objects, title, "Read records through a declarative query."), id, "query", DATA_QUERIES);
 }
 
 /** The kernel actions a highlights or actionBar block can list by id, beside `method.<name>` methods. */
@@ -194,54 +200,54 @@ export const HIGHLIGHT_KERNEL_ACTIONS = ["kernel.archive", "kernel.restore", "ke
 export type HighlightKernelAction = (typeof HIGHLIGHT_KERNEL_ACTIONS)[number];
 
 export const RECORD_PROPS = /* @__PURE__ */ (() => {
-  const fieldName = z.string().min(1).max(80);
-  const relationshipName = z.string().regex(/^[a-zA-Z][\w.:-]{0,159}$/);
+  const fieldName = lazy(() => z.string().min(1).max(80));
+  const relationshipName = lazy(() => z.string().regex(/^[a-zA-Z][\w.:-]{0,159}$/));
   // A kernel record action, or one of the object's declared methods by name (recipes/methodActions.ts); the page offers a
   // method only when objects.describe lists it as a record write the viewer's role is allowed.
-  const highlightAction = z.union([
+  const highlightAction = lazy(() => z.union([
     z.enum(HIGHLIGHT_KERNEL_ACTIONS),
     z.string().regex(new RegExp(METHOD_ACTION_PATTERN), "a method action is method.<name>, a method objects.describe lists") as unknown as z.ZodType<MethodActionId>,
-  ]);
-  const fields = z.array(fieldName).min(1).max(30);
-  const title = z.string().trim().min(1).max(80);
-  return {
-    listToolbar: z.strictObject({ filters: z.array(fieldName).max(30).optional(), searchPlaceholder: title.optional() }),
-    listChart: z.strictObject({ enabled: z.boolean().optional(), axis: z.enum(["auto", "size", "heat"]).optional() }),
-    highlights: z.strictObject({ fields: z.array(fieldName).max(7).optional(), actions: z.array(highlightAction).max(5).optional() }),
-    path: z.strictObject({ field: fieldName.optional(), change: z.boolean().optional() }),
-    warmPaths: z.strictObject({}),
-    quickLinks: z.strictObject({ relationships: z.array(relationshipName).max(30).optional() }),
-    relatedList: z.strictObject({
-      relationship: relationshipName,
-      columns: z.array(fieldName).min(1).max(30).optional(),
+  ]));
+  const fields = lazy(() => z.array(fieldName()).min(1).max(30));
+  const title = lazy(() => z.string().trim().min(1).max(80));
+  return lazyObject({
+    listToolbar: () => z.strictObject({ filters: z.array(fieldName()).max(30).optional(), searchPlaceholder: title().optional() }),
+    listChart: () => z.strictObject({ enabled: z.boolean().optional(), axis: z.enum(["auto", "size", "heat"]).optional() }),
+    highlights: () => z.strictObject({ fields: z.array(fieldName()).max(7).optional(), actions: z.array(highlightAction()).max(5).optional() }),
+    path: () => z.strictObject({ field: fieldName().optional(), change: z.boolean().optional() }),
+    warmPaths: () => z.strictObject({}),
+    quickLinks: () => z.strictObject({ relationships: z.array(relationshipName()).max(30).optional() }),
+    relatedList: () => z.strictObject({
+      relationship: relationshipName(),
+      columns: z.array(fieldName()).min(1).max(30).optional(),
       limit: z.number().int().min(1).max(100).optional(),
-      sort: z.strictObject({ field: fieldName, dir: z.enum(["asc", "desc"]) }).optional(),
+      sort: z.strictObject({ field: fieldName(), dir: z.enum(["asc", "desc"]) }).optional(),
       create: z.boolean().optional(),
     }),
-    fieldSection: z.strictObject({ title, fields, columns: z.union([z.literal(1), z.literal(2)]), collapsible: z.boolean().optional(), collapsed: z.boolean().optional() }),
-    relatedRecord: z.strictObject({ relationship: relationshipName, fields, title: title.optional() }),
-    actionBar: z.strictObject({ actions: z.array(highlightAction).max(30) }),
-    richText: z.strictObject({
+    fieldSection: () => z.strictObject({ title: title(), fields: fields(), columns: z.union([z.literal(1), z.literal(2)]), collapsible: z.boolean().optional(), collapsed: z.boolean().optional() }),
+    relatedRecord: () => z.strictObject({ relationship: relationshipName(), fields: fields(), title: title().optional() }),
+    actionBar: () => z.strictObject({ actions: z.array(highlightAction()).max(30) }),
+    richText: () => z.strictObject({
       markdown: z.string().min(1).max(RECORD_MARKDOWN_MAX).refine(safeRecordMarkdown, { message: "Use only http(s) links" }),
     }),
-    activity: z.strictObject({
+    activity: () => z.strictObject({
       composer: z.array(z.enum(ACTIVITY_COMPOSER_KINDS)).max(ACTIVITY_COMPOSER_KINDS.length).optional(),
       filter: z.strictObject({
-        kinds: z.array(fieldName).max(30).optional(),
+        kinds: z.array(fieldName()).max(30).optional(),
         range: z.enum(["upcoming", "past", "all"]).optional(),
         mine: z.boolean().optional(),
       }).optional(),
       group: z.enum(["none", "day", "upcomingOverdue"]).optional(),
       limit: z.number().int().min(1).max(100).optional(),
     }),
-  };
+  });
 })();
 export type RecordBlock = keyof typeof RECORD_PROPS;
 export type RecordProps<K extends RecordBlock = RecordBlock> = z.infer<typeof RECORD_PROPS[K]>;
 export const isRecordBlock = (id: string): id is RecordBlock => Object.hasOwn(RECORD_PROPS, id);
 
 function recordBlock<K extends RecordBlock, const O extends Partial<Record<PageKind, number>> = { deal: number; account: number; contact: number; custom: number }>(id: K, rank: number, title: string, purpose: string, objects?: O) {
-  return Object.assign(block(id, "record", (objects ?? { deal: rank, account: rank, contact: rank, custom: rank }) as O, title, purpose), { settings: RECORD_PROPS[id] });
+  return withSchema(block(id, "record", (objects ?? { deal: rank, account: rank, contact: rank, custom: rank }) as O, title, purpose), id, "settings", RECORD_PROPS);
 }
 
 /** Object ranks preserve the existing add-menu and grammar order, independently of catalog order. */
