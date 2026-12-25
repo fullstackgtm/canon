@@ -8,6 +8,7 @@ import { api } from "../../../convex/_generated/api";
 import { useRecordDraft } from "./record-context";
 import { cn } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
+import { typedMoney } from "../../../convex/lib/objects/cellFormats";
 import type { FieldValue } from "../../../convex/lib/objects/registry";
 import type { Stored } from "../../../convex/lib/objects/validators";
 import { MAX_SPLITS, parseSplits, type SplitAllocation } from "../../../modules/kernel/splits";
@@ -438,7 +439,7 @@ function CurrencyInput({ common, value, onChange }: {
       onChange={(e) => {
         const next = e.target.value;
         setText(next);
-        const dollars = next.trim().replace(/[$,]/g, "");
+        const dollars = next.trim() && typedMoney(next);
         if (dollars === "") onChange(null);
         else onChange(Number.isFinite(Number(dollars)) ? Math.round(Number(dollars) * 100) : next);
       }}

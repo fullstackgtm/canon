@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { autoMap, classify, classifyDeals, cleanCell, columnsFor, companyCells, dayFirstColumn, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { autoMap, classify, classifyDeals, cleanCell, columnsFor, companyCells, formatColumns, formatReadings, importColumns, matchCompanies, normalizeDay, parseCsv, readRows, summarize, type ImportMatch } from "../convex/lib/objects/csvImport.ts";
+import { columnFormats, unsettled, writesMonthFirst, readNumber, type ColumnFormat, type FileFormat } from "../convex/lib/objects/cellFormats.ts";
 import { knownHeaders, planNewFields, typeOf } from "../convex/lib/objects/csvNewFields.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { resolvePipelines } from "../convex/lib/pipelines.ts";
@@ -183,12 +184,87 @@ test("date cells read in the shapes spreadsheets save them", () => {
   // A first part over 12 can only be a day.
   assert.equal(normalizeDay("24/10/2026"), "2026-10-24");
   assert.equal(normalizeDay("03/04/2026", true), "2026-04-03");
+  assert.equal(normalizeDay("03/04/2026, 14:30", true), "2026-04-03");
 });
 
-test("a column is day first only when some first part is over 12 and no second part is", () => {
-  assert.equal(dayFirstColumn(["03/04/2026", "25/04/2026"]), true);
-  assert.equal(dayFirstColumn(["03/04/2026", "04/25/2026"]), false);
-  assert.equal(dayFirstColumn(["2026-04-03", "Jan 4 2026"]), false);
+/** How one column of cells reads: its style (null: Canon asks), and whether the review step shows it. */
+const styleOf = (kind: "number" | "date", cells: string[], file: FileFormat = {}) => {
+  const [f] = columnFormats([{ column: 0, field: "x", kind }], [["x"], ...cells.map((c) => [c])], file) as ColumnFormat[];
+  return [f.as, f.tell];
+};
+
+test("a column of dates or amounts reads by its own cells, then the file, then asks; an American file reads as it always has", () => {
+  const american = { american: true };
+  assert.deepEqual(styleOf("date", ["03/04/2026", "25/04/2026"], american), ["dayFirst", true]);
+  assert.deepEqual(styleOf("date", ["03/04/2026", "04/25/2026"]), ["monthFirst", false]);
+  assert.deepEqual(styleOf("date", ["2026-04-03", "Jan 4 2026"]), ["monthFirst", false]);
+  assert.deepEqual(styleOf("date", ["03.04.2026"], american), ["dayFirst", true]);
+  // Nothing says: an American workspace reads the month first and shows it, any other is asked.
+  assert.deepEqual(styleOf("date", ["03/04/2026"], american), ["monthFirst", true]);
+  assert.deepEqual(styleOf("date", ["03/04/2026"]), [null, true]);
+  assert.deepEqual(styleOf("date", ["03/04/2026"], { chosen: [{ column: 0, as: "dayFirst" }] }), ["dayFirst", true]);
+
+  assert.deepEqual(styleOf("number", ["$12,000", "1,234.50", "7.5k", "900"], american), ["dot", false]);
+  assert.deepEqual(styleOf("number", ["12,000", "48,000"]), ["dot", false]);
+  assert.deepEqual(styleOf("number", ["12.000", "1.234,50"], american), ["comma", true]);
+  assert.deepEqual(styleOf("number", ["12.000"], { semicolons: true }), ["comma", true]);
+  for (const cell of ["12.000", "€ 12.000", "(12.000)"]) assert.deepEqual(styleOf("number", [cell], american), [null, true], cell);
+  assert.deepEqual(styleOf("number", ["12.000", "1,5", "1.5"], american), [null, true]);
+  assert.deepEqual(styleOf("number", ["12.000,-", "9.000"], american), ["comma", true]);
+  // Money has no third decimal: cells written another way don't make 12.000 twelve.
+  for (const cells of [["12.000 €", "12,500.50"], ["12,000", "1,5"], ["12,000", "80.000", "25,40"]]) {
+    const [format] = columnFormats([{ column: 0, field: "x", kind: "number", money: true }], [["x"], ...cells.map((c) => [c])], american);
+    assert.deepEqual([format.as, unsettled(format, cells[0])], [null, true], cells[0]);
+  }
+  // No one answer is right for 12,000 beside 80.000, so the one it would make twelve is still refused.
+  const [both] = columnFormats([{ column: 0, field: "x", kind: "number", money: true }], [["x"], ["12,000"], ["80.000"]], { chosen: [{ column: 0, as: "comma" }] });
+  assert.deepEqual([unsettled(both, "12,000"), unsettled(both, "80.000")], [true, false]);
+  assert.deepEqual([writesMonthFirst("USD", "America/New_York"), writesMonthFirst("USD", undefined), writesMonthFirst("EUR", "Europe/Berlin"), writesMonthFirst("USD", "Europe/London"), writesMonthFirst("CAD", "America/Toronto")], [true, true, false, false, false]);
+});
+
+test("an amount reads whatever its sign, code, spaces and decimal mark; what isn't one figure is left to be refused", () => {
+  const comma = ["€12.000,00", "12.000", "12 000,50", "12\u00a0000,50 €", "CHF 12'000", "1.234.567,8", "-1.200,00", "1,5k", "12.000,- €", "1.23.4", "12 apples", "Fr.12000", "SFr.12'000", "kr.500", "12 000,00 Kč", "$12,50 €"];
+  assert.deepEqual(comma.map((c) => readNumber(c, "comma")), ["12000.00", "12000", "12000.50", "12000.50", "12000", "1234567.8", "-1200.00", "1500", "12000.0", "1.23.4", "12apples", "12000", "12000", "500", "12000.00", "$12,50 €"]);
+  const dot = ["$12,000.50", "12,000", "7.5k", "$1.2M", "USD 900", "12,50 €", "1e5", "1,23,456"];
+  assert.deepEqual(dot.map((c) => readNumber(c)), ["12000.50", "12000", "7500", "1200000", "900", "12.50", "1e5", "123456"]);
+});
+
+test("a deals file from Berlin comes in with its amounts, dates and currency, and what reads two ways waits for an answer", () => {
+  const stage = deal.byApiName.get("stage")!;
+  const pipelines = resolvePipelines("options" in stage ? stage.options : [], [{ id: "p1", name: "Sales", stages: [{ value: "proposal", probability: 50, forecastCategory: "pipeline" }], createdAt: 1 }]);
+  const read = (lines: string[], file: FileFormat = {}) => {
+    const csv = parseCsv(["Deal name;Amount;Close date;Stage", ...lines].join("\n"));
+    const mapping = autoMap("deal", deal, csv[0]);
+    const formats = columnFormats(formatColumns(deal, mapping), csv, file);
+    const rows = readRows("deal", deal, mapping, csv, pipelines, [], { formats });
+    return { formats, rows: rows.map((r) => (r.kind === "read" ? [r.values.amount, r.values.closeDate, r.signed] : r.kind === "error" ? r.errors.map((e) => e.message) : r.kind)) };
+  };
+  const plain = read(["A;€12.000,00;25/12/2026;Proposal", "B;12.000;03/04/2026;Proposal", "C;CHF 1.500;1.2.2027;Proposal"]);
+  assert.deepEqual(plain.rows, [[1_200_000, "2026-12-25", ["EUR"]], [1_200_000, "2026-04-03", undefined], [150_000, "2027-02-01", ["CHF"]]]);
+  const vague = ["A;12.000;03/04/2026;Proposal", "B;900;2026-04-03;Proposal"];
+  const asked = read(vague);
+  assert.deepEqual(asked.rows, [["Amount: 12.000 could be 12,000 or 12", "Close date: 03/04/2026 could be 3 April 2026 or 4 March 2026"], [90_000, "2026-04-03", undefined]]);
+  assert.deepEqual(formatReadings(asked.formats).map((f) => [f.field, f.as, f.choices.map((c) => c.reads)]), [["amount", null, ["12,000", "12"]], ["closeDate", null, ["3 April 2026", "4 March 2026"]]]);
+  assert.deepEqual(read(vague, { chosen: [{ column: 1, as: "comma" }, { column: 2, as: "dayFirst" }] }).rows[0], [1_200_000, "2026-04-03", undefined]);
+});
+
+test("an amount's sign gives a deal its currency only when it can't mean the one it has or would get, and never against a Currency cell", () => {
+  const stage = deal.byApiName.get("stage")!;
+  const pipelines = resolvePipelines("options" in stage ? stage.options : [], [{ id: "p1", name: "Sales", stages: [{ value: "proposal", probability: 50, forecastCategory: "pipeline" }], createdAt: 1 }]);
+  /** Each row's outcome: the deal's amount and currency, or what is wrong. `held`: the existing deal's. */
+  const plan = (cells: string[], workspace: string, held?: string) => {
+    const csv = parseCsv(["Deal name,Amount,Currency,Close date,Stage", ...cells.map((c) => `A,${c},2026-12-01,Proposal`)].join("\n"));
+    const found = new Map(held ? [["A", [{ dealId: "d1", companyId: null, crmAccount: false, currency: held }]]] : []);
+    return classifyDeals(readRows("deal", deal, autoMap("deal", deal, csv[0]), csv, pipelines), found, new Map(), pipelines, false, deal, {}, { currency: workspace })
+      .map((o) => (o.kind === "error" ? o.errors[0].message : o.kind === "skip" ? o.kind : [o.values.amount, o.values.currency]));
+  };
+  assert.deepEqual([plan(['"$12,000",'], "USD", "EUR"), plan(["$12000,"], "USD", "CAD"), plan(["¥900,"], "EUR", "CNY"), plan(["€900,"], "USD", "USD"), plan(["900,"], "USD", "EUR"), plan(["5 kr,"], "EUR", "SEK"), plan(['"\'-$12,000",'], "USD", "EUR")],
+    [[[1_200_000, "USD"]], [[1_200_000, undefined]], [[90_000, undefined]], [[90_000, "EUR"]], [[90_000, undefined]], [[500, undefined]], [[-1_200_000, "USD"]]]);
+  assert.deepEqual([plan(["$5,"], "CAD"), plan(["CHF 5,"], "EUR"), plan(["5 kr,"], "EUR"), plan(["$5,EUR"], "USD")],
+    [[[500, undefined]], [[500, "CHF"]], ["The amount could be in SEK, NOK, DKK, ISK. Add a Currency column"], ["The amount is in USD but the Currency column says EUR"]]);
+  // The same deal over two rows: what they say together is held to the same.
+  assert.deepEqual(plan(["$12000,", ",EUR"], "USD", "USD"), [[1_200_000, undefined], "The amount is in USD but the Currency column says EUR"]);
+  assert.deepEqual(plan([",CAD", "$12000,"], "USD"), [[1_200_000, "CAD"], "skip"]);
 });
 
 test("a deal's close date imports from an Excel-saved file, and a day-first column reads as one", () => {

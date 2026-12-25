@@ -13,6 +13,7 @@ import { ProposalEvidence } from "./deal-gaps";
 import { recordHref } from "@/components/records/record-target";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { announceDealStage } from "@/components/records/record-context";
+import { typedMoney } from "../../../convex/lib/objects/cellFormats";
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, formatCurrency, getErrorMessage } from "@/lib/utils";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
@@ -180,7 +181,7 @@ export function CallSuggestions({ kind: initialKind, className, defaultOpen = fa
       const deal = g.suggestions.find((s) => s.kind === "deal" && want.has(s.id));
       const edit = dealEdit(g);
       void session.run(async (client) => {
-        const amount = edit.amount.trim() ? Math.round(Number(edit.amount.replace(/[$,]/g, "")) * 100) : undefined;
+        const amount = edit.amount.trim() ? Math.round(Number(typedMoney(edit.amount)) * 100) : undefined;
         if (deal && amount !== undefined && !Number.isFinite(amount)) throw new Error("the deal amount is a number, such as 50000");
         for (const part of packed(g, groupIds)) {
           // A deal brings its conversation's company and people along (server side), so their corrections go too.

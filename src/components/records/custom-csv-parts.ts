@@ -2,3 +2,5 @@
 export { openSpreadsheet, tableOf } from "@/lib/spreadsheet-file";
 export { importCustomCsv, readCustomCsv } from "./csv-operations";
 export { SheetReading, TabChoice } from "./sheet-choices";
+export { CsvFormats } from "./csv-formats";
+export { formatReadings } from "../../../convex/lib/objects/csvImport";

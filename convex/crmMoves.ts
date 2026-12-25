@@ -88,7 +88,7 @@ export const claims = internalQuery({
       const archived = state.kind === "archived" || deal?.archivedAt !== undefined;
       return {
         id: claim.externalId, stream: stream as string, type: entity?.entityType ?? null, archived,
-        ...(deal ? { deal: { dealId: deal._id as string, companyId: deal.companyId ?? null } } : {}),
+        ...(deal ? { deal: { dealId: deal._id as string, companyId: deal.companyId ?? null, currency: deal.currency } } : {}),
       };
     }));
     return { rows: rows.filter((r) => r !== null), next: page.length === CLAIMS_PAGE ? page[page.length - 1].externalId : null };

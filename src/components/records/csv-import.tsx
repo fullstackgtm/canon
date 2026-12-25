@@ -27,13 +27,14 @@ import { announceRecordsSaved } from "./record-context";
 import { DropZone, Steps } from "./csv-drop-zone";
 import { LeftBehind } from "./csv-left-behind";
 import { ImportResult } from "./import-undo";
+import { CsvFormats, type CsvFormatChoice } from "./csv-formats";
 
 const btn = "inline-flex items-center justify-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const n = (x: number) => x.toLocaleString("en-US");
 
 type Preview = FunctionReturnType<typeof api.csvImports.preview>;
 /** What a preview was asked for, and so what its import runs with. */
-type Request = Omit<FunctionArgs<typeof api.csvImports.preview>, "storageId" | "mapping" | "valueMap" | "stageMap" | "newFields"> & { mapping: (string | null)[]; valueMap: { field: string; from: string; to: string }[]; newFields: { column: number; label: string; type: KeptColumn["type"] }[] };
+type Request = Omit<FunctionArgs<typeof api.csvImports.preview>, "storageId" | "mapping" | "valueMap" | "stageMap" | "newFields" | "formats"> & { formats?: CsvFormatChoice[]; mapping: (string | null)[]; valueMap: { field: string; from: string; to: string }[]; newFields: { column: number; label: string; type: KeptColumn["type"] }[] };
 
 const MATCH_RULES: Record<string, string> = {
   account: "Companies match by domain.",
@@ -55,7 +56,7 @@ type UnknownOwners = "mine" | "add" | "skip";
 const SAMPLES: Record<string, string> = {
   account: "Name,Domain,Industry,Employees\nAcme,acme.com,Software,120\n",
   contact: "Full name,Email,Title,Company\nJane Doe,jane@acme.com,VP Sales,acme.com\n",
-  deal: "Deal name,Amount,Close date,Stage,Company,Owner,Contacts\nAcme expansion,25000,2026-12-15,Discovery,acme.com,rep@yourcompany.com,jane@acme.com:champion\n",
+  deal: "Deal name,Amount,Close date,Stage,Company,Owner,Contacts\nAcme expansion,25000,2026-12-15,Qualification,acme.com,rep@yourcompany.com,jane@acme.com:champion\n",
 };
 const sampleHref = (object: string) => `data:text/csv;charset=utf-8,${encodeURIComponent(SAMPLES[object] ?? "")}`;
 
@@ -141,6 +142,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const members = useQuery(api.users.list, move ? {} : "skip");
   const [cents, setCents] = useState(false);
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const [formats, setFormats] = useState<CsvFormatChoice[]>([]);
   // The pipeline new stages go into: the default one, as a deal with no Pipeline cell imports into it.
   const target = pipelines?.find((p) => p.isDefault) ?? pipelines?.[0];
   const stageOptions = (target?.stages ?? []).filter((st) => st.active).map((st) => ({ value: st.label, label: st.label }));
@@ -186,7 +188,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const columnNames = (columns: readonly number[]) => columns.map((i) => result?.header[i] || `Column ${i + 1}`).join(", ");
 
   const options = { object, createCompanies, allowUntargeted, skipUnknownOwners, restoreArchived, ...(kind ? { kind } : {}), ...(object === "deal" ? { defaults } : {}), ...(move ? { source: move.source } : {}), ...(cents ? { cents } : {}) };
-  const request: Request = { ...options, mapping, valueMap: [...valueMap], newFields };
+  const request: Request = { ...options, mapping, valueMap: [...valueMap], newFields, ...(formats.length ? { formats } : {}) };
   const [reviewed, setReviewed] = useState<Request | null>(null);
   const stale = JSON.stringify(request) !== JSON.stringify(reviewed);
   function failed(cause: unknown): undefined {
@@ -195,7 +197,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   }
   function showPreview(next: Preview, asked: Request) {
     setBusy(false);
-    setResult(next);
+    // While a deploy is under way the server can still be the one before these.
+    setResult({ ...next, formats: next.formats ?? [], notes: next.notes ?? [] });
     setReviewed(asked);
   }
   /** A file that can't be read says why in the dialog, where it stays until another is chosen. */
@@ -209,6 +212,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setSamples(samples);
     setFile(file);
     setFields(preview.fields);
+    setFormats([]);
     showPreview(preview, { ...options, mapping: [...preview.mapping], valueMap: [...valueMap], newFields: [] });
     const known = new Set(preview.header.flatMap((h) => kept.current.get(h) ?? []));
     setStep(next);
@@ -279,6 +283,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     setMapping([]);
     setStep("map");
     setChoices({});
+    setFormats([]);
   };
 
   const check = (asked: Request, then?: () => void) => {
@@ -333,6 +338,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
   const ownersHere = move ? (result?.owners.unknown ?? []).map((value) => ({ field: "owner", value })) : [];
   // A choice that is picked but not applied would be lost by importing now, so it holds the Import button.
   const unapplied = !!result && [...result.unknownValues, ...ownersHere].some((u) => choices[choiceKey(u.field, u.value)]);
+  /** An amount or a date column Canon can't read without being told how it is written. */
+  const unanswered = !!result?.formats.some((f) => f.as === null);
   // Canon already has everything this step would bring in, so the file goes on to the next one.
   const nothingNew = !!result && result.counts.skip > 0 && result.counts.create + result.counts.update + result.counts.error === 0;
   const optionsOf = (field: string) => (field === "pipeline" ? (pipelines ?? []).map((p) => ({ value: p.name, label: p.name })) : result?.fields.find((f) => f.apiName === field)?.options ?? []);
@@ -527,6 +534,11 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
                 ))}
               </div>
             )}
+            <CsvFormats formats={result.formats} disabled={busy} label={(field) => result.fields.find((f) => f.apiName === field)?.label ?? field} onChoose={(choice) => {
+              const next = [...formats.filter((f) => f.column !== choice.column), choice];
+              void check({ ...request, formats: next }, () => setFormats(next));
+            }} />
+            {result.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
             {[...new Set(result.unknownValues.map((u) => u.field))].map((field) => {
               const isStage = object === "deal" && field === "stage";
               const column = result.fields.find((f) => f.apiName === field);
@@ -724,7 +736,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
               ) : at === 3 && result && (
                 <button
                   type="button"
-                  disabled={busy || unapplied || result.counts.create + result.counts.update === 0}
+                  disabled={busy || unapplied || unanswered || result.counts.create + result.counts.update === 0}
                   className={cn(btn, "bg-primary text-primary-foreground hover:bg-primary/85")}
                   onClick={() => {
                     if (!file || !reviewed || !session.isActive()) return;
@@ -742,7 +754,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
                     }, failed);
                   }}
                 >
-                  {busy ? "Working…" : unapplied ? "Apply your choices first" : `Import ${n(result.counts.create + result.counts.update)} ${result.counts.create + result.counts.update === 1 ? "row" : "rows"}`}
+                  {busy ? "Working…" : unapplied ? "Apply your choices first" : unanswered ? "Say how to read the file first" : `Import ${n(result.counts.create + result.counts.update)} ${result.counts.create + result.counts.update === 1 ? "row" : "rows"}`}
                 </button>
               )}
             </>

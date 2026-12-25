@@ -21,7 +21,7 @@ const load = (path: string, stubs: Record<string, unknown>) => {
 };
 const moneyText = (cents: number, money: { currency: string; decimals: number }) => formatMoney(cents, money.currency, money.decimals);
 const fields = load("src/components/records/fields.tsx", {
-  "@/components/shell/viewer-session": {}, "./record-context": {}, "@/lib/utils": {}, "@/components/ui/select": {}, "../../../modules/kernel/splits": {}, "@/lib/contact-href": {}, "./lookup-field": {}, "./money": { moneyText },
+  "@/components/shell/viewer-session": {}, "./record-context": {}, "@/lib/utils": {}, "@/components/ui/select": {}, "../../../modules/kernel/splits": {}, "@/lib/contact-href": {}, "./lookup-field": {}, "./money": { moneyText }, "../../../convex/lib/objects/cellFormats": {},
 });
 const stubs: Record<string, unknown> = {
   "./money": { useWorkspaceMoney: () => ({ currency: "EUR", decimals: 2 }) }, "./fields": fields, "../../../convex/lib/pipelines": { dealMoney },

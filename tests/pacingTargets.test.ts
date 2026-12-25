@@ -101,6 +101,8 @@ test("targets: pasted bottom-up rows match by full or first name", () => {
   // The workspace's own prefix reads as the same amount; a name that ends in a currency code stays whole.
   const chf = parseTargets("Maya Chen\tCHF\u00a01,200,000\nsam, CHF 1.5M\nSales CHF 2M", [...named, { id: "sales", name: "Sales CHF" }], "CHF");
   assert.deepEqual(chf, { amounts: { maya: 1_200_000, sam: 1_500_000, sales: 2_000_000 }, quarters: {}, unmatched: [] });
+  assert.deepEqual(parseTargets("Maya Chen\t€1.200.000\nsam\t500.000", named, "EUR").amounts, { maya: 1_200_000, sam: 500_000 });
+  assert.deepEqual(parseTargets("Maya Chen\t12.000 €\nsam 1,2M EUR", named, "EUR").amounts, { maya: 12_000, sam: 1_200_000 });
   // Reps are read before teams: a rep called Sales does not take the team's row.
   assert.deepEqual(parseTargets("Sales CHF 2M", [{ id: "rep", name: "Sales Smith" }], "CHF", [{ name: "Sales CHF" }]), { amounts: {}, quarters: {}, unmatched: ["Sales CHF 2M"] });
   assert.deepEqual(parseTargets("Sales CA$ 2M", [{ id: "rep", name: "Sales Smith" }], "CAD", [{ name: "Sales CA$" }]).amounts, {});

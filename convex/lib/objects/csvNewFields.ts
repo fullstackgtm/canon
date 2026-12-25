@@ -6,7 +6,8 @@
  * Pure: no database access, no Node-only imports.
  */
 import { addField, cleanLabel, LABEL_MAX, OPTIONS_MAX } from "./fieldBuilder.ts";
-import { autoMap, cellFits, columnKeys, dayFirstColumn, importColumns, unguarded, type ImportMapping, type ImportObject, type KnownHeaders } from "./csvImport.ts";
+import { autoMap, cellFits, columnKeys, importColumns, type ImportMapping, type ImportObject, type KnownHeaders } from "./csvImport.ts";
+import { cellCurrencies, unguarded } from "./cellFormats.ts";
 import { baseFields, RegistryError, resolveObjectDef, STANDARD_OBJECTS, type FieldDef, type FieldId, type OrgObjectExtension, type ResolvedObjectDef } from "./registry.ts";
 
 /** The types a column can be kept as. */
@@ -78,14 +79,13 @@ const choicesOf = (values: ReadonlyMap<string, number>) => {
 export function typeOf(header: string, values: ReadonlyMap<string, number>): Pick<ColumnProposal, "type" | "misfits" | "tooManyChoices"> {
   if (!values.size) return { type: null, misfits: {} };
   const cells = [...values.keys()];
-  const opts = { dayFirst: dayFirstColumn(cells) };
   const misfits: Partial<Record<NewFieldType, Misfits>> = {};
   for (const type of PARSED) {
     const field = probe(type);
     let rows = 0;
     const examples: string[] = [];
     for (const [cell, n] of values) {
-      if (cellFits("", field, cell, opts)) continue;
+      if (cellFits("", field, cell)) continue;
       rows += n;
       if (examples.length < EXAMPLES) examples.push(cell.slice(0, 60));
       if (rows >= MISFITS_MAX) break;
@@ -103,7 +103,7 @@ export function typeOf(header: string, values: ReadonlyMap<string, number>): Pic
   const type = ((): NewFieldType => {
     if (!misfits.checkbox) return "checkbox";
     if (!misfits.date && !dayCounts) return "date";
-    if (!misfits.currency && (cells.some((c) => /[$€£]/.test(c)) || has(MONEY_WORDS))) return "currency";
+    if (!misfits.currency && (cells.some((c) => /[$€£¥₹]|^[A-Z]{3}\b|\b[A-Z]{3}$/.test(c) && cellCurrencies(c)) || has(MONEY_WORDS))) return "currency";
     // A percentage stays as written: a number would drop its sign.
     if (!misfits.number && !isCode(header) && !cells.some((c) => /^0\d|%$/.test(c) || c.replace(/\D/g, "").length > 15)) return "number";
     const numeric = !misfits.number;

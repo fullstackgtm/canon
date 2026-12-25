@@ -17,7 +17,8 @@
  * Pure: the caller looks cells up and passes the results. No Node-only imports.
  */
 import { ACTIVITY_OBJECTS, type ActivityObject } from "../activities.ts";
-import { chooseOptions, cleanCell, missingRequired, norm, pickOptions, valueChoices, type CompanyMatch, type PickOption, type ReadRow, type ValueMap, type CoerceError } from "./csvImport.ts";
+import { columnFormats, joinedCell, openFormats, unguarded, unsettled, type ColumnFormat, type FormatColumn } from "./cellFormats.ts";
+import { chooseOptions, cleanCell, formatColumn, missingRequired, norm, normalizeDay, pickOptions, plainRecords, unsettledCell, valueChoices, type CompanyMatch, type PickOption, type ReadRow, type ValueMap, type CoerceError } from "./csvImport.ts";
 import { isCustomField } from "./listSpec.ts";
 import { coerce, STANDARD_OBJECTS, type FieldDef, type ResolvedObjectDef, type StandardObjectName } from "./registry.ts";
 
@@ -171,24 +172,35 @@ const utc = (y: number, mo: number, d: number, h: number, mi: number, s: number,
 const NOON = 12;
 
 /**
- * A Date cell as epoch milliseconds: ISO (`2026-03-04`, `2026-03-04T14:30:00Z`, `2026-03-04 14:30`), US `3/4/2026 2:30 PM`,
- * or epoch milliseconds. A date with no zone is UTC; one with no time is noon. Null when it is none of these or not a real day.
+ * A Date cell as epoch milliseconds: a day in any shape normalizeDay reads (2026-03-04, 3/4/2026, 4 Mar 2026), with or
+ * without a time (14:30, 2:30 PM), or epoch milliseconds. A time with no zone is UTC;
+ * a date with no time is noon. Null when it is none of these or not a real day.
  */
 export function parseDateCell(cell: string): number | null {
-  const s = cell.trim();
+  const s = unguarded(cell).trim();
   if (/^\d{12,14}$/.test(s)) return Number(s);
-  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(s);
-  if (iso) {
-    const zone = iso[7] && iso[7].toUpperCase() !== "Z" ? (iso[7][0] === "-" ? -1 : 1) * (Number(iso[7].slice(1, 3)) * 60 + Number(iso[7].slice(-2))) : 0;
-    return utc(Number(iso[1]), Number(iso[2]), Number(iso[3]), Number(iso[4] ?? NOON), Number(iso[5] ?? 0), Number(iso[6] ?? 0), zone);
-  }
-  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(s);
-  if (!us) return null;
-  const meridiem = us[7]?.toUpperCase();
-  const clock = Number(us[4] ?? 0);
-  const hour = us[4] === undefined ? NOON : meridiem === undefined ? clock : (clock % 12) + (meridiem === "PM" ? 12 : 0);
-  return utc(Number(us[3]), Number(us[1]), Number(us[2]), hour, Number(us[5] ?? 0), Number(us[6] ?? 0), 0);
+  const m = /^(.*?\d)(?:(?:T|,?\s+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(s);
+  const day = m && normalizeDay(m[1]);
+  if (!m || !day) return null;
+  const [y, mo, d] = day.split("-").map(Number);
+  const meridiem = m[5]?.toUpperCase();
+  const clock = Number(m[2] ?? 0);
+  const hour = m[2] === undefined ? NOON : meridiem === undefined ? clock : (clock % 12) + (meridiem === "PM" ? 12 : 0);
+  const zone = m[6] && m[6].toUpperCase() !== "Z" ? (m[6][0] === "-" ? -1 : 1) * (Number(m[6].slice(1, 3)) * 60 + Number(m[6].slice(-2))) : 0;
+  return utc(y, mo, d, hour, Number(m[3] ?? 0), Number(m[4] ?? 0), zone);
 }
+
+/** The field of a type's record that a column's cells fill, by apiName; undefined when the column means nothing for it. */
+const fieldNameOf = (object: string, kind: string, apiName: string): string | undefined =>
+  (object === ACTIVITY && !isCustomField({ apiName }) ? ACTIVITY_FIELD[kind as ActivityObject][apiName] : apiName);
+
+/** The columns of a mapped file that hold numbers and dates. */
+export const recordFormatColumns = (object: string, defs: RecordDefs, mapping: readonly (string | null)[]): FormatColumn[] => mapping.flatMap((field, column) => {
+  if (!field) return [];
+  const kinds = object === ACTIVITY ? ACTIVITY_OBJECTS : [object];
+  if (field === "date") return [{ column, field, kind: "date" as const }];
+  return kinds.map((k) => formatColumn(defs[k]?.byApiName.get(fieldNameOf(object, k, field) ?? ""), column, field)).find((c) => c.length) ?? [];
+});
 
 /** The cells of an activity row's target columns. */
 export type TargetCells = { company: string | null; person: string | null; deal: string | null };
@@ -203,16 +215,18 @@ export type RecordRead =
  * object its values are typed against, and its shared columns map onto that type's fields.
  */
 export function readRecordRows(
-  object: string, defs: RecordDefs, mapping: readonly (string | null)[], records: readonly string[][], opts: { kind?: string; valueMap?: ValueMap } = {},
+  object: string, defs: RecordDefs, mapping: readonly (string | null)[], file: readonly string[][], opts: { kind?: string; valueMap?: ValueMap; formats?: readonly ColumnFormat[] } = {},
 ): RecordRead[] {
+  const formats = opts.formats ?? columnFormats(recordFormatColumns(object, defs, mapping), file, { american: true });
+  const formatOf = openFormats(formats);
   const choice = valueChoices(opts.valueMap ?? []);
-  return records.slice(1).map((cells, i): RecordRead => {
+  return plainRecords(file, formats).slice(1).map((cells, i): RecordRead => {
     const row = i + 2;
     const cell = new Map<string, string>();
-    mapping.forEach((apiName, col) => {
-      const text = (cells[col] ?? "").trim();
-      if (apiName && text) cell.set(apiName, cell.has(apiName) ? `${cell.get(apiName)} ${text}` : text);
-    });
+    for (const apiName of new Set(mapping)) {
+      const texts = mapping.flatMap((m, col) => (m === apiName && (cells[col] ?? "").trim() ? [cells[col].trim()] : []));
+      if (apiName && texts.length) cell.set(apiName, joinedCell(texts, formatOf.get(apiName)?.kind));
+    }
     if (!cell.size) return { kind: "skip", row, reason: "Empty row" };
     const isActivity = object === ACTIVITY;
     const type = cell.get("type");
@@ -226,7 +240,7 @@ export function readRecordRows(
     const unmapped: CoerceError[] = [];
     for (const [apiName, text] of cell) {
       if (apiName === "type" || apiName === "date" || apiName === "owner" || (isActivity && TARGETS.some((t) => t.apiName === apiName))) continue;
-      const fieldName = isActivity && !isCustomField({ apiName }) ? ACTIVITY_FIELD[kind as ActivityObject][apiName] : apiName;
+      const fieldName = fieldNameOf(object, kind, apiName);
       // A column that means nothing for this type (a task's status on a call) is left out.
       if (!fieldName) continue;
       const field = def.byApiName.get(fieldName);
@@ -234,6 +248,11 @@ export function readRecordRows(
       const chosen = chooseOptions(apiName, field, text, choice);
       unmapped.push(...chosen.errors);
       if (chosen.errors.length || !chosen.cell) continue;
+      const format = formatOf.get(apiName);
+      if (unsettled(format, chosen.cell)) {
+        unmapped.push(unsettledCell(apiName, field.label, format!.kind, chosen.cell));
+        continue;
+      }
       const clean = cleanCell(kind, field, chosen.cell);
       // A meeting's end and a task's due date read as the Date column does (a time without a zone is UTC); the registry's own parsers are stricter.
       const when = field.type === "datetime" || field.type === "date" ? parseDateCell(clean) : null;
@@ -247,7 +266,9 @@ export function readRecordRows(
     if (isActivity && kind === "note" && cell.has("subject")) input.body = [cell.get("subject"), input.body].filter(Boolean).join("\n\n");
     let createdAt: number | null = null;
     if (cell.has("date")) {
-      createdAt = parseDateCell(cell.get("date")!);
+      const when = cell.get("date")!, format = formatOf.get("date");
+      if (unsettled(format, when)) return { kind: "error", row, errors: [...unmapped, unsettledCell("date", DATE.label, "date", when)] };
+      createdAt = parseDateCell(when);
       if (createdAt === null) return { kind: "error", row, errors: [{ field: "date", message: "Date must be a date such as 2026-03-04, 2026-03-04 14:30 or 3/4/2026" }] };
       const dateField = isActivity ? ACTIVITY_DATE_FIELD[kind as ActivityObject] : undefined;
       if (dateField && !(dateField in input)) input[dateField] = createdAt;

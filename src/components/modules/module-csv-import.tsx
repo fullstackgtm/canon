@@ -8,9 +8,12 @@ import { SelectField } from "@/components/ui/select";
 import { DropZone, Steps } from "@/components/records/csv-drop-zone";
 import { SheetReading, TabChoice } from "@/components/records/sheet-choices";
 import { openSpreadsheet, tableOf, type SheetChoice, type SheetTable, type Spreadsheet } from "@/lib/spreadsheet-file";
+import { CsvFormats, type CsvFormatChoice } from "@/components/records/csv-formats";
+import { useAmericanDates } from "@/components/records/money";
 import { getErrorMessage } from "@/lib/utils";
 import { createModuleImport, readModuleCsv, type ModuleImportProgress } from "@/lib/module-operations";
 import { readCsvRows, unmatchedRequired, type CsvFile, type CsvMapping } from "@/lib/moduleCsvImport";
+import { formatReadings } from "../../../convex/lib/objects/csvImport";
 import type { CsvImportShape } from "../../../modules/kernel/csvImport";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
@@ -34,12 +37,16 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
   const [file, setFile] = useState<CsvFile | null>(null);
   const [mapping, setMapping] = useState<CsvMapping>({});
   const [reviewing, setReviewing] = useState(false);
+  const [written, setWritten] = useState<CsvFormatChoice[]>([]);
+  const american = useAmericanDates();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<ModuleImportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const at = progress ? 4 : reviewing ? 3 : file ? 2 : 1;
   const missing = file ? unmatchedRequired(shape, mapping) : [];
-  const read = file && reviewing ? readCsvRows(shape, file, mapping) : null;
+  const read = file && reviewing ? readCsvRows(shape, file, mapping, { american, chosen: written }) : null;
+  const formats = read ? formatReadings(read.formats) : [];
+  const unanswered = formats.some((f) => f.as === null);
 
   const choose = (picked: File) => {
     const request = ++selection.current;
@@ -62,6 +69,7 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
       setTable(read); setAsking(null); setFile(got.file);
       if (table?.sheet !== sheet) chosen.current.clear();
       setMapping({ ...got.mapping, ...Object.fromEntries([...chosen.current].filter(([, at]) => at === null || at < got.file.header.length)) });
+      setWritten([]);
     }, (e) => {
       if (selection.current === request) setError(getErrorMessage(e));
     }).finally(() => { if (selection.current === request) setBusy(false); });
@@ -129,6 +137,7 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
 
           {at === 3 && read && (
             <>
+              <CsvFormats formats={formats} label={(field) => shape.columns.find((c) => c.field === field)?.label ?? field} onChoose={(choice) => setWritten((cur) => [...cur.filter((c) => c.column !== choice.column), choice])} />
               <p>
                 <span className="font-medium">{n(read.rows.length)} {read.rows.length === 1 ? "row" : "rows"} to import</span>
                 {read.problems.length > 0 && <span className="text-muted-foreground"> · {n(read.problems.length)} skipped</span>}
@@ -157,7 +166,7 @@ export function ModuleCsvImport({ shape, module, onClose, onImported }: {
         <DialogFooter>
           {at === 2 && <button type="button" className={btn} disabled={busy || missing.length > 0} onClick={() => setReviewing(true)}>Review</button>}
           {at === 3 && <button type="button" className={btn} onClick={() => setReviewing(false)}>Back</button>}
-          {at === 3 && read && <button type="button" className={btn} disabled={!read.rows.length} onClick={() => void start()}>Import {n(read.rows.length)} {read.rows.length === 1 ? "row" : "rows"}</button>}
+          {at === 3 && read && <button type="button" className={btn} disabled={!read.rows.length || unanswered} onClick={() => void start()}>Import {n(read.rows.length)} {read.rows.length === 1 ? "row" : "rows"}</button>}
           {failure?.kind === "refused" && <button type="button" className={btn} onClick={() => {
             if (!session.isActive()) return;
             setProgress({ kind: "progress", done: failure.done, total: failure.total });

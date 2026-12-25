@@ -49,6 +49,9 @@ import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
 import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
+import { cleanCell, normalizeDay, parseCsv, plainRecords } from "../convex/lib/objects/csvImport.ts";
+import { columnFormats, typedMoney, unsettled } from "../convex/lib/objects/cellFormats.ts";
+import { listCsv } from "../src/lib/list-csv.ts";
 import { crmSays, joinFields, splitFields } from "../convex/lib/canon/dealJoin.ts";
 import { groupFields, groupOf, isPersonFact, winningFact, type FieldClaim } from "../convex/lib/canon/personHold.ts";
 import { fold, type Fact, type FieldFold, type LedgerEntry } from "../convex/lib/objects/fold.ts";
@@ -1527,5 +1530,65 @@ test("a LinkedIn message hidden as read twice belongs to one the same member sai
     // A reply that was read is never hidden; "they answered" is only when the same member's account read one since they last wrote.
     for (const { body: { event } } of echoes) assert.notEqual(event.direction, "in");
     assert.equal(linkedinEchoes([...lines].reverse()).size, echoes.size);
+  }, settings);
+});
+
+const day = gs.integers({ minValue: 0, maxValue: 20_000 });
+const dayText = (n: number) => new Date(n * 86_400_000).toISOString().slice(0, 10);
+const moneyField = resolveObjectDef(STANDARD_OBJECTS.deal).byApiName.get("amount")!;
+
+test("a file's amounts, whoever typed each row, and dates read as they were written, are asked about, or (a date) are shown: never wrong without a word", () => {
+  hegel.test((tc) => {
+    const dayFirst = tc.draw(gs.booleans()), oneHand = tc.draw(gs.booleans()), first = tc.draw(gs.booleans());
+    const sign = tc.draw(gs.sampledFrom(["", "€", " €", "CHF ", "$"]));
+    const between = tc.draw(gs.sampledFrom(["/", ".", "-"]));
+    const rows = tc.draw(gs.arrays(gs.record({ cents: gs.integers({ minValue: -2_000_000_000, maxValue: 2_000_000_000 }), whole: gs.booleans(), comma: gs.booleans(), group: gs.sampledFrom(["", "mark", " ", "\u00a0", "'"]), day }), { minSize: 1, maxSize: 6 }))
+      .map((r) => (r.whole ? { ...r, cents: Math.trunc(r.cents / 100) * 100 + 0 } : r));
+    const records = [["Amount", "Close date"], ...rows.map((r) => {
+      const comma = oneHand ? first : r.comma, group = r.group === "mark" ? (comma ? "." : ",") : r.group;
+      const units = Math.abs(r.cents), whole = String(Math.floor(units / 100)).replace(/\B(?=(\d{3})+$)/g, group);
+      const figure = `${r.cents < 0 ? "-" : ""}${whole}${r.whole ? "" : (comma ? "," : ".") + String(units % 100).padStart(2, "0")}`;
+      const [y, m, d] = dayText(r.day).split("-");
+      return [sign.startsWith(" ") ? figure + sign : sign + figure, (dayFirst ? [d, m, y] : [m, d, y]).join(between)];
+    })];
+    const [money, date] = columnFormats([{ column: 0, field: "amount", kind: "number", money: true }, { column: 1, field: "closeDate", kind: "date" }], records, { american: tc.draw(gs.booleans()), semicolons: oneHand && first && tc.draw(gs.booleans()) });
+    const plain = plainRecords(records, [money, date]);
+    assert.deepEqual(plainRecords(plain, [money, date]), plain);
+    rows.forEach((r, i) => {
+      const [amountCell, dayCell] = records[i + 1];
+      if (unsettled(money, amountCell)) assert.ok(money.tell);
+      else assert.equal(Number(cleanCell("deal", moneyField, plain[i + 1][0])), r.cents, amountCell);
+      if (!unsettled(date, dayCell) && normalizeDay(plain[i + 1][1]) !== dayText(r.day)) assert.ok(date.tell, dayCell);
+    });
+  }, settings);
+});
+
+test("what Canon exports reads back unchanged in any workspace, with nothing to ask", () => {
+  hegel.test((tc) => {
+    const fields = [
+      { fieldId: "amount", apiName: "amount", label: "Amount", type: "currency" }, { fieldId: "seats", apiName: "seats", label: "Seats", type: "number" },
+      { fieldId: "on", apiName: "on", label: "On", type: "date" },
+    ];
+    const rows = tc.draw(gs.arrays(gs.record({
+      amount: gs.integers({ minValue: -10_000_000_000, maxValue: 10_000_000_000 }), figure: gs.integers({ minValue: -5_000_000, maxValue: 5_000_000 }),
+      over: gs.sampledFrom([1, 10, 100, 1000, 10_000]), on: day,
+    }), { minSize: 1, maxSize: 5 })).map((r) => ({ amount: r.amount, seats: r.figure / r.over, on: dayText(r.on) }));
+    const records = parseCsv(listCsv({ fields, titleLabel: "Name", columns: ["amount", "seats", "on"], users: new Map(), titles: {}, rows: rows.map((values, i) => ({ id: `r${i}`, title: `Row ${i}`, createdAt: 0, updatedAt: 0, values })) }));
+    const formats = columnFormats([{ column: 2, field: "amount", kind: "number", money: true }, { column: 3, field: "seats", kind: "number" }, { column: 4, field: "on", kind: "date" }], records, { american: tc.draw(gs.booleans()) });
+    assert.deepEqual(formats.map((f) => [f.as, f.tell]), [["dot", false], ["dot", false], ["monthFirst", false]]);
+    assert.deepEqual(plainRecords(records, formats).slice(1).map((r) => ({
+      amount: Number(cleanCell("deal", moneyField, r[2])), seats: Number(cleanCell("deal", { ...moneyField, type: "number" } as typeof moneyField, r[3])), on: normalizeDay(r[4]),
+    })), rows.map((r) => ({ ...r, seats: r.seats + 0, amount: r.amount + 0 })));
+  }, settings);
+});
+
+test("an amount typed the way a person's country writes it is that amount, with its cents or without", () => {
+  hegel.test((tc) => {
+    const cents = tc.draw(gs.integers({ minValue: 0, maxValue: 1_000_000_000_000 })), whole = tc.draw(gs.booleans());
+    const units = whole ? Math.trunc(cents / 100) : cents / 100, digits = whole ? 0 : 2;
+    const format = { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: tc.draw(gs.booleans()) };
+    const locale = tc.draw(gs.sampledFrom(["en-US", "de-DE", "fr-FR", "de-CH", "sv-SE", "en-IN"])), currency = tc.draw(gs.sampledFrom([undefined, "EUR", "USD", "CHF"]));
+    const typed = new Intl.NumberFormat(locale, currency ? { ...format, style: "currency", currency } : format).format(units);
+    assert.equal(Math.round(Number(typedMoney(typed)) * 100), Math.round(units * 100), typed);
   }, settings);
 });

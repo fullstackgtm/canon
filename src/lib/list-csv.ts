@@ -57,7 +57,8 @@ function columnsOf(fields: readonly ExportField[], titleLabel: string, shown: re
         case "user": return users.get(String(v)) ?? String(v);
         case "lookup": return titles[String(v)] ?? String(v);
         case "splits": return JSON.stringify(v);
-        default: return typeof v === "number" ? v : Array.isArray(v) ? v.join("; ") : String(v);
+        // 1.125 alone in a column could be 1,125 where the comma is the decimal point; 1.1250 can't.
+        default: return typeof v === "number" ? (/^-?[1-9]\d{0,2}\.\d{3}$/.test(String(v)) ? v.toFixed(4) : v) : Array.isArray(v) ? v.join("; ") : String(v);
       }
     };
     out.push({ header: f.label, read });

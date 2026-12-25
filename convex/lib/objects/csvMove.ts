@@ -13,7 +13,8 @@ import { normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import { htmlToText } from "../emailLog/mime.ts";
 import { stageOutcome, type Pipeline } from "../pipelines.ts";
 import { allValuesOf } from "./registry.ts";
-import { customerCell, dayFirstColumn, namesCustomers, norm, normalizeDay, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
+import { customerCell, namesCustomers, norm, normalizeDay, plainRecords, unsettledCell, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
+import { columnFormats, joinedCell, openFormats, unsettled, type ColumnFormat, type FormatColumn } from "./cellFormats.ts";
 import { activityKind, parseDateCell, type Column, type RecordRead } from "./csvRecords.ts";
 
 /** What a file of the move holds. Activities of several types share one file in some CRMs. */
@@ -240,6 +241,8 @@ export type MoveOptions = {
   cents?: boolean;
   /** The type an activity already came in as, by its old id: it keeps it. */
   kinds?: ReadonlyMap<string, string>;
+  /** How each number and date column is written (columnFormats). */
+  formats?: readonly ColumnFormat[];
 };
 
 /** What the ordinary readers don't carry, by file row. */
@@ -261,18 +264,29 @@ const clockOf = (cell: string): string => {
 };
 const YES = new Set(["done", "yes", "true", "1", "y", "completed", "complete", "closed"]);
 
+/** The columns of a moved file that hold numbers and dates: those of the record's own fields (`own`), and the old CRM's dates beside them. */
+export const moveFormatColumns = (object: MoveObject | null, mapping: ImportMapping, own: readonly FormatColumn[]): FormatColumn[] => (object
+  ? [...own, ...mapping.flatMap((field, column) => (field && DATES.has(field) && !own.some((c) => c.column === column) ? [{ column, field, kind: "date" as const }] : []))]
+  : [...own]);
+
+/** The formats of a moved file's columns where readMove put them: one column per field. */
+export const movedFormats = (formats: readonly ColumnFormat[], mapping: ImportMapping): ColumnFormat[] => {
+  const by = openFormats(formats);
+  return mapping.flatMap((field, column) => (field && by.has(field) ? [{ ...by.get(field)!, column }] : []));
+};
+
 /**
  * Rewrite the file's rows for the ordinary readers: one column per field, each reference as the record it leads to.
  * A reference whose id leads nowhere is dropped, with a warning, once records of its kind have ids; before that the
  * name or email beside it is left for the reader to match.
  */
 export function readMove(o: MoveOptions): Moved {
-  const { object, mapping, records, refs, pipelines, now } = o;
+  const { object, mapping, refs, pipelines, now } = o;
   const choice = valueChoices(o.valueMap);
-  // An export writes its dates one way, so a column that shows the day comes first says it for the others.
-  const dateColumns = mapping.flatMap((m, col) => (m && DATES.has(m) ? [{ col, cells: records.slice(1).map((r) => r[col] ?? "") }] : []));
-  const allDayFirst = dayFirstColumn(dateColumns.flatMap((d) => d.cells));
-  const dayFirst = new Set(dateColumns.flatMap(({ col, cells }) => (allDayFirst || dayFirstColumn(cells) ? [col] : [])));
+  const formats = o.formats ?? columnFormats(moveFormatColumns(object, mapping, []), o.records, { american: true });
+  const records = plainRecords(o.records, formats, o.cents && object === "deal" ? mapping.flatMap((m, col) => (m === "amount" ? [col] : [])) : []);
+  const formatOf = new Map(formats.map((f) => [f.column, f]));
+  const kinds = new Map(formats.map((f) => [f.field, f.kind]));
   const fields: string[] = [];
   const out: Map<string, string>[] = [];
   const rows = new Map<number, MoveRow>();
@@ -299,7 +313,12 @@ export function readMove(o: MoveOptions): Moved {
       if (col < 0) return null;
       const raw = cells[col].trim();
       const stamp = /^\d{12,14}$/.test(raw) ? Number(raw) : null;
-      const day = stamp === null ? normalizeDay(raw, dayFirst.has(col)) : dayOf(stamp);
+      const format = formatOf.get(col);
+      if (unsettled(format, raw)) {
+        refuse(unsettledCell(f, (records[0][col] ?? "").trim() || f, "date", raw));
+        return null;
+      }
+      const day = stamp === null ? normalizeDay(raw) : dayOf(stamp);
       const time = stamp ?? (day && (parseDateCell(day + clockOf(raw)) ?? parseDateCell(day)));
       if (day && time) return { day, at: time };
       const lost = `The date ${raw} can't be read, so it is left off`;
@@ -313,7 +332,7 @@ export function readMove(o: MoveOptions): Moved {
     for (const f of new Set(mapping)) {
       if (!f || (ID_FIELDS as readonly string[]).includes(f)) continue;
       const values = all(f);
-      if (values.length) cell.set(f, (f === "description" || f === "body" ? values.map(text) : values).join(f === "body" ? "\n\n" : " "));
+      if (values.length) cell.set(f, f === "body" ? values.map(text).join("\n\n") : joinedCell(f === "description" ? values.map(text) : values, kinds.get(f)));
     }
     const owner = cell.get("owner");
     if (owner) {
@@ -405,15 +424,11 @@ export function readMove(o: MoveOptions): Moved {
       at.createdAt = when("createdOn");
       cell.delete("closeDate");
       set("closeDate", outcome?.isClosed ? on(outcome.isWon ? "wonOn" : "lostOn") ?? on("closedOn") ?? on("closeDate") ?? on("createdOn") ?? dayOf(now) : on("closeDate"));
-      if (o.cents && cell.has("amount")) {
-        const units = Number(cell.get("amount")!.replace(/[$€£,\s']/g, ""));
-        if (Number.isFinite(units)) cell.set("amount", String(units / 100));
-      }
     }
 
     if (object === "activity") {
       if (!at.oldId) {
-        const text = fingerprint((f) => all(f).join(" "));
+        const text = fingerprint((f) => cellsOf(mapping, o.records[row - 1], f).join(" "));
         const n = repeats.get(text) ?? 0;
         repeats.set(text, n + 1);
         at.oldId = n ? `${text}-${n}` : text;

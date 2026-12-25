@@ -21,6 +21,7 @@ runInNewContext(outputText, { exports, URL, require: (id: string) => {
   if (id === "./record-context") return { useRecordDraft: (_key: string, initial: unknown) => require("react").useState(initial) };
   if (id === "@/components/ui/select") return { SelectField: () => null };
   if (id === "../../../modules/kernel/splits") return { parseSplits };
+  if (id === "../../../convex/lib/objects/cellFormats") return {};
   if (id === "@/lib/contact-href") return { contactHref };
   if (id === "./money") return { moneyText: (cents: number, money: { currency: string; decimals: number }) => formatMoney(cents, money.currency, money.decimals) };
   if (id === "./lookup-field") return { LookupInput: ({ field }: { field: { lookupTo: string } }) => createElement("span", { "data-picker": field.lookupTo }) };

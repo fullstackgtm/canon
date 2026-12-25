@@ -44,8 +44,8 @@ import { claimDeal, claimedParty, CLAIMS_PAGE, idGate, isMoveKey, rememberFile }
 import { syncPartyBatch, type PartyObject, type PartyValues, type PartyWriteResult, type RecordAccountSnapshot, type RecordContactSnapshot } from "./lib/canon/partyLedger";
 import {
   archivedMessage, autoMap, cellDomain, classify, classifyDeals, columnsFor, companyCells, dealCreateInput, decodeCsvWithEncoding, importColumns, importIdOf, importKeys, IMPORT_ROWS_MAX, matchCompanies,
-  importRowIdentity, IMPORT_OBJECTS, memberNamed, nameAt, ownerCells, parseCsv, personEmails, READ_AS_WINDOWS, readRows, splitList, summarize, writeImportRow,
-  rowCompanyCells, type CompanyInstruction, type CompanyLink, type CompanyMatch, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type ImportMapping, type ImportMatch, type ImportPreview,
+  importRowIdentity, IMPORT_OBJECTS, delimiterOf, formatColumns, formatReadings, memberNamed, nameAt, ownerCells, parseCsv, personEmails, READ_AS_WINDOWS, readRows, splitList, summarize, writeImportRow,
+  rowCompanyCells, type CompanyInstruction, type CompanyLink, type CompanyMatch, type DealDefaults, type ImportObject, type ReadRow, type ValueMap, type DealMatch, type DealOutcome, type FormatReading, type ImportMapping, type ImportMatch, type ImportPreview,
   type ImportWrite, type RegisterCompany, type RowOutcome,
 } from "./lib/objects/csvImport";
 import { companyColumnOf, knownHeaders, planNewFields, proposeColumns, type ColumnProposal, type NewColumn, type PlannedField } from "./lib/objects/csvNewFields";
@@ -53,13 +53,14 @@ import { isCustomField } from "./lib/objects/listSpec";
 import { newColumnArg, openNewFields, plannedFieldArg } from "./lib/csvNewFieldStore";
 import { researchFieldSlugs } from "./dataModel";
 import {
-  ACTIVITY, autoMapRecord, classifyRecords, isActivityObject, isRecordObject, readRecordRows, recordColumns, recordKeys,
+  ACTIVITY, autoMapRecord, classifyRecords, isActivityObject, isRecordObject, readRecordRows, recordColumns, recordFormatColumns, recordKeys,
   parseDateCell, type Column, type DealRef, type RecordDefs, type RecordOutcome, type RecordRead,
 } from "./lib/objects/csvRecords";
 import {
-  addressesOf, annotate, autoMapMove, isAnothers, plainHeader, MOVE_COLUMNS, MOVE_VALUES, moveProvider, readMove, rowIds, settleAddresses,
+  addressesOf, annotate, autoMapMove, isAnothers, moveFormatColumns, movedFormats, plainHeader, MOVE_COLUMNS, MOVE_VALUES, moveProvider, readMove, rowIds, settleAddresses,
   type Claims, type Holder, type Moved, type MoveObject, type References,
 } from "./lib/objects/csvMove";
+import { cellCurrencies, columnFormats, writesMonthFirst, type CellStyle, type ColumnFormat } from "./lib/objects/cellFormats";
 import { ACTIVITY_OBJECTS, targetObjectOf } from "./lib/activities";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, edgeShowing } from "./lib/objects/associations";
 import { save, type SaveCommand, type SaveContext } from "./lib/objects/write";
@@ -158,10 +159,10 @@ export const reservedFields = internalQuery({
   handler: async (ctx, args) => [...await researchFieldSlugs(ctx, args.orgId, args.object)],
 });
 
-/** What a new deal takes from the workspace: its pipelines, and the currency of one that names none. */
-export const dealSettings = internalQuery({
+/** The workspace's pipelines, and its money and clock: what a file's amounts and dates are read against. */
+export const importSettings = internalQuery({
   args: { orgId: v.id("organizations") },
-  handler: async (ctx, args) => ({ pipelines: await orgPipelines(ctx, args.orgId), currency: await workspaceCurrency(ctx, args.orgId) }),
+  handler: async (ctx, { orgId }) => ({ pipelines: await orgPipelines(ctx, orgId), currency: await workspaceCurrency(ctx, orgId), timezone: (await ctx.db.get(orgId))?.timezone }),
 });
 
 /** The org's deals with these exact names, and the company each is linked to. */
@@ -176,7 +177,7 @@ export const dealsNamed = internalQuery({
         const entity = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", args.orgId).eq("projectionId", d._id)).first();
         if (entity && await undoneReceipts(ctx, args.orgId, entity._id)) return null;
       }
-      return { name: d.name, dealId: d._id, companyId: d.companyId ?? null, crmAccount: d.accountId !== undefined, ...(d.archivedAt !== undefined ? { archived: true as const } : {}) };
+      return { name: d.name, dealId: d._id, companyId: d.companyId ?? null, crmAccount: d.accountId !== undefined, currency: d.currency, ...(d.archivedAt !== undefined ? { archived: true as const } : {}) };
     }));
     return deals.filter((d) => d !== null);
   },
@@ -587,7 +588,7 @@ async function lookupDeals(ctx: ActionCtx, orgId: Id<"organizations">, names: re
   const out = new Map<string, DealMatch[]>();
   for (let i = 0; i < names.length; i += DEAL_NAMES_BATCH) {
     for (const d of await ctx.runQuery(internal.csvImports.dealsNamed, { orgId, names: names.slice(i, i + DEAL_NAMES_BATCH) })) {
-      out.set(d.name, [...(out.get(d.name) ?? []), { dealId: d.dealId, companyId: d.companyId, crmAccount: d.crmAccount, ...(d.archived ? { archived: true as const } : {}) }]);
+      out.set(d.name, [...(out.get(d.name) ?? []), { dealId: d.dealId, companyId: d.companyId, crmAccount: d.crmAccount, currency: d.currency, ...(d.archived ? { archived: true as const } : {}) }]);
     }
   }
   return out;
@@ -737,7 +738,7 @@ async function companyHistory(ctx: ActionCtx, client: RecordClient, ws: Id<"orga
 }
 
 /** `fields`: the custom fields this import makes, saved with the first rows that fill them. */
-type PlanBase = { move?: string; archived: Map<string, string>; records: readonly string[][]; fields: PlannedField[]; kept: string[]; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string };
+type PlanBase = { move?: string; archived: Map<string, string>; records: readonly string[][]; fields: PlannedField[]; kept: string[]; nameOf: (row: number) => string | undefined; encoding: ReturnType<typeof decodeCsvWithEncoding>["encoding"]; columns: Column[]; header: string[]; mapping: ImportMapping; importId: string; formats: ColumnFormat[]; notes: string[] };
 type Plan = PlanBase & (
   | { object: PartyObject; def: ResolvedObjectDef; outcomes: RowOutcome[]; legacyContacts: Set<string>; companyStreams: Map<string, string>; history: LinkHistory; populated: Map<number, string> }
   | { object: "deal"; contactStreams: Map<string, string>; companyStreams: Map<string, string>; def: ResolvedObjectDef; outcomes: DealOutcome[]; unavailable: string[]; pipelines: readonly Pipeline[]; currency: string; invitations: Map<string, OwnerRequest> }
@@ -766,6 +767,8 @@ type PlanArgs = {
   source?: string;
   /** The file's amounts are in cents. */
   cents?: boolean;
+  /** How the person says a column is written, by its position in the file. */
+  formats?: Array<{ column: number; as: CellStyle }>;
 };
 
 const extOf = async (ctx: ActionCtx, orgId: Id<"organizations">, object: string) => await ctx.runQuery(internal.csvImports.objectExtension, { orgId, object }) ?? undefined;
@@ -822,7 +825,7 @@ async function claimsOf(ctx: ActionCtx, orgId: Id<"organizations">, provider: st
   const gone = new Set<string>();
   let after: string | null = "";
   while (after !== null) {
-    const page: { rows: Array<{ id: string; stream: string; type: string | null; archived: boolean; deal?: { dealId: string; companyId: string | null } }>; next: string | null } =
+    const page: { rows: Array<{ id: string; stream: string; type: string | null; archived: boolean; deal?: { dealId: string; companyId: string | null; currency?: string } }>; next: string | null } =
       await ctx.runQuery(internal.crmMoves.claims, { orgId, provider, after });
     for (const { id, stream, type, archived, deal } of page.rows) {
       of.set(id, stream);
@@ -841,7 +844,7 @@ type Move = { provider: string; claims: Claims; deals: ReadonlyMap<string, DealM
 
 /** Look up the old ids a file names, and rewrite its rows for the ordinary readers (lib/objects/csvMove.ts). */
 async function planMove(
-  ctx: ActionCtx, client: RecordClient, a: PlanArgs & { source: string }, object: MoveObject, mapping: ImportMapping, records: string[][], valueMap: ValueMap, pipelines: readonly Pipeline[],
+  ctx: ActionCtx, client: RecordClient, a: PlanArgs & { source: string }, object: MoveObject, mapping: ImportMapping, records: string[][], valueMap: ValueMap, pipelines: readonly Pipeline[], formats: readonly ColumnFormat[],
 ): Promise<Move> {
   const ids = rowIds(mapping, records);
   const crm = a.source;
@@ -864,7 +867,7 @@ async function planMove(
   };
   const [company, person, deal] = await Promise.all([refer("companyId", "account"), refer("personId", "contact"), refer("dealId", "deal")]);
   const refs: References = { company, person, deal };
-  const read = readMove({ object, kind: a.kind, mapping, records, valueMap, refs, pipelines, now: Date.now(), cents: a.cents, kinds: own.types });
+  const read = readMove({ object, kind: a.kind, mapping, records, valueMap, refs, pipelines, now: Date.now(), cents: a.cents, kinds: own.types, formats });
   return { provider, claims: own, deals: own.deals, read, companies: company.streams, people: person.streams, dealRefs: deal.companyOf };
 }
 
@@ -896,6 +899,27 @@ function matchHeader(object: ImportObject, ext: OrgObjectExtension | undefined, 
   return mapping.map((m, i) => m ?? (custom.has(auto[i] ?? "") ? auto[i] : null));
 }
 
+/** What the review step says of a file's money: the currency amounts with none come in as, and amounts Canon can't keep in their own. */
+function moneyNotes(def: ResolvedObjectDef, mapping: ImportMapping, records: readonly string[][], currency: string): string[] {
+  return mapping.flatMap((apiName, col) => {
+    const field = apiName ? def.byApiName.get(apiName) : undefined;
+    if (field?.type !== "currency") return [];
+    const cells = records.slice(1).map((r) => (r[col] ?? "").trim()).filter(Boolean);
+    if (def.apiName === "deal" && field.apiName === "amount") {
+      const named = mapping.indexOf("currency");
+      const plain = records.slice(1).some((r) => (r[col] ?? "").trim() && !cellCurrencies(r[col]) && !(named >= 0 && (r[named] ?? "").trim()));
+      // One sign for several currencies, none of them the workspace's: ¥ is taken for yen, and the note says so.
+      const shared = new Set(records.slice(1).flatMap((r) => { const codes = named >= 0 && (r[named] ?? "").trim() ? null : cellCurrencies(r[col] ?? ""); return codes && codes.length > 1 && codes[0] && !codes.includes(currency) ? [codes[0]] : []; }));
+      return [
+        ...(plain ? [`Amounts with no currency of their own come in as ${currency}.`] : []),
+        ...[...shared].map((code) => `Several currencies share the sign on some amounts. Canon takes it for ${code} unless the deal already has another of them. If that is wrong, add a Currency column.`),
+      ];
+    }
+    const other = new Set(cells.flatMap((c) => { const named = cellCurrencies(c); return named && !named.includes(currency) ? [named[0] ?? named[1]!] : []; }));
+    return other.size ? [`${field.label} has amounts in ${[...other].join(", ")}. Canon converts nothing, so the same figures come in as ${currency}.`] : [];
+  });
+}
+
 /** Read the uploaded file and decide what every row does, as the job will. */
 async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): Promise<Plan> {
   const target = targetOf(a.object);
@@ -915,6 +939,8 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const moving: MoveObject | null = !from ? null : target.kind === "deal" ? "deal" : target.object === ACTIVITY || target.kind === "party" ? target.object as MoveObject : null;
   if (from && !moving) throw new ConvexError(`${a.object} can't come from another CRM's files yet`);
   const valueMap = [...(from ? MOVE_VALUES : []), ...Object.entries(a.stageMap ?? {}).map(([from, to]) => ({ field: "stage", from, to })), ...(a.valueMap ?? [])];
+  const { pipelines, currency, timezone } = await ctx.runQuery(internal.csvImports.importSettings, { orgId: a.orgId });
+  const file = { semicolons: delimiterOf(text) === ";", american: writesMonthFirst(currency, timezone), chosen: a.formats };
   const fit = (columns: readonly Column[], mapping: ImportMapping) => {
     const allowed = new Set(columns.map((f) => f.apiName));
     if (mapping.length !== header.length || mapping.some((m) => m !== null && !allowed.has(m))) throw new ConvexError("The column mapping does not fit this file");
@@ -931,9 +957,10 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const columns = [...recordColumns(target.object, defs, a.kind), ...(moving ? MOVE_COLUMNS[moving] : [])];
     const mapping = a.mapping ?? (moving ? autoMapMove(moving, columns, header) : autoMapRecord(target.object, columns, header));
     fit(columns, mapping);
-    const move = from && moving ? await planMove(ctx, client, from, moving, mapping, records, valueMap, []) : null;
+    const formats = columnFormats(moveFormatColumns(moving, mapping, recordFormatColumns(target.object, defs, mapping)), records, file);
+    const move = from && moving ? await planMove(ctx, client, from, moving, mapping, records, valueMap, [], formats) : null;
     // What a moved row's Type cell became is already one of Canon's types.
-    const known = readRecordRows(target.object, defs, move?.read.mapping ?? mapping, move?.read.records ?? records, { kind: a.kind, valueMap: move ? valueMap.filter(m => m.field !== "type" && m.field !== "owner") : valueMap });
+    const known = readRecordRows(target.object, defs, move?.read.mapping ?? mapping, move?.read.records ?? records, { kind: a.kind, valueMap: move ? valueMap.filter(m => m.field !== "type" && m.field !== "owner") : valueMap, formats: move ? movedFormats(formats, move.read.mapping) : formats });
     const read = move ? skipArchived(annotate(known, move.read), move.claims) : known;
     const keys = recordKeys(read);
     // A deal an old id led to is known already; the rest are looked up by name.
@@ -974,7 +1001,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const outcomes = classifyRecords(read, defs, {
       members: new Map(members.matches.map((m) => [m.ref, m.userId])), companies, people: people.ids, deals, again,
     }, { allowUntargeted: a.allowUntargeted ?? false });
-    return { archived: new Map(), ...(move ? { move: move.provider } : {}), records, fields: [], kept: [], nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, object: "records", name: target.object, outcomes };
+    return { archived: new Map(), ...(move ? { move: move.provider } : {}), records, fields: [], kept: [], nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, formats, notes: target.object === ACTIVITY ? [] : moneyNotes(defs[target.object], mapping, records, currency), object: "records", name: target.object, outcomes };
   }
 
   const object: ImportObject = target.kind === "deal" ? "deal" : target.object;
@@ -995,9 +1022,9 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     }
   }
   const columns = [...importColumns(object, def), ...own];
-  const { pipelines, currency } = target.kind === "deal" ? await ctx.runQuery(internal.csvImports.dealSettings, { orgId: a.orgId }) : { pipelines: [], currency: "" };
-  const move = from && moving ? await planMove(ctx, client, from, moving, mapping, records, valueMap, pipelines) : null;
-  let read = readRows(object, def, move?.read.mapping ?? mapping, move?.read.records ?? records, pipelines, valueMap);
+  const formats = columnFormats(moveFormatColumns(moving, mapping, formatColumns(def, mapping)), records, file);
+  const move = from && moving ? await planMove(ctx, client, from, moving, mapping, records, valueMap, pipelines, formats) : null;
+  let read = readRows(object, def, move?.read.mapping ?? mapping, move?.read.records ?? records, pipelines, valueMap, { formats: move ? movedFormats(formats, move.read.mapping) : formats });
   if (move) read = annotate(read, move.read);
   const sourceOf = (r: { oldId?: string }) => (move && r.oldId ? { provider: move.provider, externalId: r.oldId } : undefined);
   const contact = target.kind === "party" && target.object === "contact";
@@ -1198,7 +1225,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
       ? { kind: "skip", row: r.row, reason: "Already in Canon. Add its website to update it from a file." } : r);
   }
   const named = move && target.kind === "party" ? await sameNames(client, a.orgId, target.object, read.filter(r => !again.has(r.row)), companies, matches, move.claims) : new Map<number, ImportMatch>();
-  const base = { archived, ...(move ? { move: move.provider } : {}), records, fields, kept, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, def, companyStreams };
+  const base = { archived, ...(move ? { move: move.provider } : {}), records, fields, kept, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, formats, notes: moneyNotes(def, mapping, records, currency), def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
     const names = read.flatMap(r => r.kind === "read" ? [r.person, ...(r.others ?? [])].flatMap(p => p?.name ?? []) : []);
@@ -1398,6 +1425,8 @@ const reviewArgs = {
   source: v.optional(v.string()),
   /** The file's amounts are in cents. */
   cents: v.optional(v.boolean()),
+  /** How a column is written, by its position, where the file doesn't settle it (preview's `formats`): "comma" reads 12.000 as twelve thousand. */
+  formats: v.optional(v.array(v.object({ column: v.number(), as: v.union(v.literal("dot"), v.literal("comma"), v.literal("dayFirst"), v.literal("monthFirst")) }))),
 };
 
 /** The file's columns, their mapping (auto-matched when none is given; empty for a column kept as a new field, as start takes it), and what the import would do. Nothing is written. */
@@ -1406,7 +1435,7 @@ export const preview = action({
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[]; formats: FormatReading[]; notes: string[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? READ_AS_WINDOWS
@@ -1415,7 +1444,7 @@ export const preview = action({
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
     const { access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object });
     const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
-    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns };
+    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: plan.notes };
   },
 });
 
@@ -1478,7 +1507,7 @@ export const enqueue = internalMutation({
     const fileId = (await ctx.db.system.get(args.storageId))?.sha256 ?? args.storageId;
     const runId = await ctx.db.insert("csvImportRuns", {
       orgId: who.orgId, jobId, userId: who._id, object: args.object, fileId, ...(args.fileName?.trim() ? { fileName: args.fileName.trim().slice(0, 200) } : {}),
-      reading: importIdOf(args.object, JSON.stringify([args.kind ?? null, args.mapping, args.valueMap ?? [], args.stageMap ?? [], args.defaults ?? null, ...(args.newFields?.length ? [args.newFields] : []), ...(args.source === undefined ? [] : [args.source])])),
+      reading: importIdOf(args.object, JSON.stringify([args.kind ?? null, args.mapping, args.valueMap ?? [], args.stageMap ?? [], args.defaults ?? null, ...(args.newFields?.length ? [args.newFields] : []), ...(args.formats?.length ? [args.formats] : []), ...(args.source === undefined ? [] : [args.source])])),
       startedAt: now, membersAdded: 0, created: {}, changed: {},
     });
     const scheduledId = await ctx.scheduler.runAfter(0, internal.csvImports.run, { ...args, jobId, runId, orgId: who.orgId, userId: who._id });
