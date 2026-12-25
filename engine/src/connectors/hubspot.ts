@@ -1735,8 +1735,11 @@ export function hubspotScopeFor(path: string, method: string): string | null {
 
 /** The properties a snapshot reads for an object: its mapped fields and the record-source fields. */
 export function hubspotProperties(object: "accounts" | "contacts" | "deals", mappings?: FieldMappings): string {
-  return `${mappedFields(mappings, object, HUBSPOT_DEFAULT_FIELD_MAPPINGS[object]).join(",")},${object === "deals" ? `${DEAL_CURRENCY_PROPERTY},` : ""}${PROVENANCE_PROPERTIES}`;
+  return `${mappedFields(mappings, object, HUBSPOT_DEFAULT_FIELD_MAPPINGS[object]).join(",")},${object === "deals" ? `${DEAL_CURRENCY_PROPERTY},` : object === "accounts" ? `${COMPANY_STAGE_PROPERTY},` : ""}${PROVENANCE_PROPERTIES}`;
 }
+
+/** Where HubSpot says a company is a customer. Read only: kept off the field mappings, which write-back follows. */
+const COMPANY_STAGE_PROPERTY = "lifecyclestage";
 
 /** A deal's own currency. A portal with one currency may not have the property, and HubSpot leaves an unknown property out of the answer. */
 const DEAL_CURRENCY_PROPERTY = "deal_currency_code";

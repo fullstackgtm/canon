@@ -73,7 +73,7 @@ test("Salesforce client-credentials connect, sync, and external edit resync thro
 
   // Edit the account directly inside Salesforce; next sync carries the rename without writing to Salesforce.
   const newName = `SF Renamed ${id}`;
-  await canon.twins.salesforceEdit("Account", targetAcc.Id, { Name: newName });
+  await canon.twins.salesforceEdit("Account", targetAcc.Id, { Name: newName, Type: "Customer - Direct" });
   await resync();
 
   const updated = await canon.eventually(
@@ -82,6 +82,23 @@ test("Salesforce client-credentials connect, sync, and external edit resync thro
     90_000,
   );
   assert.equal(updated.id, imported.id, "external Salesforce rename updates the same Canon account");
+
+  // The account's Type says who is a customer, and takes back only what it said: a person's own answer stays.
+  const saidOf = async () => {
+    const { account } = await canon.client.action(api.records.get, { id: imported.id });
+    return `${account.customerStatus ?? null} ${account.isCustomer}`;
+  };
+  const says = (want: string) => canon.eventually(`the account reads ${want}`, async () => await saidOf() === want, 60_000);
+  const typed = async (Type: string) => { await canon.twins.salesforceEdit("Account", targetAcc.Id, { Type }); await resync(); };
+  await says("customer true");
+  await typed("Former customer");
+  await says("not_customer false");
+  await canon.client.action(api.objects.writeScoped, { object: "account", id: imported.id, values: { customerStatus: "customer" } });
+  await says("customer true");
+  await canon.twins.salesforceEdit("Account", targetAcc.Id, { Type: "Past client", Industry: `Proof ${id}` });
+  await resync();
+  await canon.eventually("the same sync's industry arrives", async () => (await canon.client.action(api.records.get, { id: imported.id })).account.industry === `Proof ${id}`, 60_000);
+  assert.equal(await saidOf(), "customer true", "a person's answer holds against Salesforce");
 
   // Everyone changes name, email and company in Salesforce, and stays one person in Canon: someone archived does not come
   // back as a new one, and someone whose email a person set in Canon keeps it. Names and emails are this run's own.

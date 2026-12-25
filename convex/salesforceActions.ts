@@ -670,7 +670,7 @@ async function syncAllForOrg(
     // The window ends when this sync starts: anything modified after is the next sync's.
     const until = Date.now();
     const baseline = await ctx.runQuery(internal.salesforce.syncBaseline, { orgId });
-    const key = mappingsKey({ mappings: fieldMappings ?? null, opportunityCreatedDate: true });
+    const key = mappingsKey({ mappings: fieldMappings ?? null, opportunityCreatedDate: true, accountType: true });
     const plan = planHubspotSync(baseline.cursors, { hasCounts: Boolean(baseline.counts), mappingsKey: key, now: until });
 
     await stopIfEnded(ctx, syncRunId);

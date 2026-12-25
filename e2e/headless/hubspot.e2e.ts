@@ -16,8 +16,8 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   await canon.twins.reset({
     hubspot: {
       companies: [
-        { id: companyId, properties: { name: name("Alpha"), domain: `alpha-${id}.example`, industry: "COMPUTER_SOFTWARE", numberofemployees: "120" } },
-        { id: `6${id}`, properties: { name: name("Beta"), domain: `beta-${id}.example`, industry: "FINANCIAL_SERVICES", numberofemployees: "45" } },
+        { id: companyId, properties: { name: name("Alpha"), domain: `alpha-${id}.example`, industry: "COMPUTER_SOFTWARE", numberofemployees: "120", lifecyclestage: "customer" } },
+        { id: `6${id}`, properties: { name: name("Beta"), domain: `beta-${id}.example`, industry: "FINANCIAL_SERVICES", numberofemployees: "45", lifecyclestage: "lead" } },
       ],
       contacts: [
         { id: contactId, properties: { firstname: "Casey", lastname: `Buyer${id}`, email: `casey-${id}@alpha-${id}.example`, jobtitle: "VP RevOps" } },
@@ -58,6 +58,12 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   assert.equal(alphas.length, 1, "Alpha imports once");
   assert.equal(betas.length, 1, "Beta imports once");
   const [alpha] = alphas;
+  // The company's lifecycle stage says who is a customer; every company has some stage, so another word says nothing.
+  const saidOf = async (accountId: string) => {
+    const { account } = await canon.client.action(api.records.get, { id: accountId });
+    return [account.customerStatus ?? null, account.isCustomer];
+  };
+  assert.deepEqual(await Promise.all([alpha.id, betas[0].id].map(saidOf)), [["customer", true], [null, false]]);
 
   const checkImport = async () => {
     const people = await canon.eventually("both HubSpot contacts", async () => {
@@ -101,6 +107,9 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   assert.ok(hsAlpha, "Alpha exists in HubSpot twin");
   await canon.twins.hubspotUpsert("companies", [{ id: hsAlpha.id, properties: { name: name("Alpha Renamed") } }]);
 
+  // A person says Beta is a customer. Its stage in HubSpot moves on, and says nothing of that.
+  await canon.client.action(api.objects.writeScoped, { object: "account", id: betas[0].id, values: { customerStatus: "customer" } });
+  await canon.twins.hubspotUpsert("companies", [{ id: `6${id}`, properties: { lifecyclestage: "opportunity" } }, { id: hsAlpha.id, properties: { lifecyclestage: "opportunity" } }]);
   assert.equal((await canon.hubspot.syncAll()).mode, "incremental");
   const renamed = await canon.eventually(
     "renamed HubSpot company",
@@ -109,6 +118,8 @@ test("HubSpot private-token connect, import, external rename resync, and read-on
   );
   assert.equal(renamed.id, alpha.id, "rename updates the same Canon company without duplicating");
   assert.equal((await imported("Beta")).length, 1, "the resync does not import Beta again");
+  await canon.eventually("HubSpot takes back only its own word", async () =>
+    JSON.stringify(await Promise.all([alpha.id, betas[0].id].map(saidOf))) === JSON.stringify([[null, false], ["customer", true]]));
 
   await canon.twins.injectFault({ service: "hubspot", path: "/crm/v3/owners", status: 403, body: { message: "Owners permission removed" } });
   try {
