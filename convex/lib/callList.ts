@@ -1,6 +1,6 @@
 /**
- * Who to call first (Home): open deals in the order to call them, each with the workspace's own facts as the reason.
- * Pure. convex/callList.ts reads the facts, src/app/dashboard/home/call-list.tsx says them.
+ * The calls in Home's Today (lib/homeOrder.ts puts them among the rest of the day): open deals in the order to call them, each with the workspace's own facts as the reason.
+ * Pure. convex/callList.ts reads the facts, src/app/dashboard/home/today-rows.tsx says them.
  *
  * The order is one a person can check by eye: a follow-up that is due, then a note that asks for a call, then the
  * largest value weighted by its stage. After those come deals already handled (contacted today or yesterday, or with a
@@ -23,8 +23,8 @@ export type CallFacts = {
   /** The deal's notes, newest intent first, each with when it was written. */
   notes: ReadonlyArray<{ text: string; at: number | null }>;
   /** The soonest open task on the deal. */
-  task: { subject: string; dueDate: string | null } | null;
-  /** The latest call, meeting, email or message with the buyer. */
+  task: { id: string; subject: string; dueDate: string | null } | null;
+  /** The latest call, meeting, email or message with the buyer, or when the caller dealt with them on Home. */
   lastContactAt: number | null;
   /** The next meeting planned with the buyer. */
   meetingAt: number | null;
@@ -38,6 +38,8 @@ export type CallFacts = {
 export type RankedCall<T> = T & { reason: CallReason; /** The words that decided it, as written, else the newest note. */ quote: string | null };
 
 const DAY = 86_400_000;
+/** How long someone who was in touch, or whom the caller dealt with, is left alone. */
+export const HANDLED_MS = 2 * DAY;
 /** The first due day (YYYY-MM-DD) that still counts: a task due longer ago was left, not planned, as a CRM's are by the hundred. */
 export const overdueFrom = (now: number) => new Date(now - 90 * DAY).toISOString().slice(0, 10);
 
@@ -74,7 +76,7 @@ function reasonOf(c: CallFacts, today: string, now: number): { reason: CallReaso
   // A note asks until someone has been in touch since it was written; one written after the last contact still asks.
   const asking = c.notes.find((n) => !(c.lastContactAt !== null && n.at !== null && c.lastContactAt >= n.at) && asksForCall(n.text) !== null);
   const asked = asking ? asksForCall(asking.text) : null;
-  const recent = c.lastContactAt !== null && now - c.lastContactAt < 2 * DAY;
+  const recent = c.lastContactAt !== null && now - c.lastContactAt < HANDLED_MS;
   if (c.task?.dueDate || c.meetingAt !== null || (recent && !(asking && asking.at !== null))) return { reason: "handled", quote: asked ?? newest };
   if (asked) return { reason: "asked", quote: asked };
   return { reason: hasFacts(c) || c.lastContactAt !== null ? "value" : "none", quote: newest };

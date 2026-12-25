@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Check, Clock, RefreshCw } from "lucide-react";
+import { Check, Clock, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
@@ -11,66 +11,36 @@ import { stageUndo, type ReviewReason } from "../../../convex/lib/dealReview";
 import { stageOf, stageOutcome } from "../../../convex/lib/pipelines";
 import { LoadingRows } from "@/components/dashboard";
 import { useObjectLabels } from "@/components/records/object-labels";
-import { announceDealStage, announceRecordsSaved, isCurrentSave, RecordLink } from "@/components/records/record-context";
+import { announceDealStage, announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useProjectedRead, useReadAgain } from "@/components/records/use-projected-read";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { useTasksChanged } from "@/components/tasks/due-count";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 import { SelectField } from "@/components/ui/select";
 import { ago, dayOf, daysFrom } from "@/lib/day-words";
 import { formatWholeDealAmount } from "@/lib/deal-money";
 import { localDay, tomorrow } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
+import type { ViewerClient } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LOG } from "./buyer-replies";
 import { MissingHistory, useMissingHistory } from "./crm-history";
 import { useDealStages } from "./deal-stages";
-import { LogActivity, type Logged, type Save } from "./log-activity";
+import { LogActivity, type Logged } from "./log-activity";
 import { useHeld } from "./waiting-rows";
 
-/** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. */
-function useDealReview(owner?: string) {
+/** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. `on` false reads nothing, and null is not known yet. */
+export function useDealReview({ owner, on = true }: { owner?: string; on?: boolean | null } = {}) {
   const today = useLocalDay();
-  const review = useProjectedRead<Review>(useCallback((client) => client.action(api.dealReview.list, { today, ...(owner ? { owner } : {}) }), [today, owner]));
+  const review = useProjectedRead<Review>(useMemo(() => (on === null ? null : async (client: ViewerClient) => (on ? client.action(api.dealReview.list, { today, ...(owner ? { owner } : {}) }) : null)), [today, owner, on]));
   const { load } = review;
-  const { session } = useViewerTask();
-  // A task finished or moved elsewhere on the page.
-  useEffect(() => {
-    const onTask = (event: Event) => { if (isCurrentSave(session, event)) void load([(event as CustomEvent<Save>).detail]); };
-    window.addEventListener(TASKS_CHANGED, onTask);
-    return () => window.removeEventListener(TASKS_CHANGED, onTask);
-  }, [session, load]);
+  useTasksChanged(load);
   return { ...review, today };
 }
 
 const many = (n: number, names: { label: string; pluralLabel: string }) => `${n} open ${(n === 1 ? names.label : names.pluralLabel).toLowerCase()}`;
 export const useDealNames = () => useObjectLabels()("deal")!;
-
-/** Home's line about them. Nothing shows while there is nothing to settle. */
-export function DealsToSettle() {
-  const { mine } = useViewerSnapshot();
-  return mine.objects.deal?.read ? <ToSettle key={mine.scope} /> : null;
-}
-
-function ToSettle() {
-  const { value } = useDealReview();
-  const names = useDealNames();
-  if (!value?.rows.length) return null;
-  const late = value.rows.filter((r) => r.reasons.includes("past-close-date")).length;
-  const quiet = value.rows.filter((r) => r.reasons.some((x) => x !== "past-close-date")).length;
-  return (
-    <section aria-label={`${names.pluralLabel} to settle`} className="flex flex-wrap items-center justify-between gap-3 border border-border p-4 text-sm">
-      <div className="min-w-0">
-        <h2 className="font-medium">{many(value.rows.length, names)} {value.rows.length === 1 ? "needs" : "need"} a decision</h2>
-        <p className="mt-1 text-muted-foreground">
-          {[late && `${late} past the close date`, quiet && `${quiet} with nothing planned`].filter(Boolean).join(", ")}.{value.whose === "everyone" && " These are everyone’s you can see."}
-        </p>
-      </div>
-      <Link href="/dashboard/deals/review" className="view-action">Go through {value.rows.length === 1 ? "it" : "them"} <ArrowRight className="size-3.5" /></Link>
-    </section>
-  );
-}
 
 /** Settled here, until the page is left. */
 type Settled = { id: string; name: string; said: string; undo?: () => void };
@@ -79,7 +49,7 @@ type Edit = Partial<Record<"closeDate" | "stage" | "forecastCategory" | "probabi
 /** The weekly review itself: each deal with why it is here and what settles it, until none is left. */
 export function DealReviewList() {
   const [owner, setOwner] = useState<string>();
-  const { value: read, failed, behind, load, today } = useDealReview(owner);
+  const { value: read, failed, behind, load, today } = useDealReview({ owner });
   // The last member's deals, until the chosen one's are read.
   const [replaced, setReplaced] = useState<Review | null>();
   const value = read === replaced ? undefined : read;

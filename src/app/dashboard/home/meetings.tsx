@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { CalendarPlus, Check, RefreshCw } from "lucide-react";
+import { CalendarPlus, Check } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
+import { meetingsOn } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
 import { DealNext } from "@/components/crm/what-next";
 import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
@@ -18,14 +19,12 @@ import { useTaskWrite } from "@/components/tasks/use-task-write";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { localDay, tomorrow } from "@/lib/my-tasks";
 import { useOptionalQuery } from "@/lib/use-optional-query";
-import { getErrorMessage } from "@/lib/utils";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 import type { ViewerClient } from "@/lib/viewer-session";
 
-/** Meetings shown ahead before "Show more"; today's all show. */
+/** Later meetings shown before "Show more". */
 const FIRST = 3;
-/** Meetings asked about before "Show more": a calendar just connected brings two weeks of them. */
-const FIRST_ASKED = 4;
 
 const read = (client: ViewerClient): Promise<HomeMeetings | null> => client.action(api.meetings.forHome, {});
 
@@ -33,22 +32,18 @@ type Went = (typeof WENT)[number]["value"];
 /** What the person said here, until they are done with what comes next. `meeting` is as it was before. */
 type Answer = { meeting: HomeMeeting; went: Went; version: number; movedTo: { startAt: number; endAt: number } | null; open: boolean };
 
-/** The viewer's meetings (convex/meetings.ts): those over that nobody has said anything about, today's and the next ones. Nothing shows while there are none. */
-export function Meetings() {
-  const { mine } = useViewerSnapshot();
-  return mine.objects.meeting?.read ? <OwnMeetings key={mine.scope} /> : null;
-}
-
-function OwnMeetings() {
+/**
+ * The viewer's meetings (convex/meetings.ts), split as Home lists them: today's and those over that nobody has said
+ * anything about, which Today numbers among the rest, and the later ones. One answered here stays in place until the
+ * person is done with what comes next.
+ */
+export function useMeetings() {
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
   const { value, failed, load } = useProjectedRead(read);
   const write = useTaskWrite();
   const today = useLocalDay();
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
-  const [all, setAll] = useState(false);
-  const [allAsked, setAllAsked] = useState(false);
-  const unnamed = useOptionalQuery(api.calendarFeeds.mine, {})?.calendar?.unnamed ?? 0;
   const [saving, setSaving] = useState(false);
   // A meeting starts, and ends, while the page is open.
   useEffect(() => {
@@ -84,38 +79,38 @@ function OwnMeetings() {
   const undo = ({ meeting, version, movedTo }: Answer) => void save(meeting, version,
     { outcome: "scheduled", ...(movedTo ? { startAt: meeting.startAt, endAt: meeting.endAt } : {}) }, (next) => set(meeting.id, { ...answers.get(meeting.id)!, version: next, open: false }));
 
-  const open = [...answers.values()].filter((a) => a.open);
   // An answered meeting comes back only as the answer left it.
   const current = (m: HomeMeeting) => { const a = answers.get(m.id); return !a || (!a.open && m.version >= a.version); };
-  const ask = value?.ask.filter(current) ?? [];
-  const ahead = value?.ahead.filter(current) ?? [];
-  const isToday = (m: HomeMeeting) => localDay(new Date(m.startAt)) <= today;
-  const shown = all ? ahead : ahead.filter((m, i) => i < FIRST || isToday(m));
+  const answered = [...answers.values()].flatMap((a) => (a.open ? [a.meeting] : []));
+  const lists = meetingsOn({
+    ask: [...value?.ask.filter(current) ?? [], ...answered.filter((m) => m.state === "ask")].sort((a, b) => b.startAt - a.startAt),
+    ahead: [...value?.ahead.filter(current) ?? [], ...answered.filter((m) => m.state !== "ask")].sort((a, b) => a.startAt - b.startAt),
+  }, today, (at) => localDay(new Date(at)));
+  return {
+    lists, failed, reload: () => load(), ready: value !== undefined || failed,
+    say: {
+      busy: saving, mayAnswer, answerTo: (m: HomeMeeting) => { const a = answers.get(m.id); return a?.open ? a : undefined; },
+      onAnswer: answer, onUndo: undo, onDone: (a: Answer) => set(a.meeting.id, { ...a, open: false }),
+    },
+  };
+}
+/** What saying how a meeting went takes, for every place one is listed. */
+export type SayHow = ReturnType<typeof useMeetings>["say"];
 
-  const asked = allAsked ? ask : ask.slice(0, FIRST_ASKED);
-
-  if (!failed && !open.length && !ask.length && !ahead.length && !unnamed) return null;
-  const row = (m: HomeMeeting) => <MeetingRow key={m.id} meeting={m} busy={saving} mayAnswer={mayAnswer} onAnswer={(went, movedTo) => answer(m, went, movedTo)} />;
+/** The meetings after today, and the ones in their calendar that name nobody. Nothing shows while there are none. */
+export function NextMeetings({ meetings, say }: { meetings: readonly HomeMeeting[]; say: SayHow }) {
+  const { mine: { preview } } = useViewerSnapshot();
+  const [all, setAll] = useState(false);
+  const found = useOptionalQuery(api.calendarFeeds.mine, {})?.calendar?.unnamed ?? 0;
+  const unnamed = preview ? 0 : found;
+  if (!meetings.length && !unnamed) return null;
+  const shown = all ? meetings : meetings.slice(0, FIRST);
   return (
-    <section aria-label="Meetings" className="min-w-0 space-y-4">
-      {failed && <div className="flex flex-wrap items-center gap-2 border border-border p-4 text-sm" role="alert">
-        Couldn’t load your meetings.
-        <button type="button" className="view-action" onClick={() => void load()}><RefreshCw className="size-3" /> Retry</button>
-      </div>}
-      {(open.length > 0 || ask.length > 0) && <div>
-        <h2 className="mb-2 text-sm font-medium">{ask.length ? "How did it go?" : "What comes next"}</h2>
-        <ul className="divide-y divide-border border border-border">
-          {open.map((a) => <Answered key={a.meeting.id} answer={a} busy={saving} onUndo={() => undo(a)} onDone={() => set(a.meeting.id, { ...a, open: false })} />)}
-          {asked.map(row)}
-        </ul>
-        {ask.length > asked.length && <button type="button" className="view-action mt-2" onClick={() => setAllAsked(true)}>Show {ask.length - asked.length} more</button>}
-      </div>}
-      {ahead.length > 0 && <div>
-        <h2 className="mb-2 text-sm font-medium">{ahead.some(isToday) ? "Today’s and next meetings" : "Next meetings"}</h2>
-        <ul className="divide-y divide-border border border-border">{shown.map(row)}</ul>
-        {ahead.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {ahead.length - shown.length} more</button>}
-      </div>}
-      {unnamed > 0 && !preview && <p className="text-sm text-muted-foreground">
+    <section aria-label="Next meetings" className="min-w-0">
+      <h2 className="mb-2 text-sm font-medium">Next meetings</h2>
+      {shown.length > 0 && <ul className="divide-y divide-border border border-border">{shown.map((m) => <li key={m.id} className="px-3 py-3 text-sm"><MeetingBody meeting={m} say={say} /></li>)}</ul>}
+      {meetings.length > shown.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {meetings.length - shown.length} more</button>}
+      {unnamed > 0 && <p className={cn("text-sm text-muted-foreground", shown.length > 0 && "mt-2")}>
         Your calendar has {unnamed} {unnamed === 1 ? "meeting that doesn’t" : "meetings that don’t"} say who {unnamed === 1 ? "it is" : "they are"} with. <Link href="/dashboard/integrations/calendar" className="underline hover:text-foreground">Say who</Link>
       </p>}
     </section>
@@ -135,7 +130,14 @@ function Who({ meeting: { person, company, deal } }: { meeting: HomeMeeting }) {
   return parts.length > 0 && <p className="break-words">{parts.map((part, i) => <span key={i}>{i > 0 && <span className="text-muted-foreground"> · </span>}{part}</span>)}</p>;
 }
 
-function MeetingRow({ meeting, busy, mayAnswer, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
+/** One meeting: when, who with, what to know, and what to say of it. `inRow`: it stands in a buyer's row that says who they are. */
+export function MeetingBody({ meeting, say, inRow = false, onBusy }: { meeting: HomeMeeting; say: SayHow; inRow?: boolean; onBusy?: (open: boolean) => void }) {
+  const answer = say.answerTo(meeting);
+  return answer ? <Answered answer={answer} busy={say.busy} inRow={inRow} onBusy={onBusy} onUndo={() => say.onUndo(answer)} onDone={() => say.onDone(answer)} />
+    : <Asked meeting={meeting} busy={say.busy} mayAnswer={say.mayAnswer} inRow={inRow} onAnswer={(went, movedTo) => say.onAnswer(meeting, went, movedTo)} />;
+}
+
+function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; inRow: boolean; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
   const { state, startAt, endAt, person, company, deal, lastSaid, notes, location, calendar: fromCalendar } = meeting;
   const [calendar, setCalendar] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -145,14 +147,14 @@ function MeetingRow({ meeting, busy, mayAnswer, onAnswer }: { meeting: HomeMeeti
   const choices = WENT.filter((o) => state !== "ahead" || (!fromCalendar && (o.value === "rescheduled" || o.value === "canceled")));
   const named = `${meeting.title}, ${meetingTime(startAt)}`;
   return (
-    <li className="grid gap-2 px-3 py-3 text-sm">
+    <div className="grid min-w-0 gap-2">
       <div className="min-w-0 space-y-1">
+        {!inRow && <Who meeting={meeting} />}
         <p className="break-words">
-          <span className="font-medium">{meetingTime(startAt, endAt)}</span>
+          {state === "ask" ? "How did it go? " : ""}<span className="font-medium">{state === "ask" ? "" : "Meeting "}{meetingTime(startAt, endAt)}</span>
           {state === "now" && <span className="ml-2 whitespace-nowrap border border-border px-1.5 py-0.5 text-xs">Under way</span>}
           <span className="text-muted-foreground"> · </span><RecordLink object="meeting" id={meeting.id} className="hover:underline">{meeting.title}</RecordLink>
         </p>
-        <Who meeting={meeting} />
         {state !== "ask" && notes && <p className="line-clamp-3 whitespace-pre-line break-words">To know: {notes}</p>}
         {state !== "ask" && location && <p className="break-words text-muted-foreground">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
         {state !== "ask" && history && <p className="break-words text-xs text-muted-foreground">
@@ -168,7 +170,7 @@ function MeetingRow({ meeting, busy, mayAnswer, onAnswer }: { meeting: HomeMeeti
       {state === "ahead" && fromCalendar && <p className="text-xs text-muted-foreground">From your calendar. Move or cancel it there.</p>}
       {calendar && <CalendarPanel meeting={meeting} onClose={() => setCalendar(false)} />}
       {moving && <MoveForm meeting={meeting} busy={busy} onMove={onAnswer} />}
-    </li>
+    </div>
   );
 }
 
@@ -194,15 +196,15 @@ function MoveForm({ meeting, busy, onMove }: { meeting: HomeMeeting; busy: boole
 const SAID: Record<Went, string> = { completed: "Happened", no_show: "They didn’t come", rescheduled: "Moved, with no new time yet", canceled: "Canceled" };
 
 /** After an answer: the deal it leads to, and the next follow-up. */
-function Answered({ answer: { meeting, went, version, movedTo }, busy, onUndo, onDone }: { answer: Answer; busy: boolean; onUndo: () => void; onDone: () => void }) {
+function Answered({ answer: { meeting, went, version, movedTo }, busy, inRow, onBusy, onUndo, onDone }: { answer: Answer; busy: boolean; inRow: boolean; onBusy?: (open: boolean) => void; onUndo: () => void; onDone: () => void }) {
   const { person, company, deal } = meeting;
   const link = (object: string, record: { id: string } | null) => (record ? [{ object, id: record.id }] : []);
   return (
-    <li className="grid gap-2 px-3 py-3 text-sm">
+    <div className="grid min-w-0 gap-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <p className="break-words"><span className="font-medium">{movedTo ? "Moved" : SAID[went]}</span><span className="text-muted-foreground"> · {meeting.title}, {meetingTime(meeting.startAt)}</span></p>
-          <Who meeting={meeting} />
+          {!inRow && <Who meeting={meeting} />}
         </div>
         <div className="flex gap-2">
           <button type="button" className="view-action" disabled={busy} onClick={onUndo}>Undo</button>
@@ -212,9 +214,9 @@ function Answered({ answer: { meeting, went, version, movedTo }, busy, onUndo, o
       {movedTo ? <CalendarPanel moved meeting={{ ...meeting, ...movedTo, version }} /> : <>
         {went === "canceled" && <p className="text-muted-foreground">Canon has not told {person?.name ?? "anyone"}. If it is in your calendar, cancel it there too.</p>}
         {went === "completed" && <DealNext {...{ person, company, deal }} />}
-        <LogActivity targets={[...link("contact", person), ...link("account", company), ...link("deal", deal)]}
+        <LogActivity onBusy={onBusy} targets={[...link("contact", person), ...link("account", company), ...link("deal", deal)]}
           composer={{ draftKey: `meeting:${meeting.id}`, controls: NEXT_STEPS, due: tomorrow }} />
       </>}
-    </li>
+    </div>
   );
 }

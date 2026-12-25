@@ -26,7 +26,7 @@ export function ownedTasks<T extends { values: Record<string, unknown> }>(rows: 
 export function taskListFor(
   viewer: TaskViewer | null | undefined,
   desc: TaskDescription | null | undefined,
-  view: "open" | "done" | { dueBy: string; list?: boolean },
+  view: "open" | "done" | { dueBy: string },
 ): TaskList {
   if (viewer === undefined || desc === undefined) return { state: "loading", query: null };
   const unavailable = { state: "unavailable", query: null } as const;
@@ -46,6 +46,6 @@ export function taskListFor(
   ];
   const due = typeof view === "object";
   if (due) filter.push({ field: "dueDate", op: "lte", value: view.dueBy });
-  const query: ListQuery = { object: "task", filter, ...(due && !view.list ? { limit: 1 } : { sort, limit: 200 }) };
+  const query: ListQuery = { object: "task", filter, ...(due ? { limit: 1 } : { sort, limit: 200 }) };
   return { state: "ready", query, ownerId, preview: mine.preview !== null };
 }

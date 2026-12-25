@@ -6,6 +6,8 @@ import { api } from "../../convex/_generated/api";
  * first (components/convex-auth-lifetime.ts). An action missing here is treated as unsaved work, the safe mistake.
  */
 const READS = [
+  // Home's Today.
+  api.accountHandovers.toStart, api.buyerReplies.forHome, api.callList.forHome, api.dealReview.list, api.enquiries.forHome, api.followUps.forHome, api.meetings.forHome, api.unanswered.forHome,
   api.activityTargets.forRecord, api.askCanon.read, api.associations.related, api.associations.relatedBatch,
   api.audienceActions.preview, api.audienceActions.previewDefinition, api.canonEntities.findScoped,
   api.canonGate.entityReceiptsScoped, api.canonGate.myBatchStatusScoped, api.canonGate.reviewQueueScoped,

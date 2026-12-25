@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, type ReactNode } from "react";
 import Link from "next/link";
 import { Check, Phone } from "lucide-react";
 import { companyWords } from "../../../convex/lib/customers";
@@ -47,10 +47,10 @@ const idsOf = (row: HomeReply) => row.ids;
  */
 export function useReplies(contactId?: string): Replies {
   const read = useCallback((client: ViewerClient) => client.action(api.buyerReplies.forHome, contactId ? { contactId } : {}), [contactId]);
-  return useWaitingRows(useOptionalQuery(api.buyerReplies.waiting, {}) ?? [], read, idsOf);
+  return useWaitingRows(useOptionalQuery(api.buyerReplies.waiting, {}), read, idsOf);
 }
 
-/** The replies on their own: a person's page, or Home for someone who has no call list to put them in. */
+/** The replies on their own, on a person's page. */
 export function BuyerReplies({ replies, heading, className }: { replies: Replies; heading: string; className?: string }) {
   if (!replies.rows.length && !replies.failed) return null;
   return (
@@ -71,8 +71,8 @@ export function OpenDeals({ deals }: { deals: HomeReply["deals"] }) {
   return <>Open {(names("deal")?.label ?? "Deal").toLowerCase()}: {deals.map((d, i) => <span key={d.id}>{i > 0 && ", "}<RecordLink object="deal" id={d.id} className="underline hover:text-foreground">{d.name}</RecordLink></span>)}</>;
 }
 
-/** One reply: who, what they said as Canon read it, and what to do next. `place` is its number in Home's call list. */
-export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () => Promise<void>; place?: number }) {
+/** One reply: who, what they said as Canon read it, and what to do next. `place` is its number in Home's Today, and `also` what else is due about them. */
+export function ReplyRow({ row, reload, place, also, onBusy }: { row: HomeReply; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void }) {
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const names = useObjectLabels();
@@ -96,6 +96,7 @@ export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () =>
           In {row.inbox}{deals.length > 0 && <> · <OpenDeals deals={deals} /></>}
         </p>
         {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
+        {also}
         {!optedOut && <div className="flex flex-wrap items-start gap-2 pt-1">
           <Link className="view-action" href={recordHref("contact", row.contactId) + ANSWER_HASH}>Answer</Link>
           {deals.length > 0
@@ -103,7 +104,7 @@ export function ReplyRow({ row, reload, place }: { row: HomeReply; reload: () =>
             : <NewDeal person={{ id: row.contactId, name: person.name }} company={company} onCreated={() => void reload()} />}
           <LogActivity
             targets={[{ object: "contact", id: row.contactId }, ...(company ? [{ object: "account", id: company.id }] : [])]}
-            composer={{ draftKey: `reply:${row.contactId}`, controls: LOG, due: tomorrow }} />
+            onBusy={onBusy} composer={{ draftKey: `reply:${row.contactId}`, controls: LOG, due: tomorrow }} />
         </div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">

@@ -1,21 +1,108 @@
 /**
- * Who comes first on Home, and that nobody is listed twice. Home (src/app/dashboard/home/call-list.tsx) and an agent's
- * canon_home (src/app/mcp/_canonHomeTool.ts) both take their order from here, so they say the same thing. Pure.
+ * What to do today, in one order, each buyer once. Home (src/app/dashboard/home/today.tsx) and an agent's canon_home
+ * (src/app/mcp/_canonHomeTool.ts) both take their list from here, so they say the same. Pure.
+ *
+ * Whoever wrote to us comes first, then today's meetings, meetings nobody has said the outcome of, follow-ups due, notes
+ * that ask for a call, people who never answered, accounts to start, deals past their close date, and the other calls.
+ * A buyer who is there for more than one reason has one row, at the first of them, which carries the follow-ups,
+ * meetings and decisions that are about them too.
  */
-type About = { contactId: string };
+type Named = { id: string } | null;
+/** `named`: the task names the person itself. Otherwise they were found on its deal or at its company. */
+type Task = { id: string; dueDate: string; named: boolean; person: Named; company: Named; deal: Named };
+type Meeting = { id: string; startAt: number; person: Named; company: Named; deal: Named };
+type Call = { id: string; object: "deal" | "contact"; reason: string; person: Named; company: Named; task: { id: string; dueDate: string | null } | null };
+type Wrote = { contactId: string | null; company: { id: string | null } | null; deals: ReadonlyArray<{ id: string }> };
+type Enquiry = Wrote & { leadId: string | null; submission: string };
+type Reply = Wrote & { contactId: string };
+type Silent = Reply & { id: string };
+type Account = { id: string; person: Named };
+type Review = { id: string; reasons: readonly string[] };
 
-export function homeOrder<U extends About, A extends { person: { id: string } | null }, C extends { person: { id: string } | null; task: { dueDate: string | null } | null }>({ replies: wrote, enquiries = [], unanswered, accounts = [], calls = [] }: {
-  replies: readonly About[]; enquiries?: ReadonlyArray<{ contactId: string | null }>; unanswered: readonly U[]; accounts?: readonly A[]; calls?: readonly C[];
-}): { accounts: A[]; unanswered: U[]; calls: C[] } {
-  const about = (rows: readonly About[], id: string | undefined) => rows.some((r) => r.contactId === id);
-  // Someone who wrote to us, a reply or a website enquiry, comes before all.
-  const replies = [...wrote, ...enquiries.flatMap((e) => (e.contactId ? [{ contactId: e.contactId }] : []))];
-  const written = unanswered.filter((row) => !about(replies, row.contactId));
-  // A follow-up on a listed deal comes before writing again.
-  const silent = written.filter((row) => !calls.some((c) => c.task?.dueDate && c.person?.id === row.contactId));
-  return {
-    accounts: accounts.filter((row) => !about(replies, row.person?.id) && !about(written, row.person?.id)),
-    unanswered: silent,
-    calls: calls.filter((row) => !about(replies, row.person?.id) && !about(silent, row.person?.id)),
-  };
+type Row<E, R, M, T, U, A, C> = { kind: "enquiry"; row: E } | { kind: "reply"; row: R } | { kind: "meeting" | "meeting_over"; row: M } | { kind: "task"; row: T } | { kind: "no_reply"; row: U } | { kind: "account"; row: A } | { kind: "call"; row: C };
+export type HomeItem<E, R, M, T, U, A, C, D> = Row<E, R, M, T, U, A, C> & {
+  id: string;
+  /** Other follow-ups due, meetings, and calls to make about the same buyer. */
+  tasks: T[]; meetings: M[]; calls: C[];
+  /** The buyer's deals that need a decision. */
+  settle: D[];
+};
+
+/** Who a row is about. `named`: it names the person itself, so someone else on the same deal is another buyer. `mentions`: deals it only lists. */
+type About = { person?: string; named: boolean; deal?: string; company?: string; mentions?: readonly string[] };
+const onlyCompany = (a: About) => !a.named && !a.deal;
+
+export function homeOrder<E extends Enquiry, R extends Reply, M extends Meeting, T extends Task, U extends Silent, A extends Account, C extends Call, D extends Review>(lists: {
+  enquiries?: readonly E[]; replies?: readonly R[];
+  /** `today`: under way or still ahead today. `ask`: over, and nobody has said how they went. */
+  meetings?: { today: readonly M[]; ask: readonly M[] };
+  tasks?: readonly T[]; unanswered?: readonly U[]; accounts?: readonly A[]; calls?: readonly C[];
+  /** Every open deal that needs a decision. */
+  deals?: readonly D[];
+}): { items: Array<HomeItem<E, R, M, T, U, A, C, D>>; /** The deals that need a decision and stand in no row. */ deals: D[] } {
+  const { enquiries = [], replies = [], meetings, tasks = [], unanswered = [], accounts = [], calls = [], deals = [] } = lists;
+  type Entry = Row<E, R, M, T, U, A, C> & { id: string; about: About };
+  const wrote = (row: Wrote): About => ({ person: row.contactId ?? undefined, named: true, company: row.company?.id ?? undefined, mentions: row.deals.map((d) => d.id) });
+  const meeting = (kind: "meeting" | "meeting_over") => (row: M): Entry => ({ id: `meeting:${row.id}`, kind, row, about: { person: row.person?.id, named: row.person !== null, deal: row.deal?.id, company: row.company?.id } });
+  const call = (row: C): Entry => ({ id: `call:${row.id}`, kind: "call", row, about: { person: row.person?.id, named: row.object === "contact", deal: row.object === "deal" ? row.id : undefined, company: row.company?.id } });
+  const task = (row: T): Entry => ({ id: `task:${row.id}`, kind: "task", row, about: { person: row.person?.id, named: row.named, deal: row.deal?.id, company: row.company?.id } });
+
+  // Someone just dealt with, with something planned, or on the do-not-call list is nothing to do.
+  const toCall = calls.filter((c) => c.reason !== "handled" && c.reason !== "blocked");
+  const due = toCall.filter((c) => c.reason === "due"), asked = toCall.filter((c) => c.reason === "asked");
+  const others = toCall.filter((c) => c.reason !== "due" && c.reason !== "asked");
+  const past = new Set(deals.filter((d) => d.reasons.includes("past-close-date")).map((d) => d.id));
+  const isLate = (c: C) => c.object === "deal" && past.has(c.id);
+  const called = new Set(calls.flatMap((c) => (c.object === "deal" && c.company ? [c.company.id] : [])));
+
+  const entries: Entry[] = [
+    ...enquiries.map((row): Entry => ({ id: `enquiry:${row.contactId ?? row.leadId ?? row.submission}`, kind: "enquiry", row, about: wrote(row) })),
+    ...replies.map((row): Entry => ({ id: `reply:${row.contactId}`, kind: "reply", row, about: wrote(row) })),
+    ...(meetings?.today ?? []).map(meeting("meeting")), ...(meetings?.ask ?? []).map(meeting("meeting_over")),
+    // The follow-up itself first where a call is due for the same one: it is what gets ticked off, and it knows whom it names. Sorting keeps the order of equals.
+    ...[...tasks.map((row) => ({ day: row.dueDate, entry: task(row) })), ...due.map((row) => ({ day: row.task?.dueDate ?? "", entry: call(row) }))]
+      .sort((a, b) => a.day.localeCompare(b.day)).map(({ entry }) => entry),
+    ...asked.map(call),
+    ...unanswered.map((row): Entry => ({ id: `no_reply:${row.id}`, kind: "no_reply", row, about: wrote(row) })),
+    // An account with a deal in the call list was started by that deal.
+    ...accounts.filter((a) => !called.has(a.id)).map((row): Entry => ({ id: `account:${row.id}`, kind: "account", row, about: { person: row.person?.id, named: false, company: row.id } })),
+    ...others.filter(isLate).map(call), ...others.filter((c) => !isLate(c)).map(call),
+  ];
+
+  const placed: Array<{ item: HomeItem<E, R, M, T, U, A, C, D>; about: About }> = [];
+  /** The same person, or the same deal unless both name someone. By company, a row that only names it joins whoever is listed there, and a call joins a row that only names it, but never one about someone else: a row that joins gives up its own buttons, so another buyer would be lost. */
+  const same = (kind: Entry["kind"], a: About, b: About) => (a.person !== undefined && a.person === b.person) || (a.deal !== undefined && a.deal === b.deal && !(a.named && b.named))
+    || (a.company !== undefined && a.company === b.company && (a.person === undefined || b.person === undefined) && (onlyCompany(a) || (kind === "call" && onlyCompany(b))));
+  for (const { about, ...entry } of entries) {
+    // A call that is due for a follow-up goes where that follow-up stands, whomever the call itself would pick on the deal.
+    const taskId = entry.kind === "call" ? entry.row.task?.id : undefined;
+    const found = placed.find(({ item }) => taskId !== undefined && ((item.kind === "task" && item.row.id === taskId) || item.tasks.some((t) => t.id === taskId)))
+      ?? placed.find((p) => about.person !== undefined && about.person === p.about.person) ?? placed.find((p) => same(entry.kind, about, p.about));
+    const host = found?.item;
+    // The company's row is about whoever is called there from now on.
+    if (found && entry.kind === "call") found.about.person ??= about.person;
+    if (!host) placed.push({ item: { ...entry, tasks: [], meetings: [], calls: [], settle: [] }, about });
+    else if (entry.kind === "task") host.tasks.push(entry.row);
+    else if (entry.kind === "meeting" || entry.kind === "meeting_over") host.meetings.push(entry.row);
+    else if (entry.kind === "call") host.calls.push(entry.row);
+  }
+
+  const left: D[] = [];
+  for (const deal of deals) {
+    const host = placed.find(({ item, about }) => about.deal === deal.id || item.calls.some((c) => c.id === deal.id) || [...item.tasks, ...item.meetings].some((r) => r.deal?.id === deal.id))
+      ?? placed.find(({ about }) => about.mentions?.includes(deal.id));
+    if (host) host.item.settle.push(deal);
+    else left.push(deal);
+  }
+  return { items: placed.map(({ item }) => item), deals: left };
+}
+
+/** The person a row names, if any. */
+export const personIn = (item: HomeItem<Enquiry, Reply, Meeting, Task, Silent, Account, Call, Review>): string | undefined =>
+  (item.kind === "enquiry" || item.kind === "reply" || item.kind === "no_reply" ? item.row.contactId ?? undefined : item.row.person?.id);
+
+/** A person's meetings as the order takes them: today's, those to ask about, and the later ones, which are not today's work. `dayAt`: the calendar day a time falls on where they are. */
+export function meetingsOn<M extends { state: string; startAt: number }>(meetings: { ask: readonly M[]; ahead: readonly M[] } | null | undefined, today: string, dayAt: (at: number) => string) {
+  const isToday = (m: M) => m.state === "now" || dayAt(m.startAt) <= today;
+  return { ask: [...meetings?.ask ?? []], today: (meetings?.ahead ?? []).filter(isToday), later: (meetings?.ahead ?? []).filter((m) => !isToday(m)) };
 }

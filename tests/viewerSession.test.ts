@@ -34,7 +34,7 @@ test("dashboard operations cannot import a raw Convex dispatcher or send a notic
     "components/ui/confirm-dialog.tsx", "components/field-standards/detail-page.tsx", "components/research/ai-cell.tsx",
   );
   files.push(...[
-    "home/call-list", "home/daily-briefs", "accounts/page", "contacts/page", "contacts/bulk-reveal-dialog", "deals/page", "tasks/page",
+    "home/today", "home/today-rows", "home/daily-briefs", "accounts/page", "contacts/page", "contacts/bulk-reveal-dialog", "deals/page", "tasks/page",
     "customization/page", "customization/data-model-editor", "customization/recipe-modules", "integrations/chatgpt-card", "settings/team-members", "settings/team-tab",
     "settings/permissions-tab", "dashboard-shell",
   ].map(file => "app/dashboard/" + file + ".tsx"));

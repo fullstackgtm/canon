@@ -1,5 +1,5 @@
 /**
- * The buyers who never answered an email or LinkedIn message the caller sent by hand, for Home's "Who to call first"
+ * The buyers who never answered an email or LinkedIn message the caller sent by hand, for Home's Today
  * (lib/unanswered.ts), and the record of one sent outside Canon: from the caller's own mail program, or by themselves on
  * LinkedIn. It needs no AI plan and no linked account, and sends nothing.
  */
@@ -257,7 +257,7 @@ export const putOff = mutation({
 export const done = mutation({
   args: { id: v.id("unansweredEmails") },
   handler: async (ctx, { id }): Promise<null> => {
-    await ctx.db.patch((await ownRow(ctx, id))._id, { state: "done" });
+    await ctx.db.patch((await ownRow(ctx, id))._id, { state: "done", showAt: Date.now() });
     return null;
   },
 });
@@ -294,7 +294,7 @@ export const saveAnswered = internalMutation({
     if (row.at !== sentAt) throw new ConvexError("You wrote to them again since. Reload to see where it stands.");
     const message = await sentEmail(ctx, row);
     if (message?.channel !== "linkedin") throw new ConvexError("That wasn't a LinkedIn message. Use Done when they answered an email somewhere else.");
-    await ctx.db.patch(row._id, { state: "done" });
+    await ctx.db.patch(row._id, { state: "done", showAt: Date.now() });
     // Told twice, or already read from a linked account: one answer.
     if (message.silence.answered) return null;
     const agent = await agentAttribution(ctx);

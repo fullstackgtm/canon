@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Clock, Phone } from "lucide-react";
@@ -17,14 +17,14 @@ import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { tomorrow } from "@/lib/my-tasks";
-import { cn, getErrorMessage } from "@/lib/utils";
+import { getErrorMessage } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LOG, OpenDeals, WRITE_HASH } from "./buyer-replies";
 import { OtherWays } from "./failed-address";
 import { FindContactInfo } from "./find-contact-info";
 import { LogActivity } from "./log-activity";
-import { useHeld, useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
+import { useWaitingRows, type WaitingRows } from "./waiting-rows";
 import { DealNext } from "./what-next";
 
 const idsOf = (row: HomeUnanswered) => [row.id];
@@ -38,21 +38,18 @@ const DUE_CHECK_MS = 60_000;
 /** How often it reads who is still listed: someone met, written to, unsubscribed or back from leave changes no id it watches. */
 const STILL_LISTED_MS = 5 * 60_000;
 
-export type UnansweredRows = WaitingRows<HomeUnanswered> & Pick<ReturnType<typeof useHeld<HomeUnanswered>>, "hold">;
-
 /** People the viewer emailed, or wrote to on LinkedIn, by hand and heard nothing from (convex/unanswered.ts). */
-export function useUnanswered(): UnansweredRows {
-  const { keep, hold } = useHeld<HomeUnanswered>();
+export function useUnanswered(): WaitingRows<HomeUnanswered> {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), DUE_CHECK_MS);
     return () => clearInterval(timer);
   }, []);
-  const waiting = useOptionalQuery(api.unanswered.waiting, {}) ?? [];
-  const listed = waiting.filter((w) => w.showAt <= now);
+  const waiting = useOptionalQuery(api.unanswered.waiting, {});
+  const listed = (waiting ?? []).filter((w) => w.showAt <= now);
   const ids = listed.map((w) => w.id);
   const unread = listed.map((w) => w.unread ?? "").join();
-  const rows = useWaitingRows(ids, read, idsOf);
+  const rows = useWaitingRows(waiting && ids, read, idsOf);
   const { reload } = rows;
   const due = ids.length > 0;
   // What Canon could not read changed for the same emails: what the rows say about a reply changed with it.
@@ -70,11 +67,8 @@ export function useUnanswered(): UnansweredRows {
     document.addEventListener("visibilitychange", again);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", again); };
   }, [due, reload]);
-  return { ...rows, rows: keep(rows.rows), hold };
+  return rows;
 }
-
-/** Who is listed, as Home says it. */
-export const whoIsSilent = (rows: ReadonlyArray<Pick<HomeUnanswered, "unread">>) => `people you wrote to ${SILENT_DAYS} or more days ago ${rows.some((r) => r.unread) ? "whose reply Canon has not seen or could not read" : "with no reply seen"}, and any whose address failed`;
 
 export const sentOn = (at: number) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
@@ -83,27 +77,11 @@ export const notRead = ({ address, from, until }: Unread) => until === null
   ? `Canon has not read ${address} since ${sentOn(from)}, so a reply may be waiting there.`
   : `Canon has not read what reached ${address} ${sentOn(from) === sentOn(until) ? `on ${sentOn(from)}` : `from ${sentOn(from)} to ${sentOn(until)}`}, so a reply may be among it.`;
 
-/** On their own, for someone who has no call list to put them in. */
-export function Unanswered({ unanswered }: { unanswered: UnansweredRows }) {
-  if (!unanswered.rows.length && !unanswered.failed) return null;
-  const heading = unanswered.rows.some((r) => r.unread) ? "Replies not seen or not read" : "No reply seen";
-  return (
-    <section aria-label={heading} className="min-w-0">
-      <h2 className="text-sm font-medium">{heading}</h2>
-      <p className="mb-2 mt-1 text-xs text-muted-foreground">These are {whoIsSilent(unanswered.rows)}.</p>
-      <WaitingFailed waiting={unanswered} what="who hasn’t answered" />
-      {unanswered.rows.length > 0 && <ul className="divide-y divide-border border border-border">
-        {unanswered.rows.map((row, i) => <UnansweredRow key={row.id} row={row} onBusy={unanswered.hold(row, i)} />)}
-      </ul>}
-    </section>
-  );
-}
-
 /**
- * One person who never answered: what was sent and when, and what to do about it. `place` is its number in Home's call
- * list. Canon can't see an answer on LinkedIn, so it asks. The row stays after "They answered", for what comes next.
+ * One person who never answered: what was sent and when, and what to do about it. `place` is its number in Home's
+ * Today, and `also` what else is due about them. Canon can't see an answer on LinkedIn, so it asks. The row stays after "They answered", for what comes next.
  */
-export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; place?: number; onBusy: (open: boolean) => void }) {
+export function UnansweredRow({ row, place, also, onBusy }: { row: HomeUnanswered; place: number; also?: ReactNode; onBusy: (open: boolean) => void }) {
   const { busy, run, session } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const { person, company, deals } = row;
@@ -118,8 +96,8 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
   const [answered, setAnswered] = useState(false);
   const failed = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
   return (
-    <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
-      {place !== undefined && <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>}
+    <li className="grid gap-2 px-3 py-3 text-sm sm:grid-cols-[1.25rem_minmax(0,1fr)_auto] sm:gap-3">
+      <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>
       <div className="min-w-0 space-y-1">
         <p className="break-words">
           <RecordLink object="contact" id={row.contactId} className="font-medium hover:underline">{person.name}</RecordLink>
@@ -139,6 +117,7 @@ export function UnansweredRow({ row, place, onBusy }: { row: HomeUnanswered; pla
             row.backOn && `Their auto-reply said they were back ${sentOn(Date.parse(`${row.backOn}T00:00:00`))}.`].filter(Boolean).join(" ")}
           {!answered && deals.length > 0 && <> <OpenDeals deals={deals} /></>}
         </p>
+        {also}
         <div className="flex flex-wrap items-start gap-2 pt-1">
           {!row.addressFailed ? <Link className="view-action" href={write}>{answered ? "Write back" : "Write again"}</Link> : <>
             {canLookUp && !missed && <FindContactInfo kind="email" label="Find another address" className="view-action border-0" accountId={company.id} contactId={row.contactId} name={person.name} onFound={() => router.push(write)} onMiss={() => { setMissed(true); setWays(true); }} />}

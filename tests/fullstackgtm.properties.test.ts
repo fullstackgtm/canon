@@ -3,6 +3,7 @@ import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
 import { rankCalls, type CallFacts } from "../convex/lib/callList.ts";
+import { homeOrder, personIn } from "../convex/lib/homeOrder.ts";
 import { reviewReasons } from "../convex/lib/dealReview.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../convex/lib/signals/linkedinEcho.ts";
 import { readEmployment } from "../convex/lib/employment.ts";
@@ -1335,7 +1336,7 @@ test("reading a row of the call list in full never moves it up", () => {
     const unread = Array.from({ length: tc.draw(gs.integers({ minValue: 2, maxValue: 8 })) }, (_, i): CallFacts => ({
       id: `d${i}`, amount: tc.draw(gs.sampledFrom([null, 0, 100, 900])), currency: tc.draw(gs.sampledFrom([null, "USD", "EUR"])), probability: tc.draw(gs.sampledFrom([null, 0, 0.5])),
       notes: tc.draw(gs.sampledFrom([[], [{ text: "Sent pricing", at: null }], [{ text: "Wants call before Friday", at: null }]])),
-      task: tc.draw(gs.sampledFrom([null, { subject: "Call", dueDate: null }, { subject: "Call", dueDate: "2026-12-20" }, { subject: "Call", dueDate: "2026-12-24" }, { subject: "Call", dueDate: "2026-12-30" }])),
+      task: tc.draw(gs.sampledFrom([null, { id: "t", subject: "Call", dueDate: null }, { id: "t", subject: "Call", dueDate: "2026-12-20" }, { id: "t", subject: "Call", dueDate: "2026-12-24" }, { id: "t", subject: "Call", dueDate: "2026-12-30" }])),
       lastContactAt: null, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
     }));
     const read = (c: CallFacts): CallFacts => ({
@@ -1345,6 +1346,43 @@ test("reading a row of the call list in full never moves it up", () => {
     const place = (rows: CallFacts[], id: string) => rankCalls(rows, "2026-12-24", now).findIndex((r) => r.id === id);
     const others = unread.slice(1).map((c) => (tc.draw(gs.booleans()) ? read(c) : c));
     assert.ok(place([read(unread[0]), ...others], "d0") >= place([unread[0], ...others], "d0"));
+  }, settings);
+});
+
+test("Home lists each buyer once and loses nothing that is theirs to do", () => {
+  hegel.test(tc => {
+    const id = (kind: string) => `${kind}${tc.draw(gs.integers({ minValue: 0, maxValue: 3 }))}`;
+    const maybe = (kind: string) => (tc.draw(gs.booleans()) ? { id: id(kind) } : null);
+    const many = <T,>(row: (i: number) => T) => Array.from({ length: tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) }, (_, i) => row(i));
+    const about = () => ({ person: maybe("p"), company: maybe("c"), deal: maybe("d") });
+    const wrote = () => ({ contactId: id("p"), company: maybe("c"), deals: many(() => ({ id: id("d") })) });
+    const meeting = (kind: string) => many((i) => ({ id: `${kind}${i}`, startAt: 0, ...about() }));
+    const replies = [...new Map(many(wrote).map((r) => [r.contactId, r])).values()];
+    const today = meeting("today"), ask = meeting("ask");
+    const tasks = many((i) => { const to = about(); return { id: `t${i}`, dueDate: tc.draw(gs.sampledFrom(["2026-12-20", "2026-12-24"])), named: to.person !== null && tc.draw(gs.booleans()), ...to }; });
+    const deals = ["d0", "d1", "d2", "d3"].map((d) => ({ id: d, reasons: tc.draw(gs.sampledFrom([["past-close-date"], ["stale-deal"]])) }));
+    const calls = deals.filter(() => tc.draw(gs.booleans())).map((d) => {
+      // A call that is due is due for one of the follow-ups, whoever that names.
+      const task = tasks.length ? tc.draw(gs.sampledFrom([null, ...tasks])) : null;
+      return { id: d.id, object: "deal" as const, reason: task ? "due" : tc.draw(gs.sampledFrom(["asked", "value", "handled"])), person: maybe("p"), company: maybe("c"), task };
+    });
+    const accounts = many((i) => ({ id: `c${i}`, person: maybe("p") }));
+    const { items, deals: left } = homeOrder({ replies, meetings: { today, ask }, tasks, unanswered: many((i) => ({ id: `u${i}`, ...wrote() })), accounts, calls, deals });
+
+    const people = items.flatMap((i) => personIn(i) ?? []);
+    assert.equal(new Set(people).size, people.length);
+    const listed = <T extends { id: string }>(rows: readonly T[]) => rows.map((r) => r.id).sort();
+    assert.deepEqual(listed(items.flatMap((i) => [...(i.kind === "task" ? [i.row] : []), ...i.tasks])), listed(tasks));
+    assert.deepEqual(listed(items.flatMap((i) => [...(i.kind === "meeting" || i.kind === "meeting_over" ? [i.row] : []), ...i.meetings])), listed([...today, ...ask]));
+    assert.deepEqual(listed(items.flatMap((i) => [...(i.kind === "call" ? [i.row] : []), ...i.calls])), listed(calls.filter((c) => c.reason !== "handled")));
+    // Whom to start with at an account is there, unless a deal started it or a row about the whole company stands for it.
+    const started = new Set(calls.flatMap((c) => c.company?.id ?? []));
+    for (const { id: account, person } of accounts) if (person && !started.has(account)) assert.ok(items.some((i) => (i.kind === "account" && i.row.id === account) || personIn(i) === person.id
+      || i.calls.some((c) => c.person?.id === person.id) || (personIn(i) === undefined && "company" in i.row && i.row.company?.id === account)));
+    const followUps = items.flatMap((i) => [...new Set([...(i.kind === "task" ? [i.row.id] : []), ...i.tasks.map((t) => t.id), ...[...(i.kind === "call" ? [i.row] : []), ...i.calls].flatMap((c) => c.task?.id ?? [])])]);
+    assert.equal(new Set(followUps).size, followUps.length);
+    assert.deepEqual(listed([...items.flatMap((i) => i.settle), ...left]), listed(deals));
+    assert.deepEqual(items.slice(0, replies.length).map((i) => i.kind), replies.map(() => "reply"));
   }, settings);
 });
 

@@ -11,7 +11,9 @@ import { internal } from "./_generated/api";
 import { openDealsOf } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
 import { asListError } from "./objects";
+import { dialable } from "./contactHistory";
 import { hiddenFields, may } from "./lib/access";
+import { contactRules, waysToWrite, type WriteBy } from "./lib/contactRules";
 import { ASK_DAYS, meetingEnd, meetingState, type MeetingState } from "./lib/meetings";
 import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
@@ -35,6 +37,10 @@ export type HomeMeeting = {
   person: MeetingPerson | null;
   company: { id: string; name: string } | null;
   deal: { id: string; name: string } | null;
+  /** The person's number, unless the workspace may not call it, and with none how they can be written to. */
+  phone: string | null; write?: WriteBy;
+  /** The caller is an agent and only its person may call. */
+  personMayCall?: true;
   /** The latest email or message with the person. */
   lastSaid: { at: number; summary: string } | null;
   /** It comes from the member's connected calendar, and is moved and canceled there. */
@@ -92,11 +98,19 @@ export const forHome = action({
       may(access, "contact", "read") ? rowsById(client, orgId, "contact", named("contactId")) : new Map<string, RegisterListRow>(),
       may(access, "deal", "read") ? dealsById(client, orgId, named("dealId")) : new Map<string, ListRow>(),
     ]);
-    const [companies, log, inCalendar] = await Promise.all([
+    const known = [...people.values()];
+    const phoneOf = (row: ListRow) => { const phone = text(row.values.phone); return dialable(phone) ? phone : null; };
+    const [companies, rules, ways, log, inCalendar] = await Promise.all([
       may(access, "account", "read") ? rowsById(client, orgId, "account", [...named("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? [])]) : new Map<string, RegisterListRow>(),
+      contactRules(ctx, orgId, "phone", known.map(phoneOf)),
+      waysToWrite(ctx, orgId, known, false),
       people.size ? ctx.runQuery(internal.observations.forPeople, { orgId, contactIds: [...people.keys()], since: now - HISTORY_DAYS * DAY, until: now }) : [],
       listed.length ? ctx.runQuery(internal.calendarFeeds.inCalendar, { orgId, userId: access.userId as Id<"users">, meetingIds: listed.map((r) => r.id) }) : [] as string[],
     ]);
+    const reach = new Map(known.map((row, i) => {
+      const phone = phoneOf(row);
+      return [row.id, phone && rules[i] === "open" ? { phone } : { phone: null, ...(phone && rules[i] === "person" ? { personMayCall: true as const } : ways[i] ? { write: ways[i] } : {}) }] as const;
+    }));
     const said = new Map<string, { at: number; summary: string }>();
     for (const o of log) for (const { at, summary } of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) {
       if (at > (said.get(o.contactId)?.at ?? 0)) said.set(o.contactId, { at, summary });
@@ -115,7 +129,7 @@ export const forHome = action({
         id: row.id, version: row.version, title: (!withheld && text(row.values.title)) || "Meeting", state: meetingState(row, now) as HomeMeeting["state"],
         startAt, endAt: meetingEnd(startAt, row.values.endAt), location: withheld ? null : text(row.values.location), notes: withheld ? null : text(row.values.notes),
         person: person ? personOf(person) : null, company: company ? companyOf(company) : null, deal: deal ? { id: deal.id, name: deal.title } : null,
-        lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id),
+        ...(person ? reach.get(person.id)! : { phone: null }), lastSaid: person ? said.get(person.id) ?? null : null, calendar: inCalendar.includes(row.id),
       };
     };
     return { ask: ask.map(meetingOf), ahead: ahead.map(meetingOf), projectedThrough };

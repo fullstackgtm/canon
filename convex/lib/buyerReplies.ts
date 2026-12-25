@@ -78,7 +78,7 @@ export async function waitingReplies(ctx: QueryCtx, orgId: Id<"organizations">, 
 /** Take a reply off Home; its notice is read too. */
 export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">, now: number): Promise<void> {
   if (notice.reply?.state !== "waiting") return;
-  await ctx.db.patch(notice._id, { reply: { ...notice.reply, state: "done" }, readAt: notice.readAt ?? now });
+  await ctx.db.patch(notice._id, { reply: { ...notice.reply, state: "done", doneAt: now }, readAt: notice.readAt ?? now });
 }
 
 /**

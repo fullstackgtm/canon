@@ -5,14 +5,12 @@
  * It only reads, through the functions Home, Accounts and the setup steps call. The order comes from convex/lib/homeOrder.ts,
  * which Home uses too.
  */
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api.js";
 import { can } from "../../../convex/lib/capabilities.ts";
 import { companyWords, showsCustomers } from "../../../convex/lib/customers.ts";
-import { homeOrder } from "../../../convex/lib/homeOrder.ts";
-import { zoneOf } from "../../../convex/lib/timeZone.ts";
-import { taskListFor } from "../../components/tasks/task-list.ts";
-import { groupTasks } from "../../lib/my-tasks.ts";
+import { homeOrder, meetingsOn, type HomeItem } from "../../../convex/lib/homeOrder.ts";
+import { validTimezone, zoneOf } from "../../../convex/lib/timeZone.ts";
 import { siteUrl } from "../../lib/siteUrl.ts";
 import type { CanonTool } from "./_canonTools.ts";
 import { groupTool, local, readAction, type ToolClient } from "./_canonJobTools.ts";
@@ -202,73 +200,91 @@ const short = (words: string, max = 80) => { const line = words.replace(/[\s\p{C
 const whoIs = (person: { name: string } | null, company: { name: string; customer?: boolean } | null) => [person?.name && short(person.name), companyWords(company && { ...company, name: short(company.name) })].filter(Boolean).join(" at ") || "someone Canon has no name for";
 const at = (ms: number, zone: string) => new Date(ms).toLocaleString("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-type Item = { kind: "enquiry" | "meeting_over" | "meeting" | "task" | "deals_to_settle" | "account_to_start" | "reply" | "no_reply" | "call"; what: string; record: unknown };
+type Read<F extends FunctionReference<"query" | "action">> = FunctionReturnType<F> | null;
 type Home = {
   day: string; zone: string;
-  enquiries?: FunctionReturnType<typeof api.enquiries.forHome> | null;
-  meetings: FunctionReturnType<typeof api.meetings.forHome>; tasks: ReturnType<typeof groupTasks> | null; deals: FunctionReturnType<typeof api.dealReview.list> | null;
-  accounts: FunctionReturnType<typeof api.accountHandovers.toStart>; replies: FunctionReturnType<typeof api.buyerReplies.forHome> | null;
-  unanswered: FunctionReturnType<typeof api.unanswered.forHome> | null; calls: FunctionReturnType<typeof api.callList.forHome>;
+  enquiries: Read<typeof api.enquiries.forHome>; replies: Read<typeof api.buyerReplies.forHome>; meetings: Read<typeof api.meetings.forHome>; tasks: Read<typeof api.followUps.forHome>;
+  unanswered: Read<typeof api.unanswered.forHome>; accounts: Read<typeof api.accountHandovers.toStart>; calls: Read<typeof api.callList.forHome>; deals: Read<typeof api.dealReview.list>;
 };
+type Row<K extends "enquiries" | "replies" | "tasks" | "unanswered" | "accounts" | "calls" | "deals"> = NonNullable<Home[K]>["rows"][number];
+type Meeting = NonNullable<Home["meetings"]>["ask"][number];
+type HomeRow = HomeItem<Row<"enquiries">, Row<"replies">, Meeting, Row<"tasks">, Row<"unanswered">, Row<"accounts">, Row<"calls">, Row<"deals">>;
+type Item = { kind: HomeRow["kind"] | "deals_to_settle"; what: string; record: unknown; also?: { tasks?: unknown[]; meetings?: unknown[]; calls?: unknown[]; dealsToSettle?: unknown[] } };
 
-/** Home's lists as one, top to bottom: enquiries from the website, meetings, tasks due, deals that need a decision, accounts to start, then who to call first. */
-export function todayItems({ day, zone, meetings, tasks, deals, ...lists }: Home): Item[] {
-  const replies = lists.replies?.rows ?? [];
-  const enquiries = lists.enquiries?.rows ?? [];
-  const order = homeOrder({ replies, enquiries, unanswered: lists.unanswered?.rows ?? [], accounts: lists.accounts?.rows, calls: lists.calls?.rows });
-  return [
-    ...enquiries.map((r): Item => ({ kind: "enquiry", what: r.review ? `Say who ${whoIs(r.person, r.company)} is, who filled in your website form: more than one record matches (on Home)` : `Answer ${whoIs(r.person, r.company)}, who filled in your website form`, record: r })),
-    ...(meetings?.ask ?? []).map((m): Item => ({ kind: "meeting_over", what: `Say how the meeting with ${whoIs(m.person, m.company)} went (${at(m.startAt, zone)})`, record: m })),
-    ...(meetings?.ahead ?? []).map((m): Item => ({ kind: "meeting", what: `Meeting with ${whoIs(m.person, m.company)}, ${at(m.startAt, zone)}`, record: m })),
-    ...[...(tasks?.overdue ?? []), ...(tasks?.today ?? [])].map((t): Item => ({ kind: "task", what: `${short(t.subject)} (${t.dueDate! < day ? `due ${t.dueDate}` : "due today"})`, record: t })),
-    ...(deals?.rows.length ? [{ kind: "deals_to_settle", what: `Settle ${deals.rows.length} open ${deals.rows.length === 1 ? "deal that needs" : "deals that need"} a decision`, record: { deals: deals.rows.map(({ id, reasons }) => ({ id, reasons })), read: "canon_activities deals_to_settle" } } satisfies Item] : []),
-    ...order.accounts.map((r): Item => ({ kind: "account_to_start", what: `Start ${short(r.name)}${r.person ? ` with ${short(r.person.name)}` : ", where nobody is on record yet"}`, record: r })),
-    ...replies.map((r): Item => ({ kind: "reply", what: `Answer ${whoIs(r.person, r.company)}, who replied`, record: r })),
-    ...order.unanswered.map((r): Item => ({ kind: "no_reply", what: r.addressFailed ? `Find another address for ${whoIs(r.person, r.company)}, or someone else there: the email to them failed`
-      : r.failed ? `Write to ${whoIs(r.person, r.company)} at their new address: the email to the old one failed`
-      : r.returned ? `Write to ${whoIs(r.person, r.company)} again: their mail system turned the last email away`
-      : r.channel === "linkedin" ? `Ask your person whether ${whoIs(r.person, r.company)} answered on LinkedIn: Canon can't see it`
-      : `Write to ${whoIs(r.person, r.company)} again: no reply seen to the last email`, record: r })),
-    ...order.calls.map((r): Item => {
-      const who = r.person || r.company ? whoIs(r.person, r.company) : short(r.title);
-      return { kind: "call", record: r, what: r.reason === "blocked" ? `Don't call ${who}: on the do-not-call list` : r.reason === "handled" ? `No call needed to ${who}: already in touch or something is planned` : `${r.phone || r.personMayCall ? "Call" : r.write ? `${r.write === "email" ? "Email" : "Have your person write on LinkedIn to"}` : "Find a number to call"} ${who}${r.write ? " (no number to call)" : ""}${
-        r.reason === "due" && r.task ? `: ${short(r.task.subject)} (due ${r.task.dueDate})` : r.reason === "asked" ? ": the deal's notes ask for it" : ""}` };
-    }),
-  ];
+const dueOn = (due: string, day: string) => (due < day ? `due ${due}` : "due today");
+
+/** One line for what to do about a buyer. */
+function said(item: HomeRow, day: string, zone: string): string {
+  switch (item.kind) {
+    case "enquiry": { const r = item.row; return r.review ? `Say who ${whoIs(r.person, r.company)} is, who filled in your website form: more than one record matches (on Home)` : `Answer ${whoIs(r.person, r.company)}, who filled in your website form`; }
+    case "reply": return `Answer ${whoIs(item.row.person, item.row.company)}, who replied`;
+    case "meeting": return `Meeting with ${whoIs(item.row.person, item.row.company)}, ${at(item.row.startAt, zone)}`;
+    case "meeting_over": return `Say how the meeting with ${whoIs(item.row.person, item.row.company)} went (${at(item.row.startAt, zone)})`;
+    case "task": return `${short(item.row.subject)} (${dueOn(item.row.dueDate, day)})`;
+    case "account": { const r = item.row; return `Start ${short(r.name)}${r.person ? ` with ${short(r.person.name)}` : ", where nobody is on record yet"}`; }
+    case "no_reply": {
+      const r = item.row, who = whoIs(r.person, r.company);
+      return r.addressFailed ? `Find another address for ${who}, or someone else there: the email to them failed`
+        : r.failed ? `Write to ${who} at their new address: the email to the old one failed`
+        : r.returned ? `Write to ${who} again: their mail system turned the last email away`
+        : r.channel === "linkedin" ? `Ask your person whether ${who} answered on LinkedIn: Canon can't see it`
+        : r.endedAt ? `Decide what is next with ${who}: the planned follow-ups ended without an answer`
+        : `Write to ${who} again: no reply seen to the last email`;
+    }
+    case "call": {
+      const r = item.row, who = r.person || r.company ? whoIs(r.person, r.company) : short(r.title);
+      return `${r.phone || r.personMayCall ? "Call" : r.write ? `${r.write === "email" ? "Email" : "Have your person write on LinkedIn to"}` : "Find a number to call"} ${who}${r.write ? " (no number to call)" : ""}${
+        r.reason === "due" && r.task ? `: ${short(r.task.subject)} (due ${r.task.dueDate})` : r.reason === "asked" ? ": the deal's notes ask for it" : ""}`;
+    }
+  }
 }
 
-/** Home keeps handled and do-not-call rows at the end of its list; they are nothing to do. */
-const toDo = ({ kind, record }: Item) => kind !== "call" || !["handled", "blocked"].includes((record as { reason: string }).reason);
+/** Home's Today, top to bottom: each buyer once, with what else is due about them under `also`. */
+export function todayItems({ day, zone, meetings, ...lists }: Home): { items: Item[]; comingUp: Meeting[] } {
+  const met = meetingsOn(meetings, day, (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: zone }));
+  const { items, deals } = homeOrder({
+    enquiries: lists.enquiries?.rows, replies: lists.replies?.rows, meetings: met, tasks: lists.tasks?.rows, unanswered: lists.unanswered?.rows, accounts: lists.accounts?.rows, calls: lists.calls?.rows, deals: lists.deals?.rows,
+  });
+  const some = <T,>(rows: T[]) => (rows.length ? rows : undefined);
+  return {
+    comingUp: met.later,
+    items: [
+      ...items.map((item): Item => {
+        const also = { tasks: some(item.tasks), meetings: some(item.meetings), calls: some(item.calls), dealsToSettle: some(item.settle.map(({ id, name, reasons }) => ({ id, name, reasons }))) };
+        return { kind: item.kind, what: said(item, day, zone), record: item.row, ...(Object.values(also).some(Boolean) && { also }) };
+      }),
+      ...(deals.length ? [{ kind: "deals_to_settle", what: `Settle ${deals.length}${items.some((i) => i.settle.length) ? " more" : ""} open ${deals.length === 1 ? "deal that needs" : "deals that need"} a decision`, record: { deals: deals.map(({ id, reasons }) => ({ id, reasons })), read: "canon_activities deals_to_settle" } } satisfies Item] : []),
+    ],
+  };
+}
 
-async function today(convex: ToolClient, given: unknown) {
+async function today(convex: ToolClient, given: unknown, theirZone: unknown) {
   // Home counts what is due from the day where its reader is, which the server can't know.
   if (typeof given !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(given)) throw new ToolArgumentError("today", "Pass today: your person's calendar day where they are, as YYYY-MM-DD");
+  if (theirZone !== undefined && (typeof theirZone !== "string" || !validTimezone(theirZone))) throw new ToolArgumentError("timeZone", "Pass timeZone as an IANA name such as Europe/Berlin, or leave it out");
   const day = given;
   const failed: Failed = [];
-  const [me, mine, task, org] = await Promise.all([
-    member(convex), attempt(failed, "permissions", convex.query(api.permissions.mine, {})),
-    attempt(failed, "tasks", convex.query(api.objects.describe, { object: "task", includeMethods: false })), attempt(failed, "time zone", convex.query(api.organizations.readiness, {})),
-  ]);
-  const zone = zoneOf({ timezone: org?.signals.timezone ?? undefined });
-  const due = taskListFor(mine && { me, mine }, task, { dueBy: day, list: true });
-  const [enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls] = await Promise.all([
+  // Without a workspace there is nothing to read.
+  await member(convex);
+  const [org, enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls] = await Promise.all([
+    attempt(failed, "time zone", convex.query(api.organizations.readiness, {})),
     attempt(failed, "website enquiries", convex.action(api.enquiries.forHome, {})),
     attempt(failed, "meetings", convex.action(api.meetings.forHome, {})),
-    due.query ? attempt(failed, "tasks", convex.action(api.objects.list, due.query as never) as Promise<{ rows: Array<{ id: string; title: string; values: Record<string, unknown> }> }>) : null,
+    attempt(failed, "tasks", convex.action(api.followUps.forHome, { today: day })),
     attempt(failed, "deals to settle", convex.action(api.dealReview.list, { today: day })),
     attempt(failed, "accounts to start", convex.action(api.accountHandovers.toStart, {})),
     attempt(failed, "replies", convex.action(api.buyerReplies.forHome, {})),
     attempt(failed, "emails with no reply", convex.action(api.unanswered.forHome, {})),
     attempt(failed, "calls", convex.action(api.callList.forHome, { today: day })),
   ]);
-  const text = (x: unknown) => (typeof x === "string" && x ? x : null);
-  const items = todayItems({
-    day, zone, enquiries, meetings, deals, accounts, replies, unanswered, calls,
-    tasks: tasks && groupTasks(tasks.rows.map((r) => ({ id: r.id, subject: text(r.values.subject) ?? r.title, dueDate: text(r.values.dueDate), status: text(r.values.status) })), day),
-  });
-  const first = items.find(toDo)?.what ?? null;
+  // Home splits meetings by the reader's own clock. The workspace's zone stands in when an agent does not say.
+  const zone = theirZone ?? zoneOf({ timezone: org?.signals.timezone ?? undefined });
+  const { items, comingUp } = todayItems({ day, zone, enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls });
+  const first = items[0]?.what ?? null;
+  const unlisted = tasks && tasks.more + tasks.old;
   return {
-    day, timeZone: zone, first, items,
+    day, timeZone: zone, first, items, ...(comingUp.length ? { comingUp } : {}),
+    ...(unlisted ? { moreTasksDue: unlisted } : {}),
     ...(failed.length ? { couldNotRead: failed } : {}),
     // Nothing to do: the next step of setup, or someone new to contact.
     ...(first || failed.length ? {} : { next: (await start(convex, true)).next }),
@@ -286,6 +302,6 @@ export const canonHomeTool: CanonTool = groupTool(
   {
     start: local((_args, convex) => start(convex), "{} -> { workspace, state, next: { step, do, ways?, link? } }. state is what Canon already knows, so don't ask the person for it. couldNotRead names what is missing from the answer"),
     may_contact: readAction(api.suppressions.mayContact, "{ contactId } -> { email: { to, may, why? }, phone: { to, may, why? }, linkedin: { to, may, why? } }. linkedin is their profile: Canon sends nothing there on a person's behalf from this, they write it themselves. may: open | person (that person unsubscribed or replied before, as why says: tell your person, who may still decide to write or call themselves with this address or number; you may not do it for them) | barred (nobody here may, as why says: when the address failed find another one, otherwise suggest someone else) | none (no address, number or profile on record that they can see)"),
-    today: local((args, convex) => today(convex, args.today), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record }], next? }. Answers \"what should I do today?\": enquiries from the website form (canon_activities enquiries_waiting says how to answer one), meetings, tasks due, deals that need a decision, accounts to start, buyers who replied, people who never answered an email or LinkedIn message, then calls, in Home's order. Keep that order. \"(customer)\" and company.customer mark a company that buys already: don't pitch it as a stranger. Customers are left out of accounts to start, and of people to call unless something is planned with them. record holds the ids, and the number where you may use it. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
+    today: local((args, convex) => today(convex, args.today, args.timeZone), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are), timeZone?: IANA name (theirs, e.g. Europe/Berlin; without it meetings are sorted by the workspace's) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record, also? }], comingUp?, moreTasksDue?, next? }. Answers \"what should I do today?\" with each buyer once: enquiries from the website form (canon_activities enquiries_waiting says how to answer one), buyers who replied, today's meetings, meetings to say the outcome of, follow-ups due, people who never answered an email or LinkedIn message, accounts to start, calls, then other deals that need a decision. Keep that order. \"(customer)\" and company.customer mark a company that buys already: don't pitch it as a stranger. Customers are left out of accounts to start, and of people to call unless something is planned with them. record holds the ids, and the number where you may use it. also: more follow-ups, meetings, calls and deals to settle about the same buyer, so do them together. comingUp: meetings after today. moreTasksDue: follow-ups due that are only in My work. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
   },
 );

@@ -23,18 +23,21 @@ async function load(rules: ObjectRule[]) {
   ];
   const access = accessOf({ userId: "u", role: "rep", rules });
   const page = (kept: unknown[]) => ({ rows: kept, total: kept.length, nextCursor: null, projectedThrough: { 0: 7 } });
+  const fake = createFakeRecordClient({ store });
   const client = scopedRecordClient({
-    ...createFakeRecordClient({ store }),
+    ...fake,
     listObjects: async () => page([{ id: "deal", version: 1, title: "Birch pilot", values: {} }]) as never,
     listBatch: async (_ws, queries) => queries.map((q) => page(rows.filter((r) => (r.values.startAt > now) === (q.body.sort?.dir === "asc")))) as never,
   }, [access], async () => null);
   const M = loadConvex(["meetings.ts"], {
-    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), callerClient: () => client }),
+    "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), callerClient: () => client, clientFor: () => fake }),
   });
   return M["meetings.ts"];
 }
+const open = { blocked: false, reasons: [] };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-const home = async (rules: ObjectRule[] = []): Promise<HomeMeetings | null> => plain(await (await load(rules)).forHome.handler({ runQuery: async () => [] }, {}));
+const home = async (rules: ObjectRule[] = []): Promise<HomeMeetings | null> => plain(await (await load(rules)).forHome.handler({ runQuery: async (_ref: unknown, args: { identifiers?: unknown[] }) => (args.identifiers ?? []).map(() => ({ voice: open, email: open, linkedin: open })) }, {}));
 /** What planning from Dana's page is told, when Dana is on the deal. */
 const about = async (rules: ObjectRule[] = []): Promise<MeetingAbout> => plain(await (await load(rules)).about.handler({
   runQuery: async (ref: unknown) => (String(ref).endsWith("dealsOfContact") ? [{ streamId: "deal", name: "Birch pilot", outcome: "open" }] : []),
