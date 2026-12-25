@@ -29,6 +29,10 @@ export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false },
 
 /** Where Answer, and Email on Home, land on the person's page: the message box, open, on the reply if one waits (compose-email.tsx). */
 export const ANSWER_HASH = "#answer";
+/** Where a list sends someone to write on LinkedIn: that box, open. Answer lands there too for someone with no address. */
+export const LINKEDIN_HASH = "#linkedin";
+/** The box for how a list says someone can be written to. */
+export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH } as const;
 
 /** What takes a reply off Home, as every page says it. */
 export const LEAVES = "until you email them, from Canon or your linked mailbox, or press Done";

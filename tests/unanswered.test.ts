@@ -91,6 +91,62 @@ test("putting someone off or being done holds, is the member's alone, and lasts 
   assert.deepEqual(w.db.rows("unansweredEmails").map((r) => r.contactId), ["later", "fresh"]);
 });
 
+test("a LinkedIn message the member sent themselves waits like an email, and is one message when their linked account reads it too", async () => {
+  const w = await workspace();
+  const linkedin = async (contactId: string, daysAgo = 4) => {
+    await M["unanswered.ts"].saveSentOnLinkedin.handler(w.ctx(), { contactId, body: "Hi, is routing still by hand?" });
+    // Sent then, not when this test runs.
+    const at = Date.now() - daysAgo * DAY, line = w.db.rows("observations").at(-1)!, row = w.db.rows("unansweredEmails").find((r) => r.contactId === contactId)!;
+    await w.db.patch(line._id, { observedAt: at, body: { ...(line.body as object), key: `linkedin:own:${contactId}` } });
+    await w.db.patch(row._id, { key: `linkedin:own:${contactId}`, at, showAt: at + 3 * DAY });
+    return at;
+  };
+  const read = (contactId: string, at: number, direction: "in" | "out", userId = "users:ada") => w.db.insert("observations", {
+    orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: Date.now(), occurredAt: at, body: { type: "linkedin", key: `linkedin:msg:${contactId}:${at}`, event: { kind: "message", direction, userId } } });
+  await linkedin("silent");
+  await linkedin("recent", 1);
+  // Read from the linked account a minute after they said so: the same message. An hour later is another one, and so is a teammate's.
+  await read("copied", await linkedin("copied") + 60_000, "out");
+  const twice = await linkedin("twice");
+  await read("twice", twice + 60_000, "out");
+  await read("twice", twice + 120_000, "out");
+  await read("colleague", await linkedin("colleague") + 60_000, "out", "users:bob");
+  await read("replied", await linkedin("replied") + DAY, "in");
+  await linkedin("not-now");
+  await w.receive("not-now", "m1", { class: "not_now", at: Date.now() - 6 * DAY });
+  // Their address failing says nothing about a LinkedIn message.
+  await linkedin("bounced");
+  await w.receive("bounced", "m2", { reply: "bounce", hardBounce: true });
+  assert.deepEqual(await w.who(), ["bounced", "copied", "silent"]);
+  assert.ok((await w.listed()).every((r) => !r.failed && (r as { channel?: string }).channel === "linkedin"));
+
+  // They say it was answered: on the timeline once, off Home, and not anyone else's to say.
+  const { id, sentAt } = (await w.listed()).find((r) => r.contactId === "silent")! as unknown as { id: string; sentAt: number };
+  const answered = (name?: string, at = sentAt) => M["unanswered.ts"].saveAnswered.handler(w.ctx(name), { id, sentAt: at });
+  await assert.rejects(answered("bob"));
+  await answered();
+  await answered();
+  assert.equal(w.db.rows("observations").filter((o) => (o.body as { event?: { kind?: string } }).event?.kind === "answered").length, 1);
+  assert.deepEqual(await w.who(), ["bounced", "copied"]);
+  // Writing to them again waits again.
+  await linkedin("silent", 0);
+  // The first answer, tried again now, is not one to the new message.
+  await assert.rejects(answered(), /again since/);
+  assert.equal(w.db.rows("unansweredEmails").find((r) => r.contactId === "silent")!.state, "waiting");
+  await w.send("email");
+  const email = (await w.listed()).find((r) => r.contactId === "email")! as unknown as { id: string; sentAt: number };
+  await assert.rejects(M["unanswered.ts"].saveAnswered.handler(w.ctx(), { id: email.id, sentAt: email.sentAt }), /LinkedIn/);
+  // Pressed twice: one message.
+  const own = () => w.db.rows("observations").filter((o) => (o.subject as { contactId: string }).contactId === "pressed").length;
+  for (const body of ["Hi", "Hi", "Hello again"]) await M["unanswered.ts"].saveSentOnLinkedin.handler(w.ctx(), { contactId: "pressed", body });
+  assert.equal(own(), 2);
+  // The deal play's step this message did is behind them; one still to come keeps Home quiet.
+  const step = (contactId: string, createdAt: number) => w.db.insert("dealPlaySteps", { orgId: w.orgId, contactId, channel: "linkedin", state: "planned", createdAt });
+  await step("copied", Date.now() - 9 * DAY);
+  await step("bounced", Date.now());
+  assert.deepEqual((await w.who()).filter((c) => c !== "email"), ["copied"]);
+});
+
 test("an email whose mailbox Canon could not read since is not called silent", async () => {
   const w = await workspace();
   await w.send("silent");
@@ -124,7 +180,7 @@ test("a second email joins a thread only from the same mailbox, to the same addr
 
 test("a do-not-contact number leaves a person out even when the member's role hides it, and so does a planned task but not one left long ago", async () => {
   const store = createMemoryRecordStore();
-  await store.putContacts("org", ["free", "barred"].map((id, i) => ({ id, fullName: id, email: `${id}@buyer.example`, phone: `+1 415 555 012${i}`, ownerId: "u", status: "new", updatedAt: 1 }) as ContactRow));
+  await store.putContacts("org", ["free", "barred"].map((id, i) => ({ id, fullName: id, email: `${id}@buyer.example`, phone: `+1 415 555 012${i}`, linkedinUrl: `https://www.linkedin.com/in/${id}?trk=${"x".repeat(600)}`, ownerId: "u", status: "new", updatedAt: 1 }) as ContactRow));
   const access = accessOf({ userId: "u", role: "rep", rules: [{ object: "contact", fields: [{ apiName: "phone", level: "hidden" }] }, { object: "call", fields: [{ apiName: "contactId", level: "hidden" }] }] });
   let due = "2024-01-05";
   const empty = async (_ws: string, queries: readonly { object: string }[]) => queries.map(({ object }) => ({ rows: object === "task" ? [{ id: "t", title: "Follow up", createdAt: 1, values: { dueDate: due, status: "not_started" } }] : [], total: 0, nextCursor: null, projectedThrough: {} })) as never;
@@ -148,9 +204,17 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   const mayContact = async (contactId: string) => plain(await H["suppressions.ts"].mayContact.handler({ runQuery }, { contactId }));
   // Their role hides phone numbers.
   const phone = { to: null, may: "none" };
-  assert.deepEqual([await mayContact("free"), await mayContact("barred")], [{ email: { to: "free@buyer.example", may: "open" }, phone }, { email: { to: null, may: "barred", why: ["dnc"] }, phone }]);
+  const linkedin = async (contactId: string) => { const { to, may } = (await mayContact(contactId)).linkedin; return [to !== null, may]; };
+  const without = ({ linkedin: _, ...ways }: Record<string, unknown>) => ways;
+  // LinkedIn is no way round a list they are on under an address or number.
+  assert.deepEqual([await linkedin("free"), await linkedin("barred")], [[true, "open"], [false, "barred"]]);
+  assert.deepEqual([without(await mayContact("free")), without(await mayContact("barred"))], [{ email: { to: "free@buyer.example", may: "open" }, phone }, { email: { to: null, may: "barred", why: ["dnc"] }, phone }]);
   await db.insert("suppressions", { orgId: "org", kind: "email", value: "free@buyer.example", source: "unsubscribe", state: "active", updatedAt: 1 });
   assert.deepEqual((await mayContact("free")).email, { to: "free@buyer.example", may: "person", why: ["unsubscribe"] });
+  assert.deepEqual(await linkedin("free"), [true, "person"]);
+  // However long the tracking after their profile's address is.
+  await db.insert("suppressions", { orgId: "org", kind: "linkedin", value: "https://www.linkedin.com/in/free", source: "dnc", state: "active", updatedAt: 1 });
+  assert.deepEqual(await linkedin("free"), [false, "barred"]);
   due = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   assert.deepEqual(plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {})).rows, []);
 });

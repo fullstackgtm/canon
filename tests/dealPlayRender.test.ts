@@ -209,6 +209,7 @@ function harness(plan = steps, canEdit = true, extra: Record<string, unknown> = 
     "@/lib/utils": utils,
     "@/lib/background-activity": { formatRelativeTime: () => "recently" },
     // Deal chat has its own test (tests/dealChat.test.ts); here it draws nothing.
+    "./use-may-write": { useMayWrite: () => ["open", () => {}] },
     "./deal-chat": { DealChat: () => null, DealChatButton: () => null },
     // Customize mode is off: no shape context, so sections draw unwrapped.
     "@/components/ui/tabs": tabs,

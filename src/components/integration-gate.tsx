@@ -11,6 +11,9 @@ import type { ProviderCapability } from "../../modules/kernel/providers.ts";
 
 const subscribe = () => () => {};
 
+/** False while the page is as the server drew it, which knows no address bar and no cached answer. */
+export const useHydrated = () => useSyncExternalStore(subscribe, () => true, () => false);
+
 export function useIntegrationAvailable(feature: IntegrationRequirement): boolean {
   const available = useQuery(api.integrationsAvailable.status);
   return (typeof feature === "string" ? [feature] : feature).some((key) => available?.[key] === true);
@@ -24,7 +27,7 @@ export type IntegrationRequirement = IntegrationFeature | readonly IntegrationFe
 export function IntegrationGate({ feature, children, note = false, otherwise = null }: { feature: IntegrationRequirement; children: ReactNode; note?: boolean; /** Shown in its place where the feature is off. */ otherwise?: ReactNode }) {
   const available = useQuery(api.integrationsAvailable.status);
   // A cached Convex result may arrive before hydration; SSR rendered this gate empty.
-  const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+  const hydrated = useHydrated();
   const showKeys = useShowKeys();
   if (!hydrated || !available) return null;
   const features = typeof feature === "string" ? [feature] : feature;

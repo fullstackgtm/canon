@@ -536,6 +536,17 @@ test("a cadence's message echoed back by intake shows once on the timeline", () 
     { seq: 3, observedAt: 3, occurredAt: 3, body: { type: "linkedin" as const, key: "linkedin:msg:lm2", event: { kind: "message" as const, direction: "out" as const } } },
   ];
   assert.deepEqual(recordTimeline([], log, []).map((i) => (i.kind === "linkedin" ? i.key : i.kind)), ["linkedin:msg:lm2", sent!.key]);
+  // So does one the member said they sent themselves, and only the nearest of theirs.
+  const own = [
+    { seq: 1, observedAt: 600_000, body: { type: "linkedin" as const, key: "linkedin:own:600000", event: { kind: "sent" as const, userId: "users:u" as never, body: "Hi" } } },
+    ...["users:u", "users:u", "users:mate"].map((userId, i) => ({ seq: 2 + i, observedAt: 9e6, occurredAt: [540_000, 60_000, 599_000][i], body: { type: "linkedin" as const, key: `linkedin:msg:${i}`, event: { kind: "message" as const, direction: "out" as const, userId: userId as never } } })),
+  ];
+  assert.deepEqual(recordTimeline([], own, []).map((i) => (i.kind === "linkedin" ? i.key : i.kind)), ["linkedin:own:600000", "linkedin:msg:2", "linkedin:msg:1"]);
+  // "They answered" is hidden once that member's account has read the answer, not by one from before they wrote.
+  const reply = (at: number, userId = "users:u") => ({ seq: 5, observedAt: 9e6, occurredAt: at, body: { type: "linkedin" as const, key: "linkedin:msg:in", event: { kind: "message" as const, direction: "in" as const, userId: userId as never } } });
+  const answered = { seq: 6, observedAt: 800_000, body: { type: "linkedin" as const, key: "linkedin:answered", event: { kind: "answered" as const, userId: "users:u" as never } } };
+  const shown = (line: ReturnType<typeof reply>) => recordTimeline([], [own[0]!, line, answered], []).some((i) => i.kind === "linkedin" && i.key === "linkedin:answered");
+  assert.deepEqual([shown(reply(700_000)), shown(reply(500_000)), shown(reply(700_000, "users:mate"))], [false, true, true]);
 });
 
 test("conversationMessages is read only where the permission check lives", () => {

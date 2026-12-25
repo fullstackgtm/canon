@@ -16,6 +16,7 @@ import { eraseContactLog, type ContactLog } from "./lib/signals/contactLog";
 import { eraseConversation, eraseMessageOfKey, readableTexts } from "./lib/conversations/store";
 import { enquiriesOf } from "./lib/enquiries";
 import { forgetSubmission } from "./lib/modules/intake";
+import { linkedinEchoes } from "./lib/signals/linkedinEcho";
 import { touchBodyOf } from "./lib/signals/observationTouches";
 import { deleteFile, seenDeal } from "./lib/email/dealMail";
 
@@ -93,7 +94,7 @@ async function forContactAs(ctx: QueryCtx, user: Doc<"users">, contactId: string
   const log: LoggedObservation[] = rows.map((o) => ({ seq: o.seq, observedAt: o.observedAt, body: shownBody(o.body), ...(o.occurredAt === undefined ? {} : { occurredAt: o.occurredAt }) }));
   const cadences: Record<string, string> = {};
   for (const o of rows) {
-    if (o.body.type !== "linkedin" || o.body.event.kind === "message" || o.body.event.cadenceId in cadences) continue;
+    if (o.body.type !== "linkedin" || !("cadenceId" in o.body.event) || o.body.event.cadenceId in cadences) continue;
     const cadence = await ctx.db.get(o.body.event.cadenceId);
     cadences[o.body.event.cadenceId] = cadence?.orgId === user.orgId ? cadence.name : "A deleted cadence";
   }
@@ -231,8 +232,10 @@ export const forPeople = internalQuery({
         })
         .order("desc")
         .take(TOUCHES_PER_PERSON);
+      const echoes = linkedinEchoes(rows);
       for (const o of rows) {
         const at = o.occurredAt ?? o.observedAt;
+        if (echoes.has(o)) continue;
         if ((args.since !== null && at < args.since) || (args.until !== null && at > args.until)) continue;
         out.push({ contactId, at, body: touchBodyOf(o.body as Record<string, unknown>) });
       }

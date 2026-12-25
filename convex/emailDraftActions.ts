@@ -1,8 +1,9 @@
 "use node";
 /**
- * Draft an email to a person, on the ChatGPT or Claude plan of whoever asks: the first one, from their record, the ICP's
+ * Draft an email or a LinkedIn note to a person, on the ChatGPT or Claude plan of whoever asks: the first one, from their record, the ICP's
  * point of view and the two companies' homepages, or the answer to a reply of theirs, from that conversation. Nothing is
- * saved or sent: the text goes back to the page to edit, copy, send or open in the person's own mail program.
+ * saved or sent: the text goes back to the page to edit, copy, send, open in the person's own mail program or paste
+ * on LinkedIn.
  */
 import { ConvexError, v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
@@ -25,14 +26,14 @@ const DRAFT_MS = 120_000;
 const args = { contactId: v.string(), useClaude: v.optional(v.literal(true)) };
 
 /** Who writes to whom, and the caller's plan to write it on. */
-async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }) {
+async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }, channel: "email" | "linkedin" = "email") {
   await requireWritableAgent(ctx);
   const caller = await requireCaller(ctx);
   const userId = caller.userId as Id<"users">;
   const client = callerClient(ctx, caller);
   const contact = await client.getContact(caller.orgId, contactId);
   if (!contact) throw new ConvexError("Contact not found");
-  const llm = await requireClickLlm(ctx, userId, useClaude, "draft an email");
+  const llm = await requireClickLlm(ctx, userId, useClaude, channel === "linkedin" ? "draft a LinkedIn note" : "draft an email");
   const [account, seller] = await Promise.all([
     contact.accountId ? client.get(caller.orgId, contact.accountId).then((r) => r?.account ?? null) : null,
     ctx.runQuery(internal.icpSuggestions.sellerOf, { userId, orgId: caller.orgId as Id<"organizations"> }),
@@ -47,8 +48,8 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
       const raw = await forcedToolCall(prompt, tool, schema, llm.model ?? DEFAULT_MODELS[llm.provider], {
         ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }),
       }).catch((error) => { throw claudeProblem(error) ?? error; });
-      const draft = cleanDraft("email", raw);
-      if (!draft) throw new ConvexError(`${planName(llm)} returned no email. Try again.`);
+      const draft = cleanDraft(channel, raw);
+      if (!draft) throw new ConvexError(`${planName(llm)} returned no message. Try again.`);
       return { draft, raw };
     },
   };
@@ -57,14 +58,14 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
 const home = (domain: string | null | undefined, signal: AbortSignal) => (domain ? fetchPage(`https://${normalizeDomain(domain)}/`, signal).catch(() => null) : null);
 
 export const firstEmail = action({
-  args,
-  handler: async (ctx, args): Promise<{ subject: string; body: string; read: string | null; quote: string | null }> => {
-    const { caller, account, about, write } = await draftFor(ctx, args);
+  args: { ...args, channel: v.optional(v.literal("linkedin")) },
+  handler: async (ctx, { channel, ...args }): Promise<{ subject: string; body: string; read: string | null; quote: string | null }> => {
+    const { caller, account, about, write } = await draftFor(ctx, args, channel);
     const icps = await ctx.runQuery(internal.icps.pointsOfView, { orgId: caller.orgId as Id<"organizations"> });
     const icp = icps.find((i) => i.isDefault) ?? null;
     return withDeadline(DRAFT_MS, async (signal) => {
       const [theirs, ours] = await Promise.all([home(account?.domain, signal), home(about.seller.domain, signal)]);
-      const { draft, raw } = await write(signal, firstEmailPrompt({ ...about, pointOfView: icp?.pointOfView ?? null, offer: icp?.offer ?? null, theirs, ours }), FIRST_EMAIL_TOOL, FIRST_EMAIL_SCHEMA);
+      const { draft, raw } = await write(signal, firstEmailPrompt({ ...about, pointOfView: icp?.pointOfView ?? null, offer: icp?.offer ?? null, theirs, ours }, channel), FIRST_EMAIL_TOOL, FIRST_EMAIL_SCHEMA);
       // Shown beside the draft, so its claim about them can be checked without opening their site.
       const quote = String((raw as { quote?: unknown } | null)?.quote ?? "").trim();
       return { subject: draft.subject ?? "", body: draft.body, quote: theirs && locateQuote(quote, [theirs]) ? quote : null, read: theirs ? normalizeDomain(account!.domain!) : null };

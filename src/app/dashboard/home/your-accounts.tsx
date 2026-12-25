@@ -7,7 +7,7 @@ import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { AccountsToStart, StartAccount } from "../../../../convex/accountHandovers";
 import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
-import { ANSWER_HASH } from "@/components/crm/buyer-replies";
+import { ANSWER_HASH, LINKEDIN_HASH } from "@/components/crm/buyer-replies";
 import { LogActivity } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
 import { saveProblem } from "@/components/records/board-move";
@@ -48,7 +48,7 @@ export function useYourAccounts(): YourAccountsState {
   return { list, failed, reload };
 }
 
-/** Home's first thing to do for someone with accounts: who to call or email at each. Someone with none to start sees only what a teammate just gave them. `rows` leaves out accounts whose person Home already lists for an email (lib/homeOrder.ts). */
+/** Home's first thing to do for someone with accounts: who to call or write to at each. Someone with none to start sees only what a teammate just gave them. `rows` leaves out accounts whose person Home already lists for an email (lib/homeOrder.ts). */
 export function YourAccounts({ accounts: { list, failed, reload }, rows }: { accounts: YourAccountsState; rows: readonly StartAccount[] }) {
   const labels = useObjectLabels();
   const handover = useHandover();
@@ -74,7 +74,7 @@ export function YourAccounts({ accounts: { list, failed, reload }, rows }: { acc
       {handover && <p className="mb-2 border-l-2 border-primary pl-2 text-sm">{handover.from}</p>}
       {start ? <>
         {start.rows.some((row) => !row.person) && <div className="mb-2"><BuyersAtAccounts ids={start.rows.filter((row) => !row.person).map((row) => row.id)} /></div>}
-        <p className="mb-2 text-xs text-muted-foreground">Best fit first. Call or email someone at the first one, then mark it working to take it off this list.</p>
+        <p className="mb-2 text-xs text-muted-foreground">Best fit first. Call or write to someone at the first one, then mark it working to take it off this list.</p>
         <ol className="divide-y divide-border border border-border">
           {start.rows.map((row, i) => <Row key={row.id} row={row} place={i + 1} reload={reload} />)}
         </ol>
@@ -124,6 +124,7 @@ function Row({ row, place, reload }: { row: StartAccount; place: number; reload:
           <Phone aria-hidden className="size-3.5" /><PhoneLink number={person.phone} className="font-medium tabular-nums" />
         </span>}
         {person?.canEmail && <Link className="view-action" href={recordHref("contact", person.id) + ANSWER_HASH} aria-label={`Email ${person.name}`}><Mail className="size-3" /> Email</Link>}
+        {person?.canLinkedin && !person.canEmail && !person.phone && <Link className="view-action" href={recordHref("contact", person.id) + LINKEDIN_HASH} aria-label={`Write to ${person.name} on LinkedIn`}>Write on LinkedIn</Link>}
         {setsStatus && <button type="button" className="view-action" disabled={busy} aria-label={`Mark working: ${row.name}`} onClick={() => void working()}><Check className="size-3" /> Mark working</button>}
       </div>
     </li>

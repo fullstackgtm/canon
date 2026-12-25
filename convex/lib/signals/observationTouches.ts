@@ -15,8 +15,8 @@ export function observationTouch(b: TouchBody): ObservationTouch | null {
   const ev = typeof b.event === "object" ? b.event : null;
   if (b.type === "room" && (b.event === "opened" || b.event === "acted")) return { channel: "room", event: b.event, direction: "in" };
   if (b.type === "linkedin" && ev) {
-    if (ev.kind === "invite_sent" || ev.kind === "message_sent") return { channel: "linkedin", event: ev.kind, direction: "out" };
-    if (ev.kind === "invite_accepted" || ev.kind === "reply_received") return { channel: "linkedin", event: ev.kind, direction: "in" };
+    if (ev.kind === "invite_sent" || ev.kind === "message_sent" || ev.kind === "sent") return { channel: "linkedin", event: ev.kind, direction: "out" };
+    if (ev.kind === "invite_accepted" || ev.kind === "reply_received" || ev.kind === "answered") return { channel: "linkedin", event: ev.kind, direction: "in" };
     if (ev.kind === "message") return { channel: "linkedin", event: "message", direction: ev.direction === "out" ? "out" : "in" };
     return null;
   }

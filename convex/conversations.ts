@@ -334,9 +334,9 @@ async function logOnTimeline(ctx: MutationCtx, orgId: Id<"organizations">, ref: 
   }
 }
 
-const linkedinTimeline: TimelineOf = (m) => ({
+const linkedinTimeline = (userId: Id<"users">): TimelineOf => (m) => ({
   seen: [messageKey(m.externalMessageId), ...(m.direction === "in" ? [replyKey(m.externalMessageId)] : [])],
-  body: { type: "linkedin", key: messageKey(m.externalMessageId), event: { kind: "message", direction: m.direction } },
+  body: { type: "linkedin", key: messageKey(m.externalMessageId), event: { kind: "message", direction: m.direction, userId } },
 });
 
 /**
@@ -367,7 +367,7 @@ export async function matchLate(ctx: MutationCtx, conversation: Doc<"conversatio
   await ctx.db.patch(conversation._id, { contactIds: [contactId] });
   await linkContacts(ctx, conversation.orgId, conversation._id, [contactId]);
   const earlier = await ctx.db.query("conversationMessages").withIndex("by_conversationId_and_at", (q) => q.eq("conversationId", conversation._id)).take(ATTACH_MAX);
-  const timeline = conversation.channel === "linkedin" ? linkedinTimeline : emailTimeline(conversation.ownerUserId, false);
+  const timeline = conversation.channel === "linkedin" ? linkedinTimeline(conversation.ownerUserId) : emailTimeline(conversation.ownerUserId, false);
   await logOnTimeline(ctx, conversation.orgId, conversation.channel, contactId, earlier, (m) => timeline(m, false, contactId), now);
 }
 
@@ -417,7 +417,7 @@ export const storeLinkedin = internalMutation({
     return storeThread(
       ctx, { orgId: account.orgId, userId: account.userId, accountRef: account.accountId, channel: "linkedin" },
       { threadId: args.chatId, counterpart: args.counterpart, contactIds: args.contactId ? [args.contactId] : [], messages: args.messages },
-      linkedinTimeline,
+      linkedinTimeline(account.userId),
     );
   },
 });

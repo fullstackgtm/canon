@@ -1,10 +1,10 @@
 "use client";
 
-import { IntegrationGate, useCapability } from "@/components/integration-gate";
+import { IntegrationGate, useCapability, useHydrated } from "@/components/integration-gate";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
-import { Check, Copy, FileText, Loader2, Mail, Send } from "lucide-react";
+import { Check, Copy, ExternalLink, FileText, Loader2, Mail, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
@@ -13,6 +13,8 @@ import { MAILBOX_FEATURES } from "../../../convex/lib/integrationsAvailable";
 import { BODY_MAX, signed, SUBJECT_MAX, unsigned } from "../../../convex/lib/email/compose";
 import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
+import { publicIdentifierOf } from "../../../convex/lib/linkedin/cadence";
+import { noteLimit } from "../../../convex/lib/linkedin/limits";
 import type { LastEmail } from "../../../convex/unanswered";
 import { copyText } from "@/lib/clipboard";
 import { contactHref } from "@/lib/contact-href";
@@ -21,13 +23,14 @@ import { getErrorMessage } from "@/lib/utils";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { SelectField } from "@/components/ui/select";
-import { ANSWER_HASH } from "./buyer-replies";
+import { ANSWER_HASH, LINKEDIN_HASH } from "./buyer-replies";
 import { useEmailDraft } from "./draft-email";
 import { EmailSignature } from "./email-signature";
 import { Words } from "./enquiries";
 import { FindContactInfo } from "./find-contact-info";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { notRead, sentOn } from "./unanswered";
+import { useMayWrite } from "./use-may-write";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 
@@ -40,8 +43,8 @@ function arrive(box: HTMLElement | null) {
   if (box && arrived()) box.scrollIntoView({ block: "center" });
 }
 
-/** The viewer's latest email to this person, while it has no answer (convex/unanswered.ts). */
-function useLastEmail(contactId: string): [LastEmail | null, () => void, boolean] {
+/** The viewer's latest email, or LinkedIn message, to this person, while it has no answer (convex/unanswered.ts). */
+function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"): [LastEmail | null, () => void, boolean] {
   const session = useViewerSession();
   const [answer, setLast] = useState<{ contactId: string; last: LastEmail | null } | null>(null);
   // The page works without it, so a failed first read shows nothing.
@@ -49,7 +52,7 @@ function useLastEmail(contactId: string): [LastEmail | null, () => void, boolean
   useEffect(read, [read]);
   // Another person was picked and their answer isn't here yet: never this one's.
   const known = answer?.contactId === contactId;
-  return [known ? answer.last : null, read, known];
+  return [known && answer.last?.channel === channel ? answer.last : null, read, known];
 }
 
 /** The earlier email in view above the box, and what the new one is to it. */
@@ -57,9 +60,10 @@ function EarlierEmail({ last, children, onUse }: { last: LastEmail; children: st
   return (
     <div className="space-y-2 border border-border bg-muted/30 p-3 text-sm" data-testid="compose-email-earlier">
       <p>{last.failed ? <span className="text-destructive">Your email of {sentOn(last.sentAt)} was not delivered{last.to && ` to ${last.to}`}: the address failed.</span>
-        : <>You wrote on {sentOn(last.sentAt)}. {last.unread ? notRead(last.unread) : <>No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</>}</p>
+        : last.channel === "linkedin" ? <>You wrote on LinkedIn on {sentOn(last.sentAt)}. No answer seen.</>
+          : <>You wrote on {sentOn(last.sentAt)}. {last.unread ? notRead(last.unread) : <>No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</>}</p>
       <blockquote className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-xs text-muted-foreground">
-        <span className="font-medium">{last.subject || "(No subject)"}</span>{last.body && `\n${last.body}`}
+        {last.channel === "email" && <span className="font-medium">{last.subject || "(No subject)"}{last.body && "\n"}</span>}{last.body}
       </blockquote>
       <p className="text-xs text-muted-foreground">{children}</p>
       {onUse && <button type="button" className={btn} onClick={onUse}>Use this message again</button>}
@@ -88,6 +92,23 @@ export type OnDeal = {
   onDrafted: () => void;
 };
 const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc: deal.cc, files: deal.fileIds } } : {});
+
+/** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn, in the box above. */
+function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
+  const canLookUp = useCapability("email.find") === true;
+  return (
+    <section className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
+      <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
+      <p className="text-muted-foreground">
+        {written ? "No email address yet." : <>{name} has no email address yet, so you can&apos;t write to them.</>} {!mayFillEmail ? "Ask someone who can edit this person to add one."
+          : !canLookUp ? "Type it in Details if you know it."
+            : accountId ? "Look it up, or type it in Details if you know it."
+              : "Type it in Details, or add their company under Companies so Canon can look it up."}
+      </p>
+      {mayFillEmail && canLookUp && accountId && <div className="mt-3"><FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} /></div>}
+    </section>
+  );
+}
 
 /**
  * Write one email to the contact and send it from one of the user's linked Gmail accounts (emailActions.sendToContact), or
@@ -130,21 +151,7 @@ function ComposeEmailEnabled(props: {
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
 
   if (!mine?.configured || !actions.some((a) => a.runs === "kernel.sendEmail" || a.runs === "kernel.saveGmailDraft")) return null;
-  if (!email) {
-    if (ctx.deleted) return null;
-    return (
-      <section className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
-        <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
-        <p className="text-muted-foreground">
-          {name} has no email address yet, so you can&apos;t write to them. {!mayFillEmail ? "Ask someone who can edit this person to add one."
-            : !canLookUp ? "Type it in Details if you know it."
-              : accountId ? "Look it up, or type it in Details if you know it."
-                : "Type it in Details, or add their company under Companies so Canon can look it up."}
-        </p>
-        {mayFillEmail && canLookUp && accountId && <div className="mt-3"><FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} /></div>}
-      </section>
-    );
-  }
+  if (!email) return ctx.deleted ? null : <NoAddress {...props} />;
   const accounts = mine.accounts.filter((a) => a.status === "ok");
   const sender = accounts.find((a) => a._id === from) ?? accounts.find((a) => a.address === reply?.inbox) ?? accounts.find((a) => a._id === last?.sent?.accountId) ?? accounts[0];
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
@@ -163,7 +170,7 @@ function ComposeEmailEnabled(props: {
     );
   }
 
-  if (!sender && returned !== "connected" && (ownMail ?? last?.own)) return <HandOffEmail {...props} onLink={() => setOwnMail(false)} />;
+  if (!sender && returned !== "connected" && (ownMail ?? last?.own)) return <HandOff {...props} onLink={() => setOwnMail(false)} />;
 
   // As the server decides it (convex/lib/unanswered.ts threadOf).
   const sameThread = Boolean(last?.sent && sender?._id === last.sent.accountId && last.to === email.trim().toLowerCase() && [last.subject, answerSubject(last.subject)].includes(subject.trim()));
@@ -249,25 +256,31 @@ function ComposeEmailEnabled(props: {
 /**
  * Where the deployment can't link a mailbox, or the member would rather not: write the email here, by hand or drafted on the member's own AI plan, then
  * copy it or open it in their own mail program. Canon doesn't send it or see it go, so they say themselves that they did
- * (convex/unanswered.ts recordSent).
+ * (convex/unanswered.ts recordSent). With `profile` it is a LinkedIn message or an invitation's note instead, which they
+ * paste there themselves.
  */
-function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, enquiry, deal, onLink }: React.ComponentProps<typeof ComposeEmailEnabled> & { /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void }) {
+function HandOff({ contactId, name, email, mayFillEmail, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
+  /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
+  profile?: string; /** Not known yet whether they may be written to there. */ barred?: boolean; onClose?: () => void;
+}) {
   const { busy, run, session } = useViewerTask();
-  const reply = waiting?.class === "unsubscribe" ? undefined : waiting;
-  const [unanswered, readLast, lastKnown] = useLastEmail(contactId);
+  const reply = profile || waiting?.class === "unsubscribe" ? undefined : waiting;
+  const enquiry = profile ? undefined : asked;
+  const [unanswered, readLast, lastKnown] = useLastEmail(contactId, profile ? "linkedin" : "email");
   const last = reply || enquiry ? null : unanswered;
   const [typed, setSubject] = useState<string | null>(deal?.start?.subject ?? null);
-  const subject = typed ?? firstSubject(reply, enquiry, last);
+  const subject = profile ? "" : typed ?? firstSubject(reply, enquiry, last);
   const [body, setBody] = useState(deal?.start?.body ?? "");
   /** The message as it last left this page, so it may have been sent. */
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[] } | null>(null);
   const written = Boolean(body.trim());
-  const drafted = useEmailDraft({ contactId, answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
+  const drafted = useEmailDraft({ contactId, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(made.body); } });
   const canDraft = !last && !deal && Boolean(reply || (lastKnown && !enquiry));
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
-  const mailto = email ? contactHref("emails", email) : null;
-  const done = () => { setHanded({ contactId, ...(email ? { to: email } : {}), subject, body, cc: deal?.cc ?? [] }); void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+  const mailto = email && !profile ? contactHref("emails", email) : null;
+  const held = Boolean(deal?.held) || barred;
+  const done = () => { setHanded({ contactId, ...(email && !profile ? { to: email } : {}), subject, body, cc: deal?.cc ?? [] }); if (!profile) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function copy() {
     const heads = [subject.trim() && `Subject: ${subject.trim()}`, deal?.cc.length && `Cc: ${deal.cc.join(", ")}`].filter(Boolean).join("\n");
@@ -280,8 +293,9 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
   }
 
   function sent(message: NonNullable<typeof handed>) {
-    void run((client) => client.action(api.unanswered.recordSent, { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }) }), () => {
-      void viewerToast(session).success(`On ${name}’s timeline. Canon can’t see a reply to it, so Home asks you in ${SILENT_DAYS} days.`);
+    void run((client) => client.action(api.unanswered.recordSent, profile ? { contactId, channel: "linkedin", body: message.body }
+      : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }) }), () => {
+      void viewerToast(session).success(profile ? `On ${name}’s timeline. Home asks you in ${SILENT_DAYS} days whether they answered.` : `On ${name}’s timeline. Canon can’t see a reply to it, so Home asks you in ${SILENT_DAYS} days.`);
       setHanded(null);
       setSubject(null);
       setBody("");
@@ -292,28 +306,36 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
   }
 
   return (
-    <section ref={arrive} id={ANSWER_HASH.slice(1)} className="border border-border bg-card p-4" data-testid="compose-email-handoff">
+    <section ref={profile ? arriveOnLinkedin(!email) : arrive} id={(profile ? LINKEDIN_HASH : ANSWER_HASH).slice(1)} className="border border-border bg-card p-4" data-testid={profile ? "write-linkedin" : "compose-email-handoff"}>
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       <div className="space-y-2">
         <p className="text-sm text-muted-foreground">
-          {mailto ? <>Write to {email} here, then send it from your own mail program.</>
+          {profile ? <>Write to {name} here, then paste it on LinkedIn and send it yourself. Canon sends nothing there.</>
+            : mailto ? <>Write to {email} here, then send it from your own mail program.</>
             : <>{name} has no email address yet. {mayFillEmail ? "Type it in Details if you know it." : "Ask someone who can edit this person to add one."} You can still write the message and copy it.</>}
         </p>
         {canDraft && drafted.connect}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
-        {last && <EarlierEmail last={last}>To keep one thread, answer your own email in your mail program and paste this message there.</EarlierEmail>}
-        <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
+        {last && <EarlierEmail last={last}>{profile ? "What you write now goes under it in the same LinkedIn conversation." : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
+        {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+        {profile && <p className="text-xs text-muted-foreground" data-testid="linkedin-length">
+          {body.trim().length} characters. A note with an invitation holds {noteLimit("premium")}, or {noteLimit("free")} on a free LinkedIn account. A message to someone you are connected with can be longer.
+        </p>}
         {deal?.files(true)}
         {deal?.held && <p className="text-xs text-muted-foreground">{deal.held}</p>}
         {drafted.note}
         <div className="flex flex-wrap justify-end gap-2">
           {onLink && <button type="button" className={btn} disabled={busy} onClick={onLink}>Link a mailbox instead</button>}
+          {onClose && <button type="button" className={btn} disabled={busy} onClick={onClose}>Cancel</button>}
           {canDraft && drafted.button}
-          <button type="button" className={btn} disabled={!written || busy || Boolean(deal?.held)} onClick={copy}>
+          <button type="button" className={btn} disabled={!written || busy || held} onClick={copy}>
             <Copy className="h-3.5 w-3.5" /> Copy
           </button>
+          {profile && !barred && <a className={btn} href={profile} target="_blank" rel="noopener noreferrer" onClick={() => { if (written) done(); }}>
+            <ExternalLink className="h-3.5 w-3.5" /> Open their profile
+          </a>}
           {mailto && written && !drafted.drafting && !deal?.held && (
             <a className={btn} href={`${mailto}?${deal?.cc.length ? `cc=${deal.cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
               <Mail className="h-3.5 w-3.5" /> Open in your mail program
@@ -322,14 +344,74 @@ function HandOffEmail({ contactId, name, email, mayFillEmail, actions, ctx, titl
         </div>
         {/* Written to someone else since: the question comes back with them. */}
         {handed?.contactId === contactId && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-sm">
-          <p>Did you send it? Canon can’t see your mail program.{(handed.subject !== subject || handed.body !== body) && " It keeps the message as you last copied or opened it."}</p>
-          <button type="button" className={btn} disabled={busy || Boolean(deal?.held)} onClick={() => sent(handed)} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>
+          <p>Did you send it? Canon can’t see {profile ? "LinkedIn" : "your mail program"}.{(handed.subject !== subject || handed.body !== body) && " It keeps the message as you last copied or opened it."}</p>
+          <button type="button" className={btn} disabled={busy || held} onClick={() => sent(handed)} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>
         </div>}
       </div>
     </section>
   );
 }
 
-export function ComposeEmail(props: React.ComponentProps<typeof ComposeEmailEnabled>) {
-  return <IntegrationGate feature={MAILBOX_FEATURES} otherwise={<HandOffEmail {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
+/** As `arrive`, for the LinkedIn box: Answer lands there too when it is the only one. */
+const arriveOnLinkedin = (alone: boolean) => (box: HTMLElement | null) => {
+  if (box && (window.location.hash === LINKEDIN_HASH || (alone && arrived()))) box.scrollIntoView({ block: "center" });
+};
+
+/**
+ * Write to the person's LinkedIn profile by hand. It needs no linked account: the member sends it there themselves. Someone
+ * with no address is written to here first, so the box is open; else it waits behind a button.
+ */
+function WriteOnLinkedin(props: React.ComponentProps<typeof ComposeEmailEnabled> & { profile: string; version: number }) {
+  const { contactId, name, email, profile, version } = props;
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const hydrated = useHydrated();
+  const open = hydrated && (!email || (opened ?? window.location.hash === LINKEDIN_HASH));
+  const [may, check] = useMayWrite(contactId, open ? profile : null, version);
+  if (!hydrated) return null;
+  if (!open) return (
+    <section className="border border-border bg-card p-4">
+      <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="write-linkedin-open"><ExternalLink className="h-3.5 w-3.5" /> Write on LinkedIn</button>
+    </section>
+  );
+  if (may === "barred") return (
+    <section className="border border-border bg-card p-4 text-sm" data-testid="write-linkedin-barred">
+      <h2 className="mb-2 text-xs font-medium text-muted-foreground">LinkedIn</h2>
+      <p>{name} is on your workspace’s do-not-contact list, so don’t write to them on LinkedIn.</p>
+    </section>
+  );
+  return <>
+    {may === "failed" && <div role="alert" className="flex flex-wrap items-center gap-2 border border-border p-4 text-sm">
+      Couldn’t check whether {name} may be written to. <button type="button" className={btn} onClick={check}>Try again</button>
+    </div>}
+    <HandOff {...props} title="LinkedIn" barred={may !== "open"} onClose={email ? () => setOpen(false) : undefined} />
+  </>;
+}
+
+/** The profile the page's message section offers to write to, null where it doesn't. */
+function writableProfile(linkedinUrl: string | null | undefined, actions: readonly PageAction[], ctx: Context): string | null {
+  const slug = ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail") ? null : publicIdentifierOf(linkedinUrl);
+  return slug && `https://www.linkedin.com/in/${encodeURIComponent(slug)}`;
+}
+
+/** At the top of the page of someone with only a profile: the box itself is under the details, far down on a phone. */
+export function LinkedinLead({ contactId, name, linkedinUrl, version, actions, ctx }: { contactId: string; name: string; linkedinUrl: string | null; version: number; actions: readonly PageAction[]; ctx: Context }) {
+  const profile = writableProfile(linkedinUrl, actions, ctx);
+  const [may] = useMayWrite(contactId, profile, version);
+  if (!profile || may === null || may === "barred") return null;
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-card p-4 text-sm">
+      <p className="min-w-0 flex-1 basis-64">No email address for {name} yet, but you can write to them on LinkedIn.</p>
+      <a className="view-action view-action-primary" href={LINKEDIN_HASH}>Write on LinkedIn</a>
+    </div>
+  );
+}
+
+/** Everything a person can be written to with from their page: by email, and on LinkedIn by hand when their profile is on record. */
+export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...props }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
+  const profile = writableProfile(linkedinUrl, props.actions, props.ctx);
+  const linkedin = profile && <WriteOnLinkedin {...props} profile={profile} version={version} />;
+  if (noEmail) return linkedin;
+  const email = <IntegrationGate feature={MAILBOX_FEATURES} otherwise={<HandOff {...props} />}><ComposeEmailEnabled {...props} /></IntegrationGate>;
+  if (!linkedin) return email;
+  return <div className="space-y-3">{props.email ? <>{email}{linkedin}</> : <>{linkedin}<NoAddress {...props} written /></>}</div>;
 }

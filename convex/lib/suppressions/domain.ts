@@ -16,7 +16,8 @@ export type SuppressionCause = { kind: SuppressionKind; source: SuppressionSourc
 /** Exact domains only. No suffix matching, URL paths, ports or wildcard rules. */
 export function normalizeSuppression(kind: SuppressionKind, raw: string): string | null {
   const value = raw.trim();
-  if (value.length > 512) return null;
+  // The profile is what counts, however long the tracking after it is.
+  if (value.length > 512 && kind !== "linkedin") return null;
   if (kind === "phone") return toE164(value);
   if (kind === "linkedin") {
     const slug = publicIdentifierOf(value);

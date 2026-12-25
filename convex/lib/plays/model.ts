@@ -8,6 +8,7 @@
  * Pure and free of Node imports: the schema, Convex functions and UI share it.
  */
 import type { DealRole } from "../objects/registry.ts";
+import { linkedinEchoes } from "../signals/linkedinEcho.ts";
 
 export const PLAY_CHANNELS = ["linkedin", "email", "call", "meeting", "task", "other"] as const;
 export type Channel = (typeof PLAY_CHANNELS)[number];
@@ -43,11 +44,13 @@ const DAY = 86_400_000;
 export type Touch = { contactId: string | null; channel: Channel; direction: "out" | "in" | "both"; at: number; summary: string };
 
 /** The parts of an observation a touch reads (lib/signals/observations.ts). */
-export type ObservationLike = { observedAt: number; occurredAt?: number; body: { type: string; event?: string | { kind: string; subject?: string; direction?: string }; dealStreamId?: string; accountId?: string; reply?: string; provider?: string } };
+export type ObservationLike = { observedAt: number; occurredAt?: number; body: { type: string; key?: string; event?: string | { kind: string; subject?: string; direction?: string }; dealStreamId?: string; accountId?: string; reply?: string; provider?: string } };
 
 export function touchesFromLog(contactId: string | null, log: readonly ObservationLike[], roomDealStreamId?: string): Touch[] {
   const out: Touch[] = [];
+  const echoes = linkedinEchoes(log);
   for (const o of log) {
+    if (echoes.has(o)) continue;
     const at = o.occurredAt ?? o.observedAt;
     const b = o.body;
     if (b.type === "room" && roomDealStreamId && b.dealStreamId === roomDealStreamId && (b.event === "opened" || b.event === "acted")) {
@@ -55,9 +58,10 @@ export function touchesFromLog(contactId: string | null, log: readonly Observati
     } else if (b.type === "linkedin" && b.event && typeof b.event === "object") {
       const k = b.event.kind;
       if (k === "invite_sent") out.push({ contactId, channel: "linkedin", direction: "out", at, summary: "LinkedIn invite sent" });
-      else if (k === "message_sent") out.push({ contactId, channel: "linkedin", direction: "out", at, summary: "LinkedIn message sent" });
+      else if (k === "message_sent" || k === "sent") out.push({ contactId, channel: "linkedin", direction: "out", at, summary: "LinkedIn message sent" });
       else if (k === "invite_accepted") out.push({ contactId, channel: "linkedin", direction: "in", at, summary: "Accepted the LinkedIn invite" });
       else if (k === "reply_received") out.push({ contactId, channel: "linkedin", direction: "in", at, summary: "Replied on LinkedIn" });
+      else if (k === "answered") out.push({ contactId, channel: "linkedin", direction: "in", at, summary: "Answered on LinkedIn" });
       else if (k === "message") {
         const sent = b.event.direction === "out";
         out.push({ contactId, channel: "linkedin", direction: sent ? "out" : "in", at, summary: sent ? "LinkedIn message sent" : "Messaged on LinkedIn" });

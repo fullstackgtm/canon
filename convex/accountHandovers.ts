@@ -10,8 +10,9 @@ import { action, internalMutation, internalQuery, type MutationCtx } from "./_ge
 import type { Id } from "./_generated/dataModel";
 import { settleAfterCommit } from "./associations";
 import { hiddenFields, may, type Access } from "./lib/access";
-import { contactRules } from "./lib/contactRules";
+import { contactRules, waysToWrite } from "./lib/contactRules";
 import { phoneHref } from "./lib/dialer/telnyx";
+import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { nextMeetings } from "./lib/meetings";
 import { noticeRecipient, writeNotice } from "./lib/notifications";
 import type { ContactRow } from "./lib/recordContract";
@@ -94,8 +95,8 @@ export const moved = internalMutation({
 
 export type StartAccount = {
   id: string; name: string; domain: string;
-  /** Who to start with there: someone with a number that may be called, else someone who may be emailed, else anyone. */
-  person: { id: string; name: string; title: string | null; phone: string | null; canEmail: boolean; /** The caller is an agent and only its person may. */ personMayCall?: true; personMayEmail?: true } | null;
+  /** Who to start with there: someone with a number that may be called, else someone who may be emailed, else someone with a LinkedIn profile, else anyone. */
+  person: { id: string; name: string; title: string | null; phone: string | null; canEmail: boolean; /** They have a LinkedIn profile the caller can write to themselves. */ canLinkedin: boolean; /** The caller is an agent and only its person may. */ personMayCall?: true; personMayEmail?: true } | null;
   /** When the next meeting planned with that person starts. */
   meetingAt: number | null;
 };
@@ -126,10 +127,16 @@ export const toStart = action({
         const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!));
         return new Map(held.flatMap((p, j) => (rules[j] === "barred" ? [] : [[p.id, rules[j]!] as const])));
       };
-      const [callable, mailable] = await Promise.all([usable("phone"), usable("email")]);
-      const person = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]![0];
+      /** Those with a profile, on no do-not-contact list under anything of theirs. */
+      const writable = async () => {
+        const held = people[i]!.filter((p) => publicIdentifierOf(p.linkedinUrl)).slice(0, 50);
+        const ways = await waysToWrite(ctx, orgId, held.map((p) => ({ id: p.id, values: { linkedinUrl: p.linkedinUrl } })), false);
+        return new Set(held.flatMap((p, j) => (ways[j] ? [p.id] : [])));
+      };
+      const [callable, mailable, onLinkedin] = await Promise.all([usable("phone"), usable("email"), writable()]);
+      const person = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? people[i]![0];
       return { ...base, person: person ? {
-        id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open",
+        id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open", canLinkedin: onLinkedin.has(person.id),
         ...(callable.get(person.id) === "person" && { personMayCall: true as const }), ...(mailable.get(person.id) === "person" && { personMayEmail: true as const }),
       } : null };
     }));
