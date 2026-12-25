@@ -10,6 +10,7 @@ import type { IcpSpec } from "../../../modules/kernel/icpSpec";
 import { useBuyerSearch } from "@/components/icps/find-buyers";
 import { AddRecordsDialog } from "@/components/crm/add-records-dialog";
 import { Row } from "@/components/crm/add-records/companies";
+import { TurnOnSearch } from "@/components/crm/turn-on-search";
 import { useReview } from "@/components/crm/add-records/market";
 import { plural } from "@/components/crm/add-records/phrases";
 import { SearchSentence } from "@/components/crm/add-records/sentence";
@@ -38,17 +39,19 @@ export function BuyersAtAccounts({ ids, label, className = "view-action", spec }
 }) {
   const search = useBuyerSearch();
   const [open, setOpen] = useState<"search" | "add" | null>(null);
-  if (search.on ? !ids.length : !search.mayAdd) return null;
+  const offered = search.on || search.mayRun;
+  if (offered ? !ids.length : !search.mayAdd) return null;
   const close = (next: boolean) => { if (!next) setOpen(null); };
   return (
     <>
-      <button type="button" className={className} onClick={() => setOpen(search.on ? "search" : "add")}>
-        {search.on ? <Search className="size-3.5" /> : <UserPlus className="size-3.5" />}{search.on ? label ?? `Find buyers at ${plural(ids.length, "company", "companies")}` : "Add people"}
+      <button type="button" className={className} onClick={() => setOpen(offered ? "search" : "add")}>
+        {offered ? <Search className="size-3.5" /> : <UserPlus className="size-3.5" />}{offered ? label ?? `Find buyers at ${plural(ids.length, "company", "companies")}` : "Add people"}
       </button>
       <ScreenDialog open={open === "search"} onOpenChange={close} purpose="Look for the people to contact at the companies you picked.">
         <Head title={`Find buyers at ${plural(ids.length, "company", "companies")}`} />
         <div className="flex min-h-0 flex-1 scroll-pb-28 flex-col overflow-y-auto overscroll-contain">
           {!search.mayRun ? <div className={pad}><p className="mt-2 text-sm">{WHO_CAN_SEARCH}</p></div>
+            : !search.on ? <div className={pad}><TurnOnSearch /></div>
             : ids.length > MAX_CHOSEN_ACCOUNTS ? <div className={pad}><p role="alert" className="mt-2 text-sm">Pick at most {MAX_CHOSEN_ACCOUNTS} companies at a time. Start with the ones you most want to reach.</p></div>
             : <SearchThem ids={ids} spec={spec} onDone={() => setOpen(null)} />}
           {search.mayAdd && <div className="px-5 pb-4"><button type="button" className={textLink} onClick={() => setOpen("add")}>Add people by hand or from a file</button></div>}

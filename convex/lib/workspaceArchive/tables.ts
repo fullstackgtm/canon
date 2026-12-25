@@ -403,7 +403,7 @@ export const ARCHIVE_TABLES = {
   emailLookups: local(),
   providerCallMonthlyUsage: local("monthly totals of deployment-local provider receipts"),
   providerCalls: local("metered provider calls billed by this deployment"),
-  providerPacing: global("vendor rate limits shared by every workspace"),
+  providerPacing: global("vendor rate limits: shared by every workspace, or by one saved key's calls"),
   providerTests: local(),
   companyNames: global("company names shared by every workspace"),
   populateDone: local(),

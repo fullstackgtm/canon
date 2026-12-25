@@ -14,6 +14,7 @@ import { paidCallsAllowed, TregRefusal } from "../treg";
 import type { PaidLookupLimit, PaidLookupReservation, PaidLookupReservationId } from "../spendLimits";
 import { runChain, type KeySource } from "./registry";
 import { meter, resolveFor } from "./meter";
+import { tregKey } from "./treg";
 
 /** getleadsio lookups per UTC day across all workspaces: at $0.009 a person found, $1.80 a day at most. */
 export const GETLEADS_LOOKUPS_PER_DAY = 200;
@@ -74,8 +75,8 @@ async function deeplineLookup(ctx: ActionCtx, a: { orgId: string; fullName: stri
 
 /** Canon's hosted waterfall on treg: a learned pattern's one guess verified, then the free and the paid finders, within the allowances. */
 async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string; domain: string; background?: BackgroundEmail }): Promise<VerifiedEmail> {
-  const token = process.env.TREG_TOKEN;
-  if (!token) throw new ConvexError("Email lookup is not configured on this deployment.");
+  const token = await tregKey(ctx, a.orgId, "email.find");
+  if (!token) throw new ConvexError("Email lookup is not set up here.");
   const refused: PaidLookupLimit | null = a.background ? null : await ctx.runMutation(internal.records.reserveEmailLookup, { orgId: a.orgId });
   if (refused) throw new EmailLookupLimit(refused);
   const knownPattern = await ctx.runQuery(internal.emailPatterns.read, { domain: a.domain });
@@ -125,9 +126,8 @@ async function hostedLookup(ctx: ActionCtx, a: { orgId: string; fullName: string
 
 /** Check exactly the supplied address. Never search for a replacement. */
 export async function verifyExistingEmail(ctx: ActionCtx, orgId: string, email: string) {
-  const token = process.env.TREG_TOKEN;
-  const resolution = await resolveFor(ctx, orgId, "email.verify");
-  if (!token || !paidCallsAllowed() || !resolution.chain.length) throw new ConvexError("Email verification is unavailable here.");
+  const token = await tregKey(ctx, orgId, "email.verify");
+  if (!token || !paidCallsAllowed()) throw new ConvexError("Email verification is unavailable here.");
   const refused = await ctx.runMutation(internal.records.reserveEmailLookup, { orgId });
   if (refused) throw new ConvexError(lookupLimitMessage("email", refused));
   let call: Id<"providerCalls"> | undefined;

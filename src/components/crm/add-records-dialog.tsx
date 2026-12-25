@@ -7,6 +7,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { PickedRecord } from "../records/lookup-field";
 import { AddBox, type AddContext, type Details, type Search } from "@/components/crm/add-records/box";
+import { TurnOnSearch } from "@/components/crm/turn-on-search";
 import { MarketView } from "@/components/crm/add-records/market";
 import { focusScreen, Head, pad, ScreenDialog } from "@/components/crm/add-records/shell";
 import { CsvImportDialog, type CsvStart } from "@/components/records/csv-import";
@@ -96,12 +97,13 @@ function AddScreen({ title, object, ctx, nouns, initial, text, onText, details, 
     return () => { shown.current = null; };
   }, [text]);
   // Each screen replaces the one that had focus, the loading one included.
-  useEffect(focusScreen, [search]);
+  useEffect(focusScreen, [search, ctx.configured]);
   return (
     <>
       <Head title={search?.name ?? title} onBack={search && (() => setSearch(undefined))} />
       <div className="flex min-h-0 flex-1 scroll-pb-28 flex-col overflow-y-auto overscroll-contain">
-        {search ? <MarketView object={object} start={search.spec} icpKey={search.key} onStarted={onDone} />
+        {search && !ctx.configured ? <div className={pad}><TurnOnSearch /></div>
+          : search ? <MarketView object={object} start={search.spec} icpKey={search.key} onStarted={onDone} />
           : <AddBox picker={!!picker} object={object} ctx={ctx} nouns={nouns} text={text} onText={onText} details={details} onDetails={onDetails} onSearch={setSearch} onImport={onImport} onAdded={onAdded}
               onDone={(picked) => { if (shown.current === text) { onClear(); onDone(); if (picked) picker?.select(picked); } }} />}
       </div>

@@ -206,9 +206,9 @@ export async function tregCall(opts: {
     };
     const code = err.error ?? `http_${res.status}`;
     // A known refusal, or a status that is one; a generic 503 is an outage, retried like any error.
-    // A rejected token is a deployment problem, not a call failure: say so plainly to the person who pressed the button.
+    // A rejected key is a setup problem, not a call failure: say so plainly to the person who pressed the button.
     if (res.status === 401) {
-      throw new ConvexError("Data search is unavailable: the data provider rejected this deployment's credentials (TREG_TOKEN). An admin needs to update the token.");
+      throw new ConvexError("Search is off: treg, the data source, turned down Canon's key. Whoever set the key needs to replace it.");
     }
     if (REFUSAL_CODES.has(code) || [402, 403, 429].includes(res.status)) {
       throw new TregRefusal(res.status, code, err.message ?? `treg refused the call (${code})`, callId, retryAtFrom(res, raw));

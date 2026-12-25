@@ -8,6 +8,8 @@ import { searchSocial } from "./lib/social/search";
 import { socialSearchRequest, SOCIAL_MAX_USD, type SocialRow } from "../modules/kernel/social.ts";
 import { MICRO, creditsForCost } from "./lib/creditPacks";
 import { paidCallsAllowed, TregTransportError } from "./lib/treg";
+import { searchOff, tregSet, tregToken } from "./lib/providers/key";
+import { companyDomain } from "./lib/providers/treg";
 
 export const search = internalAction({
   args: { searches: v.array(v.object({ source: v.string(), query: v.string(), limit: v.number() })), orgId: v.id("organizations"), userId: v.id("users"), module: v.string() },
@@ -19,15 +21,17 @@ export const search = internalAction({
     const holdRef = `pull:${a.orgId}:hold:${crypto.randomUUID()}`;
     if (amountMicro > 0) {
       if (!paidCallsAllowed()) throw new Error("Paid social searches are switched off on this deployment.");
-      if (!process.env.TREG_TOKEN) throw new Error("Social search requires the treg token.");
+      if (!(await tregSet(ctx, a.orgId))) throw new Error(searchOff());
       const held = await ctx.runMutation(internal.credits.hold, { orgId: a.orgId, ref: holdRef, amountMicro, note: "Pull search step" });
       if (!held.ok) throw new Error(held.reason === "workspace_cap" ? "Monthly workspace credit cap reached. Ask an admin to raise it or wait until next month." : "The workspace needs more credits for this social search step.");
     }
+    const token = fake ? undefined : await tregToken(ctx, a.orgId) ?? undefined;
+    const domainOf = token ? (name: string) => companyDomain(ctx, { name, meta: { customer: a.orgId, feature: "pull" }, baseUrl: process.env.TREG_BASE_URL }) : undefined;
     const results: SocialRow[][] = [];
     let uncertain = false;
     try {
       for (const request of requests) {
-        results.push(await searchSocial(request, { fake, token: fake ? undefined : process.env.TREG_TOKEN, orgId: a.orgId, onPaid: async (res) => {
+        results.push(await searchSocial(request, { fake, token, orgId: a.orgId, domainOf, onPaid: async (res) => {
           if (res.costMicro === null) {
             if (res.status < 200 || res.status >= 300) return;
             throw new Error("The social provider returned no metered cost.");
@@ -62,8 +66,9 @@ export const library = internalAction({
   args: { request: v.object({ name: v.optional(v.string()), domain: v.optional(v.string()), pageIds: v.optional(v.array(v.string())), country: v.string() }), orgId: v.id("organizations"), userId: v.id("users"), module: v.string() },
   handler: async (ctx, a): Promise<import("../modules/kernel/ads.ts").AdsResult> => {
     const fake = fakeModel();
+    const token = fake ? undefined : await tregToken(ctx, a.orgId) ?? undefined;
     if (!fake && !paidCallsAllowed()) return { pages: [], skipped: "paid sources are off" };
-    if (!fake && !process.env.TREG_TOKEN) return { pages: [], skipped: "provider token is missing" };
+    if (!fake && !token) return { pages: [], skipped: "provider token is missing" };
     const amountMicro = fake ? 0 : ADS_MAX_CALLS * creditsForCost(ADS_CALL_USD) * MICRO;
     const holdRef = `ads_library:${a.orgId}:hold:${crypto.randomUUID()}`;
     if (amountMicro > 0) {
@@ -72,7 +77,7 @@ export const library = internalAction({
     }
     let uncertain = false;
     try {
-      const pages = await readAdLibrary(a.request, { fake, token: fake ? undefined : process.env.TREG_TOKEN, orgId: a.orgId, onPaid: async (res) => {
+      const pages = await readAdLibrary(a.request, { fake, token, orgId: a.orgId, onPaid: async (res) => {
           if (res.costMicro === null && (res.status < 200 || res.status >= 300)) return;
           if (res.costMicro === null || !Number.isFinite(res.costMicro) || res.costMicro < 0) {
             uncertain = true;

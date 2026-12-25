@@ -15,15 +15,19 @@ export function useIntegrationAvailable(feature: IntegrationFeature): boolean {
   return useQuery(api.integrationsAvailable.status)?.[feature] === true;
 }
 
+/** Whether to name server settings: only to someone who may be running this install. */
+export const useShowKeys = () => useQuery(api.providers.settings)?.showKeys === true;
+
 export type IntegrationRequirement = IntegrationFeature | readonly IntegrationFeature[];
 
 export function IntegrationGate({ feature, children, note = false, otherwise = null }: { feature: IntegrationRequirement; children: ReactNode; note?: boolean; /** Shown in its place where the feature is off. */ otherwise?: ReactNode }) {
   const available = useQuery(api.integrationsAvailable.status);
   // A cached Convex result may arrive before hydration; SSR rendered this gate empty.
   const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+  const showKeys = useShowKeys();
   if (!hydrated || !available) return null;
   const features = typeof feature === "string" ? [feature] : feature;
-  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off. {features.map(integrationNeeds).join(" or ")}.</p> : otherwise;
+  if (!features.some((key) => available[key])) return note ? <p className="p-4 text-sm text-muted-foreground">This feature is off here.{showKeys && ` ${features.map(integrationNeeds).join(" or ")}.`}</p> : otherwise;
   return children;
 }
 
@@ -48,22 +52,27 @@ export function IntegrationRoutes({ children }: { children: ReactNode }) {
 
 export function IntegrationReport() {
   const available = useQuery(api.integrationsAvailable.status);
+  const showKeys = useShowKeys();
   if (!available) return null;
   return <section className="mt-6 border border-border p-4" aria-label="Deployment integrations">
     <h2 className="mb-3 font-medium">Deployment integrations</h2>
     <dl className="space-y-2 text-sm">
       {(Object.keys(INTEGRATIONS_AVAILABLE) as IntegrationFeature[]).map((feature) => <div key={feature} className="flex flex-wrap justify-between gap-x-4">
         <dt>{INTEGRATIONS_AVAILABLE[feature].label}</dt>
-        <dd className="text-muted-foreground">{available[feature] ? "On" : `Off. ${integrationNeeds(feature)}`}</dd>
+        <dd className="text-muted-foreground">{available[feature] ? "On" : showKeys ? `Off. ${integrationNeeds(feature)}` : "Off"}</dd>
       </div>)}
     </dl>
   </section>;
 }
 
-/** Children only where a provider serves `capability` in this workspace: its own key or the deployment's (Settings → Providers). */
+/** Whether a provider serves `capability` in this workspace: its own key or the deployment's (Settings → Data providers). Undefined until known. */
+export function useCapability(capability: ProviderCapability): boolean | undefined {
+  return useQuery(api.providers.settings)?.capabilities.some((c) => c.capability === capability && c.ready);
+}
+
+/** Children only where a provider serves `capability`. */
 export function CapabilityGate({ capability, children }: { capability: ProviderCapability; children: ReactNode }) {
-  const settings = useQuery(api.providers.settings);
-  return settings?.capabilities.some((c) => c.capability === capability && c.ready) ? children : null;
+  return useCapability(capability) ? children : null;
 }
 
 export function IntegrationActionGate({ action, children }: { action: string; children: ReactNode }) {

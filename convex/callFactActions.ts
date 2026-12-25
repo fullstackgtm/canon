@@ -99,7 +99,7 @@ export const propose = internalAction({
     const identities: Record<string, Identity> = {};
     const researched = new Set<string>();
     if (suggesting && llm && call.recent) {
-      const whoIs = whoIsResearcher(llm, args.orgId);
+      const whoIs = whoIsResearcher(ctx, llm, args.orgId);
       for (const p of newPeople.filter((x) => x.name && FREE_EMAIL_DOMAINS.has(domainOfEmail(x.email))).slice(0, WHO_IS_PER_MEETING)) {
         const email = p.email.toLowerCase();
         researched.add(email);
@@ -115,7 +115,7 @@ export const propose = internalAction({
     let mentions: Parameters<typeof planSuggestions>[0]["mentions"] = null;
     const named = read.mentioned?.company;
     if (suggesting && llm && named) {
-      const research = mentionResearcher(llm, args.orgId);
+      const research = mentionResearcher(ctx, llm, args.orgId);
       const company = await research.company(named.name, named.searchHint, named.evidence);
       const account = company
         ? (await register.listRegister(args.orgId, "account", { filter: [{ field: "domain", op: "eq", value: company.companyDomain }], limit: 1 })).rows[0]

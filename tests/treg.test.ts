@@ -91,10 +91,10 @@ test("a phone lookup posts what is known, caps the waterfall, and reads the rout
   await assert.rejects(findPhoneViaTreg({ ...opts, fetchImpl: stub(500, "upstream down") }), /HTTP 500/);
 });
 
-test("a rejected token is a plain ConvexError naming the credential", async () => {
+test("a rejected key is a plain ConvexError that names no server setting", async () => {
   const rejected = stub(401, { detail: { error: "http_401", message: "invalid token" } }, { "X-Treg-Error": "1" });
   await assert.rejects(
     tregCall({ token: "t", endpoint: "x.y", meta: { customer: "org_1" }, free: true, fetchImpl: rejected }),
-    (e: Error) => e.name === "ConvexError" && /TREG_TOKEN/.test(e.message),
+    (e: Error) => e.name === "ConvexError" && /turned down Canon's key/.test(e.message) && !/TREG_TOKEN/.test(e.message),
   );
 });

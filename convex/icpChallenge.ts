@@ -8,7 +8,6 @@ import { requireUnrestricted, unrestrictedUser } from "./permissions";
 import { insertIcp } from "./icps";
 import { emptySpec } from "./lib/icps";
 import { readIcps } from "./lib/icpsInterface";
-import { integrationEnabled } from "./lib/integrationsAvailable";
 import { startPopulation } from "./populateActions";
 import { countryOf } from "./lib/research/companyBasics";
 import { proposalQuickEnrich } from "./lib/tam/challengeIcp";
@@ -17,6 +16,7 @@ import { icpGeosToIso } from "../modules/kernel/icpGeography";
 import type { ChallengeContext } from "../modules/kernel/icpChallenge";
 import type { Icp } from "../engine/src/icp.ts";
 import type { Doc, Id } from "./_generated/dataModel";
+import { tregSet } from "./lib/providers/key";
 
 /**
  * Challenge my ICP: the run row and its reads/writes. The work (LLM proposals,
@@ -99,7 +99,7 @@ export const accept = mutation({
     if (!run || !p) throw new ConvexError("Unknown market");
     if (p.state !== "open") throw new ConvexError(p.state === "accepted" ? "Already accepted." : "This market was dismissed.");
     const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
-    const search = integrationEnabled("treg");
+    const search = await tregSet(ctx, user.orgId);
     if (search && !session) throw new ConvexError("Set up your market first: there is no researched workspace to populate from.");
     await ctx.db.patch(run._id, { proposals: setState(run, args.index, { state: "accepted" }), updatedAt: Date.now() });
     if (search && session) {

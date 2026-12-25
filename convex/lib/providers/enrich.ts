@@ -10,20 +10,21 @@ import type { TregResult } from "../treg";
 import { splitFullName } from "../emailFinder";
 import { ROW_LIMIT, type EmploymentPage } from "../employment";
 import { meter } from "./meter";
-import { tregFor, tregKey } from "./treg";
+import { tregSet } from "./key";
+import { tregFor } from "./treg";
 
 export const EMPLOYMENT_PAGE_MAX_USD = 0.019;
 
 /** What one lookup found (null: nothing that counts), what treg charged for it, and its receipt. */
 export type Enriched<T> = { found: T | null; costMicro: number | null; call: Id<"providerCalls"> };
 
-/** Whether this deployment has a key for research enrichment (person and company profiles, job change checks). */
-export const enrichmentReady = () => Boolean(tregKey("person.enrich"));
+/** Whether `orgId` has a key for research enrichment (person and company profiles, job change checks). */
+export const enrichmentReady = (ctx: ActionCtx, orgId: string) => tregSet(ctx, orgId);
 
 async function lookUp<T>(ctx: ActionCtx, a: {
   orgId: string; capability: "person.enrich" | "company.enrich"; feature: string; endpoint: string; body: unknown; maxCostUsd: number; timeoutMs: number;
 }, read: (res: TregResult) => T | null): Promise<Enriched<T>> {
-  const res = await tregFor(a.capability, {
+  const res = await tregFor(ctx, a.capability, {
     endpoint: a.endpoint, body: a.body, maxCostUsd: a.maxCostUsd, baseUrl: process.env.TREG_BASE_URL, timeoutMs: a.timeoutMs, meta: { customer: a.orgId, feature: a.feature },
   });
   const found = read(res);
@@ -57,9 +58,9 @@ const employmentOptions = (orgId: string) => ({
   baseUrl: process.env.TREG_BASE_URL, timeoutMs: 10_000, meta: { customer: orgId, feature: "nightly_people" },
 });
 
-export async function employmentCount(orgId: string, people: Doc<"employmentChecks">[], past: boolean) {
+export async function employmentCount(ctx: ActionCtx, orgId: string, people: Doc<"employmentChecks">[], past: boolean) {
   const query = employmentQuery(people, past);
-  const count = await tregFor("people.search", { ...employmentOptions(orgId), endpoint: "icypeas.people.search.count", body: { query }, free: true });
+  const count = await tregFor(ctx, "people.search", { ...employmentOptions(orgId), endpoint: "icypeas.people.search.count", body: { query }, free: true });
   const result = count.body as { success?: boolean; total?: number } | null;
   const total = result?.total;
   if (count.status !== 200 || result?.success !== true || total === undefined || !Number.isSafeInteger(total) || total < 0) {
@@ -71,7 +72,7 @@ export async function employmentCount(orgId: string, people: Doc<"employmentChec
 export async function employmentPage(ctx: ActionCtx, orgId: string, people: Doc<"employmentChecks">[], past: boolean) {
   const first = people[0];
   const endpoint = "icypeas.people.search";
-  const res = await tregFor("people.search", {
+  const res = await tregFor(ctx, "people.search", {
     ...employmentOptions(orgId), endpoint, body: { query: employmentQuery(people, past), pagination: { size: ROW_LIMIT } }, maxCostUsd: EMPLOYMENT_PAGE_MAX_USD,
     idempotencyKey: `employment:${first._id}:${first.at}:${people.length > 1 ? "shared" : past ? "past" : "current"}`,
   });

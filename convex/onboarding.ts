@@ -13,6 +13,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable";
 import { activeRoleIn } from "./lib/membership";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { accessFor } from "./permissions";
+import { maySaveKey, tregSet } from "./lib/providers/key";
 
 export const STEP_IDS = ["add_records", "link_mailbox", "connect_chatgpt", "review_icp", "triage_tam", "send_email", "watch_signals", "research_accounts", "connect_agent", "connect_crm", "invite_team"] as const;
 type StepId = typeof STEP_IDS[number];
@@ -91,6 +92,7 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
   const strategy = can(user, "strategy.edit");
   const connected = await chatgptConnected(ctx, user._id);
   const chatgpt = strategy && connected;
+  const searchable = await tregSet(ctx, user.orgId);
   const paired = process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
   const allowed: Record<StepId, boolean> = {
     add_records: manual || csv,
@@ -101,14 +103,15 @@ async function availableSteps(ctx: QueryCtx, user: Member, org: Doc<"organizatio
     review_icp: strategy,
     triage_tam: account.read && account.edit && (!account.fields.status || !account.fields.ownerId),
     send_email: account.read && permissionOf(access, "contact").read && permissionOf(access, "contact").fields.email !== "hidden",
-    watch_signals: strategy && can(user, "automations.manage") && (chatgpt || integrationEnabled("treg")),
+    watch_signals: strategy && can(user, "automations.manage") && (chatgpt || searchable),
     research_accounts: strategy && account.read && (chatgpt || (integrationEnabled("openrouter") && await spendableMicro(ctx, org) >= RECORD_MICRO)),
     connect_agent: Boolean(process.env.CANON_SERVICE_JWT_ISSUER && process.env.CANON_SERVICE_JWKS) &&
       (paired ? can(user, "tokens.manage") : process.env.MCP_REMOTE_ENABLED === "true"),
     connect_crm: can(user, "integrations.manage") && Boolean(process.env.TOKEN_ENCRYPTION_KEY?.trim()),
     invite_team: can(user, "members.manage") && invitesEnabled(),
   };
-  return { allowed, manual, csv, connected, search: csv && integrationEnabled("treg") };
+  // Where search is off and this person can turn it on, finding buyers starts with doing that (addRecords.context).
+  return { allowed, manual, csv, connected, search: csv && (searchable || maySaveKey(user)), turnOn: !searchable };
 }
 
 function stepMark(ctx: QueryCtx, orgId: Id<"organizations">, stepId: StepId) {
@@ -161,14 +164,14 @@ export const getSteps = query({
       if (session?.signupAddedRecords || (session?.importedAccounts ?? 0) > 0) flags.add("add_records");
     }
     // Where the workspace can search for companies, finding ones that fit is the first step, and it starts from who they sell to.
-    let find: { icp: string | null } | null = null;
+    let find: { icp: string | null; turnOn: boolean } | null = null;
     if (ids.has("connect_agent") && !flags.has("connect_agent") && await hasAgentConnection(ctx, user)) flags.add("connect_agent");
     if (ids.has("review_icp") || ids.has("watch_signals") || (ids.has("add_records") && manual)) {
       try {
         const icps = await readIcps(ctx, orgId);
         if (icps.length) flags.add("review_icp");
         const active = icps.find((icp) => icp.active);
-        if (ids.has("add_records") && available.search && (active || (available.allowed.review_icp && !icps.length))) find = { icp: active?.key ?? null };
+        if (ids.has("add_records") && available.search && (active || (available.allowed.review_icp && !icps.length))) find = { icp: active?.key ?? null, turnOn: available.turnOn };
       } catch (error) {
         if (!(error instanceof ConvexError)) throw error;
         ids.delete("review_icp");

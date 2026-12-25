@@ -17,6 +17,7 @@ import { startPopulation } from "./populateActions";
 import { rescoreOrg } from "./icps";
 import { icpToQuickEnrich } from "./lib/quickenrich";
 import type { AccountInput } from "./lib/recordContract";
+import { searchOff, tregSet } from "./lib/providers/key";
 
 async function prepare(ctx: ActionCtx, session: Doc<"researchSessions">) {
   const client = clientFor(ctx);
@@ -109,12 +110,12 @@ export const importSession = internalAction({
     // Population: one job per session, after claim only.
     const reserved = await ctx.runMutation(internal.researchSessions.reserveContactSample, { sessionId: args.sessionId });
     if (!reserved) return null;
-    if (!process.env.TREG_TOKEN || !session.icp) {
+    if (!session.icp || !(await tregSet(ctx, ws))) {
       await ctx.runMutation(internal.researchSessions.recordContactSample, {
         sessionId: args.sessionId,
         contactsSampled: 0,
         contactsNote: session.icp
-          ? "CRM population skipped: TREG_TOKEN is not configured on this deployment."
+          ? `CRM population skipped. ${searchOff()}`
           : "CRM population skipped: the session has no ICP.",
       });
       return null;

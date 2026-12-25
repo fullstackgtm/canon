@@ -74,7 +74,7 @@ test("provider registry history fallback meters both responses and uses stable i
   const { loadConvex } = await import("./convexHandlers.ts");
   const endpoints: string[] = [], keys: string[] = [], receipts: unknown[] = [];
   const loaded = loadConvex(["lib/providers/networkHistory.ts"], {
-    "lib/providers/treg.ts": real => ({ ...real, tregFor: async (capability: string, opts: { endpoint: string; idempotencyKey: string; onResponse: (r: unknown) => Promise<void> }) => {
+    "lib/providers/treg.ts": real => ({ ...real, tregFor: async (_ctx: unknown, capability: string, opts: { endpoint: string; idempotencyKey: string; onResponse: (r: unknown) => Promise<void> }) => {
       assert.equal(capability, "person.enrich"); endpoints.push(opts.endpoint); keys.push(opts.idempotencyKey);
       await opts.onResponse({ status: 200, callId: `call${keys.length}`, costMicro: 1000 });
       return { status: 200, body: keys.length === 1 ? {} : { experiences: [{ name: "A", company: { companyId: "1" }, jobTitle: "CEO", timePeriod: { startDate: { year: 2020 } } }] } };
@@ -110,7 +110,7 @@ test("company enrichment meters both providers and caches only two successful em
   const env = { CANONCRM_LOCAL_STACK: "true", CI: "false" };
   const loaded = loadConvex(["lib/providers/networkCompany.ts"], {
     "lib/treg.ts": real => ({ ...real, paidCallsAllowed: () => true }),
-    "lib/providers/treg.ts": real => ({ ...real, tregFor: async (capability: string, opts: typeof requests[number] & { onResponse: (r: unknown) => Promise<void> }) => {
+    "lib/providers/treg.ts": real => ({ ...real, tregFor: async (_ctx: unknown, capability: string, opts: typeof requests[number] & { onResponse: (r: unknown) => Promise<void> }) => {
       assert.equal(capability, "company.enrich");
       requests.push(opts);
       const response = responses.shift()!;

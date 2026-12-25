@@ -1393,6 +1393,7 @@ export default defineSchema({
       v.literal("slack"),
       v.literal("explee"),
       v.literal("deepline"),
+      v.literal("treg"),
     ),
     accessToken: sealedV,
     refreshToken: sealedV,
@@ -6813,6 +6814,7 @@ export default defineSchema({
   // Free-provider pauses shared by every population job: treg's free
   // allowances are per vendor account, not per workspace, so a capacity
   // refusal or rate limit pauses that provider for everyone until it resets.
+  // A key saved in the app is its own account, so it has its own rows (lib/providers/key.ts pacedAs).
   providerPacing: defineTable({
     freeBlocked: v.optional(v.boolean()),
     fillHealth: v.optional(v.object({

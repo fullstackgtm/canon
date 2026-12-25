@@ -11,7 +11,8 @@ import { resolveClaudeLlm, resolveLlm } from "./lib/llmResolver";
 import { fetchPage } from "./researchAgentActions";
 import { icpToLeadsforge, type LeadsforgeFilters } from "./lib/leadsforge";
 import type { QuickEnrichQuery } from "./lib/quickenrich";
-import { peoplePage, tregKey } from "./lib/providers/treg";
+import { pacedAs, tregSet } from "./lib/providers/key";
+import { peoplePage } from "./lib/providers/treg";
 import { icpGeosToCountries } from "./lib/researchPipeline";
 import { TregRefusal } from "./lib/treg";
 import { challengeIcp, proposalQuickEnrich } from "./lib/tam/challengeIcp";
@@ -104,10 +105,10 @@ async function estimateSizes(
   orgId: string,
   queries: QuickEnrichQuery[],
 ): Promise<Array<{ accounts: number; capped: boolean } | undefined>> {
-  const ready = tregKey("people.search");
+  const ready = await tregSet(ctx, orgId);
   const out: Array<{ accounts: number; capped: boolean } | undefined> = queries.map(() => undefined);
   if (!ready) return out;
-  const pacing = await ctx.runQuery(internal.populateActions.getPacing, { provider: "quickenrich" });
+  const pacing = await ctx.runQuery(internal.populateActions.getPacing, { provider: await pacedAs(ctx, orgId, "quickenrich") });
   if (pacing && pacing.pausedUntil > Date.now()) return out;
   for (let i = 0; i < queries.length; i++) {
     try {

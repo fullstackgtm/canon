@@ -142,6 +142,17 @@ general threads in tab memory. Canon saves drafts and proposals in Convex.
 unrestricted read access to the deal. Owners can share chats read-only
 with members who still have that access.
 
+### Search for companies and buyers
+
+Search is off until an admin [saves a treg key](selfhost-integrations.md#turn-on-search-for-companies-and-buyers)
+or the install sets `TREG_TOKEN`. Then Convex calls
+`treg.to`. A search sends its filters, such as industries, company sizes,
+countries, job titles, and the names or websites of companies you search at.
+Each call carries your workspace's internal ID and the feature that made it.
+treg passes the search to its data providers. Some background jobs also search
+once a key is set. Canon encrypts a saved key in Convex and leaves it out of
+workspace exports.
+
 ### Other integrations
 
 [Workspace connections](../src/app/dashboard/integrations/catalog.ts) can

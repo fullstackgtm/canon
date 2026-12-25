@@ -38,6 +38,7 @@ import { atLeastVersion } from "./lib/recordClient";
 import { leadsToPeople, splitFilters, type LeadsforgeFilters } from "./lib/leadsforge";
 import { QE_PAGE, QE_SPLIT_ABOVE, splitQuickEnrich, type QuickEnrichQuery } from "./lib/quickenrich";
 import { IDENTIFY_BATCH } from "./lib/crustdata";
+import { pacedAs } from "./lib/providers/key";
 import { blockFree, CallBlocked, checkCall, mayCall, withRetry, callState, companyName, identifyNames, leadsPage, peoplePage, tregFor, tregKey } from "./lib/providers/treg";
 import { cacheAnswer, type CachedName } from "./lib/nameCache";
 import { batchKey, nameFromDomain, normDomain, peopleToRecords, type Person } from "./lib/peopleSources";
@@ -54,6 +55,7 @@ import { holdCredits, settleHold } from "./credits";
 import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { addStagedBatch, dropUnbilled, keepBilled, preparePaidPage, unbilledRows, unstagedContacts, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
 import { MAX_JOB_MS, MAX_RUNNING, canProgress, runningFills, cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill, staleForNotice } from "./lib/fillRecovery";
+import { searchOff, tregSet } from "./lib/providers/key";
 
 export type PopulateTask =
   | { kind: "people"; source: "leadsforge"; query: LeadsforgeFilters }
@@ -149,16 +151,17 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
     const task = args.task as PopulateTask;
     if (task.kind !== "people" && task.kind !== "accounts") return null; // a task kind this version no longer runs
     const { provider } = providerOf(task);
-    const [session, job, pacing, staged] = await Promise.all([
+    const [session, job, staged] = await Promise.all([
       args.sessionId ? ctx.runQuery(internal.researchSessions.getInternal, { sessionId: args.sessionId }) : null,
       ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId }),
-      task.kind === "people" ? ctx.runQuery(internal.populateActions.getPacing, { provider }) : null,
       ctx.runQuery(internal.staging.runFor, { jobId: args.jobId }),
     ]);
     if (!job || job.status !== "processing" || !sameAttempt(job, args)) return null;
-    const token = tregKey("people.search");
     // The job belongs to the workspace it fills (for a signup population, the org that claimed the session).
     const ws = job.orgId;
+    const paced = await pacedAs(ctx, ws, provider);
+    const pacing = task.kind === "people" ? await ctx.runQuery(internal.populateActions.getPacing, { provider: paced }) : null;
+    const token = await tregKey(ctx, ws, "people.search");
     const base = { jobId: args.jobId, sessionId: args.sessionId, taskId: args.taskId, fillAttempt: args.fillAttempt, task, people: 0, children: [] as PopulateTask[] };
     if (job.counters?.stopped) {
       await recordAndMaybeFinish(ctx, base);
@@ -266,7 +269,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         try {
           await checkCall(ctx, args);
           searching = true;
-          const res = await tregFor("people.search", {
+          const res = await tregFor(ctx, "people.search", {
             endpoint: paid.endpoint, idempotencyKey: key, body: paid.body(task.market, task.persona, paid.pageSize, task.cursor),
             meta: { customer: ws, feature: "paid_run" }, maxCostUsd, baseUrl,
           });
@@ -297,7 +300,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
           const reason = searching || error instanceof TregRefusal ? searchFailure(error) : "processing";
           const temporary = error instanceof TregRefusal && error.temporary && !error.noFreeAllowance;
           const until = temporary ? await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-            provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason,
+            provider: paced, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason,
           })) : undefined;
           await withRetry(() => ctx.runMutation(internal.populateActions.recoverPage, {
             ...page, reason, until, fatal: !temporary && (error instanceof TregRefusal || reason === "refused_401"),
@@ -332,7 +335,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         else if (page.next) children.push({ ...task, cursor: page.next, ...(pages ? { left: Math.max(1, pages - 1) } : {}) });
         // Stop before QuickEnrich's request quota runs dry rather than at it.
         if (page.rateRemaining !== null && page.rateRemaining < QE_QUOTA_FLOOR) {
-          await withRetry(() => ctx.runMutation(internal.populateActions.pause, { provider, reason: "quota_low" }));
+          await withRetry(() => ctx.runMutation(internal.populateActions.pause, { provider: paced, reason: "quota_low" }));
         }
       }
       // Start the next pages before writing this one, so our writes don't pace the provider's cursor chain.
@@ -375,7 +378,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         queuedNames ||= routed.queued;
         namesQueued += routed.added;
       }
-      if (pacing?.strikes) await withRetry(() => ctx.runMutation(internal.populateActions.clearPacing, { provider }));
+      if (pacing?.strikes) await withRetry(() => ctx.runMutation(internal.populateActions.clearPacing, { provider: paced }));
       console.log(`populate ${describe(task)}: ${people.length} people, ${children.length} next${queuedNames ? ", names queued" : ""}, ${Date.now() - started}ms`);
       await recordAndMaybeFinish(ctx, { ...base, searched, accounts: acceptedAccounts, people: staged ? people.length : acceptedContacts, ...(rejected ? { error: "processing" } : {}), children: spawned ? [] : children, startNames: queuedNames, namesQueued });
     } catch (error) {
@@ -389,7 +392,7 @@ async function taskBody(ctx: ActionCtx, args: TaskArgs): Promise<null> {
         // With no free allowance left the pause still spaces out later probes, but this search is skipped.
         const free = error.noFreeAllowance;
         const until = await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-          provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: free ? NO_FREE_ALLOWANCE : error.brief ? "rate_limited" : message,
+          provider: paced, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: free ? NO_FREE_ALLOWANCE : error.brief ? "rate_limited" : message,
         }));
         if (free) {
           console.warn(`populate ${describe(task)}: ${provider} has no free allowance left, skipped`);
@@ -553,7 +556,7 @@ export const settlePage = internalMutation({
       named: accounts.filter(acc => !acc.nameGuessed).map(({ domain, name }) => ({ domain, name })),
     });
     if (names.overwrite.length) await ctx.runMutation(internal.staging.renameAccounts, { jobId, fillAttempt, names: names.overwrite });
-    await ctx.runMutation(internal.populateActions.clearPacing, { provider: source });
+    await ctx.runMutation(internal.populateActions.clearPacing, { provider: await pacedAs(ctx, hold.orgId, source) });
     await completePaidTask(ctx, a, { searched: true, people: a.contacts.length, children: a.children, startNames: names.queued > 0, namesQueued: names.added });
     await ctx.scheduler.runAfter(0, internal.credits.meterRun, { spender: { jobId }, provider: source });
     return null;
@@ -835,8 +838,8 @@ const NAMES_MAX_CRASHES = 5;
 
 async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessions">; jobId: Id<"backgroundJobs">; crashes?: number; workerId?: string; fillAttempt?: number }) {
   {
-    const token = tregKey("company.enrich");
     const ws = (await ctx.runQuery(internal.populateActions.getJob, { jobId: args.jobId }))?.orgId as string | undefined;
+    const token = ws && await tregKey(ctx, ws, "company.enrich");
     let resolved = 0;
     const done = (abandon = false) =>
       recordAndMaybeFinish(ctx, { jobId: args.jobId, sessionId: args.sessionId, taskId: args.workerId, fillAttempt: args.fillAttempt, people: 0, names: resolved, children: [], namesDone: true, ...(abandon ? { namesAbandon: true } : {}) });
@@ -844,6 +847,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
     const next = { sessionId: args.sessionId, jobId: args.jobId, workerId: args.workerId, fillAttempt: args.fillAttempt };
     // Without a token or workspace no later run can do better: abandon the queue.
     if (!ws || !token) return void (await done(true));
+    const paced = { [NAMES_PROVIDER]: await pacedAs(ctx, ws, NAMES_PROVIDER), companyenrich: await pacedAs(ctx, ws, "companyenrich") };
     const meta = { customer: ws, feature: "populate_names" };
     const baseUrl = process.env.TREG_BASE_URL;
     const started = Date.now();
@@ -881,7 +885,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         await ctx.scheduler.runAfter(RECORD_WAIT_MS, internal.populateActions.runNames, next);
         return;
       }
-      [crust, ce] = await Promise.all([getPacingFor(NAMES_PROVIDER), getPacingFor("companyenrich")]);
+      [crust, ce] = await Promise.all([getPacingFor(paced[NAMES_PROVIDER]), getPacingFor(paced.companyenrich)]);
       const now = Date.now();
       if (crust?.freeBlocked || ce?.freeBlocked) return void (await done(true));
       const crustOpen = !crust || crust.pausedUntil <= now;
@@ -929,7 +933,7 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
       const missedBy = new Map<string, string>(); // row id -> the resolver that just missed it
       const settled = batch.filter((b) => cachedSet.has(b.domain)).map((b) => b.id);
       type Got = { names: Array<{ domain: string; name: string; linkedinUrl?: string }>; processed: typeof batch };
-      const attempt = async (provider: string, items: typeof batch, run: () => Promise<Got>) => {
+      const attempt = async (provider: keyof typeof paced, items: typeof batch, run: () => Promise<Got>) => {
         if (!items.length) return;
         try {
           const got = await run();
@@ -944,13 +948,13 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         } catch (error) {
           if (error instanceof TregRefusal && error.temporary) {
             await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-              provider, retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: searchFailure(error),
+              provider: paced[provider], retryAt: error.retryAt ?? undefined, rateLimited: error.brief, reason: searchFailure(error),
             }));
             return; // these domains stay queued for the next pass
           }
           // Names are optional, including on a paid fill.
           if (error instanceof TregRefusal) {
-            if (error.code === "not_free") await blockFree(ctx, provider);
+            if (error.code === "not_free") await blockFree(ctx, paced[provider]);
             abandon = true;
             return;
           }
@@ -983,11 +987,11 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
       await Promise.all([
         attempt(NAMES_PROVIDER, toCrust, async () => {
           await sleepUntil(crustSlot);
-          if (await mayCall(ctx, args, NAMES_PROVIDER) !== "ok") {
+          if (await mayCall(ctx, args, paced[NAMES_PROVIDER]) !== "ok") {
             abandon = true;
             return { names: [], processed: [] };
           }
-          const m = await identifyNames({ domains: toCrust.map((b) => b.domain), meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
+          const m = await identifyNames(ctx, { domains: toCrust.map((b) => b.domain), meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
           return { names: [...m].map(([domain, c]) => ({ domain, ...c })), processed: toCrust };
         }),
         attempt("companyenrich", toCe, async () => {
@@ -997,13 +1001,13 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
             // Past the budget the rest stay queued for the next run.
             if (ceSlot + i * ceInterval > hardStop || Date.now() > hardStop) break;
             await sleepUntil(ceSlot + i * ceInterval);
-            if (await mayCall(ctx, args, "companyenrich") !== "ok") {
+            if (await mayCall(ctx, args, paced.companyenrich) !== "ok") {
               abandon = true;
               break;
             }
             let name: string | null;
             try {
-              name = await companyName({ domain: toCe[i].domain, meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
+              name = await companyName(ctx, { domain: toCe[i].domain, meta, baseUrl, timeoutMs: NAME_CALL_TIMEOUT_MS });
             } catch (error) {
               // A refusal ends this resolver's pass, keeping what it already found.
               if (error instanceof TregRefusal) {
@@ -1024,10 +1028,10 @@ async function nameWorker(ctx: ActionCtx, args: { sessionId?: Id<"researchSessio
         }),
       ]);
       const stop = ceStop as TregRefusal | null;
-      if (stop?.code === "not_free") await blockFree(ctx, "companyenrich");
+      if (stop?.code === "not_free") await blockFree(ctx, paced.companyenrich);
       if (stop?.temporary) {
         await withRetry(() => ctx.runMutation(internal.populateActions.pause, {
-          provider: "companyenrich", retryAt: stop.retryAt ?? undefined, rateLimited: stop.brief, reason: searchFailure(stop),
+          provider: paced.companyenrich, retryAt: stop.retryAt ?? undefined, rateLimited: stop.brief, reason: searchFailure(stop),
         }));
       } else if (stop) abandon = true;
       if (found.length) await writeNames(ctx, ws, args.jobId, found, args.fillAttempt ?? 0);
@@ -1649,7 +1653,7 @@ export async function startFreePopulation(ctx: MutationCtx, input: { query: stri
   if (await agentClientOf(ctx)) throw new ConvexError("Only a person can start this staged population.");
   const query = freePopulationQuery(input.query);
   const fake = fakeModel();
-  if (!fake && !process.env.TREG_TOKEN) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
+  if (!fake && !(await tregSet(ctx, user.orgId))) throw new ConvexError(searchOff());
   if (await runningFills(ctx, user.orgId, true) >= MAX_RUNNING) throw new ConvexError("Three fills are already running. Wait for one to finish.");
   const session = await ctx.db.query("researchSessions").withIndex("by_claimedByOrgId", (q) => q.eq("claimedByOrgId", user.orgId)).order("desc").first();
   if (!session) throw new ConvexError("This free population needs a claimed signup research session.");
@@ -1701,7 +1705,7 @@ export const restartFill = internalMutation({
     }
     const fake = plan.roots.every(root => root.source === "quickenrich" && root.transport === "fake");
     if (!canProgress(job, now) || job.counters?.cap_micro !== undefined || job.counters?.notFree || job.counters?.stoppedByUser ||
-        !freeRoots(plan.roots) || !(fake ? fakeModel() : tregKey("people.search")) ||
+        !freeRoots(plan.roots) || !(fake ? fakeModel() : await tregSet(ctx, job.orgId)) ||
         (memberId && (!member || !can(member, plan.strategy ? "strategy.edit" : "imports.run"))) ||
         (plan.ruleId && (!rule || rule.orgId !== job.orgId || rule.status !== "active" || (rule.actsAs ?? rule.createdBy) !== plan.actsAs)) ||
         (plan.icpKey && !(await readIcps(ctx, job.orgId)).some(i => i.key === plan.icpKey && i.active)) ||

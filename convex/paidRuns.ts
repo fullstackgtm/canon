@@ -7,10 +7,10 @@ import { startPopulation } from "./populateActions";
 import { marketIsNarrow } from "./lib/addRecords";
 import { agentClientOf, requireCap } from "./lib";
 import { can, refusal } from "./lib/capabilities";
-import { integrationEnabled } from "./lib/integrationsAvailable";
 import { PAID_PROVIDERS, paidProvider } from "./lib/paidProviders";
 import { MICRO, minCapCredits, creditsPerRecord } from "./lib/creditPacks";
 import { paidCallsAllowed } from "./lib/treg";
+import { tregSet } from "./lib/providers/key";
 
 const personaValidator = v.object({ levels: v.array(v.string()), departments: v.array(v.string()), titles: v.array(v.string()), countries: v.optional(v.array(v.string())) });
 const marketValidator = v.object({ industries: v.array(v.string()), employeeBands: v.array(v.string()), countries: v.array(v.string()) });
@@ -21,7 +21,7 @@ export const sources = query({
   handler: async (ctx) => {
     const user = await requireCap(ctx, "imports.run");
     if (!can(user, "integrations.manage")) throw new ConvexError(refusal("integrations.manage"));
-    if (!integrationEnabled("treg") || !paidCallsAllowed()) throw new ConvexError("Paid sources are unavailable on this deployment.");
+    if (!(await tregSet(ctx, user.orgId)) || !paidCallsAllowed()) throw new ConvexError("Paid sources are unavailable on this deployment.");
     const recent = await ctx.db.query("providerTests").withIndex("by_orgId_and_startedAt", q => q.eq("orgId", user.orgId)).order("desc").take(12);
     return PAID_PROVIDERS.flatMap(p => {
       const test = recent.find(t => t.provider === p.id);

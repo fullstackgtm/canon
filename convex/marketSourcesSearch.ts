@@ -11,6 +11,7 @@ import { serpRows } from "./lib/research/webSearch";
 import { searchMarketSources, SEARCH_REFUSAL, eligibleSource } from "./lib/tam/marketSources";
 import { SOURCE_KINDS } from "./lib/tam/sourceCatalog";
 import { INDUSTRIES } from "../modules/kernel/industries.ts";
+import { searchOff, tregToken } from "./lib/providers/key";
 
 export const GOOGLE_MAX_USD = 0.001;
 
@@ -29,9 +30,9 @@ export const run = internalAction({
       await ctx.runMutation(internal.marketSources.finish, { runId, status: "refused", reason: SEARCH_REFUSAL });
       return;
     }
-    const token = process.env.TREG_TOKEN, apiKey = process.env.OPENROUTER_API_KEY;
+    const token = await tregToken(ctx, run.orgId), apiKey = process.env.OPENROUTER_API_KEY;
     if (!token || !apiKey) {
-      await ctx.runMutation(internal.marketSources.finish, { runId, status: "failed", reason: "Directory search needs TREG_TOKEN and OPENROUTER_API_KEY configured on this deployment." });
+      await ctx.runMutation(internal.marketSources.finish, { runId, status: "failed", reason: token ? "Directory search needs an AI model, and this Canon has none set up." : searchOff() });
       return;
     }
     const deadline = Date.now() + 7 * 60_000;

@@ -39,7 +39,7 @@ export async function fetchNetworkCompany(
   for (const source of ["blitz", "fetchin"] as const) {
     const endpoint = source === "blitz" ? "blitzapi.companies.enrich" : "fetchinio.linkedin.company.profile";
     try {
-      const response = await tregFor("company.enrich", {
+      const response = await tregFor(ctx, "company.enrich", {
         endpoint,
         ...(source === "blitz" ? { body: { company_linkedin_url: url } } : { query: { companyUrlOrUrn: url } }),
         meta: { customer: orgId, feature: "warm_paths" },

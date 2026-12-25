@@ -21,6 +21,7 @@ import { notCsv } from "@/components/records/csv-import";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { DialogClose } from "@/components/ui/dialog";
 import { viewerToast } from "@/lib/viewer-toast";
+import { TurnOnSearch, WithoutKey } from "../turn-on-search";
 import { CompanyEntry, type Buyers } from "./companies";
 import { PeopleEntry } from "./people";
 import { buyersPhrase, count, countryNames, oneOf, plural } from "./phrases";
@@ -137,7 +138,11 @@ export function AddBox({ text, onSearch, onDone, ...rest }: Omit<AddProps, "impo
           <div className={pad}>
             {importable && <p className={`${quiet} mb-3`}>Leaving another CRM? <DialogClose asChild><Link href="/dashboard/integrations/move" className={textLink}>Bring in the files it exports</Link></DialogClose></p>}
             {ctx.canChoose && ctx.configured ? <Searches object={object} ctx={ctx} onSearch={onSearch} />
-              : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.canRun && <p className={quiet} role="status">Data search is off, so Canon can&apos;t find new records for you (it needs TREG_TOKEN). Type or paste them above{importable ? ", or choose a CSV" : ""}.</p>}
+              : ctx.configured ? <p className={quiet}>{WHO_CAN_SEARCH}</p> : ctx.mayTurnOn ? <TurnOnSearch />
+              : <>
+                <p className={quiet} role="status">Search is off here, so Canon can&apos;t find new records for you. Type or paste them above{importable ? ", or choose a CSV" : ""}. An admin can say whether search can be turned on.</p>
+                <WithoutKey />
+              </>}
           </div>
         )}
         {entry.kind === "companies" && <CompanyEntry {...props} entry={entry} buyers={buyers} setBuyers={setBuyers} />}

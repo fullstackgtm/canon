@@ -25,7 +25,8 @@ import {
   type Fill, type GapReason, type HubspotCompany, type Match, type PropertyOption,
 } from "./lib/enrich/freeFill";
 import { IDENTIFY_BATCH } from "./lib/crustdata";
-import { companyDomain, identifyDetails, tregKey } from "./lib/providers/treg";
+import { tregSet } from "./lib/providers/key";
+import { companyDomain, identifyDetails } from "./lib/providers/treg";
 import { TregRefusal } from "./lib/treg";
 import type { SharedCompanyDetail } from "./lib/recordContract";
 import type { IndexLookup } from "./enrichFreeFillRuns";
@@ -164,7 +165,7 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
   }
 
   let complete = !lookup.error;
-  if (!tregKey("company.enrich")) return { matches, gaps, lookup, complete };
+  if (!(await tregSet(ctx, orgId))) return { matches, gaps, lookup, complete };
   const meta = { customer: String(orgId), feature: "free_fill" };
   const deadline = Math.min(until, Date.now() + PROVIDER_BUDGET_MS);
   const timeoutMs = () => Math.max(1000, Math.min(60_000, deadline - Date.now()));
@@ -175,7 +176,7 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
   const crust = new Map<string, SharedCompanyDetail>();
   for (let i = 0; i < missingDomains.length; i += IDENTIFY_BATCH) {
     if (Date.now() >= deadline) { complete = false; break; }
-    const found = await patiently(deadline, () => identifyDetails({ domains: missingDomains.slice(i, i + IDENTIFY_BATCH), meta, timeoutMs: timeoutMs() }));
+    const found = await patiently(deadline, () => identifyDetails(ctx, { domains: missingDomains.slice(i, i + IDENTIFY_BATCH), meta, timeoutMs: timeoutMs() }));
     if (found === undefined) complete = false;
     for (const [d, row] of found ?? []) crust.set(d, row);
   }
@@ -193,7 +194,7 @@ async function resolveMatches(ctx: ActionCtx, orgId: Id<"organizations">, compan
   const resolved = new Map<string, string>();
   await pool(nameless, 5, async (c) => {
     if (Date.now() >= deadline) { complete = false; return; }
-    const d = await patiently(deadline, () => companyDomain({ name: c.properties.name!, meta, timeoutMs: timeoutMs() }));
+    const d = await patiently(deadline, () => companyDomain(ctx, { name: c.properties.name!, meta, timeoutMs: timeoutMs() }));
     if (d === undefined) complete = false;
     else if (d) resolved.set(c.id, d);
   });

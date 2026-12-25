@@ -11,7 +11,7 @@ import { deriveWebsiteIcp, websiteText, websiteSources, DEFAULT_ICP_DERIVATION_M
 import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { createMemoryRecordStore, recordClient } from "./lib/recordClient";
 import { icpGeosToCountries, ResearchFailure, runResearchPipeline, type ResearchStatus } from "./lib/researchPipeline";
-import { peopleTam, tregKey } from "./lib/providers/treg";
+import { peopleTam } from "./lib/providers/treg";
 import { jevAsk } from "./lib/segments/jev";
 import { paidCallsAllowed } from "./lib/treg";
 import { marketSegments } from "./lib/segments/marketSegments";
@@ -20,6 +20,7 @@ import { discoverBrand, siteName } from "./lib/onboardingBrand";
 import { researchTeamShape } from "./lib/teamShape";
 import { forcedToolCall } from "../engine/src/llm";
 import { briefPages, briefPageValidator, type BriefSource, briefPrompt, briefToolSchema, buyerTargets, exampleAccounts, verifyBrief } from "./lib/onboardingBrief";
+import { installTregKey } from "./lib/providers/key";
 
 /** Same fetch as icpDerive's default. */
 const directFetch = (url: string) =>
@@ -57,7 +58,7 @@ export function memoFetcher(ctx: ActionCtx, ledgerOrgId: string, feature: string
 
 /**
  * Anonymous research pipeline: deriveWebsiteIcp -> QuickEnrich TAM search
- * through treg.to (free; the PDL shared index when TREG_TOKEN is unset) ->
+ * through treg.to (free; the PDL shared index without a key) ->
  * score -> segments. When no ICP can be derived (no OPENROUTER_API_KEY, an
  * unreadable site, unverifiable quotes) the session fails with the reason and
  * the failure is logged to researchFailures. Contacts are not shown before sign-up.
@@ -69,7 +70,7 @@ export const run = internalAction({
     if (!session || session.status === "ready" || session.status === "failed") return null;
     const apiKey = process.env.OPENROUTER_API_KEY?.trim();
     const jevKey = process.env.JEV_API_KEY?.trim();
-    const tregToken = tregKey("people.search");
+    const tregToken = installTregKey();
     const selfHost = isSelfHost();
     const fetchPage = memoFetcher(ctx, `research:${args.sessionId}`, "onboarding_research");
     // Shared PDL search needs no workspace store; the fake reads the fixture.

@@ -11,6 +11,7 @@ import { RECEIVER_TIMEOUT_MS, allowLoopbackWebhooks, destinationProblem, type We
 import { websiteText, websiteMeta } from "../modules/kernel/websiteSources.ts";
 import { marketSampleRequest } from "../modules/kernel/freePopulation.ts";
 import { freePopulationQuery } from "./lib/modules/freePopulation";
+import { pacedAs } from "./lib/providers/key";
 import { peoplePage, tregKey } from "./lib/providers/treg";
 import { icpGeosToCountries } from "../modules/kernel/icpGeography";
 import { TregRefusal } from "./lib/treg";
@@ -124,8 +125,8 @@ export const sample = internalAction({
   args: { queries: v.array(v.string()), orgId: v.id("organizations"), userId: v.id("users"), module: v.string() },
   handler: async (ctx: ActionCtx, a): Promise<Array<Record<string, unknown>>> => {
     const fake = fakeModel();
-    const token = fake ? "explicit-fake-transport" : tregKey("people.search") ?? undefined;
-    const pacing = fake || !token ? null : await ctx.runQuery(internal.populateActions.getPacing, { provider: "quickenrich" });
+    const token = fake ? "explicit-fake-transport" : await tregKey(ctx, a.orgId, "people.search") ?? undefined;
+    const pacing = fake || !token ? null : await ctx.runQuery(internal.populateActions.getPacing, { provider: await pacedAs(ctx, a.orgId, "quickenrich") });
     const sizes = await sampleMarkets(a.queries, { token, paused: !!pacing && pacing.pausedUntil > Date.now(), page: async (query) => {
       if (fake) return { people: [], next: null, total: 0, rateRemaining: null };
       return peoplePage(ctx, { query: freePopulationQuery(query), meta: { customer: a.orgId, feature: "module_market_sample", userId: a.userId }, baseUrl: process.env.TREG_BASE_URL, countryName: (iso) => icpGeosToCountries([iso.toLowerCase()])[0] });

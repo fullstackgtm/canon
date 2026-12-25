@@ -44,6 +44,10 @@ export type StartState = {
   chatgpt: { offered: boolean; connected: boolean };
   /** Canon can look up companies, people and addresses itself here, and their role may start it. */
   marketData: boolean;
+  /** Search is off, and this person may turn it on with a key of their own. */
+  mayTurnOnSearch: boolean;
+  /** Something here can look up a work email. */
+  findsEmails: boolean;
   /** An email or a call of this person's is on record. */
   contacted: boolean;
 };
@@ -69,7 +73,7 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
         : `${s.canSuggest ? `${s.domain ? `canon_icp suggest ${s.suggestion === "failed" ? "{retry:true} tries again: it " : ""}reads ${s.domain}` : "Ask for their company's website: canon_icp suggest {domain} reads it"} and proposes who they sell to. Or ask` : `Ask${s.domain ? ` (or read ${s.domain} first, so they only have to confirm)` : ""}`} which companies they sell to and who buys there. Say it back in one sentence, and when they agree save it with canon_icp create, as one query line.`;
   const findCompanies = s.marketData
     ? "Then canon_tam preview_market with that market and buyer shows a free sample, and start_market finds the companies for their review."
-    : "Canon can't search for companies for them. If you can search the web, find about ten real companies that fit and a buyer at each, show the list with where you found each one, and add the ones they pick with canon_upsert_accounts, then canon_upsert_contacts. Never make up a company, a person or an address. If you can't search, ask them to name a few.";
+    : `Canon can't search for companies for them${s.mayTurnOnSearch ? ` until they paste a key from treg.to, a separate data service, at ${site}/dashboard/settings/providers. What it costs is written there. They paste it themselves: never ask for it` : ""}. If you can search the web, find about ten real companies that fit and a buyer at each, show the list with where you found each one, and add the ones they pick with canon_upsert_accounts, then canon_upsert_contacts. Never make up a company, a person or an address. If you can't search, ask them to name a few.`;
 
   if (!s.companies && !s.people && !s.mayAdd) return { step: "ask_admin", do: "They can see no companies or people yet, and their role can't add any. Ask an admin to add some, or to make them the owner of a few. Then call canon_home start again." };
   if (!s.companies && !s.people) return {
@@ -104,7 +108,7 @@ export function nextStep(s: StartState, site: string, quiet = false): Next {
   if (!reachable) return {
     step: "find_a_person", do: `Nobody in the workspace has an email address or a phone number. Show the companies that fit best (${best}) with why, and ask which to start with. ${
       s.people ? "Find the right person there with canon_list_records on contact and ask for their address." : "Ask who the buyer there is and how to reach them."} ${
-      s.marketData ? "Canon can look for buyers: canon_call findBuyers on the companies they pick is free and holds who it finds for review, so call canon_home start again after it. canon_call findEmail on a person here charges credits when it finds an address: ask before you run it. " : "If you can search the web, look for the buyer there and show where you found them. "}${s.mayAdd ? "Save them with canon_upsert_contacts." : s.mayEditPeople ? "Their role can't add people: save an address on someone already here with canon_records update_rows, and ask an admin to add anyone new." : "Their role can't save people or addresses: ask an admin to add what you find."} Never guess an address.`,
+      s.marketData ? "Canon can look for buyers: canon_call findBuyers on the companies they pick is free and holds who it finds for review, so call canon_home start again after it. " : "If you can search the web, look for the buyer there and show where you found them. "}${s.findsEmails ? "canon_call findEmail on a person here charges credits when it finds an address: ask before you run it. " : ""}${s.mayAdd ? "Save them with canon_upsert_contacts." : s.mayEditPeople ? "Their role can't add people: save an address on someone already here with canon_records update_rows, and ask an admin to add anyone new." : "Their role can't save people or addresses: ask an admin to add what you find."} Never guess an address.`,
   };
   // Only when none is ranked: with some, the best of those are who to start with.
   const missing = Object.entries(s.ranking?.missing ?? {});
@@ -139,7 +143,7 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
   // What their role hides is not theirs to use. Asking for it would be refused, which reads like a failure.
   const people = (name: string, field?: "email" | "phone") => !may("contact")?.read || (field && may("contact")?.fields[field] === "hidden") ? 0
     : count(name, "contact", field ? [{ field, op: "notEmpty" }] : []);
-  const [companies, everyone, withEmail, withPhone, calls, icps, suggested, mailboxes, plan, integrations, offers, adding, fills, steps, emailed, runs, gaps] = await Promise.all([
+  const [companies, everyone, withEmail, withPhone, calls, icps, suggested, mailboxes, plan, integrations, offers, adding, fills, steps, emailed, runs, gaps, providers] = await Promise.all([
     may("account")?.read ? count("companies", "account") : 0, people("people"), people("people with an email", "email"), people("people with a phone", "phone"),
     may("call")?.read ? count("calls", "call", [{ field: "ownerId", op: "eq", value: me._id }]) : 0,
     attempt(failed, "who they sell to", convex.query(api.icps.list, {})), attempt(failed, "the suggested ICP", convex.query(api.icpSuggestions.current, {})),
@@ -148,7 +152,7 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
     attempt(failed, "what their role may add", convex.query(api.addRecords.context, {})),
     attempt(failed, "company searches", convex.query(api.addRecords.recentFills, {})), attempt(failed, "setup steps", convex.query(api.onboarding.getSteps, {})),
     attempt(failed, "emails", convex.query(api.unanswered.everSent, {})), attempt(failed, "CRM syncs", convex.query(api.integrations.listSyncRuns, { limit: 5 })),
-    attempt(failed, "why companies aren't ranked", convex.action(api.icps.rankingGaps, {})),
+    attempt(failed, "why companies aren't ranked", convex.action(api.icps.rankingGaps, {})), attempt(failed, "data providers", convex.query(api.providers.settings, {})),
   ]);
   const active: string[] = integrations?.signals.activeProviders ?? [];
   // A mailbox linked before the install lost its key can't send.
@@ -179,6 +183,8 @@ async function startState(convex: ToolClient): Promise<{ workspace: string | nul
       mailbox: mailboxes && { offered: mailboxes.configured, address: mailbox?.address ?? null },
       chatgpt,
       marketData: adding?.configured === true && adding.canChoose,
+      mayTurnOnSearch: adding?.configured === false && adding.mayTurnOn,
+      findsEmails: providers?.capabilities?.some((c) => c.capability === "email.find" && c.ready) === true,
       contacted: Boolean(emailed) || Boolean(calls),
     },
   };

@@ -16,6 +16,7 @@ import { recordHref } from "@/components/records/record-target";
 import { Switch } from "@/components/ui/switch";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
+import { TurnOnSearch } from "../turn-on-search";
 import type { AddContext, AddProps } from "./box";
 import { useReview } from "./market";
 import { count, countryNames, plural } from "./phrases";
@@ -161,6 +162,7 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
         {given && <CompanyCard name={name} domain={given.domain} known={known} ctx={ctx} noun={noun} />}
         {given && search && <BuyersChoice object={object} ctx={ctx} buyers={buyers} setBuyers={setBuyers} icp={company?.icp} many={false} />}
         {given && object === "contact" && !search && <p className={`mt-4 ${quiet}`}>{noSearch(ctx)}</p>}
+        {given && !search && <TurnOn ctx={ctx} picker={props.picker} />}
       </div>
       {props.picker && company?.id && given && <Foot label={`Select ${name}`} onClick={() => onDone({ id: company.id!, title: name, domain: given.domain })} />}
       {given && (find
@@ -174,7 +176,10 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
 /** Why the people at a company can't be searched for here, and what can be done instead. */
 const noSearch = (ctx: AddContext) => (ctx.configured
   ? "Ask an admin or manager to find people at a company. You can add one person by name, email or LinkedIn URL."
-  : "Data search is off, so Canon can't find people at a company. Needs TREG_TOKEN. You can add one person by name, email or LinkedIn URL.");
+  : "Search is off here, so Canon can't find people at a company. You can add one person by name, email or LinkedIn URL.");
+
+/** Under a line that says search is off, for whoever can turn it on. */
+const TurnOn = ({ ctx, picker }: { ctx: AddContext; picker?: boolean }) => (!picker && !ctx.configured && ctx.mayTurnOn ? <TurnOnSearch folded /> : null);
 
 export const Row = ({ label, note, value }: { label: string; note?: ReactNode; value: number }) => (
   <div className="flex min-h-12 items-center justify-between gap-4 py-2.5">
@@ -261,7 +266,8 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
           </div>
         ))}
         {!all.length && !ask.length ? null : search ? <BuyersChoice object={object} ctx={ctx} buyers={buyers} setBuyers={setBuyers} many />
-          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Data search is off, so their buyers aren't searched for (it needs TREG_TOKEN). Add the people you know there from a CSV with their names, titles and company website." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
+          : <p className={`mt-4 ${quiet}`}>{object === "contact" ? noSearch(ctx) : allowed ? "Search is off here, so their buyers aren't searched for. Add the people you know there from a CSV with their names, titles and company website." : "Ask an admin or manager to add a list. You can add one company at a time."}</p>}
+        {(all.length > 0 || ask.length > 0) && !search && <TurnOn ctx={ctx} picker={props.picker} />}
       </div>
       {allowed && (all.length > 0 || ask.length > 0) && <Foot busy={busy} error={error} disabled={known.checking || !all.length || tooMany} onClick={go}
         label={object === "contact" ? `Find buyers at ${companies}` : !search ? `Review ${companies}` : `Add ${companies}${find ? " and find buyers" : ""}`}

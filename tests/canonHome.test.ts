@@ -7,7 +7,7 @@ import { getFunctionName } from "convex/server";
 const SITE = "https://canon.example";
 const EMPTY: StartState = {
   readOnly: false, mayRead: true, mayAdd: true, mayEditCompanies: true, mayEditPeople: true, mayLogCalls: true, mayImport: true, companies: 0, people: 0, withEmail: 0, withPhone: 0, ranking: null, icps: 0, mayEditIcps: true, domain: null, suggestion: null, canSuggest: false, research: null,
-  crms: [], crmSyncing: false, connectCrm: "yes", staged: null, finding: false, mailbox: { offered: false, address: null }, chatgpt: { offered: false, connected: false }, marketData: false, contacted: false,
+  crms: [], crmSyncing: false, connectCrm: "yes", staged: null, finding: false, mailbox: { offered: false, address: null }, chatgpt: { offered: false, connected: false }, marketData: false, mayTurnOnSearch: false, findsEmails: false, contacted: false,
 };
 const next = (state: Partial<StartState>, quiet?: boolean) => nextStep({ ...EMPTY, ...state }, SITE, quiet);
 const IN = { companies: 6, people: 5, icps: 1, withEmail: 4, withPhone: 2 };
@@ -53,6 +53,9 @@ test("a step never offers what this install or role can't do", () => {
   assert.match(text({ crms: ["hubspot"], connectCrm: "role" }), /An admin can sync it/);
   assert.doesNotMatch(text({}), /preview_market|canon_icp suggest /);
   assert.match(text({ marketData: true, canSuggest: true, domain: "ledgerlane.example" }), /canon_icp suggest reads ledgerlane\.example.*preview_market/);
+  // Where search can be turned on they hear how, and still what works without it. An address is looked up only where something can.
+  assert.match(text({ mayTurnOnSearch: true }), /settings\/providers.*never ask for it.*search the web/);
+  assert.doesNotMatch(text({ ...IN, withEmail: 0, withPhone: 0, marketData: true }), /findEmail/);
   assert.match(text({}), /dashboard\/integrations/);
   assert.match(text({ connectCrm: "role" }), /an admin does that/);
   assert.match(text({ connectCrm: "install" }), /can't connect a CRM until whoever runs it/);

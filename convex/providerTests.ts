@@ -6,7 +6,6 @@
  * CanonCRM pays for tests from a monthly per-workspace allowance; the cost
  * counted is what treg metered, and nothing from a test is written to the CRM.
  */
-import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { can } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
@@ -19,9 +18,10 @@ import { accessFor } from "./permissions";
 import { narrowsReads } from "./lib/access";
 import { admitCaller, callerOf, clientFor } from "./records";
 import { paidCallsAllowed, TregRefusal } from "./lib/treg";
-import { tregFor, tregKey } from "./lib/providers/treg";
+import { tregFor } from "./lib/providers/treg";
 import { acceptable, onTarget, PAID_PROVIDERS, paidProvider, TEST_SIZE, type PaidPerson, type PaidProvider } from "./lib/paidProviders";
 import { creditsPerRecord, minCapCredits } from "./lib/creditPacks";
+import { searchOff, tregSet } from "./lib/providers/key";
 
 /** What CanonCRM spends on one workspace's tests in a calendar month (UTC). */
 export const MONTHLY_ALLOWANCE_USD = 1;
@@ -70,7 +70,7 @@ export const catalog = query({
     const recent = await ctx.db.query("providerTests").withIndex("by_orgId_and_startedAt", (q) => q.eq("orgId", user.orgId)).order("desc").take(12);
     return {
       canRun,
-      configured: integrationEnabled("treg"),
+      configured: await tregSet(ctx, user.orgId),
       paidEnabled: paidCallsAllowed(),
       allowance: { limitUsd: MONTHLY_ALLOWANCE_USD, usedUsd: spentUsd(month, now) },
       providers: PAID_PROVIDERS.map((p) => ({
@@ -96,6 +96,7 @@ export const reserve = internalMutation({
     // A test spends and is recorded, so a "view as" preview can't start one.
     admitCaller(await callerOf(ctx));
     if (!isManager(user)) throw new ConvexError("Only admins and managers can test paid sources.");
+    if (!(await tregSet(ctx, user.orgId))) throw new ConvexError(searchOff());
     const provider = paidProvider(args.provider);
     if (!provider) throw new ConvexError(`Unknown source "${args.provider}".`);
     const now = Date.now();
@@ -143,13 +144,12 @@ export const run = action({
   args: { provider: v.string(), market: marketValidator, persona: personaValidator },
   handler: async (ctx, args): Promise<{ testId: Id<"providerTests">; error?: string }> => {
     await requireWritableAgent(ctx);
-    if (!tregKey("people.search")) throw new ConvexError("Data sources are not configured on this deployment (TREG_TOKEN is missing).");
     if (!paidCallsAllowed()) throw new ConvexError("Paid sources are switched off on this deployment, so tests can't run here.");
     const provider = paidProvider(args.provider)!;
     const { testId, orgId } = await ctx.runMutation(internal.providerTests.reserve, args);
     let costMicro: number | undefined;
     try {
-      const res = await tregFor("people.search", {
+      const res = await tregFor(ctx, "people.search", {
         endpoint: provider.endpoint, body: provider.body(args.market, args.persona, TEST_SIZE),
         meta: { customer: orgId, feature: "provider_test" }, maxCostUsd: testCapUsd(provider), baseUrl: process.env.TREG_BASE_URL,
         onResponse: async (r) => { costMicro = r.costMicro ?? undefined; },

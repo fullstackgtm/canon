@@ -8,6 +8,8 @@ import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { can } from "./lib/capabilities";
+import { isSelfHost } from "./lib/integrationsAvailable";
+import { providerEnv } from "./lib/providers/key";
 import { PROVIDER_IDS, PROVIDERS, providerSettings, type CapabilityRow, type ProviderId } from "./lib/providers/registry";
 
 /** A workspace-keyed provider keeps its key on an `integrations` row of its own name. */
@@ -31,14 +33,16 @@ export const workspaceKeys = internalQuery({
 /**
  * Settings → Providers: each capability, the provider that serves it in the caller's workspace, where each key comes
  * from and what a call costs. Any member reads it (Find email and LinkedIn show only where a provider serves them);
- * `canManage` says whether the caller may set the workspace's own keys.
+ * `canManage` says whether the caller may set the workspace's own keys, and `showKeys` whether to name this install's
+ * settings: only to someone who may be running it.
  */
 export const settings = query({
   args: {},
-  handler: async (ctx): Promise<{ canManage: boolean; capabilities: CapabilityRow[] } | null> => {
+  handler: async (ctx): Promise<{ canManage: boolean; showKeys: boolean; capabilities: CapabilityRow[] } | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const workspace = new Set(await keysSet(ctx, user.orgId));
-    return { canManage: can(user, "integrations.manage"), capabilities: providerSettings({ workspace, env: process.env }) };
+    const canManage = can(user, "integrations.manage");
+    return { canManage, showKeys: user.role === "admin" && isSelfHost(), capabilities: providerSettings({ workspace, env: await providerEnv(ctx, user.orgId) }) };
   },
 });

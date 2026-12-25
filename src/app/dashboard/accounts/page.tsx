@@ -576,7 +576,7 @@ function AccountsView() {
       {state.find === "buyers" && (
         <section aria-label="Find buyers" className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 border border-border bg-card px-4 py-3 text-sm">
           <p className="min-w-0 flex-1 basis-64">{search.mayRun ? "Tick the companies you most want to reach, then find their buyers. Nobody is added until you choose them."
-            : search.on ? WHO_CAN_SEARCH : "Data search is off here, so Canon can't look for buyers. Add the people you know at these companies by hand or from a file."}</p>
+            : search.on ? WHO_CAN_SEARCH : "Search is off here, so Canon can't look for buyers. Add the people you know at these companies by hand or from a file."}</p>
           {search.mayRun && rows && rows.length > 0 && selectedCount === 0 && <button type="button" className="view-action" onClick={() => setSelected(new Set(rows.slice(0, FIRST_PICK).map((r) => r.id)))}>Tick the first {Math.min(FIRST_PICK, rows.length)}</button>}
           {(search.mayRun ? selectedCount > 0 : !search.on) && <BuyersAtAccounts ids={selectedRows.map((r) => r.id)} className="view-action view-action-primary" />}
           <button type="button" className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => setState({ find: "" })}>Not now</button>
