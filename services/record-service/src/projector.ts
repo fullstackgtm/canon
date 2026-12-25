@@ -18,7 +18,8 @@
 //   that each commit with a cursor, and then swaps the p_<object> view. A
 //   rebuild cut off partway resumes there, and before the swap re-folds every
 //   stream the mirror has moved past since it was built.
-// - Round-robin shares one workspace's serialized slot across its shards.
+// - Round-robin shares one workspace's serialized slot across its shards. The
+//   next few requests go out while a page is applied; only the fetches overlap.
 //   Pulling the remaining shards for association reconciliation extends that slot.
 // - Runs for one workspace are serialized; nudges that arrive while one is
 //   queued merge into it. stop() refuses new runs and cuts running ones off at
@@ -41,12 +42,15 @@ export const SHARDS = 16;
 
 export type WireEntry = LedgerEntry & { object: string; shard: number; seq: number };
 export type TailPage = { entries: WireEntry[]; head: number };
+/** One shard's page to ask for: at most `limit` entries after `after`. */
+export type ShardPage = { shard: number; after: number; limit: number };
 /** Last issued `seq` per shard, keyed by the shard number as a string. */
 export type Heads = Record<string, number>;
 export type HeadsPage = { heads: Heads; defs: ObjectDef[] };
 
 export interface LedgerSource {
-  tail(ws: string, shard: number, after: number, limit: number): Promise<TailPage>;
+  /** A shard's page and, when they fit in the same response, the first of the other shards' pages in `more`. */
+  tail(ws: string, shard: number, after: number, limit: number, more?: ShardPage[]): Promise<TailPage & { more?: Array<TailPage & { shard: number }> }>;
   /** The shard heads and the org's object definitions, read together on every catch-up. */
   heads(ws: string): Promise<HeadsPage>;
   /** A stream's entries from `fromVersion` on, ascending. */
@@ -85,7 +89,10 @@ export function httpLedgerSource(opts: { baseUrl: string | (() => string | null)
   }
   return {
     ready: () => baseOf() !== null,
-    tail: (ws, shard, after, limit) => get<TailPage>("/ledger/tail", { org: ws, shard, after, limit }),
+    tail: (ws, shard, after, limit, more = []) => get("/ledger/tail", {
+      org: ws, shard, after, limit,
+      ...(more.length > 0 ? { more: more.map((p) => `${p.shard}.${p.after}.${p.limit}`).join(",") } : {}),
+    }),
     heads: (ws) => get<HeadsPage>("/ledger/heads", { org: ws }),
     async stream(ws, id, fromVersion) {
       const out: WireEntry[] = [];
@@ -158,6 +165,16 @@ const storedDef = (def: ResolvedObjectDef) => JSON.stringify(plainObjectDef(def)
 const FIRST_READ_WAIT_MS = 1_500;
 const FIRST_READ_RETRY_MS = 5_000;
 
+/**
+ * Page requests the whole service has out or holds before their turn, across
+ * its workspaces, on top of the one each running catch-up works through. Convex
+ * answers one with at most 4 MiB of entries. A catch-up that finds them all
+ * taken sends each request when its turn comes.
+ */
+const MAX_REQUESTS_AHEAD = 2;
+
+type ShardPull = { shard: number; after: number; target: number };
+type PageRequest = { items: ShardPull[]; pages: Promise<Map<number, TailPage>> };
 type Job = { heads: Heads | "all"; done: Promise<void>; readWait?: Promise<void> };
 type Activity = { at: number; initial?: Job | { retryAt: number } | "ready" };
 
@@ -182,6 +199,8 @@ export class Projector {
   private readonly active = new Map<string, Activity>();
   private readonly timer: NodeJS.Timeout | null;
   private stopping = false;
+  /** How many of MAX_REQUESTS_AHEAD are taken. */
+  private requestsAhead = 0;
   /** Workspaces being removed: their runs stop and new ones are refused. */
   private readonly paused = new Set<string>();
   /**
@@ -411,59 +430,94 @@ export class Projector {
     metrics.projectorCatchUpMs.observe(performance.now() - t0);
   }
 
+  /**
+   * Pull and apply every shard's bounded pages up to `target`, one page per
+   * shard in turn. The next requests go out while a page is applied, and small
+   * pages whose turns follow each other share one, but pages are applied one at
+   * a time in turn order, and a shard's cursor moves only with its applied
+   * page. Pages fetched and not applied when a run is cut off are dropped; the
+   * next run fetches them again.
+   */
   private async pullTo(w: Workspace, builds: Map<string, Build>, cursors: Heads, target: Heads) {
-    const pending: Array<{ shard: number; after: number; target: number }> = [];
+    /** Pages nobody has asked for, one per shard, in the order they apply. */
+    const waiting: ShardPull[] = [];
     for (let shard = 0; shard < SHARDS; shard++) {
       const after = cursors[String(shard)] ?? 0;
       const goal = target[String(shard)] ?? 0;
-      if (goal > after) pending.push({ shard, after, target: goal });
+      if (goal > after) waiting.push({ shard, after, target: goal });
     }
-    while (pending.length > 0) {
-      for (let i = 0; i < pending.length;) {
-        const item = pending[i];
-        const next = await this.pullShardPage(w, item.shard, item.after, item.target, builds);
-        if (next === null) {
-          pending.splice(i, 1);
-        } else {
-          item.after = next;
-          i++;
+    /** Requests sent before their pages' turns. Those pages all apply before any in `waiting`. */
+    const asked: PageRequest[] = [];
+    const ask = (): PageRequest => {
+      const items = [waiting.shift()!];
+      let room = this.opts.pageSize - this.limitOf(items[0]);
+      while (waiting.length > 0 && this.limitOf(waiting[0]) <= room) {
+        room -= this.limitOf(waiting[0]);
+        items.push(waiting.shift()!);
+      }
+      return { items, pages: this.fetchPages(w.id, items) };
+    };
+    const askAhead = () => {
+      while (waiting.length > 0 && this.requestsAhead < MAX_REQUESTS_AHEAD) {
+        const request = ask();
+        request.pages.catch(() => {}); // A failure is thrown when the request's turn comes.
+        this.requestsAhead++;
+        asked.push(request);
+      }
+    };
+    try {
+      for (;;) {
+        this.checkStopping(w.id);
+        askAhead();
+        let request = asked.shift();
+        if (request) this.requestsAhead--;
+        else if (waiting.length > 0) request = ask();
+        else break;
+        const pages = await request.pages;
+        for (const item of request.items) {
+          this.checkStopping(w.id);
+          // Convex leaves out a page that did not fit, and one older than this request returns only the first.
+          const page = pages.get(item.shard) ?? (await this.fetchPages(w.id, [item])).get(item.shard)!;
+          this.checkStopping(w.id);
+          const { entries, head } = page;
+          if (entries.length === 0) continue; // The source has no further entries yet.
+          const last = entries[entries.length - 1].seq;
+          // Convex cuts a page short at its byte budget, so keep going until the captured target (or live head) is reached.
+          if (last < item.target && last < head) waiting.push({ ...item, after: last });
+          askAhead();
+          const t0 = performance.now();
+          await this.apply(w, item.shard, entries, builds);
+          metrics.projectorApplyMs.observe(performance.now() - t0);
+          metrics.projectorEntries.inc({}, entries.length);
         }
       }
+    } finally {
+      // Cut off: a dropped request counts until it ends.
+      for (const { pages } of asked) void pages.catch(() => {}).then(() => this.requestsAhead--);
     }
     return readCursors(w);
   }
 
-  /**
-   * Pull and apply one bounded page for `shard` up to its captured `target`.
-   * Returns the updated cursor if more entries remain before `target`, or null
-   * once the shard reaches `target` (or the source has no further entries yet).
-   */
-  private async pullShardPage(
-    w: Workspace,
-    shard: number,
-    after: number,
-    target: number,
-    builds: Map<string, Build>,
-  ): Promise<number | null> {
-    const source = this.source!;
-    this.checkStopping(w.id);
-    const limit = Math.min(this.opts.pageSize, target - after);
+  private limitOf(item: ShardPull): number {
+    return Math.min(this.opts.pageSize, item.target - item.after);
+  }
+
+  /** One request for the next bounded page of each shard in `items`, up to its captured `target`. Always returns the first shard's. */
+  private async fetchPages(ws: string, items: ShardPull[]): Promise<Map<number, TailPage>> {
+    const [first, ...more] = items.map((item) => ({ shard: item.shard, after: item.after, limit: this.limitOf(item) }));
     const t0 = performance.now();
-    const page = await source.tail(w.id, shard, after, limit);
+    const response = await this.source!.tail(ws, first.shard, first.after, first.limit, more);
     metrics.projectorTailMs.observe(performance.now() - t0);
-    this.checkStopping(w.id);
-    if (page.entries.length > limit) throw new Error(`tail page for shard ${shard} exceeds limit ${limit}`);
-    if (page.entries.length === 0) return null;
-    page.entries.forEach((e, i) => {
-      if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
-    });
-    const t1 = performance.now();
-    await this.apply(w, shard, page.entries, builds);
-    metrics.projectorApplyMs.observe(performance.now() - t1);
-    metrics.projectorEntries.inc({}, page.entries.length);
-    const next = page.entries[page.entries.length - 1].seq;
-    // Convex cuts a page short at its byte budget, so keep going until the captured target (or live head) is reached.
-    return next >= target || next >= page.head ? null : next;
+    const pages = new Map<number, TailPage>([[first.shard, response]]);
+    for (const page of response.more ?? []) pages.set(page.shard, page);
+    for (const { shard, after, limit } of [first, ...more]) {
+      const entries = pages.get(shard)?.entries ?? [];
+      if (entries.length > limit) throw new Error(`tail page for shard ${shard} exceeds limit ${limit}`);
+      entries.forEach((e, i) => {
+        if (e.shard !== shard || e.seq !== after + i + 1) throw new Error(`tail page for shard ${shard} after ${after} is not contiguous at ${i}`);
+      });
+    }
+    return pages;
   }
 
   /**

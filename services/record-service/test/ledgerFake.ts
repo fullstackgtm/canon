@@ -81,9 +81,12 @@ export class FakeLedger {
         const after = num("after");
         const limit = num("limit");
         this.onTail?.({ org, shard, after, limit });
-        const current = this.entries.get(org) ?? [];
-        const entries = current.filter((e) => e.shard === shard && e.seq > after).sort((a, b) => a.seq - b.seq).slice(0, Math.min(limit, this.tailCap));
-        return send(200, { entries, head: this.heads(org)[String(shard)] ?? 0 });
+        const page = (shard: number, after: number, limit: number) => ({
+          entries: (this.entries.get(org) ?? []).filter((e) => e.shard === shard && e.seq > after).sort((a, b) => a.seq - b.seq).slice(0, Math.min(limit, this.tailCap)),
+          head: this.heads(org)[String(shard)] ?? 0,
+        });
+        const more = (url.searchParams.get("more") ?? "").split(",").filter(Boolean).map((p) => p.split(".").map(Number));
+        return send(200, { ...page(shard, after, limit), more: more.map(([s, a, n]) => ({ shard: s, ...page(s, a, n) })) });
       }
       if (url.pathname === "/ledger/heads") return send(200, { heads: this.heads(org), defs: this.defs(org) });
       if (url.pathname === "/ledger/stream") {

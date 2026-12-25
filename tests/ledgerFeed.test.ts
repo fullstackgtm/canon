@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bearerMatches, boundedPage, PAGE_BYTES_MAX, parseStreamParams, parseTailParams, tailPage, TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX, wireSize, type WireEntry } from "../convex/lib/objects/tail.ts";
+import { bearerMatches, boundedPage, PAGE_BYTES_MAX, parseStreamParams, parseTailParams, sharedPages, tailPage, TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX, wireSize, type WireEntry } from "../convex/lib/objects/tail.ts";
 
 const entry = (seq: number, streamId = "s1", version = seq): WireEntry => ({
   streamId, version, observedAt: 1000 + seq, object: "lead", shard: 3, seq,
@@ -16,6 +16,9 @@ test("tail params: defaults, bounds and rejections", () => {
   assert.deepEqual(parseTailParams(new URLSearchParams("shard=1")), { ok: false, error: "org is required" });
   assert.deepEqual(parseTailParams(new URLSearchParams("org=../x&shard=1")), { ok: false, error: "org is required" });
   assert.deepEqual(parseTailParams(new URLSearchParams("org=k57abc")), { ok: false, error: "shard is required" });
+  assert.deepEqual(parseTailParams(new URLSearchParams("org=o&shard=3&after=7&limit=488&more=4.88.9,15.0.3")), { ok: true, value: { org: "o", shard: 3, after: 7, limit: 488, more: [{ shard: 4, after: 88, limit: 9 }, { shard: 15, after: 0, limit: 3 }] } });
+  // A shard twice, no such shard, an empty page, more than one page's entries in all.
+  for (const more of ["3.0.9", "4.0.9,4.9.9", "16.0.9", "4.0.0", "4.0", "4.0.13"]) assert.equal(parseTailParams(new URLSearchParams(`org=o&shard=3&limit=488&more=${more}`)).ok, false, more);
 });
 
 test("stream params: fromVersion starts at 1 and the page is capped", () => {
@@ -82,6 +85,26 @@ test("a bounded page reports the end only when the rows ran out", async () => {
   const capped = lazyRows([1, 2, 3]);
   assert.deepEqual(await boundedPage(capped.rows, { limit: 2, size: () => 1 }), { items: [1, 2], more: true });
   assert.deepEqual(await boundedPage(lazyRows([]).rows, { limit: 2 }), { items: [], more: false });
+});
+
+test("pages that share a response are the pages separate requests would get", async () => {
+  // Rows are their own sizes. Shard s holds a run of them, and the budget is 100.
+  for (let seed = 1; seed <= 300; seed++) {
+    let n = seed;
+    const next = (max: number) => (n = (n * 48271) % 2147483647) % max;
+    const shards = Array.from({ length: 1 + next(6) }, () => Array.from({ length: next(8) }, () => 1 + next(seed % 3 ? 20 : 130)));
+    const asked = shards.map((_, shard) => ({ shard, after: 0, limit: 1 + next(7) }));
+    const opts = { maxBytes: 100, size: (row: number) => row };
+    const reads = shards.map((rows) => lazyRows(rows));
+    const together = await sharedPages(asked, (p) => reads[p.shard].rows, opts);
+    // What a query reads is limited too: the budget, or one larger first entry, and the two rows a page left out may add.
+    const sum = (rows: number[]) => rows.reduce((a, b) => a + b, 0);
+    assert.ok(sum(reads.flatMap((r, i) => shards[i].slice(0, r.read.n))) <= Math.max(100, sum(together[0])) + 2 * Math.max(...shards.flat(), 0), `seed ${seed} reads too much`);
+    const alone = await Promise.all(asked.map(async (p) => (await boundedPage(lazyRows(shards[p.shard]).rows, { ...opts, limit: p.limit })).items));
+    assert.ok(together.length >= 1);
+    assert.deepEqual(together, alone.slice(0, together.length), `seed ${seed}`);
+    if (together.length > 1) assert.ok(sum(together.flat()) <= 100, `seed ${seed}`);
+  }
 });
 
 test("bearer tokens match only exactly", async () => {

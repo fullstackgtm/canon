@@ -46,16 +46,60 @@ export async function boundedPage<T>(
   return { items, more: false };
 }
 
+/** The first `n` rows, without asking for the one after them. */
+async function* firstRows<T>(rows: AsyncIterable<T>, n: number): AsyncGenerator<T> {
+  for await (const row of rows) {
+    yield row;
+    if (--n <= 0) return;
+  }
+}
+
+/**
+ * Several shards' pages in one page's byte budget, in the order asked. Each is
+ * exactly the page a request of its own would return, so where one shard's page
+ * ends never depends on what else was asked for: the first that would be cut by
+ * the bytes the others took is left out, with those after it. The first is
+ * always returned. Reads at most two rows past the budget in all, and none
+ * after a full page: one per shard could pass what a query may read.
+ */
+export async function sharedPages<T>(
+  asked: readonly ShardPage[],
+  rows: (page: ShardPage) => AsyncIterable<T>,
+  opts: { maxBytes?: number; size?: (row: T) => number } = {},
+): Promise<T[][]> {
+  const maxBytes = opts.maxBytes ?? PAGE_BYTES_MAX;
+  let used = 0;
+  // Counts the row that ends a page too, so a page that did not fit takes `used` past the budget.
+  const size = (row: T) => {
+    const n = (opts.size ?? wireSize)(row);
+    used += n;
+    return n;
+  };
+  const pages: T[][] = [];
+  for (const page of asked) {
+    const { items } = await boundedPage(firstRows(rows(page), page.limit), { limit: page.limit, maxBytes: maxBytes - used, size });
+    if (pages.length > 0 && used > maxBytes) break;
+    pages.push(items);
+    if (used >= maxBytes) break;
+  }
+  return pages;
+}
+
 /** A ledger entry as the feed sends it: the entry plus its object and (shard, seq). */
 export type WireEntry = StoredEntry & { redactedAt?: number };
 
-export type TailParams = { org: string; shard: number; after: number; limit: number };
+/** One shard's page: at most `limit` entries after `after`. */
+export type ShardPage = { shard: number; after: number; limit: number };
+/** `more` asks for other shards' pages in the same request, if they fit in its page budget. */
+export type TailParams = { org: string; more?: ShardPage[] } & ShardPage;
 export type StreamParams = { org: string; id: string; fromVersion: number; limit: number };
 
 export type TailResponse = {
   entries: WireEntry[];
   /** The shard's last issued `seq` when the page was read. */
   head: number;
+  /** The first of the pages asked for in `more`, each as a request of its own would return it. Those that did not fit are left out. */
+  more?: Array<{ shard: number; entries: WireEntry[]; head: number }>;
 };
 
 /**
@@ -77,6 +121,13 @@ function intParam(params: URLSearchParams, name: string, opts: { min: number; ma
   return n < opts.min || n > opts.max ? `${name} must be ${opts.min} to ${opts.max}` : n;
 }
 
+/** `more=3.120.12,4.88.9`: shard, after and limit of each further page. Null when malformed. */
+function parseMorePages(raw: string): ShardPage[] | null {
+  const pages = raw.split(",").map((page) => (/^\d{1,2}\.\d{1,15}\.\d{1,3}$/.test(page) ? page.split(".").map(Number) : null));
+  if (pages.some((p) => !p || p[0] >= SHARDS || p[2] < 1)) return null;
+  return pages.map((p) => ({ shard: p![0], after: p![1], limit: p![2] }));
+}
+
 export function parseTailParams(params: URLSearchParams): Parsed<TailParams> {
   const org = params.get("org") ?? "";
   if (!ID.test(org)) return { ok: false, error: "org is required" };
@@ -84,7 +135,12 @@ export function parseTailParams(params: URLSearchParams): Parsed<TailParams> {
   const after = intParam(params, "after", { min: 0, max: Number.MAX_SAFE_INTEGER, fallback: 0 });
   const limit = intParam(params, "limit", { min: 1, max: TAIL_LIMIT_MAX, fallback: TAIL_LIMIT_DEFAULT });
   for (const v of [shard, after, limit]) if (typeof v === "string") return { ok: false, error: v };
-  return { ok: true, value: { org, shard: shard as number, after: after as number, limit: limit as number } };
+  const first = { shard: shard as number, after: after as number, limit: limit as number };
+  if (!params.get("more")) return { ok: true, value: { org, ...first } };
+  const more = parseMorePages(params.get("more")!);
+  if (!more || new Set([first, ...more].map((p) => p.shard)).size <= more.length) return { ok: false, error: "more must be shard.after.limit for other shards" };
+  if ([first, ...more].reduce((sum, p) => sum + p.limit, 0) > TAIL_LIMIT_MAX) return { ok: false, error: `limits must add up to at most ${TAIL_LIMIT_MAX}` };
+  return { ok: true, value: { org, ...first, more } };
 }
 
 export function parseStreamParams(params: URLSearchParams): Parsed<StreamParams> {
