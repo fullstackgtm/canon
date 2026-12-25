@@ -2,15 +2,18 @@ import { z } from 'zod';
 import { ConvexError } from 'convex/values';
 import type { MutationCtx, QueryCtx } from '../../_generated/server';
 import { isDevAuthBypassEnabled, requireUser, agentClientOf } from '../../lib';
-import { accessFor, principalAccess, roleIn, roleBasesOf } from '../../permissions';
+import { accessFor, principalAccess, roleIn, roleBasesOf, workspaceMembers } from '../../permissions';
 import { requireWritable, saveAsCaller, view, recordVisibleTo } from '../../objects';
 import { installedModule, isEnabled, manifestOf } from './packages';
-import { systemScope } from './scope';
-import { formProblems, normalizeSubmission, leadValuesFrom, type InboundForm } from '../../../modules/kernel/inboundForms.ts';
+import { eraseDoc, systemScope } from './scope';
+import { formProblems, normalizeSubmission, leadValuesFrom, withFieldKeys, type InboundForm } from '../../../modules/kernel/inboundForms.ts';
 import { canSeeRecord, may, narrowsReads } from '../access';
 import { baseRole } from '../roles';
-import type { Id } from '../../_generated/dataModel';
+import type { Doc, Id } from '../../_generated/dataModel';
 import type { MatchCandidate, InboundMatch } from '../objects/inboundMatch.ts';
+import { archivedContact, currentContact } from '../../dealCommittee';
+import { openEnquiry, settleEnquiry } from '../enquiries';
+import { NOTIFY_MAX, notifyMembers } from '../notifications';
 const MODULE = '@canon/inbound';
 export const formsEnabled = () => process.env.INBOUND_FORMS === 'on' || isDevAuthBypassEnabled();
 const dead = () => new ConvexError('Form not found');
@@ -20,7 +23,9 @@ export async function publishForm(ctx: MutationCtx, args: { formKey: string }) {
   const pkg = await installedModule(ctx, user.orgId, MODULE);
   if (!pkg || pkg.source.kind !== 'canon' || pkg.source.id !== 'inbound' || !(await isEnabled(ctx, user.orgId, MODULE))) throw dead();
   const scope = await systemScope(ctx, user.orgId, MODULE), form = await scope?.peek('forms', args.formKey);
-  if (!form || form.data.status !== 'draft' || formProblems(form.data).length) throw new ConvexError('Check the form fields, email mapping, daily cap and redirect before publishing.');
+  if (!form || form.data.status !== 'draft') throw new ConvexError('Only a draft form can be published.');
+  const problems = [...new Set(formProblems(withFieldKeys(form.data)))];
+  if (problems.length) throw new ConvexError(`Before publishing: ${problems.join('. ')}.`);
   await requireWritable(ctx, user, await accessFor(ctx, user), 'lead', 'create');
   const existing = await ctx.db.query('moduleFormLinks').withIndex('by_orgId_moduleId_formKey', q => q.eq('orgId', user.orgId).eq('moduleId', MODULE).eq('formKey', args.formKey)).unique();
   if (existing) throw new ConvexError('This form has already been published.');
@@ -42,14 +47,14 @@ export async function resolveForm(ctx: QueryCtx | MutationCtx, publicId: string)
   const pkg = await installedModule(ctx, link.orgId, MODULE);
   if (!pkg || pkg.source.kind !== 'canon' || pkg.source.id !== 'inbound' || pkg.pending || !supportsIntake(pkg) || !(await isEnabled(ctx, link.orgId, MODULE))) return null;
   const scope = await systemScope(ctx, link.orgId, MODULE), form = await scope?.peek('forms', link.formKey);
-  if (!scope || !form || form.data.status !== 'live' || form.data.publicId !== publicId || form.data.publishedBy !== link.createdBy || formProblems(form.data).length) return null;
+  if (!scope || !form || form.data.status !== 'live' || form.data.publicId !== publicId || form.data.publishedBy !== link.createdBy || formProblems(withFieldKeys(form.data)).length) return null;
   const publisher = await ctx.db.get(link.createdBy);
   if (!publisher || await roleIn(ctx, publisher, link.orgId) !== 'admin') return null;
   const user = { ...publisher, orgId: link.orgId, role: 'admin' };
   const accesses = await principalAccess(ctx, link.orgId, [publisher._id]);
   if (!accesses) return null;
   try { await requireWritable(ctx as MutationCtx, user, accesses[0], 'lead', 'create'); } catch { return null; }
-  return { link, scope, form, user, config: form.data as unknown as InboundForm };
+  return { link, scope, form, user, config: withFieldKeys(form.data) };
 }
 export async function formProjection(ctx: QueryCtx, publicId: string) {
   const found = await resolveForm(ctx, publicId);
@@ -87,32 +92,73 @@ async function recentLead(ctx: MutationCtx, orgId: string, email: string) {
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email))), b => b.toString(16).padStart(2, '0')).join('');
   const key = `form:${orgId}:email:${digest}`, now = Date.now();
   const row = await ctx.db.query('moduleRateLimits').withIndex('by_key', q => q.eq('key', key)).unique();
-  const next = { key, count: 1, windowStart: now, expiresAt: now + RECENT_MS };
-  return { created: !!row && row.expiresAt > now, mark: () => (row ? ctx.db.patch(row._id, next) : ctx.db.insert('moduleRateLimits', next)) };
+  const created = !!row && row.expiresAt > now;
+  return { created, leadId: created ? row.leadId : undefined, mark: (leadId: string) => {
+    const next = { key, count: 1, windowStart: now, expiresAt: now + RECENT_MS, leadId };
+    return row ? ctx.db.patch(row._id, next) : ctx.db.insert('moduleRateLimits', next);
+  } };
 }
-export async function commit(ctx: MutationCtx, args: SubmitInput, version: number, match: InboundMatch | null) {
+/** A lead that was converted is the person it became, so someone who wrote before lands on that person instead of in review. One archived or erased since is nobody: they start again as a new lead. */
+async function settledMatch(ctx: MutationCtx, orgId: Id<'organizations'>, match: InboundMatch | null): Promise<InboundMatch | null> {
+  if (!match?.candidates.some(c => c.object === 'lead')) return match;
+  const people = new Map<string, MatchCandidate>(), rest: MatchCandidate[] = [];
+  let converted = false;
+  for (const c of match.candidates) {
+    const id = c.object === 'lead' ? ctx.db.normalizeId('canonEntities', c.id) : null;
+    const became = id ? (await view(ctx, orgId, id, 4000, new Map()))?.values.convertedContactId : null;
+    if (typeof became === 'string' && became) {
+      converted = true;
+      const person = await currentContact(ctx, orgId, became) ?? became;
+      if (!people.has(person) && !(await archivedContact(ctx, orgId, person))) people.set(person, { object: 'person', id: person, reason: c.reason });
+    } else if (c.object === 'person') people.set(c.id, c); else rest.push(c);
+  }
+  if (!converted) return match;
+  const candidates = [...people.values(), ...rest];
+  if (candidates.length > 1) return { by: 'ambiguous', candidates };
+  const [person] = candidates;
+  if (!person) return { by: 'none', candidates };
+  return { by: 'email', personId: person.id, ...(person.ownerId ? { personOwner: person.ownerId } : {}), candidates };
+}
+/** Tell the people who run the workspace of an enquiry nobody owns, once each. The notice names nobody: Home says who, to whoever may see them. */
+async function tellManagers(ctx: MutationCtx, orgId: Id<'organizations'>, formKey: string) {
+  const bases = await roleBasesOf(ctx, orgId);
+  const managers = (await workspaceMembers(ctx, orgId)).filter(m => ['admin','manager'].includes(baseRole(m.role, bases))).map(m => m.id as string).slice(0, NOTIFY_MAX);
+  await notifyMembers(ctx, orgId, await boundedInboundRecipients(ctx, orgId, formKey, false, managers), {
+    source: { kind: 'module', moduleId: MODULE }, subject: 'Someone filled in your website form', badge: 'Enquiry', message: 'Read what they wrote and answer them from Home.', link: '/dashboard/home',
+  });
+}
+export async function commit(ctx: MutationCtx, args: SubmitInput, version: number, found: InboundMatch | null) {
   const f = await resolveForm(ctx, args.publicId);
   if (!f || f.form.version !== version) return { status: 404 };
   const base = `form:${f.link.orgId}:${args.publicId}:nonce:${args.nonce}`;
   if (await ctx.db.query('moduleRateLimits').withIndex('by_key', q => q.eq('key', base)).unique()) return { status: 200 };
   const n = normalizeSubmission(f.config, args.answers, args.params);
   await ctx.db.insert('moduleRateLimits', { key: base, count: 1, windowStart: Date.now(), expiresAt: Date.now() + 2 * 86400000 });
+  const match = await settledMatch(ctx, f.link.orgId, found);
   let outcome = match?.by === 'ambiguous' ? 'needs_review' : 'received';
   let leadId = match && 'leadId' in match ? match.leadId : undefined;
-  let assignee: string | undefined;
+  let assignee: string | undefined, duplicateOf: string | undefined;
   const personId = match && 'personId' in match ? match.personId : undefined;
   if (leadId || personId) assignee = await linkedAssignee(ctx, f.link.orgId, leadId, personId, match && 'personOwner' in match ? match.personOwner : undefined, match && 'accountOwner' in match ? match.accountOwner : undefined);
   if (!leadId && !personId && outcome !== 'needs_review') {
     const recent = await recentLead(ctx, f.link.orgId, n.values.email);
-    if (recent.created) outcome = 'duplicate';
+    if (recent.created) { outcome = 'duplicate'; duplicateOf = recent.leadId; }
     else {
       const owner = f.config.routeToAccountOwner && match && 'accountOwner' in match ? await leadOwner(ctx, f.link.orgId, match.accountOwner) : undefined;
       const saved = await saveAsCaller(ctx, f.user, 'lead', { op: 'create', values: { ...n.values, ...(owner ? { ownerId: owner } : {}) } }, { intake: { formKey: f.link.formKey } });
-      if (saved.status === 'applied' || saved.status === 'unchanged') { leadId = saved.streamId; assignee = owner; await recent.mark(); }
+      if (saved.status === 'applied' || saved.status === 'unchanged') { leadId = saved.streamId; assignee = owner; await recent.mark(saved.streamId); }
       else outcome = 'failed';
     }
   }
-  await f.scope.op('submissions.receive', { data: { formKey: f.link.formKey, answers: JSON.stringify(n.answers), utm: JSON.stringify(n.utm), hidden: JSON.stringify(n.hidden), outcome, ...(assignee ? { assignee } : {}), ...(match?.by === 'ambiguous' ? { candidates: match.candidates.slice(0,50).map(c => ({ object: c.object, id: c.id, reason: c.reason, ...(c.ownerId ? { ownerId: c.ownerId } : {}), url: `/dashboard/${c.object === 'company' ? 'accounts' : c.object === 'person' ? 'records/contact' : 'records/lead'}/${encodeURIComponent(c.id)}` })) } : {}), receivedAt: Date.now(), ipHash: args.ipHash, userAgent: args.userAgent.slice(0,400), ...(leadId ? { leadId } : {}), ...(personId ? { personId } : {}), ...(match && 'companyId' in match && match.companyId ? { companyId: match.companyId } : {}), ...(match && 'accountOwner' in match && match.accountOwner ? { accountOwner: match.accountOwner } : {}), ...(!match ? { matchUnavailable: true } : {}) } });
+  const receivedAt = Date.now();
+  // A copy installed before 0.2.0 has no such field and would refuse the whole submission.
+  const takesWho = f.scope.manifest.ops['submissions.receive'].fields?.includes('who');
+  const submission = await f.scope.op('submissions.receive', { data: { formKey: f.link.formKey, answers: JSON.stringify(n.answers), ...(takesWho ? { who: [n.values.firstName, n.values.lastName === n.values.email ? '' : n.values.lastName].filter(Boolean).join(' ') || 'No name given' } : {}), utm: JSON.stringify(n.utm), hidden: JSON.stringify(n.hidden), outcome, ...(assignee ? { assignee } : {}), ...(match?.by === 'ambiguous' ? { candidates: match.candidates.slice(0,50).map(c => ({ object: c.object, id: c.id, reason: c.reason, ...(c.ownerId ? { ownerId: c.ownerId } : {}), url: `/dashboard/${c.object === 'company' ? 'accounts' : c.object === 'person' ? 'records/contact' : 'records/lead'}/${encodeURIComponent(c.id)}` })) } : {}), receivedAt, ipHash: args.ipHash, userAgent: args.userAgent.slice(0,400), ...(leadId ? { leadId } : {}), ...(personId ? { personId } : {}), ...(match && 'companyId' in match && match.companyId ? { companyId: match.companyId } : {}), ...(match && 'accountOwner' in match && match.accountOwner ? { accountOwner: match.accountOwner } : {}), ...(!match ? { matchUnavailable: true } : {}) } });
+  if (!('key' in submission)) throw new Error('A submission is stored, never proposed');
+  // The lead's owner sees a second message too, without a second notice.
+  if (duplicateOf) assignee = await linkedAssignee(ctx, f.link.orgId, duplicateOf);
+  await openEnquiry(ctx, { orgId: f.link.orgId, submission: submission.key, formKey: f.link.formKey, receivedAt, leadId: leadId ?? duplicateOf, contactId: personId, assignee });
+  if (!assignee && (outcome === 'received' || outcome === 'failed')) await tellManagers(ctx, f.link.orgId, f.link.formKey);
   return { status: 200, message: f.config.message || 'Thank you. Your submission was received.', ...(f.config.redirect ? { redirect: f.config.redirect } : {}) };
 }
 
@@ -194,8 +240,8 @@ export async function resolveSubmission(ctx: MutationCtx, args: z.infer<typeof r
   } else if (args.action === 'create') {
     await requireWritable(ctx, user, access, 'lead', 'create');
     const form = await scope!.peek('forms', String(submission.data.formKey));
-    if (!form || !['live','archived'].includes(String(form.data.status)) || formProblems(form.data).length) throw new ConvexError('The published form mapping is unavailable.');
-    const config = form.data as unknown as InboundForm;
+    if (!form || !['live','archived'].includes(String(form.data.status)) || formProblems(withFieldKeys(form.data)).length) throw new ConvexError('The published form mapping is unavailable.');
+    const config = withFieldKeys(form.data);
     const owner = config.routeToAccountOwner ? await leadOwner(ctx, user.orgId, candidateOwner ?? undefined) : undefined;
     const values = leadValuesFrom(config, JSON.parse(String(submission.data.answers)));
     const assignedValues = { ...values, ...(owner ? { ownerId: owner } : {}) };
@@ -206,7 +252,9 @@ export async function resolveSubmission(ctx: MutationCtx, args: z.infer<typeof r
     if (candidate) data.companyId = candidate.id;
     if (owner) data.assignee = owner;
   }
-  return scope!.op('submissions.resolve', { key: args.key, expect: args.expect, data });
+  const resolved = await scope!.op('submissions.resolve', { key: args.key, expect: args.expect, data });
+  await settleEnquiry(ctx, user, args.key, data as { leadId?: string; personId?: string; assignee?: string });
+  return resolved;
 }
 
 /** Anonymous intake can otherwise create an unbounded stream of notices to a workspace member. */
@@ -222,4 +270,45 @@ export async function boundedInboundRecipients(ctx: MutationCtx, orgId: Id<'orga
     allowed.push(recipient);
   }
   return allowed;
+}
+
+/** What one submission says, read as Canon: whoever shows it checks first that the viewer may see it (convex/enquiries.ts). */
+export async function submissionReader(ctx: QueryCtx, orgId: Id<'organizations'>) {
+  const pkg = await installedModule(ctx, orgId, MODULE);
+  const scope = pkg?.source.kind === 'canon' && pkg.source.id === 'inbound' ? await systemScope(ctx, orgId, MODULE) : null;
+  if (!scope) return null;
+  const forms = new Map<string, Promise<InboundForm | null>>();
+  const formOf = (key: string) => {
+    if (!forms.has(key)) forms.set(key, scope.peek('forms', key).then(form => (form ? withFieldKeys(form.data) : null)));
+    return forms.get(key)!;
+  };
+  return async (key: string) => {
+    const row = await scope.peek('submissions', key);
+    if (!row) return null;
+    const form = await formOf(String(row.data.formKey));
+    const said = JSON.parse(String(row.data.answers)) as Record<string, string>;
+    const fields = form?.fields ?? Object.keys(said).map((k): InboundForm['fields'][number] => ({ key: k, label: k, kind: 'text' }));
+    const answers = fields.flatMap(({ key: k, label, mapsTo, kind }) => said[k] ? [{ label, value: kind === 'checkbox' ? 'Yes' : said[k], mapsTo: mapsTo ?? null }] : []);
+    return {
+      form: form?.name ?? 'Website form', answers, person: form ? leadValuesFrom(form, said) : null,
+      landed: { leadId: row.data.leadId as string | undefined, contactId: row.data.personId as string | undefined, assignee: row.data.assignee as string | undefined, receivedAt: Number(row.data.receivedAt) },
+      review: row.data.outcome === 'needs_review' ? { key, version: row.version, candidates: (row.data.candidates ?? []) as MatchCandidate[] } : null,
+    };
+  };
+}
+
+/** Whether a workspace's website forms can take an answer here, and how far it has got with them. */
+export async function formsSetup(ctx: QueryCtx, orgId: Id<'organizations'>) {
+  const pkg = await installedModule(ctx, orgId, MODULE);
+  return {
+    moduleId: MODULE,
+    module: !pkg ? 'none' as const : await isEnabled(ctx, orgId, MODULE) ? 'on' as const : 'off' as const,
+    published: !!await ctx.db.query('moduleFormLinks').withIndex('by_orgId_moduleId_formKey', q => q.eq('orgId', orgId).eq('moduleId', MODULE)).first(),
+  };
+}
+/** Delete what a person wrote, when the person is erased: from any installed copy, one that is off too. */
+export async function forgetSubmission(ctx: MutationCtx, row: Doc<'enquiries'>) {
+  const scope = await systemScope(ctx, row.orgId, MODULE, true);
+  if (scope) await eraseDoc(ctx, scope, 'submissions', row.submission);
+  if (await ctx.db.get(row._id)) await ctx.db.delete(row._id);
 }

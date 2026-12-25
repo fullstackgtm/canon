@@ -269,15 +269,11 @@ test("money charts format full and compact amounts in the workspace currency", (
   assert.equal(shaped.formatCompact(0, 120000), new Intl.NumberFormat("en-US", { style: "currency", currency: "EUR", notation: "compact", maximumFractionDigits: 1 }).format(1200));
 });
 
-test("inbound submission answers render as inert dashboard text", () => {
-  const { detail } = load<{ detail: (node: unknown, ctx: unknown) => ReactNode }>("../src/components/modules/module-page.tsx", {
-    "../../../modules/kernel/text": text,
-    "@/lib/utils": { cn: (...values: string[]) => values.join(" ") },
-  }, "\nexports.detail = RENDERERS.detail;");
-  const manifest = JSON.parse(readFileSync("modules/examples/inbound/module.json", "utf8"));
-  const node = manifest.pages.find((p: { path: string }) => p.path === "submissions/:key").body.find((n: { c: string }) => n.c === "detail");
-  const html = renderToStaticMarkup(detail(node, { view: { data: {}, collections: {}, formats: {}, files: {}, fields: {} }, text: { binds: { submission: { key: "submission", version: 1, data: { answers: '<img src=x onerror="alert(1)">' } } }, members: new Map(), currency: "USD" } }));
-  assert.ok(html.includes("&lt;img"));
+test("what a stranger wrote in a website form renders as inert text", () => {
+  const { Words } = load<typeof import("../src/components/crm/enquiries")>("../src/components/crm/enquiries.tsx", { "./buyer-replies": { LOG: [] } });
+  const words = '<img src=x onerror="alert(1)">';
+  const html = renderToStaticMarkup(createElement(Words, { said: { id: "e", live: "e", state: "waiting", at: 1, form: "Contact us", words: [{ label: words, value: words }] } }));
+  assert.equal(html.split("&lt;img").length, 3);
   assert.doesNotMatch(html, /<img|<script/);
 });
 
@@ -299,8 +295,7 @@ test('Inbound candidate arrays render record links from the retained submission'
     'next/link':{default:({children,...props}:{children:ReactNode})=>createElement('a',props,children)},
     '@/lib/utils':{cn:(...values:string[])=>values.filter(Boolean).join(' '),getErrorMessage:String},
   },'\nexports.Table = Table;');
-  const manifest=JSON.parse(readFileSync('modules/examples/inbound/module.json','utf8'));
-  const table=manifest.pages.find((p:any)=>p.path==='submissions/:key').body.find((n:any)=>n.c==='table');
+  const table={c:'table',from:'submission',rows:'candidates',columns:[{label:'Reason',value:'{$row.reason}'},{label:'Record',value:'{$row.id}',link:{path:'url'}}],empty:'No stored candidates.'};
   const candidates=[{object:'person',reason:'email',id:'person',url:'/dashboard/records/contact/person'},{object:'lead',reason:'email',id:'lead',url:'/dashboard/records/lead/lead'},{object:'company',reason:'domain',id:'company',url:'/dashboard/accounts/company'}];
   const ctx={view:{module:{id:'@canon/inbound',slug:'inbound'},loads:{},data:{submission:{key:'submission',version:1,data:{candidates}}},labels:{},formats:{},kinds:{},collections:{},files:{},refLabels:{},userId:'manager',currency:'USD'},loaded:{},text:{binds:{},members:new Map(),currency:'USD'},query:{},results:{}};
   const html=renderToStaticMarkup(createElement(Table,{n:table,ctx}));
@@ -310,7 +305,7 @@ test('Inbound candidate arrays render record links from the retained submission'
 
 
 test("the Inbound link block explains a paused old install and restores the link after updating", () => {
-  const { formLink } = load<{ formLink: (node: unknown, ctx: unknown) => ReactNode }>("../src/components/modules/module-page.tsx", { "@/lib/utils": { cn: (...values: string[]) => values.join(" ") } }, "\nexports.formLink = RENDERERS.formLink;");
+  const { formLink } = load<{ formLink: (node: unknown, ctx: unknown) => ReactNode }>("../src/components/modules/module-page.tsx", { "@/lib/utils": { cn: (...values: string[]) => values.join(" ") }, "@/components/crm/website-form": { FormsNotOpen: empty } }, "\nexports.formLink = RENDERERS.formLink;");
   const ctx = { view: { module: { id: "@canon/inbound" }, members: [{ id: "admin", role: "admin" }], ops: { "submissions.receive": { fields: [] as Array<{ field: string }> } }, data: { form: { data: { status: "live", publishedBy: "admin", publicId: "abcdefghijklmnopqrstuv" } } } } };
   const draw = () => renderToStaticMarkup(formLink({ from: "form" }, ctx));
   assert.match(draw(), /Intake is paused/);

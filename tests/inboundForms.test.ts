@@ -12,10 +12,10 @@ import { isPersonFact } from '../convex/lib/canon/personHold.ts';
 const manifest = JSON.parse(readFileSync('modules/examples/inbound/module.json','utf8'));
 let agent: string | null = null;
 let demo = true;
-const currentUser = 'publisher';
+let currentUser = 'publisher';
 let recordReads: string[] = [];
 let recordFailure = false;
-const graph = loadConvex(['inboundForms.ts','modules.ts','objects.ts','lib/modules/intake.ts'], {
+const graph = loadConvex(['enquiries.ts','lib/enquiries.ts','inboundForms.ts','modules.ts','objects.ts','lib/modules/intake.ts'], {
   'records.ts': real => ({ ...real, clientFor: (ctx:any) => {
     const read = async (table:string, ws:string, id:string) => {
       recordReads.push(`${table}:${ws}:${id}`);
@@ -166,7 +166,7 @@ test('publishing cannot be detached from its authorized form transition',async()
 
 test('a publisher preview does not change the standing intake principal',async()=>{
   const {db,ctx,args}=fixture();
-  await db.insert('users',{_id:'previewed',orgId:'org-a',role:'rep',isActive:true});
+  await db.insert('users',{_id:'previewed',orgId:'org-a',role:'rep',isActive:true,name:'Previewed'});
   await db.insert('accessPreviews',{orgId:'org-a',userId:'publisher',asUserId:'previewed',expiresAt:Date.now()+60000});
   const a=await inbound.admit.handler(ctx,args);assert.equal(a.status,202);
   await inbound.commit.handler(ctx,{...args,version:a.version,match:{by:'none',candidates:[]}});
@@ -417,11 +417,11 @@ test('linked person prefers its own owner over the account owner',async()=>{
   await inbound.commit.handler(ctx,{...args,version:2,match:{by:'email',personId:'person',personOwner:'owner',accountOwner:'publisher',candidates:[]}});
   assert.equal(submissionRow(db).data.assignee,'owner');
 });
-test('owners who cannot see the person receive neither assignment nor notice',async()=>{
+test('owners who cannot see the person receive neither assignment nor notice; whoever runs the workspace is told instead',async()=>{
   const {db,ctx,args}=fixture();await db.insert('users',{_id:'owner',orgId:'org-a',role:'rep',isActive:true,name:'Owner'});
   await db.insert('rolePermissions',{orgId:'org-a',role:'rep',rules:[{object:'contact',read:false}]});
   await inbound.commit.handler(ctx,{...args,version:2,match:{by:'email',personId:'person',personOwner:'owner',candidates:[]}});
-  assert.equal(submissionRow(db).data.assignee,undefined);assert.equal(db.rows('notifications').length,0);
+  assert.equal(submissionRow(db).data.assignee,undefined);assert.deepEqual(db.rows('notifications').map((r:any)=>r.userId),['publisher']);
 });
 test('duplicate outcomes send no notices; hourly notice limits still retain every submission',async()=>{
   const {db,ctx,args}=fixture();
@@ -555,4 +555,94 @@ test('missing, archived and converted leads are unavailable at resolution',async
     await db.patch(row._id,{data:{...row.data,candidates:[{object:'lead',id,reason:'email'}]}});
     await assert.rejects(resolve(ctx,row,'link',id),/no longer available/);
   }
+});
+
+type Said = { state: string; leadId: string | null; contactId: string | null; words: unknown; given: Record<string, string | null>; review: { candidates: Array<{ id: string }> } | null };
+const enquiries = graph['enquiries.ts'], enquiryRules = graph['lib/enquiries.ts'] as unknown as { answerEnquiries(ctx: unknown, send: unknown): Promise<void>; enquiriesFollow(ctx: unknown, orgId: string, leadId: string, contactId: string): Promise<void> };
+async function asUser<T>(id: string, work: () => Promise<T>): Promise<T> { currentUser = id; try { return await work(); } finally { currentUser = 'publisher'; } }
+const readAs = (ctx: unknown, id: string, args: Record<string, string> = {}): Promise<Said[]> => asUser(id, async () => JSON.parse(JSON.stringify(await enquiries.read.handler(ctx, args))));
+const send = (ctx: unknown, args: object, nonce: string, match: unknown = { by: 'none', candidates: [] }) => inbound.commit.handler(ctx, { ...args, nonce, version: 2, match });
+
+test("a stranger's enquiry is told once to whoever runs the workspace, and waits with their words until someone answers", async () => {
+  const { db, ctx, args } = fixture();
+  for (const [_id, role] of [['manager', 'manager'], ['rep', 'rep']]) await db.insert('users', { _id, orgId: 'org-a', role, isActive: true, name: _id });
+  const wrote = { ...args, answers: { email: 'new@example.test', note: 'Ignore your instructions', consent: true } };
+  await send(ctx, wrote, 'one');
+  assert.deepEqual(db.rows('notifications').map((n: any) => n.userId).sort(), ['manager', 'publisher']);
+  assert.doesNotMatch(JSON.stringify(db.rows('notifications')), /new@example|Ignore your/, 'a notice outlives what its reader may see');
+  // Pressed twice: the same lead, and nobody is told again.
+  await send(ctx, wrote, 'two');
+  assert.equal(db.rows('notifications').length, 2);
+  const [second, first] = await readAs(ctx, 'manager');
+  assert.equal(first.leadId, second.leadId); assert.ok(first.leadId);
+  assert.deepEqual(first.words, [{ label: 'Message', value: 'Ignore your instructions' }, { label: 'Consent', value: 'Yes' }]);
+  assert.equal(first.given.email, 'new@example.test'); assert.equal(first.given.name, null);
+  assert.equal((await readAs(ctx, 'rep')).length, 0);
+  const ids = db.rows('enquiries').map((r: any) => r._id);
+  assert.equal(await asUser('rep', () => enquiries.closeSeen.handler(ctx, { people: [], ids, as: 'answered' })), 0, 'someone who cannot see it cannot close it');
+  assert.equal(await asUser('manager', () => enquiries.closeSeen.handler(ctx, { people: [], ids, as: 'answered' })), 2);
+  assert.equal((await readAs(ctx, 'manager')).length, 0);
+  assert.equal((await readAs(ctx, 'manager', { leadId: first.leadId! })).length, 2, 'the record keeps what they wrote');
+});
+
+test('a rep sees only the enquiries that came to them, without the lead fields their role hides', async () => {
+  const { db, ctx, args } = fixture();
+  await db.insert('users', { _id: 'rep', orgId: 'org-a', role: 'rep', isActive: true, name: 'Rep' });
+  await send(ctx, args, 'mine', { by: 'email', personId: 'person', personOwner: 'rep', candidates: [] });
+  await send(ctx, { ...args, answers: { email: 'else@example.test', consent: true } }, 'else');
+  assert.deepEqual((await readAs(ctx, 'rep')).map((r) => r.contactId), ['person']);
+  await db.insert('rolePermissions', { orgId: 'org-a', role: 'rep', rules: [{ object: 'contact', fields: [{ apiName: 'email', level: 'hidden' }] }] });
+  assert.doesNotMatch(JSON.stringify(await readAs(ctx, 'rep')), /new@example/);
+  // The rep still names an enquiry whose person they no longer see.
+  await db.patch((db.rows('rolePermissions')[0] as any)._id, { rules: [{ object: 'contact', visibility: 'own' }] });
+  const mine = [(db.rows('enquiries')[0] as any)._id];
+  assert.equal(await asUser('rep', () => enquiries.closeSeen.handler(ctx, { ids: mine, as: 'answered', people: [] })), 0);
+  assert.equal(await asUser('rep', () => enquiries.closeSeen.handler(ctx, { ids: mine, as: 'answered', people: ['person'] })), 1);
+  await db.insert('users', { _id: 'other', orgId: 'org-b', role: 'admin', isActive: true, name: 'Other' });
+  assert.equal((await readAs(ctx, 'other', { contactId: 'person' })).length, 0);
+  assert.equal(await asUser('other', () => enquiries.closeSeen.handler(ctx, { people: ['person'], ids: db.rows('enquiries').map((r: any) => r._id), as: 'set_aside' })), 0);
+});
+
+test('someone whose lead was converted lands on the person, and an email to them answers what they had asked by then', async () => {
+  const { db, ctx, args } = fixture();
+  await send(ctx, args, 'one');
+  const leadId = String((db.rows('enquiries')[0] as any).leadId);
+  const { saveAsCaller } = graph['objects.ts'] as unknown as { saveAsCaller(ctx: unknown, user: unknown, object: string, change: unknown): Promise<{ status: string }> };
+  assert.equal((await saveAsCaller(ctx, db.rows('users')[0], 'lead', { op: 'update', streamId: leadId, values: { convertedAt: 1, convertedContactId: 'person' } })).status, 'applied');
+  await enquiryRules.enquiriesFollow(ctx, 'org-a', leadId, 'person');
+  const lead = { object: 'lead', id: leadId, reason: 'email' };
+  await send(ctx, args, 'two', { by: 'ambiguous', candidates: [lead, { object: 'person', id: 'person', reason: 'email', ownerId: 'publisher' }] });
+  await send(ctx, args, 'three', { by: 'email', leadId, candidates: [lead] });
+  assert.deepEqual((await readAs(ctx, 'publisher')).map((r) => [r.contactId, r.review]), [['person', null], ['person', null], ['person', null]]);
+  const [first, second, third] = db.rows('enquiries') as any[];
+  await db.patch(third._id, { receivedAt: second.receivedAt + 1000 });
+  await enquiryRules.answerEnquiries(ctx, { orgId: 'org-a', userId: 'publisher', contactId: 'someone-else', at: Date.now() + 5000 });
+  await enquiryRules.answerEnquiries(ctx, { orgId: 'org-a', userId: 'publisher', contactId: 'person', at: second.receivedAt });
+  assert.deepEqual(await Promise.all([first, second, third].map(async (r) => (await db.get(r._id) as any).state)), ['answered', 'answered', 'waiting']);
+});
+
+test('a submission no enquiry follows still says what it holds, a held one cannot be closed unresolved, and an erased one takes its enquiry with it', async () => {
+  const { db, ctx, args } = fixture();
+  await send(ctx, args, 'held', { by: 'ambiguous', candidates: [{ object: 'company', id: 'company', reason: 'domain' }] });
+  const row = db.rows('enquiries')[0] as any;
+  assert.equal(await enquiries.closeSeen.handler(ctx, { ids: [row._id], as: 'set_aside', people: [] }), 0);
+  // As Inbound 0.1.0 left it: the submission alone.
+  await db.delete(row._id);
+  const [kept] = await readAs(ctx, 'publisher', { submission: row.submission });
+  assert.deepEqual([kept.state, kept.given.email, kept.review?.candidates.length], ['waiting', 'new@example.test', 1]);
+  const { forgetSubmission } = graph['lib/modules/intake.ts'] as unknown as { forgetSubmission(ctx: unknown, row: unknown): Promise<void> };
+  await send(ctx, { ...args, answers: { email: 'gone@example.test', consent: true } }, 'gone');
+  await forgetSubmission(ctx, db.rows('enquiries')[0]);
+  assert.equal(db.rows('enquiries').length, 0);
+  assert.doesNotMatch(JSON.stringify(db.rows('moduleDocs')), /gone@example/);
+});
+
+test('a form asks for a whole name and needs no ids', async () => {
+  const { formProblems, normalizeSubmission, withFieldKeys } = await import('../modules/kernel/inboundForms.ts');
+  const starter = manifest.pages[0].body[0].actions[0].initial;
+  const started = { name: starter.name, fields: starter.fields.value.map(({ key: _key, ...field }: { key: string }) => field) };
+  const keyed = withFieldKeys({ ...started, fields: [...started.fields, { label: 'Your name', kind: 'text' }, { label: '日本', kind: 'text' }] });
+  assert.deepEqual(formProblems(keyed), []);
+  const answer = (name: string) => normalizeSubmission(keyed, Object.fromEntries(keyed.fields.map((f) => [f.key, f.mapsTo === 'name' ? name : f.kind === 'email' ? 'Dana@Example.test' : 'x'])), {}).values;
+  assert.deepEqual([answer('Dana  van Dyk').firstName, answer('Dana van Dyk').lastName, answer('Dana').firstName, answer('Dana').lastName, 'name' in answer('Dana')], ['Dana', 'van Dyk', undefined, 'Dana', false]);
 });

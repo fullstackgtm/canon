@@ -12,6 +12,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { currentContact } from "../dealCommittee";
 import { workspaceMembers } from "../permissions";
+import { answerEnquiries } from "./enquiries";
 import { answersAnEmail, type ReplyClass } from "./email/replies";
 import { noticeRecipient, writeNotice } from "./notifications";
 
@@ -83,11 +84,12 @@ export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">
 /**
  * The member emailed the person: every reply that had arrived by then is answered. By Canon's clock for an email sent
  * here; `fromMailbox`, for one sent from the mailbox itself, goes by the emails' own dates, since they may answer there
- * before Canon hears of the reply, and by the message it names as the one it answers.
+ * before Canon hears of the reply, and by the message it names as the one it answers. It answers their website enquiry too.
  */
 export async function answerReplies(ctx: MutationCtx, send: Pick<Doc<"emailSends">, "orgId" | "userId" | "contactId" | "at">, fromMailbox?: { inReplyTo?: string }): Promise<void> {
   for (const { notice, reply, contactId } of await waitingReplies(ctx, send.orgId, send.userId)) {
     const had = fromMailbox ? reply.receivedAt <= send.at || reply.messageId === fromMailbox.inReplyTo : notice.at <= send.at;
     if (contactId === send.contactId && had) await finishReply(ctx, notice, Date.now());
   }
+  await answerEnquiries(ctx, send);
 }

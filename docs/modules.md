@@ -2189,7 +2189,7 @@ with `suggest` is picked as several values, as chips, from those found, and any 
 **Lists drag.** A list widget's rows drag by their handle into place, as Move up and down move them.
 
 **Values from the page.** A `form`, an op action and a transition action take `fixed` and `initial` (an `initial` may be
-`{ "text": "{$row.title} (Copy)" }`, a text over the page and the row):
+`{ "text": "{$row.title} (Copy)" }`, a text over the page and the row, or on an op's form `{ "value": [...] }`, a list or object written out):
 `{ <field>: value }`, each a constant, `{ "route": param }`, `{ "caller":
 "userId" }`, `{ "bind": b, "field": f }` (a field of a doc the page binds;
 `key` is its key), `{ "today": true }` (the person's date, as their browser has it: a
@@ -4680,15 +4680,20 @@ Legacy `/api/gtm/pipeline`, the `gtm pipeline` command and `gtm_pipeline` MCP to
 ### Hosted forms
 
 The catalog module `@canon/inbound` provides Forms and Submissions. It is not
-installed by default. An administrator creates a draft with up to 25 fields,
-including one required email mapped to the lead's email. Fields may map once
-each to email, firstName, lastName, company, title and phone. Unmapped answers,
+installed by default: an administrator turns it on from Home's "Get enquiries
+from your website" or in Customization. A new form starts with name, work email,
+company and a message, through the op action's written-out `initial` value, and
+takes up to 25 fields, including one required email mapped to the lead's email.
+Fields may map once each to email, name (split into first and last), firstName,
+lastName, company, title and phone. A field without an id gets one from its
+label. Unmapped answers,
 UTM parameters and up to ten configured hidden parameters stay on the submission.
 
 Publishing is a human Canon operation, `forms.publish`, atomically bound to the
 form's publish transition. It validates the definition and issues a random
 128-bit public ID. The `formLink` page component displays the hosted URL with
-Copy and Open. Publishing authorizes lead creation as that administrator.
+Copy and Open, and says what the deployment still lacks before the link works
+(`convex/enquiries.ts` `setup`). Publishing authorizes lead creation as that administrator.
 Drafts may be edited; archive a live form to stop intake. Intake also stops if
 the publisher leaves, loses admin access or cannot create leads.
 
@@ -4708,7 +4713,21 @@ still create leads and mark `matchUnavailable`. Invalid lead values retain a
 failed submission while the visitor sees the success message. An HTTPS redirect
 may replace that message; Canon never fetches the destination. A second
 submission of the same new email within ten minutes of the one that created its
-lead is kept with outcome `duplicate` and creates no second lead.
+lead is kept with outcome `duplicate` and creates no second lead. A match on a
+lead that was converted is the person it became, so someone who wrote before
+lands on that person.
+
+**Enquiries.** Each submission opens a row in `enquiries` (`convex/lib/enquiries.ts`):
+that it waits, and the lead or person it landed on. It holds none of the words;
+the submission alone does. Home lists waiting enquiries first, newest first, with
+what the person wrote, and so do the lead's, person's and deal's pages, the
+submission's own page (the `enquiry` component) and an agent's `canon_home` and
+`canon_activities`. One leaves Home for everyone when any member emails the
+person, or marks it answered or set aside. Admins and managers see every enquiry;
+anyone else sees those assigned to them, while they can still see the lead or
+person. Answering a lead with a work address first converts it, since Canon's
+email goes to people; for a free-mail address the page opens the member's own
+mail program instead. Erasing a person deletes their enquiries and submissions, whichever version is installed. A submission from before enquiries (0.1.0, or a restored workspace) has no row: its own page still shows it, and a held one can still be settled there.
 
 All public entry points return the unknown-form 404 while `INBOUND_FORMS` is
 not `on`, except on the explicit local demo bypass. The page and the submit
@@ -4734,9 +4753,10 @@ or Dismiss and keep the row. Each action compares the version and accepts only
 an unresolved submission. Reps see only submissions assigned to them; other
 roles see none. Candidate links open record pages with their own access checks.
 
-Notices are in app only and contain fixed text. Each member receives at most
-one needs-review notice per form per hour, and an assignee receives at most ten
-form notices per hour across forms in the workspace. The existing 50-recipient
+Notices are in app only and contain fixed text. A new enquiry with no assignee
+tells every admin and manager. Each member receives at most
+one needs-review notice per form per hour, and at most ten other form notices
+per hour across forms in the workspace. The existing 50-recipient
 ceiling per effect is retained; extra review recipients are truncated instead of
 refusing anonymous intake. Extra submissions are
 retained in the tabs. Duplicate submissions send no notice.

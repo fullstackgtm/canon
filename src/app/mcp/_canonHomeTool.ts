@@ -195,19 +195,22 @@ const short = (words: string, max = 80) => { const line = words.replace(/[\s\p{C
 const whoIs = (person: { name: string } | null, company: { name: string } | null) => [person?.name, company?.name].flatMap((name) => (name ? short(name) : [])).join(" at ") || "someone Canon has no name for";
 const at = (ms: number, zone: string) => new Date(ms).toLocaleString("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-type Item = { kind: "meeting_over" | "meeting" | "task" | "deals_to_settle" | "account_to_start" | "reply" | "no_reply" | "call"; what: string; record: unknown };
+type Item = { kind: "enquiry" | "meeting_over" | "meeting" | "task" | "deals_to_settle" | "account_to_start" | "reply" | "no_reply" | "call"; what: string; record: unknown };
 type Home = {
   day: string; zone: string;
+  enquiries?: FunctionReturnType<typeof api.enquiries.forHome> | null;
   meetings: FunctionReturnType<typeof api.meetings.forHome>; tasks: ReturnType<typeof groupTasks> | null; deals: FunctionReturnType<typeof api.dealReview.list> | null;
   accounts: FunctionReturnType<typeof api.accountHandovers.toStart>; replies: FunctionReturnType<typeof api.buyerReplies.forHome> | null;
   unanswered: FunctionReturnType<typeof api.unanswered.forHome> | null; calls: FunctionReturnType<typeof api.callList.forHome>;
 };
 
-/** Home's lists as one, top to bottom: meetings, tasks due, deals that need a decision, accounts to start, then who to call first. */
+/** Home's lists as one, top to bottom: enquiries from the website, meetings, tasks due, deals that need a decision, accounts to start, then who to call first. */
 export function todayItems({ day, zone, meetings, tasks, deals, ...lists }: Home): Item[] {
   const replies = lists.replies?.rows ?? [];
-  const order = homeOrder({ replies, unanswered: lists.unanswered?.rows ?? [], accounts: lists.accounts?.rows, calls: lists.calls?.rows });
+  const enquiries = lists.enquiries?.rows ?? [];
+  const order = homeOrder({ replies, enquiries, unanswered: lists.unanswered?.rows ?? [], accounts: lists.accounts?.rows, calls: lists.calls?.rows });
   return [
+    ...enquiries.map((r): Item => ({ kind: "enquiry", what: r.review ? `Say who ${whoIs(r.person, r.company)} is, who filled in your website form: more than one record matches (on Home)` : `Answer ${whoIs(r.person, r.company)}, who filled in your website form`, record: r })),
     ...(meetings?.ask ?? []).map((m): Item => ({ kind: "meeting_over", what: `Say how the meeting with ${whoIs(m.person, m.company)} went (${at(m.startAt, zone)})`, record: m })),
     ...(meetings?.ahead ?? []).map((m): Item => ({ kind: "meeting", what: `Meeting with ${whoIs(m.person, m.company)}, ${at(m.startAt, zone)}`, record: m })),
     ...[...(tasks?.overdue ?? []), ...(tasks?.today ?? [])].map((t): Item => ({ kind: "task", what: `${short(t.subject)} (${t.dueDate! < day ? `due ${t.dueDate}` : "due today"})`, record: t })),
@@ -237,7 +240,8 @@ async function today(convex: ToolClient, given: unknown) {
   ]);
   const zone = zoneOf({ timezone: org?.signals.timezone ?? undefined });
   const due = taskListFor(mine && { me, mine }, task, { dueBy: day, list: true });
-  const [meetings, tasks, deals, accounts, replies, unanswered, calls] = await Promise.all([
+  const [enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls] = await Promise.all([
+    attempt(failed, "website enquiries", convex.action(api.enquiries.forHome, {})),
     attempt(failed, "meetings", convex.action(api.meetings.forHome, {})),
     due.query ? attempt(failed, "tasks", convex.action(api.objects.list, due.query as never) as Promise<{ rows: Array<{ id: string; title: string; values: Record<string, unknown> }> }>) : null,
     attempt(failed, "deals to settle", convex.action(api.dealReview.list, { today: day })),
@@ -248,7 +252,7 @@ async function today(convex: ToolClient, given: unknown) {
   ]);
   const text = (x: unknown) => (typeof x === "string" && x ? x : null);
   const items = todayItems({
-    day, zone, meetings, deals, accounts, replies, unanswered, calls,
+    day, zone, enquiries, meetings, deals, accounts, replies, unanswered, calls,
     tasks: tasks && groupTasks(tasks.rows.map((r) => ({ id: r.id, subject: text(r.values.subject) ?? r.title, dueDate: text(r.values.dueDate), status: text(r.values.status) })), day),
   });
   const first = items.find(toDo)?.what ?? null;
@@ -271,6 +275,6 @@ export const canonHomeTool: CanonTool = groupTool(
   {
     start: local((_args, convex) => start(convex), "{} -> { workspace, state, next: { step, do, ways?, link? } }. state is what Canon already knows, so don't ask the person for it. couldNotRead names what is missing from the answer"),
     may_contact: readAction(api.suppressions.mayContact, "{ contactId } -> { email: { to, may, why? }, phone: { to, may, why? } }. may: open | person (that person unsubscribed or replied before, as why says: tell your person, who may still decide to write or call themselves with this address or number; you may not do it for them) | barred (nobody here may: suggest someone else) | none (no address or number on record that they can see)"),
-    today: local((args, convex) => today(convex, args.today), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record }], next? }. Answers \"what should I do today?\": meetings, tasks due, deals that need a decision, accounts to start, buyers who replied, people who never answered, then calls, in Home's order. Keep that order. record holds the ids, and the number where you may use it. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
+    today: local((args, convex) => today(convex, args.today), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record }], next? }. Answers \"what should I do today?\": enquiries from the website form (canon_activities enquiries_waiting says how to answer one), meetings, tasks due, deals that need a decision, accounts to start, buyers who replied, people who never answered, then calls, in Home's order. Keep that order. record holds the ids, and the number where you may use it. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
   },
 );

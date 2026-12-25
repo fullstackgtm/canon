@@ -2,9 +2,9 @@
   "kind": "module",
   "visibility": "open",
   "id": "@canon/inbound",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "Inbound",
-  "description": "Hosted forms that create leads.",
+  "description": "An enquiry form for your website. Whoever fills it in shows on Home until someone answers.",
   "author": {"org": "canon"},
   "engines": {"moduleApi": "1"},
   "default": false,
@@ -21,12 +21,12 @@
               "value": {
                 "type": "object",
                 "value": {
-                  "key": {"fieldType": {"type": "string"}, "optional": false},
-                  "label": {"fieldType": {"type": "string"}, "optional": false},
-                  "kind": {"fieldType": {"type": "string"}, "optional": false},
-                  "required": {"fieldType": {"type": "boolean"}, "optional": true},
-                  "mapsTo": {"fieldType": {"type": "string"}, "optional": true},
-                  "options": {"fieldType": {"type": "array", "value": {"type": "string"}}, "optional": true}
+                  "label": {"fieldType": {"type": "string"}, "optional": false, "label": "Question"},
+                  "kind": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "text"}, {"type": "literal", "value": "email"}, {"type": "literal", "value": "phone"}, {"type": "literal", "value": "textarea"}, {"type": "literal", "value": "select"}, {"type": "literal", "value": "checkbox"}], "labels": {"text": "Short text", "email": "Email", "phone": "Phone", "textarea": "Long text", "select": "List", "checkbox": "Checkbox"}}, "optional": false, "label": "Type"},
+                  "mapsTo": {"fieldType": {"type": "union", "value": [{"type": "literal", "value": "name"}, {"type": "literal", "value": "email"}, {"type": "literal", "value": "company"}, {"type": "literal", "value": "title"}, {"type": "literal", "value": "phone"}, {"type": "literal", "value": "firstName"}, {"type": "literal", "value": "lastName"}], "labels": {"name": "Full name", "email": "Email", "company": "Company", "title": "Job title", "phone": "Phone", "firstName": "First name", "lastName": "Last name"}}, "optional": true, "label": "Fills in", "help": "Leave empty for a message."},
+                  "required": {"fieldType": {"type": "boolean"}, "optional": true, "label": "Required"},
+                  "options": {"fieldType": {"type": "array", "value": {"type": "string"}}, "optional": true, "label": "Choices", "help": "For a list only."},
+                  "key": {"fieldType": {"type": "string"}, "optional": true, "label": "Id", "help": "Optional. Lowercase letters, digits and _."}
                 }
               }
             },
@@ -54,6 +54,7 @@
         "value": {
           "formKey": {"fieldType": {"type": "string"}, "optional": false},
           "answers": {"fieldType": {"type": "string"}, "optional": false},
+          "who": {"fieldType": {"type": "string"}, "optional": true},
           "utm": {"fieldType": {"type": "string"}, "optional": false},
           "hidden": {"fieldType": {"type": "string"}, "optional": false},
           "outcome": {"fieldType": {"type": "string"}, "optional": false},
@@ -121,13 +122,13 @@
       "label": "Receive submission",
       "kind": "create",
       "collection": "submissions",
-      "fields": ["formKey", "answers", "utm", "hidden", "outcome", "receivedAt", "ipHash", "userAgent", "leadId", "personId", "companyId", "accountOwner", "matchUnavailable", "assignee", "candidates"],
+      "fields": ["formKey", "answers", "who", "utm", "hidden", "outcome", "receivedAt", "ipHash", "userAgent", "leadId", "personId", "companyId", "accountOwner", "matchUnavailable", "assignee", "candidates"],
       "roles": [],
       "system": true,
       "agent": "allowed",
       "effects": [
-        {"notify": [{"doc": "assignee"}], "when": {"truthy": {"doc": "assignee"}}, "message": "A form you route to was submitted", "link": "submissions/:key"},
-        {"notify": [{"role": ["admin", "manager"]}], "when": {"field": "outcome", "in": ["needs_review"]}, "message": "A form submission needs review", "link": "submissions/:key"}
+        {"notify": [{"doc": "assignee"}], "when": {"truthy": {"doc": "assignee"}}, "subject": "Someone filled in your website form", "badge": "Enquiry", "message": "Read what they wrote and answer them from Home.", "link": "submissions/:key"},
+        {"notify": [{"role": ["admin", "manager"]}], "when": {"field": "outcome", "in": ["needs_review"]}, "subject": "Someone filled in your website form", "badge": "Enquiry", "message": "They match more than one record. Say who it is from Home.", "link": "submissions/:key"}
       ]
     },
     "submissions.delete": {"label": "Delete submission", "kind": "delete", "collection": "submissions", "roles": ["admin"], "agent": "human", "reason": "Delete the retained answers"},
@@ -140,7 +141,7 @@
       "system": true,
       "agent": "allowed",
       "guards": [{"when": {"ref": {"collection": "submissions", "key": {"doc": "key"}}, "where": {"field": "outcome", "in": ["needs_review"]}}, "message": "Already resolved"}],
-      "effects": [{"notify": [{"doc": "assignee"}], "when": {"truthy": {"doc": "assignee"}}, "message": "A form you route to was submitted", "link": "submissions/:key"}]
+      "effects": [{"notify": [{"doc": "assignee"}], "when": {"truthy": {"doc": "assignee"}}, "subject": "Someone filled in your website form", "badge": "Enquiry", "message": "Read what they wrote and answer them from Home.", "link": "submissions/:key"}]
     }
   },
   "calls": {
@@ -209,12 +210,30 @@
       "roles": ["admin"],
       "bind": {"forms": {"view": "forms.all"}},
       "body": [
-        {"c": "header", "title": "Forms", "actions": [{"op": "forms.create", "then": "forms/:key"}]},
+        {"c": "header", "title": "Forms", "subtitle": "Make a form, publish it, and put its link on your website. Enquiries show on Home.", "actions": [
+            {
+              "op": "forms.create",
+              "then": "forms/:key",
+              "fields": [
+                {"field": "name", "label": "Heading", "help": "People see this above the form."},
+                {"field": "fields", "label": "Questions", "widget": "list"}
+              ],
+              "initial": {
+                "name": "Contact us",
+                "fields": {"value": [
+                  {"label": "Your name", "kind": "text", "mapsTo": "name", "required": true, "key": "name"},
+                  {"label": "Work email", "kind": "email", "mapsTo": "email", "required": true, "key": "email"},
+                  {"label": "Company", "kind": "text", "mapsTo": "company", "key": "company"},
+                  {"label": "How can we help?", "kind": "textarea", "required": true, "key": "message"}
+                ]}
+              }
+            }
+          ]},
         {
           "c": "table",
-          "columns": [{"label": "Name", "value": "{$row.name}"}, {"label": "Status", "value": "{$row.status}"}],
+          "columns": [{"label": "Name", "value": "{$row.name}"}, {"label": "Status", "value": "{$row.status}", "cases": [{"when": {"field": "status", "in": ["draft"]}, "value": "Draft"}, {"when": {"field": "status", "in": ["live"]}, "value": "Live"}, {"when": {"field": "status", "in": ["archived"]}, "value": "Archived"}]}],
           "rowLink": "forms/:key",
-          "empty": "No forms yet.",
+          "empty": "No forms yet. New form starts you with name, work email, company and message.",
           "from": "forms"
         }
       ]
@@ -226,26 +245,25 @@
       "bind": {"form": {"view": "forms.one", "args": {"key": {"route": "key"}}}},
       "body": [
         {"c": "header", "title": "{$form.name}"},
+        {"c": "formLink", "from": "form"},
+        {"c": "actions", "when": {"bind": "form", "field": "status", "in": ["draft"]}, "items": [{"call": "publish", "label": "Publish", "args": {"key": {"bind": "form", "field": "key"}, "expect": {"bind": "form", "field": "version"}}}]},
         {
           "c": "form",
           "op": "forms.update",
           "fields": [
-            {"field": "name", "label": "Name"},
-            {"field": "fields", "label": "Fields", "widget": "list"},
-            {"field": "hiddenParams", "label": "Hiddenparams", "widget": "list"},
-            {"field": "leadSource", "label": "Leadsource"},
-            {"field": "dailyCap", "label": "Dailycap"},
-            {"field": "message", "label": "Message"},
-            {"field": "redirect", "label": "Redirect"},
-            {"field": "routeToAccountOwner", "label": "Give leads from known accounts to the account owner"}
+            {"field": "name", "label": "Heading", "help": "People see this above the form."},
+            {"field": "fields", "label": "Questions", "widget": "list"},
+            {"field": "message", "label": "Thank-you message", "help": "Shown after they send it."},
+            {"field": "redirect", "label": "Or send them to a page", "placeholder": "https://example.com/thanks"},
+            {"field": "leadSource", "label": "Lead source", "help": "Saved on each new lead. Left empty, it is the form's name."},
+            {"field": "dailyCap", "label": "Most enquiries a day", "help": "500 unless you set it."},
+            {"field": "routeToAccountOwner", "label": "Give leads from known accounts to the account owner"},
+            {"field": "hiddenParams", "label": "Link parameters to keep", "widget": "list", "help": "Names from the link's address, such as plan in ?plan=team. utm ones are always kept."}
           ],
           "from": "form"
         },
-        {"c": "actions", "items": [{"call": "publish", "args": {"key": {"bind": "form", "field": "key"}, "expect": {"bind": "form", "field": "version"}}}]},
-        {"c": "actions", "machine": "form", "target": "form"},
-        {"c": "formLink", "from": "form"},
-        {"c": "prose", "text": "Intake pauses if the publisher leaves, loses admin access or cannot create leads."},
-        {"c": "prose", "text": "Routing recipe: Lead created; lead source is this form and Owner is empty; assign owner; email the record owner."},
+        {"c": "actions", "items": [{"transition": "archive", "machine": "form", "target": "form"}]},
+        {"c": "prose", "text": "Questions can't change once a form is live. The form stops taking answers if whoever published it leaves or stops being an admin."},
         {"c": "actions", "items": [{"canon": "automations", "label": "Automations"}]}
       ]
     },
@@ -259,7 +277,21 @@
         {"c": "header", "title": "Submissions"},
         {
           "c": "table",
-          "columns": [{"label": "Outcome", "value": "{$row.outcome}"}, {"label": "Receivedat", "value": "{$row.receivedAt}"}],
+          "columns": [
+            {"label": "From", "value": "{$row.who}"},
+            {"label": "Received", "value": "{$row.receivedAt|time}"},
+            {
+              "label": "Result",
+              "value": "{$row.outcome}",
+              "cases": [
+                {"when": {"field": "outcome", "in": ["needs_review"]}, "value": "Matches several records"},
+                {"when": {"field": "outcome", "in": ["received", "linked"]}, "value": "On a record"},
+                {"when": {"field": "outcome", "in": ["duplicate"]}, "value": "Sent again within minutes"},
+                {"when": {"field": "outcome", "in": ["failed"]}, "value": "Lead not saved"},
+                {"when": {"field": "outcome", "in": ["dismissed"]}, "value": "Set aside"}
+              ]
+            }
+          ],
           "rowLink": "submissions/:key",
           "empty": "No submissions yet.",
           "from": "submissions"
@@ -273,51 +305,7 @@
       "bind": {"submission": {"view": "submissions.one", "args": {"key": {"route": "key"}}}},
       "body": [
         {"c": "header", "title": "Submission"},
-        {
-          "c": "detail",
-          "items": [
-            {"label": "formKey", "value": "{$submission.formKey}"},
-            {"label": "answers", "value": "{$submission.answers}"},
-            {"label": "utm", "value": "{$submission.utm}"},
-            {"label": "hidden", "value": "{$submission.hidden}"},
-            {"label": "outcome", "value": "{$submission.outcome}"},
-            {"label": "receivedAt", "value": "{$submission.receivedAt}"},
-            {"label": "ipHash", "value": "{$submission.ipHash}"},
-            {"label": "userAgent", "value": "{$submission.userAgent}"},
-            {"label": "leadId", "value": "{$submission.leadId}"},
-            {"label": "personId", "value": "{$submission.personId}"},
-            {"label": "companyId", "value": "{$submission.companyId}"},
-            {"label": "accountOwner", "value": "{$submission.accountOwner}"},
-            {"label": "matchUnavailable", "value": "{$submission.matchUnavailable}"}
-          ]
-        },
-        {
-          "c": "table",
-          "from": "submission",
-          "rows": "candidates",
-          "columns": [{"label": "Object", "value": "{$row.object}"}, {"label": "Reason", "value": "{$row.reason}"}, {"label": "Record", "value": "{$row.id}", "link": {"path": "url"}}],
-          "empty": "No stored candidates."
-        },
-        {
-          "c": "actions",
-          "roles": ["admin", "manager"],
-          "when": {"bind": "submission", "field": "outcome", "in": ["needs_review"]},
-          "items": [
-            {
-              "call": "resolve",
-              "label": "Link",
-              "args": {"key": {"bind": "submission", "field": "key"}, "expect": {"bind": "submission", "field": "version"}, "action": "link"},
-              "fields": [{"field": "candidateId", "label": "Candidate", "options": {"from": "submission", "list": "candidates", "value": "id", "label": "{$item.object}: {$item.reason} ({$item.id})"}}]
-            },
-            {
-              "call": "resolve",
-              "label": "Create lead",
-              "args": {"key": {"bind": "submission", "field": "key"}, "expect": {"bind": "submission", "field": "version"}, "action": "create"},
-              "fields": [{"field": "candidateId", "label": "Candidate", "options": {"from": "submission", "list": "candidates", "value": "id", "label": "{$item.object}: {$item.reason} ({$item.id})"}}]
-            },
-            {"call": "resolve", "label": "Dismiss", "args": {"key": {"bind": "submission", "field": "key"}, "expect": {"bind": "submission", "field": "version"}, "action": "dismiss"}}
-          ]
-        },
+        {"c": "enquiry", "from": "submission"},
         {"c": "actions", "items": [{"op": "submissions.delete", "target": "submission"}]}
       ]
     },
@@ -329,7 +317,7 @@
       "bind": {"submissions": {"view": "submissions.review"}},
       "body": [
         {"c": "header", "title": "Review"},
-        {"c": "table", "from": "submissions", "columns": [{"label": "Received", "value": "{$row.receivedAt}"}], "rowLink": "submissions/:key", "empty": "No submissions need review."}
+        {"c": "table", "from": "submissions", "columns": [{"label": "From", "value": "{$row.who}"}, {"label": "Received", "value": "{$row.receivedAt|time}"}], "rowLink": "submissions/:key", "empty": "No submissions need review."}
       ]
     }
   ]

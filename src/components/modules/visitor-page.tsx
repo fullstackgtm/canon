@@ -78,7 +78,7 @@ function VisitorWriteAction({ action, ctx, row }: { action: WriteAction; ctx: Vi
     if (!form) return;
     const initial = Object.fromEntries(asks.map(([f, sp]) => {
       const expr = action.initial?.[f];
-      const value = expr && typeof expr === "object" && "text" in expr ? renderText(expr.text, words) : expr !== undefined ? formValue(expr, ctx, row) : target?.data[f];
+      const value = expr && typeof expr === "object" && "text" in expr ? renderText(expr.text, words) : expr && typeof expr === "object" && "value" in expr ? expr.value as string : expr !== undefined ? formValue(expr, ctx, row) : target?.data[f];
       const type = coreOf(sp.fieldType).type;
       return [f, value ?? (type === "boolean" || sp.fieldType.type === "literal" && typeof sp.fieldType.value === "boolean" ? false : "")];
     }));
