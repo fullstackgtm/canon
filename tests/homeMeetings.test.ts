@@ -166,6 +166,19 @@ test("who a meeting's invitation goes to is shown only to someone who sees that 
   const told = (contactId: string, to: string): SentInvitation => ({ sendId: "s", contactId, to, userId: "u", from: "ada@example.com", subject: "", at: 1, state: "sent", invitation: { meetingId: "next", method: "REQUEST", sequence: 1, title: "Dana Reyes and Ada", startAt: row.values.startAt + HOUR, endAt: row.values.startAt + 2 * HOUR } });
   const kinds = async (...args: Parameters<typeof look>) => (await look(...args)).steps.map((s: { kind: string; to: string }) => [s.kind, s.to]);
   assert.deepEqual([await kinds([], [told("dana", "dana@birch.example")], ["next"]), await kinds([], [], ["next"])], [[["update", "dana@birch.example"]], []]);
+  // Moved to a deal they see and called off: a teammate's old words stay out of the preview for a role some records are hidden from, and whoever sent them has the cancellation whole.
+  Object.assign(row.values, { title: "Renamed since", outcome: "canceled" });
+  const old = (over: Partial<SentInvitation> = {}) => { const s = told("dana", "dana@birch.example"); return [{ ...s, subject: "Invitation: Project Falcon", ...over, invitation: { ...s.invitation, title: "Project Falcon", location: "Falcon HQ" } }]; };
+  const own: ObjectRule[] = [{ object: "deal", visibility: "own", unowned: false }];
+  const { steps: [theirs] } = await look(own, old({ userId: "teammate" }));
+  assert.deepEqual([theirs.kind, theirs.subject, theirs.from], ["cancel", "Canceled: Meeting", null]);
+  assert.match(theirs.problem, /Only they can send/);
+  const open = await look(own, old({ userId: "teammate", state: "unknown" }));
+  assert.deepEqual([open.unsettled.subject, open.unsettled.mine], ["Invitation: Meeting", false]);
+  assert.doesNotMatch(JSON.stringify([theirs, open]), /Falcon/);
+  for (const [rules, sent] of [[own, old()], [[], old({ userId: "teammate" })]] as Array<[ObjectRule[], SentInvitation[]]>) assert.equal((await look(rules, sent)).steps[0].subject, "Canceled: Project Falcon");
+  assert.deepEqual([(await look(own, old())).steps[0].from.address, (await look(own, old({ state: "unknown" }))).unsettled.subject], ["ada@example.com", "Invitation: Project Falcon"]);
+  Object.assign(row.values, { title: "Dana Reyes and Ada", outcome: "scheduled" });
   // Someone archived since doesn't stand in the way of whoever the meeting is with now.
   assert.deepEqual(await kinds([], [told("gone", "gone@birch.example")]), [["cancel", "gone@birch.example"], ["invite", "dana@birch.example"]]);
 });
