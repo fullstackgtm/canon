@@ -13,7 +13,7 @@ import { DEAL_ROLES, ROLE_LABEL, seniorityLabel, type DealRole } from "../../../
 import { DealCommittee } from "@/components/crm/deal-committee";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
-import { RecordPicker, type PickedRecord } from "./lookup-field";
+import { RecordPicker, useLookupTarget, type PickedRecord } from "./lookup-field";
 import { withChanges, type RelatedChange } from "./pending-edits";
 import { useRelatedChanges, type ChangeOf, type RelatedLists } from "./use-related-changes";
 import { CRM_NAME, CrmNote, CrmParentNote, CrmRoleNotes } from "./crm-note";
@@ -381,10 +381,12 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
  * A deal's people on its record page: the buying committee by slot, and
  * everyone on the deal with their role, including people with no slot.
  */
-export function DealRelations({ streamId, domain, members, onChanged }: { members?: string; domain?: string; streamId: string; onChanged: () => void }) {
+export function DealRelations({ streamId, companyId, members, onChanged }: { members?: string; companyId: string | null; streamId: string; onChanged: () => void }) {
   const load = useCallback((client: ViewerClient) => client.action(api.dealCommittee.forDeal, { streamId }), [streamId]);
   const { value: data, busy, run } = useLoaded(load, onChanged, members);
   const [fieldOpen, setFieldOpen] = useState(false);
+  // Add person starts with the deal's company, when the viewer may read its website.
+  const domain = useLookupTarget("account", data?.canEdit ? companyId : null)?.values.domain;
   const fields = useContactAiFields();
   const contactIds = data?.members.map((m) => m.contactId) ?? [];
   const answers = useContactAnswers(contactIds, fields);
@@ -399,7 +401,7 @@ export function DealRelations({ streamId, domain, members, onChanged }: { member
         action={<div className="flex flex-wrap items-center gap-3">
           {contactIds.length > 0 && <ContactResearchMenu selectedIds={contactIds} />}
           <button type="button" className={linkBtn} onClick={() => setFieldOpen(true)}>Add AI column</button>
-          {data.canEdit && <AddRecord object="contact" company={domain} offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(p) => void onSet("involved", p.id)} />}
+          {data.canEdit && <AddRecord object="contact" company={typeof domain === "string" ? domain : undefined} offer={{ label: "Add person", disabled: false }} disabled={busy} onPick={(p) => void onSet("involved", p.id)} />}
         </div>}
       >
         {data.members.length === 0 ? <p className="text-sm text-muted-foreground">No one on this deal yet.</p> : (

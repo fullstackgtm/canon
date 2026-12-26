@@ -114,7 +114,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   // Deal fields an admin set to always follow a CRM: a person's edit there lasts until the CRM's next write.
   const follows = useQuery(api.crmDisagreements.follows, object === "deal" ? {} : "skip");
   const [busy, setBusy] = useState(false);
-  const [roster, setRoster] = useState<{ companyId: string | null; domain: string | null; members: string }>();
+  const [playMembers, setPlayMembers] = useState<string>();
   const [peopleRevision, setPeopleRevision] = useState(0);
   const [relationsRevision, setRelationsRevision] = useState(0);
   const [converting, setConverting] = useState(false);
@@ -242,7 +242,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
     : object === "lead" ? <LeadTimeline leadId={id} userName={(user) => team?.find((u) => u._id === user)?.name ?? "A teammate"} /> : null;
   const history = <History streamId={streamId} fields={fields} team={[...(team ?? []), ...(splitTeam ?? [])]} />;
   const relationsKey = JSON.stringify([streamId, record.values.companyId, relationsRevision]);
-  const related = object === "deal" ? <DealRelations key={relationsKey} members={roster?.members} domain={roster && roster.companyId === record.values.companyId ? roster.domain ?? undefined : undefined} streamId={streamId} onChanged={() => setPeopleRevision((n) => n + 1)} /> : null;
+  const related = object === "deal" ? <DealRelations key={relationsKey} members={playMembers} companyId={dealCompanyId} streamId={streamId} onChanged={() => setPeopleRevision((n) => n + 1)} /> : null;
   // A merged record is neither archived nor restored; it lives on in the one it merged into.
   const canArchive = Boolean(desc.canDelete && desc.writable && record.complete && record.lifecycle.status !== "merged");
   const archiveButton = (label: string, disabled?: boolean, menu?: boolean, key = "archive") => <RecordActionControl key={key} menu={menu} disabled={busy || disabled} onClick={() => void lifecycle("delete")} className={btn}><Archive className="h-3 w-3" /> {label}</RecordActionControl>;
@@ -358,7 +358,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       >{(blocks) => {
         const renderers = { ...recordSections, ...blocks };
         return playMounted
-          ? <DealPlay onRoster={setRoster} relationsKey={`${relationsKey}:${peopleRevision}`} streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} closeDate={typeof record.values.closeDate === "string" ? record.values.closeDate : null} team={team} page={page} record={renderers} />
+          ? <DealPlay onMembers={setPlayMembers} relationsKey={`${relationsKey}:${peopleRevision}`} streamId={id} amount={typeof record.values.amount === "number" ? record.values.amount : null} currency={typeof record.values.currency === "string" ? record.values.currency : null} closeDate={typeof record.values.closeDate === "string" ? record.values.closeDate : null} team={team} page={page} record={renderers} />
           : <PageSections object={custom ? "custom" : "deal"} page={page} stage={null} renderers={{ ...NO_PLAY, ...renderers }} />;
       }}</RecordBlocks>)}
     </Frame>

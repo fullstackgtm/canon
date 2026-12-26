@@ -178,23 +178,32 @@ function AddChoice({ object, ...picker }: { object: "account" | "contact"; text:
   </>;
 }
 
-/** A lookup's target as a link, named by its title once read. An account opens on the Accounts page. */
-export function LookupLink({ object, id, title: known, className = "px-2 py-1 record-value record-link underline" }: { object: ListedObject; id: string; title?: string; className?: string }) {
+/**
+ * A lookup's target as the viewer may read it, nothing while it isn't read or they may not. Read again for a few
+ * seconds while missing: the list trails a record that was just added.
+ */
+export function useLookupTarget(object: ListedObject, id: string | null) {
   const session = useViewerSession();
-  const [title, setTitle] = useState("");
+  const [read, setRead] = useState<{ object: ListedObject; id: string; row: { title?: string; values: Record<string, unknown> } }>();
   useEffect(() => {
-    if (known) return;
+    if (!id) return;
     let live = true;
     void session.run(async (client) => {
       for (let attempt = 0; attempt < 8 && live; attempt++) {
         const row = (await client.action(api.objects.list, { object, filter: [{ field: "id", op: "eq", value: id }], limit: 1 }).catch(() => null))?.rows[0];
-        if (row) return row.title ?? "";
+        if (row) return row;
         await waitForList(client, 500);
       }
-    }, (title) => { if (live && title !== undefined) setTitle(title); }, () => undefined);
+    }, (row) => { if (live && row) setRead({ object, id, row }); }, () => undefined);
     return () => { live = false; };
-  }, [session, object, id, known]);
-  return <RecordLink object={object} id={id} className={className}>{known || title || id}</RecordLink>;
+  }, [session, object, id]);
+  return read?.object === object && read.id === id ? read.row : undefined;
+}
+
+/** A lookup's target as a link, named by its title once read. An account opens on the Accounts page. */
+export function LookupLink({ object, id, title: known, className = "px-2 py-1 record-value record-link underline" }: { object: ListedObject; id: string; title?: string; className?: string }) {
+  const target = useLookupTarget(object, known ? null : id);
+  return <RecordLink object={object} id={id} className={className}>{known || target?.title || id}</RecordLink>;
 }
 
 /**
