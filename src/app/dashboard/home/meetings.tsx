@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { CalendarPlus, Check } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CalendarPlus, Check, ClipboardList } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { meetingsOn } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting, HomeMeetings } from "../../../../convex/meetings";
 import { BringCall } from "@/components/crm/bring-call";
+import { MeetingBriefPart } from "@/components/crm/meeting-brief-part";
 import { DealNext } from "@/components/crm/what-next";
 import { LogActivity, NEXT_STEPS } from "@/components/crm/log-activity";
 import { WriteTo } from "@/components/crm/write-to";
@@ -156,13 +157,24 @@ function Who({ meeting: { person, company, deal } }: { meeting: HomeMeeting }) {
 export function MeetingBody({ meeting, say, inRow = false, onBusy }: { meeting: HomeMeeting; say: SayHow; inRow?: boolean; onBusy?: (open: boolean) => void }) {
   const answer = say.answerTo(meeting);
   return answer ? <Answered answer={answer} busy={say.busy} inRow={inRow} onBusy={onBusy} onUndo={() => say.onUndo(answer)} onDone={() => say.onDone(answer)} />
-    : <Asked meeting={meeting} busy={say.busy} mayAnswer={say.mayAnswer} inRow={inRow} onAnswer={(went, movedTo) => say.onAnswer(meeting, went, movedTo)} />;
+    : <Asked meeting={meeting} busy={say.busy} mayAnswer={say.mayAnswer} inRow={inRow} onBusy={onBusy} onAnswer={(went, movedTo) => say.onAnswer(meeting, went, movedTo)} />;
 }
 
-function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; inRow: boolean; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
+function Asked({ meeting, busy, mayAnswer, inRow, onBusy, onAnswer }: { meeting: HomeMeeting; busy: boolean; mayAnswer: boolean; inRow: boolean; onBusy?: (open: boolean) => void; onAnswer: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
   const { state, startAt, endAt, person, company, deal, lastSaid, notes, location, told, calendar: fromCalendar } = meeting;
   const [calendar, setCalendar] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  /** Opened once, it is only hidden after: what someone typed is still there. */
+  const [opened, setOpened] = useState(false);
+  // Someone may be writing in it: the list keeps this row where it is.
+  const tell = useRef(onBusy);
+  useEffect(() => { tell.current = onBusy; });
+  useEffect(() => {
+    if (!preparing) return;
+    tell.current?.(true);
+    return () => { tell.current?.(false); };
+  }, [preparing]);
   const tells = told.mayTell && told.due !== null && (told.due === "cancel" || Boolean(person));
   const url = location && webAddress(location);
   const history = person ? { object: "contact", id: person.id } : deal ? { object: "deal", id: deal.id } : company ? { object: "account", id: company.id } : null;
@@ -178,15 +190,16 @@ function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMee
           {state === "now" && <span className="ml-2 whitespace-nowrap border border-border px-1.5 py-0.5 text-xs">Under way</span>}
           <span className="text-muted-foreground"> · </span><RecordLink object="meeting" id={meeting.id} className="hover:underline">{meeting.title}</RecordLink>
         </p>
-        {state !== "ask" && notes && <p className="line-clamp-3 whitespace-pre-line break-words">To know: {notes}</p>}
+        {!preparing && <ToKnow notes={notes} />}
         {state !== "ask" && location && <p className="break-words text-muted-foreground">{url ? <a href={url} target="_blank" rel="noreferrer" className="underline hover:text-foreground">{location}</a> : location}</p>}
         {state === "ahead" && person && (told.held || told.unsure) && <p className="break-words">{told.unsure ? `Your mailbox didn’t confirm the last email about this to ${person.name}.`
           : told.due === "update" ? `${person.name} still has it as it was before it changed.` : told.accepted ? `${person.name} accepted the invitation.` : `${person.name} has the invitation.`}</p>}
         {state !== "ask" && history && <p className="break-words text-xs text-muted-foreground">
-          {lastSaid && `Last: ${lastSaid.summary}, ${formatRelativeTime(lastSaid.at)}. `}<RecordLink {...history} className="underline hover:text-foreground">See what was said</RecordLink>
+          {lastSaid && `Last message: ${lastSaid.summary}, ${formatRelativeTime(lastSaid.at)}. `}<RecordLink {...history} className="underline hover:text-foreground">See what was said</RecordLink>
         </p>}
       </div>
       <div className="flex flex-wrap items-start gap-2">
+        {(state !== "ask" || opened) && <button type="button" className="view-action" aria-expanded={preparing} aria-label={`${preparing ? "Close" : "Get ready"}: ${named}`} onClick={() => { setPreparing(!preparing); setOpened(true); }}><ClipboardList className="size-3.5" /> {preparing ? "Close" : "Get ready"}</button>}
         {state === "ahead" && (!fromCalendar || told.due !== null || told.unsure) && <button type="button" className={cn("view-action", tells && "view-action-primary")} aria-expanded={calendar} onClick={() => { setCalendar(!calendar); setMoving(false); }}><CalendarPlus className="size-3.5" /> {told.unsure ? "Say if it went" : !tells ? "Add to calendar" : told.due === "cancel" ? "Tell who had it before" : told.due === "update" ? `Tell ${person!.name} of the change` : `Invite ${person!.name}`}</button>}
         {mayAnswer && choices.map(({ value, label }) => value === "rescheduled"
           ? <button key={value} type="button" className="view-action" disabled={busy} aria-expanded={moving} aria-label={`${state === "ahead" ? "Move" : label}: ${named}`} onClick={() => { setMoving(!moving); setCalendar(false); }}>{state === "ahead" ? "Move" : label}</button>
@@ -196,9 +209,14 @@ function Asked({ meeting, busy, mayAnswer, inRow, onAnswer }: { meeting: HomeMee
       {state === "ahead" && fromCalendar && <p className="text-xs text-muted-foreground">From your calendar. Move or cancel it there.</p>}
       {calendar && <CalendarPanel meeting={meeting} onClose={() => setCalendar(false)} />}
       {moving && <MoveForm meeting={meeting} busy={busy} onMove={onAnswer} />}
+      {/* It stays open when the meeting ends: someone may be writing in it. */}
+      {opened && <div hidden={!preparing}><MeetingBriefPart id={meeting.id} /></div>}
     </div>
   );
 }
+
+/** What someone wrote down for the meeting: there before it, during it, and when Canon asks how it went. */
+const ToKnow = ({ notes }: { notes: string | null }) => notes && <p className="line-clamp-6 whitespace-pre-line break-words">To know: {notes}</p>;
 
 function MoveForm({ meeting, busy, onMove }: { meeting: HomeMeeting; busy: boolean; onMove: (went: Went, movedTo?: Answer["movedTo"]) => void }) {
   const [start, setStart] = useState("");
@@ -231,6 +249,7 @@ function Answered({ answer: { meeting, went, version, movedTo }, busy, inRow, on
         <div className="min-w-0 space-y-1">
           <p className="break-words"><span className="font-medium">{movedTo ? "Moved" : SAID[went]}</span><span className="text-muted-foreground"> · {meeting.title}, {meetingTime(meeting.startAt)}</span></p>
           {!inRow && <Who meeting={meeting} />}
+          {went === "completed" && <ToKnow notes={meeting.notes} />}
         </div>
         <div className="flex gap-2">
           <button type="button" className="view-action" disabled={busy} onClick={onUndo}>Undo</button>

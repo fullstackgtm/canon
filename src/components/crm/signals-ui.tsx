@@ -5,7 +5,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RecordLink, useRecordDraft, useRecordsSaved } from "@/components/records/record-context";
 import { btn } from "@/components/records/record-parts";
-import { FoundActivity, Marked, useFoundEntry } from "@/components/records/found-entry";
+import { FoundActivity, InView, Marked, useFoundEntry } from "@/components/records/found-entry";
 import { waitForList } from "@/components/records/list-operations";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -291,7 +291,7 @@ export function useActivities({ object, id }: { object: string; id: string }) {
     await session.run(async (client) => {
       const started = Date.now();
       for (;;) {
-        const page = await client.action(api.activityTargets.forRecord, { object, id, ...(entry && !entry.startsWith("field:") ? { entry } : {}) });
+        const page = await client.action(api.activityTargets.forRecord, { object, id, ...(entry && !entry.includes(":") ? { entry } : {}) });
         if (!saves?.length || projectedPast(page.projectedThrough, saves) || Date.now() - started > CATCH_UP_MS) return page;
         await waitForList(client, 500);
       }
@@ -479,7 +479,9 @@ function TimelineSection({ here, items, loaded, userName, cadences, children, mo
 }) {
   const [paged, setLimit] = useState(PAGE);
   const { entry } = useFoundEntry();
-  const limit = Math.max(paged, items.findIndex((item) => "id" in item && item.id === entry) + 1);
+  // An activity is found by its id and opens itself (FoundActivity); a message by its key.
+  const found = entry === null ? -1 : items.findIndex((item) => ("id" in item && item.id === entry) || ("key" in item && item.key === entry));
+  const limit = Math.max(paged, found + 1);
   return (
     <TimelineRecord.Provider value={here}>
     <section className="record-panel record-panel-pad">
@@ -494,7 +496,7 @@ function TimelineSection({ here, items, loaded, userName, cadences, children, mo
           {items.slice(0, limit).map((item, index) => (
             <li key={`${item.kind}-${item.at}-${index}`} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-3 border-b border-border pb-2 last:border-b-0">
               <time className="record-meta" title={item.kind === "module" && item.date ? item.date : new Date(item.at).toLocaleString()}>{item.kind === "module" && item.date ? new Date(item.at).toLocaleDateString(undefined, { timeZone: "UTC" }) : day(item.at)}</time>
-              <div className="break-words"><TimelineEntry item={item} userName={userName} cadences={cadences} /></div>
+              <div className="break-words">{index === found && "key" in item ? <InView><TimelineEntry item={item} userName={userName} cadences={cadences} /></InView> : <TimelineEntry item={item} userName={userName} cadences={cadences} />}</div>
             </li>
           ))}
         </ul>

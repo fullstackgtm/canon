@@ -4,7 +4,9 @@ import { accessOf, type ObjectRule } from "../convex/lib/access.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
+import type { MeetingBrief } from "../convex/meetingBrief.ts";
 import type { HomeMeetings, MeetingAbout } from "../convex/meetings.ts";
+import { questionsFrom } from "../convex/lib/meetingQuestions.ts";
 import { calendarFile, googleCalendarUrl } from "../convex/lib/calendar/file.ts";
 import { accepts, invitationDue, saysOnlyAccepted, type Guest, type InvitedMeeting, type SentInvitation } from "../convex/lib/calendar/invitations.ts";
 import { loadConvex } from "./convexHandlers.ts";
@@ -27,14 +29,19 @@ async function load(rules: ObjectRule[]) {
   const fake = createFakeRecordClient({ store });
   const client = scopedRecordClient({
     ...fake,
-    listObjects: async () => page([{ id: "deal", version: 1, title: "Birch pilot", values: {} }]) as never,
+    listObjects: async (_ws, object, { filter }) => page(object === "deal" ? [{ id: "deal", version: 1, title: "Birch pilot", values: { stage: "proposal", amount: 90_000, nextStep: "Send the contract", companyId: "birch" } }] : rows.filter((r) => filter?.some((f) => "value" in f && [f.value].flat().includes(r.id)))) as never,
     listBatch: async (_ws, queries) => queries.map((q) => page(rows.filter((r) => (r.values.startAt > now) === (q.body.sort?.dir === "asc")))) as never,
   }, [access], async () => null);
-  const M = loadConvex(["meetings.ts", "meetingInvitations.ts"], {
+  const M = loadConvex(["meetings.ts", "meetingInvitations.ts", "meetingBrief.ts"], {
+    "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async () => ({ activities: [
+      { id: "task", ownerId: "u", kind: "task", at: 2, subject: "Send the price list", status: "open", dueDate: null, targets: [] },
+      { id: "over", ownerId: "u", kind: "meeting", at: 3, startAt: 3, title: "Demo", outcome: "completed", targets: ["contact", "account", "deal"].map((object, i) => ({ object, id: ["dana", "birch", "deal"][i], name: "" })) },
+      { id: "call", ownerId: "u", kind: "call", at: 1, subject: "Pricing", outcome: "connected", notes: "Wants 20 seats", targets: [{ object: "contact", id: "dana", name: "Dana Reyes" }] },
+    ], projectedThrough: { 0: 7 } }) }),
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access }), callerClient: () => client, clientFor: () => fake }),
   });
-  return { forHome: M["meetings.ts"].forHome, about: M["meetings.ts"].about, look: M["meetingInvitations.ts"].look };
+  return { forHome: M["meetings.ts"].forHome, about: M["meetings.ts"].about, look: M["meetingInvitations.ts"].look, brief: M["meetingBrief.ts"].forMeeting };
 }
 const open = { blocked: false, reasons: [] };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -60,6 +67,37 @@ test("a role that can't see the person, or meetings, doesn't learn of them from 
     const { title, notes } = (await home([rule]))!.ahead[1];
     assert.deepEqual([title, notes], ["Meeting", null], rule.object);
   }
+});
+
+/** What "Get ready" shows for the meeting with Dana. */
+const brief = async (rules: ObjectRule[] = [], alsoWith: string[] = []): Promise<MeetingBrief | null> => {
+  const answers: Record<string, unknown> = {
+    "dealCommittee.dealPeople": { members: [{ contactId: "dana", role: "champion" }] }, "pipelines.list": [{ stages: [{ value: "proposal", label: "Proposal" }] }], "activityTargets.targetsOf": { next: ["dana", ...alsoWith], over: ["dana", ...alsoWith] }, "enquiries.read": [], "unanswered.lastOf": null, "dealCommittee.dealsOfContact": [], "deals.forCompanyAdmitted": [],
+    "observations.forContactFor": { pending: [], value: null },
+  };
+  return plain(await (await load(rules)).brief.handler({ runQuery: async (ref: unknown, args: { meetingIds?: string[] }) => String(ref).endsWith("wordsOn") ? args.meetingIds!.map((meetingId) => ({ meetingId, text: "" })) : answers[String(ref).replace(/^(internal|api)\./, "")] }, { meetingId: "next" }));
+};
+
+test("getting ready shows what the records say, and neither shows nor hints at what a role can't see", async () => {
+  const all = (await brief())!;
+  assert.deepEqual([all.person?.name, all.person?.role, all.company?.name, all.meeting.notes, all.mayNote], ["Dana Reyes", "champion", "Birch", "Dana wants pricing", true]);
+  assert.deepEqual(all.deals.map((d) => [d.name, d.stage, d.amount, d.nextStep]), [["Birch pilot", "Proposal", 90_000, "Send the contract"]]);
+  assert.deepEqual([all.open.map((t) => t.subject), all.said.map((e) => [e.words, e.link.id, e.transcript])], [["Send the price list"], [["Dana wants pricing", "over", "over"], ["Wants 20 seats", "call", undefined]]]);
+  assert.equal(await brief([{ object: "meeting", read: false }]), null);
+  // The person is unseen: not named by the meeting's words, and nobody is asked who it is.
+  const unseen = (await brief([{ object: "contact", visibility: "own", unowned: false }]))!;
+  assert.deepEqual([unseen.person, unseen.meeting.title, unseen.meeting.notes, unseen.mayNote, unseen.maySayWho, unseen.others], [null, "Meeting", null, false, false, []]);
+  // So does someone else on it they can't see: its notes, and a past one's recording, can name them.
+  const also = (await brief([], ["con_hidden"]))!;
+  assert.deepEqual([also.person?.name, also.meeting.title, also.meeting.notes, also.said[0].label, also.said[0].words, also.said[0].transcript], ["Dana Reyes", "Meeting", null, "Meeting", "", undefined]);
+  for (const [rule, gone] of [[{ object: "deal", read: false }, /Birch pilot|90000|contract/], [{ object: "deal", fields: [{ apiName: "amount", level: "hidden" }] }, /90000/], [{ object: "account", visibility: "own", unowned: false }, /"name":"Birch"/]] as Array<[ObjectRule, RegExp]>)
+    assert.doesNotMatch(JSON.stringify(await brief([rule])), gone, rule.object);
+});
+
+test("a suggested question stands only on words that are in its source", () => {
+  const sources = [{ label: "Call", at: 1, whose: "our note", words: "Asked whether backups can stay in Colorado." }];
+  const ask = (source: number, quote: string) => ({ question: "Where must backups stay?", source, quote });
+  assert.deepEqual(questionsFrom({ questions: [ask(1, "backups can stay in Colorado"), ask(1, "backups must stay in Texas"), ask(2, "backups can stay in Colorado"), null] }, sources).map((q) => q.source.quote), ["backups can stay in Colorado"]);
 });
 
 test("planning from a person's page offers their open deal, and nothing about a person the role can't see", async () => {

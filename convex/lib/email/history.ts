@@ -11,6 +11,8 @@ import type { Observation } from "../signals/observations.ts";
 export type HistoryEntry = {
   /** A call's, meeting's or note's record. */
   id?: string;
+  /** An email's or LinkedIn message's place on the person's timeline. */
+  key?: string;
   kind: "call" | "meeting" | "note" | "email" | "linkedin" | "enquiry";
   at: number;
   /** What it was, as the box names it: "Call: pricing", "Email sent: Seats". */
@@ -27,6 +29,8 @@ export type HistoryEntry = {
   subject?: string;
   /** The address an email of ours left from, where Canon knows it. */
   from?: string;
+  /** A meeting whose own words, its title, notes and recording, can name someone or something the person asking can't see: it carries none of them. */
+  withheld?: true;
   /** An enquiry nobody has answered. */
   waiting?: true;
 };
@@ -51,7 +55,8 @@ const named = (what: string, name: string | null | undefined) => (!name?.trim() 
 /**
  * The calls, meetings and notes. `theirs` holds the ids of those on the person's own timeline: any other came from the
  * deal's, so they were not part of it, also when it names nobody the person asking may see. `meetingNotes` holds the
- * notes of the meetings the person asking may read, by id.
+ * notes of the meetings whose words the person asking may read, by id, "" where nobody wrote any:
+ * a meeting without an entry there is `withheld`.
  */
 export function activityEntries(activities: readonly Activity[], theirs: ReadonlySet<string>, meetingNotes: ReadonlyMap<string, string>, now: number): HistoryEntry[] {
   return activities.flatMap((a): HistoryEntry[] => {
@@ -62,10 +67,14 @@ export function activityEntries(activities: readonly Activity[], theirs: Readonl
     const missed = reachedNobody(a.outcome);
     const ahead = a.at > now + CLOCK_SLACK_MS;
     if (ahead && (a.kind === "call" || (missed && a.outcome !== "scheduled"))) return [];
-    const label = a.kind === "call" ? named("Call", a.subject) : named(ahead ? "Meeting ahead" : "Meeting", a.title);
+    const withheld = a.kind === "meeting" && !meetingNotes.has(a.id);
+    const label = a.kind === "call" ? named("Call", a.subject) : named(ahead ? "Meeting ahead" : "Meeting", withheld ? null : a.title);
     return [{
-      id: a.id, kind: a.kind, at: a.at, label: missed && !ahead && a.outcome !== "scheduled" ? `${label} (${a.outcome!.replaceAll("_", " ")})` : label,
+      id: a.id, kind: a.kind, at: a.at,
+      // Over, and nobody has said how it went: its notes are what was planned, not what was said.
+      label: missed && !ahead ? `${label} (${a.outcome === "scheduled" ? "planned" : a.outcome!.replaceAll("_", " ")})` : label,
       words: (a.kind === "call" ? a.notes ?? "" : meetingNotes.get(a.id) ?? "").trim(), direction: ahead || missed ? null : "both", ...others,
+      ...(withheld ? { withheld } : {}),
     }];
   });
 }
@@ -86,7 +95,7 @@ export function messageEntries(log: readonly LoggedLine[], texts: Readonly<Recor
     const read = texts[body.key];
     const own = "body" in event ? event.body : "note" in event ? event.note ?? "" : "";
     return [{
-      kind: body.type, at: touch.at, label: touch.summary, words: (read && "hidden" in read ? "" : own || read?.text || "").trim(), direction: touch.direction,
+      key: body.key, kind: body.type, at: touch.at, label: touch.summary, words: (read && "hidden" in read ? "" : own || read?.text || "").trim(), direction: touch.direction,
       ...(touch.direction === "out" && "userId" in event && event.userId === userId ? { mine: true as const } : {}),
       ...("subject" in event ? { subject: event.subject } : {}),
       ...(touch.direction === "out" && "from" in event && event.from ? { from: event.from.toLowerCase() } : {}),

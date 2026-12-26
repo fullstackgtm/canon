@@ -64,6 +64,7 @@ function element(object: string, status = "active", inDialog = false, recipe: re
     "@/components/crm/signals-ui": { DealFollowUp: () => createElement("section", null, "Follow up sentinel"), DealTimeline: empty, LeadTimeline: empty },
     "@/components/crm/deal-gaps": { DealGaps: empty },
     "@/components/crm/enquiries": { RecordEnquiries: empty },
+    "@/components/crm/meeting-brief-part": { MeetingPageBrief: empty },
     // The play draws the record's sections where the page puts them, here a deal building the case.
     "@/components/crm/deal-play-frame": { NO_PLAY, playPart: { usePart: empty }, DealPlay: ({ page, record }: { page: recipes.PageSpec; record: Record<string, (section: unknown, inner: object) => ReactNode> }) =>
       createElement(Fragment, null, record.header(page.find((s) => s.component === "header"), { loading: true }), createElement("section", null, "Deal play sentinel"), createElement(pageSections.PageSections!, { object: "deal", page, stage: "case", renderers: { ...NO_PLAY, ...record } })) },
