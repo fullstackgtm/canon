@@ -37,6 +37,8 @@ export type CallFacts = {
   /** Nobody on it, nor its company, has a number: known once the row is read in full. */
   noNumber: boolean;
   doNotCall: boolean;
+  /** When a lead was made (YYYY-MM-DD): the newest is called first, where nothing else tells two apart. */
+  madeOn?: string | null;
 };
 
 export type RankedCall<T> = T & { reason: CallReason; /** The words that decided it, as written, else the newest note. */ quote: string | null };
@@ -107,5 +109,5 @@ export function rankCalls<T extends CallFacts>(deals: readonly T[], today: strin
     || (a.reason === "due" ? a.task!.dueDate!.localeCompare(b.task!.dueDate!) : 0)
     || group(a) - group(b) || value(b) - value(a)
     // Then whoever nobody has called or written to, then the longest since anyone did, reached or not.
-    || lastTry(a) - lastTry(b) || a.id.localeCompare(b.id));
+    || lastTry(a) - lastTry(b) || (b.madeOn ?? "").localeCompare(a.madeOn ?? "") || a.id.localeCompare(b.id));
 }

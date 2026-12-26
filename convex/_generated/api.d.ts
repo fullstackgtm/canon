@@ -710,6 +710,7 @@ import type * as lib_runs from "../lib/runs.js";
 import type * as lib_runtimeConfig from "../lib/runtimeConfig.js";
 import type * as lib_safeUrl from "../lib/safeUrl.js";
 import type * as lib_salesforceClientCredentials from "../lib/salesforceClientCredentials.js";
+import type * as lib_salesforceLeads from "../lib/salesforceLeads.js";
 import type * as lib_salesforceUrl from "../lib/salesforceUrl.js";
 import type * as lib_sampleAcme from "../lib/sampleAcme.js";
 import type * as lib_sampleDataset from "../lib/sampleDataset.js";
@@ -1663,6 +1664,7 @@ declare const fullApi: ApiFromModules<{
   "lib/runtimeConfig": typeof lib_runtimeConfig;
   "lib/safeUrl": typeof lib_safeUrl;
   "lib/salesforceClientCredentials": typeof lib_salesforceClientCredentials;
+  "lib/salesforceLeads": typeof lib_salesforceLeads;
   "lib/salesforceUrl": typeof lib_salesforceUrl;
   "lib/sampleAcme": typeof lib_sampleAcme;
   "lib/sampleDataset": typeof lib_sampleDataset;

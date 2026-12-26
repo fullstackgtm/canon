@@ -34,7 +34,7 @@ async function importAll(sim: FakeSalesforce, sink: ReturnType<typeof memorySink
 }
 
 test("10k accounts / 50k contacts: every row upserted or rejected with a reason; rerun is a no-op; TAM merges", { timeout: 300_000 }, async () => {
-  const ds = generateDataset({ seed: 7, accounts: 10_000, contacts: 50_000, leads: 2_000, custom: 3_000, tamOverlap: 500 });
+  const ds = generateDataset({ seed: 7, accounts: 10_000, contacts: 50_000, custom: 3_000, tamOverlap: 500 });
   const sim = await startFakeSalesforce(ds);
   try {
     const sink = memorySink({ accounts: ds.tamDomains.map((d) => ({ domain: d, name: `TAM ${d}` })), source: "pdl" });

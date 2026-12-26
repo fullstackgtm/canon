@@ -14,7 +14,7 @@ import { SelectField } from "@/components/ui/select";
 const LANDS_IN: Record<string, string> = {
   Account: "Companies",
   Contact: "People",
-  Lead: "People (with a company from the lead's domain)",
+  Lead: "People at stage Lead, with a company when the website or work email names one",
   Opportunity: "Deals, with a pipeline per sales process and their custom fields",
   OpportunityContactRole: "Roles on deals",
   OpportunityHistory: "Stage and field history in each deal's record history (comes with Opportunity)",

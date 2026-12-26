@@ -260,7 +260,7 @@ function said(item: HomeRow, day: string, zone: string): string {
     case "call": {
       const r = item.row, who = r.person || r.company ? whoIs(r.person, r.company) : short(r.title);
       return `${r.phone || r.personMayCall ? "Call" : r.write ? { email: "Email", linkedin: "Have your person write on LinkedIn to", text: "Have your person text" }[r.write] : "Find a number to call"} ${who}${r.write ? " (no number to call)" : ""}${
-        r.reason === "due" && r.task ? `: ${short(r.task.subject)} (due ${r.task.dueDate})` : r.reason === "asked" ? ": the deal's notes ask for it" : ""}`;
+        r.reason === "due" && r.task ? `: ${short(r.task.subject)} (due ${r.task.dueDate})` : r.reason === "asked" ? ": the deal's notes ask for it" : r.lead ? `, a lead${r.lead.madeOn ? ` made on ${r.lead.madeOn}` : ""}` : ""}`;
     }
   }
 }

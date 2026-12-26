@@ -180,6 +180,8 @@ async function dismissed(ctx: QueryCtx, orgId: Id<"organizations">, object: Doc<
 }
 
 export class DismissedPair extends MergeError {}
+/** What a merge of two records someone marked separate says. */
+export const KEPT_APART = "These records were marked as separate.";
 
 export async function checkDismissals(ctx: QueryCtx, merge: Pick<MergeWrite, "orgId" | "object" | "survivor" | "losers">) {
   const groups: string[][] = [];
@@ -200,7 +202,7 @@ export async function checkDismissals(ctx: QueryCtx, merge: Pick<MergeWrite, "or
     }
     for (const group of groups) for (const left of group) for (const right of ids) {
       reads++;
-      if (await dismissed(ctx, merge.orgId, merge.object, left, right)) throw new DismissedPair("These records were marked as separate.");
+      if (await dismissed(ctx, merge.orgId, merge.object, left, right)) throw new DismissedPair(KEPT_APART);
     }
     groups.push(ids);
   }

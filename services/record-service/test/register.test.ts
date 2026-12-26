@@ -78,12 +78,14 @@ describe("one register of accounts and contacts", () => {
     const names = (f: unknown) => (Array.isArray(f) ? f : Object.keys(f as object));
     assert.deepEqual(latest.map((c) => [c.origin, names(c.fields)]).sort(), [["salesforce", ["employees"]], ["user", ["country"]]]);
 
-    // A blank Canon filled from a free dataset is op `fill`, which the Salesforce sync skips; a person's later value is an edit it pushes.
+    // A blank Canon filled from a free dataset or a Salesforce lead is op `fill`, which the Salesforce sync skips; a person's later value is an edit it pushes.
     ledger.set(w, "account", "s-atlas", { linkedinUrl: "linkedin.com/company/a" }, 1400, { kind: "enrichment", ref: "people-data-labs:atlas.example" });
+    assert.equal((await nudge(w)).status, 200);
+    ledger.set(w, "account", "s-atlas", { linkedinUrl: "linkedin.com/company/l" }, 1450, { kind: "import", ref: "salesforce:lead:00Q000000000001EAA" });
     assert.equal((await nudge(w)).status, 200);
     ledger.set(w, "account", "s-atlas", { linkedinUrl: "linkedin.com/company/b" }, 1500, { kind: "user", ref: "user:u1:s-atlas:k5" });
     assert.equal((await nudge(w)).status, 200);
-    assert.deepEqual((await changes(w)).filter((c) => c.id === id && names(c.fields).includes("linkedinUrl")).map((c) => c.op), ["fill", "edit"]);
+    assert.deepEqual((await changes(w)).filter((c) => c.id === id && names(c.fields).includes("linkedinUrl")).map((c) => c.op), ["fill", "fill", "edit"]);
 
     // Applying the same entries again changes nothing.
     const settled = (await account(w, id)).version;
@@ -534,6 +536,12 @@ describe("one register of accounts and contacts", () => {
     assert.equal((await nudge(w)).status, 200);
     const rows = await sql(w, `SELECT id, stream, title FROM contacts WHERE fullName = 'Nora Field'`);
     assert.deepEqual(rows.map((r) => [r.id, r.stream, r.title]), [[con, "s-nora", "Buyer"]]);
+
+    // An import once gave a row its lead's id: the contact that lead became takes the row over, and its id.
+    const [was] = (await ws(w).post("contacts/upsert", { records: [{ accountId: acc, fullName: "Lee Marsh", email: "lee@sf.example", sfId: "00Q000000000001EAA" }], source: "salesforce", idempotencyKey: "p2", merge: { matchBy: ["sfId"] } })).json.ids;
+    ledger.set(w, "contact", "s-lee", { fullName: "Lee Marsh", email: "lee@sf.example" }, 1000, { kind: "salesforce", ref: "salesforce:contact:003000000000002AAA" });
+    assert.equal((await nudge(w)).status, 200);
+    assert.deepEqual(await sql(w, `SELECT id, stream, sfId FROM contacts WHERE fullName = 'Lee Marsh'`), [{ id: was, stream: "s-lee", sfId: "003000000000002AAA" }]);
 
     // A stream for one Salesforce account never takes over a row another Salesforce account holds, even with its domain.
     const [other] = (await upsert(w, [{ domain: "shared.example", name: "Holder Co", sfId: "001000000000009AAA" }], "u3")).json.ids;

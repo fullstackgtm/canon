@@ -1202,12 +1202,12 @@ export const crmContactStreams = internalQuery({
  * lists it by: its domain or email.
  */
 export const crmPartyRefs = internalQuery({
-  args: { orgId: v.id("organizations"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), object: v.union(v.literal("account"), v.literal("contact")), crmIds: v.array(v.string()) },
+  args: { orgId: v.id("organizations"), provider: v.union(v.literal("hubspot"), v.literal("salesforce")), object: v.union(v.literal("account"), v.literal("contact"), v.literal("lead")), crmIds: v.array(v.string()) },
   handler: async (ctx, args) => {
-    const provider = args.object === "account" ? ID.crmAccount(args.provider) : ID.crmContact(args.provider);
+    const provider = args.object === "account" ? ID.crmAccount(args.provider) : args.object === "lead" ? ID.salesforceLead : ID.crmContact(args.provider);
     return Promise.all(args.crmIds.map(async (crmId) => {
       const ext = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", args.orgId).eq("provider", provider).eq("externalId", crmId)).first();
-      const row = args.object === "account"
+      const row = args.object === "lead" ? null : args.object === "account"
         ? await ctx.db.query("crmAccounts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first()
         : await ctx.db.query("crmContacts").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", crmId)).first();
       const key = row ? (args.object === "account" ? (row as Doc<"crmAccounts">).domain : (row as Doc<"crmContacts">).email) : undefined;

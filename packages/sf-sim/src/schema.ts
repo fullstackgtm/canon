@@ -91,7 +91,8 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
   Lead: {
     label: "Lead", prefix: "00Q",
     fields: [...SYSTEM, ["FirstName", "string"], ["LastName", "string"], ["Name", "string", { ro: true }], ["Company", "string"], ["Title", "string"], ["Email", "email"],
-      ["Phone", "phone"], ["Website", "url"], ["Industry", "picklist", { pick: INDUSTRIES }], ["NumberOfEmployees", "int"], ["Country", "string"],
+      ["Phone", "phone"], ["MobilePhone", "phone"], ["Website", "url"], ["Industry", "picklist", { pick: INDUSTRIES }], ["NumberOfEmployees", "int"], ["Country", "string"],
+      ["LastActivityDate", "date", { ro: true }], ["ConvertedOpportunityId", "reference", { ro: true, ref: ["Opportunity"] }],
       ["Status", "picklist", { pick: ["Open - Not Contacted", "Working - Contacted", "Closed - Converted", "Closed - Not Converted"] }],
       ["LeadSource", "picklist", { pick: ["Web", "Phone Inquiry", "Partner Referral", "Other"] }], ["IsConverted", "boolean", { ro: true }],
       ["ConvertedAccountId", "reference", { ro: true, ref: ["Account"] }], ["ConvertedContactId", "reference", { ro: true, ref: ["Contact"] }], ["Description", "textarea"], OWNER],

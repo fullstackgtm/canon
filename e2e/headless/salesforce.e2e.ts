@@ -360,6 +360,73 @@ test("A call, a note and a meeting logged in Canon are in Salesforce once when a
   await canon.salesforce.disconnect();
 });
 
+test("Salesforce's open leads are people to call, stay current, and become the contact they convert to", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const cred = { domainUrl: `https://twin-${id}.my.salesforce.com`, clientId: "twin_sf_key", clientSecret: "twin_sf_secret" };
+  await canon.twins.reset({ salesforce: { seed: 23, accounts: 1, contacts: 0, leads: 0, opportunities: 0, users: 1, userEmails: ["founder@fullstackgtm.demo"], domain: cred.domainUrl, clientId: cred.clientId, clientSecret: cred.clientSecret } });
+  const [{ Id: OwnerId }] = (await canon.twins.state("salesforce")).users as { Id: string }[];
+  const lead = (first: string, fields: Record<string, unknown>) => canon.twins.salesforceMake("Lead", { FirstName: first, LastName: `Lead${id}`, Name: `${first} Lead${id}`, OwnerId, Status: "Open - Not Contacted", LeadSource: "Web", IsConverted: false, ...fields });
+  const site = `lead-${id}.example`;
+  const ada = await lead("Ada", { Company: `Lead Co ${id}`, Email: `ada@${site}`, Phone: "+14155550161", Title: "CFO" });
+  const bo = await lead("Bo", { Company: `No Site ${id}`, Phone: "+14155550162" });
+  // Someone already here, with a number a person typed.
+  const { ids: [fileCo] } = await canon.crm.upsertAccount({ name: `File Co ${id}`, domain: `file-${id}.example` }, `file-co-${id}`);
+  const { ids: [known] } = await canon.crm.upsertContact({ fullName: `Cyrus File${id}`, email: `cyrus@file-${id}.example`, accountId: fileCo }, `cyrus-${id}`);
+  await canon.client.action(api.objects.writeScoped, { object: "contact", id: known, values: { phone: "+14155550163" } });
+  await lead("Cyrus", { LastName: `File${id}`, Name: `Cyrus File${id}`, Email: `cyrus@file-${id}.example`, Phone: "+14155550199", Title: "Buyer" });
+  await canon.twins.salesforceMake("Task", { WhoId: ada.Id, Subject: `Intro ${id}`, TaskSubtype: "Call", Status: "Completed", IsClosed: true, ActivityDate: "2026-11-02", OwnerId });
+
+  const people = async () => ((await canon.client.action(api.objects.list, { object: "contact", limit: 50, filter: [{ field: "fullName", op: "contains", value: `Lead${id}` }] })).rows as { id: string; values: Record<string, unknown> }[])
+    .sort((a, b) => String(a.values.fullName).localeCompare(String(b.values.fullName)));
+  const intro = async (person: string) => (await canon.crm.timeline("contact", person)).filter((a) => a.subject === `Intro ${id}`).length;
+  const synced = async (since: number) => {
+    const read = await canon.historyIn("salesforce", since);
+    assert.equal(read.error, undefined);
+    return read;
+  };
+  const resync = async () => { const since = Date.now(); await canon.salesforce.syncAll(); return synced(since); };
+
+  // A user who may not read leads: everything else comes in and the missing part is named.
+  await canon.twins.salesforceAllow("Lead", false);
+  const connectedAt = Date.now();
+  await canon.salesforce.connectWithCredentials(cred);
+  assert.deepEqual((await synced(connectedAt)).skipped, ["Lead"]);
+  assert.deepEqual(await people(), []);
+
+  await canon.twins.salesforceAllow("Lead", true);
+  assert.deepEqual((await resync()).skipped, []);
+  const [a, b] = await canon.eventually("both leads", async () => { const rows = await people(); return rows.length === 2 && rows; });
+  assert.deepEqual([a.values.lifecycleStage, a.values.phone, a.values.title, a.values["custom.sf_lead_status"], a.values["custom.sf_lead_source"]], ["lead", "+14155550161", "CFO", "Open - Not Contacted", "Web"]);
+  assert.deepEqual([b.values.phone, b.values["custom.sf_lead_company"]], ["+14155550162", `No Site ${id}`]);
+  const cyrus = await canon.eventually("the lead who was already here", async () => { const { rows } = await canon.client.action(api.objects.list, { object: "contact", limit: 5, filter: [{ field: "fullName", op: "contains", value: `File${id}` }] }) as { rows: { id: string; values: Record<string, unknown> }[] }; return rows[0]?.values.title === "Buyer" && rows; });
+  assert.deepEqual(cyrus.map((c) => [c.id, c.values.phone]), [[known, "+14155550163"]], "one person, whose number stays");
+  assert.deepEqual(await canon.crm.findAccounts(`No Site ${id}`), [], "no company is made from a name");
+  await canon.eventually("the call logged on the lead", async () => await intro(a.id) === 1);
+  const called = (await canon.client.action(api.callList.forHome, { today: new Date().toISOString().slice(0, 10) })) as { people: unknown[] };
+  assert.ok(JSON.stringify(called).includes(b.id), "Home lists the lead nobody has called");
+
+  // Both convert: Ada into a contact Canon has not seen, Bo into one it already has as someone else.
+  await canon.client.action(api.objects.writeScoped, { object: "contact", id: b.id, values: { title: "Glazier", leadStatus: "unqualified" } });
+  const account = await canon.twins.salesforceMake("Account", { Name: `Lead Co ${id}`, Website: `https://${site}`, OwnerId });
+  const contact = (first: string) => canon.twins.salesforceMake("Contact", { FirstName: first, LastName: `Lead${id}`, Name: `${first} Lead${id}`, Email: `${first.toLowerCase()}@${site}`, AccountId: account.Id, OwnerId });
+  const boContact = await contact("Bo");
+  await resync();
+  await canon.eventually("Bo's contact beside the lead", async () => (await people()).length === 3);
+  const adaContact = await contact("Ada");
+  for (const [from, to] of [[ada, adaContact], [bo, boContact]]) await canon.twins.salesforceEdit("Lead", from.Id, { IsConverted: true, Status: "Closed - Converted", ConvertedContactId: to.Id, ConvertedAccountId: account.Id });
+  for (const round of [1, 2]) {
+    await resync();
+    const rows = await canon.eventually(`one row each after sync ${round}`, async () => { const found = await people(); return found.length === 2 && found; });
+    assert.equal(rows[0].id, a.id);
+    assert.deepEqual(rows.map((r) => [r.values.email, r.values.lifecycleStage === "lead"]), [[`ada@${site}`, false], [`bo@${site}`, false]]);
+    assert.deepEqual([rows[1].values.title, rows[1].values.leadStatus], ["Glazier", "unqualified"], "what a person said about the lead stays");
+    assert.equal(await intro(a.id), 1);
+  }
+  assert.equal((await canon.twins.state("salesforce")).writeCount, 0, "nothing is written to Salesforce");
+  await canon.salesforce.disconnect();
+});
+
 test("A deal moved in Canon is moved in Salesforce once an admin allowed it, and a stage its process lacks isn't", { timeout: 420_000 }, async () => {
   const canon = createDriver();
   const id = runId();

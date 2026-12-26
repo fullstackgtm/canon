@@ -31,7 +31,7 @@ import { RecordLink } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
 import { PlannedAction } from "@/components/modules/planned-tasks";
 import { useViewerSession } from "@/components/shell/viewer-session";
-import { ago, dayOf } from "@/lib/day-words";
+import { ago, agoDay, dayOf } from "@/lib/day-words";
 import { formatDealAmount } from "@/lib/deal-money";
 import { tomorrow } from "@/lib/my-tasks";
 import { openRecordBrief } from "@/lib/open-ask-canon";
@@ -266,6 +266,10 @@ function LostRow({ item: { row }, place, day, also, onBusy }: { item: Extract<It
   );
 }
 
+/** "Lead made 3 days ago, from Web, status Open - Not Contacted, company Birch Ltd", as far as Salesforce says. */
+const leadWords = ({ status, source, company, madeOn }: NonNullable<Call["lead"]>, today: string) =>
+  [madeOn ? `Lead made ${agoDay(madeOn, today)}` : "Lead", source && `from ${source}`, status && `status ${status}`, company && `company ${company}`].filter(Boolean).join(", ") + ".";
+
 function CallRow({ item, place, day, also, onBusy }: { item: Extract<Item, { kind: "call" }>; place: number; day: Day; also: ReactNode; onBusy: (open: boolean) => void }) {
   const { row, tasks, settle } = item;
   const { today, noHistory } = day;
@@ -279,7 +283,9 @@ function CallRow({ item, place, day, also, onBusy }: { item: Extract<Item, { kin
       {row.meeting && <p>{[`Meeting planned: ${meetingTime(row.meeting.at)}`, row.meeting.with && `with ${row.meeting.with}`].filter(Boolean).join(", ")}</p>}
       {task && !task.dueDate && <p className="text-muted-foreground">Open follow-up: {task.subject}</p>}
       {row.quote && <p className="line-clamp-2 break-words">Note: “{row.quote}”</p>}
-      {row.reason === "none" && !row.tried && <p className="text-muted-foreground">{deal ? `No amount${noHistory ? " or note" : ", note or contact"}` : noHistory ? "No follow-up" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
+      {row.lead && <p className="break-words">{leadWords(row.lead, today)}</p>}
+      {row.lead && row.reason === "none" && !row.tried && !noHistory && <p className="text-muted-foreground">Nobody has contacted them yet.</p>}
+      {row.reason === "none" && !row.tried && !row.lead && <p className="text-muted-foreground">{deal ? `No amount${noHistory ? " or note" : ", note or contact"}` : noHistory ? "No follow-up" : "No follow-up or contact"} recorded yet, so nothing says when to call.</p>}
       <Facts row={row} day={day} settled={settle.some((d) => d.id === row.id)} />
       <LogActivity targets={[{ object: row.object, id: row.id }, ...(company ? [{ object: "account", id: company.id }] : [])]} onBusy={onBusy}
         contacts={person && deal ? [{ id: person.id, fullName: person.name }] : []}

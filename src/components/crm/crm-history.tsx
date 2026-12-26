@@ -14,26 +14,29 @@ const NAME: Record<Provider, string> = { hubspot: "HubSpot", salesforce: "Salesf
 /** What comes in, each with the part of the read it is in (convex/crmHistory.ts status `skipped`). */
 const WHAT: Record<Provider, ReadonlyArray<readonly [what: string, part: string]>> = {
   hubspot: [["calls", "calls"], ["meetings", "meetings"], ["notes", "notes"], ["emails", "emails"], ["tasks", "tasks"], ["the people on each deal", "dealContacts"]],
-  salesforce: [["calls", "Task"], ["meetings", "Event"], ["notes", "ContentDocument"], ["emails", "Task"], ["tasks", "Task"], ["the people on each opportunity", "OpportunityContactRole"]],
+  salesforce: [["open leads", "Lead"], ["calls", "Task"], ["meetings", "Event"], ["notes", "ContentDocument"], ["emails", "Task"], ["tasks", "Task"], ["the people on each opportunity", "OpportunityContactRole"]],
 };
 /** What stays with Import: it adds fields and records a workspace may not want. */
 const ONLY_IMPORT: Record<Provider, string> = {
   hubspot: "Custom properties and field history come from Import.",
-  salesforce: "Leads, custom fields, custom objects and field history come from Import.",
+  salesforce: "Custom fields, custom objects and field history come from Import.",
 };
 /** The counts shown, by what each CRM's run counts (convex/crmHistory.ts status). */
 const COUNTED: Record<Provider, ReadonlyArray<readonly [label: string, objects: readonly string[]]>> = {
   hubspot: [["calls", ["calls"]], ["meetings", ["meetings"]], ["notes", ["notes"]], ["emails", ["emails"]], ["tasks", ["tasks"]]],
-  salesforce: [["tasks, calls and emails", ["Task"]], ["meetings", ["Event"]], ["notes and files", ["Note", "ContentDocument"]], ["people on opportunities", ["OpportunityContactRole"]]],
+  salesforce: [["leads", ["Lead"]], ["tasks, calls and emails", ["Task"]], ["meetings", ["Event"]], ["notes and files", ["Note", "ContentDocument"]], ["people on opportunities", ["OpportunityContactRole"]]],
 };
-const SALESFORCE_PART: Record<string, string> = { Task: "tasks, calls and emails", Event: "meetings", Note: "classic notes", ContentDocument: "notes and files", OpportunityContactRole: "the people on each opportunity" };
+const SALESFORCE_PART: Record<string, string> = { Lead: "leads", Task: "tasks, calls and emails", Event: "meetings", Note: "classic notes", ContentDocument: "notes and files", OpportunityContactRole: "the people on each opportunity" };
+
+/** One of them, where dropping the s is not enough. */
+const ONE: Record<string, string> = { "tasks, calls and emails": "task, call or email", "notes and files": "note or file", "people on opportunities": "person on an opportunity" };
 
 const list = (items: readonly string[]) => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(items);
 
 function countsText({ provider, counts }: History) {
   const parts = COUNTED[provider].flatMap(([label, objects]) => {
     const n = counts.filter((c) => objects.includes(c.object)).reduce((sum, c) => sum + c.count, 0);
-    return n ? [`${n.toLocaleString()} ${n === 1 ? label.replace(/s$/, "") : label}`] : [];
+    return n ? [`${n.toLocaleString()} ${n === 1 ? ONE[label] ?? label.replace(/s$/, "") : label}`] : [];
   });
   return parts.length ? list(parts) : null;
 }
@@ -55,7 +58,7 @@ export function CrmHistory({ provider, onImport, className }: { provider: Provid
   if (!history) return null;
   const { state, keeps, refreshing, canBring, whoCan } = history;
   const crm = NAME[provider];
-  const read = WHAT[provider].flatMap(([name, part]) => (history.skipped.includes(part) ? [] : [name]));
+  const read = WHAT[provider].flatMap(([name, part]) => (history.skipped.includes(part) || (part === "Lead" && history.leadsNext) ? [] : [name]));
   const what = `${crm}’s ${list(read)}`;
   const counted = countsText(history);
   const syncNow = onImport ? "Choose Sync now under Connection" : "Choose Sync now";
@@ -77,6 +80,16 @@ export function CrmHistory({ provider, onImport, className }: { provider: Provid
         </>}
       </p>
       {state === "done" && history.error && !refreshing && <p className="text-warning">The last update stopped. {history.error} {keeps && "The next sync tries again."}</p>}
+      {history.leadsNext && <p>{refreshing ? "Your open leads are coming in now." : keeps ? `Your open leads come in with the next sync. ${syncNow} to bring them sooner.` : "Your open leads are not in Canon yet."}</p>}
+      {history.leadsLeft && <p data-testid="leads-left">
+        {history.leadsLeft.count.toLocaleString()} open {history.leadsLeft.count === 1 ? "lead" : "leads"} made before {new Date(history.leadsLeft.since).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}, with no activity since, stayed in Salesforce.{" "}
+        {canBring && !refreshing && <button type="button" onClick={() => void run((client) => client.mutation(api.crmHistory.bring, { provider, allLeads: true }))} disabled={busy} className="view-action">Bring those in too</button>}
+      </p>}
+      {history.leadsRefused && <div data-testid="leads-refused">
+        <p>{history.leadsRefused.count.toLocaleString()} {history.leadsRefused.count === 1 ? "lead" : "leads"} did not come in:</p>
+        <ul className="list-disc pl-5">{history.leadsRefused.reasons.map((why, i) => <li key={i} className="break-words">{why}</li>)}</ul>
+        {history.leadsRefused.count > history.leadsRefused.reasons.length && <p>And {(history.leadsRefused.count - history.leadsRefused.reasons.length).toLocaleString()} more.</p>}
+      </div>}
       {history.skipped.map((part) => <p key={part} className="text-warning">{skippedText(provider, part)}</p>)}
       {idle && (canBring ? (
         <p>
@@ -107,6 +120,16 @@ export function useMissingHistory(): History[] | undefined {
   const salesforce = useQuery(api.crmHistory.status, { provider: "salesforce" });
   if (hubspot === undefined || salesforce === undefined) return undefined;
   return [hubspot, salesforce].filter((h): h is History => h !== null && (h.state !== "done" || unread(h).length > 0));
+}
+
+/** A sentence where leads would be listed, when the connected Salesforce user may not read them. */
+export function MissingLeads() {
+  const salesforce = useQuery(api.crmHistory.status, { provider: "salesforce" });
+  return salesforce?.skipped.includes("Lead") ? (
+    <p className="mt-2 text-xs text-warning" data-testid="missing-leads">
+      Canon can’t read Salesforce’s leads, so none come in from there. <Link className="underline" href="/dashboard/integrations/salesforce">See how to allow it</Link>
+    </p>
+  ) : null;
 }
 
 /** Why advice on who to call can't count what was said before Canon. */

@@ -8,7 +8,7 @@
  * Opportunities become deals keyed by their Salesforce id, through the deal
  * save path, so the ledger records them from source `salesforce` (which
  * validation rules let through, as for every CRM write). Sales processes
- * become pipelines. Contact roles become `deal_contact` edges, and account
+ * become pipelines. Leads become people (docs/salesforce-leads.md). Contact roles become `deal_contact` edges, and account
  * parents `account_parent` edges (the sync sends parent changes here too).
  */
 import { holdWakes } from "./lib/heldWakes";
@@ -16,7 +16,7 @@ import { providerModifiedAt } from "./lib/canon/ledger";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { readDealDef, saveDealValues, survivorOf } from "./canon";
+import { partyStores, readDealDef, registerTypedCustomFields, saveDealValues, survivorOf } from "./canon";
 import { NOT_WRITTEN } from "./lib/syncUnchanged";
 import { edgeStore } from "./associations";
 import { ACTIVITY_TARGETS_MAX, applyEdgeCommand, seedDealRoles } from "./lib/objects/associations";
@@ -34,6 +34,12 @@ import { orgPipelines } from "./pipelines";
 import { arrived, ownSalesforceEntry } from "./lib/crmEntryQueue";
 import { crmConnection } from "./lib/crmHistory";
 import type { DealValues } from "./lib/canon/dealLedger";
+import { ID, normalizeEmail } from "./lib/canon/identity";
+import { findRecordStream, promoteRecord, streamState, writeParty, type PartyStores, type RecordContactSnapshot } from "./lib/canon/partyLedger";
+import { mergeableFields } from "./lib/canon/partyMerge";
+import { isPersonFact, winningFact } from "./lib/canon/personHold";
+import { checkUnique } from "./lib/objects/write";
+import { couldBeSame, leadFill, leadRef, LEAD_CUSTOM } from "./lib/salesforceLeads";
 
 /** Imported activities' external ids: one Salesforce id space for tasks, events, notes and documents. */
 const ACTIVITY_PROVIDER = "salesforce:activity";
@@ -98,7 +104,7 @@ async function dealStreamOf(ctx: QueryCtx, orgId: Id<"organizations">, sfId: str
   return stream?._id ?? null;
 }
 
-/** A record the sync brings, so one that is not in Canon yet can still come; a lead or a case comes only from Import. */
+/** A record the sync brings, so one that is not in Canon yet can still come. A lead is read before what is about it, and a case comes only from Import. */
 const syncBrings = (sfId: string) => /^00[136]/.test(sfId);
 
 async function canonIdOf(ctx: MutationCtx, orgId: Id<"organizations">, sfId: string, known?: Known): Promise<string | null> {
@@ -349,6 +355,186 @@ export const dealsForSpotCheck = internalQuery({
       });
     }
     return out;
+  },
+});
+
+const leadImport = v.object({
+  sfId: v.string(), fullName: v.string(), title: v.optional(v.string()), email: v.optional(v.string()), phone: v.optional(v.string()), mobile: v.optional(v.string()),
+  company: v.optional(v.string()), domain: v.optional(v.string()), status: v.optional(v.string()), source: v.optional(v.string()),
+  ownerSfId: v.optional(v.string()), memberId: v.optional(v.string()),
+  createdAt: v.optional(v.number()), activeAt: v.optional(v.number()), modifiedAt: v.optional(v.number()), unread: v.optional(v.array(v.string())),
+  converted: v.optional(v.object({ contactSfId: v.optional(v.string()), opportunity: v.boolean() })),
+});
+
+/** A register row as the action read it: its stream, or the row a stream starts from. */
+const registerRow = v.object({
+  recordId: v.string(), stream: v.optional(v.string()),
+  snapshot: v.optional(v.object({
+    id: v.string(), fullName: v.string(), updatedAt: v.number(), email: v.optional(v.string()), title: v.optional(v.string()),
+    linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
+  })),
+  /** What the row says that no stream may know yet: a file or a TAM list can have put it there. */
+  holds: v.object({ at: v.number(), phone: v.optional(v.string()), ownerId: v.optional(v.string()), lifecycleStage: v.optional(v.string()), leadStatus: v.optional(v.string()) }),
+});
+
+/** The person a Salesforce id names on the ledger, and the register row an import remembered for it. */
+async function personOf(ctx: QueryCtx, orgId: Id<"organizations">, provider: string, externalId: string) {
+  const named = await ctx.db.query("canonExternalIds").withIndex("by_orgId_provider_externalId", (q) => q.eq("orgId", orgId).eq("provider", provider).eq("externalId", externalId)).first();
+  return named ? survivorOf(ctx, named.entityId) : null;
+}
+const rememberedRow = async (ctx: QueryCtx, orgId: Id<"organizations">, sfId: string) =>
+  (await ctx.db.query("sfImportIds").withIndex("by_orgId_and_sfId", (q) => q.eq("orgId", orgId).eq("sfId", sfId)).first())?.canonId ?? null;
+
+/**
+ * What the register must be read for before upsertLeads can place these leads: the rows an import made, the emails no
+ * stream holds, and the streams a lead is put on for the first time (`stream`, by its email, and `contactStream`).
+ */
+export const leadsToPlace = internalQuery({
+  args: { orgId: v.id("organizations"), leads: v.array(v.object({ sfId: v.string(), email: v.optional(v.string()), contactSfId: v.optional(v.string()), converted: v.boolean() })) },
+  handler: async (ctx, { orgId, leads }) => Promise.all(leads.map(async (l) => {
+    const placed = await personOf(ctx, orgId, ID.salesforceLead, l.sfId);
+    const row = placed ? null : await rememberedRow(ctx, orgId, l.sfId);
+    const address = !placed && !row && !l.converted && l.email ? normalizeEmail(l.email) : null;
+    const stream = address ? await personOf(ctx, orgId, ID.email, address) : null;
+    const contact = l.contactSfId ? await personOf(ctx, orgId, ID.crmContact("salesforce"), l.contactSfId) : null;
+    const contactRow = l.contactSfId && !contact ? await rememberedRow(ctx, orgId, l.contactSfId) : null;
+    return { sfId: l.sfId, row, email: stream ? null : address, contactRow, stream, contactStream: contact === placed ? null : contact };
+  })),
+});
+
+/** The stream of a register row, started from the row where nobody has worked it. Null for a history too large to move here. */
+async function streamOfRow(ctx: MutationCtx, s: PartyStores, orgId: Id<"organizations">, row: typeof registerRow.type, now: number): Promise<Id<"canonEntities"> | null> {
+  const stream = (row.stream ? ctx.db.normalizeId("canonEntities", row.stream) : null) ?? await findRecordStream(s, orgId, "contact", row.recordId) as Id<"canonEntities"> | null;
+  if (stream) return survivorOf(ctx, stream);
+  const { entityId, init } = await promoteRecord(s, { orgId, object: "contact", recordId: row.recordId, now, ...(row.snapshot ? { snapshot: row.snapshot as RecordContactSnapshot } : {}) });
+  return init.status === "deferred" ? null : entityId as Id<"canonEntities">;
+}
+
+/**
+ * Put what a person's register row says on their stream, where the stream says nothing: a lead only fills in, and can
+ * only tell from the ledger what is empty.
+ */
+async function settleRow(s: PartyStores, orgId: Id<"organizations">, def: Awaited<ReturnType<typeof registerTypedCustomFields>>, stream: Id<"canonEntities">, row: typeof registerRow.type, now: number) {
+  const state = await streamState(s.objects, stream);
+  if (!state || state === "tooLong" || state.lifecycle.status !== "active") return;
+  const { at, ...holds } = row.holds;
+  const values = Object.fromEntries(Object.entries(holds).filter(([f, value]) => value && !winningFact(state.fields[def.byApiName.get(f)?.fieldId ?? f]?.candidates ?? [])));
+  if (!Object.keys(values).length) return;
+  await writeParty(s, { orgId, object: "contact", streamId: stream, now, values, partial: true, seed: async () => null, source: { kind: "import", ref: `register:contact:${row.recordId}`, actorId: "record-service", validFrom: at } });
+}
+
+/**
+ * Leads as people (docs/salesforce-leads.md). Each row is its lead, the register row it may be (`row`, by an earlier
+ * import or, with `byEmail`, its email) and its contact's (`contact`). A converted lead that is another person than its
+ * contact comes back in `join`: the action merges the two and sends the row again. `apart`: someone said they are two.
+ */
+export const upsertLeads = internalMutation({
+  args: {
+    hold: v.optional(v.boolean()), orgId: v.id("organizations"), openSince: v.optional(v.number()), since: v.optional(v.number()),
+    rows: v.array(v.object({ lead: leadImport, row: v.optional(registerRow), byEmail: v.optional(v.boolean()), contact: v.optional(registerRow), apart: v.optional(v.boolean()) })),
+  },
+  handler: async (ctx, { orgId, rows, ...args }) => {
+    if (args.hold) holdWakes(ctx);
+    const s = partyStores(ctx);
+    const def = await registerTypedCustomFields(ctx, orgId, "contact",
+      Object.fromEntries(Object.values(LEAD_CUSTOM).map((f) => [f.field, ""])), Object.fromEntries(Object.values(LEAD_CUSTOM).map((f) => [f.field, f.label])));
+    const emailField = def.byApiName.get("email")!.fieldId;
+    const out = {
+      created: 0, updated: 0, converted: 0, passed: 0,
+      /** Leads Canon had not seen that existed before this read of changes: what was logged on them comes with the next read of everything. */
+      missed: 0,
+      rejected: [] as Array<{ index: number; reason: string }>,
+      join: [] as Array<{ index: number; lead: string; contact: string; picks: string[] }>,
+      /** The people these leads are, by index. */
+      people: [] as Array<{ index: number; stream: Id<"canonEntities"> }>,
+    };
+    for (const [index, { lead: sent, ...at }] of rows.entries()) {
+      const now = Date.now();
+      const reject = (reason: string) => void out.rejected.push({ index, reason: reason.slice(0, 300) });
+      const memberId = sent.memberId ? ctx.db.normalizeId("users", sent.memberId) : null;
+      const lead = { ...sent, memberId: memberId && (await ctx.db.get(memberId))?.orgId === orgId ? memberId as string : undefined };
+      const link = (stream: string, provider: string, id: string) => s.objects.addExternalId(orgId, stream, provider, id);
+      const named = await personOf(ctx, orgId, ID.salesforceLead, lead.sfId);
+      const legacy = (await rememberedRow(ctx, orgId, lead.sfId)) !== null;
+      let person = named ?? (at.row && !at.byEmail ? await streamOfRow(ctx, s, orgId, at.row, now) : null);
+      if (!person && at.row && !at.byEmail) { reject(`${lead.fullName} has too much history in Canon to update`); continue; }
+      let isNew = false;
+
+      if (lead.converted) {
+        const { contactSfId } = lead.converted;
+        const contact = contactSfId ? await personOf(ctx, orgId, ID.crmContact("salesforce"), contactSfId) ?? (at.contact ? await streamOfRow(ctx, s, orgId, at.contact, now) : null) : null;
+        if (at.contact && !contact) { out.missed++; reject(`${lead.fullName} was converted, and their contact has too much history in Canon to join now`); continue; }
+        if (!person && !contact) { reject(`${lead.fullName} was converted in Salesforce, and their contact is not in Canon`); continue; }
+        if (contact && at.contact && person !== contact) await settleRow(s, orgId, def, contact, at.contact, now);
+        if (person && contact && person !== contact && !at.apart) {
+          const [mine, theirs] = await Promise.all([person, contact].map((id) => streamState(s.objects, id)));
+          if (mine === "tooLong" || theirs === "tooLong" || !mine || !theirs) { reject(`${lead.fullName} has too much history in Canon to join with their contact`); continue; }
+          out.join.push({
+            index, lead: person, contact,
+            picks: mergeableFields(def).filter((f) => {
+              const [a, b] = [mine, theirs].map((state) => winningFact(state.fields[f.fieldId]?.candidates ?? []));
+              if (!a || (a.value === null && !isPersonFact(a))) return false;
+              // What someone typed or cleared on the lead, or looked up for it, goes with them where the contact has nothing better.
+              return isPersonFact(a) ? !(b && isPersonFact(b)) : a.sourceKind === "enrichment" && !b;
+            }).map((f) => f.apiName),
+          });
+          continue;
+        }
+        person ??= contact!;
+        // The contact the sync has not brought yet lands on the person the lead is.
+        const crm = ID.crmContact("salesforce");
+        if (contactSfId && !contact && !(await s.objects.externalIdsOf(person, 50)).some((x) => x.provider === crm)) await link(person, crm, contactSfId);
+      } else if (!person) {
+        if (args.openSince !== undefined && Math.max(lead.createdAt ?? 0, lead.activeAt ?? 0) < args.openSince) { out.passed++; continue; }
+        const byEmail = lead.email ? await personOf(ctx, orgId, ID.email, normalizeEmail(lead.email)) ?? (at.row ? await streamOfRow(ctx, s, orgId, at.row, now) : null) : null;
+        if (at.row && !byEmail) { out.missed++; reject(`${lead.email} is someone in Canon with too much history to update now, so ${lead.fullName} was left out`); continue; }
+        if (byEmail) {
+          const state = await streamState(s.objects, byEmail);
+          const name = state && state !== "tooLong" ? winningFact(state.fields.fullName?.candidates ?? [])?.value : (await ctx.db.get(byEmail))?.label;
+          if (typeof name === "string" && !couldBeSame(name, lead.fullName)) { reject(`${lead.email} is ${name}'s address in Canon, so ${lead.fullName} was left out`); continue; }
+        }
+        isNew = byEmail === null;
+        // Filed as a CRM's person: no register row yet, and none of its own in the mirror.
+        person = byEmail ?? await s.facts.createEntity({ orgId, entityType: "contact", projectionTable: "crmContacts", projectionId: leadRef(lead.sfId), label: lead.fullName }) as Id<"canonEntities">;
+        if (args.since !== undefined && (lead.createdAt ?? 0) < args.since) out.missed++;
+      }
+
+      if (!named && !isNew && at.row) await settleRow(s, orgId, def, person, at.row, now);
+      const state = await streamState(s.objects, person);
+      if (state === "tooLong") { reject(`${lead.fullName} has too much history in Canon to update`); continue; }
+      if (state && state.lifecycle.status !== "active") { reject(`${lead.fullName} was archived in Canon`); continue; }
+      if (!named) await link(person, ID.salesforceLead, lead.sfId);
+      const crmContact = (await s.objects.externalIdsOf(person, 50)).some((x) => x.provider === ID.crmContact("salesforce") || x.provider === ID.crmContact("hubspot"));
+      const { values, undated } = leadFill(def, state, lead, { legacy, crmContact });
+      // An address another person holds is theirs, and would refuse everything else the lead says.
+      if (typeof values.email === "string" && (await checkUnique(s.objects, { orgId, def }, [{ fieldId: emailField, value: values.email }], person)).length) delete values.email;
+      if (Object.keys(values).length) {
+        const saved = await writeParty(s, {
+          orgId, object: "contact", streamId: person, now, values, partial: true, seed: async () => null, ...(args.hold ? { deferMirror: true as const } : {}),
+          source: { kind: "import", ref: leadRef(lead.sfId), actorId: "salesforce", ...(lead.modifiedAt !== undefined ? { validFrom: lead.modifiedAt } : {}) },
+          // A CRM's later blank hides what the lead said before, so it is said again.
+          ...(undated.length ? { validFromOf: Object.fromEntries(undated.map((f) => [f, now])), reassert: true as const } : {}),
+        });
+        if (saved.result.status === "invalid") {
+          reject(`${lead.fullName}: ${saved.result.errors.map((e) => e.message).join("; ")}`);
+          continue;
+        }
+      }
+      if (lead.converted) out.converted++;
+      else if (isNew) out.created++;
+      else out.updated++;
+      out.people.push({ index, stream: person });
+    }
+    return out;
+  },
+});
+
+/** The register rows the projector made of these people, so a write or a role's sight of one that names the row finds the person. */
+export const rowsOfLeads = internalMutation({
+  args: { orgId: v.id("organizations"), rows: v.array(v.object({ stream: v.id("canonEntities"), recordId: v.string() })) },
+  handler: async (ctx, { orgId, rows }): Promise<null> => {
+    for (const { stream, recordId } of rows) if (!(await personOf(ctx, orgId, ID.recordContact, recordId))) await ctx.db.insert("canonExternalIds", { orgId, entityId: stream, provider: ID.recordContact, externalId: recordId });
+    return null;
   },
 });
 

@@ -24,6 +24,7 @@ import { MergeError, checkRepointSize, repointEdges, restoreEdges, type EdgeCont
 import { materialize, save, uniqueKeys, WRITE_FOLD_CAP, type SaveResult } from "../objects/write.ts";
 import { claimsUnique, type FieldValue, type ResolvedObjectDef } from "../objects/registry.ts";
 import { isCheckVerdict, resolveAttribute } from "./policy.ts";
+import { isPersonFact, winningFact } from "./personHold.ts";
 import { isRegisterKept, promoteRecord, writeParty, type PartyObject, type PartyStores, type RecordAccountSnapshot, type RecordContactSnapshot } from "./partyLedger.ts";
 
 /** Records one merge takes: the survivor and at most eight others. */
@@ -187,7 +188,9 @@ export async function mergeParties(s: MergeStores, c: MergeCommand): Promise<Mer
     const at = ids.indexOf(from);
     if (at < 0) throw new MergeError(`${from} is not in this merge`);
     const value = rows[at].values[field.fieldId] ?? null;
-    if (JSON.stringify(value) === JSON.stringify(rows[0].values[field.fieldId] ?? null)) continue;
+    // Two blanks are the same, except that a person emptied the picked one: that stays said, or the next import fills it.
+    const emptied = (st: (typeof states)[number]) => { const w = winningFact(st!.fields[field.fieldId]?.candidates ?? []); return w !== null && w.value === null && isPersonFact(w); };
+    if (JSON.stringify(value) === JSON.stringify(rows[0].values[field.fieldId] ?? null) && !(emptied(states[at]) && !emptied(states[0]))) continue;
     values[apiName] = value;
     fieldIds.push(field.fieldId);
   }

@@ -39,17 +39,18 @@ const RETRY_MS = [30_000, 5 * 60_000, 30 * 60_000];
  */
 export function crmRegister(ctx: ActionCtx, client: RecordClient, { orgId, provider }: Org, signal: AbortSignal) {
   let projection: Promise<void> | undefined;
-  return async (object: "contact" | "account", crmIds: readonly string[]): Promise<Map<string, { id: string | null; stream: Id<"canonEntities"> }>> => {
+  return async (object: "contact" | "account" | "lead", crmIds: readonly string[]): Promise<Map<string, { id: string | null; stream: Id<"canonEntities"> }>> => {
     const streams = new Map<string, Id<"canonEntities">>();
     for (const batch of chunk([...new Set(crmIds)], REFS_PER_QUERY)) {
       const refs = await ctx.runQuery(internal.canon.crmPartyRefs, { orgId, provider, object, crmIds: batch });
       for (const ref of refs) if (ref.streamId) streams.set(ref.crmId, ref.streamId);
     }
     const wanted = [...new Set(streams.values())];
-    let rows = await client.registerIds(orgId, object, wanted, signal);
+    const register = object === "lead" ? "contact" : object;
+    let rows = await client.registerIds(orgId, register, wanted, signal);
     if (rows.size < wanted.length) {
       await (projection ??= waitForProjector(ctx, client, orgId, signal));
-      rows = await client.registerIds(orgId, object, wanted, signal);
+      rows = await client.registerIds(orgId, register, wanted, signal);
     }
     return new Map([...streams].map(([crmId, stream]) => [crmId, { id: rows.get(stream) ?? null, stream }]));
   };

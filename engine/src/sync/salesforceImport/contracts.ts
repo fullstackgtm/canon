@@ -96,6 +96,11 @@ export interface CanonSink {
   rememberIds(object: string, pairs: Array<{ sfId: string; canonId: string }>): Promise<void>;
   upsertDeals(rows: DealImport[]): Promise<{ created: number; updated: number; rejected: Array<{ index: number; reason: string }> }>;
   setDealRoles(deals: DealRoles[]): Promise<{ applied: number; rejected: Array<{ sfId: string; reason: string }> }>;
+  /**
+   * Leads as people, by Salesforce id: an open one is found or made, a converted one becomes the contact it was converted
+   * to. Every row is one of came, converted, passed (older than `openSince`, and not in Canon) or rejected.
+   */
+  upsertLeads(rows: LeadImport[], scope: { openSince?: number; since?: number }): Promise<{ created: number; updated: number; converted: number; passed: number; rejected: Array<{ index: number; reason: string }> }>;
   /** Tasks, calls, meetings and notes by Salesforce id, each with an `activity_target` edge to every record it names that Canon has. */
   upsertActivities(rows: ActivityImport[]): Promise<{ created: number; updated: number; rejected: Array<{ index: number; reason: string }> }>;
   /** Emails Salesforce logged as completed tasks, on the timelines of the people they were with. One with nobody in Canon is refused. */
@@ -103,6 +108,46 @@ export interface CanonSink {
   /** Each account's Salesforce parent as its `account_parent` edge; `rejected` names the links Canon refused (a cycle, a self-parent). */
   setAccountParents(links: AccountParentLink[]): Promise<{ applied: number; rejected: Array<{ sfId: string; reason: string }> }>;
 }
+
+/** A Salesforce lead, as a person in Canon takes it (mapping.ts mapLead). */
+export type LeadImport = {
+  sfId: string;
+  fullName: string;
+  title?: string;
+  email?: string;
+  phone?: string;
+  /** The mobile number, where the lead has both. */
+  mobile?: string;
+  /** The company as someone typed it: shown, never matched on. */
+  company?: string;
+  /** The company's website, or the domain of a work email. */
+  domain?: string;
+  status?: string;
+  source?: string;
+  ownerSfId?: string;
+  memberId?: string;
+  createdAt?: number;
+  activeAt?: number;
+  modifiedAt?: number;
+  /** Fields the connected user can't read, or the org has not got: what they hold is not known, which is not the same as blank. */
+  unread?: string[];
+  /** Someone converted it, into this contact. */
+  converted?: { contactSfId?: string; opportunity: boolean };
+};
+
+/** Which leads a read takes. */
+export type LeadScope = {
+  /** Only open leads created or active since this time: an org with very many has years of them. Absent: every open lead. */
+  openSince?: number;
+  /** Open leads older than that, which stay in Salesforce until someone asks for them. */
+  left: number;
+  /** Converted leads changed since this time, so one Canon already has becomes its contact. Absent: every one. */
+  convertedSince?: number;
+  /** Rows read that are a converted lead's contact now. */
+  converted: number;
+  /** Rows read that were older than `openSince` and not in Canon. */
+  passed: number;
+};
 
 /** What Salesforce says one account's parent is: its `ParentId`, null when it has none. Both are Account ids. */
 export type AccountParentLink = { sfId: string; parentSfId: string | null };
@@ -124,10 +169,12 @@ export type ObjectImportState = {
   /** B extension: resume point inside the bulk job. */
   locator?: string;
   chunksDone?: number;
-  /** B extension: source rows read so far (upserted + rejected == seen). */
+  /** B extension: source rows read so far (upserted + rejected == seen, with `leads.converted` and `leads.passed` on top for leads). */
   seen?: number;
   /** Read only rows changed since this time (epoch ms): a refresh after an earlier read of the whole object. */
   since?: number;
+  /** On Lead: which of them this read takes. */
+  leads?: LeadScope;
   error?: string;
 };
 

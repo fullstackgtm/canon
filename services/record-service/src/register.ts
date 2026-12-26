@@ -66,6 +66,9 @@ const SPECS: Record<RegisterObject, Spec> = {
 /** The record-service id a stream was seeded from: a `record:<object>:<id>` source among its facts. */
 const seededFrom = (object: RegisterObject, st: FoldState) => refsWith(`record:${object}:`, st);
 
+/** Whether a person's row has no Salesforce contact yet. An import once gave rows a lead's id (00Q…), which the contact it was converted to takes over. */
+export const lacksContactId = (sfId: unknown) => sfId == null || String(sfId).startsWith("00Q");
+
 /** The Salesforce ids a stream's Salesforce sources name (`salesforce:<object>:<sfId>`, lib/canon/partyLedger.ts partySource). */
 const salesforceIds = (object: RegisterObject, st: FoldState) => refsWith(`salesforce:${object}:`, st);
 
@@ -85,11 +88,11 @@ function refsWith(prefix: string, st: FoldState): string[] {
 /** What the ledger says a linked row's owned columns hold. A domain is stored normalized, as upserts store it. */
 /** Which source a column's value came from, and when that value became true: its outbox origin and its fieldUpdatedAt. */
 /** `merged`: the value is one a merge picked (CP15a, a `…:merge:<id>` source), which the outbox marks so no CRM sync pushes it. */
-/** `dataset`: Canon filled a blank with it from a free dataset (1.72.0), which nobody approved for a CRM; its outbox op is `fill`. */
+/** `dataset`: Canon filled a blank with it from a free dataset (1.72.0) or a Salesforce lead, which nobody approved for a CRM; its outbox op is `fill`. */
 type Winner = { kind: string; at: number | null; actor: string; merged?: true; dataset?: true };
 
 /** A source ref a merge or its undo wrote under (lib/canon/partyMerge.ts). */
-const isDatasetRef = (ref: string) => ref.startsWith("people-data-labs:");
+const isDatasetRef = (ref: string) => ref.startsWith("people-data-labs:") || ref.startsWith("salesforce:lead:");
 export const isMergeRef = (ref: string) => ref.includes(":merge:") || ref.includes(":unmerge:");
 
 type RevertedFields = ReadonlyMap<string, FoldState["fields"][string] | null>;
@@ -267,7 +270,7 @@ async function writeSlice(
   const bySf = await lookup("sfId", unlinked.flatMap((i) => i.sfIds));
   const byKey = await lookup(object === "account" ? "domain" : "lower(email)", unlinked.flatMap((i) => i.key ?? []));
   const idTaken = await taken("id", unlinked.map((i) => i.newId));
-  const sfTaken = await taken("sfId", items.flatMap((i) => (i.sfIds.length === 1 && byStream.get(i.st.streamId)?.[0].sfId == null ? i.sfIds : [])));
+  const sfTaken = await taken("sfId", items.flatMap((i) => (i.sfIds.length === 1 && lacksContactId(byStream.get(i.st.streamId)?.[0].sfId) ? i.sfIds : [])));
 
   let queue: Queue = { inserts: [], updates: [], history: [], changes: [], domains: new Set() };
   const flush = async () => {
@@ -298,7 +301,7 @@ async function writeSlice(
       // A Salesforce-imported row is the record its Salesforce id names, whatever else it lacks (a contact with no email).
       ?? free(sfIds.flatMap((id) => bySf.get(id) ?? []))
       // A row another Salesforce record holds is not this one, whatever its domain or email says.
-      ?? free((key === null ? [] : byKey.get(key) ?? []).filter((r) => !sfIds.length || r.sfId == null || sfIds.includes(String(r.sfId))));
+      ?? free((key === null ? [] : byKey.get(key) ?? []).filter((r) => !sfIds.length || lacksContactId(r.sfId) || sfIds.includes(String(r.sfId))));
     // The Salesforce id this stream may give its row: exactly one names it and no other row holds it.
     const freeSfId = sfIds.length === 1 && !sfTaken.has(sfIds[0]) ? sfIds[0] : null;
 
@@ -375,7 +378,7 @@ async function writeSlice(
     const mergedInto = st.lifecycle.status === "merged" ? st.lifecycle.into : null;
     const set: Found = { id, stream: st.streamId, ledgerVersion: st.version, deletedAt, mergedInto };
     // A row linked by domain or email takes the stream's Salesforce identity, as a new row does: the sync finds it by it.
-    if (row.sfId == null && freeSfId) {
+    if (lacksContactId(row.sfId) && freeSfId) {
       set.sfId = freeSfId;
       sfTaken.add(freeSfId);
     }
@@ -401,7 +404,7 @@ async function writeSlice(
             if (actorOf(field) === actor) queue.history.push({ object, id, field, oldValue: str(cell(field, row[field])), newValue: str(valueOf(field)), actor, source: `ledger:${kind}` });
           }
         }
-        // A value a merge picked goes out as op `merge`, and one from a free dataset as `fill`: no CRM sync pushes either.
+        // A value a merge picked goes out as op `merge`, and one from a free dataset or a Salesforce lead as `fill`: no CRM sync pushes either.
         const opOf = (col: string) => (winners.get(col)?.merged ? "merge" : winners.get(col)?.dataset ? "fill" : "edit");
         for (const op of ["edit", "merge", "fill"]) {
           const part = cols.filter((col) => opOf(col) === op);

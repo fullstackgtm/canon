@@ -1,19 +1,22 @@
 /**
- * The history a CRM holds that its sync leaves out: calls, meetings, notes, emails, tasks and the people on each deal.
+ * What a CRM holds that its sync leaves out: Salesforce's leads (docs/salesforce-leads.md), calls, meetings, notes, emails, tasks and the people on each deal.
  * Connecting brings it in after the first sync, and each later sync brings what changed (convex/crmHistory.ts). What is
  * kept of the last read is on the connection (`integrations.historyRead`); the runs are the Import page's own.
  */
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { HISTORY_OBJECTS } from "../../engine/src/sync/salesforceImport/objects.ts";
+import { HISTORY_OBJECTS, LEAD } from "../../engine/src/sync/salesforceImport/objects.ts";
 
 export type CrmProvider = "hubspot" | "salesforce";
 export const crmProvider = v.union(v.literal("hubspot"), v.literal("salesforce"));
 
-/** The import objects that are history: a run that brings all of them has read it. */
+/** The import objects that are history: a run that brings all of them has read it. One without leads has too: they are asked for by their own mark (HistoryRead `leads`). */
 export const HISTORY: Record<CrmProvider, readonly string[]> = { hubspot: ["links", "engagements"], salesforce: HISTORY_OBJECTS };
-export const bringsHistory = (provider: CrmProvider, objects: readonly string[] | undefined) => HISTORY[provider].every((o) => !objects || objects.includes(o));
+export const bringsHistory = (provider: CrmProvider, objects: readonly string[] | undefined) => HISTORY[provider].every((o) => o === LEAD || !objects || objects.includes(o));
+
+/** Which old leads a read takes: `all`, or those since `openSince` with `left` staying in Salesforce, as the read before settled. */
+export const leadsAsked = v.object({ all: v.optional(v.boolean()), openSince: v.optional(v.number()), left: v.optional(v.number()) });
 
 export const historyRead = v.object({
   /** Changes in the CRM up to here are in. */
@@ -25,6 +28,8 @@ export const historyRead = v.object({
   missed: v.number(),
   /** Parts the connection may not read. */
   skipped: v.array(v.string()),
+  /** Salesforce's leads, once they were read: how many came in, and how many older than `openSince` stayed there. */
+  leads: v.optional(v.object({ came: v.number(), left: v.number(), openSince: v.optional(v.number()) })),
 });
 export type HistoryRead = Infer<typeof historyRead>;
 
@@ -35,17 +40,28 @@ const REREAD_MS = 6 * 24 * 60 * 60_000;
 
 /** What the next read takes: everything, or what changed `since`, with the parts in `whole` read from the start. */
 export type HistoryPlan = { since?: number; whole: string[] };
-export function planHistory(read: HistoryRead | undefined, now: number): HistoryPlan {
+export function planHistory(read: HistoryRead | undefined, now: number, provider: CrmProvider = "hubspot"): HistoryPlan {
+  // A connection from before leads came in reads everything once more, for the leads and what was logged on them.
+  if (provider === "salesforce" && read && !read.leads && !read.skipped.includes(LEAD)) return { whole: [] };
   if (!read || (read.missed > 0 && now - read.fullAt > REREAD_MS)) return { whole: [] };
   return { since: read.through - OVERLAP_MS, whole: read.skipped };
 }
 
+/** The leads one read took: `whole`, every one it was to take; else those that changed, `created` of them new to Canon. */
+export type LeadsRead = { whole: boolean; came: number; created: number; left: number; openSince?: number };
+const leadsAfter = (before: HistoryRead | undefined, run: LeadsRead | undefined) => {
+  if (!run) return before?.leads ? { leads: before.leads } : {};
+  if (!run.whole && before?.leads) return { leads: { ...before.leads, came: before.leads.came + run.created } };
+  return { leads: { came: run.came, left: run.left, ...(run.openSince !== undefined ? { openSince: run.openSince } : {}) } };
+};
+
 /** What is known once a read finishes. A read of changes keeps what the one before it left out, unless it took that part itself. */
-export function readAfter(before: HistoryRead | undefined, run: { startedAt: number; since?: number; whole?: readonly string[]; missed?: number; skipped: readonly string[] }, now: number): HistoryRead {
+export function readAfter(before: HistoryRead | undefined, run: { startedAt: number; since?: number; whole?: readonly string[]; missed?: number; skipped: readonly string[]; leads?: LeadsRead }, now: number): HistoryRead {
   const missed = run.missed ?? 0;
-  if (run.since === undefined || !before) return { through: run.startedAt, fullAt: run.startedAt, finishedAt: now, missed, skipped: [...run.skipped] };
+  const leads = leadsAfter(before, run.leads);
+  if (run.since === undefined || !before) return { through: run.startedAt, fullAt: run.startedAt, finishedAt: now, missed, skipped: [...run.skipped], ...leads };
   const stillOut = before.skipped.filter((s) => !run.whole?.includes(s));
-  return { through: run.startedAt, fullAt: before.fullAt, finishedAt: now, missed: before.missed + missed, skipped: [...new Set([...stillOut, ...run.skipped])] };
+  return { through: run.startedAt, fullAt: before.fullAt, finishedAt: now, missed: before.missed + missed, skipped: [...new Set([...stillOut, ...run.skipped])], ...leads };
 }
 
 export const crmConnection = (ctx: QueryCtx, orgId: Id<"organizations">, provider: CrmProvider) =>

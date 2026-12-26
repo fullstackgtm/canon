@@ -87,6 +87,14 @@ export class SalesforceTwin {
     return sim.edit(object, id, fields);
   }
 
+  async make(object: string, fields: Record<string, unknown>) {
+    return (await this.ensureSim()).make(object, fields);
+  }
+
+  async allow(object: string, allowed: boolean) {
+    (await this.ensureSim()).allow(object, allowed);
+  }
+
   async expireToken() {
     const sim = await this.ensureSim();
     sim.expireToken();
@@ -210,12 +218,13 @@ export class SalesforceTwin {
   }
 
   state() {
-    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], opportunities: [], tasks: [], events: [], users: [], writeCount: 0 };
+    if (!this.sim) return { started: false, domain: this.domain, accounts: [], contacts: [], leads: [], opportunities: [], tasks: [], events: [], users: [], writeCount: 0 };
     return {
       started: true,
       domain: this.domain,
       accounts: this.sim.records("Account"),
       contacts: this.sim.records("Contact"),
+      leads: this.sim.records("Lead"),
       opportunities: this.sim.records("Opportunity"),
       tasks: this.sim.records("Task"),
       events: this.sim.records("Event"),

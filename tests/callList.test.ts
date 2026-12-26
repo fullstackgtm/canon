@@ -5,6 +5,7 @@ import { asksForCall, rankCalls, type CallFacts } from "../convex/lib/callList.t
 import { stageUndo } from "../convex/lib/dealReview.ts";
 import { withStageOutcome } from "../convex/lib/pipelines.ts";
 import { createFakeRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
+import { resolveObjectDef, STANDARD_OBJECTS, withCustomField, type OrgObjectExtension } from "../convex/lib/objects/registry.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 import { systemNumbers, type Deal } from "../modules/examples/forecast/engine.ts";
@@ -65,7 +66,8 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [], renews }: {
+async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [], renews, leadFields = false }: {
+  leadFields?: boolean;
   notedAt?: number; rules?: ObjectRule[]; doNotCall?: string[]; /** Who is not to be contacted at all. */ alone?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[]; /** The day birch renews. */ renews?: string;
 } = {}) {
   const store = createMemoryRecordStore();
@@ -90,7 +92,8 @@ async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsub
       && filter.every((f) => f.field !== "ownerId" || r.values.ownerId === f.value) && (object !== "deal" || filter.every((f) => DEAL_FILTERS[f.field]?.(r.values[f.field] ?? null, f) ?? true)));
     return { rows: kept, total: kept.length, nextCursor: null, projectedThrough: {} };
   };
-  const fake = createFakeRecordClient({ store });
+  const def = resolveObjectDef(STANDARD_OBJECTS.contact, ["custom.sf_lead_created", "custom.sf_lead_source"].reduce<OrgObjectExtension | undefined>((ext, f) => withCustomField(STANDARD_OBJECTS.contact, ext, f, "text") ?? ext, undefined));
+  const fake = createFakeRecordClient({ store, ...(leadFields ? { objects: { rows: async () => ({ defs: [def], rows: [] }) } as never } : {}) });
   const access = accessOf({ userId: "u", role, rules });
   const raw: RecordClient = {
     ...fake,
@@ -119,6 +122,7 @@ async function load({ notedAt = 0, rules = [], doNotCall = [], alone = [], unsub
     if (name.endsWith("atCompanies")) return M["renewals.ts"].atCompanies.handler({ db }, args);
     for (const fn of ["answers", "due", "standing", "lostLast"]) if (name.endsWith(fn)) return M["lostBuyers.ts"][fn].handler({ db }, args);
     if (name.endsWith("reasonFields")) return [];
+    if (name.endsWith("leadFields")) return leadFields ? ["custom.sf_lead_created", "custom.sf_lead_source"] : [];
     if (name.endsWith("forContactFor")) return { pending: [], value: { log: [], cadences: {}, texts: {} } };
     if (name.endsWith("enquiries.read")) return [];
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
@@ -574,4 +578,18 @@ test("undoing a close in the weekly review opens the deal again, and is not offe
   // A role that can't set the forecast sends only the stage, which says it.
   assert.deepEqual(undo("open", ["forecastCategory", "probability"]), { stage: "open" });
   for (const refused of [undo("retired"), undo("unknown"), undo(null, ["forecastCategory"])]) assert.equal(refused, null);
+});
+
+test("leads stand beside the deals, newest first, with an address where there is no number, and never one that was ruled out", async () => {
+  const none = { phone: undefined };
+  const lead = (madeOn: string, extra: Values = {}) => ({ lifecycleStage: "lead", custom: { "custom.sf_lead_created": madeOn, "custom.sf_lead_source": "Web" }, ...extra });
+  const profiles = {
+    p01: lead("2026-12-01", { phone: "+1 415 555 0131" }), p02: lead("2026-12-20", { ...none, email: "p02@birch.example" }), p03: lead("2026-12-22", { phone: "+1 415 555 0133", leadStatus: "unqualified" }),
+    p04: lead("2026-12-21"), p05: lead("2026-12-23", { phone: "+1 415 555 0135", ownerId: "peer" }),
+  };
+  const rows = (await home({ profiles, leadFields: true })).rows as Array<Home["rows"][number] & { lead?: Values }>;
+  assert.deepEqual(rows.filter((r) => r.lead).map((r) => [r.id, r.phone?.number ?? r.write, r.lead!.source]), [["p02", "email", "Web"], ["p01", "+1 415 555 0131", "Web"]]);
+  assert.equal(rows[0]!.object, "deal");
+  const alone = (await home({ profiles, leadFields: true, deals: [] })).rows;
+  assert.deepEqual(alone.map((r) => r.id), ["p02", "p01", "p29"], "without a deal they come before people who are no lead, each once");
 });

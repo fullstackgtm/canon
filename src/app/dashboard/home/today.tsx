@@ -15,7 +15,7 @@ import { WRITE_HASH } from "@/components/crm/write-to";
 import { useReplies } from "@/components/crm/buyer-replies";
 import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { useKeptCall } from "@/components/crm/call-form";
-import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
+import { MissingHistory, MissingLeads, useMissingHistory } from "@/components/crm/crm-history";
 import { useDealReview } from "@/components/crm/deal-review";
 import { useDealStages } from "@/components/crm/deal-stages";
 import { AskedEnquiry, EnquiryEmailSwitch, useEnquiries } from "@/components/crm/enquiries";
@@ -40,6 +40,8 @@ import { useYourAccounts } from "./your-accounts";
 
 /** Shown before "Show more". What is due, and whoever wrote, always shows. */
 const FIRST_CALLS = 5;
+/** Leads beside them, so a rep with a full pipeline still sees whom to win next. */
+const FIRST_LEADS = 3;
 const FIRST_SILENT = 3;
 /** Follow-ups planned for many people at once come due on one day. */
 const FIRST_PLANNED = 5;
@@ -148,8 +150,8 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   // A call half written up on a row further down is in sight again on coming back.
   const [all, setAll] = useState(useKeptCall("call-list:", "unanswered:"));
   const held = useHeld<Item>((kept, row) => { const person = personIn(kept); return person !== undefined && person === personIn(row); });
-  let silent = 0, asked = 0, planned = 0, others = 0;
-  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind === "task" && i.row.planned ? ++planned <= FIRST_PLANNED : i.kind !== "call" || i.row.reason === "due" || ++others <= FIRST_CALLS));
+  let silent = 0, asked = 0, planned = 0, others = 0, leads = 0;
+  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind === "task" && i.row.planned ? ++planned <= FIRST_PLANNED : i.kind !== "call" || i.row.reason === "due" || (i.row.lead ? ++leads <= FIRST_LEADS : ++others <= FIRST_CALLS)));
   const shown = held.keep(first);
   const unsettled = left.filter((d) => !shown.some((i) => i.settle.some((s) => s.id === d.id)));
   const failures = [
@@ -179,12 +181,14 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
     reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
   const deals = labels("deal")!, plural = deals.pluralLabel.toLowerCase(), companies = labels("account")!.pluralLabel.toLowerCase();
   const has = (kind: Item["kind"]) => shown.some((i) => i.kind === kind);
+  const [newLeads, otherCalls] = [true, false].map((lead) => shown.some((i) => i.kind === "call" && Boolean(i.row.lead) === lead));
   const notes = [
     shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then customers whose next sale comes up, people who haven’t answered, the other calls, and last the buyers to try again. Each person is here once.",
-    has("call") && list?.of === "people" && seesDeals && (list.deals ? `No call to make now on the ${list.deals === 1 ? `open ${deals.label.toLowerCase()}` : `${list.deals} open ${plural}`} checked, so the calls are to people with a phone number.` : `No open ${plural}, so the calls are to people with a phone number.`),
-    has("call") && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
+    otherCalls && list?.of === "people" && seesDeals && (list.deals ? `No call to make now on the ${list.deals === 1 ? `open ${deals.label.toLowerCase()}` : `${list.deals} open ${plural}`} checked, so the calls are to people with a phone number.` : `No open ${plural}, so the calls are to people with a phone number.`),
+    otherCalls && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
+    newLeads && "Leads nobody contacted yet come first among leads, the newest on top.",
     has("call") && list?.whose === "everyone" && "They are everyone’s you can see.",
-    has("call") && list?.partial && `Ranked from ${list.ranked} of them.`,
+    otherCalls && list?.partial && `Ranked from ${list.ranked} of them.`,
     renewals.value?.more && "More customers come up soon: they take the place of the ones you finish.",
     has("lost") && `Buyers you lost come back once they were left alone for a while${lost.value?.more ? ". More take the place of the ones you answer" : ""}.`,
     has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Mark one working to take it off.`,
@@ -213,6 +217,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
       {nobodyAt.length > 0 && <div className="mt-2"><BuyersAtAccounts ids={nobodyAt} /></div>}
       {notes && <p className="mt-2 text-xs text-muted-foreground">{notes}</p>}
       {missing && seesCalls && !quiet && <div className="mt-2"><MissingHistory missing={missing} /></div>}
+      {seesCalls && <MissingLeads />}
       {!quiet && stage === 3 && <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
         {pages.tasks && <Link className={link} href={pages.tasks}>{moreTasks > 0 ? `${moreTasks} more follow-ups are due` : "All my tasks"} <ArrowRight className="size-3.5" /></Link>}
         {seesDeals && <Link className={link} href={pages.deals!}>All {plural} <ArrowRight className="size-3.5" /></Link>}

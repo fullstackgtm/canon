@@ -20,15 +20,19 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser } from "./lib";
 import { accessFor } from "./permissions";
 import { narrowsReads } from "./lib/access";
-import { clientFor } from "./records";
+import { clientFor, registerReadOf, waitForProjector, type ActionCaller } from "./records";
+import { KEPT_APART, mergeAs } from "./recordMerges";
+import { batchKey } from "./lib/peopleSources";
+import { chunk } from "./lib/collections";
 import { rowsById } from "./associations";
 import { crmRegister } from "./crmCompanies";
 import { bringsHistory, CRM_CHANGED, HISTORY, historyFinished } from "./lib/crmHistory";
 import { OWNERS_CAP, REJECTED_SAMPLE_CAP, RUN_SLICE_MS, compact, mergeOwners, objectStateValidator, ownerTallyValidator, rejectedRowValidator } from "./lib/sfImportMapping";
+import { LEAD } from "../engine/src/sync/salesforceImport/objects.ts";
 import { twinFetch } from "./lib/twins";
 import { planObjects, runImport } from "../engine/src/sync/salesforceImport/engine.ts";
 import { httpSink } from "../engine/src/sync/salesforceImport/sinks.ts";
-import type { CanonSink, ImportSink, ObjectImportState, OwnerTally, SfConn, UpsertResult } from "../engine/src/sync/salesforceImport/contracts.ts";
+import type { CanonSink, ImportSink, LeadImport, ObjectImportState, OwnerTally, SfConn, UpsertResult } from "../engine/src/sync/salesforceImport/contracts.ts";
 
 const SF_API_VERSION = "60.0";
 const PAGE = 100;
@@ -90,7 +94,7 @@ const SPOT_OBJECTS = ["Account", "Contact", "Lead", "Opportunity", "Task", "Even
 /**
  * What Canon holds for up to 100 Salesforce records of one object, found by
  * their Salesforce ids the way a person would find them (the register's sfId,
- * the deal's CRM id), for the 50-record spot check (scripts/sf-spot-check.ts).
+ * a lead's own id, the deal's CRM id), for the 50-record spot check (scripts/sf-spot-check.ts).
  * Read-only; admins and managers.
  */
 export const spotCheck = action({
@@ -134,6 +138,7 @@ export const spotCheck = action({
       return { records, unmappedOwners, reportedFailures: [...reportedFailures, ...activities.flatMap((a) => ("own" in a ? [a.sfId] : []))] };
     }
     const records = [];
+    const leads = args.object === "Lead" ? await crmRegister(ctx, clientFor(ctx), { orgId, provider: "salesforce" }, AbortSignal.timeout(60_000))("lead", sfIds) : null;
     for (const sfId of sfIds) {
       if (args.object === "Account") {
         const row = (await rs("accounts/list", { filter: { sfId }, limit: 1 }))?.rows?.[0];
@@ -141,7 +146,8 @@ export const spotCheck = action({
           ? { sfId, found: true, account: { name: row.name, domain: row.domain, industry: row.industry ?? null, employees: row.employees ?? null, country: row.country ?? null, ownerEmail: emailOf(row.ownerId) } }
           : { sfId, found: false });
       } else {
-        const row = (await rs("contacts/list", { filter: { sfId }, limit: 1 }))?.rows?.[0];
+        const leadId = leads?.get(sfId)?.id;
+        const row = leads ? leadId && (await rs("contacts/get", { id: leadId }))?.contact : (await rs("contacts/list", { filter: { sfId }, limit: 1 }))?.rows?.[0];
         records.push(row
           ? { sfId, found: true, contact: { fullName: row.fullName, email: row.email ?? null, title: row.title ?? null, companyDomain: await domainOf(row.accountId) } }
           : { sfId, found: false });
@@ -264,7 +270,7 @@ export async function continueJob(ctx: MutationCtx, job: Doc<"sfImportJobs">) {
   const lease = (job.lease ?? 0) + 1;
   await ctx.db.patch(job._id, {
     lease, status: "queued", heartbeatAt: Date.now(), finishedAt: undefined, error: undefined,
-    objects: job.objects.map((o) => (o.state === "failed" ? { apiName: o.apiName, sfTotal: o.sfTotal, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0, state: "pending" as const, ...(o.since !== undefined ? { since: o.since } : {}) } : o)),
+    objects: job.objects.map((o) => (o.state === "failed" ? { apiName: o.apiName, sfTotal: o.sfTotal, upserted: 0, merged: 0, rejected: 0, seen: 0, chunksDone: 0, state: "pending" as const, ...(o.since !== undefined ? { since: o.since } : {}), ...(o.leads ? { leads: { ...o.leads, converted: 0, passed: 0 } } : {}) } : o)),
   });
   await ctx.scheduler.runAfter(0, internal.salesforceImport.run, { jobId: job._id, lease });
 }
@@ -333,14 +339,16 @@ export const checkpoint = internalMutation({
       ...(args.error ? { error: args.error.slice(0, 500) } : {}),
       ...(args.status === "done" || args.status === "failed" ? { finishedAt: Date.now() } : {}),
     });
-    // The bulk writes go straight to the record service, so nothing on the way asked to look the new companies up. A read of the history adds none.
-    if (!job.history && (args.status === "done" || args.status === "failed")) await requestCompanyFill(ctx, job.orgId);
+    // The bulk writes go straight to the record service, so nothing on the way asked to look the new companies up. A read of the history adds them only with leads.
+    if ((!job.history || args.objects.some((o) => o.apiName === LEAD && o.upserted > o.merged)) && (args.status === "done" || args.status === "failed")) await requestCompanyFill(ctx, job.orgId);
     if (args.status !== "done" || !bringsHistory("salesforce", job.requestedObjects)) return;
     const read = new Map(args.objects.map((o) => [o.apiName, o]));
+    const leads = read.get(LEAD);
     await historyFinished(ctx, "salesforce", {
       orgId: job.orgId, startedBy: job.startedBy, startedAt: job.startedAt, since: job.history?.since, whole: job.history?.whole, missed: (job.missed ?? 0) + (args.missed ?? 0),
-      // An object the connected user can't read is left out of the plan, or done with the reason.
-      skipped: HISTORY.salesforce.filter((o) => !read.has(o) || read.get(o)!.error !== undefined),
+      // An object the connected user can't read is left out of the plan, or done with the reason. One an import by hand left out was not asked for.
+      skipped: HISTORY.salesforce.filter((o) => (read.has(o) ? read.get(o)!.error !== undefined : !job.requestedObjects || job.requestedObjects.includes(o))),
+      ...(leads && leads.error === undefined ? { leads: { whole: leads.since === undefined, came: leads.upserted, created: leads.upserted - leads.merged, left: leads.leads?.left ?? 0, ...(leads.leads?.openSince !== undefined ? { openSince: leads.leads.openSince } : {}) } } : {}),
     });
     // Each sync adds a job: only the last one of changes is kept.
     if (job.history?.since !== undefined) for (const old of await recentJobs(ctx, job.orgId)) if (old._id !== job._id && old.history?.since !== undefined && !jobRunning(old)) await ctx.db.delete(old._id);
@@ -371,7 +379,7 @@ export const run = internalAction({
       const conn = await connFor(ctx, job.orgId);
       const sink = sinkFor(ctx, job.orgId);
       const wakes = bulkWaker(ctx, job.orgId);
-      const canon = canonSinkFor(ctx, job.orgId, conn.instanceUrl, wakes, (n) => { missed += n; });
+      const canon = canonSinkFor(ctx, job, conn.instanceUrl, wakes, (n) => { missed += n; });
       if (!objects.length) {
         objects = await planObjects(conn, job.requestedObjects ?? undefined, job.history);
         await save(objects, [], { status: "running" });
@@ -428,17 +436,22 @@ async function connFor(ctx: ActionCtx, orgId: Id<"organizations">): Promise<SfCo
 const DEAL_BATCH = 20;
 /** History points per deal mutation, on top of its deals. */
 const HISTORY_BATCH = 60;
+/** Leads per Canon mutation: a new one is a stream, its entry and its identities. */
+const LEAD_BATCH = 25;
 /** Activities per Canon mutation: a new one is a stream, its entry and an edge per target. */
 const ACTIVITY_BATCH = 25;
 
 /** The import's writes into Canon's own tables (convex/salesforceImportCanon.ts). */
-function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: string, wakes: ReturnType<typeof bulkWaker>, onMissing: (n: number) => void): CanonSink {
-  const registerIds = crmRegister(ctx, clientFor(ctx), { orgId, provider: "salesforce" }, AbortSignal.timeout(9 * 60_000));
+function canonSinkFor(ctx: ActionCtx, job: Pick<Doc<"sfImportJobs">, "_id" | "orgId" | "startedBy">, instanceUrl: string, wakes: ReturnType<typeof bulkWaker>, onMissing: (n: number) => void): CanonSink {
+  const { orgId } = job;
+  const client = clientFor(ctx);
+  const signal = AbortSignal.timeout(9 * 60_000);
+  const registerIds = crmRegister(ctx, client, { orgId, provider: "salesforce" }, signal);
   const found = new Map<string, string | null>();
-  /** The register ids of the accounts and people these name, which the sync brought in without a row in sfImportIds. */
+  /** The register ids of the accounts and people these name, which have no row in sfImportIds: the sync brought them in, or they are leads. */
   async function knownOf(sfIds: Iterable<string>): Promise<{ known?: Record<string, string> }> {
     const all = [...new Set(sfIds)];
-    for (const [prefix, object] of [["001", "account"], ["003", "contact"]] as const) {
+    for (const [prefix, object] of [["001", "account"], ["003", "contact"], ["00Q", "lead"]] as const) {
       const ask = all.filter((id) => id.startsWith(prefix) && !found.has(id));
       if (!ask.length) continue;
       const ids = await registerIds(object, ask);
@@ -447,7 +460,101 @@ function canonSinkFor(ctx: ActionCtx, orgId: Id<"organizations">, instanceUrl: s
     const known = Object.fromEntries(all.flatMap((id) => { const at = found.get(id); return at ? [[id, at]] : []; }));
     return Object.keys(known).length ? { known } : {};
   }
+  const rowOf = async (recordId: string) => {
+    const row = await client.getContact(orgId, recordId);
+    if (!row) return undefined;
+    const { stream, snapshot } = registerReadOf("contact", row);
+    const { updatedAt: at, phone, ownerId, lifecycleStage, leadStatus } = row;
+    return { recordId, ...(stream ? { stream } : {}), ...(snapshot && "fullName" in snapshot ? { snapshot } : {}), holds: compact({ at, phone, ownerId, lifecycleStage, leadStatus }) };
+  };
+  /** A batch of leads, each with the register rows it may be. */
+  async function placeLeads(leads: readonly LeadImport[]) {
+    const wanted = await ctx.runQuery(internal.salesforceImportCanon.leadsToPlace, {
+      orgId, leads: leads.map((l) => compact({ sfId: l.sfId, email: l.email, contactSfId: l.converted?.contactSfId, converted: l.converted !== undefined })),
+    });
+    const streams = [...new Set(wanted.flatMap((w) => [w.stream, w.contactStream].flatMap((s) => s ?? [])))];
+    const ids: ReadonlyMap<string, string> = streams.length ? await client.registerIds(orgId, "contact", streams, signal) : new Map();
+    const emails = [...new Set(wanted.flatMap((w) => w.email ?? []))];
+    const listed = emails.length ? (await client.listRegister(orgId, "contact", { filter: [{ field: "email", op: "in", value: emails }], limit: 200 })).rows : [];
+    const emailsOf = (r: (typeof listed)[number]) => [...(Array.isArray(r.values.additionalEmails) ? r.values.additionalEmails : []), r.values.email].map((e) => String(e ?? "").trim().toLowerCase());
+    // Whoever has it as their own address comes before someone who has it as another.
+    const byEmail = new Map([...listed.flatMap((r) => emailsOf(r).slice(0, -1).map((e) => [e, r.id] as const)), ...listed.map((r) => [emailsOf(r).at(-1)!, r.id] as const)]);
+    return Promise.all(leads.map(async (lead, i) => {
+      const { row: made, email, stream, contactRow, contactStream } = wanted[i];
+      const holder = email ? byEmail.get(email) : stream ? ids.get(stream) : undefined;
+      const [row, contact] = await Promise.all([made ?? holder, contactRow ?? (contactStream ? ids.get(contactStream) : undefined)].map((id) => (id ? rowOf(id) : undefined)));
+      return { lead: compact(lead), ...(row ? { row } : {}), ...(row && !made ? { byEmail: true } : {}), ...(contact ? { contact } : {}) };
+    }));
+  }
+  /** Join a converted lead's person into its contact's, as the member this import runs for. Why it was not done, or null. */
+  async function joinLead(who: ActionCaller | null, join: { lead: string; contact: string; picks: string[] }): Promise<string | null> {
+    if (!who) return "nobody this import runs for can merge people";
+    const ids = await client.registerIds(orgId, "contact", [join.lead, join.contact], signal);
+    const [lead, contact] = [ids.get(join.lead), ids.get(join.contact)];
+    if (!lead || !contact) return "Canon is still adding them";
+    try {
+      await mergeAs(ctx, who, { object: "contact", survivorId: contact, loserIds: [lead], picks: Object.fromEntries(join.picks.map((f) => [f, lead])) });
+      return null;
+    } catch (cause) {
+      if (cause instanceof ConvexError) return typeof cause.data === "string" ? cause.data : "they could not be merged";
+      throw cause;
+    }
+  }
+  /** Put people at the company their website or work email names. A company Canon has keeps what it says, and a person who has one is not moved. */
+  async function leadCompanies(people: ReadonlyArray<{ lead: LeadImport; stream: string }>, ids: ReadonlyMap<string, string>) {
+    const at = people.flatMap(({ lead, stream }) => (lead.domain ? [{ stream, fullName: lead.fullName, accountDomain: lead.domain, company: lead.company }] : []));
+    // One the register has not made yet would be made a second time.
+    const here = at.filter((p) => ids.has(p.stream));
+    const accounts = [...new Map(here.map((p) => [p.accountDomain, { domain: p.accountDomain, name: p.company ?? p.accountDomain }])).values()];
+    const refused = new Set<string>();
+    for (const records of chunk(accounts, 1000)) {
+      const out = await client.upsertAccounts(orgId, { records, source: "salesforce", idempotencyKey: batchKey(`salesforce:leads:${job._id}`, "a", records), fill: "missing" });
+      for (const r of out.rejected ?? []) refused.add(records[r.index].domain);
+    }
+    for (const records of chunk(here.filter((p) => !refused.has(p.accountDomain)).map(({ stream, fullName, accountDomain }) => ({ stream, fullName, accountDomain })), 1000)) {
+      await client.upsertContacts(orgId, { records, source: "salesforce", idempotencyKey: batchKey(`salesforce:leads:${job._id}`, "c", records), fill: "missing" });
+    }
+  }
   return {
+    async upsertLeads(rows, scope) {
+      const out = { created: 0, updated: 0, converted: 0, passed: 0, rejected: [] as Array<{ index: number; reason: string }> };
+      const people: Array<{ lead: LeadImport; stream: string }> = [];
+      const joins: Array<{ index: number; lead: string; contact: string; picks: string[] }> = [];
+      const write = async (batch: Awaited<ReturnType<typeof placeLeads>>, at: (index: number) => number) => {
+        const r = await wakes.write(() => ctx.runMutation(internal.salesforceImportCanon.upsertLeads, { orgId, hold: true, rows: batch.map((x) => ({ ...x, lead: { ...x.lead } })), ...scope }));
+        for (const k of ["created", "updated", "converted", "passed"] as const) out[k] += r[k];
+        onMissing(r.missed);
+        out.rejected.push(...r.rejected.map((x) => ({ ...x, index: at(x.index) })));
+        people.push(...r.people.map((p) => ({ lead: rows[at(p.index)], stream: p.stream as string })));
+        return r.join.map((j) => ({ ...j, index: at(j.index) }));
+      };
+      for (let i = 0; i < rows.length; i += LEAD_BATCH) joins.push(...await write(await placeLeads(rows.slice(i, i + LEAD_BATCH)), (index) => index + i));
+      if (people.length || joins.length) {
+        // The register has a person once it has read them off the ledger.
+        await waitForProjector(ctx, client, orgId, signal);
+        const ids = await client.registerIds(orgId, "contact", [...new Set(people.map((p) => p.stream))], signal);
+        for (const batch of chunk([...ids], 200)) await ctx.runMutation(internal.salesforceImportCanon.rowsOfLeads, { orgId, rows: batch.map(([stream, recordId]) => ({ stream: stream as Id<"canonEntities">, recordId })) });
+        await leadCompanies(people, ids);
+      }
+      if (!joins.length) return out;
+      const who: ActionCaller | null = job.startedBy ? await ctx.runQuery(internal.dealPlays.principalCaller, { orgId, userId: job.startedBy }) : null;
+      for (const join of joins) {
+        const why = await joinLead(who, join);
+        // Two people someone looked at and kept apart stay apart, and the lead is done.
+        const apart = why === KEPT_APART;
+        if (why && !apart) {
+          onMissing(1);
+          out.rejected.push({ index: join.index, reason: `It was converted, and ${rows[join.index].fullName} could not be joined with their contact: ${why}` });
+          continue;
+        }
+        const [placed] = await placeLeads([rows[join.index]]);
+        for (const again of await write([{ ...placed, ...(apart ? { apart } : {}) }], () => join.index)) {
+          onMissing(1);
+          out.rejected.push({ index: again.index, reason: `It was converted, and ${rows[again.index].fullName} changed while they were joined with their contact` });
+        }
+      }
+      return out;
+    },
     membersByEmail: (emails) => ctx.runQuery(internal.salesforceImportCanon.membersByEmail, { orgId, emails }),
     prepareCustomFields: (object, specs) => ctx.runMutation(internal.salesforceImportCanon.prepareCustomFields, { orgId, object, specs: specs.map((x) => compact(x)) }),
     preparePipelines: (processes) => ctx.runMutation(internal.salesforceImportCanon.preparePipelines, { orgId, processes: processes.map((p) => ({ ...p, stages: [...p.stages] })) }),
