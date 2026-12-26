@@ -39,7 +39,7 @@ import { FailedAddressBox, TypeAddress, useFailedAddress, useSaveAddress } from 
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
-import { NotLinked, OfferCalendar } from "./link-sign-in";
+import { calendarSignInOf, NotLinked, OfferCalendar } from "./link-sign-in";
 import { useOfferTimes } from "./offer-times";
 import { CallWays, LookForWays, useReach, type Reaching } from "./reach-person";
 import { PhoneLink } from "@/components/records/fields";
@@ -267,6 +267,7 @@ function ComposeEmailEnabled(props: {
   // As the server decides it (convex/lib/unanswered.ts threadOf).
   const sameThread = reply ? answersInThread(reply, sender, subject) : Boolean(last?.sent && sender?._id === last.sent.accountId && last.to === email.trim().toLowerCase() && [last.subject, answerSubject(last.subject)].includes(subject.trim()));
 
+  const calendarFrom = sender && calendarSignInOf(sender);
   function submit(asDraft = false) {
     if (!sender) return;
     const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...withArgs(deal, cc, files), ...(last?.sent ? { after: last.sent.id } : {}), reply: reply?.ids[0] ?? null, ...times.offer };
@@ -306,7 +307,7 @@ function ComposeEmailEnabled(props: {
           {returned !== "connected" && <button type="button" className={btn} onClick={() => setOwnMail(true)} data-testid="compose-email-own"><Mail className="h-3.5 w-3.5" /> Use my own mail program instead</button>}
         </div>
       ) : <>
-        {returned === "connected" && sender.signIn && <OfferCalendar provider={sender.signIn} address={sender.address} />}
+        {returned === "connected" && calendarFrom && <OfferCalendar provider={calendarFrom} address={sender.address} />}
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); if (sendOffer && !sendOffer.disabled) void submit(); }}>
           <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">
             <span className="text-muted-foreground">From</span>

@@ -16,18 +16,18 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { Claimed, Way } from "./calendarFeeds";
-import { FAR_DAYS } from "./calendarFeeds";
 import { keepEvents, matchEvents, suggestUnknown } from "./calendarEvents";
 import { nameFromEmail } from "./lib/personName";
 import { domainOfEmail } from "./lib/calls/granola";
 import { isOurSide, teamOf } from "./lib/calls/suggestions";
 import { bounded } from "./lib/calendar/bounded";
-import { FUTURE_DAYS, PAST_DAYS, type SkipReason } from "./lib/calendar/events";
-import type { CalendarReadRef } from "./lib/calendar/feeds";
-import { follow, SERIES_MOVE_MS } from "./lib/calendar/follow";
+import type { SkipReason } from "./lib/calendar/events";
+import { CONNECTED_READ_MS, keptDays, type CalendarReadRef } from "./lib/calendar/feeds";
+import { follow } from "./lib/calendar/follow";
+import { HostedCalendarError, readHosted } from "./lib/calendar/hosted";
 import { readCalendar, type CalendarRead, type ReadEvent } from "./lib/calendar/ics";
 import { calendarLink } from "./lib/calendar/link";
-import { calendarProblemOf, SIGN_IN_PROBLEMS, signInProblemText, type SignInProblem } from "./lib/calendar/problems";
+import { calendarProblemOf, hostedProblemText, SIGN_IN_PROBLEMS, signInProblemText, type SignInProblem } from "./lib/calendar/problems";
 import { readSignedIn } from "./lib/calendar/signedIn";
 import { busyIn, freeTimes, OFFER_DAYS, type Busy } from "./lib/calendar/free";
 import { OFFER_MINUTES, zoneOfCountry, zoneOfNumbers } from "./lib/calendar/offers";
@@ -39,11 +39,11 @@ import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 import { validTimezone } from "./lib/timeZone";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 import { isTwinnedUrl, twinFetch } from "./lib/twins";
+import { hostedCalendarClient } from "./lib/providers/linkedin";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { rowsById } from "./associations";
 
 const DAY = 86_400_000;
-const CONNECTED_READ_MS = 2 * 60_000;
 const BYTES_MAX = 15_000_000;
 /** For each of at most three requests: the link and two redirects. */
 const TIMEOUT_MS = 15_000;
@@ -75,7 +75,7 @@ const PROBLEM: Record<LinkProblem, string> = {
 };
 const isSignInProblem = (problem: Problem): problem is SignInProblem => problem === "unreachable" || SIGN_IN_PROBLEMS.some((p) => p === problem);
 /** What stopped this calendar, for its owner. */
-const problemText = (problem: Problem, way: Way) => ("provider" in way && isSignInProblem(problem) ? signInProblemText(problem, way.provider) : PROBLEM[problem as LinkProblem]);
+const problemText = (problem: Problem, way: Way) => ("provider" in way && isSignInProblem(problem) ? ("hosted" in way ? hostedProblemText : signInProblemText)(problem, way.provider) : PROBLEM[problem as LinkProblem]);
 
 /** One meeting, or one repeating series, of the member's own calendar. */
 export type CalendarItem = { icalUid: string; title: string; startAt: number; times: number; with: string[] };
@@ -106,8 +106,6 @@ async function fetchCalendar(url: string): Promise<{ text: string } | { problem:
 }
 
 type Opened = { read: CalendarRead; until: number; /** Whose calendar it is, where a sign-in says so. */ address?: string };
-/** The days Canon keeps. Repeats are read a little past them, so a series moved later is not taken for gone at its end. */
-const keptDays = (now: number) => ({ from: now - PAST_DAYS * DAY, to: now + FUTURE_DAYS * DAY + SERIES_MOVE_MS, far: now + FAR_DAYS * DAY });
 /** The days times are offered on, by the member's clock in `zone`. */
 type OfferDays = { now: number; to: number; zone: string };
 
@@ -125,7 +123,7 @@ async function openLink(url: string, window?: Parameters<typeof readCalendar>[1]
 }
 
 /** The calendar behind a sign-in. `calendarId`: where it is kept, for the tokens Google or Microsoft may give anew; none while it is first read. */
-async function openSignIn(ctx: ActionCtx, { provider, savedId, signedIn }: Extract<Way, { provider: unknown }>, calendarId: Id<"calendarFeeds">, whose: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
+async function openSignIn(ctx: ActionCtx, { provider, savedId, signedIn }: Extract<Way, { signedIn: unknown }>, calendarId: Id<"calendarFeeds">, whose: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
   const token = signInTokens(provider, "calendar", signedIn, {
     again: () => ctx.runQuery(internal.calendarFeeds.signedIn, { calendarId, savedId }),
     keep: (tokens) => ctx.runMutation(internal.calendarFeeds.renewed, { calendarId, savedId, ...tokens }),
@@ -135,8 +133,7 @@ async function openSignIn(ctx: ActionCtx, { provider, savedId, signedIn }: Extra
 /** `address`: whose calendar it is, when Canon knows; `memberEmail`: that, or the member's address in Canon. */
 type Whose = { address: string | null; memberEmail: string };
 async function readTokens(provider: SignInProvider, token: Tokens["token"], { address, memberEmail }: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
-  // An event that runs into the days asked for comes with them. An all-day one is a day in another zone than ours.
-  const days = offer ? { from: offer.now - DAY, to: offer.to, far: offer.to } : keptDays(Date.now());
+  const days = daysOf(offer);
   try {
     const opened = await readSignedIn(provider, { token }, days, address, memberEmail);
     return { read: opened.read, until: days.far, ...(opened.address ? { address: opened.address } : {}) };
@@ -146,9 +143,25 @@ async function readTokens(provider: SignInProvider, token: Tokens["token"], { ad
   }
 }
 
+/** An event that runs into the days asked for comes with them. An all-day one is a day in another zone than ours. */
+const daysOf = (offer?: OfferDays) => (offer ? { from: offer.now - DAY, to: offer.to, far: offer.to } : keptDays(Date.now()));
+
+/** The calendar behind a sign-in on the hosted app, through Unipile (lib/calendar/hosted.ts). */
+async function openHosted({ provider, hosted }: Extract<Way, { hosted: unknown }>, { address, memberEmail }: Whose, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
+  const days = daysOf(offer);
+  try {
+    const opened = await readHosted(hostedCalendarClient().client, provider, hosted, days, address, memberEmail);
+    return { read: opened.read, until: days.far, ...(opened.address ? { address: opened.address } : {}) };
+  } catch (cause) {
+    if (cause instanceof HostedCalendarError) return { problem: cause.problem };
+    throw cause;
+  }
+}
+
 /** A member's calendar, whichever way it is read: the days Canon keeps, or those times are offered on. */
 async function openCalendar(ctx: ActionCtx, feed: Whose & { id: Id<"calendarFeeds">; way: Way }, offer?: OfferDays): Promise<Opened | { problem: Problem }> {
-  if ("provider" in feed.way) return openSignIn(ctx, feed.way, feed.id, feed, offer);
+  if ("hosted" in feed.way) return openHosted(feed.way, feed, offer);
+  if ("signedIn" in feed.way) return openSignIn(ctx, feed.way, feed.id, feed, offer);
   return openLink(await decryptFromStorage(feed.way.link), offer && { from: offer.now - LONG_REPEAT_DAYS * DAY, to: offer.to, far: offer.to, since: offer.now - LONG_AGO_DAYS * DAY, zone: offer.zone });
 }
 

@@ -97,6 +97,7 @@ async function twinSettings(twinsUrl: string, signal: AbortSignal): Promise<Reco
     SALESFORCE_CLIENT_SECRET: "sf_twin_client_secret",
     UNIPILE_API_KEY: "unipile_twin_key",
     UNIPILE_DSN: "twin.unipile.com:443",
+    UNIPILE_CALENDAR: "on",
     TELNYX_API_KEY: "KEY_twin_telnyx",
     TELNYX_CONNECTION_ID: "conn_twin_telnyx",
     TELNYX_CREDENTIAL_CONNECTION_ID: "cred_conn_twin_telnyx",

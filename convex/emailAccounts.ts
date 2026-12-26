@@ -23,6 +23,7 @@ import { dealPart, giveBackFiles, openToPerson, readFiles, takeFiles, writableDe
 import { fixFor, isOwnMailbox, signedInWith, type AdminFix } from "./lib/email/ownMailbox";
 import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
+import { isCalendarsAccount, isUsedAccount } from "./lib/unipileAccounts";
 import { sha256Hex } from "./lib/webCrypto";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
 import { receivedEvent, tellBuyerEvents } from "./lib/buyerEvents";
@@ -123,6 +124,8 @@ export const disconnect = mutation({
 /** End Canon's way into a mailbox: its account at Unipile, or its stored password. */
 export async function dropConnection(ctx: MutationCtx, row: Doc<"emailAccounts">): Promise<void> {
   if (!isOwnMailbox(row.unipileAccountId)) {
+    // A calendar has an account of its own; one that shared this would go with it.
+    if (await isCalendarsAccount(ctx, row.unipileAccountId)) return;
     await ctx.scheduler.runAfter(0, internal.linkedinActions.deleteRemote, { unipileAccountId: row.unipileAccountId });
     return;
   }
@@ -166,6 +169,7 @@ export async function bindAccount(ctx: MutationCtx, args: {
   if (!user || !(await userBelongsToOrg(ctx, user, args.orgId))) return null;
   const bound = await ctx.db.query("emailAccounts").withIndex("by_unipileAccountId", (q) => q.eq("unipileAccountId", args.unipileAccountId)).first();
   if (bound && (bound.userId !== args.userId || bound.orgId !== args.orgId)) return null;
+  if (!bound && await isCalendarsAccount(ctx, args.unipileAccountId)) return null;
   const now = Date.now();
   const fresh = {
     unipileAccountId: args.unipileAccountId,
@@ -472,6 +476,9 @@ export const byUnipileId = internalQuery({
     return row && row.status !== "disconnected" ? { accountId: row._id, orgId: row.orgId, userId: row.userId, address: row.address, dayOrder: dayOrder(await ctx.db.get(row.orgId)) } : null;
   },
 });
+
+/** Whether an account at Unipile is somebody's mailbox, LinkedIn or calendar. */
+export const isUsed = internalQuery({ args: { unipileAccountId: v.string() }, handler: (ctx, { unipileAccountId }): Promise<boolean> => isUsedAccount(ctx, unipileAccountId) });
 
 /** The addresses of the mailboxes linked in a workspace: a member may link one that is not the address they sign in with. */
 export const addressesOf = internalQuery({

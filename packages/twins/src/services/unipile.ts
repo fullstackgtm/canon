@@ -7,6 +7,7 @@ import {
   type ParsedRequest,
   type TwinClock,
   type UnipileAccountSeed,
+  type UnipileCalendarSeed,
   type UnipileProfileSeed,
   type UnipileSeed,
 } from "../types.ts";
@@ -20,6 +21,7 @@ type HostedLink = {
   successUrl: string;
   failureUrl: string;
   reconnectAccountId?: string;
+  scopes?: string;
   createdAt: number;
 };
 
@@ -102,6 +104,9 @@ export class UnipileTwin {
   invites: StoredInvite[] = [];
   chats: StoredChat[] = [];
   webhooks: StoredWebhook[] = [];
+  /** By account. How many events one page holds, and whether pages go on by a cursor or by a count: Unipile does either, by the calendar's provider. */
+  calendars = new Map<string, UnipileCalendarSeed[]>();
+  calendarPages: { max: number; by: "cursor" | "offset" } = { max: 250, by: "cursor" };
   private idempotency = new Map<string, StoredEmail>();
   private seq = 0;
   private clock: TwinClock;
@@ -122,6 +127,8 @@ export class UnipileTwin {
     this.invites = [];
     this.chats = [];
     this.webhooks = [];
+    this.calendars.clear();
+    this.calendarPages = { max: 250, by: "cursor" };
     this.idempotency.clear();
 
     for (const acc of seed?.accounts ?? []) {
@@ -192,18 +199,51 @@ export class UnipileTwin {
       const mail = { imap_host: "imap.twin.example", imap_port: 993, imap_user: acc.email?.split("@")[0] ?? "rep", smtp_host: "smtp.twin.example", smtp_port: 465, smtp_user: acc.email ?? "rep" };
       return { id: acc.id, type: "MAIL", name: acc.name ?? "Twin mailbox", sources: [{ status: acc.status }], connection_params: { mail } };
     }
+    const whose = { id: acc.email ?? "rep@twin.example", username: acc.email ?? "rep@twin.example" };
     return {
       id: acc.id,
       type: acc.type,
       name: acc.name ?? acc.email ?? "rep@twin.example",
+      created_at: acc.createdAt ?? this.clock.nowIso(),
       sources: [{ status: acc.status }],
-      connection_params: {
-        mail: {
-          id: acc.email ?? "rep@twin.example",
-          username: acc.email ?? "rep@twin.example",
-        },
-      },
+      connection_params: this.opensCalendars(acc) ? { calendar: whose } : { mail: whose },
     };
+  }
+
+  private opensCalendars = (acc: UnipileAccountSeed) => /calendar/i.test(acc.scopes ?? "");
+
+  /** Give an account its calendars, or take them away (null). */
+  setCalendars(opts: { accountId: string; calendars: UnipileCalendarSeed[] | null; status?: string; pages?: { max: number; by: "cursor" | "offset" } }) {
+    if (opts.calendars) this.calendars.set(opts.accountId, opts.calendars);
+    else this.calendars.delete(opts.accountId);
+    const acc = this.accounts.get(opts.accountId);
+    if (acc && opts.status) acc.status = opts.status;
+    if (opts.pages) this.calendarPages = opts.pages;
+    return { ok: Boolean(acc) };
+  }
+
+  /** `/calendars` as documented (developer.unipile.com/reference/calendarscontroller_listcalendars and the events beside it): only for an account whose login asked for calendars. */
+  private calendarAnswer(path: string, query: URLSearchParams): { status: number; body: unknown } {
+    const acc = this.accounts.get(query.get("account_id") ?? "");
+    if (!acc) return { status: 404, body: { type: "errors/resource_not_found" } };
+    if (!this.opensCalendars(acc)) return { status: 401, body: { type: "errors/insufficient_privileges" } };
+    const all = this.calendars.get(acc.id) ?? [{ id: acc.email ?? "rep@twin.example", is_primary: true, is_owned_by_user: true, events: [] }];
+    const [, calendarId, events, eventId] = path.slice("/api/v1/calendars".length).split("/").map(decodeURIComponent);
+    if (!calendarId) return { status: 200, body: { object: "CalendarList", data: all.map(({ events: _, ...calendar }) => ({ object: "Calendar", name: "Calendar", is_read_only: true, is_owned_by_user: true, ...calendar })) } };
+    const calendar = all.find((c) => c.id === calendarId);
+    if (!calendar || events !== "events") return { status: 404, body: { type: "errors/resource_not_found" } };
+    if (eventId) {
+      const event = calendar.events.find((e) => e.id === eventId);
+      return event ? { status: 200, body: event } : { status: 404, body: { type: "errors/resource_not_found" } };
+    }
+    const at = (time: unknown) => { const { date, date_time } = (time ?? {}) as { date?: string; date_time?: string }; return Date.parse(date ? `${date}T00:00:00Z` : /(Z|[+-]\d\d:\d\d)$/.test(date_time ?? "") ? date_time! : `${date_time}Z`); };
+    const from = Date.parse(query.get("start") ?? "") || -Infinity, to = Date.parse(query.get("end") ?? "") || Infinity;
+    // As documented: events that start after the one and end before the other. The first event of a series isn't one of its repeats.
+    const within = calendar.events.filter((e) => !e.series_only && (e.is_cancelled || (at(e.start) >= from && at(e.end) <= to)));
+    const begin = Number(query.get("cursor") ?? query.get("offset") ?? 0), most = Math.min(Number(query.get("limit") ?? 50), this.calendarPages.max);
+    if (query.has("offset") && this.calendarPages.by === "cursor") return { status: 400, body: { type: "errors/invalid_parameters" } };
+    const more = begin + most < within.length;
+    return { status: 200, body: { object: "CalendarEventList", data: within.slice(begin, begin + most), ...(more && this.calendarPages.by === "cursor" ? { next_cursor: String(begin + most) } : {}) } };
   }
 
   /**
@@ -218,6 +258,8 @@ export class UnipileTwin {
     publicIdentifier?: string;
     provider?: UnipileAccountSeed["type"];
     status?: string;
+    /** What the account's calendars hold, for a calendar's login. */
+    calendars?: UnipileCalendarSeed[];
   }) {
     const link = opts.linkId
       ? this.hostedLinks.find((l) => l.id === opts.linkId)
@@ -233,14 +275,18 @@ export class UnipileTwin {
             ? "MAIL"
             : "LINKEDIN");
     const accountId = opts.accountId ?? link.reconnectAccountId ?? this.nextId("uni_acc");
+    const calendar = /calendar/i.test(link.scopes ?? "");
     this.accounts.set(accountId, {
       id: accountId,
+      ...(link.scopes ? { scopes: link.scopes } : {}),
+      createdAt: this.accounts.get(accountId)?.createdAt ?? this.clock.nowIso(),
       type: inferredType,
       status: opts.status ?? "OK",
       name: opts.name ?? (inferredType === "LINKEDIN" ? "Twin LinkedIn Rep" : "Twin Gmail Rep"),
       email: opts.email ?? "rep@twin.example",
       publicIdentifier: opts.publicIdentifier ?? "twin-rep",
     });
+    if (calendar && opts.calendars) this.calendars.set(accountId, opts.calendars);
     const response = await fetch(link.notifyUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -380,6 +426,7 @@ export class UnipileTwin {
         successUrl: String(body.success_redirect_url ?? ""),
         failureUrl: String(body.failure_redirect_url ?? ""),
         ...(typeof body.reconnect_account === "string" ? { reconnectAccountId: body.reconnect_account } : {}),
+        ...(typeof body.google_scopes === "string" ? { scopes: body.google_scopes } : typeof body.microsoft_scopes === "string" ? { scopes: body.microsoft_scopes } : {}),
         createdAt: this.clock.now(),
       };
       this.hostedLinks.push(link);
@@ -399,8 +446,14 @@ export class UnipileTwin {
       }
       if (method === "DELETE") {
         this.accounts.delete(id);
+        this.calendars.delete(id);
         return sendJson(res, 200, { object: "AccountDeleted", id });
       }
+    }
+
+    if (/^\/api\/v1\/calendars(\/|$)/.test(path) && method === "GET") {
+      const { status, body: answer } = this.calendarAnswer(path, url.searchParams);
+      return sendJson(res, status, answer);
     }
 
     // Emails: send + list + get

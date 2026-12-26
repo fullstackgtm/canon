@@ -35,6 +35,13 @@ export function linkedinClientOrThrow(capability: Extract<ProviderCapability, `l
   return r;
 }
 
+/** A Unipile client for calendars, which it opens with the same key. A page of events is a long answer. */
+export function hostedCalendarClient(): { client: UnipileClient; apiKey: string } {
+  const env = unipileEnv();
+  if (!env || !DSN_SHAPE.test(env.dsn)) throw new ConvexError("Calendars can't be opened on this deployment (UNIPILE_API_KEY and UNIPILE_DSN).");
+  return { client: createUnipileClient({ ...env, fetchImpl: twinFetch, requestTimeoutMs: 20_000 }), apiKey: env.apiKey };
+}
+
 /** The local stack's stand-in for Unipile relations (no network, $0): three made-up connections after a short delay. */
 export function localRelationsClient(): UnipileClient {
   return createUnipileClient({ apiKey: "local-fixture", dsn: "fixture.invalid", fetchImpl: async () => {

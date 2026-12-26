@@ -85,14 +85,15 @@ export function LinkSignIn({ provider, title = MAILBOXES[provider], address, ...
 
 /**
  * Connect the person's calendar on their own install by signing in: one button once the install has its app at the
- * provider, else the way to set that up or who can. `children`: the other way, its private link. On the hosted app that is all there is.
+ * provider, else the way to set that up or who can. `children`: the other way, its private link. The hosted app has
+ * a sign-in of its own, once it is turned on there.
  */
 export function CalendarSignIn({ provider, address, children }: { provider: SignInProvider; address?: string; children: ReactNode }) {
   const setup = useQuery(api.mailboxSignIn.setup, { provider });
   const { busy, signIn } = useMailboxSignIn({ calendar: true });
   const [editing, setEditing] = useState(false);
   if (setup === undefined) return null;
-  if (!setup) return children;
+  if (!setup) return <HostedCalendarSignIn provider={provider}>{children}</HostedCalendarSignIn>;
   const { app } = setup, name = NAME[provider], google = provider === "google";
   return (
     <div className="mt-4 space-y-4" data-testid={`calendar-${provider}`}>
@@ -120,12 +121,51 @@ export function CalendarSignIn({ provider, address, children }: { provider: Sign
   );
 }
 
+/** Go to Google's or Microsoft's login for the person's calendar on the hosted app (convex/hostedCalendar.ts), and come back to its page. */
+function useHostedCalendar() {
+  const setup = useQuery(api.hostedCalendar.setup);
+  const { busy, run } = useViewerTask();
+  const signIn = (provider: SignInProvider) => void run((client) => client.action(api.hostedCalendar.start, { provider }), ({ url }) => { window.location.assign(url); });
+  return { setup, busy, signIn };
+}
+
+function HostedCalendarSignIn({ provider, children }: { provider: SignInProvider; children: ReactNode }) {
+  const { setup, busy, signIn } = useHostedCalendar(), name = NAME[provider];
+  if (setup === undefined) return null;
+  if (!setup) return children;
+  return (
+    <div className="mt-4 space-y-4" data-testid={`calendar-${provider}`}>
+      <section aria-label={`Sign in with ${name}`} className="max-w-xl space-y-3">
+        <Button type="button" disabled={busy} onClick={() => signIn(provider)}>{busy ? <Loader2 className="animate-spin" /> : <LogIn />} Sign in with {name}</Button>
+        <p className="text-sm text-muted-foreground">You sign in at {name} through Unipile, the service Canon reads calendars with, and there is nothing to copy. {provider === "google" && "If Google shows a box for your calendar, tick it. "}Canon sees when your events are, what they are called and who is on them. It can’t change anything, and private events are only counted. Your mailbox is linked apart from this, and one works without the other.</p>
+        <p className="text-sm text-muted-foreground">Does {name} ask for an administrator’s approval? Your {provider === "google" ? "Google Workspace" : "Microsoft 365"} administrator has to allow it once. Until then your private link works.</p>
+      </section>
+      <details className="text-sm"><summary className="cursor-pointer text-muted-foreground">Paste a private link instead</summary>{children}</details>
+    </div>
+  );
+}
+
+/** How the sign-in on the hosted app they started last goes: its answer comes to Canon, not to this page. `returned`: they just came back from it. */
+export function HostedCalendarNews({ returned }: { returned: boolean }) {
+  const { setup } = useHostedCalendar();
+  const connected = useQuery(api.calendarFeeds.mine)?.calendar;
+  // One that is connected went on as it was: only who just tried hears of it.
+  if (setup?.problem && (returned || connected === null)) return <p role="alert" className="mb-6 max-w-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm" data-testid="calendar-not-connected">{setup.problem}</p>;
+  if (!setup?.pending || !returned) return null;
+  return <p role="status" className="mb-6 flex max-w-xl items-center gap-2 border border-border bg-muted/30 px-4 py-3 text-sm" data-testid="calendar-pending"><Loader2 className="size-4 shrink-0 animate-spin" /> Canon is reading your calendar for the first time. It shows here by itself, usually within a minute. If it doesn’t, sign in again.</p>;
+}
+
+/** Whose sign-in brings in the calendar beside this mailbox. An app password opens one that has none. */
+export const calendarSignInOf = (mailbox: { signIn?: SignInProvider | null; own?: boolean; provider: string }): SignInProvider | null =>
+  mailbox.signIn ?? (!mailbox.own && (mailbox.provider === "google" || mailbox.provider === "microsoft") ? mailbox.provider : null);
+
 /** Bring in the calendar beside a mailbox they signed in to, once: nothing when a calendar is connected, or none can be this way. */
 export function OfferCalendar({ provider, address }: { provider: SignInProvider; address: string }) {
-  const setup = useQuery(api.mailboxSignIn.setup, { provider });
+  const own = useQuery(api.mailboxSignIn.setup, { provider });
   const calendar = useQuery(api.calendarFeeds.mine);
-  const { busy, signIn } = useMailboxSignIn({ calendar: true });
-  if (!setup?.ready || calendar?.calendar !== null) return null;
+  const direct = useMailboxSignIn({ calendar: true }), hosted = useHostedCalendar();
+  if (!(own?.ready || (own === null && hosted.setup)) || calendar?.calendar !== null) return null;
+  const { busy, signIn } = own ? direct : hosted;
   return (
     <section aria-label="Your calendar" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-border bg-muted/30 px-4 py-3 text-sm" data-testid="offer-calendar">
       <p className="min-w-0 flex-1 basis-60">Bring in your calendar too: your buyer meetings show on Home, and you can offer times when you are free. {NAME[provider]} asks you once more, and your mailbox stays as it is.</p>

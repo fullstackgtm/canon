@@ -2,10 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { busyIn } from "../convex/lib/calendar/free.ts";
-import { readCalendar } from "../convex/lib/calendar/ics.ts";
 import { calendarOf, googleEvent, graphEvent, seriesUid } from "../convex/lib/calendar/providers.ts";
 import { whyNotLinked } from "../convex/lib/email/signIn.ts";
-import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { calendarMember } from "./calendarMember.ts";
 import { googleStandIn } from "./googleStandIn.ts";
 import { microsoftStandIn } from "./microsoftStandIn.ts";
 
@@ -16,7 +15,7 @@ const T = Math.ceil(Date.now() / DAY) * DAY + 15 * HOUR;
 const ME = "riley@acme.example", BUYER = "grace@atlas.example";
 /** Nobody Canon knows, at a company it does. */
 const STRANGER = "lin@northwind.example";
-const FILES = ["calendarEvents.ts", "calendarFeeds.ts", "calendarFeedActions.ts", "callSuggestions.ts", "emailAccounts.ts", "ownMailbox.ts", "ownMailboxActions.ts", "mailboxSignIn.ts", "mailboxSignInActions.ts"] as const;
+const FILES = ["emailAccounts.ts", "ownMailbox.ts", "ownMailboxActions.ts", "mailboxSignIn.ts", "mailboxSignInActions.ts"] as const;
 const STAND_INS = { google: googleStandIn, microsoft: microsoftStandIn };
 type Provider = keyof typeof STAND_INS;
 const PROVIDERS = ["google", "microsoft"] as const;
@@ -53,44 +52,7 @@ const events: Record<Provider, (e: Given) => any> = {
 function install<P extends Provider>(provider: P) {
   const there = STAND_INS[provider]() as ReturnType<(typeof STAND_INS)[P]>;
   Object.assign(process.env, { APP_ENVIRONMENT: "selfhost", TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"), SITE_URL: "https://crm.acme.example" });
-  const meetings: Record<string, Record<string, unknown>> = {};
-  const link = { text: "" };
-  const modules = loadConvex(FILES, {
-    "lib.ts": (real) => ({ ...real, requireUser: async (ctx: any) => ctx.user, getCurrentUser: async (ctx: any) => ctx.user, requireCap: async (ctx: any) => ctx.user }),
-    "objects.ts": (real) => ({
-      ...real,
-      saveAsCaller: async (_c: unknown, _u: unknown, _o: string, cmd: { op: string; streamId?: string; values: Record<string, unknown> }) => {
-        const streamId = cmd.op === "create" ? `meeting-${Object.keys(meetings).length + 1}` : cmd.streamId!;
-        meetings[streamId] = { ...meetings[streamId], ...cmd.values };
-        return { status: "applied", streamId };
-      },
-      view: async (_c: unknown, _o: unknown, id: string) => ({ values: meetings[id] ?? {} }),
-    }),
-    "activityTargets.ts": (real) => ({ ...real, attachTargets: async () => {} }),
-    "permissions.ts": (real) => ({ ...real, accessFor: async () => ({ userId: "users:riley", role: "admin" }) }),
-    "records.ts": (real) => ({
-      ...real, requireCaller: async () => ({ orgId: "organizations:o", userId: "users:riley" }),
-      principalClient: () => ({ listRegister: async (_o: string, object: string) => ({ rows: object === "contact" ? [{ id: "contact-grace", values: { email: BUYER } }] : object === "account" ? [{ id: "account-northwind", values: { domain: "northwind.example" } }] : [] }), listObjects: async () => ({ rows: [] }) }),
-    }),
-    // The parser needs a real module; the rest is Canon's own code.
-    "lib/calendar/ics.ts": () => ({ readCalendar }),
-    "lib/calendar/bounded.ts": () => ({ bounded: (work: () => unknown) => work() }),
-    "../engine/src/publicHttp.ts": () => ({ publicHttpGet: async () => ({ status: 200, body: new TextEncoder().encode(link.text) }) }),
-  }, { fetch: (url: string, init: RequestInit) => there.answer(url, init), Buffer, URLSearchParams, setTimeout: (run: () => void) => setTimeout(run, 0) });
-  const riley = { _id: "users:riley", orgId: "organizations:o", name: "Riley", email: ME, role: "admin", isActive: true };
-  const db = memoryDb({ users: [riley] });
-  const ctx: any = { db, user: riley, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async () => undefined }, storage: { get: async () => null } };
-  const run = async (ref: unknown, args: any): Promise<any> => {
-    const [, file, name] = String(ref).split(".");
-    if (file === "dealPlays") return { access: {} };
-    if (file === "conversations") return { memberEmails: [ME], ourTeam: [] };
-    const { args: taken = {}, handler } = modules[`${file}.ts` as keyof typeof modules][name] as { args?: object; handler: (ctx: any, args: any) => Promise<any> };
-    // Convex refuses an argument the function doesn't name.
-    for (const key of Object.keys(args ?? {})) assert.ok(key in taken, `${file}.${name} takes no "${key}"`);
-    return handler(ctx, args);
-  };
-  Object.assign(ctx, { runQuery: run, runMutation: run, runAction: run });
-  const call = (name: string, args: unknown = {}): any => run(`internal.${name}`, args);
+  const { db, call, meetings, link } = calendarMember(FILES, { email: ME, buyer: BUYER }, (url, init) => there.answer(url, init));
   const signIn = async (calendar: boolean) => {
     const url = new URL((await call("mailboxSignInActions.startLink", { provider, ...(calendar ? { calendar } : {}) })).url);
     return call("mailboxSignInActions.finishLink", { provider, state: url.searchParams.get("state")!, code: there.accept(url) });

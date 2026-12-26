@@ -25,7 +25,9 @@ import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../con
 import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import { follow, type KnownLink } from "../convex/lib/calendar/follow.ts";
 import { readCalendar, type ReadEvent } from "../convex/lib/calendar/ics.ts";
+import { readHosted } from "../convex/lib/calendar/hosted.ts";
 import { seriesUid } from "../convex/lib/calendar/providers.ts";
+import { UnipileError } from "../convex/lib/linkedin/unipile.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
 import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
 import assert from "node:assert/strict";
@@ -184,6 +186,30 @@ test("every occurrence Outlook gives a UID of its own is of one series, and two 
     if (foreign) assert.equal(one.uid, foreign, "what another calendar called it, as a link does");
     else assert.equal(seriesUid(one.uid)?.uid, one.uid, "what it is called is already without its day");
     assert.notEqual(seriesUid(uid(day(), `${own.slice(0, 30)}${own.endsWith("00") ? "01" : "00"}`))!.uid, series.uid);
+  }, settings);
+});
+
+test("a calendar read through Unipile is whole only when every page of it came, however its pages go on", async () => {
+  await hegel.testAsync(async (tc) => {
+    const HOUR = 3_600_000, days = { from: 100 * 24 * HOUR, to: 160 * 24 * HOUR, far: 200 * 24 * HOUR };
+    const n = tc.draw(gs.integers({ minValue: 0, maxValue: 140 })), cut = tc.draw(gs.sampledFrom([10, 25, 50, 100]));
+    const by = tc.draw(gs.sampledFrom(["cursor", "offset", "offset refused", "offset ignored", "offset empty"]));
+    const time = (at: number) => ({ date_time: new Date(at).toISOString() });
+    const all = Array.from({ length: n }, (_, i) => ({ id: `e${i}`, ical_uid: `e${i}@g`, title: "", start: time(days.from + i * HOUR), end: time(days.from + (i + 1) * HOUR), is_cancelled: false, is_all_day: false }));
+    const client = {
+      getCalendarAccount: async () => ({ id: "a", provider: "google" as const, status: "OK", address: "me@acme.example", createdAt: 0 }),
+      listCalendars: async () => [{ id: "main", is_primary: true }], getCalendarEvent: async () => null,
+      listCalendarEvents: async (_a: string, _c: string, { cursor, offset = 0, limit }: { cursor?: string; offset?: number; limit: number }) => {
+        if (offset && by === "offset refused") throw new UnipileError(400, "errors/invalid_parameters");
+        if (offset && by === "offset empty") return { items: [], cursor: null };
+        const from = cursor ? Number(cursor) : by === "offset" ? offset : 0, to = from + Math.min(cut, limit);
+        return { items: all.slice(from, to), cursor: by === "cursor" && to < n ? String(to) : null };
+      },
+    };
+    const { read } = await readHosted(client, "google", { account: "a", calendar: null }, days, null, "me@acme.example");
+    assert.equal(new Set(read.events.map((e) => e.icalUid)).size, read.events.length, "no event is there twice");
+    if (read.whole) assert.equal(read.events.length, n, "what is missing never passes for free or called off");
+    if (by === "cursor" || by === "offset") assert.ok(read.whole, "and a calendar that can be read whole is");
   }, settings);
 });
 

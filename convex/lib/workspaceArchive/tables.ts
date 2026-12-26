@@ -205,6 +205,7 @@ export const ARCHIVE_TABLES = {
   callInsightTags: data("by_orgId"),
   callSuggestions: data("by_orgId_and_userId_and_status"),
   calendarFeeds: secret("each row holds the private link or the sign-in to a member's calendar, encrypted with this deployment's key"),
+  calendarSignIns: local("a member's calendar sign-in under way on this deployment, or why it failed"),
   calendarNames: local("who a member's calendar meetings are with; they go with the calendar's link or sign-in, which never moves"),
   calendarEventLinks: local("which calendar event each meeting came from; the member's calendar links them again"),
   meetingOffers: local("times a member offered someone, until one is planned; the emails that offered them move as observations"),
