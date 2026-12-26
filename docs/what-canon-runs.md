@@ -41,12 +41,19 @@ The Compose `data` volume mounts at `/data`. Protect it and its
 [backups](updating.md#back-up-and-restore). Each contains encrypted
 credentials and the key that unlocks them.
 
+Canon writes a backup of all of it to `canon-backups` next to the install folder
+once a day. One small shell in the container keeps running as root for this, because only
+root can write in your folder. It takes no input from the network. With the
+`BACKUP_S3_*` settings, Canon also sends each backup to your bucket, encrypted
+with a key that never leaves the machine by itself.
+
 | Path | Contents |
 |---|---|
 | `/data/convex` | SQLite database, files, functions, and their configuration, including integration settings |
 | `/data/records` | Workspace DuckDB files and any downloaded prospect index |
-| `/data/credentials` | Generated `instance_secret`, `admin_key`, `record_service_token`, `token_encryption_key`, and `service_jwt_private.pem`. Also `recipe_runtime_secret` for the built-in runtime and `setup_code` unless supplied. |
+| `/data/credentials` | Generated `instance_secret`, `admin_key`, `record_service_token`, `token_encryption_key`, `service_jwt_private.pem`, and `backup_key`, which opens the copies in a bucket. `integrations.env` repeats the integration settings the container was started with, so that a backup holds them. Also `recipe_runtime_secret` for the built-in runtime and `setup_code` unless supplied. |
 | `/data/data-epoch` | Data migration version |
+| `/data/backup-status.json` | When the last backup was made, where, and what went wrong |
 | `/data/canon-cli/credentials.json` | Paired credentials if you log in with the CLI inside the container |
 
 The first person to use the setup code at `/sign-in` becomes the owner.

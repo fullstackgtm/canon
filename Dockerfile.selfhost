@@ -46,6 +46,10 @@ COPY --from=convex /convex/convex-local-backend /convex/generate_key /convex/run
 RUN chmod 755 /convex/* && useradd --uid 1001 --create-home canon && mkdir /data && chown canon:canon /data
 WORKDIR /app
 COPY --from=build --chown=canon:canon /app /app
+# Root starts entrypoint.mjs and runs backup.mjs while Canon runs (backupJobs.mjs), so Canon's own user must not be able to
+# change them or what they import.
+RUN chown root:root /app /app/package.json /app/scripts /app/convex /app/convex/lib /app/convex/lib/integrationsAvailable.ts \
+  && chown -R root:root /app/scripts/selfhost
 ARG CANON_AUTH=local
 ARG RELEASE_GIT_SHA
 LABEL org.opencontainers.image.revision=$RELEASE_GIT_SHA

@@ -11,10 +11,10 @@ first can't claim it. Everyone else joins by invitation.
 
 | Path | What you need | Cost | Time to first sign-in | Updates | Backups |
 |---|---|---|---|---|---|
-| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 505 MB image | Signed releases, [updating.md](updating.md) | `selfhost:backup` |
-| [Render](#render) | A Render account | About $27.50 a month (2 GB instance and a 10 GB disk) | Not measured | Deploy the new release's image | Render's daily disk snapshots |
-| [Railway](#railway) | A Railway account | About $15 a month: memory is $10 per GB a month, on the $5 Hobby plan | Not measured | Redeploy with the new image | Railway's volume backups |
-| [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | `selfhost:backup` |
+| [One command](#one-command-on-a-machine-you-have) (recommended) | A server or laptop with Docker | Your server | 72 s measured, plus downloading the 505 MB image | Signed releases, [updating.md](updating.md) | [Every night, by itself](updating.md#back-up-and-restore) |
+| [Render](#render) | A Render account | About $27.50 a month (2 GB instance and a 10 GB disk) | Not measured | Deploy the new release's image | Render's daily disk snapshots, or Canon's own to a bucket |
+| [Railway](#railway) | A Railway account | About $15 a month: memory is $10 per GB a month, on the $5 Hobby plan | Not measured | Redeploy with the new image | Railway's volume backups, or Canon's own to a bucket |
+| [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | [Every night, by itself](updating.md#back-up-and-restore) |
 
 The 72 s was measured on an arm64 Mac with the image already pulled. A server
 with one or two CPUs can take two to three minutes. Render and
@@ -30,8 +30,7 @@ to, and every integration stays off until you add its key
 ## One command on a machine you have
 
 This works on a Linux server, and on macOS or Windows with Docker Desktop. It
-needs Docker with Compose v2.24 or later, git, and 2 GiB of memory for Docker. To back it
-up between updates, the machine also needs Node.js 22.6 or newer. On a Debian or
+needs Docker with Compose v2.24 or later, git, and 2 GiB of memory for Docker. On a Debian or
 Ubuntu server, [Prepare the machine](#prepare-the-machine) installs these.
 
 Download the installer, read it, then run it:
@@ -42,29 +41,32 @@ less install.sh
 sh install.sh
 ```
 
-It needs no sudo and changes nothing outside the new `canon` directory and
-Docker. In order, it:
+It needs no sudo and changes nothing outside the new `canon` directory,
+`canon-backups` next to it, and Docker. In order, it:
 
 1. Checks Docker, git and memory.
 2. Clones the newest signed release into `./canon`.
 3. Checks the release tag's signature against the release key in that release,
    prints the key's fingerprint, and pins the key for later updates. The
    publisher's key is `SHA256:GrV/UdiGn2aJ+SvAPLmiCz3+JDTIyfmAYY+tAPMcGkI`.
-4. Writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
+4. Makes the backup folder, and writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
 5. Pulls the image, and stops if it wasn't built from the release's commit.
 6. Starts Canon, waits until it is healthy, and prints the address and the
    setup code.
 
 Open the address it prints, followed by `/sign-in`, enter the setup code, and
-create the owner. Then take a first backup with the command it prints. If your
+create the owner. From then on Canon backs itself up every night to
+`canon-backups`. That folder is on the same machine:
+[keep the backups somewhere else too](updating.md#keep-them-somewhere-else-too). If your
 team uses HubSpot or Salesforce, [connect it next](selfhost-integrations.md#bring-in-the-crm-you-use-now).
 
 To move to a newer release, run `sh scripts/selfhost/update.sh` in the install
 directory. It backs up first and goes back if the new version doesn't start
 ([updating.md](updating.md#update-with-one-command)).
 
-Options: `--dir <path>`, `--port <n>` (default 3000), `--release <tag>`, and
-`--domain <host>`. Canon listens on `127.0.0.1` only. On a server without a
+Options: `--dir <path>`, `--port <n>` (default 3000), `--release <tag>`,
+`--backups <dir>`, `--domain <host>`, and `--restore <file>` to
+[bring a backup back](updating.md#bring-a-backup-back) on a new machine. Canon listens on `127.0.0.1` only. On a server without a
 domain, reach it through an SSH tunnel, as in
 [Use a remote server privately through SSH](#use-a-remote-server-privately-through-ssh).
 To let teammates and phones in, now or later, see
@@ -138,20 +140,15 @@ get a certificate, and Canon doesn't serve your CRM over a network without one.
 Keep using it there by yourself, or move it to a server with everything in it:
 
 1. On the laptop, [update Canon](updating.md#update-with-one-command). Then, in the
-   install directory, run `node scripts/selfhost/backup.mjs`. It needs Node.js 22.6
-   or newer, and prints where the archive is.
-2. On the server, install Canon with your domain:
-   `sh install.sh --domain crm.example.com`. Don't create an owner there.
+   install directory, run `docker compose exec canoncrm node scripts/selfhost/backup.mjs --now`.
+   It names the archive it puts in `../canon-backups`.
+2. Stop the laptop's install with `docker compose down`, so nobody works in the old
+   copy and it sends nothing more. Its data stays.
 3. Copy the archive to the server. It holds everything Canon knows, including
    credentials, so use `scp` and delete the copies you don't need.
-4. In the server's install directory, run
-   `node scripts/selfhost/backup.mjs --restore <archive> --replace`. It needs
-   Node.js too.
-5. Copy `.env.integrations` from the laptop's install directory, if there is one,
-   and run `docker compose up -d`.
-6. Sign in at `https://crm.example.com/sign-in` with the email and password you
-   already have. Stop the laptop's install with `docker compose stop`, so nobody
-   works in the old copy.
+4. On the server, download the installer and run
+   `sh install.sh --domain crm.example.com --restore <archive>`.
+5. Sign in at `https://crm.example.com/sign-in` as you do now. Your integrations' settings came along.
 
 ## Render
 
@@ -613,11 +610,10 @@ If you override the container's `PORT`, set `CANON_INTERNAL_URL` to match.
 
 The Compose `data` volume mounts at `/data`. It contains both databases, file
 storage, and generated credentials. Keep the whole volume together. Never share
-it between running containers. `npm run selfhost:backup` stops Canon so both
-databases close their files, archives the whole volume with a checksum for every
-file, and starts Canon again. `npm run selfhost:restore` puts an archive back.
+it between running containers. Canon archives the whole volume every night, with a checksum for every
+file, and `sh scripts/selfhost/restore.sh` puts an archive back.
 [Back up and restore](updating.md#back-up-and-restore) covers both, including
-which secrets the archive holds.
+which secrets the archive holds and how to keep copies elsewhere.
 To keep one workspace's records in a file you can check, rather than the whole
 volume, use [Export a workspace](workspace-export.md).
 

@@ -9,6 +9,7 @@ import { can } from "../../../../convex/lib/capabilities";
 import type { Capability } from "../../../../modules/kernel/capabilities";
 import { ActivityRow } from "@/components/background-activity-tray";
 import { useIntegrationAvailable } from "@/components/integration-gate";
+import { InstallBackupsNotice } from "@/components/shell/install-backups";
 import { ModuleUpdates } from "@/components/shell/module-updates";
 import { DailyImports } from "@/components/shell/overnight";
 import { LoadingRows, ViewFrame } from "@/components/dashboard";
@@ -86,6 +87,7 @@ export default function HomePage() {
           {today && <>
             <DealTwinsNotice />
             <RegionNotice />
+            <InstallBackupsNotice />
             <ModuleUpdates />
             {home && <HomeFindings />}
             <DailyImports />

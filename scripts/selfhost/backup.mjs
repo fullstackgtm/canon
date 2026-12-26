@@ -1,26 +1,20 @@
-// Backs up and restores a Docker Compose install of Canon. See docs/updating.md.
+// The archive of a Canon install: writes one, checks it, and puts it back. See docs/updating.md, "Back up and restore".
 //
-//   node scripts/selfhost/backup.mjs [--out <dir>]
-//   node scripts/selfhost/backup.mjs --verify <archive>
-//   node scripts/selfhost/backup.mjs --restore <archive> [--replace]
+//   docker compose exec canoncrm node scripts/selfhost/backup.mjs --now      back up now, as Canon does by itself every day
+//   docker compose exec canoncrm node scripts/selfhost/backup.mjs --key      show the recovery key for the copies in a bucket
+//   node scripts/selfhost/backup.mjs --verify <archive>                      check one; `restore.sh --check` does it without Node
 //
-// A backup stops the container, so the Convex SQLite database and every DuckDB
-// workspace are closed at one moment, and archives the whole /data volume with a
-// manifest of every file's size and SHA-256. It then starts the container and
-// waits for it to be healthy. Restore checks the archive and its data epoch
-// before it changes anything, sets the volume's current contents aside, and puts
-// them back if the restored install does not become healthy. The archive holds
-// the generated credentials, so treat it as a secret.
-//
-// Run it from the Compose checkout on the Docker host. Volume work runs in a
-// short-lived container from the install's own image, with this directory
-// mounted read-only. Node built-ins, git and docker only.
-import { execFileSync, spawnSync } from "node:child_process";
+// An archive holds the whole /data volume with a manifest of every file's size and SHA-256. It is made while the Convex
+// SQLite database and every DuckDB workspace are closed, at one moment. It holds the generated credentials, so treat it
+// as a secret. dailyBackups.mjs decides when Canon makes one and backupJobs.mjs where it goes; update.sh and restore.sh
+// call `--inside pack` and `--inside extract` in a container of their own. Node built-ins only.
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { chmod, chown, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, utimes, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
+import { createReadStream, createWriteStream, readFileSync } from "node:fs";
+import { chmod, chown, lstat, mkdir, open, readdir, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createGunzip, createGzip } from "node:zlib";
@@ -28,11 +22,16 @@ import { parseContract, planData } from "./releases.mjs";
 
 export const FORMAT = "canon-selfhost-backup";
 export const FORMAT_VERSION = 1;
-export const ASIDE = ".restore-previous";
-const ORIGINALS = ".originals.json";
+/** Where a daily backup is made before it goes to its place. */
+export const STAGING = ".backup-staging";
+// Not in an archive: that, what the daily backups remember of this install, and what a restore in an earlier release set aside.
+const LEFT_OUT = new Set([STAGING, "backup-status.json", ".restore-previous"]);
 const MANIFEST = "manifest.json";
 const BLOCK = 512;
 const CANON_UID = 1001;
+/** What opens the copies in a bucket, and the mark that its owner has it elsewhere too. Both are in every archive. */
+export const KEY_FILE = "/data/credentials/backup_key";
+export const KEY_SAVED_FILE = "/data/credentials/backup_key_saved";
 // The Convex backend's scratch space: each boot unpacks its function runtime there. Kept as an empty directory.
 const SCRATCH = new Set(["convex/tmp"]);
 
@@ -65,8 +64,8 @@ function* entryHeaders(path, meta) {
   if (pax.length) {
     const body = Buffer.from(pax.map(([key, value]) => {
       const text = ` ${key}=${value}\n`;
-      let length = text.length;
-      while (`${length}${text}`.length !== length) length = `${length}${text}`.length;
+      let length = 0;
+      while (Buffer.byteLength(`${length}${text}`) !== length) length = Buffer.byteLength(`${length}${text}`);
       return `${length}${text}`;
     }).join(""));
     yield header("pax", { type: "x", size: body.length, mode: 0o644, mtime: meta.mtime });
@@ -142,7 +141,7 @@ const safePath = (path) => path.split("/").every((part) => part && part !== "." 
 
 async function* walk(root, dir = root) {
   for (const name of (await readdir(dir)).sort()) {
-    if (dir === root && name === ASIDE) continue;
+    if (dir === root && LEFT_OUT.has(name)) continue;
     const path = join(dir, name);
     const info = await lstat(path);
     const rel = relative(root, path).split(sep).join("/");
@@ -156,8 +155,11 @@ async function* walk(root, dir = root) {
   }
 }
 
-/** Writes the volume at `dataDir` to `file` and returns the manifest. The services must be stopped. Check the result with verifyArchive. */
-export async function pack(dataDir, file, meta) {
+/**
+ * Writes the volume at `dataDir` to `file` and returns the manifest. The services must be stopped. Check the result with
+ * verifyArchive. `guard` sees every chunk of the archive on its way to the disk, and can stop it.
+ */
+export async function pack(dataDir, file, meta, { level = undefined, guard = new PassThrough() } = {}) {
   const members = [];
   let manifest;
   async function* stream() {
@@ -181,7 +183,9 @@ export async function pack(dataDir, file, meta) {
   }
   const partial = `${file}.partial`;
   try {
-    await pipeline(Readable.from(stream()), createGzip(), createWriteStream(partial, { mode: 0o600 }));
+    await pipeline(Readable.from(stream()), createGzip({ level }), guard, createWriteStream(partial, { mode: 0o600 }));
+    const written = await open(partial, "r");
+    try { await written.sync(); } finally { await written.close(); }
   } catch (error) {
     await rm(partial, { force: true });
     throw error;
@@ -192,7 +196,7 @@ export async function pack(dataDir, file, meta) {
 
 function checkManifest(manifest, seen) {
   if (manifest?.format !== FORMAT) throw new Error("Not a Canon backup");
-  if (manifest.formatVersion !== FORMAT_VERSION) throw new Error(`Backup format ${manifest.formatVersion} is not supported by this checkout`);
+  if (manifest.formatVersion !== FORMAT_VERSION) throw new Error(`Backup format ${manifest.formatVersion} is not supported by this version of Canon`);
   if (!Number.isSafeInteger(manifest.dataEpoch) || manifest.dataEpoch < 0) throw new Error("Backup manifest has no valid data epoch");
   const listed = new Map(manifest.members.map((m) => [m.path, m]));
   if (listed.size !== seen.size) throw new Error(`Backup holds ${seen.size} files but its manifest lists ${listed.size}`);
@@ -211,6 +215,7 @@ export async function verifyArchive(file) {
     if (entry.path === MANIFEST) { manifest = JSON.parse((await collect(entry.chunks)).toString("utf8")); continue; }
     if (!entry.path.startsWith("data/") || !safePath(entry.path)) throw new Error(`Unexpected path ${entry.path} in backup`);
     if (entry.type !== "0") continue;
+    if (seen.has(entry.path)) throw new Error(`${entry.path} is in the backup twice`);
     const hash = createHash("sha256");
     let size = 0;
     for await (const chunk of entry.chunks) { hash.update(chunk); size += chunk.length; }
@@ -221,293 +226,131 @@ export async function verifyArchive(file) {
   return manifest;
 }
 
-/** Whether this checkout can run on the archive's data, and the migrations to run after restoring it. */
+/** Whether this version of Canon can run on the archive's data, and the migrations to run after restoring it. */
 export function restorePlan(manifest, contract) {
   if (manifest.dataEpoch > contract.epoch) {
-    return { ok: false, reason: `The backup's data is at epoch ${manifest.dataEpoch}, newer than this checkout supports (${contract.epoch}). Check out the release the backup came from, or a later one` };
+    return { ok: false, reason: `The backup's data is at epoch ${manifest.dataEpoch}, newer than this version of Canon supports (${contract.epoch}). Update Canon to the release the backup came from, or a later one` };
   }
   const [plan] = planData({ epoch: manifest.dataEpoch, minEpoch: 0, migrations: [] }, [{ name: "this checkout", contract }]);
-  if (!plan.safe) return { ok: false, reason: `The backup's data is at epoch ${manifest.dataEpoch}, older than this checkout can read (${contract.minEpoch}). Check out an earlier release, restore, and update from there` };
+  if (!plan.safe) return { ok: false, reason: `The backup's data is at epoch ${manifest.dataEpoch}, older than this version of Canon can read (${contract.minEpoch}). Install an earlier release, restore, and update from there` };
   return { ok: true, migrations: plan.migrations.map((m) => m.run) };
 }
 
-/**
- * The restore steps on a directory: /data inside the helper container, or a temporary directory in tests.
- * `owner` is the uid and gid restored files get, or null to leave them.
- */
-export function directoryVolume(dataDir, owner = process.getuid?.() === 0 ? CANON_UID : null) {
-  const inspect = async () => {
-    const names = existsSync(dataDir) ? await readdir(dataDir) : [];
-    return { entries: names.filter((n) => n !== ASIDE), aside: names.includes(ASIDE) };
-  };
-  return {
-    inspect,
-    async setAside() {
-      const { entries, aside } = await inspect();
-      if (aside) throw new Error(`${ASIDE} already exists in the volume, left by a restore that did not finish. Inspect it before you remove it`);
-      await mkdir(join(dataDir, ASIDE), { mode: 0o700 });
-      await writeFile(join(dataDir, ASIDE, ORIGINALS), JSON.stringify(entries));
-      for (const name of entries) await rename(join(dataDir, name), join(dataDir, ASIDE, name));
-      return { setAside: entries.length };
-    },
-    async extract(file) {
-      const seen = new Map();
-      let manifest;
-      const dirs = [];
-      for await (const entry of readTar(file)) {
-        if (entry.path === MANIFEST) { manifest = JSON.parse((await collect(entry.chunks)).toString("utf8")); continue; }
-        if (!entry.path.startsWith("data/") || !safePath(entry.path)) throw new Error(`Unexpected path ${entry.path} in backup`);
-        const target = join(dataDir, entry.path.slice("data/".length));
-        if (entry.type === "5") {
-          await mkdir(target, { recursive: true, mode: 0o700 });
-          dirs.push([target, entry]);
-          continue;
-        }
-        await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-        const hash = createHash("sha256");
-        let size = 0;
-        const out = await open(target, "wx", 0o600);
-        try {
-          for await (const chunk of entry.chunks) { hash.update(chunk); size += chunk.length; await out.write(chunk); }
-          await out.sync();
-        } finally { await out.close(); }
-        seen.set(entry.path, { size, sha256: hash.digest("hex") });
-        await chmod(target, entry.mode);
-        await utimes(target, entry.mtime, entry.mtime);
-        if (owner !== null) await chown(target, owner, owner);
-      }
-      for (const [target, entry] of dirs.reverse()) {
-        await chmod(target, entry.mode);
-        if (owner !== null) await chown(target, owner, owner);
-      }
-      if (!manifest) throw new Error("Backup has no manifest");
-      checkManifest(manifest, seen);
-      return { restored: seen.size };
-    },
-    async dropAside() {
-      await rm(join(dataDir, ASIDE), { recursive: true, force: true });
-      return {};
-    },
-    async putBack() {
-      const { entries, aside } = await inspect();
-      if (!aside) throw new Error(`No ${ASIDE} to put back`);
-      const originals = new Set(JSON.parse(await readFile(join(dataDir, ASIDE, ORIGINALS), "utf8")));
-      const moved = new Set((await readdir(join(dataDir, ASIDE))).filter((name) => name !== ORIGINALS));
-      // Extraction starts only after every original is set aside, so an original still in place was never moved.
-      for (const name of entries) if (moved.has(name) || !originals.has(name)) await rm(join(dataDir, name), { recursive: true, force: true });
-      for (const name of moved) await rename(join(dataDir, ASIDE, name), join(dataDir, name));
-      await rm(join(dataDir, ASIDE, ORIGINALS));
-      await rmdir(join(dataDir, ASIDE));
-      return {};
-    },
-  };
-}
-
-/**
- * The volume and the service are passed in so tests can supply a directory and a fake.
- * @param {string} archive
- * @param {{ repo: string, replace?: boolean, log?: (line: string) => void,
- *   volume: { inspect(): Promise<{ entries: string[], aside: boolean }>, setAside(): Promise<unknown>, extract(file: string): Promise<unknown>, dropAside(): Promise<unknown>, putBack(): Promise<unknown> },
- *   service: { stop(): Promise<boolean>, startHealthy(): Promise<boolean> } }} options
- */
-export async function restore(archive, { repo, replace = false, log = console.log, volume, service }) {
-  const manifest = await verifyArchive(archive);
-  log(`Checked ${manifest.members.length} files against the manifest.`);
-  const contract = parseContract(readFileSync(join(repo, "scripts/selfhost/data-contract.json"), "utf8"));
-  const plan = restorePlan(manifest, contract);
-  if (!plan.ok) throw new Error(plan.reason);
-  const current = await volume.inspect();
-  if (current.aside) throw new Error(`The volume still holds ${ASIDE} from a restore that did not finish. Inspect it before you remove it`);
-  if (current.entries.length && !replace) throw new Error("The volume already holds an installation. Pass --replace to set it aside and restore over it");
-  const wasRunning = await service.stop();
-  try {
-    await volume.setAside();
-    await volume.extract(archive);
-    if (!await service.startHealthy()) throw new Error("The restored installation did not become healthy");
-  } catch (error) {
-    log(`${error.message}. Putting the previous state back.`);
-    await service.stop();
-    await volume.putBack();
-    if (wasRunning) log(await service.startHealthy() ? "The previous installation is back and healthy." : "The previous state is back, but Canon did not become healthy. Check docker compose logs canoncrm.");
-    else log("The previous state is back. Canon was stopped before the restore and is still stopped.");
-    throw error;
-  }
-  await volume.dropAside();
-  mkdirSync(join(repo, ".canon"), { recursive: true, mode: 0o700 });
-  writeFileSync(join(repo, ".canon/data-epoch"), `${contract.epoch}\n`);
-  return { manifest, migrations: plan.migrations, dataEpoch: contract.epoch };
-}
-
-const docker = (args, options = {}) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
-const delay = (ms) => new Promise((done) => setTimeout(done, ms));
-
-/** Select the image for `service` from `docker compose config --format json`, falling back safely when a single service omits `image`. */
-export function composeServiceImage(config, service = "canoncrm", fallbackImages = []) {
-  const serviceConfig = config?.services?.[service];
-  if (typeof serviceConfig?.image === "string" && serviceConfig.image.trim()) return serviceConfig.image.trim();
-  const images = fallbackImages.map((line) => line.trim()).filter(Boolean);
-  if (serviceConfig && typeof config?.name === "string" && config.name.trim()) {
-    const derived = `${config.name.trim()}-${service}`;
-    const matched = images.find((image) => image === derived || image.startsWith(`${derived}:`));
-    if (matched) return matched;
-  }
-  const serviceNames = Object.keys(config?.services ?? {});
-  if (serviceNames.length <= 1 && (!serviceNames.length || serviceNames[0] === service)) {
-    return images[0] ?? null;
-  }
-  return null;
-}
-
-function compose(repo, service = "canoncrm") {
-  const run = (...args) => docker(["compose", ...args], { cwd: repo });
-  const config = JSON.parse(run("config", "--format", "json"));
-  const volume = config.volumes?.data?.name;
-  const image = composeServiceImage(config, service) ?? composeServiceImage(config, service, run("config", "--images").split("\n"));
-  if (!volume || !image) throw new Error("docker compose config has no data volume or image. Run this from the Canon checkout");
-  const container = () => run("ps", "-a", "-q", service) || null;
-  const running = (id) => id !== null && docker(["inspect", "--format", "{{.State.Running}}", id]) === "true";
-  const helper = (op, mounts, ...args) => {
-    const result = spawnSync("docker", ["run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "node",
-      "-v", `${volume}:/data`, "-v", `${dirname(fileURLToPath(import.meta.url))}:/canon-tools:ro`, ...mounts.flatMap((m) => ["-v", m]),
-      image, "/canon-tools/backup.mjs", "--inside", op, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 });
-    if (result.status !== 0) throw new Error(result.stderr.trim().split("\n").at(-1) || `Volume step ${op} failed`);
-    return JSON.parse(result.stdout.trim().split("\n").at(-1));
-  };
-  return {
-    volume, image, container, running,
-    helper,
-    stop: async () => { const id = container(); const was = running(id); if (was) run("stop", "--timeout", "40", service); return was; },
-    create: () => run("up", "--no-start", service),
-    startHealthy: async (timeoutMs = 600_000) => {
-      run("up", "-d", service);
-      const id = container();
-      const inspect = () => JSON.parse(docker(["inspect", "--format", "{{json .}}", id]));
-      const restarts = inspect().RestartCount;
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const { State: state, RestartCount: count } = inspect();
-        // The restart policy brings a crashed container back up, so a restart counts as a failed start.
-        if (!state.Running || count !== restarts) return false;
-        if (state.Health?.Status === "healthy") return true;
-        await delay(1000);
-      }
-      return false;
-    },
-  };
-}
-
-function repoRoot() {
-  return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dirname(fileURLToPath(import.meta.url)), encoding: "utf8" }).trim();
-}
-
-function dataEpoch(repo) {
-  const file = join(repo, ".canon/data-epoch");
-  if (existsSync(file)) {
-    const epoch = Number(readFileSync(file, "utf8").trim());
-    if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Invalid .canon/data-epoch");
-    return epoch;
-  }
-  return parseContract(readFileSync(join(repo, "scripts/selfhost/data-contract.json"), "utf8")).epoch;
-}
-
-function outsideRepo(repo, dir) {
-  const rel = relative(repo, dir);
-  if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
-    throw new Error("Keep backups outside the checkout. `docker compose build` copies the checkout into the image, and a backup holds the install's credentials");
-  }
-}
-
-/** Stops the container, archives the volume, then starts it again and waits until it is healthy. */
-export async function backup({ repo = repoRoot(), out = resolve(repo, "../canon-backups"), log = console.log } = {}) {
-  outsideRepo(repo, out);
-  mkdirSync(out, { recursive: true, mode: 0o700 });
-  const stack = compose(repo);
-  if (!docker(["volume", "ls", "-q", "--filter", `name=^${stack.volume}$`])) throw new Error(`No ${stack.volume} volume to back up`);
-  const meta = {
-    app: { commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(), image: docker(["image", "inspect", "--format", "{{.Id}}", stack.image]) },
-    dataEpoch: dataEpoch(repo),
-    recordServiceContract: docker(["run", "--rm", "--network", "none", "--entrypoint", "sed", stack.image, "-n", 's/^export const CONTRACT_VERSION = "\\([0-9.]*\\)".*/\\1/p', "/app/services/record-service/src/contract.ts"]),
-  };
-  const name = `canon-backup-${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}.tar.gz`;
-  const started = performance.now();
-  const wasRunning = await stack.stop();
-  const stopped = performance.now();
-  let archived = stopped;
-  let healthy = true;
-  try {
-    stack.helper("pack", [`${out}:/backup`], `/backup/${name}`, JSON.stringify(meta), String(process.getuid?.() ?? ""), String(process.getgid?.() ?? ""));
-    archived = performance.now();
-  } finally {
-    if (wasRunning) { log("Starting Canon again."); healthy = await stack.startHealthy(); }
-  }
-  const done = performance.now();
-  const file = join(out, name);
-  if (!healthy) throw new Error(`Backup written to ${file}, but Canon did not become healthy after restarting. Check docker compose logs canoncrm`);
-  const manifest = await verifyArchive(file);
-  const seconds = (a, b) => Number(((b - a) / 1000).toFixed(1));
-  return {
-    archive: file, files: manifest.members.length, bytes: statSync(file).size, dataEpoch: manifest.dataEpoch,
-    stopSeconds: seconds(started, stopped), archiveSeconds: seconds(stopped, archived), downtimeSeconds: wasRunning ? seconds(started, done) : 0,
-    verifySeconds: seconds(done, performance.now()),
-  };
-}
-
-export async function restoreCompose(archive, { repo = repoRoot(), replace = false, log = console.log } = {}) {
-  const file = resolve(archive);
-  const stack = compose(repo);
-  if (!docker(["image", "ls", "-q", stack.image])) throw new Error(`Image ${stack.image} not found. Run docker compose build first`);
-  if (!stack.container()) stack.create();
-  const mount = [`${dirname(file)}:/backup:ro`];
-  const volume = {
-    inspect: async () => stack.helper("inspect", []),
-    setAside: async () => stack.helper("set-aside", []),
-    extract: async () => stack.helper("extract", mount, `/backup/${basename(file)}`),
-    dropAside: async () => stack.helper("drop-aside", []),
-    putBack: async () => stack.helper("put-back", []),
-  };
-  return restore(file, { repo, replace, log, volume, service: stack });
-}
-
-async function inside(op, args) {
-  if (op === "pack") {
-    const [file, meta, uid, gid] = args;
-    const manifest = await pack("/data", file, JSON.parse(meta));
-    if (uid && gid) await chown(file, Number(uid), Number(gid));
-    return manifest;
-  }
-  const volume = directoryVolume("/data");
-  const step = { inspect: volume.inspect, "set-aside": volume.setAside, extract: () => volume.extract(args[0]), "drop-aside": volume.dropAside, "put-back": volume.putBack }[op];
-  if (!step) throw new Error(`Unknown volume step ${op}`);
-  return step();
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const value = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-  const usage = "Usage: node scripts/selfhost/backup.mjs [--out <dir>] | --verify <archive> | --restore <archive> [--replace]";
-  try {
-    if (args[0] === "--inside") console.log(JSON.stringify(await inside(args[1], args.slice(2))));
-    else if (args.includes("--verify")) {
-      const file = value("--verify");
-      if (!file || args.length !== 2) throw new Error(usage);
-      const manifest = await verifyArchive(file);
-      const plan = restorePlan(manifest, parseContract(readFileSync(join(repoRoot(), "scripts/selfhost/data-contract.json"), "utf8")));
-      const bytes = manifest.members.reduce((sum, m) => sum + m.size, 0);
-      console.log(`OK ${file}: ${manifest.members.length} files, ${bytes} bytes, taken ${manifest.createdAt} at commit ${manifest.app.commit.slice(0, 12)}, data epoch ${manifest.dataEpoch}.`);
-      console.log(plan.ok ? `This checkout can restore it${plan.migrations.length ? `, then run: ${plan.migrations.join(", ")}` : ""}.` : `This checkout cannot restore it. ${plan.reason}.`);
-    } else if (args.includes("--restore")) {
-      const file = value("--restore");
-      if (!file || args.some((arg, i) => !["--restore", "--replace"].includes(arg) && i !== args.indexOf("--restore") + 1)) throw new Error(usage);
-      const { manifest, migrations } = await restoreCompose(file, { replace: args.includes("--replace") });
-      console.log(`Restored ${manifest.members.length} files from ${manifest.createdAt}. Canon is healthy.${migrations.length ? ` Run these migrations next: ${migrations.join(", ")}.` : ""}`);
-    } else {
-      if (args.some((arg, i) => arg !== "--out" && i !== args.indexOf("--out") + 1) || (args.includes("--out") && !value("--out"))) throw new Error(usage);
-      const result = await backup({ out: value("--out") ? resolve(value("--out")) : undefined });
-      console.log(`Wrote ${result.archive} (${result.files} files, ${result.bytes} bytes). Canon was down for ${result.downtimeSeconds}s, ${result.archiveSeconds}s of it archiving.`);
-      console.log(`Check it with: node scripts/selfhost/backup.mjs --verify ${result.archive}`);
+/** Puts the files of the archive into the empty volume at `dataDir`. `owner` is the uid and gid they get, or null to leave them. */
+export async function extract(file, dataDir, owner = process.getuid?.() === 0 ? CANON_UID : null) {
+  const seen = new Map();
+  let manifest;
+  const dirs = [];
+  for await (const entry of readTar(file)) {
+    if (entry.path === MANIFEST) { manifest = JSON.parse((await collect(entry.chunks)).toString("utf8")); continue; }
+    if (!entry.path.startsWith("data/") || !safePath(entry.path)) throw new Error(`Unexpected path ${entry.path} in backup`);
+    const target = join(dataDir, entry.path.slice("data/".length));
+    if (entry.type === "5") {
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      dirs.push([target, entry]);
+      continue;
     }
+    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+    const hash = createHash("sha256");
+    let size = 0;
+    const out = await open(target, "wx", 0o600);
+    try {
+      for await (const chunk of entry.chunks) { hash.update(chunk); size += chunk.length; await out.write(chunk); }
+      await out.sync();
+    } finally { await out.close(); }
+    seen.set(entry.path, { size, sha256: hash.digest("hex") });
+    await chmod(target, entry.mode);
+    await utimes(target, entry.mtime, entry.mtime);
+    if (owner !== null) await chown(target, owner, owner);
+  }
+  for (const [target, entry] of dirs.reverse()) {
+    await chmod(target, entry.mode);
+    if (owner !== null) await chown(target, owner, owner);
+  }
+  if (!manifest) throw new Error("Backup has no manifest");
+  checkManifest(manifest, seen);
+  return { restored: seen.size };
+}
+
+/** The steps update.sh and restore.sh run in a container of their own. Copies of update.sh in older installs call them too. */
+async function inside(op, args) {
+  if (op === "extract") return extract(args[0], "/data");
+  if (op === "check") {
+    const manifest = await verifyArchive(args[0]);
+    const plan = restorePlan(manifest, ownContract());
+    if (!plan.ok) throw new Error(plan.reason);
+    const { app = {}, members } = manifest, word = (value) => String(value || "unknown").replace(/\s+/g, "-");
+    const settings = members.some(({ path, size }) => path === "data/credentials/integrations.env" && size > 0);
+    return [Math.ceil(members.reduce((sum, { size }) => sum + size, 0) / 1024), word(manifest.createdAt), word(app.commit), word(app.auth), settings ? "settings" : "none"].join(" ");
+  }
+  if (op === "decrypt") {
+    const { decrypt } = await import("./backupJobs.mjs");
+    const [from, target] = args, folder = await lstat(dirname(target));
+    await decrypt(from, (await collect(process.stdin)).toString("utf8"), target);
+    await chown(target, folder.uid, folder.gid);
+    return "opened";
+  }
+  if (op !== "pack") throw new Error(`Unknown volume step ${op}`);
+  const [file, meta, uid, gid] = args;
+  const manifest = await pack("/data", file, JSON.parse(meta));
+  if (uid && gid) await chown(file, Number(uid), Number(gid));
+  return manifest;
+}
+
+const ownContract = () => parseContract(readFileSync(new URL("./data-contract.json", import.meta.url), "utf8"));
+
+/** Asks the running Canon for a backup, and says what it says until it is done. */
+async function backUpNow() {
+  const { SOCKET } = await import("./dailyBackups.mjs");
+  const socket = createConnection(SOCKET);
+  let failed = "Canon stopped before the backup was done.";
+  const lines = createInterface({ input: socket });
+  lines.on("line", (line) => {
+    const { say, error, done } = JSON.parse(line);
+    if (say) console.log(say);
+    if (done) failed = "";
+    if (error) failed = error;
+  });
+  await new Promise((closed, reject) => { lines.once("close", closed); socket.once("error", reject); }).catch(() => {
+    failed = "Canon is not running yet, or was started without its own backups. Try again once docker compose ps says healthy.";
+  });
+  if (failed) throw new Error(failed);
+}
+
+async function showKey() {
+  // The credentials folder is Canon's own user's, so root has no business writing there.
+  if (process.getuid?.() === 0) { process.setgroups([]); process.setgid(CANON_UID); process.setuid(CANON_UID); }
+  const key = readFileSync(KEY_FILE, "utf8").trim();
+  console.log(`\n    ${key}\n\nThis recovery key opens the copies of your backups that Canon sends to a bucket. Without it nobody can, you included.
+Keep it away from this machine, in a password manager for example. Do not put it in the bucket.\n`);
+  if (!process.stdin.isTTY) { console.log("Run this in a terminal to confirm that you saved it. Until then Canon goes on reminding its admins."); return; }
+  const ask = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await ask.question("Saved it? Type its last five characters, from where you saved it: ");
+  ask.close();
+  if (answer.trim().toUpperCase() !== key.slice(-5)) throw new Error("Those are not its last five characters. Save the key, then run this again.");
+  await writeFile(KEY_SAVED_FILE, `${new Date().toISOString()}\n`, { mode: 0o600 });
+  console.log("Good. Canon stops reminding you.");
+}
+
+async function command(args) {
+  try {
+    if (args[0] === "--inside") { const answer = await inside(args[1], args.slice(2)); console.log(typeof answer === "string" ? answer : JSON.stringify(answer)); }
+    else if (args[0] === "--job") console.log(JSON.stringify(await (await import("./backupJobs.mjs")).runJob(JSON.parse(args[1]))));
+    else if (args[0] === "--now" && args.length === 1) await backUpNow();
+    else if (args[0] === "--key" && args.length === 1) await showKey();
+    else if (args[0] === "--verify" && args.length === 2) {
+      const manifest = await verifyArchive(args[1]);
+      const plan = restorePlan(manifest, ownContract());
+      const bytes = manifest.members.reduce((sum, m) => sum + m.size, 0);
+      console.log(`OK: ${manifest.members.length} files, ${bytes} bytes, taken ${manifest.createdAt} at commit ${String(manifest.app.commit).slice(0, 12)}, data epoch ${manifest.dataEpoch}.`);
+      console.log(plan.ok ? "This version of Canon can restore it." : `This version of Canon cannot restore it. ${plan.reason}.`);
+      if (!plan.ok) process.exitCode = 1;
+    } else throw new Error("Usage: node scripts/selfhost/backup.mjs --now | --key | --verify <archive>");
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
   }
 }
+
+// Not awaited: backupJobs.mjs imports this file, and would wait for it as long as this waits for that.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) void command(process.argv.slice(2));
