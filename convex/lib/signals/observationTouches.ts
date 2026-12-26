@@ -3,7 +3,7 @@
  * happened and which way, never what was said. Pure. The deal plays' own reading of a log is lib/plays/model.ts.
  */
 
-export const OBSERVATION_CHANNELS = ["email", "linkedin", "room", "hot_lead"] as const;
+export const OBSERVATION_CHANNELS = ["email", "linkedin", "text", "room", "hot_lead"] as const;
 export type ObservationChannel = (typeof OBSERVATION_CHANNELS)[number];
 export type ObservationTouch = { channel: ObservationChannel; event: string; direction: "in" | "out" };
 
@@ -20,6 +20,7 @@ export function observationTouch(b: TouchBody): ObservationTouch | null {
     if (ev.kind === "message") return { channel: "linkedin", event: "message", direction: ev.direction === "out" ? "out" : "in" };
     return null;
   }
+  if (b.type === "text" && ev) return { channel: "text", event: ev.kind, direction: ev.kind === "sent" ? "out" : "in" };
   if (b.type === "email" && ev) {
     if (ev.kind === "received") return ev.class === "bounce" || ev.class === "auto_reply" ? null : { channel: "email", event: "received", direction: "in" };
     if (ev.kind === "sent") return { channel: "email", event: "sent", direction: "out" };

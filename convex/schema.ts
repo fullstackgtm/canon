@@ -41,7 +41,7 @@ import { askedValidator, searchedCompanies, selectionValidator } from "./lib/sta
 import { targetPlanFields } from "./lib/reports/validators";
 import { FORECAST_CATEGORIES } from "./lib/pipelines";
 import * as automation from "../modules/kernel/automation";
-import { dealRole, playChannel, playDraft, playItemKind, playOrigin } from "./lib/plays/validators";
+import { dealRole, playChannel, playDraft, playItemKind, playOrigin, touchChannel } from "./lib/plays/validators";
 import { stateValidator, stateSummaryValidator } from "./lib/plays/state";
 import { recordingPolicyFields } from "./lib/recordingPolicy";
 import { provenanceValidator } from "../recipes/templates.ts";
@@ -2282,7 +2282,7 @@ export default defineSchema({
     // from another workspace (lib/workspaceArchive/actors.ts), so nothing drafts or posts from history on its own.
     keeperPaused: v.optional(v.object({ reason: v.string(), at: v.number() })),
     keeper: v.optional(v.object({
-      lastTouch: v.optional(v.object({ at: v.number(), channel: playChannel })),
+      lastTouch: v.optional(v.object({ at: v.number(), channel: touchChannel })),
       health: v.union(v.literal("on_track"), v.literal("needs_attention"), v.literal("at_risk")),
       flagKeys: v.array(v.string()),
       // Urgent flags Slack has been told about and that are still raised: a flag is posted once.

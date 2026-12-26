@@ -18,7 +18,7 @@ import { currentContact } from "./dealCommittee";
 import { hiddenFields, may } from "./lib/access";
 import { SILENT_DAYS } from "./lib/email/silence";
 import { isPersonFact, winningFact } from "./lib/canon/personHold";
-import { callRules, waysToWrite, type WriteBy } from "./lib/contactRules";
+import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import { atCustomer, NOT_CUSTOMERS, seesCustomers } from "./lib/customers";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
@@ -55,7 +55,7 @@ export type CallRow = {
   company: { id: string; name: string; customer?: true } | null;
   person: { id: string; name: string; title: string | null } | null;
   /** `company`: the company's own number, as nobody there has one. */
-  phone: { number: string; of: "person" | "company" } | null;
+  phone: Reachable | null;
   /** The caller is an agent and there is a number only its person may call: it is on Home, not here. */
   personMayCall?: true;
   /** With no number to call, how that person can be written to instead. */
@@ -249,12 +249,12 @@ export const forHome = action({
         const asking = people ? [] : first.map((d) => d.id).filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
         const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
         const officeOf = (id: string) => text(companyFor(id)?.values.phone);
-        /** Whom to call for each, and for someone with no number to call, how to write to them. */
+        /** Whom to call for each, and how to write to them. */
         async function reach() {
           const rules = await callRules(ctx, orgId, peopleOf.flat(), phoneOf, first.map((d) => officeOf(d.id)));
           const whom = first.map((d, i) => whoToCall(peopleOf[i], phoneOf, people ? null : officeOf(d.id), rules));
-          const uncallable = [...new Set(whom.flatMap(({ personId, phone }) => (personId && !phone ? [personId] : [])))].map((id) => ({ id, values: contacts.get(id)!.values }));
-          return { rules, whom, ways: new Map((await waysToWrite(ctx, orgId, uncallable, false)).map((by, i) => [uncallable[i]!.id, by])) };
+          const theirs = [...new Set(whom.flatMap(({ personId }) => personId ?? []))].map((id) => ({ id, values: contacts.get(id)!.values }));
+          return { rules, whom, ways: new Map((await waysToWrite(ctx, orgId, theirs, false)).map((by, i) => [theirs[i]!.id, by])) };
         }
         const [history, noteTimes, { rules, whom: toCall, ways }] = await Promise.all([
           // A person's own row counts only contact with them, not with their colleagues.
@@ -287,7 +287,6 @@ export const forHome = action({
             at, onDeal: !people && id === d.id, with: id === personId ? null : contacts.get(id)?.title || (personId && id === company?.id && company.title) || null,
           });
           const { personId, phone, personMayCall, doNotCall } = toCall[i]!;
-          const write = personId && !phone ? ways.get(personId) : null;
           const person = personId ? contacts.get(personId)! : null;
           const facts = factsOf(row, noteTimes[d.id]);
           return [{
@@ -298,7 +297,7 @@ export const forHome = action({
               stage: people ? null : text(row.values.stage), closeDate: people ? null : text(row.values.closeDate),
               company: company ? { id: company.id, name: company.title || company.id, ...(company.values.isCustomer === true && { customer: true as const }) } : null,
               person: person ? { id: person.id, name: person.title || person.id, title: text(person.values.title) } : null,
-              ...(personMayCall ? { phone: null, personMayCall } : { phone }), ...(write && { write }), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
+              ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
               meeting: next && whom(next),
             },
@@ -341,7 +340,7 @@ export const forHome = action({
       const reachable = written.filter((r) => { const company = companyFor(text(r.accountId))?.values; return company?.status !== "disqualified" && (!knowsCustomers || !atCustomer(r.values, company)); });
       for (const batch of inBatches(reachable, WRITE_READ).slice(0, WRITE_READS)) {
         const ways = await waysToWrite(ctx, orgId, batch, true);
-        const open = batch.flatMap((r, i) => (ways[i] ? [{ id: r.id, name: r.title || r.id, by: ways[i], accountId: text(r.accountId) }] : []));
+        const open = batch.flatMap((r, i) => (ways[i]!.write ? [{ id: r.id, name: r.title || r.id, by: ways[i]!.write!, accountId: text(r.accountId) }] : []));
         if (!open.length) continue;
         const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [] }, now);
         const fresh = open.filter((p) => !history.last.has(p.id) && !history.ahead.get(p.id)?.length);

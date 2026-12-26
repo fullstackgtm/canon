@@ -14,6 +14,9 @@ import { linkedinEchoes } from "../signals/linkedinEcho.ts";
 export const PLAY_CHANNELS = ["linkedin", "email", "call", "meeting", "task", "other"] as const;
 export type Channel = (typeof PLAY_CHANNELS)[number];
 export const CHANNEL_LABEL: Record<Channel, string> = { linkedin: "LinkedIn", email: "Email", call: "Call", meeting: "Meeting", task: "Task", other: "Other" };
+/** How a touch happened: a plan's channels, and a text or WhatsApp message on the member's own phone, which no plan has a step for. */
+export type TouchChannel = Channel | "text";
+export const touchLabel = (channel: TouchChannel): string => (channel === "text" ? "Text" : CHANNEL_LABEL[channel]);
 
 /** Brief evidence: dated events and signals that explain "why now", and the lists a seller keeps open. */
 export const ITEM_KINDS = ["timeline", "signal", "competitor", "risk", "gap", "discovery"] as const;
@@ -42,10 +45,10 @@ const DAY = 86_400_000;
 // ───────────────────────────── Touches ─────────────────────────────
 
 /** One touch with a person (or the deal, `contactId` null). `in` is the buyer's side reaching back; `both` a meeting. */
-export type Touch = { contactId: string | null; channel: Channel; direction: "out" | "in" | "both"; at: number; summary: string };
+export type Touch = { contactId: string | null; channel: TouchChannel; direction: "out" | "in" | "both"; at: number; summary: string };
 
 /** The parts of an observation a touch reads (lib/signals/observations.ts). */
-export type ObservationLike = { observedAt: number; occurredAt?: number; body: { type: string; key?: string; event?: string | { kind: string; subject?: string; direction?: string }; dealStreamId?: string; accountId?: string; reply?: string; provider?: string } };
+export type ObservationLike = { observedAt: number; occurredAt?: number; body: { type: string; key?: string; event?: string | { kind: string; subject?: string; direction?: string; app?: string }; dealStreamId?: string; accountId?: string; reply?: string; provider?: string } };
 
 export function touchesFromLog(contactId: string | null, log: readonly ObservationLike[], roomDealStreamId?: string): Touch[] {
   const out: Touch[] = [];
@@ -67,6 +70,9 @@ export function touchesFromLog(contactId: string | null, log: readonly Observati
         const sent = b.event.direction === "out";
         out.push({ contactId, channel: "linkedin", direction: sent ? "out" : "in", at, summary: sent ? "LinkedIn message sent" : "Messaged on LinkedIn" });
       }
+    } else if (b.type === "text" && b.event && typeof b.event === "object") {
+      const sent = b.event.kind === "sent", whatsapp = b.event.app === "whatsapp";
+      out.push({ contactId, channel: "text", direction: sent ? "out" : "in", at, summary: sent ? (whatsapp ? "WhatsApp message sent" : "Text sent") : whatsapp ? "WhatsApp message from them" : "Text from them" });
     } else if (b.type === "email" && b.event && typeof b.event === "object") {
       const inbound = b.event.kind === "received" || (b.event.kind === "logged" && b.event.direction === "inbound") || (b.event.kind === "message" && b.event.direction === "in");
       out.push({ contactId, channel: "email", direction: inbound ? "in" : "out", at, summary: `${inbound ? "Email from them" : "Email sent"}${b.event.subject ? `: ${b.event.subject}` : ""}` });
@@ -119,7 +125,9 @@ export function touchesFromActivities(activities: readonly ActivityLike[], membe
 export type ThreadState = "untouched" | "waiting" | "replied" | "engaged" | "quiet";
 export const THREAD_LABEL: Record<ThreadState, string> = { untouched: "Not contacted", waiting: "Waiting", replied: "Replied, our move", engaged: "Engaged", quiet: "Gone quiet" };
 
-export type Thread = { state: ThreadState; lastOut: number | null; lastIn: number | null; lastChannel: Channel | null; touches: number };
+export type Thread<C extends TouchChannel = TouchChannel> = { state: ThreadState; lastOut: number | null; lastIn: number | null; lastChannel: C | null; touches: number };
+/** A thread as a recipe reads it, whose steps go out on a plan's channels. */
+export const planThread = (thread: Thread): Thread<Channel> => ({ ...thread, lastChannel: thread.lastChannel === "text" ? "other" : thread.lastChannel });
 
 /** `quietDays`: no touch either way in this long reads as quiet (the recipe's setting). */
 export function threadOf(touches: readonly Touch[], now: number, quietDays: number): Thread {
@@ -177,7 +185,7 @@ export type KeeperInput = {
   /** The decision window (an RFP, a budget cycle), as an ISO date. */
   windowClosesOn: string | null;
   windowLabel: string | null;
-  members: ReadonlyArray<{ contactId: string; name: string; role: DealRole; thread: Thread }>;
+  members: ReadonlyArray<{ contactId: string; name: string; role: DealRole; thread: Thread<Channel> }>;
   steps: ReadonlyArray<StepLike & { doneByTouch: boolean }>;
   researchedAt: number | null;
   hasBrief: boolean;
@@ -206,7 +214,7 @@ export type PrepInput = {
   now: number;
   company: string | null;
   dealName: string;
-  members: ReadonlyArray<{ name: string; role: DealRole; thread: Thread }>;
+  members: ReadonlyArray<{ name: string; role: DealRole; thread: Thread<Channel> }>;
   steps: ReadonlyArray<{ channel: Channel; dueOn: string | null; state: StepState; doneByTouch: boolean }>;
   windowLabel: string | null;
   windowDays: number | null;

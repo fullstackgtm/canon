@@ -41,7 +41,7 @@ import { CallContact } from "@/components/crm/call-contact";
 import { BuyerReplies, useReplies } from "@/components/crm/buyer-replies";
 import { OfferedTimes } from "@/components/crm/offer-times";
 import { EnquiryList, useEnquiries } from "@/components/crm/enquiries";
-import { ComposeEmail, LinkedinLead } from "@/components/crm/compose-email";
+import { ComposeEmail, WriteLead } from "@/components/crm/compose-email";
 import { ContactRules } from "@/components/crm/do-not-contact";
 import { TaskEmailNote, useTaskEmail } from "@/components/crm/task-email";
 import { FindContactInfo } from "@/components/crm/find-contact-info";
@@ -555,13 +555,13 @@ function ContactSections(p: Page) {
     callPanel: (section) => <CallContact contactId={id} phone={phoneOf(fields, row.values)} actions={sectionActions(section)} ctx={p.ctx} title={section.title} />,
     // A role that can't see addresses isn't told there is none.
     composeEmail: (section) => <><TaskEmailNote task={taskEmail.task} /><ComposeEmail key={`${id} ${taskEmail.key}`} start={taskEmail.task?.start} onSent={taskEmail.sent} noEmail={!fields.some((f) => f.apiName === "email")} reply={replies.rows.find((r) => r.wrote)} enquiry={enquiries.rows[0]?.said.find((s) => s.state === "waiting")} contactId={id} name={row.title || "This person"} accountId={row.accountId || null} email={emailOf(fields, row.values)}
-      linkedinUrl={linkedinUrl} version={row.version}
+      linkedinUrl={linkedinUrl} phone={phoneOf(fields, row.values)} mayFillPhone={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("phone")} version={row.version}
       mayFillEmail={Boolean(p.ctx.canEdit) && !desc.readOnlyFields.includes("email") && !desc.readOnlyFields.includes("emailStatus")} onFound={p.refresh} actions={sectionActions(section)} ctx={p.ctx} title={section.title} /></>,
     timeline: (section) => <ContactTimeline contactId={id} accountId={row.accountId || null} userName={userName(team)} log={logLabel(p, section)} title={section.title} />,
   };
   return <>
     {!p.deleted && <ContactRules person={{ id, name: row.title || "This person" }} onChange={() => void replies.reload()} />}
-    {fields.some((f) => f.apiName === "email") && !emailOf(fields, row.values) && <LinkedinLead contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
+    {fields.some((f) => f.apiName === "email") && !emailOf(fields, row.values) && <WriteLead contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} phone={phoneOf(fields, row.values)} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
     {!p.deleted && <BuyerReplies askedAbove replies={replies} heading={replies.rows[0]?.wrote === false ? "Someone else answered" : "They replied"} className="mb-6" />}
     {/* A reply that waits has them in its row. */}
     {!p.deleted && replies.ready && !replies.rows.some((r) => r.wrote) && <div className="mb-6 empty:hidden"><OfferedTimes to={{ person: { id, name: row.title || "This person" } }} /></div>}

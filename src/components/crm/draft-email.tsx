@@ -11,6 +11,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { LANGUAGE_NAME, LANGUAGES } from "../../../convex/lib/email/languageNames";
+import type { WriteBy } from "../../../convex/lib/contactRules";
 import type { DraftSource } from "../../../convex/lib/email/history";
 import { SourceLine } from "./last-note";
 
@@ -33,8 +34,8 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   dealId?: string;
   /** The call or meeting they came from to write about. */
   about?: string;
-  /** A note for them on LinkedIn, not an email. */
-  channel?: "linkedin";
+  /** A note for them on LinkedIn or a text, not an email. */
+  channel?: Exclude<WriteBy, "email">;
   /** When the reply of theirs that waits came in, and this answers it; null when none does. */
   answers: number | null;
   /** The box holds a message. */

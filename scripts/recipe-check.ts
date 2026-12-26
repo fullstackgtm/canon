@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DEAL_ROLES, type DealRole } from "../convex/lib/objects/registry.ts";
-import { threadOf, type Channel, type Prospect, type StepState, type Touch } from "../convex/lib/plays/model.ts";
+import { planThread, threadOf, type Channel, type Prospect, type StepState, type Touch } from "../convex/lib/plays/model.ts";
 import type { DraftInput } from "../convex/lib/plays/drafts.ts";
 import { peopleResearchDue } from "../convex/lib/plays/peopleResearch.ts";
 import { briefSchema, draftInputOf, draftSchema, firstTouchChannel, planSchema, researchDue, researchLimits, reviewSchema, scheduledBuyers } from "../convex/lib/plays/runs.ts";
@@ -69,7 +69,7 @@ export function dealPageBatch(seed: number, recipe: RecipeDefinition = RECIPES["
     const touches: Touch[] = Array.from({ length: Math.floor(r() * 5) }, () => ({
       contactId, channel: pick(PAGE_CHANNELS), direction: pick(["out", "out", "in", "both"] as const), at: PAGE_NOW - Math.floor(r() * 40) * DAY, summary: "a touch",
     }));
-    return { contactId, name: `${pick(FIRST)} ${pick(LAST)}`, title: pick(TITLES), role: pick(DEAL_ROLES) as DealRole, thread: threadOf(touches, PAGE_NOW, quietDays), persona: r() < 0.5 ? "Owns the comp plan" : null, angle: r() < 0.3 ? "Plan exceptions" : null };
+    return { contactId, name: `${pick(FIRST)} ${pick(LAST)}`, title: pick(TITLES), role: pick(DEAL_ROLES) as DealRole, thread: planThread(threadOf(touches, PAGE_NOW, quietDays)), persona: r() < 0.5 ? "Owns the comp plan" : null, angle: r() < 0.3 ? "Plan exceptions" : null };
   });
   const steps = Array.from({ length: Math.floor(r() * 5) }, (_, i) => ({
     id: `s${i}`, title: `Touch ${i}`, channel: pick(PAGE_CHANNELS), contactId: pick(people).contactId, role: null, dueOn: new Date(PAGE_NOW + (Math.floor(r() * 20) - 8) * DAY).toISOString().slice(0, 10),

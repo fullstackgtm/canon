@@ -31,11 +31,11 @@ import { activitiesForRecord } from "./activityTargets";
 import type { DealRole } from "./lib/objects/registry";
 import { NAME_MAX, publicIdentifierOf } from "./lib/linkedin/cadence";
 import {
-  THREAD_LABEL, daysUntil, stepTarget, threadOf, touchDoing, touchesFromActivities, touchesFromLog,
+  THREAD_LABEL, daysUntil, planThread, stepTarget, threadOf, touchDoing, touchesFromActivities, touchesFromLog,
   type DealStage, type Health, type KeeperReport, type Prep, type Prospect,
-  type Channel, type Confidence, type Evidence, type ItemKind, type Origin, type StepState, type Thread, type Touch,
+  type Channel, type Confidence, type Evidence, type ItemKind, type Origin, type StepState, type Thread, type Touch, type TouchChannel,
 } from "./lib/plays/model";
-import { draftReviewValidator, dealRole, playChannel, playConfidence, playDraft, playItemKind, playStepState } from "./lib/plays/validators";
+import { draftReviewValidator, dealRole, playChannel, playConfidence, playDraft, playItemKind, playStepState, touchChannel } from "./lib/plays/validators";
 import type { DraftCheck, DraftReview, PointOfView } from "./lib/plays/drafts";
 import { isBuyer } from "./lib/icpGates";
 import { barredChannels } from "./lib/contactRules";
@@ -717,15 +717,15 @@ export async function buildPlane(ctx: ActionCtx, caller: PlaneCaller, streamId: 
       { fn: "pointOfView", input: [icpIds, icps] },
       { fn: "keeper", input: [{
         now, hasCompany: Boolean(companyId), windowClosesOn: play?.windowClosesOn ?? null, windowLabel: play?.windowLabel ?? null,
-        members: people.filter((p) => !alone(p.contactId)).map((p) => ({ contactId: p.contactId, name: p.name, role: p.role, thread: p.thread })),
+        members: people.filter((p) => !alone(p.contactId)).map((p) => ({ contactId: p.contactId, name: p.name, role: p.role, thread: planThread(p.thread) })),
         steps: steps.filter((s) => !stepBarred(people, s)).map((s) => ({ ...s, doneByTouch: s.doneBy !== null })),
         researchedAt: play?.research?.status === "done" ? play.research.finishedAt ?? null : null,
         hasBrief: Boolean(play?.whyNow || items.length),
       }] },
-      { fn: "stage", input: [{ probability: deal.probability, members: people }] },
+      { fn: "stage", input: [{ probability: deal.probability, members: people.map((p) => ({ ...p, thread: planThread(p.thread) })) }] },
       { fn: "prep", with: { windowDays: { call: 1, field: "windowDays" } }, input: [{
         now, company: company?.title ?? null, dealName: deal.name, windowLabel: play?.windowLabel ?? null, windowDays: null, hasWhyNow: Boolean(play?.whyNow),
-        members: people.map((p) => ({ name: p.name, role: p.role, thread: p.thread })),
+        members: people.map((p) => ({ name: p.name, role: p.role, thread: planThread(p.thread) })),
         steps: steps.map((s) => ({ channel: s.channel, dueOn: s.dueOn, state: s.state, doneByTouch: s.doneBy !== null })),
       }] },
       ...variants.map((v) => ({ fn: "fanOut" as const, input: [rowsFor(v.buyer)] as [Array<Omit<Prospect, "suggested">>] })),
@@ -1003,7 +1003,7 @@ export const saveKeeper = internalMutation({
   args: {
     orgId: v.id("organizations"), streamId: v.string(), daily: v.optional(v.boolean()),
     keeper: v.object({
-      lastTouch: v.optional(v.object({ at: v.number(), channel: playChannel })),
+      lastTouch: v.optional(v.object({ at: v.number(), channel: touchChannel })),
       health: v.union(v.literal("on_track"), v.literal("needs_attention"), v.literal("at_risk")),
       flagKeys: v.array(v.string()), notifiedKeys: v.optional(v.array(v.string())), drafted: v.number(),
       summary: v.optional(v.object({ people: v.number(), engaged: v.number(), repliesOwed: v.number(), coreFilled: v.number(), openSteps: v.number(), nextDue: v.optional(v.string()) })), notifiedAt: v.optional(v.number()), error: v.optional(v.string()),
@@ -1188,7 +1188,7 @@ export type PlayRow = {
   streamId: string; name: string; stage: string | null; amount: number | null; currency: string | null; closeDate: string | null; isClosed: boolean;
   ownerName: string | null; windowLabel: string | null; windowDays: number | null;
   ownerId: string | null; stateSummary: StateSummary | null; stateHidden: boolean;
-  lastTouch: { at: number; channel: Channel } | null;
+  lastTouch: { at: number; channel: TouchChannel } | null;
   health: Health | null; summary: NonNullable<Doc<"dealPlays">["keeper"]>["summary"] | null; urgent: number; checkedAt: number | null;
   /** The caller owns the deal: the deal page's queue walks these first (docs/deal-prep-loop.md PL3). */
   mine: boolean;

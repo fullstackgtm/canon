@@ -79,6 +79,10 @@ test("a LinkedIn message someone sent themselves counts, and is silence only whe
     received: [["read", 9, { body: linkedin({ kind: "message", direction: "out" }) }], ["said", 7, { body: linkedin({ kind: "answered" }) }]],
   });
   assert.deepEqual(by(o), { unread: "unseen", read: "silent", said: "answered:other" });
+  // Canon never reads a phone, so a text has an answer or can't be told.
+  const text = (kind: string) => ({ type: "text", key: `text:${kind}`, event: { kind, app: "sms", userId: "users:ada", body: "Hi" } });
+  const texted = await ask({ sent: [["asked", 9, { body: text("sent") }], ["told", 9, { body: text("sent") }]], received: [["told", 7, { body: text("received") }]] });
+  assert.deepEqual(by(texted), { asked: "unseen", told: "answered:other" });
 });
 
 test("mail that only passed through Canon, and answers meant for a colleague, are read for what they are", async () => {

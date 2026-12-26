@@ -22,7 +22,7 @@ import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
 import { LOG, OpenDeals } from "./buyer-replies";
-import { ANSWER_HASH } from "./write-to";
+import { ANSWER_HASH, TextThem } from "./write-to";
 import { LogActivity } from "./log-activity";
 import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
@@ -113,6 +113,7 @@ export function EnquiryRow({ row, dealId, reload, place, also, onBusy }: { row: 
       </div>
       {(row.phone || waits) && <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
         {row.phone && <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone} className="font-medium tabular-nums" /></span>}
+        {row.mayText && row.contactId && <TextThem person={{ id: row.contactId, name: person.name }} />}
         {waits && !mine.preview && !review && <>
           <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`${person.name} is answered`} onClick={() => close("answered")}><Check className="size-3" /> Answered</button>
           <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Set ${person.name}'s enquiry aside`} onClick={() => close("set_aside")}><X className="size-3" /> Set aside</button>

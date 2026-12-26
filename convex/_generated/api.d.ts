@@ -754,6 +754,7 @@ import type * as lib_tam_websiteFinder from "../lib/tam/websiteFinder.js";
 import type * as lib_tam_winnersCheck from "../lib/tam/winnersCheck.js";
 import type * as lib_teamShape from "../lib/teamShape.js";
 import type * as lib_templates from "../lib/templates.js";
+import type * as lib_textNumbers from "../lib/textNumbers.js";
 import type * as lib_timeZone from "../lib/timeZone.js";
 import type * as lib_timeline from "../lib/timeline.js";
 import type * as lib_tokenHelpers from "../lib/tokenHelpers.js";
@@ -1675,6 +1676,7 @@ declare const fullApi: ApiFromModules<{
   "lib/tam/winnersCheck": typeof lib_tam_winnersCheck;
   "lib/teamShape": typeof lib_teamShape;
   "lib/templates": typeof lib_templates;
+  "lib/textNumbers": typeof lib_textNumbers;
   "lib/timeZone": typeof lib_timeZone;
   "lib/timeline": typeof lib_timeline;
   "lib/tokenHelpers": typeof lib_tokenHelpers;

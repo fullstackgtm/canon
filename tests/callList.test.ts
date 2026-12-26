@@ -133,7 +133,7 @@ const ownCompanies: ObjectRule[] = [{ object: "account", visibility: "own", unow
 test("each deal shows the person with a number, else the company's own", async () => {
   assert.deepEqual((await home()).rows.map((r) => [r.id, r.person?.id ?? null, r.phone]), [
     ["big", null, { number: "+1 415 555 0200", of: "company" }],
-    ["small", "p29", { number: "+1 415 555 0129", of: "person" }],
+    ["small", "p29", { number: "+1 415 555 0129", of: "person", text: true }],
   ]);
 });
 

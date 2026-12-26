@@ -53,6 +53,10 @@ function countryNamed(language: string): string | undefined {
 /** The country a time zone is in, or undefined for one that names none. */
 const countryAt = (timezone: string) => (timezone.startsWith("US/") ? "US" : countryOf.get(timezone.slice(timezone.lastIndexOf("/") + 1)));
 
+/** The country a workspace is in, by its clock: null while nobody has said, or where the clock names none. */
+export const countryOfWorkspace = (org: { timezone?: string; regionSource?: { timezone: string } } | null): string | null =>
+  !org || org.regionSource?.timezone === "default" ? null : countryAt(org.timezone ?? "") ?? null;
+
 /** The currency people where a browser is most likely use: by its clock, which its owner keeps right, then its languages. USD when neither says. */
 export function currencyAt(timezone: string, languages: readonly string[] = []): string {
   const country = [countryAt(timezone), ...languages.map(countryNamed)].find((c) => c && currencyOf.has(c));

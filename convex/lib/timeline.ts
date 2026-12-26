@@ -6,7 +6,7 @@
 import type { Activity } from "./activities";
 import { messageIdOfKey } from "./conversations/intake.ts";
 import { linkedinEchoes } from "./signals/linkedinEcho.ts";
-import type { EmailEvent, LinkedinEvent, LoggedObservation } from "./signals/observations";
+import type { EmailEvent, LinkedinEvent, LoggedObservation, TextEvent } from "./signals/observations";
 
 type Value = string | number | null;
 
@@ -22,6 +22,7 @@ export type TimelineItem =
   | { kind: "signal_quote_changed"; at: number; trigger: string; quote: string; url: string; previousQuote: string }
   | { kind: "signal_ended"; at: number; trigger: string; startedAt: number }
   | { kind: "linkedin"; at: number; key: string; event: LinkedinEvent }
+  | { kind: "text"; at: number; key: string; event: TextEvent }
   | { kind: "hot_lead"; at: number; provider: string; reply: string }
   | { kind: "email"; at: number; key: string; event: EmailEvent }
   | { kind: "deal_created"; at: number; deal: CreatedDeal }
@@ -62,6 +63,9 @@ function observationEvents(log: readonly LoggedObservation[]): TimelineItem[] {
       case "linkedin":
         // A message intake read is dated when it was sent; a backfilled one was observed long after.
         out.push({ kind: "linkedin", at: body.event.kind === "message" ? entry.occurredAt ?? entry.observedAt : entry.observedAt, key: body.key, event: body.event });
+        break;
+      case "text":
+        out.push({ kind: "text", at: entry.observedAt, key: body.key, event: body.event });
         break;
       case "email":
         out.push({ kind: "email", at: entry.occurredAt ?? entry.observedAt, key: body.key, event: body.event });

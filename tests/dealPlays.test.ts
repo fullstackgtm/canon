@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { orgTree, summaryOf, threadOf as threadAt, touchDoing, touchesFromActivities, touchesFromLog, type StepLike, type Touch } from "../convex/lib/plays/model.ts";
+import { orgTree, planThread, summaryOf, threadOf as threadAt, touchDoing, touchesFromActivities, touchesFromLog, type StepLike, type Touch } from "../convex/lib/plays/model.ts";
 import { screenFindings } from "../convex/lib/plays/research.ts";
 import { cleanDraft, cleanReview, emailParagraphs, LINKEDIN_MAX, type DraftInput } from "../convex/lib/plays/drafts.ts";
 import { defaultPlays } from "../recipes/index.ts";
@@ -59,7 +59,7 @@ test("room engagement is inbound on Other for its pinned deal and never complete
 });
 
 test("the keeper puts a reply owed above coverage gaps and proposes the follow-up", () => {
-  const thread = (touches: Touch[]) => threadOf(touches, now);
+  const thread = (touches: Touch[]) => planThread(threadOf(touches, now));
   const report = plays.keeper({
     now, hasCompany: true, windowClosesOn: "2026-11-15", windowLabel: "ICM RFP", researchedAt: null, hasBrief: true,
     members: [

@@ -7,12 +7,14 @@ import { action, internalMutation, internalQuery, mutation, query, type ActionCt
 import { agentClientOf, requireUser } from "./lib";
 import { can, refusal } from "./lib/capabilities";
 import { rowsById } from "./associations";
-import { identifiersOf, leftAlone } from "./lib/contactRules";
+import { desk, identifiersOf, inFull, leftAlone } from "./lib/contactRules";
 import { splitExtension } from "./lib/dialer/telnyx";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
-import { may } from "./lib/access";
+import { hiddenFields, may } from "./lib/access";
+import { countryOfWorkspace } from "./lib/region";
+import { countryCalled, textNumber } from "./lib/textNumbers";
 import { accessFor } from "./permissions";
-import { callerClient, clientFor, requireCaller } from "./records";
+import { callerClient, clientFor, requireCaller, type ActionCaller } from "./records";
 import { finishReply, noticesFrom, saysStop } from "./lib/buyerReplies";
 import { bareMessageId } from "./lib/email/messageIds";
 import { channelOf, IDENTIFIER_KINDS, normalizeSuppression, SUPPRESSION_CHANNELS, SUPPRESSION_PURPOSES, SUPPRESSION_SOURCES, type SuppressionChannel, type SuppressionIdentifiers, type SuppressionSource } from "./lib/suppressions/domain";
@@ -80,42 +82,85 @@ export const lift = mutation({
 /** `why`: what stands in the way, such as unsubscribe or reply. A barred address or number is left out. */
 type Way = { to: string | null; may: "open" | "person" | "barred" | "none"; why?: SuppressionSource[] };
 /**
- * Whether the caller may email, call or write on LinkedIn to a person they see, asked before anyone writes or dials. A send or a call from
+ * A text or a WhatsApp message from the caller's own phone. `to`: their full number, with its country. Null with a
+ * `problem`: `country`, when nothing says which country it is in, `line` for one that rings at a desk or takes calls
+ * only, and `company` for their company's own.
+ */
+export type TextWay = Way & { problem?: "country" | "line" | "company" };
+/**
+ * Whether the caller may email, call, text or write on LinkedIn to a person they see, asked before anyone writes or dials. A send or a call from
  * Canon checks it again; one from their own mail program, phone or LinkedIn is checked nowhere else. `person`: they may decide
- * to, and an agent may not do it for them. LinkedIn is no way round a list they are on under an address or number. `none`: there is no address, number or profile they can see.
+ * to, and an agent may not do it for them. Neither LinkedIn nor a text is a way round a list they are on under an address or number: whoever
+ * asked not to be called is not texted either. `none`: there is no address, number or profile they can see.
  */
 export const mayContact = action({
-  args: { contactId: v.string() },
-  handler: async (ctx, { contactId }): Promise<{ email: Way; phone: Way; linkedin: Way }> => {
+  args: { contactId: v.string(), /** Where a person says their number is, by its two letters, when Canon can't tell. */ country: v.optional(v.string()) },
+  handler: async (ctx, { contactId, country }): Promise<{ email: Way; phone: Way; linkedin: Way; text: TextWay }> => {
     const caller = await requireCaller(ctx, { read: true });
-    const contact = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
+    // Everything on file, also what the caller's role hides: it only decides, and is never returned.
+    const [contact, onFile] = await Promise.all([callerClient(ctx, caller).getContact(caller.orgId, contactId), rowOnFile(ctx, caller.orgId, contactId)]);
     if (!contact) throw new ConvexError("Contact not found");
     const [email, phone, linkedin] = [contact.email?.trim() || null, contact.phone?.trim() || null, publicIdentifierOf(contact.linkedinUrl) ? contact.linkedinUrl!.trim() : null];
     const identifiers = [{ contactId, ...(email && { email }), ...(phone && { phone: splitExtension(phone).main }), ...(linkedin && { linkedinUrl: linkedin }) },
-      // Everything on file, also what the caller's role hides: it only decides, and is never returned.
-      ...(linkedin ? [{ contactId, ...await onFileOf(ctx, caller.orgId, contactId) }] : [])];
-    const [[byHand, allByHand], [byAgent, allByAgent]] = await Promise.all((["manual_action", "automated_outreach"] as const).map((purpose) =>
-      ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose, identifiers })));
+      ...(linkedin || phone ? [{ contactId, ...identifiersOf(onFile?.values) }] : [])];
+    const check = (purpose: "manual_action" | "automated_outreach", identifiers: SuppressionIdentifiers[]) => ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId: caller.orgId as Id<"organizations">, purpose, identifiers });
+    const both = (of: SuppressionIdentifiers[]) => Promise.all([check("manual_action", of), check("automated_outreach", of)]);
+    const [[[byHand, allByHand], [byAgent, allByAgent]], number] = await Promise.all([both(identifiers), phone ? textedAt(ctx, caller, phone, { onFile: onFile?.accountId ?? null, seen: contact.accountId ?? null }, country) : null]);
+    // A do-not-call list may hold the number in full, which the one on their record doesn't show.
+    const full = number?.to && phone && inFull(phone, number.country) ? await both([{ phone: number.to }]) : null;
+    const sources = (reasons: ReadonlyArray<{ code: string }>) => reasons.map((r) => r.code.slice("suppression.".length) as SuppressionSource);
     const way = (to: string | null, channel: "email" | "voice" | "linkedin"): Way => {
       if (!to) return { to, may: "none" };
       const reasons = byAgent![channel].reasons;
       if (!reasons.length) return { to, may: "open" };
       const barred = byHand![channel].blocked;
-      return { to: barred ? null : to, may: barred ? "barred" : "person", why: reasons.map((r) => r.code.slice("suppression.".length) as SuppressionSource) };
+      return { to: barred ? null : to, may: barred ? "barred" : "person", why: sources(reasons) };
     };
+    const elsewhere = !allByHand ? null : leftAlone(allByHand) ? "barred" : leftAlone(allByAgent!) ? "person" : null;
+    const why = elsewhere ? [...new Set(sources(Object.values(allByAgent!).flatMap((c) => c.reasons)))].filter((source) => source !== "bounce") : [];
     const profile = way(linkedin, "linkedin");
-    const elsewhere = !linkedin || profile.may === "barred" ? null : leftAlone(allByHand!) ? "barred" : leftAlone(allByAgent!) ? "person" : null;
+    const [listed, listedForAgent] = full ? [full[0][0]!, full[1][0]!] : [null, null];
+    const texts = elsewhere === "barred" || (listed && leftAlone(listed)) ? "barred" : elsewhere ?? (listedForAgent && leftAlone(listedForAgent) ? "person" : null);
+    const textWhy = texts && [...new Set([...why, ...sources(Object.values(listedForAgent ?? {}).flatMap((c) => c.reasons))])];
     return {
       email: way(email, "email"), phone: way(phone, "voice"),
-      linkedin: elsewhere ? {
-        to: elsewhere === "barred" ? null : linkedin, may: elsewhere,
-        why: [...new Set(Object.values(allByAgent!).flatMap((c) => c.reasons.map((r) => r.code.slice("suppression.".length) as SuppressionSource)))].filter((source) => source !== "bounce"),
-      } : profile,
+      linkedin: linkedin && profile.may !== "barred" && elsewhere ? { to: elsewhere === "barred" ? null : linkedin, may: elsewhere, why } : profile,
+      text: !number ? { to: null, may: "none" } : texts === "barred" ? { to: null, may: "barred", why: textWhy! } : { to: number.to, ...(number.problem && { problem: number.problem }), ...(texts ? { may: texts, why: textWhy! } : { may: "open" }) },
     };
   },
 });
 
-const valuesOf = async (ctx: ActionCtx, orgId: string, contactId: string) => (await rowsById(clientFor(ctx), orgId, "contact", [contactId])).get(contactId)?.values;
+/**
+ * The number a text to this one goes to. Its country is what the caller says, else their company's, else, where they
+ * have none on record, the workspace's. `employer`: their company as it is on file, and as the caller's role shows it.
+ */
+async function textedAt(ctx: ActionCtx, caller: ActionCaller, phone: string, employer: { onFile: string | null; seen: string | null }, told?: string): Promise<Pick<TextWay, "to" | "problem"> & { country: string | null }> {
+  const accountId = employer.onFile;
+  const orgId = caller.orgId as Id<"organizations">;
+  // The company's number also where the role hides it: it only says that this one is no person's.
+  const [seen, onFile, here] = await Promise.all([
+    accountId && employer.seen === accountId ? rowsById(callerClient(ctx, caller), orgId, "account", [accountId]) : null,
+    accountId ? rowsById(clientFor(ctx), orgId, "account", [accountId]) : null,
+    ctx.runQuery(internal.suppressions.workspaceCountry, { orgId }),
+  ]);
+  const office = onFile?.get(accountId!)?.values.phone, company = seen?.get(accountId!)?.values, country = company?.country;
+  const hides = (field: string) => !company || hiddenFields(caller.access, "account").includes(field);
+  const problem = desk(phone, typeof office === "string" ? office : "");
+  // Nor is a role told which number is the company's, where it can't see that one.
+  if (problem) return { to: null, problem: hides("phone") ? "line" : problem, country: null };
+  // One Canon can't see, or can't read, may be anywhere.
+  const said = told ?? (typeof country === "string" && country.trim() ? countryCalled(country) : accountId && hides("country") ? null : here);
+  const number = textNumber(phone, said);
+  return "to" in number ? { ...number, country: said } : { to: null, problem: number.problem, country: said };
+}
+
+export const workspaceCountry = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }): Promise<string | null> => countryOfWorkspace(await ctx.db.get(orgId)),
+});
+
+const rowOnFile = async (ctx: ActionCtx, orgId: string, contactId: string) => (await rowsById(clientFor(ctx), orgId, "contact", [contactId])).get(contactId);
+const valuesOf = async (ctx: ActionCtx, orgId: string, contactId: string) => (await rowOnFile(ctx, orgId, contactId))?.values;
 const onFileOf = async (ctx: ActionCtx, orgId: string, contactId: string): Promise<SuppressionIdentifiers> => identifiersOf(await valuesOf(ctx, orgId, contactId));
 /** Their other addresses and numbers. An email in copy to one names only the address. */
 const listOf = (value: unknown) => (Array.isArray(value) ? value : [value]).flatMap((x) => (typeof x === "string" && x.trim() ? [x.trim()] : [])).slice(0, 20);
@@ -135,7 +180,7 @@ async function workingOn(ctx: ActionCtx, contactId: string) {
 export const record = action({
   args: { contactId: v.string(), channels: v.array(channelV) },
   handler: async (ctx, { contactId, channels }): Promise<null> => {
-    if (!channels.length) throw new ConvexError("Say how they don't want to be contacted: email, calls (voice), LinkedIn, or all three.");
+    if (!channels.length) throw new ConvexError("Say how they don't want to be contacted: email, calls and texts (voice), LinkedIn, or all three.");
     const work = await workingOn(ctx, contactId);
     const values = await valuesOf(ctx, work.orgId, contactId);
     await ctx.runMutation(internal.suppressions.saveRecord, { ...work, others: { emails: listOf(values?.additionalEmails), phones: listOf(values?.additionalPhones) }, contactId, channels: [...new Set(channels)] });

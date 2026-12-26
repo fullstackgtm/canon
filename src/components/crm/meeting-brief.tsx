@@ -129,7 +129,7 @@ function Entry({ entry }: { entry: BriefEntry }) {
   const { at, label, words, others, cut, transcript, kind } = entry;
   return <li className="min-w-0 space-y-1 border-l-2 border-border pl-3">
     <p className="break-words"><EntryLink entry={entry} /><span className="text-muted-foreground"> · {on(at)}{others && ` · with ${others}`}</span></p>
-    {words ? <Words text={words} cut={cut} /> : !transcript && <p className="text-xs text-muted-foreground">{kind === "email" || kind === "linkedin" ? "Canon has no text of it that you can read." : "Nothing was written down."}</p>}
+    {words ? <Words text={words} cut={cut} /> : !transcript && <p className="text-xs text-muted-foreground">{kind === "email" || kind === "linkedin" || kind === "text" ? "Canon has no text of it that you can read." : "Nothing was written down."}</p>}
     {transcript && <MeetingCalls id={transcript} title={label} />}
   </li>;
 }

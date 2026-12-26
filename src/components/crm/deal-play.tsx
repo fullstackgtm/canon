@@ -24,7 +24,7 @@ import { signed } from "../../../convex/lib/email/compose";
 import { emailParagraphs, type DraftCheck } from "../../../convex/lib/plays/drafts";
 import { DEAL_ROLES, ROLE_LABEL, type DealRole } from "../../../convex/lib/committee";
 import {
-  CHANNEL_LABEL, CONFIDENCE, DEAL_STAGES, HEALTH_LABEL, ITEM_KINDS, ITEM_LABEL, PLAY_CHANNELS, THREAD_LABEL, orgTree, researchAgain, type OrgNode,
+  CHANNEL_LABEL, CONFIDENCE, DEAL_STAGES, HEALTH_LABEL, ITEM_KINDS, ITEM_LABEL, PLAY_CHANNELS, THREAD_LABEL, orgTree, researchAgain, touchLabel, type OrgNode,
   type Channel, type Flag, type ItemKind, type Proposal, type ThreadState,
 } from "../../../convex/lib/plays/model";
 import { recordHref } from "@/components/records/lookup-field";
@@ -1045,7 +1045,7 @@ function AccountMap({ data, busy, run, section }: PlaySection<"accountMap">) {
                     <div className={THREAD_TONE[p.thread.state]}>{THREAD_LABEL[p.thread.state]}</div>
                     {p.thread.touches > 0 && (
                       <div className="text-xs text-muted-foreground">
-                        {p.thread.touches} touch{p.thread.touches === 1 ? "" : "es"}{p.thread.lastChannel ? ` · last ${CHANNEL_LABEL[p.thread.lastChannel]}` : ""}
+                        {p.thread.touches} touch{p.thread.touches === 1 ? "" : "es"}{p.thread.lastChannel ? ` · last ${touchLabel(p.thread.lastChannel)}` : ""}
                         {` · ${formatRelativeTime(Math.max(p.thread.lastOut ?? 0, p.thread.lastIn ?? 0))}`}
                       </div>
                     )}
@@ -1096,7 +1096,7 @@ function Touches({ data, section }: { data: ControlPlane; section: SectionOf<"to
   const name = (id: string | null) => (id ? data.people.find((p) => p.contactId === id)?.name ?? "Someone" : "The deal");
   const [limit, setLimit] = useState(10);
   return (
-    <Panel collapsed={Boolean(section.collapsed)} title={`${section.title ?? "Activity"} · ${data.touches.length}`} action={<span className="text-xs text-muted-foreground">LinkedIn, email, calls and meetings with the people on this deal</span>}>
+    <Panel collapsed={Boolean(section.collapsed)} title={`${section.title ?? "Activity"} · ${data.touches.length}`} action={<span className="text-xs text-muted-foreground">LinkedIn, email, texts, calls and meetings with the people on this deal</span>}>
       {data.touches.length === 0 ? <p className="text-sm text-muted-foreground">No touches yet.</p> : (
         <ul className="space-y-1.5 text-sm">
           {data.touches.slice(0, limit).map((t, i) => (

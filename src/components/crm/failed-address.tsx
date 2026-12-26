@@ -7,7 +7,7 @@ import { api } from "../../../convex/_generated/api";
 import type { FailedAddress } from "../../../convex/failedEmails";
 import { useCapability } from "@/components/integration-gate";
 import { PhoneLink } from "@/components/records/fields";
-import { RecordLink } from "@/components/records/record-context";
+import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { getErrorMessage } from "@/lib/utils";
@@ -80,14 +80,16 @@ export function OtherWays({ missed, ...fix }: Fix & { missed: boolean }) {
 
 const field = "min-w-0 flex-1 border border-input bg-background px-2 py-1.5 text-sm";
 
-/** Put an address someone knows on the person. */
-export function useSaveAddress(contactId: string, onSaved: () => unknown) {
+/** Put an address someone knows on the person, or their number with its country. */
+export function useSaveAddress(contactId: string, onSaved: () => unknown, field: "email" | "phone" = "email") {
   const { busy, run, session } = useViewerTask();
   const say = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
-  const save = (email: string) => void run(async (client) => {
-    const out = await client.action(api.objects.writeScoped, { object: "contact", id: contactId, values: { email: email.trim() }, idempotencyKey: crypto.randomUUID() });
+  const save = (value: string) => void run(async (client) => {
+    const out = await client.action(api.objects.writeScoped, { object: "contact", id: contactId, values: { [field]: value.trim() }, idempotencyKey: crypto.randomUUID() });
     if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; "));
-    if (out.status !== "applied" && out.status !== "unchanged") throw new Error("Someone else changed this person. Reload to see their current address.");
+    if (out.status !== "applied" && out.status !== "unchanged") throw new Error("Someone else changed this person. Reload to see their current details.");
+    // The open page follows a person nobody had worked on from this save on.
+    if (out.status === "applied" && "shard" in out) announceRecordsSaved(session, [{ shard: out.shard, seq: out.seq }], undefined, [{ object: "contact", id: contactId, key: crypto.randomUUID(), values: { [field]: value.trim() }, version: out.version, stream: out.streamId }]);
     await client.step(async () => onSaved());
   }, () => undefined, say);
   return { busy, run, session, say, save };

@@ -46,6 +46,16 @@ export const linkedinEventValidator = v.union(
   v.object({ kind: v.literal("answered"), userId: v.id("users"), via: v.optional(agentVia) }),
 );
 
+/**
+ * A text or a WhatsApp message on the member's own phone, as they say (convex/unanswered.ts): Canon saw neither. `received`:
+ * what the person wrote, first or in answer, in as many words as the member noted. It never holds the number.
+ */
+export const textAppValidator = v.union(v.literal("sms"), v.literal("whatsapp"));
+export const textEventValidator = v.union(
+  v.object({ kind: v.literal("sent"), app: textAppValidator, userId: v.id("users"), via: v.optional(agentVia), body: v.string() }),
+  v.object({ kind: v.literal("received"), app: textAppValidator, userId: v.id("users"), via: v.optional(agentVia), body: v.string() }),
+);
+
 /** A reply's class (lib/email/replies.ts ReplyClass). */
 export const replyClassValidator = v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"));
 /** A colleague a reply leads to (lib/email/colleagues.ts Colleague). */
@@ -99,6 +109,7 @@ export const observationBodyValidator = v.union(
   v.object({ type: v.literal("signal_seen"), key: v.string(), signal: signalValidator }),
   v.object({ type: v.literal("signal_gone"), key: v.string() }),
   v.object({ type: v.literal("linkedin"), key: v.string(), event: linkedinEventValidator }),
+  v.object({ type: v.literal("text"), key: v.string(), event: textEventValidator }),
   // A contact who replied to cold outreach with real interest (convex/lib/outbound/hotLeads.ts). `reply` is verbatim.
   v.object({ type: v.literal("hot_lead"), key: v.string(), provider: v.literal("explee"), campaignId: v.number(), personId: v.string(), reply: v.string() }),
   // A reply to a user's own Gmail that reads as interested (convex/emailAccounts.ts logReceived). `reply` is verbatim.
@@ -117,6 +128,7 @@ export type Bucket = Signal["bucket"];
 export const JOB_BUCKETS: readonly Bucket[] = ["job"];
 export const WEBSITE_BUCKETS: readonly Bucket[] = ["site", "blog", "social"];
 export type LinkedinEvent = Infer<typeof linkedinEventValidator>;
+export type TextEvent = Infer<typeof textEventValidator>;
 export type EmailEvent = Infer<typeof emailEventValidator>;
 export type Observation = Infer<typeof observationBodyValidator>;
 

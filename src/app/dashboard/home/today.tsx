@@ -241,8 +241,8 @@ function Nothing({ list, customers, setup, pages, companies }: { list: Calls | n
   const icp = useOptionalQuery(api.addRecords.context)?.icps.find((i) => i.active);
   const buyers = list?.startFrom === "companies" && (search.mayRun || (!search.on && search.mayAdd));
   const step = list?.writeTo ? {
-    words: `Start with ${list.writeTo.name}, whom nobody here has written to yet${list.writeTo.by === "linkedin" ? ". Their LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ""}.`,
-    href: recordHref("contact", list.writeTo.id) + WRITE_HASH[list.writeTo.by], label: `Write to ${list.writeTo.name}${list.writeTo.by === "linkedin" ? " on LinkedIn" : ""}`,
+    words: `Start with ${list.writeTo.name}, whom nobody here has written to yet${list.writeTo.by === "linkedin" ? ". Their LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : list.writeTo.by === "text" ? ". Their number is on record: text them from your own phone, and Canon follows up with you" : ""}.`,
+    href: recordHref("contact", list.writeTo.id) + WRITE_HASH[list.writeTo.by], label: `${list.writeTo.by === "text" ? "Text" : "Write to"} ${list.writeTo.name}${list.writeTo.by === "linkedin" ? " on LinkedIn" : ""}`,
   } : customers ? {
     words: `Your ${companies} are customers already. ${icp ? "Look for more like the ones who buy from you." : "Say which are like the ones who buy from you, to look for more of them."} Give one a renewal date on its page, and it comes back here a month before.`,
     href: icp && search.mayRun ? buyerSearchHref(icp.key) : "/dashboard/icps", label: "Find more like them",

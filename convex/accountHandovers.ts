@@ -101,7 +101,7 @@ export const moved = internalMutation({
 export type StartAccount = {
   id: string; name: string; domain: string;
   /** Who to start with there: someone with a number that may be called, else someone who may be emailed, else someone with a LinkedIn profile, else anyone. */
-  person: { id: string; name: string; title: string | null; phone: string | null; canEmail: boolean; /** They have a LinkedIn profile the caller can write to themselves. */ canLinkedin: boolean; /** The caller is an agent and only its person may. */ personMayCall?: true; personMayEmail?: true } | null;
+  person: { id: string; name: string; title: string | null; phone: string | null; canEmail: boolean; /** They have a LinkedIn profile the caller can write to themselves. */ canLinkedin: boolean; /** Their number may be texted. */ mayText?: true; /** The caller is an agent and only its person may. */ personMayCall?: true; personMayEmail?: true } | null;
   /** When the next meeting planned with that person starts. */
   meetingAt: number | null;
 };
@@ -154,19 +154,20 @@ export const toStart = action({
         const rules = await contactRules(ctx, orgId, k, held.map((p) => p[k]!), held.map((p) => p.id));
         return new Map(held.flatMap((p, j) => (rules[j] === "barred" ? [] : [[p.id, rules[j]!] as const])));
       };
-      /** Those with a profile, on no do-not-contact list under anything of theirs. */
+      /** Those with a profile or a number to text, on no do-not-contact list under anything of theirs. */
       const writable = async () => {
-        const held = people[i]!.filter((p) => publicIdentifierOf(p.linkedinUrl)).slice(0, 50);
-        const ways = await waysToWrite(ctx, orgId, held.map((p) => ({ id: p.id, values: { linkedinUrl: p.linkedinUrl } })), false);
-        return new Set(held.flatMap((p, j) => (ways[j] ? [p.id] : [])));
+        const held = people[i]!.filter((p) => p.phone || publicIdentifierOf(p.linkedinUrl)).slice(0, 50);
+        const ways = await waysToWrite(ctx, orgId, held.map((p) => ({ id: p.id, values: { linkedinUrl: p.linkedinUrl, phone: p.phone } })), false);
+        return { linkedin: new Set(held.flatMap((p, j) => (ways[j]!.write === "linkedin" ? [p.id] : []))), text: new Set(held.flatMap((p, j) => (ways[j]!.text ? [p.id] : []))) };
       };
-      const [callable, mailable, onLinkedin] = await Promise.all([usable("phone"), usable("email"), writable()]);
+      const [callable, mailable, { linkedin: onLinkedin, text: textable }] = await Promise.all([usable("phone"), usable("email"), writable()]);
       const reachable = people[i]!.find((p) => callable.has(p.id)) ?? people[i]!.find((p) => mailable.has(p.id)) ?? people[i]!.find((p) => onLinkedin.has(p.id)) ?? null;
       const others = reachable ? [] : people[i]!.slice(0, 50);
       const alone = await toLeaveAlone(ctx, orgId, others.map((p) => p.id));
       const person = reachable ?? others.find((p) => !alone.has(p.id));
       return { ...base, person: person ? {
         id: person.id, name: person.fullName, title: person.title ?? null, phone: callable.get(person.id) === "open" ? person.phone! : null, canEmail: mailable.get(person.id) === "open", canLinkedin: onLinkedin.has(person.id),
+        ...(callable.get(person.id) === "open" && textable.has(person.id) && { mayText: true as const }),
         ...(callable.get(person.id) === "person" && { personMayCall: true as const }), ...(mailable.get(person.id) === "person" && { personMayEmail: true as const }),
       } : null };
     }));

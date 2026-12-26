@@ -7,7 +7,7 @@ import { useQuery } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
 import type { AccountsToStart, StartAccount } from "../../../../convex/accountHandovers";
 import { LOG } from "@/components/crm/buyer-replies";
-import { ANSWER_HASH, LINKEDIN_HASH } from "@/components/crm/write-to";
+import { ANSWER_HASH, LINKEDIN_HASH, TextThem } from "@/components/crm/write-to";
 import { LogActivity } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
 import { saveProblem } from "@/components/records/board-move";
@@ -88,6 +88,7 @@ export function AccountRow({ row, place, reload, also, onBusy }: { row: StartAcc
         {person?.phone && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <Phone aria-hidden className="size-3.5" /><PhoneLink number={person.phone} className="font-medium tabular-nums" />
         </span>}
+        {person?.mayText && <TextThem person={person} />}
         {person?.canEmail && <Link className="view-action" href={recordHref("contact", person.id) + ANSWER_HASH} aria-label={`Email ${person.name}`}><Mail className="size-3" /> Email</Link>}
         {person?.canLinkedin && !person.canEmail && !person.phone && <Link className="view-action" href={recordHref("contact", person.id) + LINKEDIN_HASH} aria-label={`Write to ${person.name} on LinkedIn`}>Write on LinkedIn</Link>}
         {setsStatus && <button type="button" className="view-action" disabled={busy} aria-label={`Mark working: ${row.name}`} onClick={() => void working()}><Check className="size-3" /> Mark working</button>}

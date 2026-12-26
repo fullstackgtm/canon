@@ -18,7 +18,7 @@ import type { HomeMeeting } from "../../../../convex/meetings";
 import type { Renewal } from "../../../../convex/renewals";
 import type { HomeUnanswered } from "../../../../convex/unanswered";
 import { IntegrationGate } from "@/components/integration-gate";
-import { askToWrite, WRITE_HASH } from "@/components/crm/write-to";
+import { askToWrite, TextThem, WRITE_HASH } from "@/components/crm/write-to";
 import { LOG, ReplyRow } from "@/components/crm/buyer-replies";
 import { EnquiryRow } from "@/components/crm/enquiries";
 import { LogActivity } from "@/components/crm/log-activity";
@@ -71,8 +71,8 @@ export function TodayRow({ item, place, day, onBusy }: { item: Item; place: numb
     case "no_reply": return <UnansweredRow row={item.row} place={place} also={also} onBusy={onBusy} />;
     case "account": return <AccountRow row={item.row} place={place} also={also} reload={day.reload.accounts} onBusy={onBusy} />;
     case "meeting": case "meeting_over": {
-      const { person, phone, write } = item.row, [call] = item.calls;
-      return <Row place={place} aside={person ? <Reach day={day} phone={phone ? { number: phone, of: "person" } : null} write={write} person={person} /> : call?.person && <Reach day={day} phone={call.phone} write={call.write} person={call.person} />}>
+      const { person, phone, mayText, write } = item.row, [call] = item.calls;
+      return <Row place={place} aside={person ? <Reach day={day} phone={phone ? { number: phone, of: "person", ...(mayText && { text: mayText }) } : null} write={write} person={person} /> : call?.person && <Reach day={day} phone={call.phone} write={call.write} person={call.person} />}>
         {!person && call?.person && <Who person={call.person} company={call.company} />}
         <MeetingBody meeting={item.row} say={day.say} onBusy={onBusy} />
         {also}
@@ -104,8 +104,9 @@ function Reach({ phone, write, person, doNotCall, day }: { day: Day; phone: Call
         <Phone aria-hidden className="size-3.5" /><PhoneLink number={phone.number} className="font-medium tabular-nums" />
         {phone.of === "company" && <span className="text-xs text-muted-foreground">company number</span>}
       </span>
-    ) : day.seesPhones && <span className="text-xs text-muted-foreground">{doNotCall ? "On your do-not-call list" : "No phone number"}</span>}
-    {write && person && <Link className="view-action" href={recordHref("contact", person.id) + WRITE_HASH[write]} onClick={lost ? askToWrite({ contactId: person.id, lost }) : undefined} aria-label={`Write to ${person.name}${write === "linkedin" ? " on LinkedIn" : ""}`}>{write === "linkedin" ? "Write on LinkedIn" : "Email"}</Link>}
+    ) : day.seesPhones && write !== "text" && <span className="text-xs text-muted-foreground">{doNotCall ? "On your do-not-call list" : "No phone number"}</span>}
+    {person && (phone?.text || write === "text") && <TextThem person={person} lost={lost || undefined} />}
+    {write && write !== "text" && person && <Link className="view-action" href={recordHref("contact", person.id) + WRITE_HASH[write]} onClick={lost ? askToWrite({ contactId: person.id, lost }) : undefined} aria-label={`Write to ${person.name}${write === "linkedin" ? " on LinkedIn" : ""}`}>{write === "linkedin" ? "Write on LinkedIn" : "Email"}</Link>}
   </>;
 }
 
@@ -137,7 +138,7 @@ function Due({ task, day: { today, finish } }: { task: FollowUp; day: Day }) {
   );
 }
 
-const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn" };
+const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", email: "email", linkedin: "LinkedIn", text: "text" };
 
 /** The deal a call is about and where it stands. */
 function Facts({ row, day: { today, stageOf }, settled }: { row: Call; day: Day; /** Another line says its close date passed. */ settled: boolean }) {

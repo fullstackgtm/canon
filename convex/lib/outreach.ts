@@ -3,6 +3,7 @@
  * called in a period, and which kinds of people or first emails got answers. It counts people, never messages, and
  * what came of an email is Home's own rule (lib/email/silence.ts). Pure: no database access, no Node-only imports.
  */
+import type { WriteBy } from "./contactRules.ts";
 import type { Unread } from "./connectionStops.ts";
 import { couldAnswer } from "./mailGap.ts";
 import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Logged } from "./email/silence.ts";
@@ -26,7 +27,7 @@ export type Status = (typeof STATUSES)[number];
 /** What an answer came to. `yes`: interested, or a meeting. `other`: they answered, and Canon can't tell what they said. */
 export const ANSWERS = ["yes", "not_now", "no", "other"] as const;
 export type Answer = (typeof ANSWERS)[number];
-/** Why an answer could be missing: sent from the member's own mail program or on LinkedIn themselves, a mailbox Canon could not read, a call or a past meeting with no outcome. */
+/** Why an answer could be missing: sent from the member's own mail program, phone or on LinkedIn themselves, a mailbox Canon could not read, a call or a past meeting with no outcome. */
 export type Unseen = "own" | "gap" | "call";
 
 export type Outcome = {
@@ -34,7 +35,7 @@ export type Outcome = {
   /** The first and the latest time they were written to or called in the period. */
   first: number; last: number;
   /** How, the latest time. */
-  channel: "email" | "linkedin" | "call";
+  channel: WriteBy | "call";
   /** The first email's subject; null when none was sent. */
   subject: string | null;
   /** The mail Canon has not read, for one that is `unseen` for that. */
@@ -60,6 +61,7 @@ const isAnswerLine = ({ body }: Line) => !(body.type === "linkedin" && body.even
 const went = (line: Line, way: "in" | "out") => touchesFromLog(null, [{ observedAt: line.at, body: line.body }]).some((t) => t.direction === way);
 /** A bounce or an out-of-office is about the address or the person, whoever wrote. */
 const isNotice = ({ body }: Line) => body.type === "email" && body.event.kind === "received" && (body.event.reply ?? "reply") !== "reply";
+const wayOf = ({ body }: Line): WriteBy => (body.type === "linkedin" || body.type === "text" ? body.type : "email");
 export const crmOf = (provider: string, address: string) => `${provider}:${address}`;
 export const addressesIn = (text: string) => text.toLowerCase().match(/[^\s<>,;"]+@[^\s<>,;"]+/g) ?? [];
 
@@ -67,6 +69,8 @@ function unseenBy(line: Line, log: readonly Line[], { mail, crmReplies }: Rules)
   const own = { why: "own" as const, gap: null };
   // What a member did on LinkedIn themselves is seen only when Canon reads their messages with this person.
   if (line.body.type === "linkedin" && line.body.event.kind === "sent") return log.some((l) => l.by === line.by && l.body.type === "linkedin" && l.body.event.kind === "message") ? null : own;
+  // Nor does Canon see the member's own phone.
+  if (line.body.type === "text") return own;
   if (line.body.type !== "email") return null;
   const { event } = line.body;
   const from = event.from.toLowerCase(), box = mail.get(line.by ?? "");
@@ -99,7 +103,7 @@ export function outcomeOf(person: { log: readonly Line[]; calls: readonly Call[]
   const meeting = (...states: Meeting["state"][]) => person.meetings.some((m) => m.at >= first && states.includes(m.state));
   const met = meeting("settled");
   const spoke = person.calls.some((c) => c.at >= first && (c.outcome === "connected" || (c.inbound && !c.outcome)));
-  const channel = called.some((c) => c.at === last) ? "call" as const : written.at(-1)!.body.type === "linkedin" ? "linkedin" as const : "email" as const;
+  const channel = called.some((c) => c.at === last) ? "call" as const : wayOf(written.at(-1)!);
   const out = { first, last, channel, subject: event ? event.subject : null, refused, answer: null, unseen: null, gap: null, backOn: null };
   if (answered || spoke || met) {
     const answer: Answer = said === "not_interested" || said === "unsubscribe" ? "no" : met || said === "interested" ? "yes" : said === "not_now" ? "not_now" : "other";
