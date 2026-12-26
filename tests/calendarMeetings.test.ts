@@ -250,14 +250,15 @@ test("a link still being read does not come back once the member disconnected or
   const M = loadConvex(["calendarFeeds.ts"], { "lib.ts": (real) => ({ ...real, requireUser: async () => ({ _id: "users:ada", orgId: "organizations:o" }) }) });
   const ctx = { db, scheduler: { runAfter: async () => null } };
   const store = (link: string, replaces: string | null) => M["calendarFeeds.ts"].store.handler(ctx, { orgId: "organizations:o", userId: "users:ada", link, provider: "google", icalUids: [], replaces });
-  const { calendarId, readId } = await store("one", null);
-  const second = await store("two", "one");
+  const saving = () => db.rows("calendarFeeds")[0]!.savedId as string;
+  const { calendarId, readId } = await store("one", null), one = saving();
+  const second = await store("two", one), two = saving();
   // The same calendar under a new link: what the first one read can no longer be written.
   assert.deepEqual([second.calendarId, db.rows("calendarFeeds")[0]!.readId], [calendarId, second.readId]);
   assert.notEqual(second.readId, readId);
-  await assert.rejects(store("slow", "one"), /while Canon read this link/);
+  await assert.rejects(store("slow", one), /while Canon read this one/);
   await M["calendarFeeds.ts"].disconnect.handler(ctx, {});
-  await assert.rejects(store("slow", "two"), /while Canon read this link/);
+  await assert.rejects(store("slow", two), /while Canon read this one/);
   assert.equal(db.rows("calendarFeeds").length, 0);
 });
 

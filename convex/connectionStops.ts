@@ -10,7 +10,8 @@ import { getCurrentUser, requireUser } from "./lib";
 import { CONNECTION_SOURCE } from "./lib/approvalNotice";
 import { can } from "./lib/capabilities";
 import { ownStops, QUIET_MS, stopOf, stopped } from "./lib/connectionStops";
-import { fixFor, isOwnMailbox } from "./lib/email/ownMailbox";
+import { calendarFix, signedInStopText } from "./lib/calendar/problems";
+import { fixFor, isOwnMailbox, type AdminFix } from "./lib/email/ownMailbox";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { NOTIFY_MAX, noticeRecipient, writeNotice } from "./lib/notifications";
 import { zoneOf } from "./lib/timeZone";
@@ -25,11 +26,15 @@ export async function integrationManagers(ctx: QueryCtx, orgId: Id<"organization
   return (await workspaceMembers(ctx, orgId)).filter((u) => can({ ...u, capabilities: own.get(u.role) }, "integrations.manage"));
 }
 
-/** What a stopped mailbox of a person's own says is wrong, where it is linked directly; the hosted sign-in has one answer for all. */
-async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null; account: Doc<"emailAccounts"> } | null> {
+/** What is wrong with a stopped mailbox linked directly, or a calendar signed in to, and what linking again can't mend. Null for the others: the hosted sign-in and a calendar's link have one answer for all. */
+async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null; adminFix?: AdminFix } | null> {
+  if (row.kind === "calendar") {
+    const feedId = ctx.db.normalizeId("calendarFeeds", row.ref), feed = feedId && await ctx.db.get(feedId);
+    return feed && feed.refresh !== undefined && feed.provider !== "other" ? { reason: signedInStopText(feed.problem, feed.provider), adminFix: calendarFix(feed.problem) } : null;
+  }
   const id = row.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", row.ref) : null;
   const account = id && await ctx.db.get(id);
-  return account && isOwnMailbox(account.unipileAccountId) ? { reason: account.statusReason ?? null, account } : null;
+  return account && isOwnMailbox(account.unipileAccountId) ? { reason: account.statusReason ?? null, adminFix: account.adminFix } : null;
 }
 
 const mailName = (row: Stop) => ({ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" })[row.provider ?? "google"];
@@ -40,6 +45,7 @@ function words(row: Stop, day: string, reason?: string | null): { subject: strin
   if (row.kind === "mailbox") return row.passing
     ? { subject: `${mailName(row)} stopped`, message: `Canon has not read ${row.address} since ${day}, and it has not come back by itself. Replies that arrived since then are not here. Sign in again.` }
     : { subject: `${mailName(row)} needs you to sign in again`, message: `Canon has not read ${row.address} since ${day}. Replies that arrived since then are not here, and it can't send from it.` };
+  if (row.kind === "calendar" && reason) return { subject: "Your calendar stopped", message: `${reason} Canon has not read it since ${day}. Meetings booked, moved or canceled since then are not right here.` };
   if (row.kind === "calendar") return { subject: "Your calendar link stopped working", message: `Canon has not read your calendar since ${day}. Meetings booked, moved or canceled since then are not right here. Paste a new link.` };
   if (row.kind === "chatgpt") return { subject: "ChatGPT needs you to sign in again", message: `Your ChatGPT plan stopped on ${day}. Until you sign in again Canon can't draft, research or read your conversations for you.` };
   const name = row.kind === "hubspot" ? "HubSpot" : "Salesforce";
@@ -94,11 +100,11 @@ export const open = query({
     // An admin previewing a member sees what that member would.
     const manages = managers.some((u) => u.id === userId);
     const fixers = manages ? [] : managers.slice(0, PEOPLE_NAMED).map((u) => u.name || u.email);
-    // Linked directly, so it is linked again on its page (convex/ownMailbox.ts), which says why it stopped too.
+    // Linked or signed in to directly, so it is mended on its page (convex/ownMailbox.ts, calendarFeeds.ts), which says why it stopped too.
     const direct = new Map(await Promise.all(own.map(async (r) => [r.ref, await ownReason(ctx, r)] as const)));
     return rows.flatMap((r) => {
-      const mailbox = direct.get(r.ref);
-      const said = { ownMailbox: Boolean(mailbox), fix: mailbox ? fixFor(mailbox.account, can(user, "integrations.manage")) : null, reason: mailbox?.reason ?? null, id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
+      const own = direct.get(r.ref);
+      const said = { ownMailbox: r.kind === "mailbox" && Boolean(own), fix: own ? fixFor(own, can(user, "integrations.manage")) : null, reason: own?.reason ?? null, id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
       return [
         ...(r.endedAt === undefined ? [{ ...said, shown: r.shownAt !== undefined, missed: null }] : []),
         ...(r.lost ?? []).filter((days) => !days.seen).map(({ from, to }) => ({ ...said, shown: true, missed: { from, to } })),

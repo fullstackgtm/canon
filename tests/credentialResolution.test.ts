@@ -60,6 +60,7 @@ const CREDENTIAL_TABLES: Record<string, string> = {
   connectorLinks: "a connector webhook's signing secret; a member's link feeds only while they are active (lib/connectors/grants.ts)",
   oauthStates: "a one-time state of the signed-in member who started a CRM connection (hubspotActions, salesforceActions)",
   signalBoards: "a public job board's id, not a credential",
+  calendarFeeds: "opens a member's own calendar to Canon, by its private link or their sign-in; it signs nobody in to Canon",
   mailboxCredentials: "signs Canon in to a member's own mailbox; it signs nobody in to Canon",
 };
 

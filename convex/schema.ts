@@ -1754,7 +1754,8 @@ export default defineSchema({
     cliAuthRequestId: v.optional(v.id("cliAuthRequests")),
     cliAuthDeviceCodeHash: v.optional(v.string()),
     // Signing in to a mailbox (convex/mailboxSignIn.ts): the page it began on, and the address when one is linked again.
-    mailbox: v.optional(v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()) })),
+    // `calendar`: it is for the person's calendar instead.
+    mailbox: v.optional(v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()), calendar: v.optional(v.boolean()) })),
     createdAt: v.number(),
     expiresAt: v.optional(v.number()),
   })
@@ -3047,7 +3048,7 @@ export default defineSchema({
     startAt: v.number(),
     /** The Canon people on it, for matching a Granola note. */
     contactIds: v.array(v.string()),
-    /** The private link that showed it last: only what it showed can be gone from it. */
+    /** The connected calendar that showed it last: only what it showed can be gone from it. */
     calendarId: v.optional(v.id("calendarFeeds")),
     /** The calendar called it off, or no longer has it. */
     canceled: v.optional(v.boolean()),
@@ -3127,17 +3128,23 @@ export default defineSchema({
     asked: v.optional(v.object({ name: v.string(), email: v.string(), company: v.string() })),
   }).index("by_userId_and_startAt", ["userId", "startAt"]).index("by_nonce", ["nonce"]).index("by_meetingId", ["meetingId"]),
 
-  // A member's calendar, read from the private link it gives them (convex/calendarFeeds.ts). The link is a password
-  // to the whole calendar: sealed, never returned, and gone with the row.
+  // A member's calendar (convex/calendarFeeds.ts), read from the private link it gives them, or on their own install
+  // from Google or Microsoft, where they signed in to it. The link is a password to the whole calendar, and so is
+  // `refresh`: sealed, never returned, and gone with the row. A row has one of the two.
   calendarFeeds: defineTable({
     orgId: v.id("organizations"),
     userId: v.id("users"),
-    link: sealedV,
+    link: v.optional(sealedV),
+    /** The way back in to a calendar signed in to, and the token in use: good only while the workspace's app is the one it was given to. */
+    refresh: v.optional(sealedV),
+    access: v.optional(v.object({ token: sealedV, until: v.number(), clientId: v.string() })),
+    /** Its latest connecting: what began before it changes nothing here. */
+    savedId: v.optional(v.string()),
     provider: v.union(v.literal("google"), v.literal("microsoft"), v.literal("other")),
-    /** Whose calendar it is, where the link says so (Google's does). */
+    /** Whose calendar it is, where that is known (a link of Google's says so, and a sign-in). */
     address: v.optional(v.string()),
     connectedAt: v.number(),
-    /** The read that began last, or the link's own saving: no other may write. */
+    /** The read that began last, or the calendar's own saving: no other may write. */
     readId: v.string(),
     nextReadAt: v.number(),
     /** When the last read that went well began. */
@@ -3155,6 +3162,7 @@ export default defineSchema({
     problem: v.optional(v.string()),
   })
     .index("by_userId_and_orgId", ["userId", "orgId"])
+    .index("by_orgId", ["orgId"])
     .index("by_nextReadAt", ["nextReadAt"]),
 
   // Who a calendar meeting is with, where its calendar names no guests: said once for all of a series. No `person`:

@@ -6,7 +6,7 @@
  * outside the team who is in Canon is never stored; the unknown people with business domains on a logged one are
  * suggested (lib/calls/suggestions.ts planSuggestions), and nothing is created from them.
  *
- * The transport is the private link a member's calendar gives them (convex/calendarFeedActions.ts); on a local stack
+ * The transports are the private link a member's calendar gives them, and Google or Microsoft where they signed in to it (convex/calendarFeedActions.ts); on a local stack
  * devSeed.seedCalendarEvents feeds fixture events through `ingest` too.
  */
 import { v } from "convex/values";
@@ -25,7 +25,7 @@ import { isOurSide, planSuggestions, teamOf } from "./lib/calls/suggestions";
 import { decideEvent, MERGE_WINDOW_MS, meetingValuesOf, type CalendarAttendee, type CalendarEvent, type EventDecision } from "./lib/calendar/events";
 import { calendarReadV, openRead, type CalendarReadRef } from "./lib/calendar/feeds";
 import { calendarStart } from "./lib/calendar/follow";
-import { calendarMeetingFor, recordedMeetingFor } from "./lib/calendar/links";
+import { calendarMeetingFor, leftBehind, recordedMeetingFor } from "./lib/calendar/links";
 import { isPlannedUid } from "./lib/calendar/uid";
 import { LIST_LIMIT_MAX } from "./lib/objects/listSpec";
 import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains";
@@ -52,7 +52,7 @@ export const calendarEventV = v.object({
 /** What the calendar now says of one meeting Canon knows from it; `event` null: it is not in the calendar any more. */
 async function followLink(
   ctx: MutationCtx, user: NonNullable<Awaited<ReturnType<typeof memberInOrg>>>, link: Doc<"calendarEventLinks">, event: CalendarEvent | null,
-  /** The private link's read, and when the one before it began. */
+  /** The calendar's read, and when the one before it began. */
   read: { calendarId: Id<"calendarFeeds">; lastReadAt?: number } | null,
 ): Promise<"updated" | "skipped" | "new"> {
   const now = Date.now();
@@ -140,13 +140,19 @@ export const logEvent = internalMutation({
     const feed = args.calendarRead ? await openRead(ctx, args.calendarRead) : null;
     if (!user || (args.calendarRead && !feed)) return { status: "skipped", meetingStreamId: null };
     const { event } = args;
-    const link = await ctx.db.query("calendarEventLinks")
+    const named = await ctx.db.query("calendarEventLinks")
       .withIndex("by_orgId_ownerUserId_icalUid_instanceStart", (q) => {
         const uid = q.eq("orgId", args.orgId).eq("ownerUserId", user._id).eq("icalUid", event.icalUid);
         // A meeting planned in Canon is one event, wherever the calendar moved it before Canon first read it.
         return isPlannedUid(event.icalUid) ? uid : uid.eq("instanceStart", event.instanceStart);
       })
       .first();
+    const held = async (l: Doc<"calendarEventLinks">) => (await view(ctx, args.orgId, l.meetingStreamId as Id<"canonEntities">, HELD_FACTS_MAX, new Map()))?.values;
+    const same = async (l: Doc<"calendarEventLinks">) => {
+      const values = await held(l);
+      return values !== undefined && values.title === meetingValuesOf(event).title && (l.contactIds.some((id) => args.contactIds.includes(id)) || args.companies.some((c) => c.id === values.accountId));
+    };
+    const link = named ?? (feed && !event.cancelled ? await leftBehind(ctx, args.orgId, user._id, event.startAt, same) : null);
     if (link) {
       const status = await followLink(ctx, user, link, event, feed && { calendarId: feed._id, lastReadAt: feed.lastReadAt });
       if (status !== "new") return { status, meetingStreamId: link.meetingStreamId };

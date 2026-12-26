@@ -1,7 +1,8 @@
 /**
  * Signing in with Google or Microsoft to a mailbox on a self-hosted install (docs/gmail-sending.md, "Signing in with
  * Google or Microsoft"): the app the workspace registered there, and who is signing in to which mailbox. The requests are
- * in convex/mailboxSignInActions.ts; the linked mailbox itself is convex/ownMailbox.ts, like any other of theirs.
+ * in convex/mailboxSignInActions.ts; the linked mailbox itself is convex/ownMailbox.ts, like any other of theirs. A
+ * member's calendar is signed in to with the same app, by itself; it is kept in convex/calendarFeeds.ts.
  */
 import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -10,27 +11,17 @@ import { integrationManagers } from "./connectionStops";
 import { agentClientOf, getCurrentUser, requireCap } from "./lib";
 import { can } from "./lib/capabilities";
 import { signedInWith, type SignInProvider } from "./lib/email/ownMailbox";
-import { returnAddress, type MailApp } from "./lib/email/signIn";
+import { returnAddress } from "./lib/email/signIn";
+import { appOf, providerV, storedApp, tableOf } from "./lib/email/signInApp";
 import { integrationEnabled } from "./lib/integrationsAvailable";
-import { sealedV, type Sealed } from "./lib/sealed";
+import { sealedV } from "./lib/sealed";
 import { siteUrl } from "./lib/siteUrl";
 
-export const providerV = v.union(v.literal("google"), v.literal("microsoft"));
 /** A sign-in's name among the other providers' in `oauthStates`. */
 const stateOf = (provider: SignInProvider) => `${provider}-mail`;
 /** How long a sign-in may take. */
 const SIGN_IN_MS = 15 * 60_000;
 const PEOPLE_NAMED = 3;
-
-const tableOf = (provider: SignInProvider) => (provider === "google" ? "googleMailApps" as const : "microsoftApps" as const);
-const appOf = (ctx: QueryCtx, orgId: Id<"organizations">, provider: SignInProvider) => ctx.db.query(tableOf(provider)).withIndex("by_orgId", (q) => q.eq("orgId", orgId)).unique();
-
-export type StoredApp = MailApp & { clientSecret: Sealed };
-/** The workspace's app at a provider, with its secret still encrypted: for what signs in, never for a browser. */
-export async function storedApp(ctx: QueryCtx, orgId: Id<"organizations">, provider: SignInProvider): Promise<StoredApp | null> {
-  const row = await appOf(ctx, orgId, provider);
-  return row && { clientId: row.clientId, clientSecret: row.clientSecret, ...("tenantId" in row ? { tenantId: row.tenantId, personal: row.personal } : {}) };
-}
 
 /** Whether members can sign in with this provider here, and what whoever sets that up needs. Never the secret. */
 export const setup = query({
@@ -65,14 +56,17 @@ export const editor = internalQuery({
   },
 });
 
-/** Read the workspace's stopped mailboxes at a provider at once, or `all` of them, whose tokens from the app before no longer count (ownMailbox.connection). */
+/** Read the workspace's stopped mailboxes and calendars at a provider at once, or `all` of them, whose tokens from the app before no longer count (ownMailbox.connection). */
 async function readNow(ctx: MutationCtx, orgId: Id<"organizations">, provider: SignInProvider, all: boolean) {
   for await (const mailbox of ctx.db.query("mailboxCredentials").withIndex("by_orgId", (q) => q.eq("orgId", orgId))) {
     if (signedInWith(mailbox) === provider && (all || mailbox.failures > 0)) await ctx.db.patch(mailbox._id, { nextAt: Date.now() });
   }
+  for await (const feed of ctx.db.query("calendarFeeds").withIndex("by_orgId", (q) => q.eq("orgId", orgId))) {
+    if (feed.refresh !== undefined && feed.provider === provider && (all || (feed.failures ?? 0) > 0)) await ctx.db.patch(feed._id, { nextReadAt: Date.now() });
+  }
 }
 
-/** Keep the app the provider just accepted, and read every mailbox that waited for it at once. */
+/** Keep the app the provider just accepted, and read every mailbox and calendar that waited for it at once. */
 export const keepApp = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), clientId: v.string(), clientSecret: sealedV, /** Only an app at Microsoft has one. */ directory: v.optional(v.object({ tenantId: v.string(), personal: v.boolean() })) },
   handler: async (ctx, { orgId, userId, directory, ...app }): Promise<void> => {
@@ -86,7 +80,7 @@ export const keepApp = internalMutation({
   },
 });
 
-/** Forget the app and its secret. Mailboxes linked with it stop until one is entered again. */
+/** Forget the app and its secret. Mailboxes and calendars signed in to with it stop until one is entered again. */
 export const removeApp = mutation({
   args: { provider: providerV },
   handler: async (ctx, { provider }): Promise<null> => {
@@ -103,7 +97,7 @@ export const app = internalQuery({
   handler: (ctx, { orgId, provider }) => storedApp(ctx, orgId, provider),
 });
 
-const mailboxV = v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()) });
+const mailboxV = v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()), calendar: v.optional(v.boolean()) });
 
 export const begin = internalMutation({
   args: { provider: providerV, orgId: v.id("organizations"), userId: v.id("users"), state: v.string(), codeVerifier: v.string(), mailbox: mailboxV },

@@ -1,6 +1,6 @@
 /**
- * Microsoft's sign-in and mail as Canon uses them (convex/lib/email/graphWire.ts), in memory: one person's mailbox, one
- * registered app. It answers what Microsoft's documentation says each call answers. No test proves Microsoft does.
+ * Microsoft's sign-in, mail and calendar as Canon uses them (convex/lib/email/graphWire.ts, convex/lib/calendar/signedIn.ts),
+ * in memory: one person's mailbox and calendar, one registered app. It answers what Microsoft's documentation says each call answers. No test proves Microsoft does.
  */
 import { createHash, randomUUID } from "node:crypto";
 
@@ -20,6 +20,12 @@ export function microsoftStandIn({ address = "riley@acme.example", now = Date.no
     /** Each request to a mailbox, as "POST /me/messages/<id>/send". */
     asked: [] as string[],
     access: new Set<string>(), refresh: new Set<string>(), lifeSeconds: 3600,
+    /** Their events as the calendar view gives them, expanded, and what a series' first event says of itself, by its id. */
+    events: [] as any[], masters: {} as Record<string, { iCalUId: string }>,
+    /** Events a page holds at most. */
+    page: Infinity,
+    /** Every request to the calendar is refused like this. */
+    calendarStopped: null as null | { status: number; reason: string },
     /** Exchange may give an email its own Message-ID as it goes. */
     renames: false,
     /** What the next /send does: go and say so, go and say nothing, or be refused with this status. */
@@ -54,7 +60,8 @@ export function microsoftStandIn({ address = "riley@acme.example", now = Date.no
     if (form.get("client_id") !== CLIENT) return denied("unauthorized_client", 700016);
     if (form.get("client_secret") !== box.secret) return denied("invalid_client", 7000215);
     const given = (refresh: boolean) => {
-      const access = `access-${randomUUID()}`, next = `refresh-${randomUUID()}`;
+      // A token opens what this request asked for, whatever the way back in was first given for.
+      const access = `access-${/Calendars/.test(form.get("scope") ?? "") ? "calendar" : "mail"}-${randomUUID()}`, next = `refresh-${randomUUID()}`;
       box.access.add(access);
       if (refresh) box.refresh.add(next);
       return json({ access_token: access, expires_in: box.lifeSeconds, token_type: "Bearer", ...(refresh ? { refresh_token: next } : {}) });
@@ -84,7 +91,18 @@ export function microsoftStandIn({ address = "riley@acme.example", now = Date.no
     const method = init.method ?? "GET", path = decodeURIComponent(at.pathname.replace(/^\/v1\.0/, "")), headers = new Headers(init.headers);
     box.asked.push(`${method} ${path}`);
     if (!box.access.has((headers.get("authorization") ?? "").replace("Bearer ", ""))) return refuse(401, "InvalidAuthenticationToken");
-    if (headers.get("prefer") !== 'IdType="ImmutableId"') return refuse(400, "ErrorInvalidIdMalformed");
+    const token = (headers.get("authorization") ?? "").replace("Bearer ", ""), calendar = /^\/me\/(calendar|events)/.test(path);
+    if (path !== "/me" && token.startsWith("access-") && token.startsWith("access-calendar") !== calendar) return refuse(403, "ErrorAccessDenied");
+    if (calendar) {
+      if (box.calendarStopped) return refuse(box.calendarStopped.status, box.calendarStopped.reason);
+      if (path.startsWith("/me/events/")) return box.masters[path.slice(11)] ? json(box.masters[path.slice(11)]) : refuse(404, "ErrorItemNotFound");
+      const time = (t: any) => Date.parse(`${t.dateTime.slice(0, 19)}Z`), given = (name: string, or: number) => (at.searchParams.has(name) ? Date.parse(at.searchParams.get(name)!) : or);
+      const all = box.events.filter((e) => time(e.end) > given("startDateTime", -Infinity) && time(e.start) < given("endDateTime", Infinity));
+      const top = Math.min(box.page, Number(at.searchParams.get("$top") ?? 10)), skip = Number(at.searchParams.get("$skip") ?? 0), next = new URL(at);
+      next.searchParams.set("$skip", String(skip + top));
+      return json({ value: all.slice(skip, skip + top), ...(skip + top < all.length ? { "@odata.nextLink": next.href } : {}) });
+    }
+    if (headers.get("prefer") !== 'IdType="ImmutableId"' && path !== "/me") return refuse(400, "ErrorInvalidIdMalformed");
     if (path === "/me") return json({ mail: box.address, userPrincipalName: box.address, displayName: "Riley Chen" });
     if (path === "/me/messages" && method === "POST") {
       const body = String(init.body);

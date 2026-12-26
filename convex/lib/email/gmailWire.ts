@@ -2,7 +2,7 @@
 /**
  * The Gmail API for a mailbox its owner signed in to with Google (lib/email/google.ts), for Node actions only: the same
  * things lib/email/mailboxWire.ts does over SMTP and IMAP, with the same failures. Every call goes to one host of
- * Google's, over 443. Google's own words are never kept.
+ * Google's, over 443, and a calendar's (lib/calendar/signedIn.ts) to another. Google's own words are never kept.
  */
 import { parseMime } from "../emailLog/mime.ts";
 import { GMAIL } from "./google.ts";
@@ -13,7 +13,8 @@ import { askWith, GROUP, orElse, placesOf, SEND_REPLY_MS, STAYED, WHOLE, type As
 
 const failed = (problem: MailProblem) => new MailboxError(problem, GOOGLE);
 const ME = "/gmail/v1/users/me";
-const ask = (box: Tokens, path: string, init?: Ask) => askWith(box, GOOGLE, `${GMAIL}${path}`, init);
+/** `path`: at the Gmail API, or a whole address at another of Google's. */
+const ask = (box: Tokens, path: string, init?: Ask) => askWith(box, GOOGLE, new URL(path, GMAIL).href, init);
 
 const LIMITED = /rate.?limit|dailyLimit|quotaExceeded|RESOURCE_EXHAUSTED/i;
 /** What an answer other than success means, where nothing may have been sent. Google names a reason in one of three places. */
@@ -21,7 +22,7 @@ async function problemIn(response: Response): Promise<MailProblem> {
   const said = await response.text().catch(() => "");
   if (/SERVICE_DISABLED|accessNotConfigured/.test(said)) return "api_off";
   if (/SCOPE_INSUFFICIENT|insufficientPermissions/.test(said)) return "signin";
-  if (/Mail service not enabled/i.test(said)) return "no_mailbox";
+  if (/Mail service not enabled|notACalendarUser/i.test(said)) return "no_mailbox";
   if (response.status === 429 || response.status === 408 || response.status >= 500 || LIMITED.test(said)) return "busy";
   if (response.status === 413 || /too large/i.test(said)) return "too_large";
   if (/Invalid (To|Cc) header|Recipient address/i.test(said)) return "recipient";
@@ -44,7 +45,7 @@ async function find(box: Tokens, path: string, init?: Ask): Promise<Response | n
     await pause(WAITS_MS[tries]);
   }
 }
-async function read<T>(box: Tokens, path: string): Promise<T> {
+export async function read<T>(box: Tokens, path: string): Promise<T> {
   const response = await find(box, path);
   if (!response) throw failed("refused");
   return await response.json().catch(() => { throw failed("busy"); }) as T;

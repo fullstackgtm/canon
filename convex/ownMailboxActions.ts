@@ -13,11 +13,10 @@ import { gmailWire } from "./lib/email/gmailWire";
 import { graphWire } from "./lib/email/graphWire";
 import { mailHostsOf, readPlaces, sendMail, serverWire, testEmail, type InboxPlace, type Mailbox, type MailWire, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
 import { canonMessageId, hostOf, isGoogleWorkspace, linkProblem, MailboxError, needsPerson, passwordAs, serversFor, type MailServers, type SignInProvider } from "./lib/email/ownMailbox";
-import { renewalProblem, renewGrant, SIGN_IN } from "./lib/email/signIn";
-import { askGrant } from "./lib/email/signInWire";
+import { signInTokens, unlocked } from "./lib/email/signInTokens";
 import type { LinkedMailbox as Linked } from "./ownMailbox";
 import type { Answered } from "./lib/email/transport";
-import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
+import { encryptForStorage } from "./lib/tokenHelpers";
 
 /** Most mail servers file a sent email themselves by then; Canon files it only where they didn't. */
 const FILE_AFTER_MS = 60_000;
@@ -90,66 +89,14 @@ async function sendTest(box: Mailbox, reminders: boolean): Promise<SmtpPort> {
   }
 }
 
-/** Renew a token this long before it ends, so one in use doesn't run out on the way. */
-const RENEW_BEFORE_MS = 5 * 60_000;
-/** How long another read that renewed at the same time may take to store what it was given, looked for three times. */
-const OVERLAP_MS = 2_000;
-const OVERLAP_LOOKS = 3;
-
-/** A stored credential in the clear, or "locked": encrypted with a key this install no longer has, or it has none now. */
-async function unlocked(stored: Linked["password"], host: string): Promise<string> {
-  const clear = process.env.TOKEN_ENCRYPTION_KEY?.trim() ? await decryptFromStorage(stored).catch(() => null) : null;
-  if (clear === null) throw new MailboxError("locked", host);
-  return clear;
-}
-
-/**
- * The token to reach a mailbox signed in to with Google or Microsoft: the one stored while it lasts, else a new one. What a provider gives is
- * stored before it is used, so the way back in is never lost with a run that died.
- */
-function tokensOf(ctx: ActionCtx, accountId: string, linked: Linked, provider: SignInProvider): (refused?: string) => Promise<string> {
-  const part = SIGN_IN[provider], { name: host } = part;
-  let now = linked;
-  let inUse: string | null = null;
-  const live = async (refused?: string) => {
-    if (!now.access || now.access.until - RENEW_BEFORE_MS <= Date.now()) return null;
-    const token = await unlocked(now.access.token, host);
-    return token === refused ? null : token;
-  };
-  /** The link as it is now, or a stop when it was unlinked or linked again meanwhile. */
-  const reread = async () => {
+/** The token to reach a mailbox signed in to with Google or Microsoft. */
+const tokensOf = (ctx: ActionCtx, accountId: string, linked: Linked, provider: SignInProvider) => signInTokens(provider, "mailbox", { ...linked, refresh: linked.password }, {
+  again: async () => {
     const row: Linked | null = await ctx.runQuery(internal.ownMailbox.connection, { accountId });
-    if (!row || row.linkedAt !== linked.linkedAt) throw new MailboxError("signin", host);
-    return row;
-  };
-  const renew = async (retry: boolean): Promise<string> => {
-    const { app, password } = now;
-    if (!app) throw new MailboxError("app", host);
-    const given = await askGrant(part, app, await unlocked(app.clientSecret, host), renewGrant(await unlocked(password, host)));
-    if (!given.ok) {
-      const problem = renewalProblem(provider, given);
-      if (problem !== "signin" || !retry) throw new MailboxError(problem, host);
-      // Another read may have traded this token for the next one.
-      for (let looks = 0; looks < OVERLAP_LOOKS && now.password === password; looks++) {
-        await new Promise((resolve) => setTimeout(resolve, OVERLAP_MS));
-        now = await reread();
-      }
-      if (now.password === password) throw new MailboxError(problem, host);
-      return await live() ?? renew(false);
-    }
-    const stored: boolean = await ctx.runMutation(internal.ownMailbox.renewed, {
-      accountId, linkedAt: linked.linkedAt, access: { token: await encryptForStorage(given.access), until: given.until, clientId: app.clientId }, ...(given.refresh ? { password: await encryptForStorage(given.refresh) } : {}),
-    });
-    if (!stored) throw new MailboxError("signin", host);
-    now = await reread();
-    if (now.app?.clientId !== app.clientId) throw new MailboxError("app", host);
-    return given.access;
-  };
-  return async (refused) => {
-    if (inUse && !refused) return inUse;
-    return inUse = await live(refused) ?? await renew(true);
-  };
-}
+    return row && row.linkedAt === linked.linkedAt ? { ...row, refresh: row.password } : null;
+  },
+  keep: ({ access, refresh }) => ctx.runMutation(internal.ownMailbox.renewed, { accountId, linkedAt: linked.linkedAt, access, ...(refresh ? { password: refresh } : {}) }),
+});
 
 /** Run one thing on a linked mailbox, with a failure as an answer. */
 async function on<T>(ctx: ActionCtx, accountId: string, work: (box: MailWire & { address: string }, read: Pick<Linked, "place" | "sentPlace" | "tries" | "linkedAt" | "since" | "signIn">) => Promise<T>): Promise<Answered<T>> {

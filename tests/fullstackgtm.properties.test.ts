@@ -25,6 +25,7 @@ import { canReserveNetwork, needsNetworkHistory, NETWORK_STALE_MS } from "../con
 import { companySize, warmPaths } from "../convex/lib/linkedin/warmPaths.ts";
 import { follow, type KnownLink } from "../convex/lib/calendar/follow.ts";
 import { readCalendar, type ReadEvent } from "../convex/lib/calendar/ics.ts";
+import { seriesUid } from "../convex/lib/calendar/providers.ts";
 import { localTime } from "../convex/lib/timeZone.ts";
 import { readPastedCall } from "../convex/lib/calls/pastedCall.ts";
 import assert from "node:assert/strict";
@@ -168,6 +169,21 @@ test("following a calendar pairs each meeting with one event, and the same calen
     });
     after.push(...fresh.map((e, i): KnownLink => ({ id: `n${i}`, icalUid: e.icalUid, instanceStart: e.instanceStart, startAt: e.startAt, canceled: false, mine: true })));
     assert.deepEqual(follow(after, read, { lastReadAt, until }), { changed: [], gone: [], fresh: [] });
+  }, settings);
+});
+
+test("every occurrence Outlook gives a UID of its own is of one series, and two series stay two", () => {
+  hegel.test((tc) => {
+    const hex = (bytes: number) => Array.from({ length: bytes }, () => tc.draw(gs.integers({ minValue: 0, maxValue: 255 })).toString(16).padStart(2, "0")).join("");
+    const made = hex(8), own = hex(16), foreign = tc.draw(gs.booleans()) ? `${own.slice(0, 12)}_R20260301T090000@google.com` : null;
+    const data = foreign ? `${Buffer.from("vCal-Uid\x01\0\0\0", "latin1").toString("hex")}${Buffer.from(`${foreign}\0`).toString("hex")}` : own;
+    const uid = (day: string, rest = data) => { const all = `040000008200E00074C5B7101A82E008${day}${made}${"0".repeat(16)}${(rest.length / 2).toString(16).padStart(8, "0")}${rest}`; return tc.draw(gs.booleans()) ? all.toUpperCase() : all.toLowerCase(); };
+    const day = () => `07e${tc.draw(gs.integers({ minValue: 0, maxValue: 15 })).toString(16)}0${tc.draw(gs.integers({ minValue: 1, maxValue: 9 }))}1${tc.draw(gs.integers({ minValue: 0, maxValue: 9 }))}`;
+    const series = seriesUid(uid("00000000"))!, one = seriesUid(uid(day()))!;
+    assert.deepEqual([series.dated, one.dated, one.uid], [false, true, series.uid]);
+    if (foreign) assert.equal(one.uid, foreign, "what another calendar called it, as a link does");
+    else assert.equal(seriesUid(one.uid)?.uid, one.uid, "what it is called is already without its day");
+    assert.notEqual(seriesUid(uid(day(), `${own.slice(0, 30)}${own.endsWith("00") ? "01" : "00"}`))!.uid, series.uid);
   }, settings);
 });
 

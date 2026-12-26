@@ -1,10 +1,11 @@
 "use node";
-/** The requests to Google and Microsoft behind convex/mailboxSignIn.ts: checking the workspace's app, and one member's sign-in from its first page to a linked mailbox. */
+/** The requests to Google and Microsoft behind convex/mailboxSignIn.ts: checking the workspace's app, and one member's sign-in from its first page to a linked mailbox or a connected calendar. */
 import { createHash, randomBytes } from "node:crypto";
 import { ConvexError, v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { connectSignedIn } from "./calendarFeedActions";
 import { validAddress } from "./lib/email/compose";
 import { googleClientId } from "./lib/email/google";
 import { gmailWire, timePlace, whoSignedIn as whoAtGoogle } from "./lib/email/gmailWire";
@@ -12,14 +13,15 @@ import { graphWire, whoSignedIn as whoAtMicrosoft } from "./lib/email/graphWire"
 import { testEmail } from "./lib/email/mailboxWire";
 import { guidOf, homeTokenUrl } from "./lib/email/microsoft";
 import { MailboxError, type SignInProvider } from "./lib/email/ownMailbox";
-import { codeGrant, endOf, pageBefore, returnAddress, SIGN_IN, signInUrl, type TokenAnswer, type WhyNot } from "./lib/email/signIn";
+import { codeGrant, endOf, pageBefore, partOf, returnAddress, SIGN_IN, signInUrl, type TokenAnswer, type WhyNot } from "./lib/email/signIn";
 import { askGrant, askToken } from "./lib/email/signInWire";
-import { providerV, type StoredApp } from "./mailboxSignIn";
+import { providerV, type StoredApp } from "./lib/email/signInApp";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 import type { Sealed } from "./lib/sealed";
 import { siteUrl } from "./lib/siteUrl";
 
-type Linker = { orgId: Id<"organizations">; userId: Id<"users">; name: string | null; reminders: boolean };
+type Linker = { orgId: Id<"organizations">; userId: Id<"users">; email: string; name: string | null; reminders: boolean };
+type Begun = { codeVerifier: string; mailbox: { contactId?: string; dealId?: string; address?: string; calendar?: boolean }; startedAt: number };
 const AT = { google: { wire: gmailWire, who: whoAtGoogle }, microsoft: { wire: graphWire, who: whoAtMicrosoft } } as const;
 
 type Field = "tenant" | "client" | "secret";
@@ -76,9 +78,9 @@ export const saveApp = action({
   },
 });
 
-/** Start linking the caller's mailbox: the provider's sign-in page, for this member, this workspace and the next quarter of an hour. */
+/** Start linking the caller's mailbox, or with `calendar` connecting their calendar: the provider's sign-in page, for this member, this workspace and the next quarter of an hour. */
 export const startLink = action({
-  args: { provider: providerV, contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()) },
+  args: { provider: providerV, contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()), calendar: v.optional(v.boolean()) },
   handler: async (ctx, { provider, ...mailbox }): Promise<{ url: string }> => {
     const who: Linker = await ctx.runQuery(internal.ownMailbox.linker, {});
     const app: StoredApp | null = await ctx.runQuery(internal.mailboxSignIn.app, { orgId: who.orgId, provider }), { name } = SIGN_IN[provider];
@@ -87,29 +89,29 @@ export const startLink = action({
     if (!returnTo) throw new ConvexError(`${name} doesn't return people to ${siteUrl()}. Whoever runs this install has to put it at a public name behind https first.`);
     const state = randomBytes(32).toString("hex"), codeVerifier = randomBytes(48).toString("base64url");
     await ctx.runMutation(internal.mailboxSignIn.begin, { provider, orgId: who.orgId, userId: who.userId, state, codeVerifier, mailbox });
-    return { url: signInUrl(provider, app, { state, challenge: createHash("sha256").update(codeVerifier).digest("base64url"), returnTo, ...(mailbox.address ? { address: mailbox.address } : {}) }) };
+    return { url: signInUrl(provider, app, { state, challenge: createHash("sha256").update(codeVerifier).digest("base64url"), returnTo, ...(mailbox.address ? { address: mailbox.address } : {}) }, mailbox.calendar ? "calendar" : "mailbox") };
   },
 });
 
 /**
  * Finish it, in the browser session that started it (src/app/api/integrations/oauth/[provider]/route.ts). The mailbox is
- * kept only after Canon read it and sent its owner a test email from it. Answers the page to go back to, and why nothing was linked.
+ * kept only after Canon read it and sent its owner a test email from it. Answers the page to go back to, what it was
+ * for, and why nothing was linked.
  */
 export const finishLink = action({
   args: { provider: providerV, state: v.string(), code: v.optional(v.string()), refused: v.optional(v.string()) },
-  handler: async (ctx, { provider, state, code, refused }): Promise<{ page: string; why: string | null }> => {
+  handler: async (ctx, { provider, state, code, refused }): Promise<{ page: string; why: string | null; calendar: boolean }> => {
     const who: Linker = await ctx.runQuery(internal.ownMailbox.linker, {});
-    const begun: { codeVerifier: string; mailbox: { contactId?: string; dealId?: string; address?: string }; startedAt: number } | null =
-      await ctx.runMutation(internal.mailboxSignIn.finish, { provider, state, orgId: who.orgId, userId: who.userId });
-    if (!begun) return { page: pageBefore({}), why: "ended" satisfies WhyNot };
-    const page = pageBefore(begun.mailbox);
-    if (refused || !code) return { page, why: refused ?? "failed" };
+    const begun: Begun | null = await ctx.runMutation(internal.mailboxSignIn.finish, { provider, state, orgId: who.orgId, userId: who.userId });
+    if (!begun) return { page: pageBefore({}), why: "ended" satisfies WhyNot, calendar: false };
+    const page = pageBefore(begun.mailbox), calendar = begun.mailbox.calendar === true;
+    if (refused || !code) return { page, calendar, why: refused ?? "failed" };
     try {
-      return { page, why: await linkWith(ctx, provider, who, code, begun) };
+      return { page, calendar, why: await linkWith(ctx, provider, who, code, begun) };
     } catch (cause) {
-      if (cause instanceof MailboxError) return { page, why: endOf(cause.problem) };
-      console.error(`Linking a mailbox by sign-in failed: ${cause instanceof Error ? cause.name : "unknown error"}`);
-      return { page, why: "failed" satisfies WhyNot };
+      if (cause instanceof MailboxError) return { page, calendar, why: endOf(cause.problem) };
+      console.error(`Linking a ${calendar ? "calendar" : "mailbox"} by sign-in failed: ${cause instanceof Error ? cause.name : "unknown error"}`);
+      return { page, calendar, why: "failed" satisfies WhyNot };
     }
   },
 });
@@ -117,17 +119,23 @@ export const finishLink = action({
 /** Longer than an app password that works goes without a read. One that stopped has its gap read on its own (connectionStops.restored). */
 const OVERLAP_MS = 60 * 60_000;
 
-async function linkWith(ctx: ActionCtx, provider: SignInProvider, who: Linker, code: string, { codeVerifier, mailbox, startedAt }: { codeVerifier: string; mailbox: { address?: string }; startedAt: number }): Promise<WhyNot | null> {
+async function linkWith(ctx: ActionCtx, provider: SignInProvider, who: Linker, code: string, { codeVerifier, mailbox, startedAt }: Begun): Promise<WhyNot | null> {
   const app: StoredApp | null = await ctx.runQuery(internal.mailboxSignIn.app, { orgId: who.orgId, provider });
   const returnTo = returnAddress(provider, siteUrl());
   const secret = app && await decryptFromStorage(app.clientSecret).catch(() => null);
   if (!app || !secret || !returnTo) return "app";
-  const part = SIGN_IN[provider], { wire: open, who: whoSignedIn } = AT[provider];
+  const part = partOf(provider, mailbox.calendar ? "calendar" : "mailbox"), { wire: open, who: whoSignedIn } = AT[provider];
   const given: TokenAnswer = await askGrant(part, app, secret, codeGrant(code, codeVerifier, returnTo));
   if (!given.ok) return part.refusalOf(given.error, given.text, given.numbers);
   const lacks = part.lacking?.(given);
   if (lacks) return lacks;
   if (!given.refresh) return "failed";
+  if (mailbox.calendar) {
+    const problem = await connectSignedIn(ctx, who, provider, { access: given.access, until: given.until, refresh: given.refresh, clientId: app.clientId })
+      .catch((cause: unknown) => { if (cause instanceof ConvexError) return "changed" as const; throw cause; });
+    if (problem === "changed") return "unlinked";
+    return problem && (problem === "signin" ? "approval" : problem === "no_calendar" ? "no_mailbox" : problem === "unreachable" ? "busy" : problem === "app" || problem === "blocked" || problem === "api_off" ? problem : "failed");
+  }
   const { address, name } = await whoSignedIn(given.access);
   if (!validAddress(address)) return "no_mailbox";
   if (mailbox.address && mailbox.address.trim().toLowerCase() !== address) return "other_mailbox";

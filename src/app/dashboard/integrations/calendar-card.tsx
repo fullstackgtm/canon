@@ -7,6 +7,7 @@ import { Loader2, RefreshCw, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { CalendarItem, CalendarReport, LeftReason } from "../../../../convex/calendarFeedActions";
 import { meetingTime } from "@/components/crm/meeting-plan";
+import { CalendarSignIn, ChangeApp } from "@/components/crm/link-sign-in";
 import { RecordPicker } from "@/components/records/lookup-field";
 import { Panel } from "@/components/salesforce-sync/ui";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
@@ -68,10 +69,13 @@ const button = "inline-flex items-center gap-2 border border-input px-3 py-2 tex
 /** The member's own calendar: how to connect it, what Canon found in it and what it left out (convex/calendarFeedActions.ts). */
 export function CalendarControls() {
   const calendar = useQuery(api.calendarFeeds.mine)?.calendar;
+  const mailboxes = useQuery(api.emailAccounts.mine)?.accounts;
+  const canSignIn = useQuery(api.mailboxSignIn.setup, calendar && calendar.provider !== "other" ? { provider: calendar.provider } : "skip")?.ready;
   const { mine } = useViewerSnapshot();
   const { busy, run, session } = useViewerTask();
   const [report, setReport] = useState<CalendarReport | null>(null);
   const [replacing, setReplacing] = useState(false);
+  const [changing, setChanging] = useState(false);
   const connected = Boolean(calendar);
   const looked = useRef(false);
 
@@ -92,63 +96,72 @@ export function CalendarControls() {
   if (calendar === undefined) return null;
   if (mine.preview) return <Panel title="Your calendar"><p className="text-sm">Only the member themselves can connect or see their calendar.</p></Panel>;
   const connect = (link: string) => load((client) => client.action(api.calendarFeedActions.connect, { link }), "Calendar connected");
-  if (!calendar) return <Connect busy={busy} onConnect={connect} />;
+  // Whom they most likely sign in as, and with whom.
+  const mailbox = mailboxes?.find((m) => m.status !== "disconnected" && m.provider !== "imap") ?? null;
+  if (!calendar) return mailboxes === undefined ? null : <Connect busy={busy} initial={mailbox?.provider === "microsoft" ? "microsoft" : "google"} mailbox={mailbox} onConnect={connect} />;
 
-  const { provider, address, lastReadAt, problem } = calendar;
+  const { provider, signedIn, address, lastReadAt, problem, reason, fix } = calendar;
+  const again = signedIn ? "Sign in again" : canSignIn ? "Sign in instead, or paste a new link" : "Paste a new link";
   return (
     <>
       <Panel title="Your calendar" testId="calendar-connected">
         <p className="text-sm">
           <span className="font-medium">{nameOf(provider).label}</span>{address && ` · ${address}`} · last read {formatRelativeTime(lastReadAt ?? undefined)}
         </p>
-        {problem && <p role="alert" className="mt-2 text-sm text-warning">{PROBLEMS[problem]}{problem !== "unreachable" && " Paste a new link."}</p>}
+        {problem && <p role="alert" className="mt-2 max-w-prose text-sm text-warning">{reason ?? <>{PROBLEMS[problem]}{problem !== "unreachable" && " Paste a new link."}</>}</p>}
         <p className="mt-2 max-w-prose text-sm text-muted-foreground">
-          Canon reads it every ten minutes. A meeting you book, move or cancel changes here within 15 minutes of your calendar updating the link.{provider !== "other" && ` ${provider === "google" ? "Google" : "Microsoft"} doesn’t say how long that takes.`}
+          {signedIn ? "Canon reads it every ten minutes, so a meeting you book, move or cancel changes here within 15 minutes. It can’t change anything in your calendar, and private events are only counted." : <>Canon reads it every ten minutes. A meeting you book, move or cancel changes here within 15 minutes of your calendar updating the link.{provider !== "other" && ` ${provider === "google" ? "Google" : "Microsoft"} doesn’t say how long that takes.`}</>}
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" className={button} disabled={busy} onClick={() => load((client) => client.action(api.calendarFeedActions.check, {}))}>
             {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} {busy ? "Reading…" : "Read now"}
           </button>
-          <button type="button" className={button} aria-expanded={replacing} disabled={busy} onClick={() => setReplacing(!replacing)}>Paste a new link</button>
+          {fix === "app" && <button type="button" className={button} aria-expanded={changing} disabled={busy} onClick={() => setChanging(!changing)}>Enter a new secret</button>}
+          <button type="button" className={button} aria-expanded={replacing} disabled={busy} onClick={() => setReplacing(!replacing)}>{again}</button>
           <button type="button" className={button} disabled={busy} onClick={() => void run((client) => client.mutation(api.calendarFeeds.disconnect, {}), () => {
             setReport(null);
             setReplacing(false);
             looked.current = false;
-            void viewerToast(session).success("Calendar disconnected. Canon has deleted its link.");
+            void viewerToast(session).success(signedIn ? "Calendar disconnected. Canon has deleted its way in." : "Calendar disconnected. Canon has deleted its link.");
           })}><Unplug className="size-4" /> Disconnect</button>
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">Disconnecting stops the reading at once and deletes the link. Meetings already in Canon stay.</p>
+        <p className="mt-2 text-xs text-muted-foreground">Disconnecting stops the reading at once and deletes {signedIn ? "Canon’s way in. A mailbox you linked stays linked" : "the link"}. Meetings already in Canon stay.</p>
       </Panel>
-      {replacing && <Connect busy={busy} initial={provider} onConnect={connect} />}
+      {changing && provider !== "other" && <ChangeApp provider={provider} onDone={() => setChanging(false)} />}
+      {replacing && <Connect key={provider} again busy={busy} initial={provider} mailbox={signedIn && address && provider !== "other" ? { provider, address } : mailbox} onConnect={connect} />}
       {!report && busy && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Reading your calendar…</p>}
       {report && <Report report={report} busy={busy} onName={(icalUid, contactId) => load((client) => client.action(api.calendarFeedActions.name, { icalUid, contactId }))} />}
     </>
   );
 }
 
-function Connect({ busy, initial = "google", onConnect }: { busy: boolean; initial?: Provider; onConnect: (link: string) => void }) {
+function Connect({ busy, again, initial, mailbox, onConnect }: { busy: boolean; /** One is connected, and stays until the new one is. */ again?: boolean; initial: Provider; /** The address to offer at the sign-in. */ mailbox: { provider: string; address: string } | null; onConnect: (link: string) => void }) {
   const [provider, setProvider] = useState<Provider>(initial);
   const [link, setLink] = useState("");
   const { steps, note, field } = nameOf(provider);
+  const byLink = <>
+    <ol className="mt-4 max-w-prose list-decimal space-y-1.5 pl-5 text-sm">{steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+    {note && <p className="mt-2 max-w-prose text-xs text-muted-foreground">{note}</p>}
+    <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); onConnect(link); }}>
+      <label className="grid w-full max-w-xl gap-1 text-xs text-muted-foreground">{field}
+        <input type="password" autoComplete="off" required value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://…" className="w-full border border-input bg-background px-3 py-2 text-sm text-foreground" />
+      </label>
+      <button type="submit" disabled={busy || !link.trim()} className="inline-flex items-center gap-2 bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+        {busy && <Loader2 className="size-4 animate-spin" />} {busy ? "Reading your calendar…" : "Connect"}
+      </button>
+    </form>
+    <p className="mt-2 max-w-prose text-xs text-muted-foreground">This link opens your whole calendar, so treat it like a password. Canon keeps it encrypted, never shows it again, and reads it only for you. It can’t change anything in your calendar.</p>
+  </>;
   return (
     <Panel title="Connect your calendar" testId="calendar-connect">
+      {again ? <p className="max-w-prose text-sm">The meetings already here stay: none shows twice, and none is canceled by the change.</p> : <>
       <p className="max-w-prose text-sm">Canon looks 90 days back and 30 days ahead for meetings with people and companies it knows, and puts them on Home and on their records.</p>
-      <p className="mt-2 max-w-prose text-sm"><b>Left out:</b> private events, all-day events, meetings with only your team, ones you declined, out of office and focus time, and events with more than 25 people. Buyers Canon doesn’t know yet are suggested to you. Canon adds nobody by itself.</p>
+      <p className="mt-2 max-w-prose text-sm"><b>Left out:</b> private events, all-day events, meetings with only your team, ones you declined, out of office and focus time, and events with more than 25 people. Buyers Canon doesn’t know yet are suggested to you. Canon adds nobody by itself.</p></>}
       <div role="group" aria-label="Your calendar" className="mt-4 flex flex-wrap gap-2">
         {PROVIDERS.map((p) => <button key={p.value} type="button" aria-pressed={provider === p.value} onClick={() => setProvider(p.value)}
           className={cn("border px-3 py-2 text-sm", provider === p.value ? "border-primary bg-primary/10" : "border-input hover:bg-muted")}>{p.label}</button>)}
       </div>
-      <ol className="mt-4 max-w-prose list-decimal space-y-1.5 pl-5 text-sm">{steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
-      {note && <p className="mt-2 max-w-prose text-xs text-muted-foreground">{note}</p>}
-      <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); onConnect(link); }}>
-        <label className="grid w-full max-w-xl gap-1 text-xs text-muted-foreground">{field}
-          <input type="password" autoComplete="off" required value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://…" className="w-full border border-input bg-background px-3 py-2 text-sm text-foreground" />
-        </label>
-        <button type="submit" disabled={busy || !link.trim()} className="inline-flex items-center gap-2 bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-          {busy && <Loader2 className="size-4 animate-spin" />} {busy ? "Reading your calendar…" : "Connect"}
-        </button>
-      </form>
-      <p className="mt-2 max-w-prose text-xs text-muted-foreground">This link opens your whole calendar, so treat it like a password. Canon keeps it encrypted, never shows it again, and reads it only for you. It can’t change anything in your calendar.</p>
+      {provider === "other" ? byLink : <CalendarSignIn key={provider} provider={provider} {...(mailbox?.provider === provider ? { address: mailbox.address } : {})}>{byLink}</CalendarSignIn>}
     </Panel>
   );
 }

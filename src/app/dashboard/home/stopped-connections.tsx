@@ -24,6 +24,7 @@ function words(stop: Stop): { title: string; detail: string } {
   const since = day(stop.since);
   if (kind === "mailbox" && stop.reason) return { title: `${{ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" }[stop.provider ?? "google"]} stopped`, detail: `${stop.reason} Canon has not read ${address} since ${since}. Replies that arrived since then are not on this page yet.` };
   if (kind === "mailbox") return { title: `${{ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" }[stop.provider ?? "google"]} needs you to sign in again`, detail: `Canon has not read ${address} since ${since}. Replies that arrived since then are not on this page yet.` };
+  if (kind === "calendar" && stop.reason) return { title: "Your calendar stopped", detail: `${stop.reason} Canon has not read it since ${since}. Meetings booked, moved or canceled since then are not right on this page.` };
   if (kind === "calendar") return { title: "Your calendar link stopped working", detail: `Canon has not read your calendar since ${since}. Meetings booked, moved or canceled since then are not right on this page.` };
   if (kind === "chatgpt") return { title: "ChatGPT needs you to sign in again", detail: `Your plan stopped on ${since}. Until you sign in again Canon can’t draft, research or read your conversations for you.` };
   return stop.canFix
@@ -47,7 +48,7 @@ export function StoppedConnections() {
     if (stop.fix === "admin" || stop.fix === "blocked") return null;
     if (stop.ownMailbox) return <Link className="view-action view-action-primary shrink-0" href="/dashboard/integrations/gmail">{stop.fix === "app" ? "Enter a new secret" : "Link again"}</Link>;
     if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider ?? "google")}>Sign in again</button>;
-    return <Link className="view-action view-action-primary shrink-0" href={`/dashboard/integrations/${stop.kind}`}>{stop.kind === "calendar" ? "Paste a new link" : "Sign in again"}</Link>;
+    return <Link className="view-action view-action-primary shrink-0" href={`/dashboard/integrations/${stop.kind}`}>{stop.fix === "app" ? "Enter a new secret" : stop.kind === "calendar" && !stop.reason ? "Paste a new link" : "Sign in again"}</Link>;
   };
   return (
     <section aria-label="Connections that need you">

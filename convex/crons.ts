@@ -72,7 +72,7 @@ crons.interval(
   {},
 );
 
-// Calendars: read each member's private link that is due, every ten minutes (convex/calendarFeeds.ts).
+// Calendars: read each member's that is due, by its private link or their sign-in, every ten minutes (convex/calendarFeeds.ts).
 crons.interval(
   "calendar links tick",
   { minutes: 5 },

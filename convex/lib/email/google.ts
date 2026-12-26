@@ -4,9 +4,10 @@
  *
  * Pure: no database access, no Node-only imports.
  */
-import type { SignInPart } from "./signIn.ts";
+import type { Granted, SignInPart, WhyNot } from "./signIn.ts";
 
 export const GMAIL = "https://gmail.googleapis.com";
+export const GOOGLE_CALENDAR = "https://www.googleapis.com/calendar/v3";
 
 const READ = "https://www.googleapis.com/auth/gmail.readonly", WRITE = "https://www.googleapis.com/auth/gmail.compose";
 
@@ -15,6 +16,10 @@ export const googleClientId = (typed: string) => { const id = typed.trim(); retu
 
 /** Endings no public name has. Google takes no return address under one. */
 const NOT_PUBLIC = /\.(local|localdomain|internal|intranet|lan|home|corp|private|arpa|test|invalid)$/;
+
+// Google lets a person tick each permission on its own, and ends what an app still in testing was given after a week.
+const lacking = (asked: readonly string[], { scope, endsIn }: Granted): WhyNot | null =>
+  (asked.every((s) => scope?.split(" ").includes(s)) ? (endsIn !== null ? "short" : null) : "partly");
 
 export const google: SignInPart = {
   // Google takes https under a public name, or the computer itself.
@@ -35,15 +40,28 @@ export const google: SignInPart = {
     if (error === "access_denied") return "declined";
     return error === "temporarily_unavailable" || error === "server_error" ? "busy" : "failed";
   },
-  // Google lets a person tick each permission on its own, and ends what an app still in testing was given after a week.
-  lacking: ({ scope, endsIn }) => {
-    const given = scope?.split(" ") ?? [];
-    return ![READ, WRITE].every((s) => given.includes(s)) ? "partly" : endsIn !== null ? "short" : null;
-  },
+  lacking: (given) => lacking([READ, WRITE], given),
   words: {
     approval: "Google didn't let Canon in to this mailbox, so nothing was linked. Ask your Google Workspace administrator to trust the app, in the Admin console under Security, API controls. Then sign in again.",
     declined: "You didn't give Canon permission at Google, so nothing was linked. Sign in again and accept both permissions.",
     account: "That Google account is outside the organisation this install's app is for. Sign in with your work account. A personal gmail.com address links with an app password instead.",
     short: "Google would end this sign-in after a few days, so nothing was linked. That happens while the app's audience is External and in testing. Whoever set it up can change it to Internal, for Google Workspace addresses. A personal gmail.com address links with an app password instead.",
+  },
+};
+
+/** The events, guests included, of the calendars the person owns, to read only. Google has no narrower permission that says who is invited. */
+const EVENTS = "https://www.googleapis.com/auth/calendar.events.owned.readonly";
+const NOT_CONNECTED = "so your calendar isn't connected. Email isn't affected.";
+
+/** The same for the person's calendar, a sign-in of its own: a mailbox never waits for it. */
+export const googleCalendar: SignInPart = {
+  ...google,
+  // Alone, so Google shows no boxes to tick: they allow it or they don't.
+  scopes: [EVENTS],
+  lacking: (given) => lacking([EVENTS], given),
+  words: {
+    approval: `Google didn't let Canon read this calendar, ${NOT_CONNECTED} Ask your Google Workspace administrator to trust the app, in the Admin console under Security, API controls. Then sign in again.`,
+    account: `That Google account is outside the organisation this install's app is for, ${NOT_CONNECTED} Sign in with your work account. A personal calendar connects with its private link instead.`,
+    short: `Google would end this sign-in after a few days, ${NOT_CONNECTED} That happens while the app's audience is External and in testing. Whoever set it up can change it to Internal, for Google Workspace accounts. Any calendar connects with its private link instead.`,
   },
 };

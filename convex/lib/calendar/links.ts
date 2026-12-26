@@ -5,7 +5,7 @@
  * One a person planned in Canon has a link of its own from the start (`linkPlanned`), under the UID its calendar file
  * carries, so whichever of the two comes later finds it. All match the same owner, a scheduled start within MERGE_WINDOW_MS, and at least one Canon person on both.
  */
-import type { Id } from "../../_generated/dataModel";
+import type { Doc, Id } from "../../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import { MERGE_WINDOW_MS } from "./events.ts";
 import { isPlannedUid, plannedUid } from "./uid.ts";
@@ -50,6 +50,18 @@ export async function calendarMeetingFor(ctx: QueryCtx, orgId: Id<"organizations
     .take(CANDIDATES_MAX);
   // The one planned last: an earlier plan for the same time may have been called off.
   return (await standing(links.filter((l) => (!planned || isPlannedUid(l.icalUid)) && overlaps(l.contactIds, contactIds)), stands)).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.meetingStreamId ?? null;
+}
+
+/**
+ * The meeting a calendar that is no longer connected showed at exactly this time and under this title, which the one
+ * connected in its place gives another UID: the ways to read a calendar may name one event differently. `same`: whether
+ * they also share a title, and a person or company.
+ */
+export async function leftBehind(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, startAt: number, same: (link: Doc<"calendarEventLinks">) => Promise<boolean>): Promise<Doc<"calendarEventLinks"> | null> {
+  const links = await ctx.db.query("calendarEventLinks")
+    .withIndex("by_orgId_ownerUserId_startAt", (q) => q.eq("orgId", orgId).eq("ownerUserId", userId).eq("startAt", startAt)).take(CANDIDATES_MAX);
+  for (const link of links) if (link.calendarId && !link.canceled && !isPlannedUid(link.icalUid) && !(await ctx.db.get(link.calendarId)) && await same(link)) return link;
+  return null;
 }
 
 type Recorded = { meetingStreamId: string; contactIds: string[]; callId: Id<"callRecordings">; from: number; to: number; untimed: boolean };
