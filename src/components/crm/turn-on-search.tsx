@@ -6,11 +6,14 @@ import { useQuery } from "convex/react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { field, heading, quiet, textLink } from "@/components/crm/add-records/shell";
+import { ChatgptConnect } from "@/app/dashboard/integrations/chatgpt-card";
 import { useOrigin } from "@/components/shell/agent-onboarding";
 import { CopyButton } from "@/components/shell/copy-button";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { Button } from "@/components/ui/button";
 import { starterPrompt } from "@/lib/agentOnboarding";
+import { PLAN_LIMIT } from "@/lib/fill-prefill";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
@@ -61,17 +64,47 @@ export function TregCost() {
   );
 }
 
-/** For an admin, where search is off. `folded` shows one line until it is asked for. */
+/** What a search on the person's ChatGPT plan does, and what it sends where. */
+export function PlanSearch() {
+  return (
+    <ul className={`mt-2 list-disc space-y-1 pl-5 ${quiet}`}>
+      <li>{PLAN_LIMIT} It looks only when you press, and it uses your plan&apos;s limits.</li>
+      <li>ChatGPT gets who you sell to and the public pages Canon reads. Canon checks each company and person against the page, and shows you the sentence.</li>
+    </ul>
+  );
+}
+
+/** For an admin: the data source, for lists longer than a plan reads. */
+function TregKey() {
+  return (
+    <>
+      <p className={quiet}>This search runs on treg, a separate data service, and needs a key from it. Sign in at {TREG} with GitHub, Google or an email code, make an API key there and paste it here.</p>
+      <TregKeyForm />
+      <h3 className={heading}>What it costs</h3>
+      <TregCost />
+    </>
+  );
+}
+
+/** Under a search on a plan, for an admin who needs more than it finds. */
+export function LargerLists() {
+  return <details className="mt-4 text-sm"><summary className="cursor-pointer text-muted-foreground">For larger lists, add a data source</summary><TregKey /></details>;
+}
+
+/** Where search is off: the person's ChatGPT plan where it can be connected, and for an admin a treg key. `folded` shows one line until it is asked for. */
 export function TurnOnSearch({ folded = false }: { folded?: boolean }) {
   const [open, setOpen] = useState(!folded);
+  const ctx = useOptionalQuery(api.addRecords.context);
   if (!open) return <button type="button" className={textLink} onClick={() => setOpen(true)}>Turn on search</button>;
   return (
     <section aria-label="Turn on search">
       <h3 className={heading}>Let Canon find companies and buyers</h3>
-      <p className={quiet}>Search runs on treg, a separate data service, and needs a key from it. Sign in at {TREG} with GitHub, Google or an email code, make an API key there and paste it here.</p>
-      <TregKeyForm />
-      <h3 className={heading}>What it costs</h3>
-      <TregCost />
+      {ctx?.plan ? <>
+        <p className={quiet}>Connect your ChatGPT plan and Canon searches the web for companies that fit and the buyers there. You choose who to keep. A Claude plan can&apos;t search the web for Canon.</p>
+        <div className="mt-3"><ChatgptConnect /></div>
+        <PlanSearch />
+        {ctx.mayTurnOn && <LargerLists />}
+      </> : ctx?.mayTurnOn && <TregKey />}
       {!folded && <WithoutKey />}
     </section>
   );

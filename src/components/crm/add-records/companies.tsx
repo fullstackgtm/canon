@@ -7,13 +7,14 @@ import { useRouter } from "next/navigation";
 import { ChevronRight, Loader2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { companiesCsv, companiesText, type Entry } from "../../../../convex/lib/addEntry";
-import { MAX_TARGET_ACCOUNTS, parseAccountList, type NamedAccount } from "../../../../convex/lib/addRecords";
+import { MAX_PLAN_COMPANIES, MAX_TARGET_ACCOUNTS, parseAccountList, type NamedAccount } from "../../../../convex/lib/addRecords";
 import { nameFromDomain } from "../../../../convex/lib/peopleSources";
 import { SIZE_BANDS } from "../../../../modules/kernel/dimensions";
 import { industryLabel } from "../../../../modules/kernel/industries";
 import type { IcpSpec } from "../../../../modules/kernel/icpSpec";
 import { recordHref } from "@/components/records/record-target";
 import { Switch } from "@/components/ui/switch";
+import { canSearch, mayTurnOnSearch, onPlan, PLAN_LIMIT, PLAN_NOTE } from "@/lib/fill-prefill";
 import { viewerToast } from "@/lib/viewer-toast";
 import { getErrorMessage } from "@/lib/utils";
 import { TurnOnSearch } from "../turn-on-search";
@@ -168,19 +169,19 @@ function OneCompany(props: Props & { search: boolean; noun: string }) {
       {props.picker && company?.id && given && <Foot label={`Select ${name}`} onClick={() => onDone({ id: company.id!, title: name, domain: given.domain })} />}
       {given && (find
         ? <Foot label={object === "account" && !company?.id ? `Add ${name} and find buyers` : `Find buyers at ${name}`} busy={busy} error={error} disabled={known.checking} onClick={go}
-            note={object === "account" && !company?.id ? "The company is added now. You review the people first." : "Free. You review them before they're added."} />
+            note={object === "account" && !company?.id ? "The company is added now. You review the people first." : onPlan(ctx) ? PLAN_NOTE : "Free. You review them before they're added."} />
         : object === "account" && !company?.id && <Foot label={`Add ${name}`} busy={busy} error={error} disabled={known.checking} onClick={go} />)}
     </>
   );
 }
 
 /** Why the people at a company can't be searched for here, and what can be done instead. */
-const noSearch = (ctx: AddContext) => (ctx.configured
+const noSearch = (ctx: AddContext) => (canSearch(ctx)
   ? "Ask an admin or manager to find people at a company. You can add one person by name, email or LinkedIn URL."
   : "Search is off here, so Canon can't find people at a company. You can add one person by name, email or LinkedIn URL.");
 
 /** Under a line that says search is off, for whoever can turn it on. */
-const TurnOn = ({ ctx, picker }: { ctx: AddContext; picker?: boolean }) => (!picker && !ctx.configured && ctx.mayTurnOn ? <TurnOnSearch folded /> : null);
+const TurnOn = ({ ctx, picker }: { ctx: AddContext; picker?: boolean }) => (!picker && ctx.canChoose && mayTurnOnSearch(ctx) ? <TurnOnSearch folded /> : null);
 
 export const Row = ({ label, note, value }: { label: string; note?: ReactNode; value: number }) => (
   <div className="flex min-h-12 items-center justify-between gap-4 py-2.5">
@@ -219,11 +220,15 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
   const problem = searchProblem(ctx, known, [...toPick, ...toType], noun);
   const spec = buyers.spec ?? ctx.start.spec;
   const find = object === "contact" || buyers.on;
-  const tooMany = all.length > MAX_TARGET_ACCOUNTS;
+  // On a plan there is only a search for buyers: companies alone go through the importer, as where search is off.
+  const plan = search && onPlan(ctx);
+  const importing = !search || (plan && !find);
+  const most = plan && find ? MAX_PLAN_COMPANIES : MAX_TARGET_ACCOUNTS;
+  const tooMany = all.length > most;
 
   function go() {
     setError("");
-    if (!search) {
+    if (importing) {
       onImport(new File([companiesCsv(all.map((a) => ({
         domain: a.domain,
         // An import writes the cells it has, so a name Canon guessed is only for a company it knows is new.
@@ -271,14 +276,14 @@ function CompanyList(props: Props & { search: boolean; noun: string }) {
         {(all.length > 0 || ask.length > 0) && !search && <TurnOn ctx={ctx} picker={props.picker} />}
       </div>
       {allowed && (all.length > 0 || ask.length > 0) && <Foot busy={busy} error={error} disabled={known.checking || !all.length || tooMany} onClick={go}
-        label={object === "contact" ? `Find buyers at ${companies}` : !search ? `Review ${companies}` : `Add ${companies}${find ? " and find buyers" : ""}`}
-        note={tooMany ? `At most ${count(MAX_TARGET_ACCOUNTS)} companies at a time.` : ask.length ? `${plural(ask.length, "name is", "names are")} left out until you choose.` : "You review everything before it's added."} />}
+        label={object === "contact" ? `Find buyers at ${companies}` : importing ? `Review ${companies}` : `Add ${companies}${find ? " and find buyers" : ""}`}
+        note={tooMany ? plan && find ? `${PLAN_LIMIT} ${object === "contact" ? "Take some out." : "Switch buyers off to add them all."}` : `At most ${count(most)} companies at a time.` : ask.length ? `${plural(ask.length, "name is", "names are")} left out until you choose.` : plan && find ? PLAN_NOTE : "You review everything before it's added."} />}
     </>
   );
 }
 
 export function CompanyEntry(props: Props) {
-  const search = !props.picker && props.ctx.canChoose && props.ctx.configured;
+  const search = !props.picker && props.ctx.canChoose && canSearch(props.ctx);
   const shared = { ...props, search, noun: props.nouns.account };
   return props.entry.accounts.length + props.entry.names.length === 1 && !props.entry.unread.length
     ? <OneCompany key={props.entry.accounts[0]?.domain ?? props.entry.names[0]} {...shared} /> : <CompanyList {...shared} />;

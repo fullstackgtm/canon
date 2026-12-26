@@ -14,6 +14,7 @@ import { COUNTRIES, LEVELS } from "../../../convex/lib/addRecords";
 import { industryLabel } from "../../../modules/kernel/industries";
 import { TurnOnSearch } from "@/components/crm/turn-on-search";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { canSearch, mayTurnOnSearch, onPlan, PLAN_LIMIT } from "@/lib/fill-prefill";
 import { drillToSpec } from "@/lib/drill-to-icp";
 import type { Pivot } from "@/lib/tam-levels";
 import { toast } from "@/lib/toast";
@@ -66,7 +67,7 @@ export function FillPocketDialog({ open, onOpenChange, pivot, labelOf, pocketLab
         <DialogTitle>Fill {pocketLabel}</DialogTitle>
         <DialogDescription className="text-sm">
           About <span className="text-foreground">{market.toLocaleString()}</span> companies exist in this pocket and none are in your CRM yet.
-          A fill finds them and their buyers from the free source, then waits for your review before anything is added.
+          {ctx && onPlan(ctx) ? `${PLAN_LIMIT} It searches the web for them and their buyers, then waits for your review before anything is added.` : "A fill finds them and their buyers from the free source, then waits for your review before anything is added."}
         </DialogDescription>
         <div className="grid gap-2 border border-border p-3 text-sm">
           {rows.map(([title, values]) => (
@@ -78,10 +79,10 @@ export function FillPocketDialog({ open, onOpenChange, pivot, labelOf, pocketLab
         </div>
         {unsaved.length > 0 && <p className="text-xs text-muted-foreground">Not used by the fill: {unsaved.join(", ")}.</p>}
         {ctx && !ctx.canRun && <p className="text-xs text-muted-foreground">Ask an admin or manager to fill this pocket.</p>}
-        {ctx && ctx.canRun && !ctx.configured && (ctx.mayTurnOn ? <TurnOnSearch folded /> : <p className="text-xs text-muted-foreground">Search is off here, so Canon can&apos;t fill this.</p>)}
+        {ctx && ctx.canRun && !canSearch(ctx) && (mayTurnOnSearch(ctx) ? <TurnOnSearch folded /> : <p className="text-xs text-muted-foreground">Search is off here, so Canon can&apos;t fill this.</p>)}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={() => onOpenChange(false)} className="border border-border px-3 py-1.5 text-xs font-medium">Cancel</button>
-          <button type="button" onClick={() => void fill()} disabled={busy || empty || !ctx?.canRun || !ctx.configured}
+          <button type="button" onClick={() => void fill()} disabled={busy || empty || !ctx?.canRun || !canSearch(ctx)}
             className="flex items-center gap-1.5 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-60">
             {busy && <Loader2 className="size-3 animate-spin" />} Fill this pocket
           </button>

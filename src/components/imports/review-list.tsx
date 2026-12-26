@@ -90,6 +90,23 @@ function Fact({ value, fit, className }: { value: string; fit: Fit; className?: 
   );
 }
 
+const SOURCE_KINDS: Record<string, string> = { found: "Found on", industry: "Industry from", country: "Country from", employees: "Employees from", role: "Named on", email: "Email from" };
+const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "the page"; } };
+
+/** The pages a search on the web read this on, each with the words that say it. */
+export function Sources({ of }: { of: ReadonlyArray<{ kind: string; url: string; quote: string }> }) {
+  if (!of.length) return null;
+  return (
+    <div className="mt-2 grid max-w-2xl gap-2 text-xs text-muted-foreground md:col-span-full">
+      {of.map((source, i) => (
+        <blockquote key={i} className="min-w-0 border-l-2 border-primary/30 pl-2 break-words">
+          {SOURCE_KINDS[source.kind] ?? "Source:"} <SafeExternalLink href={source.url} className="underline">{hostOf(source.url)}</SafeExternalLink><p className="mt-0.5">{source.quote}</p>
+        </blockquote>
+      ))}
+    </div>
+  );
+}
+
 export function ReviewList({ jobId, kind, selection, show, fitOf, canChoose, onBusy, empty }: {
   jobId: Id<"backgroundJobs">; kind: StagedKind; selection: Selection; show: Choice | undefined;
   fitOf: (facts: StagedFacts) => StagedFit;
@@ -143,9 +160,6 @@ export function ReviewList({ jobId, kind, selection, show, fitOf, canChoose, onB
                   <div className="min-w-0 break-words">
                     <span className="font-medium">{name}</span>{known}
                     {row.domain && row.domain !== name && <span className="block text-xs text-muted-foreground">{row.domain}</span>}
-                    {row.discoverySources.map((source, i) => (
-                      <blockquote key={i} className="mt-2 max-w-md border-l-2 border-primary/30 pl-2 text-xs"><SafeExternalLink href={source.url} className="underline">Source</SafeExternalLink><p className="mt-1">{source.quote}</p></blockquote>
-                    ))}
                   </div>
                 )}
                 {/* On a phone the company's facts share a line; on a wide screen each has its column. */}
@@ -154,6 +168,7 @@ export function ReviewList({ jobId, kind, selection, show, fitOf, canChoose, onB
                   <Fact value={row.employees === null ? "Size unknown" : row.employees.toLocaleString("en-US")} fit={row.employees === null ? "unknown" : fit.employees} className="tabular-nums md:text-sm" />
                   <Fact value={row.country ? titleCase(row.country) : "Country unknown"} fit={row.country ? fit.country : "unknown"} className="md:text-sm" />
                 </span>
+                <Sources of={row.discoverySources} />
               </div>
             </li>
           );

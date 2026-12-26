@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import type { newDraft as NewDraft, retyped as Retyped } from "../src/components/crm/add-records-dialog.tsx";
 import { emptySpec } from "../convex/lib/icps.ts";
-import { resolveFillPrefill } from "../src/lib/fill-prefill.ts";
+import * as fillPrefill from "../src/lib/fill-prefill.ts";
 
 const require = createRequire(import.meta.url);
 const selected = { key: "icps:chosen", name: "Chosen", active: true, isDefault: false, updatedAt: 2, spec: {
@@ -31,7 +31,7 @@ function render(icpId?: string, results: { source?: unknown; context?: unknown }
   const stubs: Record<string, unknown> = {
     "convex/react": { useQueries: () => results },
     "../../../convex/_generated/api": { api: { addRecords: {}, icpsInterface: {} } },
-    "@/lib/fill-prefill": { resolveFillPrefill },
+    "@/lib/fill-prefill": fillPrefill,
     "@/components/records/object-labels": { useObjectLabels: () => () => ({ pluralLabel: "Accounts" }) },
     "@/lib/lazy-part": {
       lazyPart: () => ({ warm: () => {}, usePart: () => ({ part: download === "here" ? run(addScreen) : null, failed: download === "failed" }) }),
@@ -68,6 +68,9 @@ test("Add records opens an ICP link on exactly that ICP's search, and otherwise 
   assert.deepEqual(render(selected.key).shown, { screen: "search", start: selected.spec });
   assert.deepEqual(render().shown, { screen: "box" });
   assert.deepEqual(render(selected.key, { source, context: { ...context, configured: false, mayTurnOn: true } }).shown, { screen: "key" });
+  // With no key, a connected ChatGPT plan searches and one that isn't is offered.
+  const plan = (connected: boolean) => render(selected.key, { source, context: { ...context, configured: false, plan: { connected } } }).shown?.screen;
+  assert.deepEqual([plan(true), plan(false)], ["search", "key"]);
 });
 
 test("Add records waits for its download, and says when it failed", () => {

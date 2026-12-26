@@ -25,6 +25,7 @@ export const stagedAccount = v.object({
   country: v.optional(v.string()), linkedinUrl: v.optional(v.string()), segmentIds: v.optional(v.array(v.string())), existing: v.boolean(),
 });
 export const stagedContact = v.object({
+  discoverySources: v.optional(v.array(discoverySource)),
   accountDomain: v.optional(v.string()), fullName: v.string(), title: v.optional(v.string()), email: v.optional(v.string()),
   linkedinUrl: v.optional(v.string()), existing: v.boolean(),
 });

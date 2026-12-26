@@ -15,7 +15,7 @@ import { recordHref } from "@/components/records/record-target";
 import { RecordLink } from "@/components/records/record-context";
 import { SafeExternalLink } from "@/components/ui/safe-external-link";
 import { cn, getErrorMessage } from "@/lib/utils";
-import { useTicks } from "./review-list";
+import { Sources, useTicks } from "./review-list";
 
 type Page = NonNullable<FunctionReturnType<typeof api.staging.byCompany>>;
 type Found = Page["companies"][number];
@@ -88,6 +88,7 @@ function Company({ company, searching, unfinished, canChoose, saving, tick }: { 
               <span className="min-w-0 text-xs break-words text-muted-foreground">
                 {p.existing ? "Already in your CRM, so not added again" : <>{p.fits && <Check aria-hidden className="mr-1 inline size-3.5 text-primary" />}{p.why}</>}
               </span>
+              <Sources of={p.discoverySources} />
             </div>
           </li>
         ))}

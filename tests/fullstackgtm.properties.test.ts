@@ -1,5 +1,6 @@
 import { ownWords, readReceived } from "../convex/lib/email/replies.ts";
 import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyBasics.ts";
+import { personFrom } from "../convex/lib/research/webProspects.ts";
 import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
 import { automaticMerge } from "../convex/lib/objects/automaticMerge.ts";
@@ -1677,5 +1678,23 @@ test("what stands below a quote marker never changes how a reply is read", () =>
       return { said: ownWords(body), kind: got.kind, class: got.kind === "reply" ? got.class : null };
     };
     assert.deepEqual(read(tc.draw(gs.arrays(below, { maxSize: 5 }))), read([]));
+  }, settings);
+});
+
+test("a buyer found on the web is offered only with a sentence from a page read that holds their name and title", () => {
+  const names = gs.sampledFrom(["Lena Vogt", "Jan Roth", "Zoë Müller", "Ada", "Li Na"]), titles = gs.sampledFrom(["CEO", "Founder", "VP Sales", "Head of Operations", "Baker"]);
+  const says = gs.sampledFrom([(n: string, t: string) => `${n}, ${t}`, (n: string, t: string) => `${t} ${n}`, (n: string, t: string) => `${n} is our ${t}.`, (n: string, t: string) => `${n}, former ${t}`, (n: string, t: string) => `${t} at Globex: ${n}`]);
+  hegel.test((tc) => {
+    const lines = tc.draw(gs.arrays(gs.record({ name: names, title: titles, say: says }), { minSize: 1, maxSize: 4 })).map((l) => l.say(l.name, l.title));
+    const url = tc.draw(gs.sampledFrom(["https://kestrel.test/team", "https://news.test/a"])), text = lines.join("\n");
+    // The model may copy a line, or write one of its own.
+    const name = tc.draw(names), title = tc.draw(titles), quote = tc.draw(gs.booleans()) ? tc.draw(gs.sampledFrom(lines)) : tc.draw(says)(name, title);
+    const person = personFrom({ name, title, quote, sourceUrl: url }, [{ url, text, links: [] }], { name: "Kestrel", domain: "kestrel.test" });
+    if (!person) return;
+    const flat = (words: string) => words.replace(/\s+/g, " ").toLowerCase();
+    const [{ url: at, quote: said }] = person.discoverySources;
+    assert.ok(at === "https://kestrel.test/team" && flat(text).includes(flat(said)), said);
+    assert.ok(flat(said).includes(flat(name)) && flat(said).includes(flat(title)) && !/former/.test(said) && name.includes(" "), said);
+    assert.equal(person.email, undefined);
   }, settings);
 });

@@ -209,13 +209,38 @@ lists the details and limits.
 
 ## Turn on search for companies and buyers
 
-Canon finds companies and buyers through [treg](https://treg.to), a separate
-data service. Without a key from it, the rest of Canon works and search is off.
+There are two ways. Without either, the rest of Canon works and search is off.
+
+### With your ChatGPT plan
+
+[Connect ChatGPT](#connect-a-personal-ai-plan), then open **Accounts**, select
+**Add** and pick an ICP or describe a market. Canon searches the web on your
+plan for up to 10 companies that fit and the buyers there, in a few minutes.
+
+- It runs only when you press, and it uses your plan's limits. If the plan
+  reaches its limit or signs out, what was found stays in the review.
+- Each company has a website Canon opened and the page it was found on. Each
+  person has the sentence that names them and their role. What no page states is
+  shown as not known.
+- Not every company names its people in public, and few pages give an email
+  address. Expect companies without a buyer, and people without an address.
+- Canon can't check where a person is based this way.
+- A Claude plan can't do this: Canon's Claude connection has no web search.
+
+It needs permission to import and to see every record. [What Canon sends
+where](what-canon-runs.md#search-for-companies-and-buyers) has the details.
+
+### With a treg key, for larger lists
+
+[treg](https://treg.to) is a separate data service. With a key from it every
+search runs there instead, daily imports work, and a search isn't limited to 10
+companies.
 
 1. Sign in at `treg.to` with GitHub, Google, or an email code, and make an
    API key there.
 2. In Canon, as an admin, open **Accounts** and select **Add**. Paste the key
-   under **Let Canon find companies and buyers**. It is also in
+   under **Let Canon find companies and buyers**, or **For larger lists, add a
+   data source** where ChatGPT is offered. It is also in
    **Settings → Data providers**.
 3. Canon runs one real search with the key. If it works, Canon saves the key
    and search opens. If it doesn't, Canon says why and saves nothing.
@@ -239,7 +264,7 @@ What it costs, from treg's own pages on 2026-12-25:
 - Finding work emails and phone numbers costs money. Canon keeps those off
   until you set `TREG_PAID_CALLS=on`.
 
-Without a key you can add companies and people by name, website, or CSV. Your
+Without either you can add companies and people by name, website, or CSV. Your
 own agent can also look on the web, show you what it found, and add the ones you
 pick. **Add** has a prompt to copy for it.
 

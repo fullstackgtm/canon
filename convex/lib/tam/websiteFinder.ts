@@ -8,6 +8,8 @@ export type WebsiteFinderDeps = {
   sameCompany: (company: CompanyCandidate, homepage: string, domain: string) => Promise<"yes" | "no" | "unsure">;
   maps: (query: string) => Promise<string[]>;
 };
+/** A page that stands where a company's website should be. */
+export const NOT_A_SITE = /domain (?:is )?for sale|buy this domain|parkingcrew|sedoparking|access denied|verify you are human/i;
 export type WebsiteResult = { domain: string; method: "source" | "resolver" | "dns" | "maps" } | { reason: string };
 export function dnsGuesses(name: string): string[] {
   const words = normalizeCompanyName(name).split(" ").filter(Boolean), joined = words.join("");
@@ -24,7 +26,7 @@ export async function findWebsite(company: CompanyCandidate, deps: WebsiteFinder
     try {
       if (method === "dns" && !(await deps.resolves(domain))) return null;
       const page = await deps.fetchPage(`https://${domain}`);
-      if (!page || rootDomain(page.finalUrl) !== domain || page.text.length < 200 || /domain (?:is )?for sale|buy this domain|parkingcrew|sedoparking|access denied|verify you are human/i.test(page.text)) return null;
+      if (!page || rootDomain(page.finalUrl) !== domain || page.text.length < 200 || NOT_A_SITE.test(page.text)) return null;
       const answer = await deps.sameCompany(company, page.text, domain);
       if (answer === "yes") return { domain, method };
       verdict = answer === "no" ? "The websites found belong to a different company." : "The website could not be confirmed as the same company.";

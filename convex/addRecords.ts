@@ -42,7 +42,7 @@ import { icpGeosToCountries } from "./lib/researchPipeline";
 import { normDomain } from "./lib/peopleSources";
 import { TregRefusal } from "./lib/treg";
 import {
-  accountQueries, DOMAIN_RE, MAX_CHOSEN_ACCOUNTS, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList, type NamedAccount, type Persona,
+  accountQueries, DOMAIN_RE, MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES, MAX_TARGET_ACCOUNTS, marketIsNarrow, marketQueries, nameStartsWithAny, parseAccountList, type NamedAccount, type Persona,
 } from "./lib/addRecords";
 import { icpExcludeValidator, type IcpSpec, type IcpExclude } from "../modules/kernel/icpSpec";
 import { readIcps, readIcpNodes } from "./lib/icpsInterface";
@@ -57,6 +57,9 @@ import type { Asked } from "./lib/stagingValidators";
 import type { ImportPeopleArgs } from "../modules/kernel/automation";
 import { listOf, parseQuery } from "../modules/kernel/icpQuery";
 import { maySaveKey, searchOff, tregSet } from "./lib/providers/key";
+import { integrationEnabled } from "./lib/integrationsAvailable";
+import { namedLeads } from "./lib/research/webProspects";
+import { chatgptConnected } from "./chatgptAuth";
 
 const personaValidator = v.object({ levels: v.array(v.string()), departments: v.array(v.string()), titles: v.array(v.string()), countries: v.optional(v.array(v.string())) });
 const marketValidator = v.object({ industries: v.array(v.string()), employeeBands: v.array(v.string()), countries: v.array(v.string()) });
@@ -94,7 +97,10 @@ export const context = query({
     }
     const canRun = isManager(user) && !access.preview;
     // Choosing what a search found takes seeing every record (staging.ts reviewedRun).
-    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), mayPhone: mayWriteField(access, "contact", "phone"), mayCompany: may(access, "account", "create"), configured: await tregSet(ctx, user.orgId), mayTurnOn: maySaveKey(user) && !access.preview, mayConnectCrm: !access.preview && await mayConnectCrm(ctx, user), icps, start };
+    const configured = await tregSet(ctx, user.orgId);
+    // Without a data source, a person's own ChatGPT plan searches the web, a few companies at a time (webProspectActions.ts).
+    const plan = configured || !integrationEnabled("chatgpt") ? null : { connected: await chatgptConnected(ctx, user._id) };
+    return { canRun, canChoose: canRun && !narrowsReads(access), canAddPerson: mayUpsertPeople(access), mayPhone: mayWriteField(access, "contact", "phone"), mayCompany: may(access, "account", "create"), configured, plan, mayTurnOn: maySaveKey(user) && !access.preview, mayConnectCrm: !access.preview && await mayConnectCrm(ctx, user), icps, start };
   },
 });
 
@@ -105,6 +111,10 @@ export async function fillsFull(ctx: QueryCtx, orgId: Id<"organizations">): Prom
 
 async function checkFillAvailability(ctx: Parameters<typeof tregSet>[0], orgId: string, running: number) {
   if (!(await tregSet(ctx, orgId))) throw new ConvexError(searchOff());
+  checkRunning(running);
+}
+
+function checkRunning(running: number) {
   if (running >= MAX_RUNNING) throw new ConvexError(`${running} fills are already running. Wait for one to finish, then try again.`);
 }
 
@@ -150,22 +160,31 @@ export const scope = internalQuery({
     const caller = admitCaller(await callerOf(ctx));
     if (!isManager(caller)) throw new ConvexError("Only admins and managers can add records from data sources.");
     const orgId = caller.orgId as Id<"organizations">;
-    return { orgId, starter: caller.userId as Id<"users">, running: await runningFills(ctx, orgId, true) };
+    return { orgId, starter: caller.userId as Id<"users">, running: await runningFills(ctx, orgId, true), plan: await chatgptConnected(ctx, caller.userId as Id<"users">) };
   },
 });
 
-async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations">; starter: Id<"users"> }> {
-  const { orgId, starter, running } = await ctx.runQuery(internal.addRecords.scope, {});
-  await checkFillAvailability(ctx, orgId, running);
-  return { orgId, starter };
+/** Who starts a search, and what it runs on: the workspace's data source, else (`onPlan`) the starter's own ChatGPT plan. */
+async function requireFill(ctx: ActionCtx): Promise<{ orgId: Id<"organizations">; starter: Id<"users">; onPlan: boolean }> {
+  const { orgId, starter, running, plan } = await ctx.runQuery(internal.addRecords.scope, {});
+  const onPlan = !(await tregSet(ctx, orgId));
+  if (onPlan && !plan) throw new ConvexError(integrationEnabled("chatgpt") ? CONNECT_PLAN : searchOff());
+  checkRunning(running);
+  return { orgId, starter, onPlan };
 }
+
+const CONNECT_PLAN = `Connect your ChatGPT plan in Integrations and Canon can search the web for up to ${MAX_PLAN_COMPANIES} companies at a time. For larger lists an admin can add a data source key in Settings → Data providers.`;
+const checkPlanCompanies = (n: number) => {
+  if (n > MAX_PLAN_COMPANIES) throw new ConvexError(`On a ChatGPT plan Canon looks at ${MAX_PLAN_COMPANIES} companies at a time (this is ${n.toLocaleString("en-US")}). Choose fewer.`);
+};
 
 /** About how many people one source finds for the market, with a few of them. Free; nothing is written. */
 export const previewMarket = action({
   args: { market: marketValidator, persona: personaValidator, exclude: v.optional(icpExcludeValidator) },
   handler: async (ctx, args): Promise<{ total: number | null; sample: Array<{ name: string; title: string | null; company: string }> }> => {
     // Counting starts nothing, so fills that are already running don't block it.
-    const { orgId } = await ctx.runQuery(internal.addRecords.scope, {});
+    const { orgId, plan } = await ctx.runQuery(internal.addRecords.scope, {});
+    if (plan && !(await tregSet(ctx, orgId))) throw new ConvexError(`A search on a ChatGPT plan has no preview. Start it: it finds up to about ${MAX_PLAN_COMPANIES} companies and holds them for review.`);
     await checkFillAvailability(ctx, orgId, 0);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const { quickenrich } = marketQueries(args.market, args.persona, args.exclude);
@@ -370,11 +389,12 @@ export const startMarket = action({
   },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs"> }> => {
     await requireWritableAgent(ctx);
-    const { orgId, starter } = await requireFill(ctx);
+    const { orgId, starter, onPlan } = await requireFill(ctx);
     if (!marketIsNarrow(args.market)) throw new ConvexError("Pick at least one industry, company size or country.");
     const what = [args.market.industries.slice(0, 2).join(", "), args.market.countries.map((c) => c.toUpperCase()).join(", ")].filter(Boolean).join(" · ");
+    const { market, persona, exclude } = args;
     const jobId = await startPopulation(ctx, undefined, orgId, [
-      marketRoot(args.market, args.persona, args.exclude),
+      onPlan ? { kind: "web", ask: { market, persona, exclude } } : marketRoot(market, persona, exclude),
     ], { title: "Add a market", detail: `Searching ${what || "your market"}…` }, { stage: true, starter, asked: askedOf(args) });
     return { jobId };
   },
@@ -385,12 +405,13 @@ export const startAccounts = action({
   args: { text: v.string(), persona: personaValidator, exclude: v.optional(icpExcludeValidator), buyers: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; accounts: number; invalid: string[] }> => {
     await requireWritableAgent(ctx);
-    const { orgId, starter } = await requireFill(ctx);
+    const { orgId, starter, onPlan } = await requireFill(ctx);
     const { accounts, invalid } = parseAccountList(args.text);
     if (!accounts.length) throw new ConvexError(invalid.length ? `No company domains found (for example "${invalid[0]}" is not a domain).` : "Paste at least one company domain.");
     if (accounts.length > MAX_TARGET_ACCOUNTS) throw new ConvexError(`Add at most ${MAX_TARGET_ACCOUNTS.toLocaleString("en-US")} companies at a time (this list has ${accounts.length.toLocaleString("en-US")}).`);
     const buyers = args.buyers !== false;
-    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(accounts, buyers ? args : null), {
+    if (onPlan && !buyers) throw new ConvexError("Adding companies alone needs no search. Add them as a list, or ask for their buyers too.");
+    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(accounts, buyers ? args : null, onPlan), {
       title: `Add ${accounts.length.toLocaleString("en-US")} ${accounts.length === 1 ? "account" : "accounts"}`,
       detail: buyers ? "Finding your accounts' buyers…" : "Checking your accounts…",
     }, { stage: true, starter });
@@ -399,11 +420,19 @@ export const startAccounts = action({
 });
 
 /** The companies named, and the people at them who match the persona: what every search at named companies starts. */
-const accountRoots = (accounts: NamedAccount[], buyers: { persona: Persona; exclude?: IcpExclude } | null): PopulateTask[] => [
-  { kind: "accounts", accounts },
-  ...(buyers ? accountQueries(accounts.map((a) => normDomain(a.domain)), buyers.persona, buyers.exclude) : [])
-    .map((q): PopulateTask => ({ kind: "people", source: "quickenrich", query: q.quickenrich })),
-];
+function accountRoots(accounts: NamedAccount[], buyers: { persona: Persona; exclude?: IcpExclude } | null, onPlan: boolean): PopulateTask[] {
+  if (onPlan && buyers) {
+    checkPlanCompanies(accounts.length);
+    const ask = { market: emptySpec().market, persona: buyers.persona, exclude: buyers.exclude };
+    // One after the other in two lanes: a plan refuses many calls at once.
+    return [0, 1].map((lane) => namedLeads(accounts).filter((_, i) => i % 2 === lane)).filter((leads) => leads.length).map((leads) => ({ kind: "web", ask, leads, named: true }));
+  }
+  return [
+    { kind: "accounts", accounts },
+    ...(buyers ? accountQueries(accounts.map((a) => normDomain(a.domain)), buyers.persona, buyers.exclude) : [])
+      .map((q): PopulateTask => ({ kind: "people", source: "quickenrich", query: q.quickenrich })),
+  ];
+}
 
 export type ChosenAccount = { id: string; name: string; domain: string | null; /** People the CRM already has there. */ people: number; /** They buy from us already (lib/customers.ts): searched only when asked for. */ customer: boolean; skip: null | "no_website" | "do_not_contact" };
 /** `gone`: how many of the ids are archived, deleted or not the caller's to see. */
@@ -460,7 +489,7 @@ export const startBuyers = action({
   },
   handler: async (ctx, args): Promise<{ jobId: Id<"backgroundJobs">; searched: number; skipped: ChosenAccount[]; gone: number }> => {
     await requireWritableAgent(ctx);
-    const { orgId, starter } = await requireFill(ctx);
+    const { orgId, starter, onPlan } = await requireFill(ctx);
     const { accounts, gone } = await readChosen(ctx, args.accountIds);
     const companies = accounts.flatMap(({ id, name, domain, skip }) => (domain !== null && !skip ? [{ id, name, domain }] : []));
     if (!companies.length) throw new ConvexError("None of these accounts can be searched. Each needs a website, and can't be archived or on your do-not-contact list.");
@@ -473,7 +502,7 @@ export const startBuyers = action({
       buyers = spec;
     }
     const { levels, departments, titles, countries } = buyers.persona;
-    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(companies.map(({ domain, name }) => ({ domain, name })), buyers), {
+    const jobId = await startPopulation(ctx, undefined, orgId, accountRoots(companies.map(({ domain, name }) => ({ domain, name })), buyers, onPlan), {
       // Lists of jobs show it to members who may not see the account, so it names none.
       title: `Buyers at ${companies.length} ${companies.length === 1 ? "account" : "accounts"}`, detail: "Finding your accounts' buyers…",
     }, {

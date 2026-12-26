@@ -65,6 +65,10 @@ const endings = {
   refused: [5, "The data source refused the search."],
   allowance: [5, "The free search allowance ran out."],
   credits: [5, "The credit limit was reached."],
+  plan_limit: [5, "The ChatGPT plan reached its limit, so the search stopped. Search again when the plan resets."],
+  plan_signed_out: [5, "ChatGPT signed out, so the search stopped. Connect it again in Integrations, then search again."],
+  web_slow: [2, "Some websites took too long to read."],
+  web_search: [2, "Part of the web search failed. Search again to try the rest."],
   processing: [4, "We could not save the records."],
   invalid: [4, "The source rejected the search. Check the filters."],
   timeout: [3, "The source kept the search waiting for 24 hours."],
@@ -170,9 +174,11 @@ async function sourceHealth(ctx: MutationCtx, job: Job, provider: string, now: n
   }
 }
 
+const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
 export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts: number; contacts: number; needsReview: boolean; run: Doc<"stagedRuns"> } | null, now: number): Promise<{ status: "failed" | "completed"; people: number; detail: string; fillPlan?: Plan }> {
   const c = job.counters ?? {};
-  const newOnly = !!staged?.run.newRows;
+  const newOnly = !!staged?.run.newRows, web = !!staged?.run.web;
   const people = newOnly ? c.people ?? 0 : staged?.contacts ?? c.people ?? 0;
   const accounts = staged?.accounts ?? c.accounts ?? 0;
   const found = Boolean(people || accounts || staged?.contacts);
@@ -186,14 +192,24 @@ export async function settleFill(ctx: MutationCtx, job: Job, staged: { accounts:
     if (staged.needsReview) notes.push("Review the new matches before adding them to your CRM.");
     else if (status === "completed" && !c.stoppedByUser) notes.push("Nothing new today.");
   } else if (found) {
+    // Accounts a person picked are in their CRM already.
+    const picked = web && !!staged?.run.companies;
     const counts = [
-      accounts && (accounts === 1 ? "1 company" : accounts.toLocaleString("en-US") + " companies"),
+      !picked && accounts && (accounts === 1 ? "1 company" : accounts.toLocaleString("en-US") + " companies"),
       people && (people === 1 ? "1 person" : people.toLocaleString("en-US") + " people"),
     ].filter(Boolean);
     // The same company can be accepted on more than one page. Staging deduplicates across pages.
-    notes.push((!staged && c.tasks > 1 ? "Found about " : "Found ") + counts.join(" and ") + ".");
-    if (staged?.needsReview) notes.push("Review any matches still waiting to be added.");
-  } else if (!failed && !c.stoppedByUser) notes.push("No matches. Widen your market and try again.");
+    if (counts.length) notes.push((!staged && c.tasks > 1 ? "Found about " : "Found ") + counts.join(" and ") + ".");
+    if (counts.length && staged?.needsReview) notes.push("Review any matches still waiting to be added.");
+  } else if (!failed && !c.stoppedByUser) notes.push(web ? `${c.web_out ? "No new company in this market." : "No company Canon could check."} Pick a broader industry or another country, or name the companies yourself.` : "No matches. Widen your market and try again.");
+  if (web) {
+    if (accounts && !people && !staged.run.companies && !failed && !c.stoppedByUser) notes.push("No page named a buyer there with their role. Keep the companies that fit, then add a person to each.");
+    const tried = [c.web_searches && `ran ${count(c.web_searches, "web search", "web searches")}`, c.web_pages && `read ${count(c.web_pages, "page", "pages")}`].filter(Boolean);
+    if (tried.length) notes.push(`Canon ${tried.join(" and ")}.`);
+    if (c.web_out) notes.push(`It left out ${count(c.web_out, "company", "companies")} already in your CRM, left out before, marked do not contact or outside your market.`);
+    if (c.web_nosite) notes.push(`${count(c.web_nosite, "company", "companies")} had no website Canon could open.`);
+    if (c.web_unread) notes.push(`${count(c.web_unread, "page", "pages")} didn't open, so something may be missing.`);
+  }
   if (c.searchFailures) notes.push(`${c.searchFailures} of ${c.searches} ${c.searches === 1 ? "search" : "searches"} failed.`);
   const errors = Object.entries(job.fillErrors ?? {}).filter(([provider]) => provider !== "names" && c["failed_" + provider]).map(([, error]) => error);
   const saveFailure = found ? "Some records could not be saved." : endings.processing[1];

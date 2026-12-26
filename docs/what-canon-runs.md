@@ -122,7 +122,9 @@ public page text.
   Accounts and **Draft with ChatGPT** on a person's page run only on a click.
   They fetch the companies' public pages and send that text with the record's
   name, title and company. The first can also run a ChatGPT web
-  search, and saves only the values you keep. **Draft an answer** sends the
+  search, and saves only the values you keep. [Finding companies and
+  buyers](#search-for-companies-and-buyers) also runs only on a click, or when
+  your agent starts it. **Draft an answer** sends the
   last ten messages of your conversation with that person. A draft isn't saved
   or sent.
 - **Claude** runs when the [signed-in token owner](../convex/claudeAuth.ts)
@@ -200,9 +202,31 @@ Nothing here runs until an admin [connects HubSpot or Salesforce](selfhost-integ
 
 ### Search for companies and buyers
 
-Search is off until an admin [saves a treg key](selfhost-integrations.md#turn-on-search-for-companies-and-buyers)
-or the install sets `TREG_TOKEN`. Then Convex calls
-`treg.to`. A search sends its filters, such as industries, company sizes,
+Search is off until someone [turns it on](selfhost-integrations.md#turn-on-search-for-companies-and-buyers).
+It runs on treg where there is a key, and otherwise on the ChatGPT plan of the
+person who presses.
+
+**On a ChatGPT plan**, nothing runs until a person, or their agent, starts a
+search. Convex then:
+
+- sends `chatgpt.com` the industries, countries, company sizes, exclusions and
+  buyer roles you search for, and web searches with the names and websites of
+  the companies it looks into. For companies you pick or paste, those are
+  yours. It doesn't send who else is in your CRM;
+- opens the pages the searches find and the companies' own sites, directly from
+  your install, and sends their public text to ChatGPT to read;
+- keeps a company only when a page names it and its own website opens, and a
+  person only when one sentence on a page holds their name and role. It takes
+  an email address only from a page. What ChatGPT writes itself is not kept;
+- stops at about 10 companies. One search runs at most 32 web searches and
+  opens at most 180 pages.
+
+The results, each with its page and sentence, wait in Convex for your review for
+up to 14 days. The companies and people you leave out are remembered for 90
+days, so the next search doesn't offer them again.
+
+**With a treg key**, saved by an admin or set as `TREG_TOKEN`, Convex calls
+`treg.to` instead. A search sends its filters, such as industries, company sizes,
 countries, job titles, and the names or websites of companies you search at.
 Each call carries your workspace's internal ID and the feature that made it.
 treg passes the search to its data providers. Some background jobs also search

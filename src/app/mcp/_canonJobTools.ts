@@ -12,6 +12,7 @@ import type { ConvexHttpClient } from "convex/browser";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { z } from "zod/v4";
 import { api } from "../../../convex/_generated/api.js";
+import { MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords.ts";
 import { offerLines, offerProblem, type Offer } from "../../../convex/lib/calendar/offers.ts";
 import { withoutUnverifiedSums, type GroupsResponse } from "../../../convex/lib/objects/views.ts";
 import type { CanonTool, ToolRisk } from "./_canonTools.ts";
@@ -250,9 +251,9 @@ export const canonJobTools: CanonTool[] = [
     "canon_tam",
     "The total addressable market: segments (traits accounts are scored on), breakdowns, and scoring or revenue-estimate runs over a scope of accounts.",
     {
-      preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market`, ran)),
-      start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market, icpKey?: the saved ICP it comes from, whose daily imports then skip whoever the review leaves out for 90 days } -> ${STAGED}`, ran)),
-      start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains, persona, exclude? as in preview_market } -> ${STAGED}`, ran)),
+      preview_market: dangerous(a(api.addRecords.previewMarket, `{ ${MARKET}, exclude?: { industries, countries, titles } } -> free provider sample, then start_market. Not on a ChatGPT plan (canon_home start says which): go straight to start_market`, ran)),
+      start_market: dangerous(a(api.addRecords.startMarket, `{ same as preview_market, icpKey?: the saved ICP it comes from, whose daily imports then skip whoever the review leaves out for 90 days } -> ${STAGED} Without a data source it searches the web on the ChatGPT plan of the person you act for, for up to ${MAX_PLAN_COMPANIES} companies: ask them first. Each result has discoverySources, the page and sentence it was read on; what no page states is null.`, ran)),
+      start_accounts: dangerous(a(api.addRecords.startAccounts, `{ text: company domains (at most ${MAX_PLAN_COMPANIES} on a ChatGPT plan), persona, exclude? as in preview_market } -> ${STAGED}`, ran)),
       set_seat_price: m(api.tamSettings.setSeatPrice, "{ seatPriceUsd: annual USD per employee up to 1000000, or null to reset }"),
       provider_tests: q(api.providerTests.catalog, "{} -> paid sources, test allowance and recent tests"),
       test_provider: dangerous(a(api.providerTests.run, "{ provider, market, persona as preview_market } -> spends test allowance, see testId in provider_tests", ({ error }) => error ? `${error}. Test recorded, check allowance before retrying` : null)),

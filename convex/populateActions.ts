@@ -50,10 +50,10 @@ import { phasesOf } from "./lib/jobPhases";
 import { acceptable, paidProvider, type PaidProvider } from "./lib/paidProviders";
 import { CREDIT_USD, MICRO, creditsPerRecord } from "./lib/creditPacks";
 import type { Market, Persona } from "./lib/addRecords";
+import type { Lead, WebAsk } from "./lib/research/webProspects";
 import { checkImporter } from "./automations";
 import { holdCredits, settleHold } from "./credits";
-import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
-import { addStagedBatch, dropUnbilled, keepBilled, preparePaidPage, unbilledRows, unstagedContacts, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
+import { addStagedBatch, dropUnbilled, keepBilled, ownDomain, preparePaidPage, unbilledRows, unstagedContacts, createStagedRun, finishIcpReview, readyRun, stagePage } from "./staging";
 import { MAX_JOB_MS, MAX_RUNNING, canProgress, runningFills, cancelRetry, deferRetry, fillKeyFor, freeRoots, isSourceFailure, notifyFailure, registerFill, safeFailure, searchFailure, settleFill, staleForNotice } from "./lib/fillRecovery";
 import { searchOff, tregSet } from "./lib/providers/key";
 
@@ -63,7 +63,12 @@ export type PopulateTask =
   | { kind: "people"; source: "quickenrich"; transport?: "fake"; query: QuickEnrichQuery; cursor?: string | null; left?: number }
   /** Accounts the user named (Add records): written as unworked rows, their missing names queued for lookup. */
   | { kind: "accounts"; accounts: Array<{ domain: string; name?: string }> }
-  | { kind: "people"; source: "paid"; provider: string; requestGeneration?: number; confirmedCreditsPerRecord?: number; market: Market; persona: Persona; cursor?: string | null; page: number; left?: number };
+  | { kind: "people"; source: "paid"; provider: string; requestGeneration?: number; confirmedCreditsPerRecord?: number; market: Market; persona: Persona; cursor?: string | null; page: number; left?: number }
+  /**
+   * The public web on the starter's ChatGPT plan (webProspectActions.ts). Without `leads` it finds them; with them it
+   * looks into the first and leaves the rest to its child. `named`: a person named these companies themselves.
+   */
+  | { kind: "web"; ask: WebAsk; leads?: Lead[]; named?: true };
 
 const MAX_ATTEMPTS = 3;
 export const paidPageCeiling = (provider: PaidProvider) => provider.usdPerRecord * provider.pageSize * 1.33;
@@ -80,16 +85,18 @@ const SLOT_WAIT_MS = 5_000;
 /** The treg provider a task spends, and how far apart its sibling tasks start. */
 function providerOf(task: PopulateTask): { provider: string; staggerMs: number } {
   if (task.kind === "accounts") return { provider: "accounts", staggerMs: 0 };
+  if (task.kind === "web") return { provider: "web", staggerMs: 1_000 };
   if (task.source === "paid") return { provider: task.provider, staggerMs: 0 };
   return task.source === "leadsforge" ? { provider: "leadsforge", staggerMs: 2_000 } : { provider: "quickenrich", staggerMs: 1_000 };
 }
 
 /** The calls a queued task stands for: a QuickEnrich page counts the rest of its search. */
 function expectedCalls(task: PopulateTask): number {
+  if (task.kind === "web") return Math.max(1, task.leads?.length ?? 1);
   return task.kind === "people" && (task.source === "quickenrich" || task.source === "paid") ? Math.max(1, task.left ?? 1) : 1;
 }
 
-function describe(task: PopulateTask): string {
+function describe(task: Exclude<PopulateTask, { kind: "web" }>): string {
   if (task.kind === "accounts") return `accounts ${task.accounts.length}`;
   if (task.source === "paid") return `${task.provider} page ${task.page}`;
   return task.source === "quickenrich" ? `quickenrich${task.cursor ? "+" : ""}` : `leadsforge ${JSON.stringify(task.query).length}`;
@@ -469,12 +476,7 @@ export const reservePage = internalMutation({
       // Convex kills actions after ten minutes without running their finally blocks.
       await ctx.scheduler.runAfter(11 * 60_000, internal.populateActions.recoverPage, a);
     }
-    const org = await ctx.db.get(job.orgId);
-    const session = org?.domain ? null : await ctx.db.query("researchSessions")
-      .withIndex("by_claimedByOrgId", q => q.eq("claimedByOrgId", job.orgId)).order("desc").first();
-    const user = job.fillStarter && await ctx.db.get(job.fillStarter);
-    const own = resolveWorkspaceDomain({ stored: org ?? undefined, researchDomain: session?.domain, email: user?.email });
-    return { ok: true as const, domain: own?.domain };
+    return { ok: true as const, domain: await ownDomain(ctx, job) };
   },
 });
 
@@ -1271,8 +1273,11 @@ function waitingNote(until: number, now: number): string {
   return `a search is waiting for its provider and resumes around ${new Date(until).toISOString().slice(11, 16)} UTC (about ${Math.max(1, Math.round((until - now) / 60_000))} min)`;
 }
 
+const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
 function progressOf(c: Record<string, number>): string {
   const fmt = (n: number | undefined) => (n ?? 0).toLocaleString("en-US");
+  if (c.done_web !== undefined || c.pending_web !== undefined) return `${count(c.accounts ?? 0, "company", "companies")} and ${count(c.people, "person", "people")} found on the web`;
   const bySource = ["leadsforge", "quickenrich"].filter((s) => c[`people_${s}`]).map((s) => `${s} ${fmt(c[`people_${s}`])}`);
   return `${fmt(c.people)} people found${bySource.length ? ` (${bySource.join(", ")})` : ""} · ${fmt(c.tasks)} calls${c.names ? ` · ${fmt(c.names)} company names resolved` : ""}${c.pending > 0 ? ` · ${fmt(c.pending)} to go` : ""}`;
 }
@@ -1292,6 +1297,13 @@ async function scheduleChildren(ctx: MutationCtx, c: Record<string, number>, a: 
     add(`pending_${provider}`, 1);
     add(`expect_${provider}`, expectedCalls(child));
     const taskId = `t${(c.nextTaskId = (c.nextTaskId ?? 0) + 1)}`;
+    if (child.kind === "web") {
+      const run = { jobId: a.jobId, task: child, fillAttempt: c.fillAttempt ?? 0, taskId };
+      await ctx.scheduler.runAfter(i * staggerMs, internal.webProspectActions.run, run);
+      // Convex kills actions after ten minutes without running their finally blocks.
+      await ctx.scheduler.runAfter(i * staggerMs + 11 * 60_000, internal.populateActions.webTaskLost, run);
+      continue;
+    }
     await ctx.scheduler.runAfter(i * staggerMs, internal.populateActions.runTask, { sessionId: a.sessionId, jobId: a.jobId, task: child, attempt: 0, fillAttempt: c.fillAttempt ?? 0, taskId });
   }
 }
@@ -1320,6 +1332,21 @@ export const spawnChildren = internalMutation({
   },
 });
 
+/** A web task that died without recording: the companies after the one it was on still get their turn. */
+export const webTaskLost = internalMutation({
+  args: { jobId: v.id("backgroundJobs"), task: v.any(), fillAttempt: v.number(), taskId: v.string() },
+  handler: async (ctx, a): Promise<null> => {
+    const task = a.task as Extract<PopulateTask, { kind: "web" }>;
+    const { finished } = await ctx.runMutation(internal.populateActions.recordTask, { ...a, people: 0, children: webRest(task), error: "web_slow" });
+    if (finished) await ctx.runMutation(internal.populateActions.finishJob, { jobId: a.jobId });
+    return null;
+  },
+});
+
+/** What is left of a web task once its first company is done. */
+export const webRest = (task: Extract<PopulateTask, { kind: "web" }>): PopulateTask[] =>
+  (task.leads?.length ?? 0) > 1 ? [{ ...task, leads: task.leads!.slice(1) }] : [];
+
 /**
  * Add one task's results to the job, schedule its children (staggered to the
  * provider's rate limit), and report whether the job just finished.
@@ -1345,6 +1372,8 @@ export const recordTask = internalMutation({
     abandoned: v.optional(v.boolean()),
     skipped: v.optional(v.boolean()),
     capped: v.optional(v.boolean()),
+    /** What a web task did: the searches it ran, the pages it read, and the companies it didn't offer. */
+    web: v.optional(v.object({ searches: v.number(), pages: v.number(), out: v.number(), nosite: v.number(), unread: v.number() })),
   },
   handler: async (ctx, a): Promise<{ finished: boolean }> => {
     const job = await ctx.db.get(a.jobId);
@@ -1387,7 +1416,8 @@ export const recordTask = internalMutation({
       // A task that spawned its children early already handed its estimate on to them.
       const spawned = a.taskId ? await ctx.db.query("populateDone").withIndex("by_jobId_and_taskId", (q) => q.eq("jobId", a.jobId).eq("taskId", spawnKey(a.taskId!))).first() : null;
       if (!spawned) c[`expect_${provider}`] = Math.max(0, (c[`expect_${provider}`] ?? 0) - expectedCalls(task));
-      if (task.kind === "people") add(`people_${provider}`, a.people);
+      if (task.kind !== "accounts") add(`people_${provider}`, a.people);
+      for (const [what, n] of Object.entries(a.web ?? {})) add(`web_${what}`, n);
       // A paid page that ran means credits were there: any wait for them is over.
       if (task.kind === "people" && task.source === "paid" && !a.abandoned) delete c.waiting_credits;
     }
@@ -1623,7 +1653,7 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
   }
   // The retry plan is cleared on the last attempt. Keep the route back to the search.
   const fillOrigin = args.icpKey || (sessionId && !stage) ? "icp"
-    : stage && starter ? (roots.some(root => root.kind === "accounts") ? "accounts" : "people")
+    : stage && starter ? (roots.some(root => root.kind === "accounts" || (root.kind === "web" && root.named)) ? "accounts" : "people")
     : undefined;
   const jobId = await ctx.db.insert("backgroundJobs", {
     orgId, kind: "contact_sweep", title, detail, fillStarter: starter, fillOrigin, href: "/dashboard/contacts", phases: [],
@@ -1631,7 +1661,7 @@ async function initPopulationJob(ctx: MutationCtx, args: FillOptions & {
   });
   if (stage) await createStagedRun(ctx, {
     jobId, orgId, icpKey: args.icpKey, title: from ? `Matches for ${from.name}` : title, ...(args.asked ? { asked: args.asked } : {}), ...(args.companies ? { companies: args.companies } : {}),
-    ...(args.ruleId ? { newRows: { accounts: 0, contacts: 0 } } : {}),
+    ...(args.ruleId ? { newRows: { accounts: 0, contacts: 0 } } : {}), ...(roots.some(root => root.kind === "web") ? { web: true as const } : {}),
   });
   if (capMicro === undefined && freeRoots(roots)) {
     await registerFill(ctx, jobId, orgId, {

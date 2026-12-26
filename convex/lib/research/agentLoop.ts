@@ -125,8 +125,8 @@ const codePoint = (n: number) => (n >= 32 && n <= 0x10ffff && !(n >= 0xd800 && n
 const SKIP_EXT = /\.(?:png|jpe?g|gif|svg|webp|ico|css|js|mjs|json|xml|zip|gz|mp4|mp3|mov|woff2?|ttf)(?:$|\?)/i;
 const bareHost = (h: string) => h.toLowerCase().replace(/^www\./, "");
 
-/** Same-site http(s) links of a page, absolute, without fragments, deduped. */
-export function extractLinks(html: string, baseUrl: string): PageLink[] {
+/** Same-site http(s) links of a page (or, with `offSite`, the ones to other sites), absolute, without fragments, deduped. */
+export function extractLinks(html: string, baseUrl: string, offSite = false): PageLink[] {
   let base: URL;
   try { base = new URL(baseUrl); } catch { return []; }
   const out: PageLink[] = [];
@@ -136,7 +136,7 @@ export function extractLinks(html: string, baseUrl: string): PageLink[] {
     if (!raw || /^(?:mailto|tel|javascript|data):/i.test(raw)) continue;
     let u: URL;
     try { u = new URL(raw, base); } catch { continue; }
-    if (!/^https?:$/.test(u.protocol) || bareHost(u.hostname) !== bareHost(base.hostname) || SKIP_EXT.test(u.pathname)) continue;
+    if (!/^https?:$/.test(u.protocol) || (bareHost(u.hostname) !== bareHost(base.hostname)) !== offSite || SKIP_EXT.test(u.pathname)) continue;
     u.hash = "";
     const href = u.toString();
     if (seen.has(href) || href === base.toString()) continue;
@@ -153,10 +153,12 @@ export function pageFromHtml(html: string, url: string): FetchedPage {
 
 // ───────────────────────────── Evidence ─────────────────────────────
 
-/** Whitespace, case and typographic quotes/dashes don't count against a quote. */
-export function normalizeForQuote(s: string): string {
+/** Whitespace, case and typographic quotes/dashes don't count against a quote. A linked name reads "Acme , Ohio" once its tags are gone. */
+export const normalizeForQuote = (s: string): string => squashForQuote(s).toLowerCase();
+/** The same with its capitals kept, for telling a name from other words. */
+export function squashForQuote(s: string): string {
   return s.replace(/[‘’‚′]/g, "'").replace(/[“”„″]/g, '"')
-    .replace(/[–—−]/g, "-").replace(/…/g, "...").replace(/\s+/g, " ").trim().toLowerCase();
+    .replace(/[–—−]/g, "-").replace(/…/g, "...").replace(/\s+/g, " ").replace(/ (?=[,.;:)])/g, "").trim();
 }
 
 /** The read page that contains `quote` word for word, preferring the one the model cited. */

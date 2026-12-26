@@ -26,6 +26,7 @@ import type { RecordClient } from "./lib/recordClient";
 import type { AccountInput, ContactInput } from "./lib/recordContract";
 import { linkedinKey } from "./lib/objects/duplicates";
 import { companyRootDomain } from "./lib/tam/siteExtract";
+import { resolveWorkspaceDomain } from "./lib/workspaceDomain";
 import { batchKey, normDomain } from "./lib/peopleSources";
 import {
   LANDED_MAX, NONE, accountDims, cellFromKey, cellKey, choiceFor, choiceKeeps, contactDims, contactKey, hasKeywords, keywordsPass, needsCount, selects, seniorityOf, totalsOf,
@@ -160,7 +161,7 @@ export async function heldImportBlock(ctx: MutationCtx, orgId: Id<"organizations
 }
 
 export async function createStagedRun(ctx: MutationCtx, a: {
-  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; asked?: Asked; companies?: SearchedCompanies; newRows?: { accounts: number; contacts: number };
+  jobId: Id<"backgroundJobs">; orgId: Id<"organizations">; title: string; icpKey?: string; asked?: Asked; companies?: SearchedCompanies; newRows?: { accounts: number; contacts: number }; web?: true;
 }) {
   const now = Date.now();
   await ctx.db.insert("stagedRuns", { ...a, icpKey: a.icpKey ?? null, state: "collecting", createdAt: now, expiresAt: now + STAGED_TTL_MS });
@@ -171,6 +172,32 @@ export async function createStagedRun(ctx: MutationCtx, a: {
 export const runFor = internalQuery({
   args: { jobId: v.id("backgroundJobs") },
   handler: async (ctx, a) => ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique(),
+});
+
+/** The workspace's own company, which no search offers. */
+export async function ownDomain(ctx: QueryCtx, job: Doc<"backgroundJobs">): Promise<string | undefined> {
+  const org = await ctx.db.get(job.orgId);
+  const session = org?.domain ? null : await ctx.db.query("researchSessions")
+    .withIndex("by_claimedByOrgId", q => q.eq("claimedByOrgId", job.orgId)).order("desc").first();
+  const user = job.fillStarter && await ctx.db.get(job.fillStarter);
+  return resolveWorkspaceDomain({ stored: org ?? undefined, researchDomain: session?.domain, email: user?.email })?.domain;
+}
+
+/** Why a web search would not offer a company, or some of the people named there: ours, in this run already, or left out of a review before. */
+export const webScreen = internalQuery({
+  args: { jobId: v.id("backgroundJobs"), domain: v.string(), people: v.array(v.object({ fullName: v.string(), email: v.optional(v.string()) })) },
+  handler: async (ctx, a): Promise<{ company: "own" | "staged" | "left_out" | null; people: boolean[] }> => {
+    const job = await ctx.db.get(a.jobId);
+    const run = await ctx.db.query("stagedRuns").withIndex("by_jobId", (q) => q.eq("jobId", a.jobId)).unique();
+    if (!job || !run) return { company: null, people: a.people.map(() => false) };
+    const passed = async (key: string) => (await Promise.all(rememberedFor(run).map((icpKey) => reviewed(ctx, run.orgId, icpKey, key)))).some((row) => (row?.until ?? 0) > Date.now());
+    const company = await ownDomain(ctx, job) === a.domain ? "own" : await stagedCompany(ctx, a.jobId, a.domain) ? "staged" : await passed(companyKey(a.domain)) ? "left_out" : null;
+    return { company, people: await Promise.all(a.people.map(async (person) => {
+      // By name too: the web gives an address one day and not the next.
+      const keys = [...reviewKeys({ ...person, accountDomain: a.domain }), ...reviewKeys({ fullName: person.fullName, accountDomain: a.domain })];
+      return (await Promise.all(keys.map(passed))).some(Boolean);
+    })) };
+  },
 });
 
 type StageAccount = AccountInput & { nameGuessed?: boolean; discoverySources?: CandidateSource[] };
@@ -294,7 +321,7 @@ export async function keepBilled(ctx: MutationCtx, a: { jobId: Id<"backgroundJob
  * Stage one page of a fill: mark what the CRM already has, then add the page
  * to the run. Accounts first, as contacts take their company's dimensions.
  */
-export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: ContactInput[], fillAttempt?: number, { newOnly = false, byName = false } = {}) {
+export async function stagePage(ctx: ActionCtx, ws: string, jobId: Id<"backgroundJobs">, source: string, accounts: StageAccount[], contacts: Array<ContactInput & { discoverySources?: CandidateSource[] }>, fillAttempt?: number, { newOnly = false, byName = false } = {}) {
   const found = await existingRecords(clientFor(ctx), ws, accounts, contacts, byName);
   const rows = {
     accounts: accounts.map((a) => ({ ...a, domain: normDomain(a.domain), existing: found.hasAccount(normDomain(a.domain)) })),
@@ -437,7 +464,7 @@ export async function addStagedBatch(ctx: MutationCtx, a: { jobId: Id<"backgroun
     const choice = company.choice === "out" ? "out" as const : undefined;
     await ctx.db.insert("stagedRecords", {
       jobId: a.jobId, kind: "contact", key, source: a.source, ...dims,
-      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl, unbilled: a.unbilled, choice }),
+      accountDomain: domain, fullName: c.fullName, ...defined({ title: c.title, email: c.email, linkedinUrl: c.linkedinUrl, discoverySources: c.discoverySources, unbilled: a.unbilled, choice }),
       cell: cellKey("contact", dims),
     });
     await bumpCell(ctx, a.jobId, cellKey("contact", dims), 1, choice);
@@ -567,6 +594,8 @@ export const run = query({
       canApprove: isManager(user) && !access.preview && !narrowsReads(access),
       knowsExisting: knows,
       newOnly: knows && !!run.newRows,
+      /** Found on the public web: its summary says what was tried. */
+      web: run.web === true,
       passedOver: run.passedOver,
       emptySummary: knows && run.newRows && !run.newRows.accounts && !run.newRows.contacts ? run.summary : undefined,
       /** Why some of a search at picked accounts never ran, or null: a company with nobody listed may then still have someone. */
@@ -710,7 +739,7 @@ const reviewRow = (r: Row, company: Row | null, knows: boolean) => ({
   id: r._id, existing: knows && r.existing, fullName: r.fullName ?? null, title: r.title ?? null, linkedinUrl: r.linkedinUrl ?? null,
   company: company?.name ?? r.accountDomain ?? r.domain ?? null, domain: r.domain ?? r.accountDomain ?? null,
   industry: company && company.industry !== NONE ? company.industry : null, employees: company?.employees ?? null, country: company?.country ?? null,
-  discoverySources: r.kind === "account" ? r.discoverySources ?? [] : [],
+  discoverySources: r.discoverySources ?? [],
 });
 
 export const keywordPage = internalQuery({
@@ -923,6 +952,10 @@ export const discard = mutation({
 
 /** The ICP whose daily imports skip the people a finished review passed on: the import's own, or the one a person's search started from. */
 const passedOnFor = (run: Doc<"stagedRuns">) => run.icpKey ?? run.asked?.icpKey;
+/** What a finished review's people are remembered under. A web search offers so few that every later one skips them, whichever ICP it is for. */
+const rememberedFor = (run: Doc<"stagedRuns">): string[] => [passedOnFor(run), run.web && "web"].filter((key): key is string => Boolean(key));
+/** How a company left out of a web search's review is remembered, beside the people's keys. */
+const companyKey = (domain: string) => `company:${normDomain(domain)}`;
 
 /** That ICP as it is now: undefined once deleted, or while a module that owns ICPs can't answer, which a review doesn't need. */
 async function icpOf(ctx: QueryCtx, run: Doc<"stagedRuns">) {
@@ -937,35 +970,48 @@ async function icpOf(ctx: QueryCtx, run: Doc<"stagedRuns">) {
 }
 
 async function rememberReview(ctx: MutationCtx, run: Doc<"stagedRuns">) {
-  if (!passedOnFor(run) || run.expiresAt <= Date.now()) return false;
+  if (!rememberedFor(run).length || run.expiresAt <= Date.now()) return false;
   await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id: run._id, cursor: null, until: Date.now() + REVIEW_TTL_MS });
   return true;
 }
 
 export const rememberPage = internalMutation({
-  args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number() },
-  handler: async (ctx, { id, cursor, until }) => {
+  args: { id: v.id("stagedRuns"), cursor: v.union(v.string(), v.null()), until: v.number(), kind: v.optional(v.literal("account")) },
+  handler: async (ctx, { id, cursor, until, kind }) => {
     const run = await ctx.db.get(id);
-    const icpKey = run && passedOnFor(run);
-    if (!run || !icpKey) return;
+    if (!run || !rememberedFor(run).length) return;
     const { orgId } = run;
     const org = await ctx.db.get(orgId);
     if (org && !org.clerkDeletedAt) {
       const page = await ctx.db.query("stagedRecords").withIndex("by_jobId_and_kind_and_key", q =>
-        q.eq("jobId", run.jobId).eq("kind", "contact")).paginate({ numItems: 200, cursor });
-      for (const c of page.page) {
-        // Kept, and not in the CRM: nobody passed on them.
-        if (c.refused) continue;
-        const domain = companyRootDomain(c.accountDomain!) ?? c.accountDomain!;
-        if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q => q.eq("domain", domain)).first()) continue;
-        for (const key of reviewKeys(c)) {
+        q.eq("jobId", run.jobId).eq("kind", kind ?? "contact")).paginate({ numItems: 200, cursor });
+      const remember = async (key: string, domain: string) => {
+        for (const icpKey of rememberedFor(run)) {
           const prior = await reviewed(ctx, orgId, icpKey, key);
           if (!prior) await ctx.db.insert("reviewedPeople", { orgId, icpKey, key, until, domain });
           else if (prior.until < until) await ctx.db.patch(prior._id, { until, domain });
         }
+      };
+      for (const c of page.page) {
+        if (c.kind === "account") {
+          // One the CRM has, or a person picked to find buyers at, was not left out.
+          if (!c.landedIn && !c.existing && !run.companies) await remember(companyKey(c.domain!), c.domain!);
+          continue;
+        }
+        // Kept, and not in the CRM: nobody passed on them.
+        if (c.refused) continue;
+        const domain = companyRootDomain(c.accountDomain!) ?? c.accountDomain!;
+        if (await ctx.db.query("webPeopleSuppressions").withIndex("by_domain_and_nameKey", q => q.eq("domain", domain)).first()) continue;
+        for (const key of reviewKeys(c)) await remember(key, domain);
+        // The web names someone with an address one day and without it the next.
+        if (run.web) for (const key of reviewKeys({ fullName: c.fullName, accountDomain: c.accountDomain })) await remember(key, domain);
       }
       if (!page.isDone) {
-        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: page.continueCursor, until });
+        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: page.continueCursor, until, kind });
+        return;
+      }
+      if (run.web && !kind) {
+        await ctx.scheduler.runAfter(0, internal.staging.rememberPage, { id, cursor: null, until, kind: "account" });
         return;
       }
     }

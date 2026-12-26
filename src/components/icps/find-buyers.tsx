@@ -4,18 +4,22 @@
 import Link from "next/link";
 import { Search } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
-import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
+import { MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../../../convex/lib/addRecords";
+import { canSearch, mayTurnOnSearch, onPlan, WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 
 /**
  * Whether this workspace has data search at all, whether the viewer may run it and add what it finds, and whether they
- * may add a person themselves. None of them while it loads. Someone who can turn search on (an admin of an own install)
- * counts as able to run it: every search opens on turning it on (turn-on-search.tsx) until that is done.
+ * may add a person themselves. None of them while it loads. Someone who can turn search on (with their ChatGPT plan, or an admin with a key)
+ * counts as able to run it: every search opens on turning it on (turn-on-search.tsx) until that is done. `daily`: a data source is there for searches that run by themselves. `most`: companies one search covers.
  */
-export function useBuyerSearch(): { on: boolean; mayRun: boolean; mayAdd: boolean } {
+export function useBuyerSearch(): { on: boolean; mayRun: boolean; mayAdd: boolean; daily: boolean; most: number } {
   const context = useOptionalQuery(api.addRecords.context);
-  return { on: Boolean(context?.configured), mayRun: Boolean((context?.configured || context?.mayTurnOn) && context.canChoose), mayAdd: Boolean(context?.canAddPerson) };
+  return {
+    on: Boolean(context && canSearch(context)), mayRun: Boolean(context?.canChoose && (canSearch(context) || mayTurnOnSearch(context))), mayAdd: Boolean(context?.canAddPerson),
+    daily: Boolean(context?.configured), most: context && onPlan(context) ? MAX_PLAN_COMPANIES : MAX_CHOSEN_ACCOUNTS,
+  };
 }
 
 /** Accounts, asking which companies to find buyers at. */
