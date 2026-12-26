@@ -2454,11 +2454,12 @@ until the Reports migration.
 A saved report in Reports (`@canon/reports`) offers **Share snapshot**. Publish a workspace-only
 link or a public link. Canon runs the saved report with the publishing member's record and field
 permissions and stores only the displayed aggregate table. It does not run a query for a visitor.
-The link is shown once; Canon stores its SHA-256 hash. Refresh appends an immutable version at
+The link is shown once; Canon stores its SHA-256 hash. On a self-hosted install still at localhost, a note
+beside the link says that it opens only on that computer. Refresh appends an immutable version at
 the same link. Visitors see the latest version by default and can choose an earlier version.
 
-Only the owner or a workspace admin may refresh or revoke a view. Revocation blocks every
-version immediately on the next lookup, including active subscriptions. Workspace links require
+Only the owner or a workspace admin may refresh or revoke a view. Revoking it, or deleting the
+report, blocks every version immediately on the next lookup, including active subscriptions. Workspace links require
 an authenticated member of the publishing workspace. Public links admit anyone holding the link.
 Previously downloaded output cannot be recalled.
 

@@ -801,8 +801,8 @@ function Page({ view, query, setQuery, go, more, addWait, embedded, onDealPage, 
     // On a call's row an update names its doc by key; a create takes its values from the row.
     setDialog({ ref: a, row: target ?? undefined, from: row });
   };
-  const reportEnv: ReportEnv = useMemo(() => ({ currency: view.currency, module: view.module.slug, dashboards: view.dashboards, readOnly: !!view.preview, members: view.members, palette: view.reports as Record<string, Palette>, query, setQuery, fiscalYearStartMonth: view.fiscalYearStartMonth }),
-    [view.currency, view.module.slug, view.dashboards, view.preview, view.members, view.reports, query, setQuery, view.fiscalYearStartMonth]);
+  const reportEnv: ReportEnv = useMemo(() => ({ currency: view.currency, module: view.module.slug, moduleId: view.module.id, dashboards: view.dashboards, readOnly: !!view.preview, members: view.members, palette: view.reports as Record<string, Palette>, query, setQuery, fiscalYearStartMonth: view.fiscalYearStartMonth }),
+    [view.currency, view.module.slug, view.module.id, view.dashboards, view.preview, view.members, view.reports, query, setQuery, view.fiscalYearStartMonth]);
   const editor: EditorAccess = {
     allowed: (ref) => !!view.calls[ref.call]?.allowed && !view.preview,
     invoke: async (client: ViewerClient, ref: EditorCall, row: Doc, inputs: Record<string, unknown>) => {
