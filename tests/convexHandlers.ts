@@ -79,7 +79,7 @@ export function loadConvex(files: readonly string[], overrides: Record<string, (
       const target = [base, `${base}.ts`, `${base}/index.ts`].find((p) => p.endsWith(".ts") && existsSync(p));
       return target ? load(target) : nodeRequire(base);
     };
-    runInNewContext(compile(readFileSync(path, "utf8")), { exports, module: { exports }, require: req, process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals }, { filename: path });
+    runInNewContext(compile(readFileSync(path, "utf8")), { exports, module: { exports }, require: req, process, console, URL, TextEncoder, TextDecoder, crypto, setTimeout, clearTimeout, structuredClone, fetch, AbortController, AbortSignal, Blob, Request, Response, Headers, atob, btoa, ...globals }, { filename: path });
     const override = overrides[relative(CONVEX, path)];
     if (override) {
       const replaced = override({ ...exports });

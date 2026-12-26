@@ -17,6 +17,7 @@ import { localDay } from "@/lib/my-tasks";
 import { getErrorMessage } from "@/lib/utils";
 import { ComposeEmail } from "./compose-email";
 import { announceDealEmail, fileSize } from "./email-extras";
+import { CopyList } from "./email-parts";
 import { LogActivity } from "./log-activity";
 import type { Asked } from "./write-to";
 import type { PageAction } from "../../../recipes";
@@ -112,14 +113,7 @@ function Copied({ cc, typing, people, onCc, onTyping }: { cc: string[]; typing: 
   return <>
     <label htmlFor="deal-email-cc" className="self-start pt-1.5 text-muted-foreground">Cc</label>
     <div className="min-w-0 space-y-1">
-      {cc.length > 0 && <ul className="flex flex-wrap gap-1" aria-label="In copy">
-        {cc.map((address) => (
-          <li key={address} className="inline-flex max-w-full items-center gap-1 border border-border px-2 py-0.5 text-xs">
-            <span className="min-w-0 break-all" title={known.get(address)}>{address}</span>
-            <button type="button" aria-label={`Take ${address} out of copy`} onClick={() => onCc(cc.filter((a) => a !== address))} className="p-1 text-muted-foreground hover:text-foreground"><X className="h-3 w-3" /></button>
-          </li>
-        ))}
-      </ul>}
+      <CopyList cc={cc} nameOf={(address) => known.get(address)} onOut={(address) => onCc(cc.filter((a) => a !== address))} />
       {cc.length < CC_MAX && <div className="flex gap-2">
         <input id="deal-email-cc" type="text" inputMode="email" autoComplete="off" list="deal-email-known" value={typing} placeholder="A colleague or second contact (optional)"
           onChange={(e) => { const text = e.target.value; if (known.has(text.trim().toLowerCase()) && !cc.includes(text.trim().toLowerCase())) add(text); else onTyping(text); }}

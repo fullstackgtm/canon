@@ -17,7 +17,7 @@ import { QUESTIONS_SCHEMA, QUESTIONS_TOOL, questionsFrom, questionsPrompt, sourc
 import { twinFetch } from "./lib/twins";
 import { gatherBrief, wordsOn } from "./meetingBrief";
 import { requireCaller } from "./records";
-import { withDeadline } from "./researchAgentActions";
+import { withDeadline } from "./lib/deadline";
 
 const SUGGEST_MS = 120_000;
 

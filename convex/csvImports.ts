@@ -1228,7 +1228,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   const base = { archived, ...(move ? { move: move.provider } : {}), records, fields, kept, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, formats, notes: moneyNotes(def, mapping, records, currency), def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
-    const names = read.flatMap(r => r.kind === "read" ? [r.person, ...(r.others ?? [])].flatMap(p => p?.name ?? []) : []);
+    const names = read.flatMap(r => r.kind === "read" ? [r.person, ...(r.others ?? [])].flatMap(p => p?.name && !p.id && !p.email ? [p.name] : []) : []);
     const [deals, people, named, owners] = await Promise.all([
       lookupDeals(ctx, a.orgId, importKeys(read)), lookupPeople(client, a.orgId, personEmails(read)), lookupNamed(client, a.orgId, names),
       refs.length ? ctx.runQuery(internal.csvImports.membersByRef, { orgId: a.orgId, refs }) : { matches: [], unavailable: [] },
@@ -1389,6 +1389,15 @@ function newOwnerEmails(plan: Plan): string[] {
   return [...plan.invitations.keys()];
 }
 
+const UPDATED_NAMES_MAX = 20;
+
+/** The deals a file changes because one in Canon has the same name: nothing else says they are the same deal. */
+function updatedByName(plan: Plan): string[] {
+  const names = plan.object === "deal" ? plan.outcomes.flatMap((o) => (o.kind === "update" && !o.match.byId ? [o.key ?? ""] : [])) : [];
+  const more = names.length - UPDATED_NAMES_MAX;
+  return names.length ? [`Updates ${names.length === 1 ? "a deal" : `${names.length} deals`} already in Canon, found by name: ${names.slice(0, UPDATED_NAMES_MAX).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`] : [];
+}
+
 /** The other imports this file has columns for, and which: a list of prospects holds companies, people and deals. And what each column could be kept as. */
 async function alsoIn(ctx: ActionCtx, plan: Plan, moved: boolean): Promise<{ also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }> }> {
   if (plan.object === "records") return { also: [], columns: [] };
@@ -1444,7 +1453,7 @@ export const preview = action({
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
     const { access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object });
     const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
-    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: plan.notes };
+    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: [...plan.notes, ...updatedByName(plan)] };
   },
 });
 

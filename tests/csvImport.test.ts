@@ -301,6 +301,9 @@ test("a sheet with a row per contact and no website is one company, one person e
   assert.deepEqual([columnsFor("account", account, bare), columnsFor("contact", contact, bare)], [[0, 3], [0, 1, 2]]);
   assert.deepEqual(autoMap("deal", deal, bare), ["company", "contactName", null, "stage", "amount"]);
   assert.deepEqual(autoMap("deal", deal, ["Name", "Company", "Amount"]), ["name", "company", "amount"]);
+  // Beside a stage and a close date it is the deal's, phone or not: read as the person's, two deals at one company would be one.
+  assert.deepEqual(autoMap("deal", deal, ["Name", "Company", "Phone", "Amount", "Stage", "Close Date"]), ["name", "company", null, "amount", "stage", "closeDate"]);
+  assert.ok(!autoMap("account", account, ["Name", "Company", "Phone", "Amount", "Stage", "Close Date"]).includes("phone"), "the buyer's phone is not the company's");
   const linked = matchCompanies(["Initech"], [{ id: "acc_initech", name: "Initech", domain: "" }], false);
   assert.deepEqual(kinds(classify("contact", contact, read("contact", contact), new Map(), linked)), ["create", "create", "skip"]);
 
@@ -314,6 +317,10 @@ test("a sheet with a row per contact and no website is one company, one person e
   const outcomes = classifyDeals(deals, new Map(), linked, pipelines, true, deal, people, { defaults: { closeDate: "2027-01-31", stage: "proposal" } });
   assert.deepEqual(outcomes.map((o) => (o.kind === "create" ? [o.values.amount, o.values.closeDate, o.members?.map((m) => m.contactId)] : o.kind)),
     ["skip", "skip", [6_000_000, "2026-12-15", ["con_ana", "con_bo"]]]);
+  // An email nobody has, mistyped or not, is not the namesake at the company.
+  const namesake = readRows("deal", deal, ["company", "contactName", "contactEmail", "amount"], [["", "", "", ""], ["Initech", "Ana Duarte", "ana@else.test", "100"], ["Initech", "Ana Duarte", "ana@", "100"], ["Initech", "Ana Duarte", "n/a", "100"]]);
+  const joined = namesake.map((r) => classifyDeals([r], new Map(), linked, pipelines, true, deal, people, { defaults: { closeDate: "2027-01-31", stage: "proposal" } })[0]);
+  assert.deepEqual(joined.map((o) => (o.kind === "create" ? [o.members?.length ?? 0, o.warnings?.length ?? 0] : o.kind)), [[0, 1], [0, 1], [1, 0]]);
 });
 
 test("a column Canon has no field for is proposed as the type every value reads as, and a code stays text", () => {

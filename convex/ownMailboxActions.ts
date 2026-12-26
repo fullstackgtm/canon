@@ -8,7 +8,7 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { bodyHtml } from "./lib/email/compose";
-import { mailHostsOf, newMail, fileInSent, pastMail, readPlaces, saveDraft, sendMail, type InboxPlace, type Mailbox, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
+import { mailHostsOf, mailsById, newMail, fileInSent, pastMail, readPlaces, saveDraft, sendMail, type InboxPlace, type Mailbox, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
 import { canonMessageId, hostOf, linkProblem, MailboxError, passwordAs, serversFor, type MailServers } from "./lib/email/ownMailbox";
 import type { Answered } from "./lib/email/transport";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
@@ -140,6 +140,12 @@ export const draft = internalAction({
 export const past = internalAction({
   args: { accountId: v.string(), afterMs: v.number(), cursor: v.optional(v.string()), limit: v.number() },
   handler: async (ctx, { accountId, ...page }) => on(ctx, accountId, (box) => pastMail(box, page)),
+});
+
+/** One email with its text, for its mailbox's owner to read (convex/theirEmail.ts). */
+export const byId = internalAction({
+  args: { accountId: v.string(), messageId: v.string(), from: v.optional(v.string()) },
+  handler: async (ctx, { accountId, messageId, from }) => on(ctx, accountId, (box) => mailsById(box, messageId, from)),
 });
 
 export const fresh = internalAction({

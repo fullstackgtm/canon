@@ -29,6 +29,7 @@ type StoredEmail = {
   account_id: string;
   from_attendee: { identifier: string; display_name?: string };
   to_attendees: Array<{ identifier: string; display_name?: string }>;
+  cc_attendees?: Array<{ identifier: string; display_name?: string }>;
   subject: string;
   body: string;
   body_plain: string;
@@ -37,8 +38,8 @@ type StoredEmail = {
   message_id: string;
   in_reply_to?: string;
   headers: Array<{ name: string; value: string }>;
-  /** What each attached file holds, as text. */
-  attachments?: string[];
+  /** What each file on a sent email holds, as text; on a received one, what Unipile lists of it. */
+  attachments?: Array<string | { name: string; mime: string }>;
   idempotencyKey?: string;
 };
 
@@ -228,14 +229,19 @@ export class UnipileTwin {
     accountId: string;
     from: { address: string; name?: string };
     to?: { address: string; name?: string };
+    cc?: Array<{ address: string; name?: string }>;
+    /** The names of its PDFs. */
+    files?: string[];
     subject: string;
     body: string;
     inReplyTo?: string;
+    /** Its Message-ID, where the test needs one of its own. */
+    messageId?: string;
     webhookUrl?: string;
   }) {
     const acc = this.accounts.get(opts.accountId);
     const id = this.nextId("mail_in");
-    const messageId = `<${id}@external.example>`;
+    const messageId = opts.messageId ?? `<${id}@external.example>`;
     const nowIso = this.clock.nowIso();
     const rec: StoredEmail = {
       id,
@@ -243,6 +249,8 @@ export class UnipileTwin {
       account_id: opts.accountId,
       from_attendee: { identifier: opts.from.address, ...(opts.from.name ? { display_name: opts.from.name } : {}) },
       to_attendees: [{ identifier: opts.to?.address ?? acc?.email ?? "rep@twin.example" }],
+      cc_attendees: (opts.cc ?? []).map((c) => ({ identifier: c.address, ...(c.name ? { display_name: c.name } : {}) })),
+      ...(opts.files ? { attachments: opts.files.map((name) => ({ name, mime: "application/pdf" })) } : {}),
       subject: opts.subject,
       body: opts.body,
       body_plain: opts.body.replace(/<[^>]+>/g, ""),
@@ -269,6 +277,7 @@ export class UnipileTwin {
         date: nowIso,
         from_attendee: rec.from_attendee,
         to_attendees: rec.to_attendees,
+        cc_attendees: rec.cc_attendees,
         ...(opts.inReplyTo ? { in_reply_to: opts.inReplyTo } : {}),
       }),
     });
@@ -374,16 +383,16 @@ export class UnipileTwin {
       const accountId = String(body.account_id ?? "");
       const acc = this.accounts.get(accountId);
       if (!acc) return sendJson(res, 422, { type: "errors/invalid_account" });
-      let toList: Array<{ identifier: string; display_name?: string }> = [];
-      if (typeof body.to === "string") {
+      const people = (given: unknown): Array<{ identifier: string; display_name?: string }> => {
+        if (Array.isArray(given)) return given as Array<{ identifier: string; display_name?: string }>;
+        if (typeof given !== "string") return [];
         try {
-          toList = JSON.parse(body.to) as Array<{ identifier: string; display_name?: string }>;
+          return JSON.parse(given) as Array<{ identifier: string; display_name?: string }>;
         } catch {
-          toList = [{ identifier: body.to }];
+          return [{ identifier: given }];
         }
-      } else if (Array.isArray(body.to)) {
-        toList = body.to as Array<{ identifier: string; display_name?: string }>;
-      }
+      };
+      const toList = people(body.to);
       let customHeaders: Array<{ name: string; value: string }> = [];
       if (typeof body.custom_headers === "string") {
         try {
@@ -399,6 +408,7 @@ export class UnipileTwin {
         account_id: accountId,
         from_attendee: { identifier: acc.email ?? "rep@twin.example", ...(acc.name ? { display_name: acc.name } : {}) },
         to_attendees: toList,
+        cc_attendees: people(body.cc),
         subject: String(body.subject ?? ""),
         body: String(body.body ?? ""),
         body_plain: String(body.body ?? "").replace(/<[^>]+>/g, ""),
@@ -417,7 +427,8 @@ export class UnipileTwin {
       const accountId = url.searchParams.get("account_id");
       const after = url.searchParams.get("after");
       const afterMs = after ? Date.parse(after) : 0;
-      const items = this.emails.filter((e) => (!accountId || e.account_id === accountId) && (!afterMs || Date.parse(e.date) >= afterMs));
+      const messageId = url.searchParams.get("message_id");
+      const items = this.emails.filter((e) => (!messageId || e.message_id === messageId) && (!accountId || e.account_id === accountId) && (!afterMs || Date.parse(e.date) >= afterMs));
       return sendJson(res, 200, { items, cursor: null });
     }
     const emailMatch = /^\/api\/v1\/emails\/([^/]+)$/.exec(path);

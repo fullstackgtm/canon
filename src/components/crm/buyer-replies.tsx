@@ -27,6 +27,7 @@ import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
 import { OfferedTimes } from "./offer-times";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
+import { ReadIt } from "./their-email";
 import { ANSWER_HASH, TextThem } from "./write-to";
 
 /** What a listed buyer's row logs. */
@@ -88,7 +89,7 @@ function WhatTheyMeant({ row, onSaid }: { row: HomeReply; onSaid: () => void }) 
   const say = (cls: (typeof SAYS)[number]) => void run((client) => client.mutation(api.buyerReplies.say, { id: row.ids[0], class: cls }), () => { onSaid(); });
   return (
     <div role="group" aria-label={`What ${row.person.name} said`} className="flex flex-wrap items-center gap-2 pt-1">
-      <span className="basis-full">{row.class ? "What did they say?" : "Canon can’t tell what they said. Read it in your mailbox and choose:"}</span>
+      <span className="basis-full">{row.class ? "What did they say?" : "Canon can’t tell what they said. Read it and choose:"}</span>
       {SAYS.map((cls) => <button key={cls} type="button" className="view-action" disabled={busy} aria-pressed={row.class === cls} onClick={() => say(cls)}>{REPLY_CLASS_LABEL[cls]}</button>)}
     </div>
   );
@@ -142,6 +143,7 @@ function ColleagueRow({ row, writer, others, place, also }: { row: HomeReply; wr
         <p className="break-words text-xs text-muted-foreground">
           From {writer.address}, in {row.inbox}{row.deals.length > 0 && <> · <OpenDeals deals={row.deals} /></>}
         </p>
+        {!mine.preview && <ReadIt ids={row.ids} name={writer.name} />}
         {also}
         {[writer, ...others].map((c) => <ColleagueLine key={c.address ?? c.name} colleague={c} row={row} headed={c === writer} />)}
       </div>
@@ -188,6 +190,7 @@ function OwnReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row: Ho
         <p className="break-words text-xs text-muted-foreground">
           In {row.inbox}{deals.length > 0 && <> · <OpenDeals deals={deals} /></>}
         </p>
+        {!mine.preview && <ReadIt ids={row.ids} name={person.name} />}
         {row.meetingAt !== null && <p>Meeting planned: {meetingTime(row.meetingAt)}</p>}
         {optedOut && !askedAbove && <>
           <p>Canon read that they want to be left alone, so nobody here contacts them until you say if that is right.</p>

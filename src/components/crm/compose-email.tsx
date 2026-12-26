@@ -28,13 +28,14 @@ import { readRegisterRow } from "@/components/records/list-operations";
 import { SelectField } from "@/components/ui/select";
 import { useEmailDraft } from "./draft-email";
 import { EmailSignature } from "./email-signature";
-import { Words } from "./enquiries";
+import { Words } from "./email-parts";
 import { BuyersAtAccounts } from "./buyers-at-accounts";
 import { FailedAddressBox, TypeAddress, useFailedAddress, useSaveAddress } from "./failed-address";
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { useOfferTimes } from "./offer-times";
+import { useTheirEmail } from "./their-email";
 import { notRead, sentOn } from "./unanswered";
 import { useMayWrite, useTextWay } from "./use-may-write";
 import { ANSWER_HASH, LINKEDIN_HASH, TEXT_HASH, useAskedToWrite, WRITE_HASH } from "./write-to";
@@ -124,7 +125,8 @@ type Start = { subject: string; body: string; thread?: boolean };
 const subjectOf = (start: Start | undefined) => (start && !start.thread ? start.subject : null);
 /** Why a message can't go yet: a draft's `{{...}}` that nothing filled. */
 const blanks = (start: Start | undefined, subject: string, body: string) => (start && /\{\{|\{\$/.test(subject + body) ? "Fill in what is still in braces." : null);
-const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc: deal.cc, files: deal.fileIds } } : {});
+/** What goes with the email: the deal it is on, or who else was on the one it answers. */
+const withArgs = (deal: OnDeal | undefined, cc: string[]) => (deal ? { deal: { id: deal.id, cc, files: deal.fileIds } } : cc.length ? { cc } : {});
 
 /** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn or by text, in the box above. */
 function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
@@ -199,7 +201,9 @@ function ComposeEmailEnabled(props: {
   const [failedAddress, readAddress] = useFailedAddress(contactId, email);
   const [signing, setSigning] = useState(false);
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: sending });
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const theirs = useTheirEmail(!deal && open && sender && email ? reply : undefined, name);
+  const cc = deal?.cc ?? theirs.cc;
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, answers: reply?.receivedAt ?? null, shown: theirs.shown, written: Boolean(typedBody?.trim()), className: btn, disabled: sending || theirs.opening, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
   /** Whether they write from their own mail program: as they chose here, else when a message is written for them to read, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
@@ -207,7 +211,7 @@ function ComposeEmailEnabled(props: {
   if (!mine?.configured || !actions.some((a) => a.runs === "kernel.sendEmail" || a.runs === "kernel.saveGmailDraft")) return null;
   if (!email) return ctx.deleted ? null : <NoAddress {...props} />;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
-  const held = deal?.held ?? blanks(start, subject, body);
+  const held = deal?.held ?? theirs.held ?? blanks(start, subject, body);
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
   if (!offers.length) return null;
   // A mailbox that needs a new sign-in, or that stopped, can't send until it is linked again.
@@ -231,11 +235,11 @@ function ComposeEmailEnabled(props: {
 
   function submit(asDraft = false) {
     if (!sender) return;
-    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...dealArgs(deal), ...(last?.sent ? { after: last.sent.id } : {}), ...times.offer };
+    const args = { accountId: sender._id, contactId, subject, body: signed(body, sender.signature), ...withArgs(deal, cc), ...(last?.sent ? { after: last.sent.id } : {}), ...times.offer };
     void run(async (client) => asDraft
       ? { ...await client.action(api.emailActions.draftToContact, args), threaded: sameThread }
       : client.action(api.emailActions.sendToContact, args), ({ threaded }) => {
-      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${mailProgram(sender.provider)}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : "the timeline here."}` : `Sent to ${email} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, ${start && !deal ? "your planned follow-ups go on" : `Home brings them up in ${SILENT_DAYS} days`}.`);
+      void viewerToast(session).success(asDraft ? `Saved to ${sender.address} drafts. Send it from ${mailProgram(sender.provider)}, and it goes on ${deal ? `${name}’s timeline, without its files and not on this deal. To have it here, send it from this box.` : "the timeline here."}` : `Sent to ${email}${!deal && cc.length ? `, with ${cc.join(", ")} in copy,` : ""} from ${sender.address}${sameThread && !threaded ? " as a new email, because your mailbox couldn’t find the earlier one" : ""}. When they reply, Canon tells you on Home. If they don’t, ${start && !deal ? "your planned follow-ups go on" : `Home brings them up in ${SILENT_DAYS} days`}.`);
       setSubject(null);
       setBody("");
       drafted.clear();
@@ -272,8 +276,9 @@ function ComposeEmailEnabled(props: {
             )}
             <span className="text-muted-foreground">To</span>
             <span className="break-words">{email}</span>
-            {deal?.copy}
+            {deal?.copy ?? theirs.copy}
           </div>
+          {theirs.email}
           {!deal && <CustomerNote accountId={accountId} />}
           {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
           {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }} onUse={(last.failed || last.returned) && last.body && !body.trim() ? () => setBody(unsigned(last.body, sender.signature)) : undefined}>
@@ -337,7 +342,9 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   const [typedBody, setBody] = useState<string | null>(start?.body ?? null);
   const again = last && movedOn(last, email) ? last.body : "";
   const body = typedBody ?? again;
-  const why = deal?.held ?? blanks(start, subject, body);
+  const theirs = useTheirEmail(!deal && !hand && email ? reply : undefined, name);
+  const cc = deal?.cc ?? theirs.cc;
+  const why = deal?.held ?? theirs.held ?? blanks(start, subject, body);
   const [failedAddress, readAddress] = useFailedAddress(contactId, hand ? null : email);
   const number = hand?.way === "text" ? hand.to : null;
   // The page follows the save by itself. Its own reload would take the message being written.
@@ -346,19 +353,19 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[]; times: ReturnType<typeof useOfferTimes>["offer"] } | null>(null);
   const written = Boolean(body.trim());
   // A send from Canon refuses these; one from their own mail program goes past it.
-  const inCopy = useQuery(api.suppressions.barredCopies, !hand && deal?.cc.length ? { addresses: deal.cc } : "skip");
+  const inCopy = useQuery(api.suppressions.barredCopies, !hand && cc.length ? { addresses: cc } : "skip");
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: busy });
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, ...(hand && { channel: hand.way }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, ...(hand && { channel: hand.way }), answers: reply?.receivedAt ?? null, shown: theirs.shown, written, className: btn, disabled: busy || theirs.opening, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
   const mailto = email && !hand ? contactHref("emails", email) : null;
-  const held = Boolean(why) || barred || Boolean(!hand && deal?.cc.length && inCopy?.length !== 0);
-  const done = () => { setHanded({ contactId, ...(email && !hand ? { to: email } : {}), subject, body, cc: deal?.cc ?? [], times: times.offer }); if (!hand) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+  const held = Boolean(why) || barred || Boolean(!hand && cc.length && inCopy?.length !== 0);
+  const done = () => { setHanded({ contactId, ...(email && !hand ? { to: email } : {}), subject, body, cc, times: times.offer }); if (!hand) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function copy() {
-    const heads = [subject.trim() && `Subject: ${subject.trim()}`, deal?.cc.length && `Cc: ${deal.cc.join(", ")}`].filter(Boolean).join("\n");
+    const heads = [subject.trim() && `Subject: ${subject.trim()}`, !hand && cc.length > 0 && `Cc: ${cc.join(", ")}`].filter(Boolean).join("\n");
     const text = heads ? `${heads}\n\n${body.trim()}` : body.trim();
     void run((client) => client.step(() => copyText(text, { success: null, failure: null })), (ok) => {
       if (!ok) { void viewerToast(session).error("Couldn't copy. Select the text and copy it by hand."); return; }
@@ -369,7 +376,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
 
   function sent(message: NonNullable<typeof handed>, app?: TextApp) {
     void run((client) => client.action(api.unanswered.recordSent, hand ? { contactId, channel: hand.way, ...(app && { app }), body: message.body, ...message.times }
-      : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }), ...message.times }), () => {
+      : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...withArgs(deal, message.cc), ...message.times }), () => {
       void viewerToast(session).success(hand ? `On ${name}’s timeline. Home asks you in ${SILENT_DAYS} days whether they answered.` : `On ${name}’s timeline. Canon can’t see a reply to it, ${start && !deal ? "so choose They answered when they do, and their follow-ups stop" : `so Home asks you in ${SILENT_DAYS} days`}.`);
       setHanded(null);
       setSubject(null);
@@ -400,6 +407,8 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         </div>}
         {drafted.connect}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
+        {theirs.copy && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{theirs.copy}</div>}
+        {theirs.email}
         {!deal && <CustomerNote accountId={accountId} />}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
         {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{hand ? HAND[hand.way].under : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
@@ -431,7 +440,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
             </a>
           ))}
           {mailto && written && !drafted.drafting && !held && (
-            <a className={btn} href={`${mailto}?${deal?.cc.length ? `cc=${deal.cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
+            <a className={btn} href={`${mailto}?${cc.length ? `cc=${cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
               <Mail className="h-3.5 w-3.5" /> Open in your mail program
             </a>
           )}

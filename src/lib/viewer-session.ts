@@ -80,6 +80,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "stageHistory:run",
   "suppressions:forPerson",
   "suppressions:mayContact",
+  "theirEmail:read",
   "unanswered:forHome",
   "unanswered:last",
 ]);

@@ -881,6 +881,8 @@ export default defineSchema({
     reply: v.optional(v.object({
       state: v.union(v.literal("waiting"), v.literal("done")),
       contactId: v.string(), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
+      // The address it came from: another email can carry its Message-ID (convex/theirEmail.ts). Empty before 2026-12-26.
+      from: v.optional(v.string()),
       class: v.optional(observations.replyClassValidator),
       // The day (YYYY-MM-DD) they asked to be written to again, when their words named one.
       backOn: v.optional(v.string()),

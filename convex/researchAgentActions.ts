@@ -19,6 +19,7 @@ import { publicHttpGet } from "../engine/src/publicHttp.ts";
 import { resolveLlm } from "./lib/llmResolver";
 import { canonResearchLlm } from "./lib/canonModel";
 import { twinFetch } from "./lib/twins";
+import { withDeadline } from "./lib/deadline";
 import { principalClient, requireCaller } from "./records";
 import { promoteContacts } from "./lib/recordPromotion";
 import type { Access } from "./lib/access";
@@ -117,30 +118,6 @@ export const fetchPage = async (url: string, signal?: AbortSignal): Promise<Fetc
 
 function isHomepage(url: string): boolean {
   try { return new URL(url).pathname === "/"; } catch { return false; }
-}
-
-/**
- * Run `work` with an abort signal that fires after `ms`, and reject then. The
- * signal cancels in-flight model requests and stops further rounds, so
- * abandoned research doesn't keep spending. The account counts as an error
- * and a later run retries it. `stopped` ends it early the same way.
- */
-export function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>, stopped?: AbortSignal): Promise<T> {
-  const controller = new AbortController();
-  let end: (error: unknown) => void;
-  const deadline = new Promise<never>((_, reject) => {
-    end = (error) => {
-      controller.abort();
-      reject(error);
-    };
-  });
-  const timer = setTimeout(() => end(new Error(`Timed out after ${ms / 1000}s`)), ms);
-  const stop = () => end(stopped!.reason);
-  stopped?.addEventListener("abort", stop, { once: true });
-  return Promise.race([work(controller.signal), deadline]).finally(() => {
-    clearTimeout(timer);
-    stopped?.removeEventListener("abort", stop);
-  });
 }
 
 /** Google results through treg for workspace `ws`, or undefined where paid calls are off or treg isn't configured. */

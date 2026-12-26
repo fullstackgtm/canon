@@ -66,7 +66,7 @@ export const colleagueValidator = v.object({
 
 export const emailEventValidator = v.union(
   // `own`: the member sent it from their own mail program and says so (convex/unanswered.ts); Canon didn't see it go, so `from` is "".
-  // `dealId`: the deal it was written on (its stream), with who was in copy and the files that went with it (convex/dealEmails.ts).
+  // `cc`: who was in copy. `dealId`: the deal it was written on (its stream), with the files that went with it (convex/dealEmails.ts).
   v.object({
     kind: v.literal("sent"), userId: v.id("users"), via: v.optional(agentVia), own: v.optional(v.literal(true)), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
     dealId: v.optional(v.string()), cc: v.optional(v.array(v.string())), files: v.optional(v.array(v.object({ id: v.id("emailFiles"), name: v.string(), bytes: v.number() }))),

@@ -11,7 +11,7 @@ import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { requireWritableAgent } from "./agentIdentityData";
 import { requireCaller } from "./records";
-import { withDeadline } from "./researchAgentActions";
+import { withDeadline } from "./lib/deadline";
 import { fieldLevel, may } from "./lib/access";
 import { can } from "./lib/capabilities";
 import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, type ConversationFactsContext } from "./lib/conversations/facts";

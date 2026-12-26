@@ -116,6 +116,12 @@ export async function ownerThreadWith(ctx: QueryCtx, orgId: Id<"organizations">,
   return own ? ownerThread(ctx, own.conversation, userId, limit) : [];
 }
 
+/** One received message as the member's own inbox read it, for them to answer it. Nothing when none of theirs did. */
+export async function ownerMessage(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, externalMessageId: string): Promise<{ at: number; from: string; to: string; text: string } | null> {
+  const own = (await copiesOf(ctx, orgId, externalMessageId)).find((c) => c.conversation.ownerUserId === userId && c.message.direction === "in")?.message;
+  return own ? { at: own.at, from: own.from, to: own.to ?? "", text: own.text } : null;
+}
+
 const QUOTE_READ_BYTES = 8 * 1024 * 1024;
 
 export async function isLatestInboundQuote(

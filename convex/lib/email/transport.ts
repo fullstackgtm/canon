@@ -9,7 +9,7 @@ import type { Id } from "../../_generated/dataModel";
 import type { UnipileClient } from "../linkedin/unipile";
 import { isOwnMailbox, MailboxError, type MailProblem } from "./ownMailbox";
 
-export type MailTransport = Pick<UnipileClient, "sendEmail" | "createDraft" | "listEmails">;
+export type MailTransport = Pick<UnipileClient, "sendEmail" | "createDraft" | "listEmails" | "emailsById">;
 
 /** What a mailbox's Node action answers: a failure as data, since an error's class doesn't cross runtimes. */
 export type Answered<T> = { ok: true; value: T } | { ok: false; problem: MailProblem; host: string };
@@ -32,6 +32,7 @@ const own = (ctx: ActionCtx): MailTransport => ({
   createDraft: (accountId, { replyTo, cc, files, ...email }) =>
     answer(ctx.runAction(internal.ownMailboxActions.draft, { accountId, replyTo: replyTo ?? null, ...extras({ cc, files }), ...email }), "unreachable"),
   listEmails: (accountId, page) => answer(ctx.runAction(internal.ownMailboxActions.past, { accountId, ...page }), "unreachable"),
+  emailsById: (accountId, messageId, from) => answer(ctx.runAction(internal.ownMailboxActions.byId, { accountId, messageId, ...(from ? { from } : {}) }), "unreachable"),
 });
 
 export const mailTransport = <T extends MailTransport | null>(ctx: ActionCtx, accountId: string, unipile: () => T): MailTransport | T =>
