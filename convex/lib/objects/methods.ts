@@ -173,7 +173,7 @@ const activities: MethodDecl = {
 const companies: ValidatorJSON = { type: "ref", to: "companies" };
 /** A change to a person's companies: an edit of the person that reads the company as the caller sees it (associations.changeAs). */
 const personCompany = (label: string, description: string, extra: Record<string, FieldSpec> = {}): MethodDecl => ({
-  ...writeOne, risk: "write", access: { may: "edit", row: "visible", reads: { object: "account", records: true } }, label, description,
+  ...writeOne, risk: "write", access: { may: "edit", row: "visible", unlocked: ["accountId"], reads: { object: "account", records: true } }, label, description,
   args: { type: "object", value: { accountId: field(companies, "Company"), ...extra } },
 });
 const linkAccount = personCompany("Link a company", "Add a company the person is at. Their first company is their primary; primary: true makes this one primary.", { primary: field({ type: "boolean" }, "Make it their primary company", true) });

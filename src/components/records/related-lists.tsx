@@ -205,8 +205,8 @@ export function ContactRelations({ contactId, placed }: { contactId: string; pla
 /** A contact's companies: the primary marked, and the page's add, remove and make primary. */
 function ContactCompanies({ contactId, related, busy, run, placed }: { contactId: string; related: Related | null | undefined; busy: boolean; run: Run; placed: Placed }) {
   const companies = related?.object === "contact" ? related.companies : [];
-  const hidden = related?.companyHidden;
-  const linkOffer = hidden ? null : offerIn("contact", placed, "kernel.link");
+  const hidden = related?.companyHidden, locked = related?.companyLocked;
+  const linkOffer = locked ? null : offerIn("contact", placed, "kernel.link");
   return (
     <Panel
       title={hidden ? "Companies" : `Companies (${companies.length})`}
@@ -221,7 +221,8 @@ function ContactCompanies({ contactId, related, busy, run, placed }: { contactId
         <ul className="divide-y divide-border text-sm">
           {(companies as Shown[]).map((c) => {
             const row = { "row.primary": c.primary };
-            const primary = c.pending ? null : offerIn("contact", placed, "kernel.makePrimary", row), remove = c.pending ? null : offerIn("contact", placed, "kernel.unlink", row);
+            const fixed = c.pending || locked;
+            const primary = fixed ? null : offerIn("contact", placed, "kernel.makePrimary", row), remove = fixed ? null : offerIn("contact", placed, "kernel.unlink", row);
             return (
               <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="flex items-baseline gap-2">
@@ -298,7 +299,7 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
     <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">
       <Panel
         title={account?.companyHidden ? "People" : `People (${people.length})`}
-        action={<AddRecord object="contact" company={domain} offer={account?.companyHidden ? null : offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
+        action={<AddRecord object="contact" company={domain} offer={account?.companyLocked ? null : offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
           // Whether this becomes their primary company is the read's to say: shown without a mark until then.
           { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
@@ -312,7 +313,7 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
             <tbody>
               {(people as Shown[]).map((p) => {
                 const row = { "row.primary": p.primary, "row.email": Boolean(p.email), "row.phone": Boolean(p.phone) };
-                const remove = p.pending ? null : offer("kernel.unlink", row);
+                const remove = p.pending || account?.companyLocked ? null : offer("kernel.unlink", row);
                 return (
                 <tr key={p.id} className="border-t border-border">
                   <td className="py-2"><RecordLink object={"contact"} id={p.id} recordName={p.name} className="underline">{p.name}</RecordLink></td>
