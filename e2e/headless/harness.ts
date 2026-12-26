@@ -94,7 +94,11 @@ export const twins = {
     publicIdentifier?: string;
     provider?: "GOOGLE_OAUTH" | "OUTLOOK" | "LINKEDIN";
     status?: string;
+    /** For a calendar's login: its calendars, with events as Unipile gives them. */
+    calendars?: Array<{ id: string; is_primary?: boolean; events: Array<{ id: string } & Record<string, unknown>> }>;
   } = {}) => twinControl<{ accountId: string; notifyStatus: number; notifyBody: string }>("POST", "/unipile/complete-hosted-link", opts),
+  unipileCalendars: (opts: { accountId: string; calendars: Array<{ id: string; is_primary?: boolean; events: Array<{ id: string } & Record<string, unknown>> }> | null; status?: string }) =>
+    twinControl<{ ok: boolean }>("POST", "/unipile/calendars", opts),
   unipileDeliverMail: (opts: {
     accountId: string;
     from: { address: string; name?: string };

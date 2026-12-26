@@ -21,7 +21,7 @@ const PROCESSORS: Array<[string, string]> = [
   ["Licensed data providers", "Company and business contact data, and email verification"],
   ["Telnyx", "Voice calling, phone numbers and call recording when you use the dialer"],
   ["Postmark", "Sending email from Canon, and inbound email processing for email logging"],
-  ["Unipile", "LinkedIn actions you choose to automate, and email in a Gmail, Outlook or other mailbox you link"],
+  ["Unipile", "LinkedIn actions you choose to automate, email in a Gmail, Outlook or other mailbox you link, and reading your Google or Outlook calendar if you connect it by signing in"],
   ["Granola", "Meeting notes and transcripts you choose to import"],
   ["Avoma", "Call recordings and transcripts you choose to import"],
   ["Explee", "Outbound campaign hot-lead syncing you choose to connect"],
@@ -72,6 +72,15 @@ export default function PrivacyPage() {
           When you connect a service such as HubSpot, Salesforce, Slack, Google, Microsoft, LinkedIn
           or an AI account, we receive the data and tokens needed to provide the feature you enabled,
           within the permissions you grant. We encrypt stored access tokens.
+        </p>
+        <p>
+          When you connect your calendar, Canon uses when your events are, their titles and places,
+          and who is invited. What else comes with an event, such as its description, it neither uses
+          nor keeps. It keeps the meetings with
+          people and companies in your CRM, and suggests to you the business contacts it doesn&rsquo;t
+          know. Private events are only counted. To offer times when you are free, it reads your
+          calendar at that moment and keeps nothing of what fills it. It can&rsquo;t change your
+          calendar, and you can disconnect it at any time.
         </p>
         <h3>Information collected automatically</h3>
         <ul>

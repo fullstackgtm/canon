@@ -404,6 +404,9 @@ export class Twins {
       const out = await this.unipile.completeHostedLink(body as Parameters<UnipileTwin["completeHostedLink"]>[0]);
       return sendJson(res, 200, out);
     }
+    if (path === "/unipile/calendars" && method === "POST") {
+      return sendJson(res, 200, this.unipile.setCalendars(body as Parameters<UnipileTwin["setCalendars"]>[0]));
+    }
     if (path === "/unipile/deliver-mail" && method === "POST") {
       const out = await this.unipile.deliverMail(body as Parameters<UnipileTwin["deliverMail"]>[0]);
       return sendJson(res, 200, out);

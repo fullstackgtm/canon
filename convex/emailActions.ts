@@ -100,7 +100,7 @@ export async function finishEmailConnect(ctx: ActionCtx, event: { accountId: str
   const account = await client.getMailAccount(event.accountId);
   if (!account) return false;
   if (!account.address) {
-    if (!(await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: account.id }))) await client.deleteAccount(account.id);
+    if (!(await ctx.runQuery(internal.emailAccounts.isUsed, { unipileAccountId: account.id }))) await client.deleteAccount(account.id);
     return false;
   }
   const { ok } = await ctx.runMutation(internal.emailAccounts.connected, {

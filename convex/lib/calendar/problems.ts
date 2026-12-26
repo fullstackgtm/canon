@@ -29,6 +29,32 @@ export function signInProblemText(problem: SignInProblem, provider: SignInProvid
   }
 }
 
+/** The same on the hosted app, where Canon reads the calendar through Unipile, and the person's own administrator allows that. */
+export function hostedProblemText(problem: SignInProblem, provider: SignInProvider): string {
+  const google = provider === "google", name = google ? GOOGLE : MICROSOFT;
+  switch (problem) {
+    case "blocked": return google
+      ? "Google didn't let Canon read your calendar. Either the box for it wasn't ticked, or your company doesn't allow it. Sign in again and tick the box. If there is none, ask your Google Workspace administrator to allow Unipile, the service Canon reads calendars through, to see Google Calendar. Your mailbox isn't affected."
+      : "Microsoft didn't let Canon read your calendar. Your company may have to allow it first. Ask your Microsoft 365 administrator to approve Unipile, the service Canon reads calendars through, for Calendars.Read, then sign in again. Your mailbox isn't affected.";
+    case "app": case "api_off": return "Canon can't open calendars this way right now. That is Canon's to fix, not yours. Until then, paste your calendar's private link.";
+    case "signin": case "no_calendar": case "unreachable": return signInProblemText(problem, provider);
+  }
+}
+
+/** Why the login on the hosted app brought someone back with nothing: all that is known is that it ended early. */
+export const hostedEndText = (provider: SignInProvider) => (provider === "google"
+  ? "You came back from Google before your calendar was connected. If Google said your administrator blocks it, ask them to allow Unipile, the service Canon reads calendars through, to see Google Calendar. Your mailbox isn't affected."
+  : "You came back from Microsoft before your calendar was connected. If Microsoft asked for an administrator's approval, ask your Microsoft 365 administrator to approve Unipile, the service Canon reads calendars through, for Calendars.Read. Your mailbox isn't affected.");
+
+/** What stopped a calendar that was signed in to, and what signing in again can't mend. Null for one read from its link. */
+export function stopOfSignedIn({ link, hosted, provider, problem }: { link?: unknown; hosted?: unknown; provider: SignInProvider | "other"; problem?: string }): { reason: string; adminFix?: AdminFix } | null {
+  if (link !== undefined || provider === "other") return null;
+  if (hosted === undefined) return { reason: signedInStopText(problem, provider), adminFix: calendarFix(problem) };
+  const known = SIGN_IN_PROBLEMS.find((p) => p === problem);
+  // Nobody here runs the app at Google or Microsoft: signing in again stays on offer.
+  return { reason: known ? hostedProblemText(known, provider) : signedInStopText(problem, provider) };
+}
+
 /** The same once it has lasted, for whoever's calendar it is. */
 export const signedInStopText = (problem: string | undefined, provider: SignInProvider): string => {
   const known = [...SIGN_IN_PROBLEMS, "unreachable" as const].find((p) => p === problem);

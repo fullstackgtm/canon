@@ -32,6 +32,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.billing.openPortal": "the portal URL grants access to payment methods and subscriptions",
   "api.ownMailboxActions.link": "a person types the password of their own mailbox",
   "api.mailboxSignInActions.startLink": "a person signs in to their own mailbox or calendar at Google or Microsoft",
+  "api.hostedCalendar.start": "a person signs in to their own calendar at Google or Microsoft",
   "api.mailboxSignInActions.saveApp": "an admin pastes the secret of the app the install registered at Google or Microsoft",
   "api.mailboxSignIn.removeApp": "an admin withdraws that app, which stops every mailbox linked with it",
   "api.chatgptAuth.disconnect": "only the plan owner withdraws access to their ChatGPT plan",

@@ -70,7 +70,8 @@ const button = "inline-flex items-center gap-2 border border-input px-3 py-2 tex
 export function CalendarControls() {
   const calendar = useQuery(api.calendarFeeds.mine)?.calendar;
   const mailboxes = useQuery(api.emailAccounts.mine)?.accounts;
-  const canSignIn = useQuery(api.mailboxSignIn.setup, calendar && calendar.provider !== "other" ? { provider: calendar.provider } : "skip")?.ready;
+  const hosted = useQuery(api.hostedCalendar.setup);
+  const canSignIn = useQuery(api.mailboxSignIn.setup, calendar && calendar.provider !== "other" ? { provider: calendar.provider } : "skip")?.ready || Boolean(hosted);
   const { mine } = useViewerSnapshot();
   const { busy, run, session } = useViewerTask();
   const [report, setReport] = useState<CalendarReport | null>(null);

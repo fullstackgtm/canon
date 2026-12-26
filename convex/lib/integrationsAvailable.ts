@@ -7,6 +7,8 @@ export const INTEGRATIONS_AVAILABLE = {
   openrouter: { label: "OpenRouter AI", keys: ["OPENROUTER_API_KEY"] },
   treg: { label: "treg data", keys: ["TREG_TOKEN"] },
   unipile: { label: "Gmail, Outlook and LinkedIn", keys: ["UNIPILE_API_KEY", "UNIPILE_DSN"] },
+  // Bringing in a calendar by signing in (convex/hostedCalendar.ts): on once Canon's Unipile account has calendars turned on.
+  unipileCalendar: { label: "Calendar sign-in", keys: ["UNIPILE_API_KEY", "UNIPILE_DSN"], flag: "UNIPILE_CALENDAR", value: "on" },
   // A person's own mailbox, linked directly (convex/ownMailbox.ts), on a self-hosted install only. Linking one refuses
   // without TOKEN_ENCRYPTION_KEY; the page stays, so a mailbox linked before the key was lost can still be unlinked.
   ownMailbox: { label: "Your own mailbox", keys: [], flag: "APP_ENVIRONMENT", value: "selfhost" },

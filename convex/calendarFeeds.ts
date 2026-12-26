@@ -1,7 +1,7 @@
 /**
  * A member's calendar (docs/calendar-meetings.md): one a member, its state, and who may write from it. It is read from
- * the private link it gives them, or on their own install from Google or Microsoft, where they signed in to it. Either
- * is a password to the whole calendar, so nothing here returns it to a browser; convex/calendarFeedActions.ts reads it.
+ * the private link it gives them, or from Google or Microsoft, where they signed in to it: on their own install directly,
+ * on the hosted app through Unipile (convex/hostedCalendar.ts). The first two are a password to the whole calendar, so nothing here returns it to a browser; convex/calendarFeedActions.ts reads it.
  */
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -11,15 +11,17 @@ import { getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { can } from "./lib/capabilities";
 import { PAST_DAYS } from "./lib/calendar/events";
 import { linkOf } from "./lib/calendar/bookingLinks";
-import { calendarReadV, feedOf, openRead } from "./lib/calendar/feeds";
+import { calendarReadV, FAR_DAYS, feedOf, openRead, savingOf, signInOf } from "./lib/calendar/feeds";
 import type { KnownLink } from "./lib/calendar/follow";
-import { calendarFix, SIGN_IN_PROBLEMS, signedInStopText } from "./lib/calendar/problems";
+import type { HostedCalendar } from "./lib/calendar/hosted";
+import { SIGN_IN_PROBLEMS, stopOfSignedIn } from "./lib/calendar/problems";
 import { isPlannedUid } from "./lib/calendar/uid";
 import { forget, restored, stopped } from "./lib/connectionStops";
 import { fixFor, type SignInProvider } from "./lib/email/ownMailbox";
 import type { SignedIn } from "./lib/email/signInTokens";
 import { storedApp } from "./lib/email/signInApp";
 import { sealedV, type Sealed } from "./lib/sealed";
+import { dropUnusedAccount, feedsOf, isAnothersAccount } from "./lib/unipileAccounts";
 
 const MINUTE = 60_000, DAY = 86_400_000;
 /** Read every ten minutes: the tick that looks every five finds it due just before. */
@@ -31,24 +33,24 @@ const REFUSED_MAX = 2, UNREACHED_MAX = 3;
 const failuresMax = (problem: string | undefined) => (problem === "unreachable" ? UNREACHED_MAX : REFUSED_MAX);
 const DUE_MAX = 200;
 const NAMES_MAX = 500;
-/** Known meetings one read compares: how far ahead of the window one may have been moved. */
-export const FAR_DAYS = 400;
 const LINKS_MAX = 2000;
 
 const providerV = v.union(v.literal("google"), v.literal("microsoft"), v.literal("other"));
 export const calendarProblemV = v.union(v.literal("refused"), v.literal("not_calendar"), v.literal("unreachable"), v.literal("too_big"), v.literal("emptied"), ...SIGN_IN_PROBLEMS.map((p) => v.literal(p)));
+const hostedV = v.object({ account: v.string(), calendar: v.string() });
 const accessV = v.object({ token: sealedV, until: v.number(), clientId: v.string() });
 
 /** How a calendar is opened. `savedId`: the sign-in this is, until it is made anew. */
-export type Way = { link: Sealed } | { provider: SignInProvider; savedId: string; signedIn: SignedIn };
-async function wayOf(ctx: QueryCtx, { orgId, link, refresh, access, provider, savedId }: Doc<"calendarFeeds">): Promise<Way> {
+export type Way = { link: Sealed } | { provider: SignInProvider; savedId: string; signedIn: SignedIn } | { provider: SignInProvider; hosted: HostedCalendar };
+async function wayOf(ctx: QueryCtx, { orgId, link, hosted, refresh, access, provider, savedId }: Doc<"calendarFeeds">): Promise<Way> {
   if (link !== undefined) return { link };
+  if (hosted !== undefined && provider !== "other") return { provider, hosted };
   if (refresh === undefined || provider === "other" || !savedId) throw new Error("A calendar has neither a link nor a sign-in.");
   const app = await storedApp(ctx, orgId, provider);
   return { provider, savedId, signedIn: { refresh, access: access && access.clientId === app?.clientId ? access : null, app } };
 }
-/** The connecting a calendar is from: each has its own. */
-const savingOf = (feed: Doc<"calendarFeeds">): string => feed.savedId ?? feed._id;
+/** Which way in it is. A row holds one. */
+const kindOf = ({ link, hosted }: Pick<Doc<"calendarFeeds">, "link" | "hosted">) => (link !== undefined ? "link" : hosted !== undefined ? "hosted" : "signIn");
 
 const namesOf = (ctx: Pick<MutationCtx, "db">, feed: Pick<Doc<"calendarFeeds">, "orgId" | "userId">) =>
   ctx.db.query("calendarNames").withIndex("by_userId_and_orgId_and_icalUid", (q) => q.eq("userId", feed.userId).eq("orgId", feed.orgId)).take(NAMES_MAX);
@@ -58,6 +60,7 @@ async function remove(ctx: MutationCtx, feed: Doc<"calendarFeeds">, keepNames = 
   if (!keepNames) for (const name of await namesOf(ctx, feed)) await ctx.db.delete(name._id);
   await ctx.db.delete(feed._id);
   await forget(ctx, feed._id);
+  if (feed.hosted) await dropUnusedAccount(ctx, feed.hosted.account);
 }
 
 /** The caller's calendar as they see it: whose, how it goes, and never its link or sign-in. */
@@ -69,11 +72,11 @@ export const mine = query({
     const feed = await feedOf(ctx, user.orgId, user._id);
     if (!feed) return { calendar: null };
     const { provider, address, connectedAt, lastReadAt, found, unnamed, problem, failures } = feed;
-    const wrong = (failures ?? 0) >= failuresMax(problem) ? problem ?? null : null;
+    const wrong = (failures ?? 0) >= failuresMax(problem) ? problem ?? null : null, stop = wrong === null ? null : stopOfSignedIn({ ...feed, problem: wrong });
     return { calendar: {
-      provider, signedIn: feed.refresh !== undefined, address: address ?? null, connectedAt, lastReadAt: lastReadAt ?? null, found: found ?? 0, unnamed: unnamed ?? 0,
-      problem: wrong, /** What to say of it, for one signed in to. */ reason: wrong !== null && feed.refresh !== undefined && provider !== "other" ? signedInStopText(wrong, provider) : null,
-      fix: fixFor({ adminFix: calendarFix(wrong) }, can(user, "integrations.manage")),
+      provider, signedIn: feed.link === undefined, address: address ?? null, connectedAt, lastReadAt: lastReadAt ?? null, found: found ?? 0, unnamed: unnamed ?? 0,
+      problem: wrong, /** What to say of it, for one signed in to. */ reason: stop?.reason ?? null,
+      fix: fixFor({ adminFix: stop?.adminFix }, can(user, "integrations.manage")),
     } };
   },
 });
@@ -84,9 +87,17 @@ export const disconnect = mutation({
     const user = await requireUser(ctx);
     const feed = await feedOf(ctx, user.orgId, user._id);
     if (feed) await remove(ctx, feed);
+    // One they are in the middle of brings nothing in any more.
+    await endSignIn(ctx, user.orgId, user._id);
     return null;
   },
 });
+
+/** The sign-in on the hosted app they started last is over: how it ends changes nothing now. */
+async function endSignIn(ctx: MutationCtx, orgId: Id<"organizations">, userId: Id<"users">) {
+  const signIn = await signInOf(ctx, orgId, userId);
+  if (signIn) await ctx.db.delete(signIn._id);
+}
 
 export type Claimed = {
   calendarId: Id<"calendarFeeds">; readId: string; orgId: Id<"organizations">; userId: Id<"users">; way: Way; /** Whose calendar it is, when that is known. */ address: string | null; memberEmail: string; provider: Doc<"calendarFeeds">["provider"];
@@ -117,33 +128,44 @@ async function showsTheSame(ctx: MutationCtx, old: Doc<"calendarFeeds">, icalUid
 /**
  * Keep the link or sign-in of a calendar that was just read, unless the member changed or removed the one it `replaces`
  * meanwhile. The same calendar goes on where it was: a link that shows the meetings the old one did, or a sign-in to the
- * same address. Its read begins here, so nobody else's can come between.
+ * same address and calendar. Its read begins here, so nobody else's can come between.
  */
 export const store = internalMutation({
   args: { orgId: v.id("organizations"), userId: v.id("users"), provider: providerV, address: v.optional(v.string()), icalUids: v.array(v.string()), /** `current`'s `savedId`. */ replaces: v.union(v.string(), v.null()),
-    link: v.optional(sealedV), signIn: v.optional(v.object({ refresh: sealedV, access: accessV })) },
-  handler: async (ctx, { orgId, userId, link, signIn, provider, address, icalUids, replaces }): Promise<Claimed> => {
+    link: v.optional(sealedV), signIn: v.optional(v.object({ refresh: sealedV, access: accessV })),
+    hosted: v.optional(hostedV), /** The sign-in on the hosted app it is from: still the one they started last. */ signInId: v.optional(v.id("calendarSignIns")) },
+  handler: async (ctx, { orgId, userId, link, signIn, hosted, signInId, provider, address, icalUids, replaces }): Promise<Claimed> => {
     const user = await memberInOrg(ctx, userId, orgId);
     if (!user) throw new ConvexError("You are not in this workspace any more.");
     const now = Date.now();
-    const fresh = { ...(signIn ?? { link }), savedId: crypto.randomUUID(), provider, address, readId: crypto.randomUUID(), nextReadAt: now + READ_EVERY_MS, matchedAt: undefined, digest: undefined, total: undefined, failures: undefined, problem: undefined };
+    const fresh = { link, refresh: undefined, access: undefined, hosted, ...signIn, savedId: crypto.randomUUID(), provider, address, readId: crypto.randomUUID(), nextReadAt: now + READ_EVERY_MS, matchedAt: undefined, digest: undefined, total: undefined, failures: undefined, problem: undefined };
     const old = await feedOf(ctx, orgId, userId), booking = await linkOf(ctx, { _id: userId, orgId });
+    const ending = signInId && await signInOf(ctx, orgId, userId);
+    if ((old ? savingOf(old) : null) !== replaces || (signInId && (!ending || ending._id !== signInId || ending.problem !== undefined))) throw new ConvexError("Your calendar was changed or disconnected while Canon read this one. Connect it again if you still want it.");
+    // Somebody else's sign-in may have ended with the same account while this one was read.
+    if (hosted && ((await feedsOf(ctx, hosted.account)).some((feed) => feed._id !== old?._id) || await isAnothersAccount(ctx, hosted.account))) throw new ConvexError("Canon already uses this sign-in for something else.");
+    await endSignIn(ctx, orgId, userId);
     // Free times read from the old one are no longer offered, or taken.
     if (booking) await ctx.db.patch(booking._id, { changedAt: now, setAt: now });
-    if ((old ? savingOf(old) : null) !== replaces) throw new ConvexError("Your calendar was changed or disconnected while Canon read this one. Connect it again if you still want it.");
+    const kind = old && kindOf(old), switched = kind !== kindOf(fresh);
     if (old) {
-      const signedIn = old.refresh !== undefined, switched = signedIn !== Boolean(signIn);
-      if (!switched && await (signedIn ? address !== undefined && old.provider === provider && old.address === address : showsTheSame(ctx, old, icalUids))) {
+      if (!switched && await (kind !== "link" ? address !== undefined && old.provider === provider && old.address === address && old.hosted?.calendar === hosted?.calendar : showsTheSame(ctx, old, icalUids))) {
+        const before = old.hosted?.account;
         await ctx.db.patch(old._id, fresh);
+        if (before && before !== hosted?.account) await dropUnusedAccount(ctx, before);
         // It was just read, so what stopped it is over.
         await restored(ctx, old._id);
         return begin(ctx, old._id, user);
       }
+    }
+    // Before the old one goes: both may be one account at Unipile, which then stays.
+    const calendarId = await ctx.db.insert("calendarFeeds", { orgId, userId, connectedAt: now, ...fresh });
+    if (old) {
       // The other way in may not show everything the old one did, and what it doesn't show is not gone: a calendar of its
       // own cancels nothing by the change, and takes each meeting over once it shows it (follow.ts).
-      await remove(ctx, old, switched);
+      await remove(ctx, old, switched || (kind !== "link" && old.provider === provider && (address === undefined || old.address === address)));
     }
-    return begin(ctx, await ctx.db.insert("calendarFeeds", { orgId, userId, connectedAt: now, ...fresh }), user);
+    return begin(ctx, calendarId, user);
   },
 });
 

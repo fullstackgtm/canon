@@ -145,7 +145,12 @@ export type UnipileAccountSeed = {
   email?: string;
   publicIdentifier?: string;
   premiumFeatures?: string[];
+  /** What its login asked for, where that wasn't the account's default (the hosted link's scopes). Only one with a calendar scope opens calendars. */
+  scopes?: string;
+  createdAt?: string;
 };
+/** One of an account's calendars, and its events as Unipile gives them (`start` and `end` as in its API). */
+export type UnipileCalendarSeed = { id: string; name?: string; is_primary?: boolean; is_default?: boolean; is_owned_by_user?: boolean; events: Array<Record<string, unknown> & { id: string }> };
 
 export type UnipileProfileSeed = {
   providerId: string;

@@ -3,6 +3,7 @@ import { internal } from "../../_generated/api";
 import { httpAction } from "../../_generated/server";
 import { ingestLinkedinChat } from "../../conversationActions";
 import { finishEmailConnect } from "../../emailActions";
+import { CALENDAR_NOTIFY_PATH, finishCalendarSignIn } from "../../hostedCalendar";
 import { finishConnect } from "../../linkedinActions";
 import { unipileEnv } from "../providers/linkedin";
 import { mailEventOf, sentMailOf } from "../conversations/email";
@@ -31,6 +32,7 @@ async function jsonBody(request: Request, max = MAX_BODY_BYTES): Promise<unknown
  * - POST /linkedin/unipile/notify: the hosted login finished. Trusted only
  *   through the signed state in `name` and a read-back of the account.
  * - POST /email/unipile/notify: the same, for a linked Gmail account.
+ * - POST /calendar/unipile/notify: the same, for a member's calendar.
  * - POST /linkedin/unipile/webhook/<token>: account status changes, LinkedIn
  *   messages, and received and sent mail. The token is derived from Canon's
  *   Unipile key; a wrong one gets 404. A message's or an email's text is kept
@@ -60,6 +62,19 @@ export function registerLinkedinRoutes(http: HttpRouter) {
       const event = notifyEvent(await jsonBody(request));
       if (!event) return Response.json({ error: "bad request" }, { status: 400 });
       const ok = await finishEmailConnect(ctx, event);
+      return ok ? Response.json({ ok: true }) : Response.json({ error: "refused" }, { status: 403 });
+    }),
+  });
+
+  // And for a calendar (docs/calendar-meetings.md): it is read after the answer.
+  http.route({
+    path: CALENDAR_NOTIFY_PATH,
+    method: "POST",
+    handler: httpAction(async (ctx, request) => {
+      if (!unipileEnv()) return Response.json({ error: "not configured" }, { status: 503 });
+      const event = notifyEvent(await jsonBody(request));
+      if (!event) return Response.json({ error: "bad request" }, { status: 400 });
+      const ok = await finishCalendarSignIn(ctx, event);
       return ok ? Response.json({ ok: true }) : Response.json({ error: "refused" }, { status: 403 });
     }),
   });

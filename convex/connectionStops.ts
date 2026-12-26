@@ -10,7 +10,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { CONNECTION_SOURCE } from "./lib/approvalNotice";
 import { can } from "./lib/capabilities";
 import { ownStops, QUIET_MS, stopOf, stopped } from "./lib/connectionStops";
-import { calendarFix, signedInStopText } from "./lib/calendar/problems";
+import { stopOfSignedIn } from "./lib/calendar/problems";
 import { fixFor, isOwnMailbox, type AdminFix } from "./lib/email/ownMailbox";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { NOTIFY_MAX, noticeRecipient, writeNotice } from "./lib/notifications";
@@ -30,7 +30,7 @@ export async function integrationManagers(ctx: QueryCtx, orgId: Id<"organization
 async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null; adminFix?: AdminFix } | null> {
   if (row.kind === "calendar") {
     const feedId = ctx.db.normalizeId("calendarFeeds", row.ref), feed = feedId && await ctx.db.get(feedId);
-    return feed && feed.refresh !== undefined && feed.provider !== "other" ? { reason: signedInStopText(feed.problem, feed.provider), adminFix: calendarFix(feed.problem) } : null;
+    return feed && stopOfSignedIn(feed);
   }
   const id = row.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", row.ref) : null;
   const account = id && await ctx.db.get(id);

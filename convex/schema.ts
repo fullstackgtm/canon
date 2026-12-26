@@ -3147,6 +3147,8 @@ export default defineSchema({
     /** The way back in to a calendar signed in to, and the token in use: good only while the workspace's app is the one it was given to. */
     refresh: v.optional(sealedV),
     access: v.optional(v.object({ token: sealedV, until: v.number(), clientId: v.string() })),
+    /** On the hosted app, the account at Unipile that opens it, which is the calendar's alone, and which of its calendars is read. */
+    hosted: v.optional(v.object({ account: v.string(), calendar: v.string() })),
     /** Its latest connecting: what began before it changes nothing here. */
     savedId: v.optional(v.string()),
     provider: v.union(v.literal("google"), v.literal("microsoft"), v.literal("other")),
@@ -3172,7 +3174,18 @@ export default defineSchema({
   })
     .index("by_userId_and_orgId", ["userId", "orgId"])
     .index("by_orgId", ["orgId"])
+    .index("by_hosted_account", ["hosted.account"])
     .index("by_nextReadAt", ["nextReadAt"]),
+
+  // A member's calendar sign-in on the hosted app, from its start until the calendar is read (convex/hostedCalendar.ts):
+  // the last one started, and what stopped it. Its answer comes to a callback, not to the person's browser.
+  calendarSignIns: defineTable({
+    orgId: v.id("organizations"),
+    userId: v.id("users"),
+    provider: v.union(v.literal("google"), v.literal("microsoft")),
+    startedAt: v.number(),
+    problem: v.optional(v.string()),
+  }).index("by_userId_and_orgId", ["userId", "orgId"]),
 
   // Who a calendar meeting is with, where its calendar names no guests: said once for all of a series. No `person`:
   // it is not a buyer meeting.

@@ -7,7 +7,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
-import { calendarProblemOf, signInProblemText } from "../calendar/problems.ts";
+import { calendarProblemOf, hostedEndText, signInProblemText } from "../calendar/problems.ts";
 import { google, googleCalendar } from "./google.ts";
 import { microsoft, microsoftCalendar } from "./microsoft.ts";
 import { GOOGLE, MICROSOFT, problemText, type MailProblem, type SignInProvider } from "./ownMailbox.ts";
@@ -109,6 +109,7 @@ export function whyNotLinked(param: string, opens: Opens = "mailbox"): string {
   const [from, why] = param.split(".");
   const provider = SIGN_IN_PROVIDERS.find((p) => p === from);
   if (!provider) return opens === "calendar" ? "Your calendar wasn't connected. Try again." : "The mailbox wasn't linked. Try again.";
+  if (why === "hosted" && opens === "calendar") return hostedEndText(provider);
   const { name, words } = partOf(provider, opens), ends = { ...(opens === "calendar" ? CALENDAR_ENDS : ENDS)(name), ...words };
   const problem = MAILBOX_ENDS.find((p) => p === why);
   return problem ? (opens === "calendar" ? signInProblemText(calendarProblemOf(problem), provider) : problemText(problem, name)) : Object.hasOwn(ends, why) ? ends[why as SignInEnd] : ends.failed;

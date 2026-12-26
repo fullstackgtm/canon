@@ -128,6 +128,10 @@ export type Profile = {
 export type UnipileMailAccount = { id: string; provider: "google" | "microsoft" | "imap"; status: string; address: string | null; name: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const googleOrMicrosoft = (raw: unknown): "google" | "microsoft" | null => {
+  const type = typeof raw === "string" ? raw.toUpperCase() : "";
+  return type.startsWith("GOOGLE") ? "google" : type === "OUTLOOK" ? "microsoft" : null;
+};
 
 /**
  * A Google (Unipile type GOOGLE_OAUTH), Microsoft (OUTLOOK) or other (MAIL, over IMAP and SMTP) mail account, or null for
@@ -137,14 +141,27 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export function mailAccountOf(raw: unknown): UnipileMailAccount | null {
   const a = raw as { id?: unknown; type?: unknown; name?: unknown; sources?: unknown; connection_params?: { mail?: { id?: unknown; username?: unknown; smtp_user?: unknown; imap_user?: unknown } } };
   const id = str(a?.id);
-  const type = typeof a?.type === "string" ? a.type.toUpperCase() : "";
-  const provider = type.startsWith("GOOGLE") ? "google" : type === "OUTLOOK" ? "microsoft" : type === "MAIL" ? "imap" : null;
+  const provider = googleOrMicrosoft(a?.type) ?? (typeof a?.type === "string" && a.type.toUpperCase() === "MAIL" ? "imap" : null);
   if (!id || !provider) return null;
   const mail = a.connection_params?.mail;
   const address = [str(mail?.username), str(mail?.id), str(mail?.smtp_user), str(mail?.imap_user), str(a.name)].find((x) => x && EMAIL.test(x)) ?? null;
   const sources = Array.isArray(a.sources) ? (a.sources as { status?: unknown }[]) : [];
   const name = str(a.name);
   return { id, provider, status: str(sources[0]?.status) ?? "OK", address: address?.toLowerCase() ?? null, name: name && name !== address ? name : null };
+}
+
+/** An account that opens a calendar (docs/calendar-meetings.md, "On the hosted app"). `address`: whose, when Unipile says; `createdAt`: when it was made there. */
+export type UnipileCalendarAccount = { id: string; provider: "google" | "microsoft"; status: string; address: string | null; createdAt: number | null };
+
+export function calendarAccountOf(raw: unknown): UnipileCalendarAccount | null {
+  const a = raw as { id?: unknown; type?: unknown; name?: unknown; created_at?: unknown; sources?: unknown; connection_params?: { mail?: { id?: unknown; username?: unknown }; calendar?: { id?: unknown; username?: unknown } } };
+  const id = str(a?.id), provider = googleOrMicrosoft(a?.type);
+  if (!id || !provider) return null;
+  const { calendar, mail } = a.connection_params ?? {};
+  const address = [calendar?.username, calendar?.id, mail?.username, mail?.id, a.name].map(str).find((x) => x && EMAIL.test(x));
+  // Any part of it that isn't well is what the account is.
+  const statuses = (Array.isArray(a.sources) ? (a.sources as { status?: unknown }[]) : []).map((s) => str(s?.status) ?? "OK");
+  return { id, provider, status: statuses.find((s) => s.toUpperCase() !== "OK") ?? "OK", address: address?.toLowerCase() ?? null, createdAt: timeOf(a.created_at) };
 }
 
 export function profileOf(raw: unknown): Profile | null {
@@ -269,6 +286,8 @@ export function createUnipileClient(config: UnipileConfig) {
       reconnectAccountId?: string;
       /** Which login the page offers: LinkedIn unless told otherwise. */
       provider?: "LINKEDIN" | "GOOGLE" | "OUTLOOK" | "MAIL";
+      /** What this one login asks for, in place of what Canon's Unipile account asks everyone for. */
+      scopes?: string;
     }): Promise<string> {
       const out = await call<{ url?: unknown }>("POST", "/hosted/accounts/link", {
         type: opts.reconnectAccountId ? "reconnect" : "create",
@@ -279,6 +298,7 @@ export function createUnipileClient(config: UnipileConfig) {
         success_redirect_url: opts.successUrl,
         failure_redirect_url: opts.failureUrl,
         name: opts.name,
+        ...(opts.scopes ? { [opts.provider === "OUTLOOK" ? "microsoft_scopes" : "google_scopes"]: opts.scopes } : {}),
       });
       const url = str(out.url);
       if (!url || !url.startsWith("https://")) throw new UnipileError(502, "canon/no_hosted_url");
@@ -288,6 +308,51 @@ export function createUnipileClient(config: UnipileConfig) {
     async getMailAccount(accountId: string): Promise<UnipileMailAccount | null> {
       try {
         return mailAccountOf(await call("GET", `/accounts/${encodeURIComponent(accountId)}`));
+      } catch (cause) {
+        if (cause instanceof UnipileError && cause.status === 404) return null;
+        throw cause;
+      }
+    },
+
+    async getCalendarAccount(accountId: string): Promise<UnipileCalendarAccount | null> {
+      try {
+        return calendarAccountOf(await call("GET", `/accounts/${encodeURIComponent(accountId)}`));
+      } catch (cause) {
+        if (cause instanceof UnipileError && cause.status === 404) return null;
+        throw cause;
+      }
+    },
+
+    /** The account's calendars, raw: lib/calendar/hosted.ts reads them, and their events. */
+    async listCalendars(accountId: string): Promise<unknown[]> {
+      const out: unknown[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 5; page++) {
+        const got: { data?: unknown; next_cursor?: unknown } = await call("GET", `/calendars?${new URLSearchParams({ account_id: accountId, ...(cursor ? { cursor } : {}) })}`);
+        if (Array.isArray(got.data)) out.push(...got.data as unknown[]);
+        cursor = str(got.next_cursor);
+        if (!cursor) break;
+      }
+      return out;
+    },
+
+    /** One page of a calendar's events, each repeat of a series by itself when days are given. */
+    async listCalendarEvents(accountId: string, calendarId: string, opts: { from?: number; to?: number; limit: number; cursor?: string; offset?: number }): Promise<{ items: unknown[]; cursor: string | null }> {
+      const q = new URLSearchParams({
+        account_id: accountId, limit: String(opts.limit),
+        // Repeats without end can't be told one by one without days to stop at.
+        ...(opts.from === undefined ? {} : { expand_recurring: "true", start: new Date(opts.from).toISOString() }), ...(opts.to === undefined ? {} : { end: new Date(opts.to).toISOString() }),
+        ...(opts.cursor ? { cursor: opts.cursor } : {}), ...(opts.offset ? { offset: String(opts.offset) } : {}),
+      });
+      const got = await call<{ data?: unknown; next_cursor?: unknown }>("GET", `/calendars/${encodeURIComponent(calendarId)}/events?${q}`);
+      if (!Array.isArray(got.data)) throw new UnipileError(502, "canon/no_events");
+      return { items: got.data as unknown[], cursor: str(got.next_cursor) };
+    },
+
+    /** One event, or null when it is gone. */
+    async getCalendarEvent(accountId: string, calendarId: string, eventId: string): Promise<unknown | null> {
+      try {
+        return await call<unknown>("GET", `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}?${new URLSearchParams({ account_id: accountId })}`);
       } catch (cause) {
         if (cause instanceof UnipileError && cause.status === 404) return null;
         throw cause;
