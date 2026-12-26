@@ -727,6 +727,10 @@ work yet. Whoever should answer gets an email within a minute or two, if Canon c
 [email them](#reminders-by-email). Each member can turn that off under **Email me** in the bell, or on
 Home after opening such an email.
 
+A member's booking link follows the same rule. Each member turns theirs on under
+**Integrations**, **Calendar**, after connecting their own calendar's private link there.
+Buyers then pick a time that is free, and the meeting is on that member's Home.
+
 ### Behind a reverse proxy of your own
 
 Add two lines to `.env.integrations` next to `docker-compose.yml`:

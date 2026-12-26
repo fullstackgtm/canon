@@ -230,6 +230,9 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.calendarFeedActions.check": "a person's look at which events of their own calendar were left out; those titles are shown to nobody else",
   "api.calendarFeedActions.name": "who a private calendar event is with is for the person whose calendar it is to say",
   "api.calendarFeeds.disconnect": "forgets a person's own calendar link; only they decide that",
+  // docs/calendar-meetings.md "The booking link": strangers take time in a person's calendar through it.
+  "api.bookings.save": "a person opens their own calendar to strangers, or closes it; agents read the link and its settings (canon_activities booking_link)",
+  "api.bookings.renew": "a person takes back every copy of their own booking link; agents read it (canon_activities booking_link)",
   // Granola meetings come in on their own every 15 minutes (convex/granolaActions.ts); nothing here is an agent's to drive.
   "api.granolaActions.connect": "stores the workspace's Granola API key, which reads every meeting note its owner can see; an admin or manager pastes it",
   "api.granola.disconnect": "turns off the workspace's meeting feed and drops its Granola key; an admin or manager's call",

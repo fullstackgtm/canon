@@ -16,8 +16,9 @@ import { contactRules } from "./lib/contactRules";
 import { closeEnquiry, ENQUIRIES_READ, enquiriesOf, enquiriesTo, waitingEnquiries } from "./lib/enquiries";
 import { isSelfHost } from "./lib/integrationsAvailable";
 import { nextMeetings } from "./lib/meetings";
-import { formsEnabled, formsSetup, submissionReader } from "./lib/modules/intake";
+import { formsSetup, submissionReader } from "./lib/modules/intake";
 import { domainOfEmail } from "./lib/objects/leadConversion";
+import { intakeMissing } from "./lib/publicIntake";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { baseRole } from "./lib/roles";
 import { recordVisibleTo, view } from "./objects";
@@ -254,7 +255,7 @@ export const close = action({
 });
 
 export type FormsSetup = {
-  /** What this deployment still lacks: INBOUND_FORMS, or on a person's own install the header that names a visitor's address. */
+  /** What this deployment still lacks (lib/publicIntake.ts). */
   missing: "switch" | "address" | null;
   selfHost: boolean;
   moduleId: string;
@@ -268,9 +269,6 @@ export const setup = query({
   handler: async (ctx): Promise<FormsSetup | null> => {
     const user = await getCurrentUser(ctx);
     if (!user || (await accessFor(ctx, user)).role !== "admin") return null;
-    const selfHost = isSelfHost();
-    // The app itself checks the header on every submission (src/lib/formHttp.ts). A person's own install gives both halves one environment.
-    const address = !selfHost || !!process.env.CANON_CLIENT_IP_HEADER?.trim();
-    return { missing: !formsEnabled() ? "switch" : address ? null : "address", selfHost, ...await formsSetup(ctx, user.orgId) };
+    return { missing: intakeMissing(), selfHost: isSelfHost(), ...await formsSetup(ctx, user.orgId) };
   },
 });

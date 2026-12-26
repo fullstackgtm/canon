@@ -38,7 +38,13 @@ export function installCanonModule(session: ViewerSession, source: string, publi
 /** Turn on Inbound, installing it first where a workspace has never had it, so an admin gets from Home to a form in one press. */
 export async function turnOnInbound(client: ViewerClient, { moduleId, module }: Pick<FormsSetup, "moduleId" | "module">) {
   if (module === "none") await install(client, "canon:inbound");
-  await client.mutation(api.modules.setEnabled, { moduleId, enabled: true });
+  for (let tries = 0; ; tries++) {
+    try { return void await client.mutation(api.modules.setEnabled, { moduleId, enabled: true }); } catch (cause) {
+      // Canon is still writing down that the module was installed (convex/lib/modules/activityCapture.ts), which takes a moment.
+      if (tries === 20 || !(cause instanceof ConvexError) || !/Retry after publication finishes/.test(String(cause.data))) throw cause;
+      await client.step(() => new Promise((again) => setTimeout(again, 500)));
+    }
+  }
 }
 
 /** Say who a held form submission is from: one of the records it matches, someone new, or nobody worth keeping. */

@@ -207,6 +207,8 @@ export const ARCHIVE_TABLES = {
   calendarNames: local("who a member's calendar meetings are with; they go with the calendar's link, which never moves"),
   calendarEventLinks: local("which calendar event each meeting came from; the member's calendar links them again"),
   meetingOffers: local("times a member offered someone, until one is planned; the emails that offered them move as observations"),
+  bookingLinks: local("a member's public address for booking a meeting, which opens on this deployment only"),
+  bookings: local("which meetings were booked through that address; the meetings themselves move"),
   patchPlans: data("by_orgId"),
   patchOperations: data("by_orgId"),
   approvalRequests: data("by_orgId"),

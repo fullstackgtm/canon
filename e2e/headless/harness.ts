@@ -83,6 +83,9 @@ export const twins = {
   stripePatchSubscription: (id: string, patch: { status?: string; cancel_at_period_end?: boolean }) =>
     twinControl<Record<string, any>>("PATCH", `/stripe/subscriptions/${encodeURIComponent(id)}`, patch),
 
+  /** Put iCalendar text behind a private calendar link, by its path, or take the link away. */
+  calendarLink: (path: string, text: string | null) => twinControl("POST", "/calendar/links", { path, text }),
+
   unipileCompleteHostedLink: (opts: {
     linkId?: string;
     accountId?: string;

@@ -12,7 +12,7 @@ export const publicForm = query({ args: { publicId: v.string() }, handler: async
 } });
 export const admit = internalMutation({ args: submitArgs, handler: admitForm });
 export const commit = internalMutation({ args: { ...submitArgs, version: v.number(), match: v.any() }, handler: (ctx, args) => commitForm(ctx, args, args.version, args.match as InboundMatch | null) });
-export const submit = action({ args: submitArgs, handler: async (ctx, args): Promise<{ status: number; message?: string; redirect?: string }> => {
+export const submit = action({ args: submitArgs, handler: async (ctx, args): Promise<{ status: number; message?: string; redirect?: string; booking?: string }> => {
   await requireAuthBroker(ctx);
   const allowed = await ctx.runMutation(internal.inboundForms.admit, args);
   if (allowed.status !== 202) return { status: allowed.status };

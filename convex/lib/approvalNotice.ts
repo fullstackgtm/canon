@@ -9,5 +9,7 @@ export const TASK_SOURCE = "core:tasks";
 export const CONNECTION_SOURCE = "core:connections";
 /** Someone filled in the workspace's website form (convex/enquiryEmail.ts). */
 export const ENQUIRY_SOURCE = "core:enquiries";
+/** Someone booked a time from a member's link (convex/bookings.ts). */
+export const BOOKING_SOURCE = "core:bookings";
 // Maximum calls to close per page when a pairing ends.
 export const COUNT_LIMIT = 10;

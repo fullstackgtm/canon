@@ -115,10 +115,12 @@ test("HubSpot compatibility authenticates its subtree at the route", () => {
   for (const path of ["/hubspot", "/hubspotx/crm", "/hubspots/"]) assert.equal(isPublicPath(path), false);
 });
 
-test("hosted form public paths are bounded and do not expose sibling APIs", () => {
+test("hosted form and booking public paths are bounded and do not expose sibling APIs", () => {
   assert.equal(isPublicPath("/f/abcdefghijklmnopqrstuv"), true);
   assert.equal(isPublicPath("/api/forms/submit"), true);
   for (const path of ["/f/", "/forms", "/f/abcdefghijklmnopqrstuv/edit", "/api/forms/submissions", "/api/forms/submit/other"]) assert.equal(isPublicPath(path), false);
+  for (const path of ["/book/abcdefghijklmnopqrstuv", "/api/bookings", "/api/bookings/times"]) assert.equal(isPublicPath(path), true);
+  for (const path of ["/book", "/book/abcdefghijklmnopqrstuv/edit", "/bookings", "/api/bookings/other"]) assert.equal(isPublicPath(path), false);
 });
 
 test("a password session renewed on the way keeps the proxy's redirect and 401", async (t) => {

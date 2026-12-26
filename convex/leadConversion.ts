@@ -17,14 +17,15 @@ import { memberInOrg } from "./lib";
  * company and person the first run made, so nothing is created twice.
  */
 import { can, refusal } from "./lib/capabilities";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { survivorOf } from "./canon";
 import { ID } from "./lib/canon/identity";
 import { loadDef, registerIdOf, saveAsCaller, view } from "./objects";
-import { callerClient, clientFor, editRecord, requireCaller } from "./records";
+import { callerClient, clientFor, editRecord, requireCaller, type ActionCaller } from "./records";
+import { addPersonAs } from "./addPerson";
 import { canSeeRecord, lockedFields, may, type Access } from "./lib/access";
 import { edgeStore } from "./associations";
 import { enquiriesFollow } from "./lib/enquiries";
@@ -238,7 +239,8 @@ export const preview = action({
 export const finish = internalMutation({
   args: {
     orgId: v.id("organizations"), userId: v.id("users"), leadId: v.string(),
-    accountId: v.string(), contactId: v.string(), deal: v.optional(dealArgs),
+    /** None for a lead that names no company (personOfLead): then there is no deal either. */
+    accountId: v.optional(v.string()), contactId: v.string(), deal: v.optional(dealArgs),
   },
   handler: async (ctx, args): Promise<{ dealStreamId: string | null; activitiesMoved: number }> => {
     const user = await memberInOrg(ctx, args.userId, args.orgId);
@@ -253,6 +255,7 @@ export const finish = internalMutation({
 
     let dealStream: string | null = null;
     if (args.deal) {
+      if (!args.accountId) throw new ConvexError("A deal needs a company");
       const { pipelineId, ...input } = args.deal;
       const created = await createDealAsUser(ctx, user, { ...input, ...(pipelineId !== null ? { pipelineId } : {}), companyId: args.accountId });
       dealStream = created.streamId;
@@ -272,7 +275,7 @@ export const finish = internalMutation({
 
     const saved = await saveAsCaller(ctx, user, "lead", {
       op: "update", streamId: args.leadId,
-      values: { convertedAt: edgeCtx.now, convertedAccountId: args.accountId, convertedContactId: args.contactId, ...(dealStream ? { convertedDealId: dealStream } : {}) },
+      values: { convertedAt: edgeCtx.now, ...(args.accountId ? { convertedAccountId: args.accountId } : {}), convertedContactId: args.contactId, ...(dealStream ? { convertedDealId: dealStream } : {}) },
     });
     if (saved.status === "invalid" || saved.status === "conflict") throw new ConvexError("The lead could not be marked converted");
     await enquiriesFollow(ctx, args.orgId, args.leadId, args.contactId);
@@ -280,94 +283,118 @@ export const finish = internalMutation({
   },
 });
 
+const convertArgs = { leadId: v.string(), domain: v.string(), companyName: v.optional(v.string()), deal: v.optional(dealArgs) };
 /**
  * Convert a lead. `companyName` and `domain` are the company's (a company
  * with the domain is matched; otherwise it is created with that name). A
  * `deal` also creates a deal in that pipeline and stage.
  */
 export const convert = action({
-  args: { leadId: v.string(), domain: v.string(), companyName: v.optional(v.string()), deal: v.optional(dealArgs) },
-  handler: async (ctx, args): Promise<Converted> => {
-    const caller = await requireCaller(ctx);
-    refuseFieldLimitedConversion(caller.access);
-    const orgId = caller.orgId as Id<"organizations">;
-    const userId = caller.userId as Id<"users">;
-    const read = await ctx.runQuery(internal.leadConversion.read, { orgId, userId, streamId: args.leadId, ...(args.deal ? { deal: args.deal } : {}) });
-    if (!read || !canSeeRecord(caller.access, "lead", true, (read.values as Record<string, unknown>).ownerId ?? null)) throw new ConvexError("Lead not found");
-    // A conversion edits the lead and creates or fills a company, a person and maybe a deal; a preview changes nothing (CP14).
-    const needs: Array<[string, "edit" | "create"]> = [["lead", "edit"], ["account", "create"], ["account", "edit"], ["contact", "create"], ["contact", "edit"], ...(args.deal ? [["deal", "create"] as [string, "create"]] : [])];
-    const refused = needs.find(([object, op]) => !may(caller.access, object, op));
-    if (refused) throw new ConvexError(caller.access.preview ? `You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview` : `Your role cannot ${refused[1]} ${refused[0]} records`);
-    if (!read.active) throw new ConvexError("This lead is deleted");
-    if (read.convertedAt !== null) throw new ConvexError("This lead is already converted");
-    if (read.dealError) throw new ConvexError(read.dealError);
-    const defs = defsOf(read);
-    const plan = planConversion(defs, read.values as Record<string, FieldValue>, cleanDomain(args.domain));
-    if (!plan.person.fullName) throw new ConvexError("A lead needs a last name to become a person");
-    const match = await matchesOf(ctx, caller, plan);
-    if (!match.company && !plan.company.domain) throw new ConvexError("Enter the company's website domain, such as acme.com");
-    const client = clientFor(ctx);
-    const key = `convert:${args.leadId}`;
-
-    let accountId = match.company?.id;
-    if (!accountId) {
-      const name = args.companyName?.trim() || plan.company.name;
-      const up = await client.upsertAccounts(caller.orgId, { source: "api", idempotencyKey: `${key}:account:${plan.company.domain}`, fill: "missing", keepExisting: true, records: [{ domain: plan.company.domain!, name }] });
-      if (!up.ids[0]) throw new ConvexError(`The company could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
-      accountId = up.ids[0];
-      if (up.created === 0 || up.redirected) {
-        const hit = await callerClient(ctx, caller).get(caller.orgId, accountId);
-        if (!hit) throw new ConvexError("Your role cannot see the matching company. Ask an admin to convert this lead.");
-        match.company = { id: accountId, name: hit.account.name, stage: null, accountId: null };
-      }
-    }
-
-    let contactId = match.person?.id;
-    if (!contactId) {
-      const title = writesFor(plan, match, Boolean(args.deal)).title;
-      const up = await client.upsertContacts(caller.orgId, {
-        source: "api", idempotencyKey: `${key}:contact:${accountId}`, fill: "missing", keepExisting: true,
-        records: [{ fullName: plan.person.fullName, accountId, ...(plan.person.email ? { email: plan.person.email } : {}), ...(typeof title === "string" ? { title } : {}) }],
-      });
-      if (!up.ids[0]) throw new ConvexError(`The person could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
-      contactId = up.ids[0];
-      if (up.created === 0 || up.redirected) {
-        const hit = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
-        if (!hit) throw new ConvexError("Your role cannot see the matching person. Ask an admin to convert this lead.");
-        match.seed = hit.viaAccountId;
-        match.person = { id: contactId, name: hit.fullName, stage: hit.lifecycleStage ?? null, accountId: hit.accountId || null };
-      }
-    }
-    const writes = writesFor(plan, match, Boolean(args.deal));
-
-    // The person joins the company: primary when they are new. An existing person keeps the company they have as primary.
-    const linked = await ctx.runMutation(internal.associations.apply, {
-      orgId, userId, command: { op: "link", fromId: contactId, toId: accountId, ...(writes.primary ? { primary: true } : {}) },
-      ...(match.person?.accountId ? { seed: match.seed ?? match.person.accountId } : !match.person ? { seed: accountId } : {}),
-    });
-    if (linked.status === "invalid") throw new ConvexError(linked.message);
-
-    // Fields land on the records the conversion created; an existing company or person is kept as it is, but a person's lifecycle stage moves forward.
-    const stage = writes.stage;
-    const edits: Array<{ object: "account" | "contact"; id: string; patch: RecordPatch }> = [];
-    if (writes.accountPatch) edits.push({ object: "account", id: accountId, patch: writes.accountPatch as RecordPatch });
-    if (writes.personPatch) edits.push({ object: "contact", id: contactId, patch: writes.personPatch as RecordPatch });
-    // No op check here: a role with field limits never gets this far (refuseFieldLimitedConversion), an existing company or
-    // person was checked visible on lookup or upsert, and a new one has no owner until this very edit sets the lead's (CP14).
-    // Each in one transaction (editRecord without `op`: no role, row or reference check), the projector waited on below.
-    for (const e of edits) await editRecord(ctx, caller, { ...e, idempotencyKey: `${key}:edit:${e.object}:${e.id}` });
-
-    const done = await ctx.runMutation(internal.leadConversion.finish, { orgId, userId, leadId: args.leadId, accountId, contactId, ...(args.deal ? { deal: args.deal } : {}) });
-    if (client.mode === "http") {
-      const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
-      await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
-    }
-    return {
-      company: { id: accountId, name: match.company?.name ?? (args.companyName?.trim() || plan.company.name), created: match.company === null },
-      person: { id: contactId, name: match.person?.name ?? plan.person.fullName, created: match.person === null },
-      deal: done.dealStreamId ? { streamId: done.dealStreamId, name: args.deal!.name } : null,
-      lifecycleStage: stage, activitiesMoved: done.activitiesMoved,
-    };
-  },
+  args: convertArgs,
+  handler: async (ctx, args): Promise<Converted> => convertAs(ctx, await requireCaller(ctx), args),
 });
+
+/** The lead, for a caller who may convert it; anything else is refused in words for them. */
+async function convertible(ctx: ActionCtx, caller: ActionCaller, args: Pick<ObjectType<typeof convertArgs>, "leadId" | "deal">): Promise<LeadRead> {
+  refuseFieldLimitedConversion(caller.access);
+  const read = await ctx.runQuery(internal.leadConversion.read, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, streamId: args.leadId, ...(args.deal ? { deal: args.deal } : {}) });
+  if (!read || !canSeeRecord(caller.access, "lead", true, (read.values as Record<string, unknown>).ownerId ?? null)) throw new ConvexError("Lead not found");
+  // A conversion edits the lead and creates or fills a company, a person and maybe a deal; a preview changes nothing (CP14).
+  const needs: Array<[string, "edit" | "create"]> = [["lead", "edit"], ["account", "create"], ["account", "edit"], ["contact", "create"], ["contact", "edit"], ...(args.deal ? [["deal", "create"] as [string, "create"]] : [])];
+  const refused = needs.find(([object, op]) => !may(caller.access, object, op));
+  if (refused) throw new ConvexError(caller.access.preview ? `You are viewing as ${caller.access.preview.asName}: changes are off until you exit the preview` : `Your role cannot ${refused[1]} ${refused[0]} records`);
+  if (!read.active) throw new ConvexError("This lead is deleted");
+  if (read.convertedAt !== null) throw new ConvexError("This lead is already converted");
+  if (read.dealError) throw new ConvexError(read.dealError);
+  return read;
+}
+
+/**
+ * The person an open lead with no company becomes, when they booked a meeting themselves (bookingActions.ts): someone
+ * with a personal address names no company, and `convert` can't start one without its website.
+ */
+export async function personOfLead(ctx: ActionCtx, caller: ActionCaller, leadId: string): Promise<{ id: string; accountId?: string }> {
+  const read = await convertible(ctx, caller, { leadId });
+  const plan = planConversion(defsOf(read), read.values as Record<string, FieldValue>, null), { person } = plan;
+  if (!person.fullName) throw new ConvexError("A lead needs a last name to become a person");
+  const match = await matchesOf(ctx, caller, plan), { title, personPatch } = writesFor(plan, match, false);
+  const added = await addPersonAs(ctx, caller, { person: { fullName: person.fullName, ...(person.email ? { email: person.email } : {}), ...(title ? { title } : {}) }, idempotencyKey: `convert:${leadId}` });
+  if (personPatch) await editRecord(ctx, caller, { object: "contact", id: added.id, patch: personPatch as RecordPatch, idempotencyKey: `convert:${leadId}:edit:contact:${added.id}` });
+  await ctx.runMutation(internal.leadConversion.finish, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, leadId, contactId: added.id, ...(added.accountId ? { accountId: added.accountId } : {}) });
+  return added;
+}
+
+/** `convert` for a caller already resolved. */
+export async function convertAs(ctx: ActionCtx, caller: ActionCaller, args: ObjectType<typeof convertArgs>): Promise<Converted> {
+  const orgId = caller.orgId as Id<"organizations">;
+  const userId = caller.userId as Id<"users">;
+  const read = await convertible(ctx, caller, args);
+  const defs = defsOf(read);
+  const plan = planConversion(defs, read.values as Record<string, FieldValue>, cleanDomain(args.domain));
+  if (!plan.person.fullName) throw new ConvexError("A lead needs a last name to become a person");
+  const match = await matchesOf(ctx, caller, plan);
+  if (!match.company && !plan.company.domain) throw new ConvexError("Enter the company's website domain, such as acme.com");
+  const client = clientFor(ctx);
+  const key = `convert:${args.leadId}`;
+
+  let accountId = match.company?.id;
+  if (!accountId) {
+    const name = args.companyName?.trim() || plan.company.name;
+    const up = await client.upsertAccounts(caller.orgId, { source: "api", idempotencyKey: `${key}:account:${plan.company.domain}`, fill: "missing", keepExisting: true, records: [{ domain: plan.company.domain!, name }] });
+    if (!up.ids[0]) throw new ConvexError(`The company could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
+    accountId = up.ids[0];
+    if (up.created === 0 || up.redirected) {
+      const hit = await callerClient(ctx, caller).get(caller.orgId, accountId);
+      if (!hit) throw new ConvexError("Your role cannot see the matching company. Ask an admin to convert this lead.");
+      match.company = { id: accountId, name: hit.account.name, stage: null, accountId: null };
+    }
+  }
+
+  let contactId = match.person?.id;
+  if (!contactId) {
+    const title = writesFor(plan, match, Boolean(args.deal)).title;
+    const up = await client.upsertContacts(caller.orgId, {
+      source: "api", idempotencyKey: `${key}:contact:${accountId}`, fill: "missing", keepExisting: true,
+      records: [{ fullName: plan.person.fullName, accountId, ...(plan.person.email ? { email: plan.person.email } : {}), ...(typeof title === "string" ? { title } : {}) }],
+    });
+    if (!up.ids[0]) throw new ConvexError(`The person could not be created: ${up.rejected?.[0]?.reason ?? "refused"}`);
+    contactId = up.ids[0];
+    if (up.created === 0 || up.redirected) {
+      const hit = await callerClient(ctx, caller).getContact(caller.orgId, contactId);
+      if (!hit) throw new ConvexError("Your role cannot see the matching person. Ask an admin to convert this lead.");
+      match.seed = hit.viaAccountId;
+      match.person = { id: contactId, name: hit.fullName, stage: hit.lifecycleStage ?? null, accountId: hit.accountId || null };
+    }
+  }
+  const writes = writesFor(plan, match, Boolean(args.deal));
+
+  // The person joins the company: primary when they are new. An existing person keeps the company they have as primary.
+  const linked = await ctx.runMutation(internal.associations.apply, {
+    orgId, userId, command: { op: "link", fromId: contactId, toId: accountId, ...(writes.primary ? { primary: true } : {}) },
+    ...(match.person?.accountId ? { seed: match.seed ?? match.person.accountId } : !match.person ? { seed: accountId } : {}),
+  });
+  if (linked.status === "invalid") throw new ConvexError(linked.message);
+
+  // Fields land on the records the conversion created; an existing company or person is kept as it is, but a person's lifecycle stage moves forward.
+  const stage = writes.stage;
+  const edits: Array<{ object: "account" | "contact"; id: string; patch: RecordPatch }> = [];
+  if (writes.accountPatch) edits.push({ object: "account", id: accountId, patch: writes.accountPatch as RecordPatch });
+  if (writes.personPatch) edits.push({ object: "contact", id: contactId, patch: writes.personPatch as RecordPatch });
+  // No op check here: a role with field limits never gets this far (refuseFieldLimitedConversion), an existing company or
+  // person was checked visible on lookup or upsert, and a new one has no owner until this very edit sets the lead's (CP14).
+  // Each in one transaction (editRecord without `op`: no role, row or reference check), the projector waited on below.
+  for (const e of edits) await editRecord(ctx, caller, { ...e, idempotencyKey: `${key}:edit:${e.object}:${e.id}` });
+
+  const done = await ctx.runMutation(internal.leadConversion.finish, { orgId, userId, leadId: args.leadId, accountId, contactId, ...(args.deal ? { deal: args.deal } : {}) });
+  if (client.mode === "http") {
+    const heads = await ctx.runQuery(internal.ledgerFeed.shardHeadsOf, { orgId });
+    await client.nudgeProjector(caller.orgId, heads, process.env.CONVEX_SITE_URL, { wait: true });
+  }
+  return {
+    company: { id: accountId, name: match.company?.name ?? (args.companyName?.trim() || plan.company.name), created: match.company === null },
+    person: { id: contactId, name: match.person?.name ?? plan.person.fullName, created: match.person === null },
+    deal: done.dealStreamId ? { streamId: done.dealStreamId, name: args.deal!.name } : null,
+    lifecycleStage: stage, activitiesMoved: done.activitiesMoved,
+  };
+}
 

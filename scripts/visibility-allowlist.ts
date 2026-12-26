@@ -19,6 +19,9 @@ export const ALLOWLIST: Record<string, string[]> = {
   "Broker-only anonymous form intake: system matching never returns a match result, record identity or eligibility; every match outcome and outage returns only the form-configured success message or redirect": [
     "inboundForms.submit",
   ],
+  "Broker-only booking link: a visitor is told the member's name, the length, free times, and their own meeting once booked, before Canon looks for who they are; no match, record or outage of one is told": [
+    "bookingActions.times", "bookingActions.book",
+  ],
   "Local auth broker only: requireBroker checks local mode, the service issuer and the dedicated broker subject; reads login credentials or registers a member, never returns CRM records": [
     "localAuth.credential", "localAuth.register",
   ],

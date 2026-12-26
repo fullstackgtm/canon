@@ -434,7 +434,7 @@ test('Inbound candidate arrays render record links from the retained submission'
 
 
 test("the Inbound link block explains a paused old install and restores the link after updating", () => {
-  const { formLink } = load<{ formLink: (node: unknown, ctx: unknown) => ReactNode }>("../src/components/modules/module-page.tsx", { "@/lib/utils": { cn: (...values: string[]) => values.join(" ") }, "@/components/crm/website-form": { FormsNotOpen: empty } }, "\nexports.formLink = RENDERERS.formLink;");
+  const { formLink } = load<{ formLink: (node: unknown, ctx: unknown) => ReactNode }>("../src/components/modules/module-page.tsx", { "@/lib/utils": { cn: (...values: string[]) => values.join(" ") }, "@/components/crm/website-form": { FormsNotOpen: empty }, "@/components/public-link": { PublicLink: ({ path }: { path: string }) => createElement("a", { href: path }) } }, "\nexports.formLink = RENDERERS.formLink;");
   const ctx = { view: { module: { id: "@canon/inbound" }, members: [{ id: "admin", role: "admin" }], ops: { "submissions.receive": { fields: [] as Array<{ field: string }> } }, data: { form: { data: { status: "live", publishedBy: "admin", publicId: "abcdefghijklmnopqrstuv" } } } } };
   const draw = () => renderToStaticMarkup(formLink({ from: "form" }, ctx));
   assert.match(draw(), /Intake is paused/);

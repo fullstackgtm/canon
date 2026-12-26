@@ -1,12 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { Link as LinkIcon, X } from "lucide-react";
+import { api } from "../../../convex/_generated/api";
 import type { FreeTimes } from "../../../convex/calendarFeedActions";
 import { cityOf, clockIn, dayIn, OFFER_MINUTES, TIMES_MAX, timeLine } from "../../../convex/lib/calendar/offers";
 import { SelectField } from "@/components/ui/select";
 import { SearchableSelectField } from "@/components/ui/searchable-select";
+import { useOrigin } from "@/hooks/use-origin";
 import { timezoneOptions } from "@/lib/timezones";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { localInput } from "./meeting-plan";
 import type { Picked } from "./offer-times";
 
@@ -18,9 +21,10 @@ const field = "border border-input bg-background px-2 py-1.5 text-sm text-foregr
 const label = "grid min-w-0 gap-1 text-xs text-muted-foreground";
 
 /** What "Offer times" opens (offer-times.tsx), downloaded when it does. */
-export function OfferTimesPicker({ name, zone, picked, named, set, toggle, theirs, about, loading, failed, disabled, onAgain }: {
+export function OfferTimesPicker({ name, zone, picked, named, set, toggle, theirs, about, loading, failed, disabled, onAgain, onLink, linked }: {
   name: string; zone: string; picked: Picked; /** The picked times whose line still stands in the message. */ named: readonly number[]; set: (next: Partial<Picked>) => void; toggle: (at: number) => void; theirs: string | undefined;
   about: FreeTimes | null; loading: boolean; failed: string | null; disabled: boolean; onAgain: () => void;
+  /** Put this address in the message. */ onLink: (url: string) => void; linked: (url: string) => boolean;
 }) {
   const [own, setOwn] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
@@ -55,6 +59,8 @@ export function OfferTimesPicker({ name, zone, picked, named, set, toggle, their
             <button type="button" aria-label={`Take out ${words}`} className="shrink-0 p-1 text-muted-foreground hover:text-foreground" onClick={() => toggle(at)}><X className="size-3.5" /></button>
           </li>); })}</ul>
       </div> : <p>Pick two or three times. They go into your message as text, and choosing the one {name} takes plans the meeting.</p>}
+
+      <OwnLink {...{ name, onLink, linked }} />
 
       <div className="grid gap-1">
         <div className="flex flex-wrap items-end gap-2">
@@ -108,4 +114,19 @@ export function OfferTimesPicker({ name, zone, picked, named, set, toggle, their
       </div>
     </fieldset>
   );
+}
+
+/** Their booking link instead of times, or how to get one. */
+function OwnLink({ name, onLink, linked }: { name: string; onLink: (url: string) => void; linked: (url: string) => boolean }) {
+  const own = useOptionalQuery(api.bookings.mine, {});
+  const origin = useOrigin();
+  if (!own) return null;
+  const { link, missing } = own;
+  const settings = <a className="underline hover:text-foreground" href="/dashboard/integrations/calendar" target="_blank" rel="noreferrer">{link?.on ? "See why" : "Turn on your booking link"}</a>;
+  if (!link?.on || missing) return <p className="text-xs text-muted-foreground">{link?.on ? "Your booking link can’t be opened by others yet." : `Or let ${name} pick from your free times.`} {settings}</p>;
+  const url = `${origin}${link.path}`;
+  return <div className="flex flex-wrap items-center gap-2" data-testid="own-booking-link">
+    <button type="button" className="view-action" disabled={!origin || linked(url)} onClick={() => onLink(url)}><LinkIcon className="size-3.5" /> {origin && linked(url) ? "Your booking link is in the message" : "Add my booking link"}</button>
+    {!linked(url) && <span className="text-xs text-muted-foreground">{name} picks from your free times, {link.minutes} minutes.</span>}
+  </div>;
 }
