@@ -43,6 +43,8 @@ export const read = query({
     return { canMap: true, run: run ? { ...run, candidates, reviewOpen: review?.state === "ready" && review.expiresAt > Date.now() } : null };
   },
 });
+/** Every dashboard page asked for this banner until #2121. A tab opened before a release still does, and without an answer the whole page fails. */
+export const signupBanner = query({ args: {}, handler: async (): Promise<null> => null });
 export const plan = mutation({
   args: { icpId: v.optional(v.string()), capCredits: v.optional(v.number()) },
   handler: async (ctx, a) => {

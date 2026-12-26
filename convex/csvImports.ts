@@ -1444,7 +1444,7 @@ export const preview = action({
     object: objectArg, storageId: v.id("_storage"), mapping: v.optional(mappingArg), createCompanies: v.optional(v.boolean()),
     kind: v.optional(v.string()), allowUntargeted: v.optional(v.boolean()), skipUnknownOwners: v.optional(v.boolean()), ...reviewArgs,
   },
-  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[]; formats: FormatReading[]; notes: string[] }> => {
+  handler: async (ctx, args): Promise<Omit<ImportPreview, "problems"> & { unknownStages: Array<{ value: string; rows: number }>; problems: Array<ImportPreview["problems"][number] & { name?: string }>; archived: { count: number; names: string[]; mayRestore: boolean }; also: Array<{ object: ImportObject; columns: number[] }>; columns: Array<ColumnProposal & { unknown: boolean }>; kept: string[]; encodingWarning?: string; newOwners: string[]; header: string[]; mapping: ImportMapping; fields: Column[]; formats: FormatReading[]; notes: string[] }> => {
     const plan = await planImport(ctx, args);
     const encodingWarning = plan.encoding === "windows-1252"
       ? READ_AS_WINDOWS
@@ -1453,7 +1453,9 @@ export const preview = action({
     const problems = summary.problems.map(p => ({ ...p, name: plan.nameOf(p.row) }));
     const { access } = await ctx.runQuery(internal.csvImports.importer, { object: args.object });
     const archived = { count: plan.archived.size, names: [...plan.archived.values()].slice(0, 5), mayRestore: may(access, "account", "delete") && may(access, "contact", "delete") };
-    return { ...summary, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: [...plan.notes, ...updatedByName(plan)] };
+    // A page opened before a release reads a deal's stages here, not in `unknownValues`.
+    const unknownStages = summary.unknownValues.filter((u) => u.field === "stage").map(({ value, rows }) => ({ value, rows }));
+    return { ...summary, unknownStages, archived, problems, ...await alsoIn(ctx, plan, args.source !== undefined), kept: plan.kept, encodingWarning, newOwners: newOwnerEmails(plan), header: plan.header, mapping: plan.mapping.map((m) => plan.fields.some((f) => f.field.apiName === m) ? null : m), fields: plan.columns, formats: formatReadings(plan.formats), notes: [...plan.notes, ...updatedByName(plan)] };
   },
 });
 
