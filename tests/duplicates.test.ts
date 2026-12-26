@@ -21,6 +21,33 @@ test("companies group by name without its legal suffix, LinkedIn URL and domain 
   assert.equal(groups[0].matches[0].value, "linkedin.com/company/globex");
 });
 
+test("a website's ending, a site many companies share and a parked domain's name never join companies", () => {
+  const rows = [
+    // Endings: uk.com and nhs.uk are where these are registered, not who they are.
+    ["Alder Shop", "alder.uk.com"], ["Birch Foods", "birch.uk.com"], ["Cedar Trust", "cedar.nhs.uk"], ["Dogwood Trust", "dogwood.nhs.uk"], ["Larch Shop", "larch.co.nl"], ["Maple Foods", "maple.co.nl"],
+    // One name a parking page gives them all, one of them on another company's name.
+    ["RealNames", "amick.com"], ["RealNames", "swanson.com"], ["RealNames", "ecker.com"], ["RealNames", "kohler.net"],
+    ["Kohler", "kohler.com"], ["Kohler", "us.kohler.com"],
+    // Pages on Google's site, next to Google's own.
+    ["Balance Clinic", "sites.google.com/balance"], ["Corner Bakery", "sites.google.com/corner"], ["Google", "google.com"], ["Google Cloud", "cloud.google.com"],
+    ["GitHub", "github.com"], ["GitHub Enterprise", "github.com"], ["Oak Studio", "github.com/oak"],
+    // Whoever is on a company's own site is the company's, whatever it is called there.
+    ["American Automobile Association", "norcal.aaa.com"], ["CSAA Insurance", "csaa-insurance.aaa.com"], ["Unknown Company", "ace.aaa.com"], ["Unknown Company", "elm.com"],
+    // A shop at one address twice, next to another company's shop on the same host.
+    ["Fir Outdoors", "fir.myshopify.com"], ["Fir Store", "fir.myshopify.com"], ["Hazel Shop", "hazel.myshopify.com"],
+    // Shared pages called something else say nothing about the name.
+    ["Joe's Pizza", "facebook.com/joes"], ["Joe's Pizza", "instagram.com/joes"], ["Joe's Pizza", "linktr.ee/joes"],
+  ].map(([name, domain], i) => ({ id: String(i).padStart(2, "0"), name, domain }));
+  assert.deepEqual(findDuplicates("account", rows).map((g) => g.members.map((m) => m.domain)), [
+    ["github.com", "github.com"],
+    ["fir.myshopify.com", "fir.myshopify.com"],
+    ["kohler.com", "us.kohler.com"],
+    ["facebook.com/joes", "instagram.com/joes", "linktr.ee/joes"],
+    ["google.com", "cloud.google.com"],
+    ["norcal.aaa.com", "csaa-insurance.aaa.com", "ace.aaa.com"],
+  ]);
+});
+
 test("people group by email, LinkedIn URL and the same name at the same company, not the same name elsewhere", () => {
   const groups = findDuplicates("contact", [
     { id: "p1", name: "Dana Whitfield", email: "Dana@contoso.com", accountId: "a1" },

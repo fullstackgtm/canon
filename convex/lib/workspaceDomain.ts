@@ -13,16 +13,7 @@ export const FREE_MAIL = new Set([
   "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com",
 ]);
 
-/** Hosting and directory pages do not identify the employer that owns a website. */
-export const SHARED_SITES = new Set([
-  "linkedin.com", "facebook.com", "fb.com", "instagram.com", "x.com", "twitter.com", "threads.net",
-  "youtube.com", "youtu.be", "tiktok.com", "linktr.ee", "linktree.com", "google.com", "goo.gl", "github.com",
-  "medium.com", "notion.so", "notion.site", "crunchbase.com", "wikipedia.org", "glassdoor.com", "indeed.com",
-  "greenhouse.io", "lever.co", "ashbyhq.com", "smartrecruiters.com", "workable.com", "wixsite.com",
-  "squarespace.com", "wellfound.com", "angel.co", "lnkd.in", "t.co", "tinyurl.com", "about.me", "beehiiv.com",
-  "weebly.com", "opencorporates.com",
-  "wordpress.com", "blogspot.com", "substack.com", "reddit.com", "pinterest.com", "bit.ly",
-]);
+export { SHARED_SITES } from "./objects/sharedSites.ts";
 
 /** A public company domain, or null for anything normalizeDomain refuses or a free-mail host. */
 export function companyDomain(raw: string | null | undefined): string | null {

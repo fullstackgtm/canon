@@ -46,6 +46,9 @@ test("the employer a line names is not overruled by an email somewhere else", ()
   const company = (text: string) => { const e = readEntry(text, "contact"); return e.kind === "people" && e.people[0].company; };
   assert.equal(company("Jane Doe, VP Sales, Acme Holdings, jane@staffing.example"), "Acme Holdings");
   assert.equal(company("Jane Doe, VP Sales, Acme, Inc., jane@acme.com"), "acme.com");
+  assert.equal(company("Jane Doe, VP Sales, Acme, jane@acme.staffing.example"), "Acme");
+  assert.equal(company("Jane Doe, VP Sales, Acme, jane@mail.acme.co.uk"), "mail.acme.co.uk");
+  assert.equal(company("Jane Doe, VP Sales, Acme, jane@acme.uk.com"), "acme.uk.com");
   assert.equal(company("Jane Doe, VP Sales, jane@acme.com"), "acme.com");
   assert.deepEqual(readEntry("Jane Doe, VP Sales, Acme Holdings, jane@staffing.example", "account"), { kind: "companies", accounts: [], names: ["Acme Holdings"], unread: [] });
 });

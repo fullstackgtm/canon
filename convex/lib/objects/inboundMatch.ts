@@ -1,4 +1,5 @@
-import { domainKey, domainFamily, nameKey } from "./duplicates.ts";
+import { companySite } from "./companySite.ts";
+import { nameKey } from "./companyName.ts";
 import { domainOfEmail } from "./leadConversion.ts";
 import { inboundMatchInput, type InboundMatchInput } from "../../../modules/kernel/inboundMatchInput.ts";
 
@@ -38,9 +39,17 @@ export function matchInbound(input: InboundMatchInput, companies: readonly Match
   }
   if (matchingLeads.length === 1) return { by: "email", leadId: matchingLeads[0].id, candidates: exact };
   const domain = domainOfEmail(email);
-  if (domain) {
-    for (const reason of ["domain", "domain_family"] as const) {
-      const matches = companies.filter((c) => reason === "domain" ? domainKey(c.domain) === domainKey(domain) : domainFamily(c.domain) === domainFamily(domain));
+  const site = companySite(domain);
+  if (site) {
+    // Whoever writes from a shop's own address on Shopify is not at Shopify.
+    const reasons = site.shared && site.own ? (["domain"] as const) : (["domain", "domain_family"] as const);
+    for (const reason of reasons) {
+      const matches = companies.filter((c) => {
+        const theirs = companySite(c.domain);
+        if (reason === "domain") return theirs?.host === site.host;
+        // Someone at Google is not at a clinic whose page is on sites.google.com.
+        return theirs?.label === site.label && !(theirs.shared && theirs.host !== theirs.root);
+      });
       const found = candidates(matches.map((c) => ({ object: "company", id: c.id, reason, ...(c.ownerId ? { ownerId: c.ownerId } : {}) })));
       if (matches.length > 1) return { by: "ambiguous", candidates: found };
       if (matches.length === 1) {

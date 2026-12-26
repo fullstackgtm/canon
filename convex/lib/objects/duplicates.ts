@@ -5,12 +5,13 @@
  * scripts/sync-object-core.ts) and the in-memory fake runs the same code, so tests and the service agree.
  *
  * The keys are engine/src/dedupe.ts's (a normalized domain, a lowercased email, a lowercased name) plus the
- * ones a CRM user expects: LinkedIn URL, a company name without its legal suffix, a domain's family (acme.com
- * and acme.co.uk), and the same name at the same company. Rows that share any key are one group (union-find),
- * so A~B by email and B~C by name is one group of three. Each group carries every reason that linked it.
+ * ones a CRM user expects: LinkedIn URL, a company name without its legal suffix, one company's related websites
+ * (us.acme.com, acme.com and acme.co.uk), and the same name at the same company. Rows that share any key are one group
+ * (union-find), so A~B by email and B~C by name is one group of three. Each group carries every reason that linked it.
  */
 
-import { bareDomain as domainKey } from "../../../engine/src/portable/domain.ts";
+import { nameKey } from "./companyName.ts";
+import { companySite } from "./companySite.ts";
 
 export type DuplicateObject = "account" | "contact";
 export type MatchReason = "email" | "linkedin" | "domain" | "name_at_company" | "name" | "domain_family";
@@ -48,14 +49,7 @@ const BUCKET_MAX = 50;
 /** Strength per reason: an identifier first, a name alone last. */
 export const REASON_WEIGHT: Record<MatchReason, number> = { email: 100, linkedin: 90, domain: 80, name_at_company: 70, name: 50, domain_family: 40 };
 
-const SUFFIX = /\s(inc|incorporated|llc|ltd|limited|corp|corporation|co|company|gmbh|plc|sa|bv|ag|pty|lp|llp)$/;
-
-/** A company name as people compare it: case, punctuation and a trailing legal suffix aside. */
-export function nameKey(name: string | null | undefined): string {
-  let n = (name ?? "").toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
-  for (let i = 0; i < 2 && SUFFIX.test(n); i++) n = n.replace(SUFFIX, "");
-  return n;
-}
+export { nameKey };
 
 const personKey = (name: string | null | undefined) => (name ?? "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 
@@ -74,30 +68,82 @@ export function linkedinKey(url: string | null | undefined, object?: DuplicateOb
   }
 }
 
-export { domainKey };
+/** The name a company's site is registered under: acme.com, us.acme.com and acme.co.uk are all "acme". */
+export const brandKey = (domain: string | null | undefined): string => companySite(domain)?.label ?? "";
 
-const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
+/** What a CRM or a form writes where it has no company name. */
+const NO_NAME = new Set(["unknown", "none", "n a", "na", "test", "untitled", "my site", "home", "home page", "homepage", "website"]);
+const companyNameKey = (name: string | null | undefined) => { const key = nameKey(name); return NO_NAME.has(key) ? "" : key; };
 
-/** The label a domain is registered under: acme.com, acme.io and acme.co.uk are all "acme". */
-export function domainFamily(domain: string | null | undefined): string {
-  const labels = domainKey(domain).split(".").filter(Boolean);
-  if (labels.length < 2) return "";
-  const last = labels[labels.length - 1];
-  const second = labels[labels.length - 2];
-  return labels.length >= 3 && last.length === 2 && SECOND_LEVEL.has(second) ? labels[labels.length - 3] : second;
+const SMALL_WORDS = new Set(["a", "and", "de", "for", "in", "of", "the"]);
+const joined = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
+
+/** Whether a company's name and its site's name say the same: AAA MWG and aaa, IBM's full name and ibm, L'Oréal and loreal. */
+function namedLike(name: string, label: string): boolean {
+  const words = nameKey(name).split(" ").filter(Boolean);
+  const [mine, theirs] = [joined(words.join("")), joined(label)];
+  if (!mine || !theirs) return false;
+  if (words.some((word) => joined(word) === theirs)) return true;
+  if ((theirs.length >= 4 && mine.includes(theirs)) || (mine.length >= 4 && theirs.includes(mine))) return true;
+  const initials = (list: string[]) => list.map((word) => word[0]).join("");
+  return theirs.length >= 2 && (initials(words) === theirs || initials(words.filter((word) => !SMALL_WORDS.has(word))) === theirs);
+}
+
+/** The host a company's domain names; "" for none, or for a site many companies share unless it is the company's own (Google on google.com). */
+export function domainKey({ name, domain }: { name: string; domain?: string | null }): string {
+  const site = companySite(domain);
+  return site && (site.own || namedLike(name, site.label)) ? site.host : "";
+}
+
+/**
+ * The companies among those sharing a name that the name can speak for. A CRM fills a name in from whatever a website
+ * shows, so a page that parked domains share names them all after itself (RealNames, on amick.com and swanson.com): with
+ * three or more sites called something else, only the companies whose own site fits the name, or who have none, count.
+ * A shared site (a Facebook page) is no site of their own.
+ */
+function sameName(rows: readonly DuplicateRow[]): DuplicateRow[][] {
+  const elsewhere = new Set(rows.flatMap((r) => { const site = companySite(r.domain); return site && !site.shared && !namedLike(r.name, site.label) ? [site.label] : []; }));
+  return [elsewhere.size < 3 ? [...rows] : rows.filter((r) => !elsewhere.has(brandKey(r.domain)))];
+}
+
+/**
+ * One company's websites among those registered under one name (`rows`), as one or several sets. Everything on a site
+ * of its own is that company's (us.acme.com, shop.acme.com). Another ending may be another company, so acme.com and
+ * acme.de go together only where a company on each is called Acme; and on a site companies share, only the ones called
+ * after it are its own (Google Cloud on cloud.google.com, not a clinic on sites.google.com).
+ */
+function relatedSites(rows: readonly DuplicateRow[]): DuplicateRow[][] {
+  const roots = new Map<string, DuplicateRow[]>();
+  for (const r of rows) { const { root } = companySite(r.domain)!; roots.set(root, [...(roots.get(root) ?? []), r]); }
+  const called: DuplicateRow[] = [];
+  const sets = [called];
+  for (const on of roots.values()) {
+    const { label, shared } = companySite(on[0].domain)!;
+    const named = on.filter((r) => namedLike(r.name, label));
+    if (shared) called.push(...named);
+    else if (named.length) called.push(...on);
+    else sets.push(on);
+  }
+  // On one host they share a domain, which is its own reason.
+  return sets.filter((set) => new Set(set.map((r) => companySite(r.domain)!.host)).size > 1);
 }
 
 const emailKey = (email: string | null | undefined) => (email ?? "").trim().toLowerCase();
 
 /** A row's keys for one reason: one, or several (a person's emails), "" for none. */
-type Bucketer = { reason: MatchReason; keyOf: (r: DuplicateRow) => string | readonly string[] };
+type Bucketer = {
+  reason: MatchReason;
+  keyOf: (r: DuplicateRow) => string | readonly string[];
+  /** Which of the rows sharing a key it really links, as sets; all of them without it. */
+  linked?: (rows: readonly DuplicateRow[]) => DuplicateRow[][];
+};
 
 const BUCKETERS: Record<DuplicateObject, Bucketer[]> = {
   account: [
     { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl, "account") },
-    { reason: "domain", keyOf: (r) => domainKey(r.domain) },
-    { reason: "name", keyOf: (r) => nameKey(r.name) },
-    { reason: "domain_family", keyOf: (r) => domainFamily(r.domain) },
+    { reason: "domain", keyOf: domainKey },
+    { reason: "name", keyOf: (r) => companyNameKey(r.name), linked: sameName },
+    { reason: "domain_family", keyOf: (r) => brandKey(r.domain), linked: relatedSites },
   ],
   contact: [
     { reason: "email", keyOf: (r) => [...new Set([r.email, ...(r.otherEmails ?? [])].map(emailKey).filter(Boolean))] },
@@ -122,21 +168,25 @@ export function findDuplicates(object: DuplicateObject, rows: readonly Duplicate
   for (const r of rows) parent.set(r.id, r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const links: Array<{ reason: MatchReason; value: string; ids: string[] }> = [];
-  for (const { reason, keyOf } of BUCKETERS[object]) {
-    const buckets = new Map<string, string[]>();
+  for (const { reason, keyOf, linked } of BUCKETERS[object]) {
+    const buckets = new Map<string, DuplicateRow[]>();
     for (const r of rows) {
       const keys = keyOf(r);
       for (const key of typeof keys === "string" ? [keys] : keys) {
         if (!key) continue;
         const bucket = buckets.get(key);
-        if (bucket) bucket.push(r.id);
-        else buckets.set(key, [r.id]);
+        if (bucket) bucket.push(r);
+        else buckets.set(key, [r]);
       }
     }
-    for (const [value, ids] of buckets) {
-      if (ids.length < 2 || ids.length > BUCKET_MAX) continue;
-      links.push({ reason, value, ids });
-      for (const id of ids.slice(1)) parent.set(find(id), find(ids[0]));
+    for (const [value, bucket] of buckets) {
+      if (bucket.length < 2 || bucket.length > BUCKET_MAX) continue;
+      for (const set of linked ? linked(bucket) : [bucket]) {
+        if (set.length < 2) continue;
+        const ids = set.map((r) => r.id);
+        links.push({ reason, value, ids });
+        for (const id of ids.slice(1)) parent.set(find(id), find(ids[0]));
+      }
     }
   }
   const groups = new Map<string, { ids: Set<string>; matches: Map<MatchReason, string> }>();

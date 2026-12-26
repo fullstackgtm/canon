@@ -4555,7 +4555,7 @@ a bad address before it queues the job.
 
 An exact person or lead email wins, followed by a company domain and then its
 domain family. Matching reuses the duplicate keys and lead conversion's free-mail
-list. Several matches at the strongest level return `ambiguous`; a company name
+list, and reads a domain as they do: `acme.uk.com` is Acme's, not everyone's on `uk.com`. Several matches at the strongest level return `ambiguous`; a company name
 alone produces `none` with review candidates. Only IDs, the account owner's ID
 and reasons leave the service. Deleted records are excluded. More than 50
 candidates or 50,000 company rows refuses the read. The service must support

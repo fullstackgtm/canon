@@ -2,7 +2,7 @@
 // core/objects/duplicates.ts, shared with the Convex fake; this reads the live rows it runs over.
 // A row merged into another, or deleted, has `deletedAt` set and is not a candidate.
 import { DuckDBScalarFunction, VARCHAR, type DuckDBConnection } from "@duckdb/node-api";
-import { domainFamily, domainKey, linkedinKey, nameKey, findDuplicates, type DuplicateGroup, type DuplicateObject, type DuplicateRow } from "./core/objects/duplicates.ts";
+import { brandKey, linkedinKey, nameKey, findDuplicates, type DuplicateGroup, type DuplicateObject, type DuplicateRow } from "./core/objects/duplicates.ts";
 import { all, one } from "./db.ts";
 import { legacyScopeSql } from "./ops.ts";
 import { HttpError } from "./errors.ts";
@@ -19,7 +19,7 @@ const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 // Normalize one vector at a time with the core functions. The two private contact
 // keys mirror emailKey and personKey in core/objects/duplicates.ts.
 const normalizers = {
-  dup_domain: domainKey, dup_family: domainFamily, dup_name: nameKey, dup_linkedin: linkedinKey,
+  dup_brand: brandKey, dup_name: nameKey, dup_linkedin: linkedinKey,
   dup_email: (s: string) => s.trim().toLowerCase(),
   dup_person: (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim(),
 };
@@ -81,7 +81,7 @@ export async function duplicatesIn(c: DuckDBConnection, object: DuplicateObject,
   const columns = account ? "id, name, domain, linkedinUrl, industry AS detail"
     : "id, fullName AS name, email, additionalEmails, linkedinUrl, accountId, title AS detail";
   const keys = account
-    ? `['l' || dup_linkedin(linkedinUrl), 'd' || dup_domain(domain), 'f' || dup_family(domain), 'n' || dup_name(name)]`
+    ? `['l' || dup_linkedin(linkedinUrl), 'b' || dup_brand(domain), 'n' || dup_name(name)]`
     : `list_concat(['l' || dup_linkedin(linkedinUrl),
         CASE WHEN accountId <> '' AND contains(dup_person(name), ' ') THEN 'p' || dup_person(name) || '@' || accountId END],
         list_distinct(list_transform(list_prepend(email, coalesce(additionalEmails, [])), e -> 'e' || dup_email(e))))`;

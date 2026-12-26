@@ -5,7 +5,7 @@
  */
 import { cells, DOMAIN_RE, type NamedAccount } from "./addRecords.ts";
 import { autoMap, parseCsv } from "./objects/csvImport.ts";
-import { domainFamily, nameKey } from "./objects/duplicates.ts";
+import { nameKey } from "./objects/companyName.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "./objects/registry.ts";
 import { nameFromEmail, personName, slugWords, titled as title } from "./personName.ts";
 import { normDomain } from "./peopleSources.ts";
@@ -112,7 +112,9 @@ function readLine(raw: string): Line {
  */
 function employerOf({ words: [, , employer], domain, email }: Line): string | undefined {
   const mail = email ? emailCompany(email) : undefined;
-  const spelled = !employer || (mail && nameKey(employer).replace(/ /g, "") === domainFamily(mail));
+  // Its registered name: acme of mail.acme.co.uk, never the client in client.agency.com.
+  const site = mail?.replace(/(\.(ac|br|cn|co|com|de|edu|eu|gov|jp|net|nhs|org|ru|sa|se|uk|us|za))?\.[^.]+$/, "").split(".").at(-1);
+  const spelled = !employer || nameKey(employer).replace(/ /g, "") === site;
   return domain ?? (spelled ? mail : employer);
 }
 

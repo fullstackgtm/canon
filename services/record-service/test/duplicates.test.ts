@@ -88,7 +88,7 @@ it("keeps Unicode, domain families, secondary emails and same-company names with
   await app.registry.with("keys", (w) => w.write(async (c) => {
     await c.run(`INSERT INTO accounts(id, name, domain, source, updatedAt) VALUES
       ('a','Straße & İnc LLC Ltd','acme.co.uk','test',1),
-      ('b','Other','acme.io','test',1),
+      ('b','Straße Shop','shop.acme.co.uk','test',1),
       ('c','STRAẞE and i nc','elsewhere.test','test',1)`);
     await c.run(`INSERT INTO contacts(id, accountId, fullName, email, additionalEmails, ownerId, deletedAt, source, updatedAt) VALUES
       ('p','a','José-Díaz','p@test',[' Extra@test '],'u',NULL,'test',1),

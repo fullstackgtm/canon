@@ -9,7 +9,7 @@ import { api } from "../../../../convex/_generated/api";
 import { emailCompany, peopleCsv, type Entry, type PersonDraft } from "../../../../convex/lib/addEntry";
 import { parseAccountList } from "../../../../convex/lib/addRecords";
 import { phoneHref, samePhone } from "../../../../convex/lib/dialer/telnyx";
-import { nameKey } from "../../../../convex/lib/objects/duplicates";
+import { nameKey } from "../../../../convex/lib/objects/companyName";
 import { nameFromDomain } from "../../../../convex/lib/peopleSources";
 import { recordHref } from "@/components/records/record-target";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
