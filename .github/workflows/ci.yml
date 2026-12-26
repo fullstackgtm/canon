@@ -25,6 +25,26 @@ jobs:
       - run: npm run build
       - run: npm test
 
+  # Starts the self-hosted image as a new install on a 2 GB machine would. A sync lands without waiting
+  # for this, but no release is signed until it passes (scripts/public-release-local.mjs).
+  start-image:
+    name: start-image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: 22
+      - run: docker build -f Dockerfile.selfhost -t canon:ci .
+      - run: node scripts/selfhost/smoke.mjs canon:ci
+
   # Only sync branches pushed to this repository by the publisher land without a person.
   # Forks inherit this file, so the repository is named. The sync commit is kept, not
   # squashed, because later syncs read its Canon-Source trailer.

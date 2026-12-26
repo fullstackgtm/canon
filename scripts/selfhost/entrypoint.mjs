@@ -31,7 +31,7 @@ const ADMIN_KEY_GEN_ENV_KEYS = [
 
 const CONVEX_CLI_ENV_KEYS = [
   ...BASE_ENV_KEYS, "NODE_ENV", "DISABLE_BEACON", "DO_NOT_TRACK",
-  "CONVEX_SELF_HOSTED_URL", "CONVEX_SELF_HOSTED_ADMIN_KEY",
+  "CONVEX_SELF_HOSTED_URL", "CONVEX_SELF_HOSTED_ADMIN_KEY", "GOMEMLIMIT",
 ];
 
 const RECORD_SERVICE_ENV_KEYS = [
@@ -345,6 +345,10 @@ async function main() {
   // 12 times in 17 minutes. With these it was healthy in 7 minutes. An operator's own values win.
   env.ISOLATE_ANALYZE_USER_TIMEOUT_SECONDS ||= "60";
   env.DATABASE_UDF_USER_TIMEOUT_SECONDS ||= "30";
+  // A push has to fit a 2 GB machine. esbuild, which the CLI bundles with, kept 630 MB until the push ended; under this
+  // Go memory limit it gives that back. The backend analyzed four modules at a time, each in its own V8 heap.
+  env.GOMEMLIMIT ||= "100MiB";
+  env.ANALYZE_CONCURRENCY ||= "1";
   env.INSTANCE_SECRET = await persisted(`${credentials}/instance_secret`, () => randomBytes(32).toString("hex"));
   env.CONVEX_SELF_HOSTED_ADMIN_KEY = await persisted(`${credentials}/admin_key`, () =>
     start("admin key generation", "/convex/generate_admin_key.sh", [], pickEnv(env, ADMIN_KEY_GEN_ENV_KEYS), "/convex", true).done);

@@ -7,7 +7,8 @@ import { join } from "node:path";
 const image = process.argv[2] || "canoncrm-selfhost:os3";
 const name = `canoncrm-selfhost-smoke-${process.pid}`;
 const volume = `${name}-data`;
-const memory = process.env.SELFHOST_SMOKE_MEMORY || "2g";
+// What a machine sold as 2 GB, the size the guide asks for, has left beside its system and Docker.
+const memory = process.env.SELFHOST_SMOKE_MEMORY || "1700m";
 // Demo access needs a mode other than the image's own, and an image refuses to start in any but the one it was built for.
 const scratch = mkdtempSync(join(tmpdir(), "canon-smoke-"));
 const clerkMode = join(scratch, "baked-auth");
@@ -69,6 +70,8 @@ try {
   const coldStartSeconds = await boot();
   const first = seeded();
   const keys = keyFingerprint();
+  // A start can look healthy after the kernel killed a child for memory, so count the kills.
+  assert.match(docker("exec", name, "cat", "/sys/fs/cgroup/memory.events"), /^oom_kill 0$/m, `A process was killed for memory at ${memory}`);
   await delay(30_000);
   let stats;
   let quietSamples = 0;

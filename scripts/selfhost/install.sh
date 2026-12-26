@@ -67,7 +67,7 @@ printf '%s\n' "$compose_version" | awk -F. '
   END { exit !supported }
 ' || fail "Docker Compose v2.24 or later is required. Update Docker Compose or Docker Desktop."
 memory=$(docker info --format '{{.MemTotal}}')
-# A machine sold as 2 GB reports a little less. Canon idles at about 1.25 GiB.
+# A machine sold as 2 GB reports a little less. Canon idles at about 1.4 to 1.5 GiB.
 [ "$memory" -ge 1800000000 ] || fail "Docker has $((memory / 1048576)) MiB of memory; Canon needs 2 GiB. On Docker Desktop, raise it in Settings > Resources."
 case "$port" in *[!0-9]*|'') fail "--port must be a number" ;; esac
 [ ! -e "$dir" ] || fail "$dir already exists. In it, sh scripts/selfhost/update.sh updates that install, and sh scripts/selfhost/address.sh gives it another address. To start again, pass another --dir."
@@ -163,7 +163,7 @@ startup_failed() {
   stop_failed_install
 }
 
-step "Starting Canon. The first start takes a minute or two."
+step "Starting Canon. The first start takes one to three minutes."
 started=$(date +%s)
 up_status=0
 output=$(docker compose up -d --no-build --pull never 2>&1) || up_status=$?
