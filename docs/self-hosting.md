@@ -2,7 +2,7 @@
 
 Canon runs as one Docker container: the app, the open-source Convex backend and
 the record service, with all of its data in one volume. It needs 2 GiB of
-memory (it idles at about 1.2 GiB) and no account with any service. Sign-in is
+memory (it idles at about 1.4 to 1.5 GiB) and no account with any service. Sign-in is
 local. The first owner creates their account with a setup code that only the
 person running the install can read, so whoever reaches a new install's address
 first can't claim it. Everyone else joins by invitation.
@@ -16,7 +16,8 @@ first can't claim it. Everyone else joins by invitation.
 | [Railway](#railway) | A Railway account | About $15 a month: memory is $10 per GB a month, on the $5 Hobby plan | Not measured | Redeploy with the new image | Railway's volume backups |
 | [Build from source](#build-from-source) | Docker and git, with more memory and disk for the build than Canon needs to run | Your server | Build time plus about 70 s | Signed releases, rebuilt | `selfhost:backup` |
 
-The 72 s was measured on an arm64 Mac with the image already pulled. Render and
+The 72 s was measured on an arm64 Mac with the image already pulled. A server
+with one or two CPUs can take two to three minutes. Render and
 Railway are unproven: nobody has deployed Canon there yet. Their prices come
 from each platform's price list in November 2026.
 
@@ -48,7 +49,7 @@ Docker. In order, it:
 2. Clones the newest signed release into `./canon`.
 3. Checks the release tag's signature against the release key in that release,
    prints the key's fingerprint, and pins the key for later updates. The
-   publisher's key is `SHA256:jksZ1PCL0395Bh9gVOxQH0wEUNMwqHNSsDJFO9PbKFo`.
+   publisher's key is `SHA256:GrV/UdiGn2aJ+SvAPLmiCz3+JDTIyfmAYY+tAPMcGkI`.
 4. Writes `.env` with the release's image, `ghcr.io/fullstackgtm/canon:<date>`.
 5. Pulls the image, and stops if it wasn't built from the release's commit.
 6. Starts Canon, waits until it is healthy, and prints the address and the

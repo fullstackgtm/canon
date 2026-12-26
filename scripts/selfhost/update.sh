@@ -294,7 +294,7 @@ change_version() { # from $from to $to, with the data as it is now or, going bac
     restore_data "$restore" "$to_image" || fail "The data could not be restored."
   fi
   switch_files "$to" "$to_image" || fail "The files of the other version could not be put in place."
-  step "Starting $(release_at "$to"). This takes a minute or two."
+  step "Starting $(release_at "$to"). This takes one to three minutes."
   write_state starting
   start_healthy || fail "$(release_at "$to") did not become healthy."
   new_version_answers || fail "The version that started is not the one expected."

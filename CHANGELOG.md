@@ -43,6 +43,8 @@ and verify releases.
 - Self-hosted configuration variables in `.env.example`.
 
 ### Changed
+- A first start and an update need about 900 MB less memory, so they fit a 2 GB
+  machine again. They can take a minute longer.
 - Accounts, People and Opportunities open faster, and accounts are searched as
   you type.
 - A deal that both HubSpot and Salesforce sync shows once.
