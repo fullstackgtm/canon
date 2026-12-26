@@ -35,6 +35,8 @@
 //   POST /_twin/hubspot/:object             -> external HubSpot user edit/create
 //   POST /_twin/hubspot/expire-tokens       -> expire active HubSpot OAuth tokens
 //   POST /_twin/salesforce/edit             -> external Salesforce user edit
+//   POST /_twin/salesforce/make             -> a record made in Salesforce
+//   POST /_twin/salesforce/allow            -> whether the connected user may read an object
 //   POST /_twin/salesforce/expire-token     -> expire Salesforce access token
 //   POST /_twin/stripe/pay-checkout         -> mark checkout session paid & deliver signed Stripe webhook
 //   POST /_twin/stripe/deliver-webhook      -> deliver any signed Stripe webhook event
@@ -349,6 +351,13 @@ export class Twins {
     if (path === "/salesforce/edit" && method === "POST") {
       const rec = await this.salesforce.edit(String(body.object), String(body.id), (body.fields ?? {}) as Record<string, unknown>);
       return sendJson(res, 200, rec);
+    }
+    if (path === "/salesforce/make" && method === "POST") {
+      return sendJson(res, 200, await this.salesforce.make(String(body.object), (body.fields ?? {}) as Record<string, unknown>));
+    }
+    if (path === "/salesforce/allow" && method === "POST") {
+      await this.salesforce.allow(String(body.object), body.allowed !== false);
+      return sendJson(res, 200, { ok: true });
     }
     if (path === "/salesforce/expire-token" && method === "POST") {
       await this.salesforce.expireToken();

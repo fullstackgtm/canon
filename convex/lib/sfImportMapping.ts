@@ -21,6 +21,11 @@ export const REJECTED_SAMPLE_CAP = 1000;
 /** Each import action stops at a chunk boundary after this long and reschedules itself. */
 export const RUN_SLICE_MS = 7 * 60 * 1000;
 
+/** Which leads a read takes, and how many went elsewhere (engine/src/sync/salesforceImport/contracts.ts LeadScope). */
+export const leadScope = v.object({
+  openSince: v.optional(v.number()), left: v.number(), convertedSince: v.optional(v.number()), converted: v.number(), passed: v.number(),
+});
+
 export const objectStateValidator = v.object({
   apiName: v.string(),
   sfTotal: v.number(),
@@ -34,6 +39,7 @@ export const objectStateValidator = v.object({
   chunksDone: v.optional(v.number()),
   seen: v.optional(v.number()),
   since: v.optional(v.number()),
+  leads: v.optional(leadScope),
   error: v.optional(v.string()),
 });
 

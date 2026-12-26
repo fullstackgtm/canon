@@ -17,7 +17,7 @@ import { showsNewAddress } from "./core/canon/policy.ts";
 import { DEPARTMENT, SENIORITY, classifyTitleSql } from "./core/kernel/titles.ts";
 import { ownerAdmitted } from "./core/objects/listSpec.ts";
 import { loadSurvivors, redirectsForIds } from "./survivors.ts";
-import { LEDGER_OWNED } from "./register.ts";
+import { LEDGER_OWNED, lacksContactId } from "./register.ts";
 import type { Workspace } from "./workspace.ts";
 
 const h = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 20);
@@ -695,7 +695,7 @@ export async function upsertContacts(ws: Workspace, body: UpsertContactsBody): P
       if (target) {
         if (preexisting.has(target.id) && !ownerAdmitted(body.contactScope, target.ownerId)) return reject("Person is unavailable.");
         if (body.keepExisting) { owners.push(original ?? target.id); landed.push(target.id); return; }
-        if (rec.sfId && target.sfId && target.sfId !== rec.sfId && !absorbed)
+        if (rec.sfId && !lacksContactId(target.sfId) && target.sfId !== rec.sfId && !absorbed)
           return reject(`contact ${target.id} is already linked to Salesforce id ${target.sfId}`);
         if (rec.sfId && target.sfId !== rec.sfId) {
           const holder = idx.find("sfId", rec.sfId);

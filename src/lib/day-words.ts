@@ -10,7 +10,8 @@ export function dayOf(day: string): string {
 export const daysFrom = (from: string, to: string) => Math.round((Date.parse(`${to.slice(0, 10)}T00:00:00Z`) - Date.parse(`${from.slice(0, 10)}T00:00:00Z`)) / 86_400_000);
 
 /** "today", "yesterday" or "24 days ago", by calendar day. */
-export function ago(at: number, today: string): string {
-  const days = daysFrom(localDay(new Date(at)), today);
+export const ago = (at: number, today: string) => agoDay(localDay(new Date(at)), today);
+export function agoDay(day: string, today: string): string {
+  const days = daysFrom(day, today);
   return days <= 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`;
 }

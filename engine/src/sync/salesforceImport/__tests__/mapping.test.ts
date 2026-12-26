@@ -40,11 +40,13 @@ test("mapContact: parent resolution and orphan fallback", () => {
   assert.match(mapContact({ ...row, AccountId: "", Email: "x@gmail.com" }, undefined).reject!, /no Account and no company email/);
 });
 
-test("mapLead: converted leads and domainless leads are rejected", () => {
+test("mapLead: a lead with only a name and a number comes in, and its company is never a website", () => {
   const row = { Id: "00QA0000006Vm9r", Name: "L P", Company: "Co", Website: "", Email: "l@co.io", IsConverted: "false" };
-  assert.equal(mapLead(row).ok!.accountDomain, "co.io");
-  assert.match(mapLead({ ...row, IsConverted: "true" }).reject!, /converted/);
-  assert.match(mapLead({ ...row, Email: "l@yahoo.com" }).reject!, /no Website/);
+  assert.equal(mapLead(row).ok!.domain, "co.io");
+  assert.deepEqual(mapLead({ Id: row.Id, Name: "L P", Company: "co.io", MobilePhone: "+1 555", Email: "l@yahoo.com", IsConverted: "" }).ok,
+    { sfId: "00QA0000006Vm9rMAC", fullName: "L P", email: "l@yahoo.com", phone: "+1 555", company: "co.io", unread: ["Title", "Phone", "Status", "LeadSource"] });
+  assert.deepEqual(mapLead({ ...row, IsConverted: "true", ConvertedContactId: "003A0000006Vm9r" }).ok!.converted, { contactSfId: "003A0000006Vm9rIAC", opportunity: false });
+  assert.match(mapLead({ ...row, Name: "" }).reject!, /no name/);
   assert.deepEqual(stubAccountsFor([{ domain: "co.io", company: "Co" }, { domain: "co.io" }, { domain: "x.io" }], (d) => d === "x.io"), [{ domain: "co.io", name: "Co" }]);
 });
 

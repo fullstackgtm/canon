@@ -109,7 +109,8 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   "internal.objects.saveVerifiedAddress": ["convex/sequenceVariables.ts"],
   "registerRowOf(": ["convex/lib/researchEnrich.ts", "convex/objects.ts", "convex/records.ts"],
   // The free-data fill reads whole rows with clientFor, in a background run that has no caller's client.
-  "registerReadOf(": ["convex/companyFill.ts", "convex/records.ts", "convex/sequenceVariables.ts"],
+  // So does the Salesforce import, for a lead that is someone in the register (docs/salesforce-leads.md).
+  "registerReadOf(": ["convex/companyFill.ts", "convex/records.ts", "convex/salesforceImport.ts", "convex/sequenceVariables.ts"],
   // A merge's unworked rows (partyOf): clientFor, for rows the caller's client listed.
   "internal.recordMerges.apply": ["convex/recordMerges.ts"],
   // A CSV row that updates an unworked row: the register rows lookupMatches reads with clientFor.
@@ -118,7 +119,7 @@ const SEED_ENTRY_POINTS: Record<string, string[]> = {
   "recordSeed(": ["convex/canonEntities.ts", "convex/lib/canon/partyLedger.ts", "convex/lib/objects/csvImport.ts"],
   "recordContactValues(": ["convex/canonEntities.ts", "convex/lib/canon/partyLedger.ts"],
   "recordAccountValues(": ["convex/lib/canon/partyLedger.ts"],
-  "promoteRecord(": ["convex/lib/canon/partyLedger.ts", "convex/lib/canon/partyMerge.ts"],
+  "promoteRecord(": ["convex/lib/canon/partyLedger.ts", "convex/lib/canon/partyMerge.ts", "convex/salesforceImportCanon.ts"],
   "recordSnapshotOf(": ["convex/lib/recordPromotion.ts", "convex/recordMerges.ts", "convex/records.ts"],
   "contactSnapshotOf(": ["convex/recordMerges.ts", "convex/records.ts"],
 };

@@ -8,8 +8,8 @@ import { Panel } from "@/components/salesforce-sync/ui";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 
 const WORDS = {
-  hubspot: { records: "Companies, contacts, deals and their owners", deals: "deals", people: "contacts", plan: ", such as one that fills empty fields or corrects an owner," },
-  salesforce: { records: "Accounts, contacts, opportunities and their owners", deals: "opportunities", people: "contacts", plan: "" },
+  hubspot: { records: "Companies, contacts, deals and their owners", also: "", deals: "deals", people: "contacts", plan: ", such as one that fills empty fields or corrects an owner," },
+  salesforce: { records: "Accounts, contacts, opportunities and their owners", also: "Open leads come in as people. ", deals: "opportunities", people: "contacts", plan: "" },
 } as const;
 
 /** What a connected CRM and Canon give each other: what comes in, what stays here, and what is written there. */
@@ -18,13 +18,13 @@ export function CrmBothWays({ provider }: { provider: "hubspot" | "salesforce" }
   const writes = useOptionalQuery(api.crmEntries.keptFrom, {})?.find((c) => c.crm === provider)?.writes ?? [];
   const dealsGo = writes.includes("deal");
   const stays = and.format([...entriesOf(writes, false), "tasks"]);
-  const { records, deals, people, plan } = WORDS[provider];
+  const { records, also, deals, people, plan } = WORDS[provider];
   return (
     <Panel title="What goes where" testId="crm-both-ways">
       <dl className="grid gap-x-8 gap-y-4 text-sm sm:grid-cols-3">
         <div>
           <dt className="font-medium">Comes in from {crm}</dt>
-          <dd className="mt-1 text-muted-foreground">{records}, with each sync. Calls, meetings, notes, emails and tasks too, once their history is brought in.</dd>
+          <dd className="mt-1 text-muted-foreground">{records}, with each sync. {also}Calls, meetings, notes, emails and tasks too, once their history is brought in.</dd>
         </div>
         <div>
           <dt className="font-medium">Stays in Canon</dt>

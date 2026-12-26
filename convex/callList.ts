@@ -2,14 +2,15 @@
  * The calls in Home's Today: the caller's open deals in the order to call them, with the person, the number and the
  * facts that put each one there (lib/callList.ts). With no open deal they can see and call now, it is the caller's people who
  * have a number, so a list of people alone still says who is next: not the customers among them, nor whoever is at a
- * company marked Disqualified, unless a task or a meeting is about them. It reads only what the workspace recorded, on no AI
+ * company marked Disqualified, unless a task or a meeting is about them. Leads, whom nobody has sold to yet, are there beside
+ * either, with a number or an address, the ones nobody contacted first and the newest of them on top. It reads only what the workspace recorded, on no AI
  * plan.
  */
 import { ConvexError, v } from "convex/values";
 import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { asListError, readStore } from "./objects";
+import { asListError, loadDef, readStore } from "./objects";
 import { companiesSeen, contactedOutside, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
@@ -21,9 +22,10 @@ import { isPersonFact, winningFact } from "./lib/canon/personHold";
 import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import { atCustomer, NOT_CUSTOMERS, seesCustomers } from "./lib/customers";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
-import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
+import { LIST_LIMIT_MAX, ListRequestError, type ListFilter, type ListRow, type ListSort, type RegisterListRow, type ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { materialize } from "./lib/objects/write";
+import { LEAD_CUSTOM } from "./lib/salesforceLeads";
 import type { Touch } from "./lib/plays/model";
 
 /** Rows whose people and history are read at once, best first by their own values. */
@@ -35,6 +37,10 @@ const WRITE_READ = 20;
 const WRITE_READS = 5;
 /** Rows Home can show. */
 const LISTED = 10;
+/** Leads among them. */
+const LEADS_LISTED = 5;
+/** Lead statuses nobody is to call now. */
+const NOT_NOW: ListFilter[] = ["unqualified", "nurturing"].map((value) => ({ field: "leadStatus", op: "neq", value }));
 /** Ledger entries read to find when a note was written, for a deal with no hot row. */
 const FOLD_CAP = 50;
 
@@ -58,6 +64,8 @@ export type CallRow = {
   phone: Reachable | null;
   /** The caller is an agent and there is a number only its person may call: it is on Home, not here. */
   personMayCall?: true;
+  /** They are a lead, with what Salesforce says of one: its words, and the day it was made (YYYY-MM-DD). */
+  lead?: { status: string | null; source: string | null; company: string | null; madeOn: string | null };
   /** With no number to call, how that person can be written to instead. */
   write?: WriteBy;
   amount: number | null; currency: string | null; stage: string | null; closeDate: string | null;
@@ -116,6 +124,15 @@ export const dealtWith = internalQuery({
       return said && isPersonFact(said) && said.observedAt >= since ? [{ id: raw, at: said.observedAt }] : [];
     }));
     return { people, tasks: tasks.flat() };
+  },
+});
+
+/** Which of a Salesforce lead's own fields this workspace has. */
+export const leadFields = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }): Promise<string[]> => {
+    const def = await loadDef(ctx, orgId, "contact");
+    return Object.values(LEAD_CUSTOM).flatMap(({ field }) => { const f = def.byApiName.get(field); return f && f.archivedAt === undefined ? [field] : []; });
   },
 });
 
@@ -206,14 +223,27 @@ export const forHome = action({
       const [tasks, people] = await Promise.all([tasksOn("dealId", found.rows.map((r) => r.id)), all.length ? peopleOnDeals(ctx, caller, client, all.map((r) => ({ id: r.id, companyId: text(r.values.companyId) }))) : undefined]);
       return { ...found, tasks, people: people && { ...people, of: new Map(all.map((r, i) => [r.id, people.of[i]!])), named: new Map(all.map((r, i) => [r.id, people.named[i]!])) } };
     }
-    const [dealt, deals] = await Promise.all([dealtWith(), seesDeals ? openDeals() : null]);
+    const knowsCustomers = seesCustomers(caller.access);
+    const notNow = hiddenOnPeople.has("leadStatus") ? [] : NOT_NOW;
+    /** The leads someone could call or write to: the caller's and nobody's, else everyone's. */
+    async function leadsToCall() {
+      if (!seesNumbers || ["lifecycleStage", "leadStatus"].some((f) => hiddenOnPeople.has(f))) return null;
+      const fields: string[] = await ctx.runQuery(internal.callList.leadFields, { orgId }) ?? [];
+      const made = LEAD_CUSTOM.created.field;
+      const read = (sort?: ListSort) => theirsFirst((filter) => peoplePage([
+        { field: "lifecycleStage", op: "eq", value: "lead" }, ...notNow, ...filter,
+      ], sort), memberId, hiddenOnPeople.has("ownerId"));
+      if (!fields.includes(made) || hiddenOnPeople.has(made)) return asListError(() => read());
+      // The record service learns of a new field a moment after the workspace has it.
+      return read({ field: made, dir: "desc" }).catch((e: unknown) => { if (e instanceof ListRequestError) return asListError(() => read()); throw e; });
+    }
+    const [dealt, deals, leads] = await Promise.all([dealtWith(), seesDeals ? openDeals() : null, leadsToCall()]);
     // The register keeps people current itself: only projected rows have something to catch up.
     const dealsThrough = [...(deals ? [deals.through] : []), ...dealt.through];
 
-    const knowsCustomers = seesCustomers(caller.access);
     /** Whether anyone was left out for being at a customer. */
     let leftOut = false;
-    async function listOf(found: Awaited<ReturnType<typeof theirsFirst>> & Partial<Pick<Awaited<ReturnType<typeof openDeals>>, "tasks" | "people">>, people: boolean): Promise<CallList> {
+    async function listOf(found: Awaited<ReturnType<typeof theirsFirst>> & Partial<Pick<Awaited<ReturnType<typeof openDeals>>, "tasks" | "people">>, people: boolean, leads = false): Promise<CallList> {
       const base = { of: people ? "people" as const : "deals" as const, whose: found.whose };
       if (!found.rows.length) return { ...base, deals: 0, ranked: 0, partial: false, rows: [], projectedThrough: lowestThrough(dealsThrough) };
 
@@ -227,6 +257,7 @@ export const forHome = action({
           amount: text(row.values.currency) ? num(row.values.amount) : null, currency: text(row.values.currency)?.toUpperCase() ?? null, probability: num(row.values.probability) }),
         notes: NOTE_FIELDS.flatMap((f) => { const words = note(row, f); return words ? [{ text: words, at: at[f] ?? null }] : []; }),
         task: null, lastContactAt: asks(row) ? null : contactedOutside(row.values, now), lastContactDay: true, meetingAt: null, triedAt: null, noNumber: false, doNotCall: false,
+        ...(leads ? { madeOn: text(row.values[LEAD_CUSTOM.created.field]) } : {}),
       });
       // Tasks are read for every row, so one with a follow-up due is never cut for its size.
       const link = people ? "contactId" : "dealId";
@@ -294,16 +325,20 @@ export const forHome = action({
           const facts = factsOf(row, noteTimes[d.id]);
           // Dealing with a deal deals with those it names. Where it names nobody that is the one it shows, unless it was a colleague of theirs, who is known by their own history.
           const inTouch = (id: string) => dealt.at.has(id) || Boolean(history.ahead.get(id)?.length) || now - (history.last.get(id)?.at ?? 0) < HANDLED_MS;
+          const said = leads ? (f: keyof typeof LEAD_CUSTOM) => text(row.values[LEAD_CUSTOM[f].field]) : null;
+          const reach = personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""));
           const lastContactAt = Math.max(last?.at ?? 0, ...theirs.map((id) => dealt.at.get(id) ?? 0)) || null;
           return [{
-            ...facts, task: d.task, lastContactAt, lastContactDay: last?.channel === null && last.at === lastContactAt, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
+            ...facts, task: d.task, lastContactAt, lastContactDay: last?.channel === null && last.at === lastContactAt, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null,
+            // A lead nobody can call is written to instead.
+            noNumber: !phone && !(leads && "write" in reach && reach.write),
             doNotCall, buyers: named[i] ? peopleOf[i]! : personId && !peopleOf[i]!.some((id) => id !== personId && inTouch(id)) ? [personId] : [],
             row: {
               id: d.id, object: people ? "contact" as const : "deal" as const, title: row.title, amount: facts.amount, currency: facts.currency,
               stage: people ? null : text(row.values.stage), closeDate: people ? null : text(row.values.closeDate),
               company: company ? { id: company.id, name: company.title || company.id, ...(company.values.isCustomer === true && { customer: true as const }) } : null,
               person: person ? { id: person.id, name: person.title || person.id, title: text(person.values.title) } : null,
-              ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
+              ...reach, ...(said ? { lead: { status: said("status"), source: said("source"), company: company ? null : said("company"), madeOn: said("created") } } : {}), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
               meeting: next && whom(next),
             },
@@ -331,8 +366,8 @@ export const forHome = action({
     }
 
     /** One read of people, where a big customer's never take the place of everyone still to win. */
-    async function peoplePage(filter: ListFilter[]) {
-      const request = { filter, limit: LIST_LIMIT_MAX };
+    async function peoplePage(filter: ListFilter[], sort?: ListSort) {
+      const request = { filter, limit: LIST_LIMIT_MAX, ...(sort ? { sort } : {}) };
       const page = await client.listRegister(orgId, "contact", request);
       if (!knowsCustomers || hiddenOnPeople.has("accountId") || page.total <= page.rows.length) return page;
       const toWin = await client.listRegister(orgId, "contact", { ...request, company: { filter: [NOT_CUSTOMERS], fields: ["fit", "icpIds"] } });
@@ -341,7 +376,7 @@ export const forHome = action({
 
     /** The first of the caller's people someone could write to now: nobody was in touch with them yet, they are at no customer, and nothing says not to. */
     async function firstToWrite(): Promise<CallList["writeTo"]> {
-      const { rows } = await asListError(() => theirsFirst(peoplePage, memberId, hiddenOnPeople.has("ownerId")));
+      const { rows } = await asListError(() => theirsFirst((filter) => peoplePage(filter), memberId, hiddenOnPeople.has("ownerId")));
       const written = (rows as RegisterListRow[]).filter((r) => text(r.values.email) || publicIdentifierOf(text(r.values.linkedinUrl)));
       const companies = await companiesSeen(caller, client, written.flatMap((r) => text(r.accountId) ?? []));
       const companyFor = (accountId: string | null) => (accountId ? companies.get(accountId) : undefined);
@@ -366,8 +401,18 @@ export const forHome = action({
     const canCall = (list: CallList | null) => list?.rows.some((r) => r.phone || r.personMayCall);
     const callNow = (list: CallList | null) => list?.rows.some((r) => waits(r) && (r.phone || r.personMayCall));
     // Deals nobody can call, or already dealt with, are not who to call, while there are people with a number.
-    if (callNow(ofDeals) || !seesNumbers) return ofDeals;
-    const peopleOf = async (everyone: boolean) => listOf(await asListError(() => theirsFirst((filter) => peoplePage([{ field: "phone", op: "notEmpty" }, ...filter]), memberId, everyone)), true);
+    if (!seesNumbers) return ofDeals;
+    // A lead who is on a deal in hand is that deal's to call. Another member's leads are nobody's business of someone with work of their own.
+    const ofLeads = leads?.rows.length && !(leads.whose === "everyone" && ofDeals?.whose === "mine" && ofDeals.rows.length) ? await listOf(leads, true, true) : null;
+    const fresh = (ofLeads?.rows ?? []).filter((r) => waits(r) && (r.phone || r.personMayCall || r.write)).slice(0, LEADS_LISTED);
+    /** `list` with the leads beside it: after the deals, and before people who are no lead. */
+    const withLeads = (list: CallList): CallList => {
+      if (!fresh.length) return list;
+      const ids = new Set(fresh.map((r) => r.id)), others = list.rows.filter((r) => !ids.has(r.id));
+      return { ...list, rows: list.of === "deals" ? [...others, ...fresh] : [...others.filter((r) => r.object === "deal"), ...fresh, ...others.filter((r) => r.object !== "deal")], projectedThrough: lowestThrough([list.projectedThrough, ofLeads!.projectedThrough]) };
+    };
+    if (ofDeals && callNow(ofDeals)) return withLeads(ofDeals);
+    const peopleOf = async (everyone: boolean) => listOf(await asListError(() => theirsFirst((filter) => peoplePage([{ field: "phone", op: "notEmpty" }, ...notNow, ...filter]), memberId, everyone)), true);
     let ofPeople = await peopleOf(hiddenOnPeople.has("ownerId"));
     // Their own people first, unless none of those can be called.
     if (ofPeople.whose === "mine" && !canCall(ofPeople)) {
@@ -376,9 +421,9 @@ export const forHome = action({
     }
     // The answer rests on both reads.
     const projectedThrough = ofDeals ? lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]) : ofPeople.projectedThrough;
-    const list = !ofDeals?.rows.length ? ofPeople
+    const list = withLeads(!ofDeals?.rows.length ? ofPeople
       : callNow(ofPeople) ? { ...ofPeople, rows: [...ofDeals.rows.filter((r) => !waits(r) || r.write), ...ofPeople.rows], deals: ofDeals.ranked, projectedThrough }
-      : { ...ofDeals, projectedThrough };
+      : { ...ofDeals, projectedThrough });
     if (list.rows.some(waits) || !may(caller.access, "account", "read")) return list;
     // Everyone listed is dealt with: only someone to write to is left to say.
     if (list.rows.length) {

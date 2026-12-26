@@ -11,8 +11,8 @@
  *   because every row carries `sfId` and the service matches sfId first.
  * - Every source row ends as exactly one of upserted or rejected (with a
  *   reason), so `upserted + rejected == seen` per object.
- * - Opportunities and their contact roles go to Canon itself (`CanonSink`):
- *   deals keyed by Salesforce id, pipelines from sales processes, and
+ * - Leads, opportunities and contact roles go to Canon itself (`CanonSink`):
+ *   leads as people (docs/salesforce-leads.md), deals keyed by Salesforce id, pipelines from sales processes, and
  *   `deal_contact` edges. A chunk's contact roles are read with its
  *   opportunities, so each deal's roles are decided together.
  * - An account's `ParentId` becomes its `account_parent` edge in Canon
@@ -20,7 +20,7 @@
  * - Owners map to Canon members by email; each chunk reports the owners its
  *   records held, so the job can list the ones no member matched.
  */
-import type { AccountInput, AccountParentLink, CanonSink, ImportSink, ObjectDef, ObjectImportState, OwnerTally, RejectedRow, SfConn } from "./contracts.ts";
+import type { AccountInput, AccountParentLink, CanonSink, ImportSink, LeadScope, ObjectDef, ObjectImportState, OwnerTally, RejectedRow, SfConn } from "./contracts.ts";
 import {
   CONTACT_ROLE_FIELDS, OPPORTUNITY_FIELDS, forecastCategoryOf, mapOpportunity, planDealRoles, stageKey,
   type DealImport, type SalesProcess, type SfOwner, type SfStage,
@@ -43,7 +43,7 @@ import {
 } from "./mapping.ts";
 import { BulkQuerySliceExpired, bulkQueryPage, countRecords, createBulkQueryJob, describeGlobal, describeSObject, restGet, restGetText, soql, waitBulkQueryJob } from "./sfClient.ts";
 import { DOCUMENT_FIELDS, EVENT_FIELDS, NOTE_FIELDS, TASK_FIELDS, isEmailTask, mapDocument, mapEmailTask, mapEvent, mapLegacyNote, mapTask } from "./activities.ts";
-import { ACTIVITY_SOURCES, CONTACT_ROLE, DEAL_HISTORY, DEFAULT_STANDARD_OBJECTS } from "./objects.ts";
+import { ACTIVITY_SOURCES, CONTACT_ROLE, DEAL_HISTORY, DEFAULT_STANDARD_OBJECTS, LEAD } from "./objects.ts";
 import { customFieldSpecs, customValue, historyPoints, type CustomFieldPlacement } from "./history.ts";
 
 export const SOURCE = "salesforce";
@@ -56,15 +56,27 @@ const ORDER: string[] = [...DEFAULT_STANDARD_OBJECTS];
 /** Objects read with each opportunity chunk rather than on their own. */
 const WITH_OPPORTUNITIES = [CONTACT_ROLE, DEAL_HISTORY];
 /** Objects written into Canon itself, in smaller chunks than the record service takes. */
-const CANON_OBJECTS = new Set<string>(["Opportunity", CONTACT_ROLE, ...ACTIVITY_SOURCES]);
+const CANON_OBJECTS = new Set<string>([LEAD, "Opportunity", CONTACT_ROLE, ...ACTIVITY_SOURCES]);
 /** Salesforce archives tasks and events after a year. Only queryAll returns those, along with deleted ones. */
 const ARCHIVES = new Set<string>(["Task", "Event"]);
 
+/** Open leads an org may have before a read takes only those of the last year. */
+export const OPEN_LEADS_MAX = 5000;
+const LEADS_BACK_MS = 365 * 24 * 60 * 60_000;
+
+const sfTime = (at: number) => new Date(at).toISOString().replace(/\.\d+Z$/, "Z");
+/** `active`: whether the org has LastActivityDate on leads. */
+const openLeads = (since: number | undefined, active: boolean) =>
+  since === undefined ? "IsConverted = false" : `IsConverted = false AND (CreatedDate >= ${sfTime(since)}${active ? ` OR LastActivityDate >= ${sfTime(since).slice(0, 10)}` : ""})`;
+
 /** Which of an object's rows a run reads. */
-function whereFor(obj: { apiName: string; since?: number }): string {
+function whereFor(obj: Pick<ObjectImportState, "apiName" | "since" | "leads">, activeLeads = true): string {
+  const { openSince, convertedSince } = obj.leads ?? {};
   const parts = [
     ...(ARCHIVES.has(obj.apiName) ? ["IsDeleted = false"] : []),
-    ...(obj.since === undefined ? [] : [`SystemModstamp >= ${new Date(obj.since).toISOString().replace(/\.\d+Z$/, "Z")}`]),
+    // What changed is read whole, since a lead that was converted changed too; which of it is new to Canon is told as it is written.
+    ...(obj.since !== undefined ? [`SystemModstamp >= ${sfTime(obj.since)}`]
+      : convertedSince !== undefined ? [`((${openLeads(openSince, activeLeads)}) OR (IsConverted = true AND SystemModstamp >= ${sfTime(convertedSince)}))`] : []),
   ];
   return parts.length ? ` WHERE ${parts.join(" AND ")}` : "";
 }
@@ -80,9 +92,12 @@ export function idempotencyKeyFor(orgId: string, object: string, bulkJobId: stri
  *
  * `history` plans the read that follows a sync: an object the connected user
  * cannot read is done with a reason rather than an error, and `since` limits
- * each object to what changed, except those in `whole`.
+ * each object to what changed, except those in `whole`. `leads` is what the
+ * read before settled about old leads: `all` when someone asked for them.
  */
-export async function planObjects(conn: SfConn, requested?: string[], history?: { since?: number; whole: readonly string[] }): Promise<ObjectImportState[]> {
+export async function planObjects(
+  conn: SfConn, requested?: string[], history?: { since?: number; whole: readonly string[]; leads?: { all?: boolean; openSince?: number; left?: number } }, now = Date.now(),
+): Promise<ObjectImportState[]> {
   const global = await describeGlobal(conn);
   const queryable = new Map(global.filter((o) => o.queryable && !o.deprecatedAndHidden).map((o) => [o.name, o]));
   let names: string[];
@@ -101,6 +116,8 @@ export async function planObjects(conn: SfConn, requested?: string[], history?: 
     ];
   }
   names.sort((a, b) => rank(a) - rank(b));
+  // Leads the user could not read until now come in whole, and so does what was logged on them.
+  const whole = new Set([...history?.whole ?? [], ...(history?.whole.includes(LEAD) && queryable.has(LEAD) ? ACTIVITY_SOURCES : [])]);
   const out: ObjectImportState[] = [];
   for (const apiName of names) {
     // Deal history counts both history tables: OpportunityFieldHistory is read alongside OpportunityHistory.
@@ -109,15 +126,29 @@ export async function planObjects(conn: SfConn, requested?: string[], history?: 
       out.push({ ...empty, state: "done", error: `The connected Salesforce user can't read ${apiName}` });
       continue;
     }
-    const since = history?.since !== undefined && !history.whole.includes(apiName) ? { since: history.since } : {};
-    const counted = countRecords(conn, apiName, whereFor({ apiName, ...since }), ARCHIVES.has(apiName));
+    const since = history?.since !== undefined && !whole.has(apiName) ? { since: history.since } : {};
+    const active = apiName !== LEAD || !history || (await describeSObject(conn, LEAD)).fields.some((f) => f.name === "LastActivityDate");
+    const leads = apiName === LEAD && history ? { leads: await leadScope(conn, history.leads, since.since !== undefined, active, now) } : {};
+    const counted = countRecords(conn, apiName, whereFor({ apiName, ...since, ...leads }, active), ARCHIVES.has(apiName));
     // Counting every archived activity of a large org can time out, which is no reason not to read them.
     const known = history ? await counted.catch(() => null) : await counted;
     const sfTotal = (known ?? 0) + (apiName === DEAL_HISTORY && queryable.has(FIELD_HISTORY) ? await countRecords(conn, FIELD_HISTORY) : 0);
     // A refresh of an object nothing changed in needs no bulk job.
-    out.push({ ...empty, ...since, sfTotal, state: history && known === 0 ? "done" : "pending" });
+    out.push({ ...empty, ...since, ...leads, sfTotal, state: history && known === 0 ? "done" : "pending" });
   }
   return out;
+}
+
+/** Every open lead, or in an org with very many those of the last year, which is said on the screen with what was left out. */
+async function leadScope(conn: SfConn, before: { all?: boolean; openSince?: number; left?: number } | undefined, changesOnly: boolean, active: boolean, now: number): Promise<LeadScope> {
+  const none = { left: 0, converted: 0, passed: 0 };
+  if (changesOnly) return { ...none, left: before?.left ?? 0, ...(before?.openSince !== undefined ? { openSince: before.openSince } : {}) };
+  const convertedSince = now - LEADS_BACK_MS;
+  if (before?.all) return { ...none, convertedSince };
+  const open = await countRecords(conn, LEAD, ` WHERE ${openLeads(undefined, active)}`);
+  if (open <= OPEN_LEADS_MAX) return { ...none, convertedSince };
+  const openSince = now - LEADS_BACK_MS;
+  return { ...none, convertedSince, openSince, left: open - await countRecords(conn, LEAD, ` WHERE ${openLeads(openSince, active)}`) };
 }
 
 function rank(name: string) {
@@ -174,7 +205,7 @@ export async function runImport(opts: RunOptions): Promise<{ done: boolean }> {
     try {
       if (!obj.bulkJobId) {
         const fields = await fieldsFor(opts, obj.apiName, caches);
-        obj.bulkJobId = await createBulkQueryJob(opts.conn, `SELECT ${fields.join(", ")} FROM ${obj.apiName}${whereFor(obj)}`, ARCHIVES.has(obj.apiName));
+        obj.bulkJobId = await createBulkQueryJob(opts.conn, `SELECT ${fields.join(", ")} FROM ${obj.apiName}${whereFor(obj, fields.includes("LastActivityDate"))}`, ARCHIVES.has(obj.apiName));
         obj.bulkWaitStartedAt = now();
         obj.state = "running";
         obj.chunksDone = 0;
@@ -207,10 +238,14 @@ export async function runImport(opts: RunOptions): Promise<{ done: boolean }> {
         const page = await bulkQueryPage(opts.conn, obj.bulkJobId, obj.locator, chunkSize);
         const chunkIndex = obj.chunksDone ?? 0;
         const key = idempotencyKeyFor(opts.orgId, obj.apiName, obj.bulkJobId, chunkIndex);
-        const result: ChunkResult = page.rows.length ? await importChunk(opts, caches, obj.apiName, page.rows, key) : { upserted: 0, merged: 0, rejected: [] };
+        const result: ChunkResult = page.rows.length ? await importChunk(opts, caches, obj, page.rows, key) : { upserted: 0, merged: 0, rejected: [] };
         obj.upserted += result.upserted;
         obj.merged += result.merged;
         obj.rejected += result.rejected.length;
+        if (result.leads) {
+          const { converted, passed } = result.leads;
+          obj.leads = { left: 0, ...obj.leads, converted: (obj.leads?.converted ?? 0) + converted, passed: (obj.leads?.passed ?? 0) + passed };
+        }
         obj.seen = (obj.seen ?? 0) + page.rows.length;
         obj.chunksDone = chunkIndex + 1;
         obj.locator = page.nextLocator;
@@ -244,24 +279,23 @@ class CheckpointError extends Error {
   constructor(cause: unknown) { super("checkpoint failed", { cause }); }
 }
 
-const isStandard = (n: string) => n === "Account" || n === "Contact" || n === "Lead" || CANON_OBJECTS.has(n);
+const isStandard = (n: string) => n === "Account" || n === "Contact" || CANON_OBJECTS.has(n);
 
 const ACTIVITY_FIELDS: Record<(typeof ACTIVITY_SOURCES)[number], readonly string[]> = { Task: TASK_FIELDS, Event: EVENT_FIELDS, Note: NOTE_FIELDS, ContentDocument: DOCUMENT_FIELDS };
 
 function canonOf(opts: RunOptions): CanonSink {
-  if (!opts.canon) throw new Error("Opportunities and contact roles import into Canon itself, which this run has no connection to");
+  if (!opts.canon) throw new Error("Leads, opportunities and contact roles import into Canon itself, which this run has no connection to");
   return opts.canon;
 }
 
 async function fieldsFor(opts: RunOptions, apiName: string, caches: Caches): Promise<string[]> {
   if (apiName === "Account") return [...ACCOUNT_FIELDS];
   if (apiName === "Contact") return [...CONTACT_FIELDS];
-  if (apiName === "Lead") return [...LEAD_FIELDS];
   if (apiName === "Opportunity") return (await opportunitySetup(opts, caches)).fields;
   if (apiName === CONTACT_ROLE) return ["Id", "OpportunityId"];
-  if (apiName in ACTIVITY_FIELDS) {
+  if (apiName === LEAD || apiName in ACTIVITY_FIELDS) {
     const has = new Set((await describeSObject(opts.conn, apiName)).fields.map((f) => f.name));
-    return ACTIVITY_FIELDS[apiName as keyof typeof ACTIVITY_FIELDS].filter((f) => has.has(f));
+    return (apiName === LEAD ? LEAD_FIELDS : ACTIVITY_FIELDS[apiName as keyof typeof ACTIVITY_FIELDS]).filter((f) => has.has(f));
   }
   const d = await describeSObject(opts.conn, apiName);
   const def = objectDefFromDescribe(d);
@@ -378,6 +412,8 @@ type ChunkResult = {
   roles?: { seen: number; upserted: number; rejected: RejectedRow[] };
   /** The chunk's opportunities' history rows read and dated points written, counted on OpportunityHistory. */
   history?: { seen: number; upserted: number };
+  /** Of a chunk of leads, those that are their contact now, and the old ones left in Salesforce. */
+  leads?: { converted: number; passed: number };
   /** Parent links Canon refused (a cycle, a self-parent). Reported, but not counted on Account: the accounts themselves landed. */
   parents?: RejectedRow[];
 };
@@ -419,7 +455,8 @@ async function remember(
   for (let i = 0; i < pairs.length; i += 500) await opts.canon.rememberIds(object, pairs.slice(i, i + 500));
 }
 
-async function importChunk(opts: RunOptions, caches: Caches, object: string, rows: Record<string, string>[], key: string): Promise<ChunkResult> {
+async function importChunk(opts: RunOptions, caches: Caches, state: ObjectImportState, rows: Record<string, string>[], key: string): Promise<ChunkResult> {
+  const object = state.apiName;
   if (object === "Account") {
     const owners = await ownersOf(opts, caches);
     const refs = new Map<string, number>();
@@ -460,10 +497,18 @@ async function importChunk(opts: RunOptions, caches: Caches, object: string, row
     return upsertContactsChunk(opts, object, p, key);
   }
 
-  if (object === "Lead") {
-    const p = partition(object, rows, mapLead);
-    await ensureAccounts(opts, caches, p.ok.map((c, i) => ({ domain: c.accountDomain!, company: p.okRows[i].Company })), `${key}:stubs`);
-    return upsertContactsChunk(opts, object, p, key);
+  if (object === LEAD) {
+    const canon = canonOf(opts);
+    const owners = (await ownersOf(opts, caches))!;
+    const p = partition(object, rows, (r) => mapLead(r, owners));
+    // A read of everything asked Salesforce for the recent ones only. In one of changes an old lead comes in too, unless so many changed at once that they would all come.
+    const old = state.leads?.openSince !== undefined && state.since !== undefined && state.sfTotal > OPEN_LEADS_MAX;
+    const res = await canon.upsertLeads(p.ok, { ...(old ? { openSince: state.leads!.openSince } : {}), ...(state.since !== undefined ? { since: state.since } : {}) });
+    const refused = new Set(res.rejected.map((r) => r.index));
+    for (const r of res.rejected) p.rejected.push({ object, sfId: p.ok[r.index].sfId, reason: r.reason });
+    const refs = new Map<string, number>();
+    p.ok.forEach((lead, i) => { if (!refused.has(i) && !lead.converted) countOwner(refs, lead.ownerSfId); });
+    return { upserted: res.created + res.updated, merged: res.updated, rejected: p.rejected, owners: refs, leads: { converted: res.converted, passed: res.passed } };
   }
 
   if (object === "Opportunity") return importOpportunities(opts, caches, rows);
@@ -639,8 +684,7 @@ async function upsertContactsChunk(
 
 
 /**
- * Accounts keyed by email/website domain for Leads and Account-less
- * Contacts. Only domains not imported in this run are sent; merge by domain
+ * Accounts keyed by email domain for Account-less Contacts. Only domains not imported in this run are sent; merge by domain
  * lets an existing TAM account absorb the stub.
  */
 async function ensureAccounts(opts: RunOptions, caches: Caches, rows: Array<{ domain: string; company?: string }>, key: string) {

@@ -41,11 +41,11 @@ export type FakeDataset = {
 /**
  * `accounts` Accounts (3% no Website, 1% duplicate another account's domain),
  * `contacts` Contacts (2% Account-less with company email, 0.5% Account-less
- * free-mail -> rejected), `leads` Leads (10% converted), plus `custom`
+ * free-mail -> rejected), plus `custom`
  * Project__c rows referencing accounts. `tamOverlap` of the accounts share a
  * domain with the returned TAM list.
  */
-export function generateDataset(opts: { seed?: number; accounts: number; contacts: number; leads?: number; custom?: number; tamOverlap?: number }): FakeDataset {
+export function generateDataset(opts: { seed?: number; accounts: number; contacts: number; custom?: number; tamOverlap?: number }): FakeDataset {
   const r = rng(opts.seed ?? 42);
   const objects = new Map<string, FakeObject>();
   const accRows: FakeRow[] = [];
@@ -85,19 +85,6 @@ export function generateDataset(opts: { seed?: number; accounts: number; contact
     name: "Contact", label: "Contact", custom: false,
     fields: ["Id", "AccountId", "FirstName", "LastName", "Name", "Title", "Email"].map((n) => ({ name: n, type: n === "AccountId" ? "reference" : "string" })),
     rows: ctRows,
-  });
-
-  const leadRows: FakeRow[] = [];
-  for (let i = 0; i < (opts.leads ?? 0); i++) {
-    leadRows.push({
-      Id: fakeId("00Q", i + 1), FirstName: `Lead${i}`, LastName: "Person", Name: `Lead${i} Person`, Company: `LeadCo ${i % 300}`,
-      Website: i % 4 === 0 ? "" : `leadco${i % 300}.example`, Email: `lead${i}@leadco${i % 300}.example`, Title: "", IsConverted: i % 10 === 0 ? "true" : "false",
-    });
-  }
-  objects.set("Lead", {
-    name: "Lead", label: "Lead", custom: false,
-    fields: ["Id", "FirstName", "LastName", "Name", "Company", "Website", "Email", "Title", "IsConverted"].map((n) => ({ name: n, type: n === "IsConverted" ? "boolean" : "string" })),
-    rows: leadRows,
   });
 
   if (opts.custom) {

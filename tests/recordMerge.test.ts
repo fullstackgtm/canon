@@ -5,7 +5,8 @@ import * as gs from "@hegeldev/hegel/generators";
 import { defaultPicks, mergeParties, unmergeParties, type MergeStores, type MergeUndo } from "../convex/lib/canon/partyMerge.ts";
 import { ensureEntity, type FieldStateRow, type LedgerStore, type StoredFact } from "../convex/lib/canon/ledger.ts";
 import { accountExternalIds, contactExternalIds } from "../convex/lib/canon/identity.ts";
-import { writeParty, type PartyObject } from "../convex/lib/canon/partyLedger.ts";
+import { promoteRecord, streamState, writeParty, type PartyObject } from "../convex/lib/canon/partyLedger.ts";
+import { isPersonFact, winningFact } from "../convex/lib/canon/personHold.ts";
 import { applyEdgeCommand, repointEdges, restoreEdges, type EdgeRow, type TouchedEdge } from "../convex/lib/objects/associations.ts";
 import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
@@ -356,6 +357,18 @@ test("undo keeps a child's newer parent without restoring a second one", async (
   const { kept } = await undoMerge(m, undo);
   assert.deepEqual(m.view([]).edges.filter((e) => e.startsWith("account_parent")), ["account_parent:child->acc_c"]);
   assert.equal(kept.length, 2);
+});
+
+test("a field a person emptied stays emptied on a survivor that never had one", async () => {
+  const m = memory();
+  const person = (id: string, title?: string) => ({ recordId: id, snapshot: { id, fullName: id, updatedAt: 1, ...(title ? { title } : {}) } });
+  const { entityId } = await promoteRecord(m.s, { orgId: ORG, object: "contact", now: 10, ...person("con_b", "Buyer") });
+  await writeParty(m.s, { orgId: ORG, object: "contact", streamId: entityId, now: 20, values: { title: null }, source: { kind: "user", userId: "u1" } });
+  const undo = await mergeParties(m.s, { orgId: ORG, object: "contact", userId: "u1", now: 1000, mergeId: "m1",
+    survivor: person("con_a"), losers: [person("con_b", "Buyer")], picks: { title: "con_b" }, activityIds: [], seeds: [] });
+  const state = (await streamState(m.s.objects, undo.survivor.streamId)) as FoldState;
+  const title = winningFact(state.fields[resolveObjectDef(STANDARD_OBJECTS.contact).byApiName.get("title")!.fieldId]?.candidates ?? []);
+  assert.ok(title && title.value === null && isPersonFact(title));
 });
 
 test("undo removes a copied deal link without blanking its role", async () => {

@@ -62,6 +62,10 @@ export const twins = {
 
   salesforceEdit: (object: string, id: string, fields: Record<string, unknown>) =>
     twinControl<Record<string, unknown>>("POST", "/salesforce/edit", { object, id, fields }),
+  /** A record made in Salesforce. */
+  salesforceMake: (object: string, fields: Record<string, unknown>) => twinControl<Record<string, unknown> & { Id: string }>("POST", "/salesforce/make", { object, fields }),
+  /** Whether the connected Salesforce user may read an object. */
+  salesforceAllow: (object: string, allowed: boolean) => twinControl("POST", "/salesforce/allow", { object, allowed }),
   salesforceExpireToken: () => twinControl<{ ok: true }>("POST", "/salesforce/expire-token", {}),
 
   stripePayCheckout: (sessionId: string, opts: { webhookUrl?: string; secret?: string } = {}) =>

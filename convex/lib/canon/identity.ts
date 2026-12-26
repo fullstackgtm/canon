@@ -26,6 +26,8 @@ export const ID = {
   recordContact: "record:contact",
   crmAccount: (provider: string) => `${provider}:account`,
   crmContact: (provider: string) => `${provider}:contact`,
+  /** A Salesforce lead is a person too, whose id no contact has (docs/salesforce-leads.md). */
+  salesforceLead: "salesforce:lead",
 } as const;
 
 export function accountExternalIds(a: { domain?: string | null; recordId?: string; crm?: { provider: string; crmId: string } }): ExternalId[] {

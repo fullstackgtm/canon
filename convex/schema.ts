@@ -31,7 +31,8 @@ import { outcomeFields, traceValidator } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
-import { crmProvider, historyRead } from "./lib/crmHistory";
+import { crmProvider, historyRead, leadsAsked } from "./lib/crmHistory";
+import { leadScope } from "./lib/sfImportMapping";
 import { dealLine } from "./lib/crmDeals";
 import { entryReason, entryTarget, grantKind } from "./lib/crmEntries";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
@@ -7385,6 +7386,7 @@ export default defineSchema({
         chunksDone: v.optional(v.number()),
         seen: v.optional(v.number()),
         since: v.optional(v.number()),
+        leads: v.optional(leadScope),
         error: v.optional(v.string()),
       }),
     ),
@@ -7393,7 +7395,7 @@ export default defineSchema({
     // As on crmImports: bumped when a stopped job carries on. None is 0.
     lease: v.optional(v.number()),
     // As on crmImports: a read of the history (lib/crmHistory.ts) that changed since then, but for the objects in `whole`.
-    history: v.optional(v.object({ since: v.optional(v.number()), whole: v.array(v.string()) })),
+    history: v.optional(v.object({ since: v.optional(v.number()), whole: v.array(v.string()), leads: v.optional(leadsAsked) })),
     missed: v.optional(v.number()),
     rejectedSample: v.array(v.object({ object: v.string(), sfId: v.optional(v.string()), reason: v.string() })),
     rejectedCount: v.optional(v.number()),

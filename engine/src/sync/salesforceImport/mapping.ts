@@ -6,7 +6,7 @@
  * prove `upserted + rejected == source count`.
  */
 import { FREE_EMAIL_DOMAINS } from "../../freeEmailDomains.ts";
-import type { AccountInput, ContactInput, CustomRecordInput, ObjectDef, ObjectFieldType } from "./contracts.ts";
+import type { AccountInput, ContactInput, CustomRecordInput, LeadImport, ObjectDef, ObjectFieldType } from "./contracts.ts";
 
 export type Mapped<T> = { ok: T; reject?: undefined } | { ok?: undefined; reject: string };
 
@@ -119,22 +119,39 @@ export function mapContact(row: Record<string, string>, parent: ParentAccount | 
 
 // ---------- Lead ----------
 
-export const LEAD_FIELDS = ["Id", "FirstName", "LastName", "Name", "Company", "Website", "Email", "Title", "IsConverted"] as const;
+/** What a lead is read with. A field the org or the connected user does not have is left out of the query (engine.ts fieldsFor). */
+export const LEAD_FIELDS = [
+  "Id", "FirstName", "LastName", "Name", "Company", "Website", "Email", "Title", "Phone", "MobilePhone", "Status", "LeadSource", "OwnerId",
+  "LastActivityDate", "CreatedDate", "SystemModstamp", "IsConverted", "ConvertedContactId", "ConvertedOpportunityId",
+] as const;
 
-/** Domain a lead's account is keyed by: Website, else company email domain. */
+/** Domain a lead's account is keyed by: Website, else company email domain. Never its Company, which is only a name. */
 export function leadDomain(row: Record<string, string>): string | undefined {
   return domainFromWebsite(row.Website) ?? domainFromEmail(row.Email);
 }
 
-export function mapLead(row: Record<string, string>): Mapped<ContactInput> {
+const timeOf = (raw: string | undefined) => { const at = raw ? Date.parse(raw) : NaN; return Number.isFinite(at) ? at : undefined; };
+
+/** A lead as Salesforce holds it. Only one with no name is refused: a person with a phone number and no website is still someone to call. */
+export function mapLead(row: Record<string, string>, owners?: ReadonlyMap<string, { memberId?: string }>): Mapped<LeadImport> {
   const sfId = normalizeSfId(row.Id);
   if (!sfId) return { reject: "invalid Salesforce Id" };
-  if (String(row.IsConverted).toLowerCase() === "true") return { reject: "Lead is converted; it is imported as its Contact" };
   const fullName = fullNameOf(row);
   if (!fullName) return { reject: "Lead has no name" };
-  const accountDomain = leadDomain(row);
-  if (!accountDomain) return { reject: "Lead has no Website and no company email domain" };
-  return { ok: { sfId, fullName, accountDomain, title: clean(row.Title), email: cleanEmail(row.Email) } };
+  const phone = clean(row.Phone, 64), mobile = clean(row.MobilePhone, 64);
+  const ownerSfId = normalizeSfId(row.OwnerId);
+  const converted = String(row.IsConverted).toLowerCase() === "true";
+  const contactSfId = normalizeSfId(row.ConvertedContactId);
+  const unread = ["Title", "Email", "Phone", "MobilePhone", "Company", "Status", "LeadSource"].filter((f) => row[f] === undefined);
+  const lead: LeadImport = {
+    sfId, fullName, title: clean(row.Title), email: cleanEmail(row.Email), phone: phone ?? mobile, mobile: phone && mobile && mobile !== phone ? mobile : undefined,
+    company: clean(row.Company), domain: leadDomain(row), status: clean(row.Status), source: clean(row.LeadSource),
+    ownerSfId, memberId: ownerSfId ? owners?.get(ownerSfId)?.memberId : undefined,
+    createdAt: timeOf(row.CreatedDate), activeAt: timeOf(row.LastActivityDate), modifiedAt: timeOf(row.SystemModstamp),
+    ...(unread.length ? { unread } : {}),
+    ...(converted ? { converted: { ...(contactSfId ? { contactSfId } : {}), opportunity: Boolean(row.ConvertedOpportunityId) } } : {}),
+  };
+  return { ok: Object.fromEntries(Object.entries(lead).filter(([, x]) => x !== undefined)) as LeadImport };
 }
 
 /**

@@ -11,8 +11,9 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getCurrentUser, requireCap } from "./lib";
 import { can } from "./lib/capabilities";
 import { connectRequired } from "./lib/connectRequired";
+import { LEAD } from "../engine/src/sync/salesforceImport/objects.ts";
 import { readsHubspotFiles } from "../engine/src/connectors/hubspotScopes.ts";
-import { bringsHistory, crmConnection, crmProvider, HISTORY, planHistory, sameCrm, type CrmProvider } from "./lib/crmHistory";
+import { bringsHistory, crmConnection, crmProvider, HISTORY, planHistory, sameCrm, type CrmProvider, type HistoryRead } from "./lib/crmHistory";
 import type { ImportObject } from "./lib/hubspotImport";
 import { mayReview } from "./lib/overnight";
 import { narrowsReads } from "./lib/access";
@@ -30,6 +31,8 @@ type Read = {
   since?: number;
   state: "running" | "stopped" | "done";
   counts: Array<{ object: string; count: number }>;
+  /** Why each Salesforce lead that did not come in stayed out, by its name. */
+  leadsRefused?: string[];
   history: boolean;
   /** Neither finished nor failed, whether or not anything still works on it. */
   unfinished: boolean;
@@ -51,6 +54,7 @@ const readOfJob = (job: Doc<"sfImportJobs">): Read => ({
   startedAt: job.startedAt, finishedAt: job.finishedAt, error: job.error, since: job.history?.since,
   state: job.status === "done" ? "done" : jobRunning(job) && !jobStale(job) ? "running" : "stopped",
   counts: job.objects.map((o) => ({ object: o.apiName, count: o.upserted })),
+  leadsRefused: job.rejectedSample.flatMap((r) => (r.object === LEAD ? [r.reason] : [])),
   history: bringsHistory("salesforce", job.requestedObjects),
   unfinished: jobRunning(job),
   resume: (ctx) => continueJob(ctx, job),
@@ -86,22 +90,29 @@ export const resumeCutOffReads = internalMutation({
 });
 
 /** A finished import from before reads were kept on the connection. What it missed is not known. */
-const olderRead = (reads: readonly Read[]) => {
+const olderRead = (reads: readonly Read[]): HistoryRead | undefined => {
   const done = reads.find((r) => r.history && r.since === undefined && r.state === "done");
   return done && { through: done.startedAt, fullAt: done.startedAt, finishedAt: done.finishedAt ?? done.startedAt, missed: 1, skipped: [] };
 };
 
-/** Start the read that is due, or carry on the one that stopped. Does nothing while any import runs: the next sync comes back to it. */
-async function begin(ctx: MutationCtx, connection: Doc<"integrations">, provider: CrmProvider, startedBy: Id<"users">) {
+/**
+ * Start the read that is due, or carry on the one that stopped. Does nothing, and says so, while any import runs: the
+ * next sync comes back to it. `allLeads`: read everything again, with the old leads the first read left in Salesforce.
+ */
+async function begin(ctx: MutationCtx, connection: Doc<"integrations">, provider: CrmProvider, startedBy: Id<"users">, allLeads = false): Promise<boolean> {
   const reads = await readsOf(ctx, connection, provider);
-  if (reads[0]?.state === "running") return;
-  const stopped = stoppedRead(reads, connection);
-  if (stopped) return stopped.resume(ctx);
-  const { since, whole: skipped } = planHistory(connection.historyRead ?? olderRead(reads), Date.now());
+  if (reads[0]?.state === "running") return false;
+  const stopped = allLeads ? null : stoppedRead(reads, connection);
+  if (stopped) { await stopped.resume(ctx); return true; }
+  const last = connection.historyRead ?? olderRead(reads);
+  const { since, whole: skipped } = allLeads ? { since: undefined, whole: [] } : planHistory(last, Date.now(), provider);
+  const settled = connection.historyRead?.leads;
+  const leads = allLeads || (settled && settled.openSince === undefined) ? { all: true } : settled && { openSince: settled.openSince, left: settled.left };
   // Without files, attachments show by id. Reading every note again helps only once the connection may read files.
   const whole = skipped.flatMap((s) => (s !== "files" ? [s] : readsHubspotFiles(connection.scopes) ? ["files", "notes"] : []));
   if (provider === "hubspot") await beginRun(ctx, { orgId: connection.orgId, startedBy, objects: [...HISTORY.hubspot] as ImportObject[], ...(since === undefined ? {} : { since, whole }) });
-  else await beginJob(ctx, { orgId: connection.orgId, startedBy, objects: [...HISTORY.salesforce], history: { ...(since === undefined ? {} : { since }), whole } });
+  else await beginJob(ctx, { orgId: connection.orgId, startedBy, objects: [...HISTORY.salesforce], history: { ...(since === undefined ? {} : { since }), whole, ...(leads ? { leads } : {}) } });
+  return true;
 }
 
 const synced = (status: string | undefined) => status === "success" || status === "partial";
@@ -135,21 +146,24 @@ export const stillConnected = internalQuery({
 
 /** Bring the CRM's history in now, or as soon as the running sync ends, and keep it current with each sync. */
 export const bring = mutation({
-  args: { provider: crmProvider },
+  args: { provider: crmProvider, /** Also the old Salesforce leads the first read left there. */ allLeads: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { provider }) => {
+  handler: async (ctx, { provider, allLeads }) => {
     const user = await requireCap(ctx, "imports.run");
     await requireUnrestricted(ctx, `the ${NAME[provider]} history`);
     const connection = await crmConnection(ctx, user.orgId, provider);
     if (!connection?.isActive) connectRequired(provider, `/dashboard/integrations/${provider}`, `Connect ${NAME[provider]} before continuing.`);
     if (!synced(connection.lastSyncStatus) && connection.lastSyncStatus !== "in_progress") throw new ConvexError(`Sync ${NAME[provider]} first. Its history comes in after that.`);
     await ctx.db.patch(connection._id, { historyBy: user._id });
-    if (synced(connection.lastSyncStatus)) await begin(ctx, connection, provider, user._id);
+    const begun = synced(connection.lastSyncStatus) && await begin(ctx, connection, provider, user._id, provider === "salesforce" && allLeads === true);
+    if (allLeads && !begun) throw new ConvexError("Canon is reading Salesforce now. Ask for the rest when that is done.");
     return null;
   },
 });
 
 const WHO_MAX = 3;
+/** Leads that did not come in, listed with why. */
+const REFUSED_MAX = 5;
 
 /** Up to three people who can bring the history in, for someone who can't. */
 async function whoCan(ctx: QueryCtx, orgId: Id<"organizations">): Promise<string[]> {
@@ -175,6 +189,12 @@ export const status = query({
     /** What came in so far, or with the last full read, by the CRM's object. Left out for a role that sees part of the workspace. */
     counts: v.array(v.object({ object: v.string(), count: v.number() })),
     skipped: v.array(v.string()),
+    /** Old Salesforce leads that stayed there, and since when one had to be new or worked on to come in. */
+    leadsLeft: v.optional(v.object({ count: v.number(), since: v.number() })),
+    /** This connection's Salesforce leads were never read: they come with the next sync. */
+    leadsNext: v.optional(v.literal(true)),
+    /** Salesforce leads the last reads could not bring in: why, the first by name, and how many. */
+    leadsRefused: v.optional(v.object({ count: v.number(), reasons: v.array(v.string()) })),
     error: v.optional(v.string()),
     refreshing: v.boolean(),
     canBring: v.boolean(),
@@ -190,6 +210,8 @@ export const status = query({
     const running = reads[0]?.state === "running" && reads[0].history ? reads[0] : null;
     const full = reads.find((r) => r.history && r.since === undefined);
     const read = connection.historyRead ?? olderRead(reads);
+    // What the last read of changes refused is as much out as what the full one did.
+    const refused = [...new Set([full, reads.find((r) => r.history && r.state === "done")].flatMap((r) => r?.leadsRefused ?? []))];
     const stopped = stoppedRead(reads, connection);
     const last = reads.find((r) => r.history);
     const canBring = sees && can(user, "imports.run");
@@ -198,7 +220,10 @@ export const status = query({
       state: read ? "done" as const : running ? "running" as const : stopped ? "stopped" as const : connection.historyBy ? connection.lastSyncStatus === "error" ? "unsynced" as const : "waiting" as const : "none" as const,
       keeps: Boolean(connection.historyBy),
       ...(read ? { asOf: read.through } : {}),
-      counts: sees && full ? full.counts.filter((c) => c.count > 0) : [],
+      counts: sees && full ? full.counts.map((c) => (c.object === LEAD && read?.leads ? { ...c, count: read.leads.came } : c)).filter((c) => c.count > 0) : [],
+      ...(sees && read?.leads?.left && read.leads.openSince !== undefined ? { leadsLeft: { count: read.leads.left, since: read.leads.openSince } } : {}),
+      ...(provider === "salesforce" && read && !read.leads && !read.skipped.includes(LEAD) ? { leadsNext: true as const } : {}),
+      ...(sees && refused.length ? { leadsRefused: { count: refused.length, reasons: refused.slice(0, REFUSED_MAX) } } : {}),
       skipped: read?.skipped ?? [],
       ...(last?.state === "stopped" ? { error: sees && last.error ? last.error : "It stopped before it finished." } : {}),
       refreshing: Boolean(read && running),

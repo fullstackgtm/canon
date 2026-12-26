@@ -67,6 +67,10 @@ export type SfSim = {
   stop(): Promise<void>;
   /** A Salesforce-side edit (as a user in the Salesforce UI): updates the record and emits a change event. Not counted as an API write. */
   edit(object: string, id: string, fields: Record<string, unknown>): Record<string, unknown>;
+  /** A record made in the Salesforce UI, with whatever fields and dates it is to have. Not counted as an API write. */
+  make(object: string, fields: Record<string, unknown>): Record<string, unknown>;
+  /** Whether the connected user may read an object: one they may not is in no describe and no query. */
+  allow(object: string, allowed: boolean): void;
   /** The org's own metadata: a test locks a field by making it not `updateable`. */
   object(name: string): SfObject;
   /** What the org's admins set for opportunities changed over the API. A test sets it. */
@@ -142,6 +146,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
   let jobCounter = 0;
   const apiVersion = "v67.0";
 
+  const denied = new Set<string>();
   const sobj = (name: string): SfObject => {
     const o = schema.get(name) ?? [...schema.values()].find((x) => x.name.toLowerCase() === name.toLowerCase());
     if (!o) throw new ApiError(404, "NOT_FOUND", `The requested resource does not exist: ${name}`);
@@ -159,7 +164,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     return name;
   };
   const store = (o: SfObject) => {
-    if (!o.queryable) throw new ApiError(400, "INVALID_TYPE", `sObject type '${o.name}' is not supported.`);
+    if (!o.queryable || denied.has(o.name)) throw new ApiError(400, "INVALID_TYPE", `sObject type '${o.name}' is not supported.`);
     return data.get(o.name)!;
   };
 
@@ -327,7 +332,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
         status: 200, write: false,
         body: {
           encoding: "UTF-8", maxBatchSize: 200,
-          sobjects: [...schema.values()].map((o) => ({
+          sobjects: [...schema.values()].filter((o) => !denied.has(o.name)).map((o) => ({
             name: o.name, label: o.label, labelPlural: o.labelPlural, keyPrefix: o.keyPrefix, custom: o.custom, queryable: o.queryable,
             createable: o.createable, updateable: o.updateable, deletable: o.deletable, retrieveable: o.queryable, searchable: o.queryable,
             deprecatedAndHidden: false, layoutable: o.queryable, customSetting: false,
@@ -625,6 +630,16 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       if (o.name === "Opportunity") opportunityChanged(rec, changed, ts);
       if (Object.keys(changed).length) emit(o.name, "UPDATE", id, { ...changed, LastModifiedDate: rec.LastModifiedDate }, "com/salesforce/ui", ts);
       return rec;
+    },
+    make(object, fields) {
+      const o = sobj(object);
+      const rec = create(o, o.name === "Contact" || o.name === "Lead" ? { LastName: "New" } : o.name === "Event" ? { StartDateTime: sfDateTime(Date.now()), EndDateTime: sfDateTime(Date.now()) } : o.fields.some((f) => f.name === "Name") ? { Name: "New" } : {}, "com/salesforce/ui");
+      return Object.assign(rec, Object.fromEntries(Object.entries(fields).map(([k, v]) => [canonical(o)(k), v])));
+    },
+    allow(object, allowed) {
+      const { name } = sobj(object);
+      if (allowed) denied.delete(name);
+      else denied.add(name);
     },
     object: sobj,
     rules,

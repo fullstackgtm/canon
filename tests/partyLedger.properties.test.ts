@@ -13,6 +13,7 @@ import { project, type FoldState } from "../convex/lib/objects/fold.ts";
 import { foldStream, save } from "../convex/lib/objects/write.ts";
 import { EMAIL_STATUSES, resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { DEFAULT_POLICY, policyFor } from "../convex/lib/canon/policy.ts";
+import { leadFill, leadRef } from "../convex/lib/salesforceLeads.ts";
 import { memory, ORG, type Memory } from "./support/partyMemory.ts";
 
 // Appendix C of docs/object-contract.md: I2 to I5 and I8, over the account edit both write paths make (writeRecordEdit).
@@ -400,5 +401,51 @@ test("a free-data fill never replaces a value or fills what a person emptied, an
       await put({ by: "import", field, value: "Later" });
       if (filled.includes(field)) assert.equal(await shown(field), "Later", `${field}: a later import wins`);
     }
+  }, settings);
+});
+
+test("a Salesforce lead shows only where nobody else said anything, and sending it again changes nothing", async () => {
+  const value = gs.sampledFrom<string | null>(["Buyer", "Owner", null]);
+  const writeGen = gs.record({ by: gs.sampledFrom(["user", "hubspot", "lead", "lead"] as const), title: value, phone: gs.sampledFrom<string | null>(["+1 415 555 0101", "+1 415 555 0102", null]) });
+  const def = resolveObjectDef(STANDARD_OBJECTS.contact);
+  await hegel.testAsync(async (tc) => {
+    const writes = tc.draw(gs.arrays(writeGen, { minSize: 1, maxSize: 7 })) as Array<{ by: "user" | "hubspot" | "lead"; title: string | null; phone: string | null }>;
+    const m = memory();
+    const streamId = await ensureEntity(m.factStore, { orgId: ORG, entityType: "contact", projectionTable: "crmContacts", projectionId: "salesforce:lead:1", externalIds: [] });
+    const state = async () => (await streamState(m.stores.objects, streamId)) as FoldState | null;
+    const shown = async (field: string) => { const s = await state(); return s ? project(def, s).values[field] ?? null : null; };
+    let now = 1_000;
+    const send = async (w: { title: string | null; phone: string | null }, at: number, unread?: string[]) => {
+      const lead = { sfId: "1", fullName: "Ada Fields", ...(w.title ? { title: w.title } : {}), ...(w.phone ? { phone: w.phone } : {}), ...(unread ? { unread } : {}), modifiedAt: at };
+      const { values, undated } = leadFill(def, await state(), lead);
+      if (Object.keys(values).length) await writeParty(m.stores, {
+        orgId: ORG, object: "contact", streamId, now: ++now, values, partial: true, source: { kind: "import", ref: leadRef("1"), actorId: "salesforce", validFrom: at },
+        ...(undated.length ? { validFromOf: Object.fromEntries(undated.map((f) => [f, now])), reassert: true as const } : {}),
+      });
+    };
+    for (const [i, w] of writes.entries()) {
+      const before = { title: await shown("title"), phone: await shown("phone") };
+      if (w.by !== "lead") {
+        await writeParty(m.stores, {
+          orgId: ORG, object: "contact", streamId, now: ++now, values: { title: w.title, phone: w.phone },
+          source: w.by === "user" ? { kind: "user", userId: "u1" } : { kind: "hubspot", crmId: "1", rawData: { properties: { hs_lastmodifieddate: new Date(now).toISOString() } } },
+        });
+        continue;
+      }
+      await send(w, ++now);
+      const earlier = writes.slice(0, i);
+      for (const field of ["title", "phone"] as const) {
+        // A person's word stands, an emptied field too. A CRM's stands while it says something.
+        const others = earlier.filter((o) => o.by !== "lead"), said = others.findLast((o) => o.by === "user") ?? others.at(-1);
+        const stands = said && (said.by === "user" || said[field] !== null);
+        assert.equal(await shown(field), stands ? before[field] : w[field], `${field} after ${JSON.stringify(writes.slice(0, i + 1))}`);
+      }
+      const after = { title: await shown("title"), phone: await shown("phone") };
+      await send(w, now);
+      assert.deepEqual({ title: await shown("title"), phone: await shown("phone") }, after);
+    }
+    const last = { title: await shown("title"), phone: await shown("phone") };
+    await send({ title: null, phone: null }, ++now, ["Title", "Phone", "MobilePhone"]);
+    assert.deepEqual({ title: await shown("title"), phone: await shown("phone") }, last, "fields the connected user can no longer read keep what they said");
   }, settings);
 });
