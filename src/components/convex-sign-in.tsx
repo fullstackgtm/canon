@@ -5,8 +5,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvexAuth, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { localSignInDestination, localSignInPath } from "../lib/cliPairing";
 import { convexAuthError } from "../lib/convexAuthError";
+import { localSignInDestination, localSignInPath } from "../lib/localSignIn";
 import { Button } from "./ui/button";
 
 /** Where the link that asked for a sign-in leads, and this page with that kept, for a sign-in that leaves it. */

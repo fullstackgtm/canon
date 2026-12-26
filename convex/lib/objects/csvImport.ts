@@ -468,7 +468,7 @@ export function cleanCell(object: string, field: FieldDef, raw: string): string 
 
 /** A day with a time and a zone as ISO 8601, or null. */
 function isoTime(cell: string): string | null {
-  const m = /^(.*?\d),?\s+(\d{1,2})(:\d{2})(:\d{2})?(?:\.\d+)?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2})$/i.exec(cell.trim());
+  const m = /^(.*?\d),?\s+(\d{1,2})(:\d{2})(:\d{2}(?:\.\d+)?)?\s*(AM|PM)?\s*(Z|[+-]\d{2}:?\d{2})$/i.exec(cell.trim());
   const day = m && normalizeDay(m[1]);
   if (!m || !day) return null;
   const hour = m[5] ? (Number(m[2]) % 12) + (m[5].toUpperCase() === "PM" ? 12 : 0) : Number(m[2]);
@@ -721,17 +721,21 @@ export function readRows(
   });
 }
 
+const codesOf = (signed: readonly (string | null)[] | undefined): string[] => signed?.filter((c) => c !== null) ?? [];
+/** The one currency an amount's sign is taken for: the workspace's when it can be, else the usual one, or null when it has no usual one. */
+const signCode = (signed: readonly (string | null)[], workspace: string): string | null => (signed.includes(workspace) ? workspace : signed[0]);
+
 /**
  * A deal row's values with the currency its amount's own sign or code gives it. A sign that can mean the currency the
  * deal has (`held`), or the workspace's, says nothing new ("$" on a Canadian deal is its dollar). One that disagrees with a Currency
  * cell, or could be several others, is an error.
  */
 function signedValues(values: PartyValues, signed: readonly (string | null)[] | undefined, held: string | undefined, workspace: string): { values: PartyValues } | { error: string } {
-  const codes = signed?.filter((c) => c !== null) ?? [];
+  const codes = codesOf(signed);
   if (!codes.length || values.amount === undefined) return { values };
   if (typeof values.currency === "string") return codes.includes(values.currency.toUpperCase()) ? { values } : { error: `The amount is in ${codes[0]} but the Currency column says ${values.currency}` };
   if (codes.includes(held ?? workspace)) return { values };
-  const code = codes.includes(workspace) ? workspace : signed![0];
+  const code = signCode(signed!, workspace);
   return code ? { values: { ...values, currency: code } } : { error: `The amount could be in ${codes.join(", ")}. Add a Currency column` };
 }
 
@@ -745,7 +749,7 @@ function dealColumnsOf(extra: Record<string, string>): { ok: true; columns: Deal
     else return { ok: false, error: { field: "revenueType", message: `${JSON.stringify(extra.revenueType)} is not a revenue type: one time or recurring` } };
   }
   if (extra.contractLength !== undefined) {
-    const m = /^(\d{1,3})\s*(?:mo|mos|month|months)?$/i.exec(extra.contractLength.trim());
+    const m = /^(\d{1,3})(?:[.,]0+)?\s*(?:mo|mos|month|months)?$/i.exec(extra.contractLength.trim());
     if (!m || Number(m[1]) < 1) return { ok: false, error: { field: "contractLength", message: `${JSON.stringify(extra.contractLength)} is not a contract length: a whole number of months` } };
     columns.contractLengthMonths = Number(m[1]);
   }
@@ -1047,8 +1051,15 @@ export function classifyDeals(
       const met = [before.values.lastContactedOn, r.values.lastContactedOn].filter((d) => typeof d === "string").sort().at(-1);
       const lost = Object.keys(r.values).filter((k) => k !== "lastContactedOn" && JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
       const together = { values: { ...r.values, ...before.values, ...(met ? { lastContactedOn: met } : {}) }, signed: before.values.amount === undefined ? r.signed : before.signed };
-      const settled = signedValues(together.values, together.signed, same.kind === "update" ? same.match.currency : undefined, currency);
+      const held = same.kind === "update" ? same.match.currency : undefined;
+      const settled = signedValues(together.values, together.signed, held, currency);
       if ("error" in settled) return { kind: "error", row: r.row, errors: [{ field: "currency", message: settled.error }] };
+      // This row's amount, the same figure or not, is in a currency the deal isn't.
+      const codes = codesOf(r.signed);
+      if (codes.length && !codes.includes(String(settled.values.currency ?? held ?? currency).toUpperCase()) && r.values.currency === undefined) {
+        const code = signCode(r.signed!, currency);
+        lost.push(`${labelOf("currency")}${code ? ` (${code})` : ""}`);
+      }
       const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, settled.values), same.columns), currency);
       if (fits && !fits.ok) return { kind: "error", row: r.row, errors: [{ field: "deal", message: fits.error }] };
       same.values = settled.values;

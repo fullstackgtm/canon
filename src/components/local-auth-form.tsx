@@ -2,8 +2,8 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { localSignInDestination } from "@/lib/cliPairing";
 import { linkInHash } from "@/lib/localLinks";
+import { localSignInDestination } from "@/lib/localSignIn";
 import { askLocalAuth, ResetPasswordForm } from "./local-password-forms";
 
 const onHashChange = (changed: () => void) => {

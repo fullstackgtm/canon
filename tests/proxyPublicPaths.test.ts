@@ -138,7 +138,7 @@ test("a password session renewed on the way keeps the proxy's redirect and 401",
   };
   const hooks = registerHooks({ resolve: (id, context, next) => next(files[id] ?? id, context) });
   t.after(() => { hooks.deregister(); delete current.proxied; });
-  const proxy = loadConvex(["../src/proxy.ts"], { "../src/lib/dashboardLanding.ts": () => ({ dashboardLanding: async () => "/dashboard/home" }) }, { Buffer, fetch: globalThis.fetch })["../src/proxy.ts"].proxy as unknown as (request: NextRequest) => Promise<Response>;
+  const proxy = loadConvex(["../src/proxy.ts"], { "../src/lib/dashboardLanding.ts": () => ({ dashboardLanding: async () => "/dashboard/home" }) }, { Buffer, fetch: globalThis.fetch, URLSearchParams })["../src/proxy.ts"].proxy as unknown as (request: NextRequest) => Promise<Response>;
   const open = async (path = "/dashboard") => {
     const response = await proxy(current.proxied = new NextRequest(`http://localhost:3000${path}`, { headers: { host: "localhost:3000", accept: "text/html", cookie: `__convexAuthJWT=${jwt(now - 60)}; __convexAuthRefreshToken=last` } }));
     return { status: response.status, to: response.headers.get("location"), cookies: response.headers.getSetCookie().join("\n") };
@@ -149,5 +149,6 @@ test("a password session renewed on the way keeps the proxy's redirect and 401",
   renews = false;
   const signedOut = await open();
   assert.deepEqual([signedOut.status, signedOut.to], [307, "http://localhost:3000/sign-in"]);
+  assert.equal((await open("/dashboard/deals?view=x")).to, "http://localhost:3000/sign-in?redirect_url=%2Fdashboard%2Fdeals%3Fview%3Dx");
   assert.equal((await open("/api/ask")).status, 401);
 });

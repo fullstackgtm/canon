@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateRawSync } from "node:zlib";
-import { autoMap, parseCsv } from "../convex/lib/objects/csvImport.ts";
+import { autoMap, cleanCell, parseCsv, plainRecords } from "../convex/lib/objects/csvImport.ts";
+import { columnFormats } from "../convex/lib/objects/cellFormats.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { crc32, zipStore } from "../modules/kernel/xlsx.ts";
 import { openSpreadsheet, tableOf } from "../src/lib/spreadsheet-file.ts";
@@ -11,7 +12,7 @@ import { readXlsx, shownNumber, XLSX_LIMITS, XlsxError } from "../src/lib/xlsx-r
 
 const utf8 = new TextEncoder();
 const rel = (id: string, type: string, target: string, more = "") => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"${more}/>`;
-const FORMATS = ["General", "yyyy-mm-dd", '"$"#,##0.00', "0%", "00000", "(###) ###-####", "#,##0.000"];
+const FORMATS = ["General", "yyyy-mm-dd", '"$"#,##0.00', "0%", "00000", "(###) ###-####", "#,##0.000", '"1.000-"000'];
 function parts(tabs: Array<{ name: string; xml: string; hidden?: boolean }>, strings: string[] = []): Record<string, string> {
   return {
     "_rels/.rels": `<Relationships>${rel("a", "officeDocument", "xl/workbook.xml")}</Relationships>`,
@@ -62,11 +63,16 @@ test("a workbook's tab is the file the importer reads, each row at its own numbe
   assert.deepEqual((await rowsOf(tableOf(sheet, { tab: 0, headerRow: 4 }).file))[0][0], "Acme, Inc");
 });
 
-test("a number shown with three decimals can't be taken for thousands beside an amount typed 50.000", async () => {
-  const cells = [12, 12.5, 12.345, 12000].map((n, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="inlineStr"><is><t>R${i}</t></is></c><c r="B${i + 2}" s="6"><v>${n}</v></c></row>`).join("");
-  const xml = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Fee</t></is></c></row>${cells}</sheetData></worksheet>`;
+test("a number shown with three decimals can't be taken for thousands beside an amount typed 50.000, and is text as its cell shows it", async () => {
+  const cells = [12, 12.5, 12.345, 12000].map((n, i) => `<row r="${i + 2}"><c r="A${i + 2}" t="inlineStr"><is><t>R${i}</t></is></c><c r="B${i + 2}" s="6"><v>${n}</v></c><c r="C${i + 2}" s="${i % 2 ? 7 : 0}"><v>${[100.123, 12, 1.5, 7][i]}</v></c></row>`).join("");
+  const xml = `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Fee</t></is></c><c r="C1" t="inlineStr"><is><t>Code</t></is></c></row>${cells}</sheetData></worksheet>`;
   const table = tableOf(await openSpreadsheet(asFile(zip(parts([{ name: "T", xml }])), "T.xlsx")), { tab: 0 });
-  assert.deepEqual((await rowsOf(table.file)).slice(1).map((r) => r[1]), ["12", "12.5", "12.3450", "12000.000"]);
+  const records = await rowsOf(table.file);
+  assert.deepEqual(records.slice(1).map((r) => r.slice(1).map((c) => c.trim())), [["12.000", "100.123"], ["12.500", "1.000-012"], ["12.345", "1.5"], ["12000.000", "1.000-007"]]);
+  const amount = resolveObjectDef(STANDARD_OBJECTS.deal).byApiName.get("amount")!;
+  const typed = [...records, ["R4", "50.000", ""]];
+  const formats = columnFormats([{ column: 1, field: "amount", kind: "number", money: true }], typed, { chosen: [{ column: 1, as: "comma" }] });
+  assert.deepEqual(plainRecords(typed, formats).slice(1).map((r) => cleanCell("deal", amount, r[1])), ["1200", "1250", "1235", "1200000", "5000000"]);
 });
 
 test("LinkedIn's Connections.csv is read from its column names, and its URL is the person's", async () => {

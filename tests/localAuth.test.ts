@@ -4,7 +4,7 @@ import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { jwksFor, signServiceJwt } from "../src/lib/canonServiceJwt.ts";
 import { hashPassword, verifyPassword, signLocalSessionToken } from "../src/lib/localAuthCrypto.ts";
 import { localAuthGate } from "../src/lib/localAuthGate.ts";
-import { localSignInDestination } from "../src/lib/cliPairing.ts";
+import { localSignInDestination, localSignInPath } from "../src/lib/localSignIn.ts";
 import { isLocalAuthOriginAllowed, localAuthCookieSecure } from "../src/lib/localAuthOrigin.ts";
 import { setupCodeMatches } from "../src/lib/setupCode.ts";
 import { newSetupCode } from "../scripts/selfhost/platform.mjs";
@@ -60,19 +60,24 @@ test("local auth gates pages and APIs using a live session, while sign-in and in
   for (const path of ["/sign-in", "/sign-up?invite=test", "/api/local-auth", "/api/public/version"]) assert.equal(await localAuthGate(request(path), resolve), null);
 });
 
-test("local sign-in carries just one generated code back to CLI review", async () => {
+test("an own install's sign-in returns to the page asked for, and never to another site", async () => {
   const gate = async (path: string, method = "GET") => {
     const response = await localAuthGate(new Request(`https://crm.test${path}`, { method }), async () => null);
     assert.equal(response?.status, 307);
     return new URL(response.headers.get("location")!);
   };
   const review = "/dashboard/cli-auth?code=ABCD-2345";
-  const signIn = await gate(review);
-  assert.equal(signIn.pathname + signIn.search, "/sign-in?pair=ABCD-2345");
-  assert.equal(localSignInDestination(signIn), review);
-  const enquiry = `/dashboard/home?enquiry=${"k5".repeat(16)}`;
-  assert.equal(localSignInDestination(await gate(enquiry)), enquiry);
-  assert.equal((await gate("/dashboard/home?enquiry=//other.test")).search, "");
+  for (const page of [review, "/dashboard/records/deal/k57abc", "/dashboard/accounts?filter=%5B%7B%22a%22%3A%22b+%26+c%22%7D%5D&view=x", "/activate?code=ABCD-2345"]) {
+    const signIn = await gate(page);
+    assert.equal(signIn.pathname, "/sign-in");
+    assert.equal(localSignInDestination(signIn), page);
+    // Google and an emailed link come back through this address with a code of their own, which the proxy takes off.
+    assert.equal(localSignInPath(new URL(page, signIn)), signIn.pathname + signIn.search);
+  }
+  const today = new URL("#today", await gate("/dashboard/tasks"));
+  assert.equal(localSignInDestination(today), "/dashboard/tasks#today", "the browser carries what follows a #");
+  assert.equal(localSignInDestination(new URL(localSignInPath(new URL("/dashboard/tasks#today", today)), today)), "/dashboard/tasks#today");
+  assert.equal(localSignInDestination(await gate("/dashboard/deals?view=x&_rsc=1abc")), "/dashboard/deals?view=x");
   const env = process.env;
   try {
     process.env = { ...env, SITE_URL: "https://install.test", NEXT_PUBLIC_SITE_URL: "https://build.test" };
@@ -80,13 +85,18 @@ test("local sign-in carries just one generated code back to CLI review", async (
   } finally {
     process.env = env;
   }
-  for (const path of ["/sign-in", "/sign-up?pair=ABCD-2345", "/sign-in?pair=/other", "/sign-in?pair=ABCD-2345&pair=WXYZ-9876", "/sign-in?next=https://other.test"]) {
-    assert.equal(localSignInDestination(new URL(path, signIn)), "/dashboard");
+  for (const [path, method] of [["/dashboard"], [review, "POST"], [`/dashboard/deals?filter=${"x".repeat(2_000)}`]] as const) {
+    assert.equal((await gate(path, method)).search, "", path.slice(0, 40));
   }
-  for (const path of ["/dashboard?code=ABCD-2345", "/dashboard/cli-auth", "/dashboard/cli-auth?code=ABCD-10IO", `${review}&code=WXYZ-9876`, `${review}&next=/elsewhere`]) {
-    assert.equal((await gate(path)).search, "");
+  for (const to of ["", "dashboard/deals", "https://other.test", "https://crm.test/dashboard/deals", "javascript:alert(1)", "//other.test", "///other.test", "/\\other.test", "\\\\other.test",
+    "/\t/other.test", " //other.test", "/..//other.test", "/dashboard/..//other.test", "/%2e%2e//other.test", "/.//other.test", "/sign-in", "/dashboard/../sign-in", "/api/local-auth"]) {
+    assert.equal(localSignInDestination(new URL(`/sign-in?${new URLSearchParams({ redirect_url: to })}`, today)), "/dashboard", JSON.stringify(to));
   }
-  assert.equal((await gate(review, "POST")).search, "");
+  // Encoded once more, an address is only an odd page name here.
+  for (const to of ["/%2F%2Fother.test", "/%5Cother.test", "/dashboard/deals?next=//other.test"]) {
+    const url = new URL(localSignInDestination(new URL(`/sign-in?${new URLSearchParams({ redirect_url: to })}`, today)), "https://crm.test");
+    assert.equal(url.origin, "https://crm.test", to);
+  }
 });
 
 test("credential lookup and registration admit only the local auth broker", async () => {
