@@ -19,6 +19,7 @@ import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { GRAPH_PLACE, MICROSOFT, type MicrosoftApp } from "./lib/email/microsoft";
 import { isOwnMailbox, needsPerson, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
 import { emailReplyOf, receivedArgs } from "./lib/linkedin/inbound";
+import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { sealedV, type Sealed } from "./lib/sealed";
 
 const MINUTE_MS = 60_000;
@@ -38,12 +39,12 @@ const accessV = v.object({ token: sealedV, until: v.number(), clientId: v.string
 /** Who is linking a mailbox: a signed-in person, never an agent acting for them. */
 export const linker = internalQuery({
   args: {},
-  handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; name: string | null }> => {
+  handler: async (ctx): Promise<{ orgId: Id<"organizations">; userId: Id<"users">; name: string | null; /** Whether Canon will send them their own notices through it. */ reminders: boolean }> => {
     const user = await requireUser(ctx);
     if (await agentClientOf(ctx)) throw new ConvexError("Link a mailbox from your signed-in browser session.");
     if (!integrationEnabled("ownMailbox")) throw new ConvexError("Linking your own mailbox directly is for self-hosted installs.");
     if (!process.env.TOKEN_ENCRYPTION_KEY?.trim()) throw new ConvexError("TOKEN_ENCRYPTION_KEY is not set, so Canon will not store a mailbox's password or sign-in. See \"Keep the token encryption key\" in docs/self-hosting.md.");
-    return { orgId: user.orgId, userId: user._id, name: user.name?.trim() || null };
+    return { orgId: user.orgId, userId: user._id, name: user.name?.trim() || null, reminders: (await noticeRoute(ctx, user.orgId, user._id)).by === null };
   },
 });
 

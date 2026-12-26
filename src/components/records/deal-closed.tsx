@@ -6,7 +6,7 @@ import type { FunctionReturnType } from "convex/server";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { TASKS_CHANGED, type TaskSave } from "@/components/tasks/due-count";
 import { getErrorMessage } from "@/lib/utils";
 import type { ViewerSession } from "@/lib/viewer-session";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -16,11 +16,12 @@ import { announceRecordsSaved, dispatchSaveEvent, useDealStageSaved } from "./re
 
 const DealClosedDialog = dynamic(() => import("./deal-closed-dialog").then((m) => m.DealClosedDialog), { ssr: false });
 
-/** Tell the page what the step, or its undo, saved. */
-export function announceClosing(session: ViewerSession, saves: Save[]) {
-  if (!saves.length) return;
+/** Tell the page what the step, or its undo, saved. `planned`: it left a task for a day to come. */
+export function announceClosing(session: ViewerSession, saves: Save[], planned = false) {
+  const last = saves.at(-1);
+  if (!last) return;
   announceRecordsSaved(session, saves, ["deal", "task", "meeting"]);
-  dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: saves.at(-1) }));
+  dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: { ...last, planned } satisfies TaskSave }));
 }
 
 type Undone = FunctionReturnType<typeof api.dealClosing.undo>;

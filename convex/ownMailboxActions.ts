@@ -8,10 +8,11 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { bodyHtml } from "./lib/email/compose";
 import { askToken, graphWire } from "./lib/email/graphWire";
 import { mailHostsOf, readPlaces, sendMail, serverWire, testEmail, type InboxPlace, type Mailbox, type MailWire, type Outgoing, type SmtpPort } from "./lib/email/mailboxWire";
 import { MICROSOFT, renewalProblem, renewGrant, tokenUrl } from "./lib/email/microsoft";
-import { canonMessageId, hostOf, linkProblem, MailboxError, passwordAs, serversFor, type MailServers } from "./lib/email/ownMailbox";
+import { canonMessageId, hostOf, linkProblem, MailboxError, needsPerson, passwordAs, serversFor, type MailServers } from "./lib/email/ownMailbox";
 import type { LinkedMailbox as Linked } from "./ownMailbox";
 import type { Answered } from "./lib/email/transport";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
@@ -22,6 +23,9 @@ const NEW_MAIL_MAX = 25;
 /** How far back a folder is read when its place is lost, and never before the mailbox was linked. */
 const AFRESH_MS = 7 * 86_400_000;
 
+/** Under each notice: someone who linked their mailbox before Canon sent any this way learns of it here. */
+const NOTICE_FOOTER = (address: string) => `Canon sent this through the mailbox you linked, ${address}, and only to you. Turn reminders off in Canon: tasks in My work, imports on Home, agent approvals in Settings, website enquiries and modules under the bell. An email your workspace's automation sends is set in that automation.`;
+
 export type LinkResult = { ok: true } | { ok: false; field: "address" | "password" | "servers"; message: string };
 
 /**
@@ -31,7 +35,7 @@ export type LinkResult = { ok: true } | { ok: false; field: "address" | "passwor
 export const link = action({
   args: { address: v.string(), password: v.string(), imapHost: v.optional(v.string()), smtpHost: v.optional(v.string()) },
   handler: async (ctx, args): Promise<LinkResult> => {
-    const who: { orgId: Id<"organizations">; userId: Id<"users">; name: string | null } = await ctx.runQuery(internal.ownMailbox.linker, {});
+    const who: { orgId: Id<"organizations">; userId: Id<"users">; name: string | null; reminders: boolean } = await ctx.runQuery(internal.ownMailbox.linker, {});
     const startedAt = Date.now();
     const address = args.address.trim().toLowerCase();
     const wrong = linkProblem({ address, password: args.password });
@@ -55,7 +59,7 @@ export const link = action({
     let places: { inbox: InboxPlace; sent: InboxPlace | null };
     try {
       places = await readPlaces(box);
-      box.smtpPort = await sendTest(box);
+      box.smtpPort = await sendTest(box, who.reminders);
     } catch (cause) {
       if (!(cause instanceof MailboxError)) throw cause;
       if (cause.problem === "unconfirmed") return { ok: false, field: "address", message: `${box.smtpHost} didn't confirm Canon's test email. Try again in a minute.` };
@@ -71,8 +75,8 @@ export const link = action({
 });
 
 /** Send the person one email from their own mailbox, on whichever port their server and network allow. */
-async function sendTest(box: Mailbox): Promise<SmtpPort> {
-  const send = (smtpPort: SmtpPort) => sendMail({ ...box, smtpPort }, testEmail(box.address));
+async function sendTest(box: Mailbox, reminders: boolean): Promise<SmtpPort> {
+  const send = (smtpPort: SmtpPort) => sendMail({ ...box, smtpPort }, testEmail(box.address, reminders));
   try {
     await send(465);
     return 465;
@@ -179,6 +183,21 @@ export const send = internalAction({
     const { providerId, filed } = sent.value;
     if (!filed) await ctx.scheduler.runAfter(FILE_AFTER_MS, internal.ownMailboxActions.fileSent, { accountId, key, ...email }).catch(() => {});
     return { ok: true, value: { providerId } };
+  },
+});
+
+/** Email a person one of their own notices (outboundDispatch.ts) from their mailbox to itself: it takes no other address. */
+export const sendNotice = internalAction({
+  args: { accountId: v.string(), key: v.string(), subject: v.string(), text: v.string() },
+  handler: async (ctx, { accountId, key, subject, text }): Promise<Answered<{ providerId: string }>> => {
+    let linkedAt: number | undefined;
+    const sent = await on(ctx, accountId, async (box, read) => {
+      linkedAt = read.linkedAt;
+      return { providerId: await box.send({ messageId: canonMessageId(`notice-${key}`, box.address), to: { address: box.address }, subject, html: bodyHtml(`${text}\n\n${NOTICE_FOOTER(box.address)}`), notice: true }) };
+    });
+    // Nobody watches this send: the mailbox says that Canon was refused, as when reading it is.
+    if (!sent.ok && needsPerson(sent.problem) && linkedAt !== undefined) await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, problem: sent.problem, host: sent.host });
+    return sent;
   },
 });
 

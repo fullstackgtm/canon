@@ -191,6 +191,12 @@ Separate several with commas. The server needs a certificate that Canon trusts.
 For your own certificate authority, mount its file into the container and set
 `NODE_EXTRA_CA_CERTS` to that path.
 
+Canon also emails you your own reminders through the mailbox you linked, to its
+own address: tasks due that day, imports to review, agent calls to approve and module notices.
+Turn off the ones you don't want where Canon shows them, such as **My work**. A
+teammate who links no mailbox gets none, and their screens say so. To email
+everyone from one address instead, set the [Postmark keys](#configure-docker-compose).
+
 When you set the Unipile keys, new links go through Unipile. Mailboxes linked
 directly keep working. [What Canon reads, stores and sends](what-canon-runs.md#a-mailbox-you-link)
 lists the details and limits.

@@ -70,7 +70,7 @@ export function DailyImports() {
             <Link className="view-action shrink-0" href={item.href}>{item.action}</Link>
           </div>
         ))}
-        {choice && <EmailSwitch choice={choice} className="px-4 py-3" label="Email me when an import waits for me" />}
+        {choice && <EmailSwitch choice={choice} about="when an import waits" className="px-4 py-3" label="Email me when an import waits for me" />}
       </div>
     </section>
   );

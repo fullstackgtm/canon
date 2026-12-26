@@ -33,6 +33,7 @@ import { OnboardingChecklist } from "@/components/shell/onboarding-checklist";
 import { NotificationsBell } from "@/components/shell/notifications-bell";
 import { DevOrgSwitcher, OrgSwitcher } from "@/components/shell/org-switcher";
 import { useDueTaskCount } from "@/components/tasks/due-count";
+import { ReminderHint } from "@/components/tasks/reminder-hint";
 import { BringCallProvider } from "@/components/crm/bring-call";
 import { DealClosed } from "@/components/records/deal-closed";
 import { RecordInspection } from "@/components/records/record-inspection";
@@ -380,6 +381,7 @@ function Shell({ children }: { children: React.ReactNode }) {
           {viewerMode === "clerk" && !gate.locked && <ResearchInvitation />}
           <FirstSyncBanner />
           {pathname !== "/dashboard/home" && <OvernightBanner />}
+          <ReminderHint />
           {children}
         </main>
 

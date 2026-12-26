@@ -11,7 +11,7 @@ import type { ListRow } from "../../../convex/lib/objects/listSpec";
 import { announceDealStage, announceRecordsSaved, dispatchSaveEvent, RecordLink } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { TASKS_CHANGED, type TaskSave } from "@/components/tasks/due-count";
 import { useTaskWrite } from "@/components/tasks/use-task-write";
 import { SelectField } from "@/components/ui/select";
 import { dayOf } from "@/lib/day-words";
@@ -123,10 +123,10 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
   const task = mine.objects.task;
   const may = (field: string) => !mine.preview && task?.fields[field] === undefined;
   const failed = (cause: unknown): undefined => { setBusy(false); void viewerToast(session).error(getErrorMessage(cause)); };
-  const saved = (r: { shard: number; seq: number }) => {
+  const saved = (r: { shard: number; seq: number }, planned: boolean) => {
     const save = { shard: r.shard, seq: r.seq };
     announceRecordsSaved(session, [save], ["task"]);
-    dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
+    dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: { ...save, planned } satisfies TaskSave }));
   };
 
   /** Finish a follow-up, or move it to another day. */
@@ -136,7 +136,7 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
       setBusy(false);
       if (r.status === "invalid") return void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       if (r.status !== "applied" && r.status !== "proposed" && r.status !== "unchanged") return void viewerToast(session).error("That follow-up changed elsewhere. Open it to change it.");
-      if (r.status !== "unchanged") saved(r);
+      if (r.status !== "unchanged") saved(r, Boolean(values.dueDate));
       void viewerToast(session).success(r.status === "proposed" ? "Follow-up change proposed for review" : said);
       settle(row.id);
       then?.();
@@ -150,7 +150,7 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
       setBusy(false);
       if (r.status === "invalid") return void viewerToast(session).error(r.errors.map((e) => e.message).join("; "));
       if (r.status !== "applied" && r.status !== "proposed") return void viewerToast(session).error("That didn’t save. Try again.");
-      saved(r);
+      saved(r, true);
       void viewerToast(session).success(r.status === "proposed" ? "Follow-up proposed for review" : `Call again ${dayOf(again)}. It is on Home that day.`);
       onDone();
     }, failed);

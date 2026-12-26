@@ -3343,7 +3343,7 @@ a line naming the row.
 
 **The send gate** (`convex/lib/outbound/gate.ts`) runs when a row queues and again when the dispatcher claims it. It is
 an ordered list of checks, and the first with a verdict decides: the channel is declared, and on for the module; the
-template rendered; workspace email is a notice to a member; the channel can deliver here (workspace email needs Postmark on a deployment); the Slack name is
+template rendered; workspace email is a notice to a member; the channel can deliver here (workspace email needs Postmark on a deployment, or on a self-hosted install the member's own linked mailbox, for notices to that member); the Slack name is
 mapped, or an endpoint takes the event; a person approved it, when it asks; and the rate limits: one post a second to a
 Slack channel, 10 a second to a webhook endpoint, 500 sends a day from a module. Member recipients must still have
 an active workspace membership and an email address. Canonical suppression is checked before provider readiness; a match keeps the row `suppressed`. Notification email rechecks the member's current delivery choice.
@@ -3449,7 +3449,7 @@ digest passes the gate separately and reserves its rate allowance before the nex
   once, when the endpoint is added. HTTPS only, and a name that resolves to a private address is refused on a
   deployment. A failure is tried 5 times, after 30 s, 2 min, 10 min and 30 min.
 - **Email** comes from Canon's transactional sender, Postmark (`POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM_ADDRESS`), as
-  a notice. Without both, email is refused, not sent. Postmark refusals with HTTP 429 or 5xx are tried 5 times. A
+  a notice. Without both, email is refused, not sent, except a member's own notices on a self-hosted install, which go through [their own mailbox](selfhost-integrations.md#link-your-own-mailbox). Postmark refusals with HTTP 429 or 5xx are tried 5 times. A
   transport error, an unreadable response body, or an unconfirmed success response is `unknown` and is never retried. Canon's own features send workspace email the same way, outside any module, with
   `internal.outbound.sendWorkspaceEmail` (`{ orgId, to: { member } | { address }, subject, body, cause }`), or
   `queueWorkspaceEmail` in their own mutation.
@@ -4796,7 +4796,7 @@ survives sign-in and marks the enquiry on Home. The gate asks again at each send
 answered or set aside meanwhile is dropped, and a member's emails are two minutes
 apart, fifteen after three in a day and two hours after eight. What arrives in between joins the email
 that waits. Its choice, `core:enquiries`, is under Email me in the bell, and on Home for
-whoever came by the email. Without a way to send email nothing is queued.
+whoever came by the email. Nothing is queued for a member Canon has no way to email.
 
 All public entry points return the unknown-form 404 while `INBOUND_FORMS` is
 not `on`, except on the explicit local demo bypass. The page and the submit

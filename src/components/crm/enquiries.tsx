@@ -71,7 +71,7 @@ export function AskedEnquiry({ id, enquiries }: { id: string; enquiries: Enquiri
 export function EnquiryEmailSwitch() {
   const available = useOutboundAvailable();
   const choice = useOptionalQuery(api.enquiryEmail.emailChoice, available ? {} : "skip");
-  return choice ? <EmailSwitch choice={choice} className="mt-2" label="Email me when someone fills in the website form" often="" /> : null;
+  return choice ? <EmailSwitch choice={choice} about="when someone fills in the website form" className="mt-2" label="Email me when someone fills in the website form" often="" /> : null;
 }
 
 /** `dealId`: the deal whose page this is, which a row need not link to again. */

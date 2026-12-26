@@ -5,6 +5,7 @@ import { useQuery } from "convex/react";
 import { Loader2, LogIn } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { CopyButton } from "@/components/shell/copy-button";
+import { useNoticeEmail } from "@/components/shell/email-switch";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ export function LinkMicrosoft({ address, ...place }: Place & { /** The mailbox t
   const setup = useQuery(api.microsoftMailbox.setup);
   const { busy, signIn } = useMicrosoftSignIn(place);
   const [editing, setEditing] = useState(false);
+  const reminders = useNoticeEmail()?.through === null;
   if (!setup) return null;
   const { app } = setup;
   return (
@@ -52,7 +54,7 @@ export function LinkMicrosoft({ address, ...place }: Place & { /** The mailbox t
             {busy ? <Loader2 className="animate-spin" /> : <LogIn />} {address ? `Sign in to ${address} again` : "Sign in with Microsoft"}
           </Button>
           <p className="text-xs text-muted-foreground">
-            You sign in at Microsoft, so Canon never sees your password. It sends you one test email before it links the mailbox, reads new mail in your inbox to tell you who answered, and forgets its access when you unlink.
+            You sign in at Microsoft, so Canon never sees your password. It sends you one test email before it links the mailbox, reads new mail in your inbox to tell you who answered, {reminders && <>sends you your own reminders from it, such as tasks due that day, which you can turn off in My work, </>}and forgets its access when you unlink.
           </p>
           <Trouble />
           {app && !editing && <button type="button" className="text-sm underline underline-offset-2" onClick={() => setEditing(true)}>Change this install&apos;s Microsoft app</button>}

@@ -691,8 +691,8 @@ An install at localhost keeps them closed, since nobody else can open it.
 
 In Canon, choose **Get enquiries from your website** on Home, publish a form and
 put its link on your site. The form's page says what is missing if the link can't
-work yet. If Canon can [send email](selfhost-integrations.md), whoever should answer gets one within a
-minute or two. Each member can turn that off under **Email me** in the bell, or on
+work yet. Whoever should answer gets an email within a minute or two, if Canon can
+[email them](#reminders-by-email). Each member can turn that off under **Email me** in the bell, or on
 Home after opening such an email.
 
 ### Behind a reverse proxy of your own
@@ -717,6 +717,14 @@ that header itself and people must not be able to reach Canon around it.
 
 Without a proxy there is no such header. Don't set one that nothing overwrites:
 a script could send a new address each time and get past the limit.
+
+## Reminders by email
+
+Canon emails people about tasks due that day, imports to review, agent calls to
+approve and enquiries from your website. You don't need a mail service for this: each person who
+[links their own mailbox](selfhost-integrations.md#link-your-own-mailbox) gets
+their own reminders through it, and Canon never sends one from a teammate's. A
+teammate who linked none gets reminders by email only when you set the Postmark keys. A Deal Room's access codes also need Postmark.
 
 ## Automated outbound email
 

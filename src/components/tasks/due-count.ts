@@ -12,6 +12,8 @@ import { useObjectList, type Save } from "@/components/records/use-object-list";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 
 export const TASKS_CHANGED = "canon:tasks-changed";
+/** `planned`: the save gave a task a day. */
+export type TaskSave = Save & { planned: boolean };
 
 /** Read a list again when a task is saved elsewhere on the page. */
 export function useTasksChanged(load: (saves: Save[]) => unknown): void {

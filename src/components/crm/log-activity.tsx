@@ -16,7 +16,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { btn } from "@/components/records/record-parts";
 import { announceRecordsSaved, dispatchSaveEvent, useRecordDraft } from "@/components/records/record-context";
 import { useCommands } from "@/components/shell/command-palette";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { TASKS_CHANGED, type TaskSave } from "@/components/tasks/due-count";
 import { SelectField } from "@/components/ui/select";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { BringCall } from "./bring-call";
@@ -199,7 +199,7 @@ export function LogActivity({ targets, contacts = [], onLogged, onBusy, label = 
             setNext({ draftKey: `${prefix}:${r.streamId}`, outcome: call.draft.outcome || null, targets: about, ...(values.outcome === "connected" ? { callId: r.streamId } : {}), ...(values.outcome === "connected" && values.notes ? { noted: { callId: r.streamId, day: "callAt" in values ? call.draft.when.slice(0, 10) : localDay() } } : {}), about: { person: person && { id: person.id, name: person.name }, company, deal: deal ? { id: deal } : null } });
           }
           announceRecordsSaved(session, [save]);
-          if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: save }));
+          if (kind === "task") dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: { ...save, planned: Boolean(values.dueDate) } satisfies TaskSave }));
         }
         onLogged?.({ kind, values });
       } else if (r.status === "invalid") {

@@ -11,6 +11,7 @@ import type { EmailSender, OutboundChannel, OutboundDecl, OutboxState, Rendered,
 import { suppressionFor } from "../suppressions/store";
 import { roleIn } from "../../permissions";
 import { providerReady } from "./adapters";
+import { noticeRoute } from "./noticeRoute";
 import { judge, type Draft, type GateReads } from "./gate";
 import { isMailboxRow } from "./mailboxBinding";
 
@@ -50,7 +51,8 @@ export function gateReads(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations"
     suppression: async (draft) => {
       if (draft.channel !== "email") return null;
       const member = draft.member ? ctx.db.normalizeId("users", draft.member) : null;
-      const email = member ? (await ctx.db.get(member))?.email : draft.target.startsWith("address:") ? draft.target.slice(8) : undefined;
+      const route = member && await noticeRoute(ctx, orgId, member);
+      const email = member ? (route && route.by === "mailbox" ? route.account.address : (await ctx.db.get(member))?.email) : draft.target.startsWith("address:") ? draft.target.slice(8) : undefined;
       const purpose = draft.kind === "notice" ? "system_notice" : draft.kind === "personal" ? "manual_action" : "automated_outreach";
       return (await suppressionFor(ctx, orgId, { email }, purpose)).email.text;
     },
@@ -76,7 +78,11 @@ export function gateReads(ctx: QueryCtx | MutationCtx, orgId: Id<"organizations"
         : await ctx.db.query("outboundMessages").withIndex("by_orgId_and_module_and_claimedAt", (q) => q.eq("orgId", orgId).eq("module", by.module).gte("claimedAt", since)).order("desc").take(max);
       return rows.flatMap((r) => (r.claimedAt === undefined ? [] : [r.claimedAt]));
     },
-    providerReady,
+    carrier: async (draft) => {
+      const member = draft.channel === "email" && draft.member ? ctx.db.normalizeId("users", draft.member) : null;
+      if (member) return (await noticeRoute(ctx, orgId, member)).by;
+      return providerReady(draft.channel) ? "canon" : null;
+    },
   };
 }
 

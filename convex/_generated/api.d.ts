@@ -590,6 +590,7 @@ import type * as lib_outbound_mailboxTypes from "../lib/outbound/mailboxTypes.js
 import type * as lib_outbound_mailboxVisibility from "../lib/outbound/mailboxVisibility.js";
 import type * as lib_outbound_manifestPreparation from "../lib/outbound/manifestPreparation.js";
 import type * as lib_outbound_moduleMailbox from "../lib/outbound/moduleMailbox.js";
+import type * as lib_outbound_noticeRoute from "../lib/outbound/noticeRoute.js";
 import type * as lib_outbound_ownerEmailPreparation from "../lib/outbound/ownerEmailPreparation.js";
 import type * as lib_outbound_push from "../lib/outbound/push.js";
 import type * as lib_outbound_queue from "../lib/outbound/queue.js";
@@ -1526,6 +1527,7 @@ declare const fullApi: ApiFromModules<{
   "lib/outbound/mailboxVisibility": typeof lib_outbound_mailboxVisibility;
   "lib/outbound/manifestPreparation": typeof lib_outbound_manifestPreparation;
   "lib/outbound/moduleMailbox": typeof lib_outbound_moduleMailbox;
+  "lib/outbound/noticeRoute": typeof lib_outbound_noticeRoute;
   "lib/outbound/ownerEmailPreparation": typeof lib_outbound_ownerEmailPreparation;
   "lib/outbound/push": typeof lib_outbound_push;
   "lib/outbound/queue": typeof lib_outbound_queue;

@@ -45,8 +45,8 @@ export type GateReads = {
   mapped(channel: "slack" | "webhook", target: string): Promise<boolean>;
   /** When the most recent sends (at most `max`) to a target or from a module since `since` were claimed. */
   claimedSince(by: { target: string } | { module: string }, since: number, max: number): Promise<number[]>;
-  /** Whether the channel can deliver on this deployment: a sink always can; email needs Postmark's key. */
-  providerReady(channel: OutboundChannel): boolean;
+  /** What can deliver it here: Canon's own sender, the recipient's own mailbox for their notices, or nothing. A sink always can. */
+  carrier(draft: Draft): Promise<"canon" | "mailbox" | null>;
 };
 
 type Check = { name: string; check: (d: Draft, r: GateReads, now: number) => Verdict | null | Promise<Verdict | null> };
@@ -60,6 +60,9 @@ export const LIMITS: ReadonlyArray<{ channel?: OutboundChannel; by: "target" | "
   { channel: "webhook", by: "target", max: 10, windowMs: 1000, what: "10 posts a second to a webhook endpoint" },
   { by: "module", max: 500, windowMs: DAY, what: "500 sends a day from one module" },
 ];
+
+/** Notices a day through a person's own mailbox: its provider limits what it sends, and buyers come first. */
+export const OWN_MAILBOX_NOTICES = 100;
 
 const refused = (reason: string): Verdict => ({ state: "refused", reason });
 
@@ -108,7 +111,13 @@ export const GATE: readonly Check[] = [
   },
   {
     name: "provider",
-    check: (d, r) => (r.providerReady(d.channel) ? null : refused(`${CHANNEL_WORDS[d.channel]} isn't set up on this deployment.`)),
+    check: async (d, r, now) => {
+      const carrier = await r.carrier(d);
+      if (carrier === "canon") return null;
+      if (carrier === null) return refused(`${CHANNEL_WORDS[d.channel]} isn't set up on this deployment${d.member ? ", and the recipient has no working mailbox of their own linked" : ""}.`);
+      return (await r.claimedSince({ target: d.target }, now - DAY, OWN_MAILBOX_NOTICES)).length < OWN_MAILBOX_NOTICES ? null
+        : refused(`Canon sends at most ${OWN_MAILBOX_NOTICES} notices a day through a person's own mailbox.`);
+    },
   },
   {
     name: "mapped",

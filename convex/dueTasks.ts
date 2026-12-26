@@ -12,7 +12,7 @@ import { getCurrentUser } from "./lib";
 import { TASK_SOURCE } from "./lib/approvalNotice";
 import { dueOf, dueSentence, MORNING, tasksDueToday } from "./lib/dueTasks";
 import { writeNotice } from "./lib/notifications";
-import { providerReady } from "./lib/outbound/adapters";
+import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { localTime, zoneOf } from "./lib/timeZone";
 import { noticeMode } from "./lib/outbound/queue";
 import { queueMorningEmail } from "./overnightEmail";
@@ -111,7 +111,7 @@ export const emailChoice = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !providerReady("email")) return null;
+    if (!user || (await noticeRoute(ctx, user.orgId, user._id)).by === null) return null;
     return { moduleId: TASK_SOURCE, on: await noticeMode(ctx, user.orgId, user._id, TASK_SOURCE) !== "off" };
   },
 });

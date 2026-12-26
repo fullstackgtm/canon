@@ -14,6 +14,8 @@ import { webhookUrlProblem } from "./lib/agents/slack";
 import { enabledModules } from "./lib/modules/packages";
 import { moduleScope } from "./lib/modules/scope";
 import { deliveryMode, providerReady } from "./lib/outbound/adapters";
+import { noticeRoute } from "./lib/outbound/noticeRoute";
+import { integrationEnabled } from "./lib/integrationsAvailable";
 import { APPROVAL_SOURCE, IMPORT_SOURCE } from "./lib/approvalNotice";
 import { planEmail } from "./approvalNotices";
 import { importsDaily, mayReview } from "./lib/overnight";
@@ -161,7 +163,7 @@ export const settings = query({
     const w = await viewerOf(ctx, user);
     const { names, endpoints } = await labels(ctx, user.orgId);
     return {
-      local: deliveryMode() === "sink", emailReady: providerReady("email"), modules,
+      local: deliveryMode() === "sink", emailReady: providerReady("email"), ownMailboxes: integrationEnabled("ownMailbox"), modules,
       slack: (await targets("slack")).map((t) => ({ id: t._id, name: t.name, hint: t.hint })),
       webhooks: (await targets("webhook")).map((t) => ({ id: t._id, name: t.name, events: t.events ?? [], hint: t.hint })),
       rows: (await visibleMailboxRows(ctx, rows.filter((r) => !args.state || r.state === args.state)))
@@ -222,6 +224,23 @@ export const removeTarget = mutation({
     const user = await requireManager(ctx);
     const t = await ctx.db.get(args.id);
     if (t && t.orgId === user.orgId) await ctx.db.delete(t._id);
+  },
+});
+
+/**
+ * How the caller's own notices reach them by email: `through` the mailbox they linked, or why they don't. `link` or
+ * `relink`: what they can do about it; `ask`: only whoever runs the install can. Null: nothing to say, which is always so
+ * on the hosted app.
+ */
+export const noticeEmail = query({
+  args: {},
+  handler: async (ctx): Promise<{ through: string } | { through: null; fix: "link" | "relink" | "ask"; address: string | null } | null> => {
+    const user = await getCurrentUser(ctx);
+    if (!user || !integrationEnabled("ownMailbox")) return null;
+    const route = await noticeRoute(ctx, user.orgId, user._id);
+    if (route.by === "canon") return null;
+    if (route.by === "mailbox") return { through: route.account.address };
+    return { through: null, fix: route.stopped ? "relink" : route.may ? "link" : "ask", address: route.stopped };
   },
 });
 

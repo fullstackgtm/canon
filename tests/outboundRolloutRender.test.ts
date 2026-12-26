@@ -58,6 +58,7 @@ function render(available: boolean, mailboxGrants = false, role = "admin", email
     "@/lib/toast": { toast: {} },
     "@/components/shell/viewer-session": viewer,
     "./viewer-session": viewer,
+    "./email-switch": { NoEmailYet: () => null, useNoticeEmail: () => null },
     "./viewer-snapshot": { useViewerSnapshot: () => ({ mine: { role, preview: null, orgId: "org", scope: role } }) },
     "@/lib/viewer-toast": { viewerToast: () => ({}) },
     "@/components/dashboard": { ViewFrame: childrenOnly, LoadingRows: () => "Loading" },

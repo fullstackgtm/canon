@@ -11,6 +11,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import type { FunctionReturnType } from "convex/server";
 import { recordHref } from "@/components/records/record-target";
 import { safeInternalPath } from "@/lib/safeUrl";
+import { NoEmailYet, useNoticeEmail } from "./email-switch";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -106,8 +107,10 @@ function EmailChoices() {
   const enquiries = useOptionalQuery(api.enquiryEmail.emailChoice, available ? {} : "skip");
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
+  const blocked = useNoticeEmail()?.through === null;
   const all = [...(enquiries ? [{ moduleId: enquiries.moduleId, title: "Website enquiries", mode: enquiries.on ? "instant" as const : "off" as const, own: true }] : []), ...(choices ?? []).map((c) => ({ ...c, own: false }))];
   if (!all.length) return null;
+  if (blocked) return <NoEmailYet about="these notices" className="border-t border-border px-3 py-2" />;
   return (
     <div className="space-y-1 border-t border-border px-3 py-2">
       <p className="text-xs font-medium">Email me</p>

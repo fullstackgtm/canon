@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { graphWire } from "../convex/lib/email/graphWire.ts";
+import { parseMime } from "../convex/lib/emailLog/mime.ts";
 import { GRAPH_PLACE } from "../convex/lib/email/microsoft.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { microsoftStandIn } from "./microsoftStandIn.ts";
@@ -156,6 +157,32 @@ test("a send Microsoft never confirmed is made once, and found in Sent by its ow
   microsoft.sending = 403;
   assert.equal((await call("ownMailboxActions.send", { key: other.sendId, ...email({ subject: "Again" }) })).problem, "blocked");
   assert.equal(microsoft.mails.filter((m) => m.folder === "drafts").length, 0);
+});
+
+test("a person's own notice goes through Microsoft to themselves, linking says so, and Canon doesn't read it back", async (t) => {
+  const before = process.env.CONVEX_SITE_URL;
+  process.env.CONVEX_SITE_URL = SITE;
+  t.after(() => { if (before === undefined) delete process.env.CONVEX_SITE_URL; else process.env.CONVEX_SITE_URL = before; });
+  const { microsoft, call, setUp, link, account } = install();
+  await setUp();
+  await call("microsoftMailboxActions.finishLink", await link());
+  const mimes = () => microsoft.mails.map((m) => parseMime(Buffer.from(m.mime, "latin1"), {}));
+  assert.match(mimes()[0].text, /your own reminders/);
+  // Exchange may give it another Message-ID on its way.
+  microsoft.renames = true;
+  assert.equal((await call("ownMailboxActions.sendNotice", { accountId: account().unipileAccountId, key: "k", subject: "1 task is due today", text: "Finish it." })).ok, true);
+  const notice = microsoft.mails[1];
+  assert.deepEqual(mimes()[1].to.map((a) => a.email), ["riley@acme.example"]);
+  microsoft.file("inbox", notice.mime, notice.messageId);
+  microsoft.deliver("jane@atlas.example", "Yes", "Hello");
+  const { inbox, sent } = (await call("ownMailboxActions.fresh", { accountId: account().unipileAccountId })).value;
+  const subjects = (read: any): string[] => [...read.mails].flatMap((m) => m.mail ? [m.mail.subject] : []);
+  assert.deepEqual(subjects(inbox), ["Yes"]);
+  assert.ok(!subjects(sent).includes("1 task is due today"));
+
+  microsoft.sending = 403;
+  assert.equal((await call("ownMailboxActions.sendNotice", { accountId: account().unipileAccountId, key: "k2", subject: "Another", text: "Finish it." })).problem, "blocked");
+  assert.equal(account().status, "credentials");
 });
 
 test("a folder is read to its end without losing an email, however many share a second and wherever a read stops", async () => {

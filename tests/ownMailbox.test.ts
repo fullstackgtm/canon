@@ -2,20 +2,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readPlaces, type Mailbox } from "../convex/lib/email/mailboxWire.ts";
-import { MailboxError, problemOf, rawMailOf } from "../convex/lib/email/ownMailbox.ts";
+import { isCanonNotice, MailboxError, problemOf, rawMailOf } from "../convex/lib/email/ownMailbox.ts";
 import { intakeMailOf } from "../convex/lib/conversations/email.ts";
 import { readReceived } from "../convex/lib/email/replies.ts";
 import { parseMime } from "../convex/lib/emailLog/mime.ts";
 import { emailReplyOf } from "../convex/lib/linkedin/inbound.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const { "emailAccounts.ts": accounts, "emailActions.ts": actions, "ownMailbox.ts": own } = loadConvex(["emailAccounts.ts", "emailActions.ts", "ownMailbox.ts"], {
+const { "emailAccounts.ts": accounts, "emailActions.ts": actions, "ownMailbox.ts": own, "outbound.ts": outbound, "outboundDispatch.ts": outbox } = loadConvex(["emailAccounts.ts", "emailActions.ts", "ownMailbox.ts", "outbound.ts", "outboundDispatch.ts"], {
   "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }),
 });
+// The mail server refuses the password for sending.
+const { "ownMailboxActions.ts": mail, "lib/email/ownMailbox.ts": words } = loadConvex(["ownMailboxActions.ts", "lib/email/ownMailbox.ts"], {
+  "lib/email/mailboxWire.ts": (real) => ({ ...real, serverWire: () => ({ send: async () => { throw new (words.MailboxError as unknown as typeof MailboxError)("auth", "smtp.acme.example"); } }) }),
+  "lib/tokenHelpers.ts": (real) => ({ ...real, decryptFromStorage: async () => "app-password" }),
+}, { process: { env: { TOKEN_ENCRYPTION_KEY: "key" } } });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 function install() {
-  const user = { _id: "users:riley", orgId: "organizations:o", email: "riley@acme.example", isActive: true };
+  const user = { _id: "users:riley", orgId: "organizations:o", email: "riley@acme.example", role: "admin", isActive: true };
   const db = memoryDb({ users: [user] });
   const scheduled: string[] = [];
   const ctx = { db, user, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async (_ms: number, fn: unknown) => void scheduled.push(String(fn)) } };
@@ -145,4 +150,61 @@ test("an email is known before an answer to it is read, however much mail there 
   let reading = "";
   while (next) { const args: Record<string, unknown> = next; next = null; await actions.catchUp.handler(ctx, args); }
   assert.deepEqual(order, ["sent", "answer", "sent", "gapDone"]);
+});
+
+test("without a mail service a person's notices go through their own mailbox to itself, never a teammate's, once, and Canon doesn't read them back", async (t) => {
+  const env = { APP_ENVIRONMENT: "selfhost", CONVEX_SITE_URL: "https://canon.acme.example", POSTMARK_SERVER_TOKEN: "", POSTMARK_FROM_ADDRESS: "", FSGTM_ENABLE_DEMO_DATA: "", CANONCRM_LOCAL_STACK: "" };
+  const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  t.after(() => { for (const [k, value] of Object.entries(before)) if (value === undefined) delete process.env[k]; else process.env[k] = value; });
+
+  const { ctx, db, link } = install();
+  await db.insert("users", { _id: "users:lee", orgId: "organizations:o", email: "lee@acme.example", role: "rep", isActive: true });
+  const queue = (member: string, cause: string) => outbound.sendWorkspaceEmail.handler(ctx, { orgId: "organizations:o", to: { member }, subject: "1 task is due today", body: "Finish it.", cause });
+  const sent: Array<Record<string, unknown>> = [];
+  let answer: unknown = { ok: true, value: { providerId: "canon-notice" } };
+  const act = {
+    runAction: async (_ref: unknown, args: Record<string, unknown>) => { sent.push(args); return answer; }, scheduler: ctx.scheduler,
+    runMutation: async (ref: unknown, args: unknown) => outbox[String(ref).split(".").at(-1)!].handler(ctx, args),
+  };
+  const state = async (id: string) => (await db.get(id))?.state;
+  const refused = async (sent: Promise<{ id: string }>) => { const row = await db.get((await sent).id); return row?.state === "refused" && /no working mailbox/.test(String(row.reason)); };
+
+  assert.ok(await refused(queue("users:riley", "before")));
+  await link();
+  const [account] = db.rows("emailAccounts");
+  // Riley's mailbox works, and Lee has none: Lee's notice goes nowhere.
+  assert.ok(await refused(queue("users:lee", "today")));
+  const mine = await queue("users:riley", "today");
+  await outbox.dispatch.handler(act, {});
+  await outbox.dispatch.handler(act, {});
+  assert.deepEqual(sent.map((s) => [s.accountId, s.key, "to" in s]), [[account.unipileAccountId, mine.id, false]]);
+  assert.equal(await state(mine.id), "sent");
+  assert.deepEqual(db.rows("emailSends"), [], "no outreach, and nothing against the mailbox's daily cap");
+
+  answer = { ok: false, problem: "unconfirmed", host: "smtp.acme.example" };
+  const lost = await queue("users:riley", "lost");
+  await outbox.dispatch.handler(act, {});
+  assert.equal(await state(lost.id), "unknown", "it may have gone, so it isn't sent again");
+  await db.patch(account._id, { status: "credentials" });
+  assert.ok(await refused(queue("users:riley", "stopped")));
+
+  await db.patch(account._id, { status: "ok" });
+  Object.assign(process.env, { POSTMARK_SERVER_TOKEN: "token", POSTMARK_FROM_ADDRESS: "canon@acme.example" });
+  await queue("users:riley", "service");
+  const [job] = await outbox.claim.handler(ctx, {});
+  assert.deepEqual([job.channel, job.to], ["email", "riley@acme.example"], "a mail service is used as before");
+
+  const read = (from: string) => isCanonNotice(parseMime(`From: ${from}\r\nTo: riley@acme.example\r\nX-Canon-Notice: 1\r\nSubject: Hi\r\n\r\nHello\r\n`), "Riley@acme.example");
+  assert.deepEqual([read("Riley <riley@acme.example>"), read("sam@atlas.example")], [true, false], "a buyer can't hide an email with the header");
+});
+
+test("a password refused only for sending a notice still asks its owner to link the mailbox again", async () => {
+  const { ctx, db, link } = install();
+  await link();
+  const [account] = db.rows("emailAccounts");
+  const run = async (ref: unknown, args: unknown) => own[String(ref).split(".").at(-1)!].handler(ctx, args);
+  const sent = await mail.sendNotice.handler({ runQuery: run, runMutation: run }, { accountId: account.unipileAccountId, key: "k", subject: "1 task is due today", text: "Finish it." });
+  assert.equal(sent.problem, "auth");
+  assert.equal((await db.get(account._id))?.status, "credentials");
 });
