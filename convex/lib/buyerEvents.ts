@@ -10,7 +10,8 @@ import type { MutationCtx } from "../_generated/server";
 import { BUYER_EVENTS, buyers, type BuyerEventKind } from "./connectors/buyers.ts";
 import { canonLink, feedIsRead, putFeedItem } from "./connectors/feeds";
 import { contactNames, currentContact } from "../dealCommittee";
-import { loggedAutoReply } from "./email/replies";
+import { loggedAway } from "./email/silence";
+import type { DayOrder } from "./region";
 import type { PlannedObservation } from "./signals/observations";
 
 type Org = Id<"organizations">;
@@ -40,8 +41,9 @@ export async function writeBuyerEvents(ctx: MutationCtx, orgId: Org, person: str
 /**
  * What a line of a person's log says they did, or a member did to them. An email that landed in a linked mailbox is not
  * read from here: only the code that received it knows an out-of-office from an answer (emailAccounts.ts logReceived).
+ * `order`: how the workspace writes 11/01 (lib/region.ts dayOrder).
  */
-export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservation): BuyerEvent | null {
+export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservation, order: DayOrder | null): BuyerEvent | null {
   const at = occurredAt ?? observedAt;
   const said = (kind: BuyerEventKind, more: Partial<BuyerEvent> = {}): BuyerEvent => ({ kind, ref: body.key, at, ...more });
   if (body.type === "hot_lead") return body.provider === "explee" ? said("reply") : null;
@@ -53,7 +55,7 @@ export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservatio
     case "message": return e.direction === "out" && e.addressed ? said("sent", { member: e.userId }) : null;
     case "logged": {
       if (e.direction === "outbound") return e.userId ? said("sent", { member: e.userId }) : null;
-      const auto = loggedAutoReply(e.subject, e.body, at);
+      const auto = loggedAway(body, at, order);
       return auto ? said("auto_reply", auto) : said("reply");
     }
     case "received": return null;

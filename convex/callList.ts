@@ -167,8 +167,7 @@ export const forHome = action({
     async function dealtWith(): Promise<{ at: Map<string, number>; through: ProjectedThrough[] }> {
       const since = now - HANDLED_MS;
       const links = ["contactId", "dealId", "accountId"] as const;
-      const taskHidden = hiddenFields(caller.access, "task");
-      const page = may(caller.access, "task", "read") && ![...links, "ownerId", "status", "updatedAt"].some((f) => taskHidden.includes(f)) ? await asListError(() => client.listObjects(orgId, "task", {
+      const page = may(caller.access, "task", "read") && ![...links, "ownerId", "status", "updatedAt"].some((f) => taskHidden.has(f)) ? await asListError(() => client.listObjects(orgId, "task", {
         fields: [...links], skipCount: true, limit: DEALT_READ, sort: { field: "updatedAt", dir: "desc" },
         filter: [{ field: "ownerId", op: "eq", value: memberId }, { field: "status", op: "eq", value: "completed" }, { field: "updatedAt", op: "gte", value: since }],
       })) : null;
@@ -185,18 +184,35 @@ export const forHome = action({
       }
       return { at, through: page ? [page.projectedThrough] : [] };
     }
-    const [dealt, deals] = await Promise.all([dealtWith(), !seesDeals ? null : asListError(() => theirsFirst((filter) => client.listObjects(orgId, "deal", {
-      filter: [{ field: "isClosed", op: "eq", value: false }, ...filter], limit: LIST_LIMIT_MAX,
-      // The largest first, so what one read leaves out is the smallest.
-      ...(hidden.has("amount") ? {} : { sort: { field: "amount", dir: "desc" as const } }),
-    }), memberId, hidden.has("ownerId")))]);
+    const taskHidden = new Set(hiddenFields(caller.access, "task"));
+    /** The open tasks about these records. */
+    async function tasksOn(link: "contactId" | "dealId", ids: string[]) {
+      if (!ids.length || !may(caller.access, "task", "read") || [link, "status", "dueDate"].some((f) => taskHidden.has(f))) return [];
+      // One long overdue, as a CRM holds by the hundred, is no reason to call today, and would crowd out the rest.
+      return asListError(() => Promise.all(([{ op: "gte", value: overdueFrom(Date.parse(today)) }, { op: "empty" }] as const).map((due) => client.listObjects(orgId, "task", {
+        filter: [{ field: link, op: "in", value: ids }, { field: "status", op: "neq", value: "completed" }, { field: "dueDate", ...due }],
+        sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX,
+      }))));
+    }
+    async function openDeals() {
+      const found = await asListError(() => theirsFirst((filter) => client.listObjects(orgId, "deal", {
+        filter: [{ field: "isClosed", op: "eq", value: false }, ...filter], limit: LIST_LIMIT_MAX,
+        // The largest first, so what one read leaves out is the smallest.
+        ...(hidden.has("amount") ? {} : { sort: { field: "amount", dir: "desc" as const } }),
+      }), memberId, hidden.has("ownerId")));
+      // Few enough to read them all in full: their people are read with their tasks, not after them.
+      const all = found.rows.length <= READ_AT_ONCE ? found.rows : [];
+      const [tasks, people] = await Promise.all([tasksOn("dealId", found.rows.map((r) => r.id)), all.length ? peopleOnDeals(ctx, caller, client, all.map((r) => ({ id: r.id, companyId: text(r.values.companyId) }))) : undefined]);
+      return { ...found, tasks, people: people && { ...people, of: new Map(all.map((r, i) => [r.id, people.of[i]!])) } };
+    }
+    const [dealt, deals] = await Promise.all([dealtWith(), seesDeals ? openDeals() : null]);
     // The register keeps people current itself: only projected rows have something to catch up.
     const dealsThrough = [...(deals ? [deals.through] : []), ...dealt.through];
 
     const knowsCustomers = seesCustomers(caller.access);
     /** Whether anyone was left out for being at a customer. */
     let leftOut = false;
-    async function listOf(found: Awaited<ReturnType<typeof theirsFirst>>, people: boolean): Promise<CallList> {
+    async function listOf(found: Awaited<ReturnType<typeof theirsFirst>> & Partial<Pick<Awaited<ReturnType<typeof openDeals>>, "tasks" | "people">>, people: boolean): Promise<CallList> {
       const base = { of: people ? "people" as const : "deals" as const, whose: found.whose };
       if (!found.rows.length) return { ...base, deals: 0, ranked: 0, partial: false, rows: [], projectedThrough: lowestThrough(dealsThrough) };
 
@@ -211,13 +227,7 @@ export const forHome = action({
       });
       // Tasks are read for every row, so one with a follow-up due is never cut for its size.
       const link = people ? "contactId" : "dealId";
-      const taskFields = new Set(hiddenFields(caller.access, "task"));
-      const readsTasks = may(caller.access, "task", "read") && ![link, "status", "dueDate"].some((f) => taskFields.has(f));
-      // One long overdue, as a CRM holds by the hundred, is no reason to call today, and would crowd out the rest.
-      const taskPages = readsTasks ? await asListError(() => Promise.all(([{ op: "gte", value: overdueFrom(Date.parse(today)) }, { op: "empty" }] as const).map((due) => client.listObjects(orgId, "task", {
-        filter: [{ field: link, op: "in", value: [...byId.keys()] }, { field: "status", op: "neq", value: "completed" }, { field: "dueDate", ...due }],
-        sort: { field: "dueDate", dir: "asc" }, limit: LIST_LIMIT_MAX,
-      })))) : [];
+      const taskPages = found.tasks ?? await tasksOn(link, [...byId.keys()]);
       const taskOf = new Map<string, NonNullable<CallFacts["task"]>>();
       for (const row of taskPages.flatMap((p) => p.rows)) {
         const id = text(row.values[link]);
@@ -229,26 +239,30 @@ export const forHome = action({
       const through: ProjectedThrough[] = [...dealsThrough, ...taskPages.map((p) => p.projectedThrough)];
       const companyOf = (id: string) => { const row = byId.get(id)!; return people ? text((row as RegisterListRow).accountId) : text(row.values.companyId); };
 
-      const peopleRead = new Map<string, ListRow["values"]>();
-
       /** These rows with their people, numbers and last contact. */
       async function readInFull(first: typeof unread) {
         const { companies, contacts, of: peopleOf } = people
           ? { companies: await companiesSeen(caller, client, first.flatMap((d) => companyOf(d.id) ?? [])), contacts: new Map(first.map((d) => [d.id, byId.get(d.id)!] as const)), of: first.map((d) => [d.id]) }
+          : found.people ? { ...found.people, of: first.map((d) => found.people!.of.get(d.id) ?? []) }
           : await peopleOnDeals(ctx, caller, client, first.map((d) => ({ id: d.id, companyId: companyOf(d.id) })));
-        for (const [id, person] of contacts) peopleRead.set(id, person.values);
         const companyFor = (id: string) => { const c = companyOf(id); return c ? companies.get(c) : undefined; };
         const asking = people ? [] : first.map((d) => d.id).filter((id) => NOTE_FIELDS.some((f) => asksForCall(note(byId.get(id)!, f) ?? "")));
-        const [history, noteTimes] = await Promise.all([
+        const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
+        const officeOf = (id: string) => text(companyFor(id)?.values.phone);
+        /** Whom to call for each, and for someone with no number to call, how to write to them. */
+        async function reach() {
+          const rules = await callRules(ctx, orgId, peopleOf.flat(), phoneOf, first.map((d) => officeOf(d.id)));
+          const whom = first.map((d, i) => whoToCall(peopleOf[i], phoneOf, people ? null : officeOf(d.id), rules));
+          const uncallable = [...new Set(whom.flatMap(({ personId, phone }) => (personId && !phone ? [personId] : [])))].map((id) => ({ id, values: contacts.get(id)!.values }));
+          return { rules, whom, ways: new Map((await waysToWrite(ctx, orgId, uncallable, false)).map((by, i) => [uncallable[i]!.id, by])) };
+        }
+        const [history, noteTimes, { rules, whom: toCall, ways }] = await Promise.all([
           // A person's own row counts only contact with them, not with their colleagues.
           contactHistory(ctx, caller, client, { dealIds: people ? [] : first.map((d) => d.id), contactIds: [...new Set(peopleOf.flat())], companyIds: people ? [] : [...companies.keys()] }, now),
           asking.length ? ctx.runQuery(internal.callList.noteTimes, { orgId, streamIds: asking }) : {} as Awaited<ReturnType<typeof ctx.runQuery<typeof internal.callList.noteTimes>>>,
+          reach(),
         ]);
         through.push(...history.through);
-
-        const phoneOf = (id: string) => text(contacts.get(id)?.values.phone);
-        const officeOf = (id: string) => text(companyFor(id)?.values.phone);
-        const rules = await callRules(ctx, orgId, peopleOf.flat(), phoneOf, first.map((d) => officeOf(d.id)));
 
         // Nobody is chased over a deal that is lost: they are back once someone speaks with them again, plans to, or a task names them.
         const quiet = people ? first.filter((d) => !history.ahead.get(d.id)?.length && !taskOf.has(d.id)) : [];
@@ -271,7 +285,8 @@ export const forHome = action({
           const whom = ({ id, at }: { id: string; at: number }): Whom => ({
             at, onDeal: !people && id === d.id, with: id === personId ? null : contacts.get(id)?.title || (personId && id === company?.id && company.title) || null,
           });
-          const { personId, phone, personMayCall, doNotCall } = whoToCall(peopleOf[i], phoneOf, people ? null : officeOf(d.id), rules);
+          const { personId, phone, personMayCall, doNotCall } = toCall[i]!;
+          const write = personId && !phone ? ways.get(personId) : null;
           const person = personId ? contacts.get(personId)! : null;
           const facts = factsOf(row, noteTimes[d.id]);
           return [{
@@ -282,7 +297,7 @@ export const forHome = action({
               stage: people ? null : text(row.values.stage), closeDate: people ? null : text(row.values.closeDate),
               company: company ? { id: company.id, name: company.title || company.id, ...(company.values.isCustomer === true && { customer: true as const }) } : null,
               person: person ? { id: person.id, name: person.title || person.id, title: text(person.values.title) } : null,
-              ...(personMayCall ? { phone: null, personMayCall } : { phone }), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
+              ...(personMayCall ? { phone: null, personMayCall } : { phone }), ...(write && { write }), task: d.task, lastContact: last && { ...whom(last), channel: last.channel },
               tried: tried && tried.at > (last?.at ?? 0) ? whom(tried) : null,
               meeting: next && whom(next),
             },
@@ -300,11 +315,9 @@ export const forHome = action({
       }
       const settled = top.every((r) => r.row);
       const rows = (settled ? top : rankCalls(read, today, now).slice(0, LISTED)).map(({ row, reason, quote }): CallRow => ({ ...row!, reason, quote }));
-      const uncallable = rows.flatMap((row) => (row.person && !row.phone && !row.personMayCall ? [{ id: row.person.id, values: peopleRead.get(row.person.id)! }] : []));
-      const ways = new Map((uncallable.length ? await waysToWrite(ctx, orgId, uncallable, false) : []).map((by, i) => [uncallable[i]!.id, by]));
       return {
         ...base, deals: 0, ranked: settled ? found.rows.length : read.length, partial: !settled || found.total > found.rows.length,
-        rows: rows.map((row) => { const write = row.person && ways.get(row.person.id); return write ? { ...row, write } : row; }),
+        rows,
         projectedThrough: lowestThrough(through),
       };
     }

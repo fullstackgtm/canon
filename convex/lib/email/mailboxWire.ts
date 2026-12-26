@@ -144,7 +144,7 @@ async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailR
     const date = new Date(m.internalDate ?? NaN).getTime();
     const at = Number.isFinite(date) ? date : Date.now();
     if (!m.source || m.flags?.has("\\Draft")) { out.push({ uid: m.uid, at, mail: null }); continue; }
-    const parsed = parseMime(new Uint8Array(m.source));
+    const parsed = parseMime(new Uint8Array(m.source), { quotes: true });
     out.push({ uid: m.uid, at, mail: rawMailOf(parsed, {
       accountId: box.accountId, inbox: box.address, id: `${role}:${uidValidity}:${m.uid}`, at,
       role: parsed.from?.email === box.address ? "sent" : role, source: m.source.toString("latin1"),
@@ -160,7 +160,7 @@ async function lastUidOf(imap: ImapFlow, folder: { uidNext?: number; exists: num
   return last ? last.uid : 0;
 }
 
-export type NewMail = { place: InboxPlace; mails: Array<{ uid: number; mail: RawMail | null }>; more: boolean };
+export type NewMail = { place: InboxPlace; mails: Array<{ uid: number; at: number; mail: RawMail | null }>; more: boolean };
 
 /** The emails that match. A server that refuses to look is a failure, never an empty folder. */
 async function search(imap: ImapFlow, box: Mailbox, query: Parameters<ImapFlow["search"]>[0]): Promise<number[]> {

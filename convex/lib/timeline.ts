@@ -4,6 +4,7 @@
  * activities (lib/activities.ts), and an account's deals as they were created, merged newest first. Pure: a page calls it with the bounded reads it has.
  */
 import type { Activity } from "./activities";
+import { messageIdOfKey } from "./conversations/intake.ts";
 import { linkedinEchoes } from "./signals/linkedinEcho.ts";
 import type { EmailEvent, LinkedinEvent, LoggedObservation } from "./signals/observations";
 
@@ -33,6 +34,8 @@ function observationEvents(log: readonly LoggedObservation[]): TimelineItem[] {
   const open = new Map<string, Open>();
   const out: TimelineItem[] = [];
   const echoes = linkedinEchoes(log);
+  /** Replies someone has since said mean something else (buyerReplies.say). */
+  const corrected = new Set(log.flatMap(({ body }) => (body.type === "email" && (body.event.kind === "received" || body.event.kind === "message") && body.event.class !== "interested" ? messageIdOfKey(body.key) ?? [] : [])));
   for (const entry of [...log].sort((a, b) => a.seq - b.seq)) {
     const body = entry.body;
     if (echoes.has(entry)) continue;
@@ -64,6 +67,7 @@ function observationEvents(log: readonly LoggedObservation[]): TimelineItem[] {
         out.push({ kind: "email", at: entry.occurredAt ?? entry.observedAt, key: body.key, event: body.event });
         break;
       case "hot_lead":
+        if (body.provider === "gmail" && corrected.has(body.key.replace(/^gmail:/, ""))) break;
         out.push({ kind: "hot_lead", at: entry.occurredAt ?? entry.observedAt, provider: body.provider, reply: body.reply });
         break;
       case "erased":

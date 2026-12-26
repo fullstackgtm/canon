@@ -80,20 +80,37 @@ export function OtherWays({ missed, ...fix }: Fix & { missed: boolean }) {
 
 const field = "min-w-0 flex-1 border border-input bg-background px-2 py-1.5 text-sm";
 
+/** Put an address someone knows on the person. */
+export function useSaveAddress(contactId: string, onSaved: () => unknown) {
+  const { busy, run, session } = useViewerTask();
+  const say = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
+  const save = (email: string) => void run(async (client) => {
+    const out = await client.action(api.objects.writeScoped, { object: "contact", id: contactId, values: { email: email.trim() }, idempotencyKey: crypto.randomUUID() });
+    if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; "));
+    if (out.status !== "applied" && out.status !== "unchanged") throw new Error("Someone else changed this person. Reload to see their current address.");
+    await client.step(async () => onSaved());
+  }, () => undefined, say);
+  return { busy, run, session, say, save };
+}
+
+export function TypeAddress({ contactId, busy, save }: { contactId: string; busy: boolean; save: (email: string) => void }) {
+  const [typed, setTyped] = useState("");
+  return (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) save(typed); }}>
+      <label htmlFor={`other-address-${contactId}`} className="w-full sm:w-auto">Type an address you know</label>
+      <input id={`other-address-${contactId}`} type="email" autoComplete="off" className={field} value={typed} onChange={(e) => setTyped(e.target.value)} />
+      <button type="submit" className="view-action" disabled={busy || !typed.trim()}>{busy && <Loader2 className="size-3.5 animate-spin" />}Save</button>
+    </form>
+  );
+}
+
 function Ways({ failed, missed, contactId, name, onFixed, onWorks }: Fix & { failed: FailedAddress; missed: boolean }) {
   const canLookUp = useCapability("email.find");
-  const { busy, run, session } = useViewerTask();
-  const [typed, setTyped] = useState("");
+  const { busy, run, session, say, save } = useSaveAddress(contactId, onFixed);
   const { company, people, more } = failed;
-  const say = (cause: unknown): undefined => { void viewerToast(session).error(getErrorMessage(cause)); };
   function use(email: string) {
     if (email.trim().toLowerCase() === failed.address.toLowerCase()) { say(new Error("That is the address that failed. Type another one.")); return; }
-    void run(async (client) => {
-      const out = await client.action(api.objects.writeScoped, { object: "contact", id: contactId, values: { email: email.trim() }, idempotencyKey: crypto.randomUUID() });
-      if (out.status === "invalid") throw new Error(out.errors.map((e) => e.message).join("; "));
-      if (out.status !== "applied" && out.status !== "unchanged") throw new Error("Someone else changed this person. Reload to see their current address.");
-      await client.step(async () => onFixed());
-    }, () => undefined, say);
+    save(email);
   }
   return (
     <div className="space-y-3 text-sm">
@@ -110,13 +127,7 @@ function Ways({ failed, missed, contactId, name, onFixed, onWorks }: Fix & { fai
           <li key={email} className="flex flex-wrap items-center gap-2"><span className="min-w-0 break-all">Their record also has {email}</span>
             <button type="button" className="view-action" disabled={busy} onClick={() => use(email)}>Use this one</button></li>
         ))}
-        {failed.mayFix && <li>
-          <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) use(typed); }}>
-            <label htmlFor={`other-address-${contactId}`} className="w-full sm:w-auto">Type an address you know</label>
-            <input id={`other-address-${contactId}`} type="email" autoComplete="off" className={field} value={typed} onChange={(e) => setTyped(e.target.value)} />
-            <button type="submit" className="view-action" disabled={busy || !typed.trim()}>{busy && <Loader2 className="size-3.5 animate-spin" />}Save</button>
-          </form>
-        </li>}
+        {failed.mayFix && <li><TypeAddress contactId={contactId} busy={busy} save={use} /></li>}
         {company && <li className="space-y-2">
           <p>{people.length ? `Others at ${company.name}` : `Canon has nobody else at ${company.name} you can write to or call.`}</p>
           {people.length > 0 && <ul className="space-y-1">

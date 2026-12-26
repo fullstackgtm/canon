@@ -27,10 +27,10 @@ async function readPast<T extends { projectedThrough: ProjectedThrough | null }>
 /**
  * One of Home's lists: read on arrival and again after each save on the page, until it shows that save. `read` keeps
  * its identity until something it asks for changes. The value is undefined until the first answer, and null when the
- * viewer may not see the list. Nothing is asked while `read` is null. An answer whose "projectedThrough" is null has nothing to wait for.
+ * viewer may not see the list. An answer whose "projectedThrough" is null has nothing to wait for.
  * `behind`: waiting was no longer worth it, and the value may miss a save. The next read waits for that save again.
  */
-export function useProjectedRead<T extends { projectedThrough: ProjectedThrough | null }>(read: ((client: ViewerClient) => Promise<T | null>) | null) {
+export function useProjectedRead<T extends { projectedThrough: ProjectedThrough | null }>(read: (client: ViewerClient) => Promise<T | null>) {
   const session = useViewerSession();
   const [value, setValue] = useState<T | null>();
   const [failed, setFailed] = useState(false);
@@ -40,7 +40,6 @@ export function useProjectedRead<T extends { projectedThrough: ProjectedThrough 
   /** Saves no answer shown yet is known to include. */
   const waiting = useRef<Save[]>([]);
   const load = useCallback(async (saved: readonly Save[] = []) => {
-    if (!read) return;
     const id = ++latest.current;
     const saves = waiting.current = [...waiting.current, ...saved];
     await session.run((client) => readPast(client, saves, read, () => id === latest.current),

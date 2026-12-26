@@ -1,3 +1,4 @@
+import { ownWords, readReceived } from "../convex/lib/email/replies.ts";
 import { countriesNamed, statesHeadcount } from "../convex/lib/research/companyBasics.ts";
 import { COUNTRY_NAME_BY_ISO } from "../modules/kernel/dimensions.ts";
 import { createSalesforceConnector } from "../engine/src/connectors/salesforce.ts";
@@ -1620,5 +1621,24 @@ test("an amount typed the way a person's country writes it is that amount, with 
     const locale = tc.draw(gs.sampledFrom(["en-US", "de-DE", "fr-FR", "de-CH", "sv-SE", "en-IN"])), currency = tc.draw(gs.sampledFrom([undefined, "EUR", "USD", "CHF"]));
     const typed = new Intl.NumberFormat(locale, currency ? { ...format, style: "currency", currency } : format).format(units);
     assert.equal(Math.round(Number(typedMoney(typed)) * 100), Math.round(units * 100), typed);
+  }, settings);
+});
+
+test("what stands below a quote marker never changes how a reply is read", () => {
+  // A person's words, and marks as mail programs write them, one of them in a language Canon has no words for.
+  const words = gs.sampledFrom(["", "Ja, das passt.", "Klingt gut, wann passt es Ihnen?", "Not now, try me in March.", "Bitte löschen Sie meine Daten.", "Pas intéressé.", "Hola, te llamo mañana.", "Tel: +49 30 1234567", "ok"]);
+  const marks = gs.sampledFrom([
+    "On Mon, Nov 2, 2026 at 10:15 AM Avery Kim <avery@northwind.test> wrote:", "Am 02.11.2026 um 10:15 schrieb Avery Kim:", "Von: Avery Kim\nGesendet: Montag, 2. November 2026 10:15\nAn: Lena\nBetreff: Q4", "On Mon, Nov 2, 2026 at 10:15 AM Avery Kim\n<avery@northwind.test>\nwrote:",
+    "Le lun. 2 nov. 2026 à 10:15, Avery Kim <avery@northwind.test> a écrit :", "Van: Avery Kim\nVerzonden: maandag 2 november 2026 10:15\nAan: Lena\nOnderwerp: Q4", "Den mån 2 nov. 2026 kl 10:15 skrev Avery Kim <avery@northwind.test>:", "-----Original Message-----",
+  ]);
+  const below = gs.sampledFrom(["Reply unsubscribe and I will stop.", "Unsubscribe", "Bitte schreiben Sie mir nicht mehr.", "Sounds good, let's talk", "I am out of the office until March 3.", "Pas intéressé", "Not now", "Von: Jemand", "", "> hi"]);
+  hegel.test((tc) => {
+    const said = tc.draw(gs.arrays(words, { maxSize: 3 })).join("\n\n"), mark = tc.draw(marks);
+    const read = (quoted: string[]) => {
+      const body = `${said}\n\n${mark}\n${quoted.join("\n")}`;
+      const got = readReceived({ from: "lena@kestrel.test", subject: "Re: Q4", body, inbox: "avery@northwind.test", now: Date.UTC(2026, 10, 3), order: "day" });
+      return { said: ownWords(body), kind: got.kind, class: got.kind === "reply" ? got.class : null };
+    };
+    assert.deepEqual(read(tc.draw(gs.arrays(below, { maxSize: 5 }))), read([]));
   }, settings);
 });

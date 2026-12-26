@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { principalAccess, workspaceMembers } from "./permissions";
 import { callReader } from "./lib/modules/transcripts";
 import { teamOf, isOurSide } from "./lib/calls/suggestions";
-import { isAutomated } from "./lib/conversations/email";
+import { isAutomated } from "./lib/email/replies";
 import { FREE_EMAIL_DOMAINS } from "../engine/src/freeEmailDomains.ts";
 
 export async function ownAccounts(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">) {

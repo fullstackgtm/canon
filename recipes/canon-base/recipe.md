@@ -1,6 +1,6 @@
 ---
 id: canon-base
-version: 1.6.0
+version: 1.7.0
 title: Canon defaults
 description: "Canon's own way of working: the deal's record in sections, the reports and dashboards every workspace starts with, its forecast, customer health, lead scoring, ICP fit, signal heat, hygiene audit, calls and target account models, and the sidebar's pages."
 author: { org: canon, kind: canon }
@@ -642,7 +642,7 @@ Customization always show, so an admin can always change this back.
 
 | Setting | Kind | Default | Limits | Group | Label | Help |
 |---|---|---|---|---|---|---|
-| navHome | choice | accounts | accounts, people, icps, audiences, my-work, review, deals, reports, linkedin, dialer, runs, agents | Navigation | Opens on | The page Canon opens on. Someone who can't see it opens on the first page they can. |
+| navHome | choice | home | home, accounts, people, icps, audiences, my-work, review, deals, reports, linkedin, dialer, runs, agents | Navigation | Opens on | The page Canon opens on. Someone who can't see it opens on Home, where today's list is. |
 | navHidden | rules | | accounts, people, icps, audiences, my-work, review, deals, reports, linkedin, dialer, runs, agents, integrations, ai-fields, cli-pairing | Navigation | Hidden from everyone | |
 | navRepHidden | rules | | accounts, people, icps, audiences, my-work, review, deals, reports, linkedin, dialer, runs, agents, integrations, ai-fields, cli-pairing | Navigation | Also hidden from reps | Admins and managers still see these. |
 | navShown | rules | | icps, audiences, linkedin, runs, agents, reports, automations, integrations, canon-fields, account-hierarchy, ai-fields, cli-pairing | Navigation | Added to the sidebar | Canon pages off the sidebar until you add them. Customization lists them to add or remove. |

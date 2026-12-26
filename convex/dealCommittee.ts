@@ -158,6 +158,21 @@ export const dealPeople = internalQuery({
   },
 });
 
+/** The people on each of these deals, none where the caller doesn't see it: one read for a list, not one a deal. */
+export const peopleOnEach = internalQuery({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), streams: v.array(v.string()), access: v.any() },
+  handler: async (ctx, args) => {
+    if (args.streams.length > PEOPLE_FILTER_DEAL_BATCH) throw new ConvexError("Too many deals to read at once");
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    if (!user) return args.streams.map(() => []);
+    const access = await accessFor(ctx, user);
+    return Promise.all(args.streams.map(async (stream) => {
+      const deal = await dealOfStream(ctx, args.orgId, stream);
+      return deal && sees(args.access, deal) && dealVisible(access, deal) ? currentMembers(ctx, args.orgId, deal, stream) : [];
+    }));
+  },
+});
+
 /** Match People against current membership of the same scoped opportunities that matched the record-service query. */
 export const filterMemberIds = internalQuery({
   args: { orgId: v.id("organizations"), streams: v.array(v.string()), accesses: v.array(v.any()) },

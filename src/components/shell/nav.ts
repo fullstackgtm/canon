@@ -22,8 +22,8 @@ export type NavSection = {
   items: readonly NavItem[];
 };
 
-/** Where /dashboard lands when the workspace's page is hidden from the viewer and nothing else shows: the TAM explorer. */
-export const HOME_HREF = "/dashboard/accounts";
+/** Where /dashboard opens unless the workspace picked another page. Everyone has it: workspace.nav can't hide it. */
+export const HOME_HREF = "/dashboard/home";
 
 /**
  * Canon's own pages in dashboard navigation: the sidebar, the phone drawer and
@@ -203,10 +203,9 @@ export function withoutHidden(sections: readonly NavSection[], hidden: readonly 
   return sections.map((s) => ({ ...s, items: s.items.filter((i) => !i.id || !hidden.includes(i.id)) })).filter((s) => s.items.length);
 }
 
-/** The workspace's landing page if the viewer sees it, else the first page they do. */
+/** The page the workspace opens on if the viewer sees it, else Home. */
 export function homeHref(sections: readonly NavSection[], home: string): string {
-  const items = sections.flatMap((s) => s.items);
-  return (items.find((i) => i.id === home) ?? items.find((i) => i.id))?.href ?? HOME_HREF;
+  return sections.flatMap((s) => s.items).find((i) => i.id === home)?.href ?? HOME_HREF;
 }
 
 /** The unread notices that a teammate gave this person accounts (convex/accountHandovers.ts), which open Home first. */
@@ -246,7 +245,7 @@ export function navFor({ nav, modules, available, pages, tasks, objects, plural 
   const more = moreToolsSection(all);
   const tools = (more && withoutHidden([{ ...more, items: more.items.filter(offered) }], hidden)[0]) ?? null;
   const loaded = nav !== undefined && modules !== undefined && available !== undefined;
-  return { sections: all, tools, home: loaded ? homeHref(tools ? [...sections, tools] : sections, nav?.home ?? "accounts") : null };
+  return { sections: all, tools, home: loaded ? homeHref(tools ? [...sections, tools] : sections, nav?.home ?? "home") : null };
 }
 
 /** The sections with each object's list named as the workspace calls the object. */

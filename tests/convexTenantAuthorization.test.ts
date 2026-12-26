@@ -399,8 +399,12 @@ test("deal principals receive only the target workspace's active role and custom
     deals: ["org", "b", "c", "d"].map((orgId) => ({ _id: `deal-${orgId}`, orgId, primaryRepId: "someone-else" })),
     canonEntities: ["org", "b", "c", "d"].map((orgId) =>
       ({ _id: `stream-${orgId}`, orgId, projectionTable: "deals", projectionId: `deal-${orgId}` })),
+    associations: ["org", "b", "c", "d"].map((orgId) => ({ _id: `edge-${orgId}`, orgId, association: "deal_contact", fromId: `stream-${orgId}`, toId: "ana", label: "champion", active: true, primary: false, createdAt: 1 })),
   });
   const read = (orgId: string) => call("dealCommittee.dealPeople", { userId: "member", orgId, streamId: `stream-${orgId}` });
+  // A list's read of many deals shows the same people, and none on another workspace's deal.
+  const each = async (orgId: string) => (await call("dealCommittee.peopleOnEach", { userId: "member", orgId, streams: ["org", "b", "c", "d"].map((o) => `stream-${o}`), access: null })).map((m: unknown[]) => m.length);
+  assert.deepEqual([[...await each("org")], [...await each("b")], [...await each("c")], [...await each("d")]], [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
   assert.equal((await read("org")).canEdit, true);
   assert.equal((await read("b")).canEdit, false);
   assert.equal(await read("c"), null);

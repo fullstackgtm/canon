@@ -12,7 +12,10 @@ import { integrationEnabled } from "./lib/integrationsAvailable.ts";
 
 import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
-import { comeBackOn, readReceived } from "./lib/email/replies";
+import type { RegisterListRow } from "./lib/objects/listSpec";
+import { answeredFor, colleaguesIn, nameOf, spokenName } from "./lib/email/colleagues";
+import { answersAnEmail, comeBackOn, isAutomated, readReceived } from "./lib/email/replies";
+import { languageOf } from "./lib/email/languages";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { offerV, type OfferArgs } from "./lib/calendar/offerRows";
@@ -24,15 +27,17 @@ import { EMAIL_NOTIFY_PATH, EMAIL_STATE_TTL_MS, signEmailState, verifyEmailState
 import { isOwnMailbox, MailboxError } from "./lib/email/ownMailbox";
 import { mailTransport } from "./lib/email/transport";
 import { intakeMailOf, sentMailOf, webhookEventOf } from "./lib/conversations/email";
-import { emailReplyOf } from "./lib/linkedin/inbound";
+import { emailReplyOf, mailHeadersOf, receivedArgs, threadHeaders } from "./lib/linkedin/inbound";
 import { createUnipileClient, inThread, mailRefused, UnipileError, type UnipileClient } from "./lib/linkedin/unipile";
 import { convexSiteUrl, isLoopback, siteUrl } from "./linkedinActions";
 import { DSN_SHAPE, unipileEnv } from "./lib/providers/linkedin";
 import { twinFetch, twinsE2eMode } from "./lib/twins";
+import { rowsById } from "./associations";
 import { contactsByEmail, teamOfOrg } from "./conversationActions";
 import { isOurSide } from "./lib/calls/suggestions";
 import { BULK_RECIPIENTS } from "./lib/conversations/email";
 import { addressBounced } from "./failedEmails";
+import { allValuesOf } from "./lib/objects/registry";
 import { callerClient, principalClient, requireCaller } from "./records";
 
 function clientOrThrow(): { client: UnipileClient; apiKey: string } {
@@ -273,13 +278,34 @@ export const draftToContact = action({
  * An email received in a linked inbox (Unipile's webhook, or a read of a person's own; G2 in docs/gmail-sending.md): a reply, an auto-reply or a
  * bounce notice (lib/email/replies.ts). It is logged, without its text, on the one contact the inbox's owner can see
  * whose address sent it, or for a bounce the address that bounced. A reply the words can't place goes to the owner's
- * ChatGPT plan; a deal's play reads a real reply. Anyone else's mail is ignored here; conversation intake
+ * ChatGPT plan; a deal's play reads a real reply. An answer to the owner's own email that someone else wrote is logged
+ * on the person that email went to (lib/email/colleagues.ts). Anyone else's mail is ignored here; conversation intake
  * (conversationActions.ingestEmail) reads it, with its text, for an inbox whose owner opted in.
  */
 const received = {
   unipileAccountId: v.string(), from: v.string(), subject: v.string(), body: v.optional(v.string()), inReplyTo: v.optional(v.string()),
   messageId: v.string(), at: v.optional(v.number()),
+  /** Who else is on it, and what its headers say where they came along (lib/linkedin/inbound.ts emailReplyOf). */
+  fromName: v.optional(v.string()), recipients: v.optional(v.array(v.object({ email: v.string(), name: v.optional(v.string()) }))),
+  emailId: v.optional(v.string()), headers: v.optional(v.object({ references: v.array(v.string()), automatic: v.boolean(), automated: v.boolean() })),
 };
+/** Every address of theirs. */
+const addressesOn = (row: RegisterListRow) => allValuesOf(row.values.email, row.values.additionalEmails).map((e) => e.toLowerCase());
+/** People with one address that are read, to tell which of them wrote. */
+const SAME_ADDRESS = 10;
+
+/**
+ * What a reply's headers say. Unipile's webhook may not send them, so a reply is read again for them: a forwarded
+ * email's answer names the member's own only there, and only there does a machine say it is one, whatever its words are.
+ */
+async function headersOf(args: ObjectType<typeof received>): Promise<ObjectType<typeof received>["headers"] | null> {
+  if (args.headers) return args.headers;
+  const env = unipileEnv();
+  if (!env || !args.emailId || args.unipileAccountId.startsWith("local-") || isOwnMailbox(args.unipileAccountId)) return null;
+  const raw = await createUnipileClient({ ...env, fetchImpl: twinFetch }).getEmail(args.unipileAccountId, args.emailId).catch(() => null);
+  return raw && typeof raw === "object" ? threadHeaders(mailHeadersOf(raw as Record<string, unknown>), args.from) : null;
+}
+
 export const receive = internalAction({ args: received, handler: (ctx, args): Promise<boolean> => receiveMail(ctx, args) });
 
 export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof received>): Promise<boolean> {
@@ -287,33 +313,73 @@ export async function receiveMail(ctx: ActionCtx, args: ObjectType<typeof receiv
   if (!inbox) return false;
   const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: inbox.orgId, userId: inbox.userId });
   if (!owner) return false;
-  const read = readReceived({ from: args.from, subject: args.subject, body: args.body ?? "", inbox: inbox.address, now: Date.now() });
+  const reading = (automatic?: boolean) => readReceived({ from: args.from, subject: args.subject, body: args.body ?? "", inbox: inbox.address, now: Date.now(), automatic, order: inbox.dayOrder });
+  let read = reading(args.headers?.automatic);
   const address = read.kind === "bounce" ? read.bounce.recipient : args.from;
   if (!address) return false;
   // Read as the inbox's owner (CP14): mail about someone they can't see stays unlogged.
   const at = args.at ?? Date.now();
-  const rows = (await principalClient(ctx, inbox.orgId, [owner.access]).listRegister(inbox.orgId, "contact", {
-    filter: [{ field: "email", op: "eq", value: address }], limit: 2,
-  })).rows;
+  const client = principalClient(ctx, inbox.orgId, [owner.access]);
+  const rows = (await client.listRegister(inbox.orgId, "contact", { filter: [{ field: "email", op: "eq", value: address }], limit: SAME_ADDRESS })).rows;
+  const account = { orgId: inbox.orgId, userId: inbox.userId };
+  const [team, mailboxes]: [Awaited<ReturnType<typeof teamOfOrg>> | null, string[]] = read.kind === "reply" ? await Promise.all([teamOfOrg(ctx, inbox.orgId), ctx.runQuery(internal.emailAccounts.addressesOf, { orgId: inbox.orgId })]) : [null, []];
+  const ours = (email: string) => email === inbox.address.toLowerCase() || mailboxes.includes(email) || (team !== null && isOurSide(team, email));
+  /** Someone not in Canon, or whom several records could be: only the email it answers can say whom it is about. Without its headers it can't be told that it answers none. */
+  const unknown = read.kind === "reply" && rows.length !== 1 && (!args.headers || answersAnEmail(args) || args.headers.references.length > 0) && !ours(args.from) && !isAutomated(new Map(), args.from);
+  /** The person the owner's own email went to that this answers, by the emails it names, as the owner sees them. */
+  const answered = async (messageIds: string[]) => {
+    const email = messageIds.length ? await ctx.runQuery(internal.emailAccounts.answered, { ...account, messageIds }) : null;
+    if (!email) return null;
+    const seen = await rowsById(client, inbox.orgId, "contact", email.contactIds);
+    const people = email.contactIds.flatMap((id) => { const row = seen.get(id); return row ? [{ row, addresses: addressesOn(row) }] : []; });
+    // Someone on it whom the owner can't see now leaves it unsaid whose colleague wrote.
+    return { on: email.on, to: people.length === email.contactIds.length ? answeredFor(people, email, ours, args.from)?.row : undefined };
+  };
+  const mayAnswer = read.kind === "reply" && !ours(args.from);
+  const headers = unknown || (mayAnswer && rows.length > 0) ? await headersOf(args) : args.headers ?? null;
+  if (unknown && headers?.automated) return false;
+  const named = () => [...args.inReplyTo ? [args.inReplyTo] : [], ...headers?.references ?? []];
+  // An answer to a forwarded email names the owner's own only in its headers, also from someone in Canon.
+  const written = read.kind === "reply" ? await answered(named()) : null;
+  const writer = rows.length === 1 ? rows[0] : rows.find((r) => r.id === written?.to?.id);
+  /** Whom the owner's email went to, where this is from an address that is not theirs. */
+  const first = mayAnswer && written?.to?.id !== writer?.id ? written?.to : undefined;
+  // Under their own name it is them, writing from another address.
+  const contact = writer ?? (unknown && first && args.fromName && spokenName(args.fromName).toLowerCase() === first.title.trim().toLowerCase() ? first : undefined);
+  // A machine answers for nobody but whom it writes for.
+  const instead = first && first !== contact && !headers?.automated ? first.id : null;
+  const about = contact?.id ?? (unknown ? instead : null);
   // The same mail delivered again marks nothing a person has cleared since.
-  if (rows.length === 1 && await ctx.runQuery(internal.emailAccounts.alreadyReceived, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, messageId: args.messageId })) return false;
+  if (about && await ctx.runQuery(internal.emailAccounts.alreadyReceived, { ...account, contactId: about, messageId: args.messageId })) return false;
   if (read.kind === "bounce" && read.bounce.hard) {
     await addressBounced(ctx, { ...inbox, access: owner.access }, { address, status: read.bounce.status, at, contactIds: rows.map((r) => r.id) });
   }
-  if (rows.length !== 1) return false;
+  if (!about) return false;
+  if (read.kind === "reply" && !args.headers && headers?.automatic) read = reading(true);
   // Their calendar's own word that they accepted: it goes on the timeline, and unless they wrote something with it there is nothing to answer.
-  const accepted = read.kind === "reply" && await ctx.runMutation(internal.meetingInvitations.accepted, { orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, subject: args.subject }) && saysOnlyAccepted(read.body);
-  const cls = accepted || read.kind !== "reply" ? null
-    : read.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: read.body }).catch(() => null) : read.class;
-  const backOn = cls === "not_now" && read.kind === "reply" ? comeBackOn(read.body, args.at ?? Date.now()) : null;
-  return ctx.runMutation(internal.emailAccounts.logReceived, {
-    orgId: inbox.orgId, userId: inbox.userId, contactId: rows[0].id, from: args.from, to: inbox.address,
-    subject: args.subject, messageId: args.messageId, at,
-    reply: read.kind, ...(accepted ? { accepted } : {}),
-    ...(cls ? { class: cls } : {}), ...(backOn ? { backOn } : {}), ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
+  const accepted = contact !== undefined && read.kind === "reply" && await ctx.runMutation(internal.meetingInvitations.accepted, { ...account, contactId: contact.id, subject: args.subject }) && saysOnlyAccepted(read.body);
+  const reply = !accepted && read.kind === "reply" ? read : null;
+  const asked = reply?.askModel ? await ctx.runAction(internal.emailReplyActions.classify, { userId: inbox.userId, subject: args.subject, body: reply.said }).catch(() => null) : null;
+  const cls = reply && (reply.class ?? asked?.class ?? null);
+  const backOn = cls === "not_now" && reply ? comeBackOn(reply.said, at, inbox.dayOrder) : null;
+  const language = reply && languageOf(reply.said);
+  const said = { ...(cls ? { class: cls } : {}), ...(backOn ? { backOn } : {}) };
+  const line = { ...account, from: args.from, to: inbox.address, subject: args.subject, messageId: args.messageId, at, reply: read.kind, ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}) };
+  if (!contact) {
+    return ctx.runMutation(internal.emailAccounts.logReceived, { ...line, contactId: about, colleague: true, colleagues: [{ how: "wrote", address: args.from, ...nameOf(args.fromName), ...said }] });
+  }
+  const own = addressesOn(contact);
+  const theirs = new Set([...own, ...written?.on ?? []]);
+  const colleagues = reply ? colleaguesIn({ from: { email: args.from, name: args.fromName ?? (contact.title || undefined) }, own, recipients: args.recipients ?? [], body: reply.said },
+    (email) => theirs.has(email) || ours(email) || isAutomated(new Map(), email), asked?.colleague ?? null, cls === "unsubscribe") : [];
+  const logged = await ctx.runMutation(internal.emailAccounts.logReceived, {
+    ...line, contactId: contact.id, ...(accepted ? { accepted } : {}), ...said, ...(language ? { language } : {}), ...(colleagues.length ? { colleagues } : {}),
+    ...(read.kind === "auto_reply" ? { returnOn: read.auto.returnOn } : {}),
     ...(read.kind === "bounce" ? { hardBounce: read.bounce.hard, bounced: address, ...(read.bounce.status ? { bounceStatus: read.bounce.status } : {}) } : {}),
-    ...(args.inReplyTo ? { inReplyTo: args.inReplyTo } : {}),
   });
+  // Someone in Canon who answered in another's place: the person emailed has their answer too, and it is told of once.
+  if (instead && reply) await ctx.runMutation(internal.emailAccounts.logReceived, { ...line, contactId: instead, colleague: true });
+  return logged;
 }
 
 /** Mail read per step of a catch-up, and the wait between steps. */
@@ -330,10 +396,11 @@ const CATCH_UP_RETRIES_MS = [10 * 60_000, 3_600_000, 6 * 3_600_000];
 /**
  * Read the mail that came and went while a mailbox was stopped (lib/connectionStops.ts `restored`), as `receive` and
  * `sent` would have read each email then: a buyer its owner answered from the mailbox does not wait on Home. An email
- * read twice is logged once. What can't be read stays on record as missing.
+ * read twice is logged once. What can't be read stays on record as missing. Pages come newest first, or one folder after
+ * another, so each pass reads what was sent to the end (`sentRead`) before any answer: an answer is known by the email it answers.
  */
 export const catchUp = internalAction({
-  args: { ref: v.string(), endedAt: v.number(), cursor: v.optional(v.string()), second: v.optional(v.boolean()), failures: v.optional(v.number()) },
+  args: { ref: v.string(), endedAt: v.number(), cursor: v.optional(v.string()), sentRead: v.optional(v.boolean()), second: v.optional(v.boolean()), failures: v.optional(v.number()) },
   handler: async (ctx, args): Promise<null> => {
     const { ref, endedAt, failures = 0 } = args;
     const gap = await ctx.runQuery(internal.connectionStops.gap, { ref, endedAt });
@@ -349,30 +416,27 @@ export const catchUp = internalAction({
       page = await client.listEmails(gap.unipileAccountId, {
         afterMs: Math.max(gap.from - CATCH_UP_OVERLAP_MS, oldest), limit: CATCH_UP_PAGE, ...(args.cursor ? { cursor: args.cursor } : {}),
       });
-      for (const raw of page.items) {
-        // Null for drafts, spam and trash.
-        const seen = intakeMailOf(raw, gap.address);
-        if (!seen || seen.at > gap.to) continue;
+      // Null for drafts, spam and trash.
+      const mails = page.items.flatMap((raw) => { const seen = intakeMailOf(raw, gap.address); return seen && seen.at <= gap.to ? [{ raw, seen }] : []; }).sort((a, b) => a.seen.at - b.seen.at);
+      for (const { raw, seen } of mails) {
         const event = webhookEventOf(raw, seen, gap.unipileAccountId);
         const out = sentMailOf(event);
         if (out) await sentMail(ctx, out);
-        const mail = emailReplyOf(event);
-        if (mail) await receiveMail(ctx, {
-          unipileAccountId: gap.unipileAccountId, from: mail.from, subject: mail.subject, body: mail.body, messageId: mail.messageId,
-          ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}), ...(mail.at ? { at: mail.at } : {}),
-        });
+        const mail = args.sentRead ? emailReplyOf(event) : null;
+        if (mail) await receiveMail(ctx, { ...receivedArgs(mail), unipileAccountId: gap.unipileAccountId });
       }
     } catch (cause) {
       const retry = client ? CATCH_UP_RETRIES_MS[failures] : undefined;
-      if (retry !== undefined) await again(retry, { cursor: args.cursor, second: args.second, failures: failures + 1 });
+      if (retry !== undefined) await again(retry, { cursor: args.cursor, sentRead: args.sentRead, second: args.second, failures: failures + 1 });
       else {
         console.warn(`Reading the mail a mailbox missed stopped: ${cause instanceof Error ? cause.message : "unknown error"}`);
         await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, missingUntil: gap.to });
       }
       return null;
     }
-    if (page.cursor) await again(CATCH_UP_GAP_MS, { cursor: page.cursor, second: args.second });
-    // A person's own mailbox answers from the mailbox itself: one pass has it all.
+    if (page.cursor) await again(CATCH_UP_GAP_MS, { cursor: page.cursor, sentRead: args.sentRead, second: args.second });
+    else if (!args.sentRead) await again(CATCH_UP_GAP_MS, { sentRead: true, second: args.second });
+    // A person's own mailbox answers from the mailbox itself: one time over has it all.
     else if (!args.second && !own) await again(SECOND_PASS_MS, { second: true });
     else await ctx.runMutation(internal.connectionStops.gapDone, { ref, endedAt, ...(gap.from < oldest ? { missingUntil: oldest } : {}) });
     return null;
@@ -391,7 +455,7 @@ const sentArgs = {
 };
 export const sent = internalAction({ args: sentArgs, handler: (ctx, args): Promise<void> => sentMail(ctx, args) });
 
-async function sentMail(ctx: ActionCtx, { accountId, inReplyTo, to, cc, ...mail }: ObjectType<typeof sentArgs>): Promise<void> {
+export async function sentMail(ctx: ActionCtx, { accountId, inReplyTo, to, cc, ...mail }: ObjectType<typeof sentArgs>): Promise<void> {
   const inbox = await ctx.runQuery(internal.emailAccounts.byUnipileId, { unipileAccountId: accountId });
   if (!inbox) return;
   const team = await teamOfOrg(ctx, inbox.orgId);
@@ -400,8 +464,10 @@ async function sentMail(ctx: ActionCtx, { accountId, inReplyTo, to, cc, ...mail 
   if (addressed.length + copied.length > BULK_RECIPIENTS) return;
   const contacts = await contactsByEmail(ctx, inbox, [...addressed, ...copied]);
   const people = [...contacts].map(([address, contactId]) => ({ address, contactId, addressed: addressed.includes(address) }));
-  if (!people.length) return;
+  const others = [...addressed, ...copied].some((email) => !contacts.has(email));
+  // Also with nobody in Canon on it: it may be to someone who answered in another's place.
+  if (!people.length && !addressed.length) return;
   await ctx.runMutation(internal.emailAccounts.logSent, {
-    ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(inReplyTo ? { inReplyTo } : {}),
+    ...mail, accountId: inbox.accountId, to: [...to, ...cc], people, awaits: addressed.length === 1 && !copied.length, ...(others ? { others } : {}), ...(inReplyTo ? { inReplyTo } : {}),
   });
 }

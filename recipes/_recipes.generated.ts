@@ -8,7 +8,7 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; exten
   "canon-base": { extensions: [], recipe: (): CompiledRecipe => ({
     "meta": {
       "id": "canon-base",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "title": "Canon defaults",
       "description": "Canon's own way of working: the deal's record in sections, the reports and dashboards every workspace starts with, its forecast, customer health, lead scoring, ICP fit, signal heat, hygiene audit, calls and target account models, and the sidebar's pages.",
       "author": {
@@ -742,10 +742,11 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; exten
       {
         "key": "navHome",
         "label": "Opens on",
-        "help": "The page Canon opens on. Someone who can't see it opens on the first page they can.",
+        "help": "The page Canon opens on. Someone who can't see it opens on Home, where today's list is.",
         "group": "Navigation",
         "kind": "choice",
         "options": [
+          "home",
           "accounts",
           "people",
           "icps",
@@ -916,7 +917,7 @@ export const FIRST_PARTY: Record<RecipeId, { recipe: () => CompiledRecipe; exten
       "abmOwnerPoints": 8,
       "abmWonPoints": 6,
       "abmEngaged": 40,
-      "navHome": "accounts",
+      "navHome": "home",
       "navHidden": [],
       "navRepHidden": [],
       "navShown": []

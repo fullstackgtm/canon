@@ -7,6 +7,8 @@ import type { Activity } from "../activities.ts";
 import { reachedNobody, touchesFromLog } from "../plays/model.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
+import { languageOf } from "./languages.ts";
+import { MODEL_MIN_CHARS, ownWords } from "./replies.ts";
 
 export type HistoryEntry = {
   /** A call's, meeting's or note's record. */
@@ -33,6 +35,8 @@ export type HistoryEntry = {
   withheld?: true;
   /** An enquiry nobody has answered. */
   waiting?: true;
+  /** The language it is in, where Canon read it and kept no text. */
+  language?: string;
 };
 
 /** Which message fits: `answer` is the one to a reply that waits (emailDraftActions.answer). */
@@ -89,7 +93,7 @@ export function messageEntries(log: readonly LoggedLine[], texts: Readonly<Recor
     if (echoes.has(line) || (body.type !== "email" && body.type !== "linkedin")) return [];
     const { event } = body;
     // A bounce or an out-of-office note is nothing the person said.
-    if (event.kind === "received" && event.reply && event.reply !== "reply") return [];
+    if ("reply" in event && event.reply && event.reply !== "reply") return [];
     const [touch] = touchesFromLog(null, [line]);
     if (!touch) return [];
     const read = texts[body.key];
@@ -97,7 +101,7 @@ export function messageEntries(log: readonly LoggedLine[], texts: Readonly<Recor
     return [{
       key: body.key, kind: body.type, at: touch.at, label: touch.summary, words: (read && "hidden" in read ? "" : own || read?.text || "").trim(), direction: touch.direction,
       ...(touch.direction === "out" && "userId" in event && event.userId === userId ? { mine: true as const } : {}),
-      ...("subject" in event ? { subject: event.subject } : {}),
+      ...("subject" in event ? { subject: event.subject } : {}), ...("language" in event && event.language ? { language: event.language } : {}),
       ...(touch.direction === "out" && "from" in event && event.from ? { from: event.from.toLowerCase() } : {}),
     }];
   });
@@ -132,6 +136,23 @@ export function draftKindOf(entries: readonly HistoryEntry[], now: number, about
   if (!last) return { kind: "first", anchor: null };
   if (last.direction === "both") return { kind: now - last.at < RECAP_DAYS * DAY ? "recap" : "next", anchor: last };
   return { kind: last.direction === "out" ? "again" : "next", anchor: last };
+}
+
+/**
+ * The language to write to them in: the one they last wrote in, else the one we last wrote to them in, else English.
+ * Null when they wrote in one Canon can't name: the model, which reads their words, is told to match it. `latest`: a
+ * message of theirs that isn't among the entries.
+ */
+export function languageToWrite(entries: readonly HistoryEntry[], latest: { words: string } | null = null): string | null {
+  const written = entries.filter((e) => !e.others && (e.kind === "email" || e.kind === "linkedin" || e.kind === "enquiry")).sort((a, b) => b.at - a.at);
+  const read = (e: { words: string; language?: string }) => e.language ?? languageOf(ownWords(e.words));
+  const theirs = [...(latest ? [latest] : []), ...written.filter((e) => e.direction === "in")];
+  for (const e of theirs) {
+    const language = read(e);
+    if (language || ownWords(e.words).length >= MODEL_MIN_CHARS) return language;
+  }
+  for (const e of written) { const language = e.direction === "out" && read(e); if (language) return language; }
+  return "en";
 }
 
 /** The entries a draft reads, newest first: each cut, and in all within HISTORY_CHARS. The one it is about always has its place, `anchorAt` (-1 without one). */

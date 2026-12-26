@@ -23,6 +23,8 @@ import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type ProjectedThrough, t
 import { didNotHappen } from "./lib/plays/model";
 import type { RecordClient } from "./lib/recordClient";
 import { emailEventValidator, linkedinEventValidator, type Observation } from "./lib/signals/observations";
+import { loggedAway } from "./lib/email/silence";
+import { dayOrder } from "./lib/region";
 import { moduleFollowUps, writtenByPlan } from "./lib/unanswered";
 import { asListError } from "./objects";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
@@ -113,8 +115,9 @@ const linesOf = (ctx: QueryCtx, { orgId, kind, dated, from }: { orgId: Id<"organ
     return dated ? all.gte("occurredAt", from) : all.eq("occurredAt", undefined).gte("observedAt", from);
   }).order("desc");
 
-/** A line as the answer reads it. A LinkedIn cadence's is its sender's. */
-function lineReader(ctx: QueryCtx) {
+/** A line as the answer reads it: whether it was an out-of-office is read here, while its text is. A LinkedIn cadence's is its sender's. */
+async function lineReader(ctx: QueryCtx, orgId: Id<"organizations">) {
+  const order = dayOrder(await ctx.db.get(orgId));
   const senders = new Map<Id<"linkedinCadences">, Promise<string | null>>();
   const senderOf = async (id: Id<"linkedinCadences">) => {
     const cadence = await ctx.db.get(id);
@@ -128,14 +131,14 @@ function lineReader(ctx: QueryCtx) {
   };
   return async (found: ReadonlyArray<Doc<"observations">>): Promise<LoggedLine[]> => (await Promise.all(found.map(async (o) => (
     o.subject.object === "contact" && (o.body.type === "email" || o.body.type === "linkedin")
-      ? [{ contactId: o.subject.contactId, at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, by: await byOf(o.body), body: withoutText(o.body) }] : [])))).flat();
+      ? [{ contactId: o.subject.contactId, at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, by: await byOf(o.body), body: withoutText(o.body), away: loggedAway(o.body, o.occurredAt ?? o.observedAt, order) }] : [])))).flat();
 }
 
 /** The latest lines of every kind at once: all there is for most workspaces. `more`: the kinds with others, to read with `lines`. */
 export const latest = internalQuery({
   args: { orgId: v.id("organizations"), from: v.number() },
   handler: async (ctx, args): Promise<{ rows: LoggedLine[]; more: Array<{ kind: string; dated: boolean }> }> => {
-    const read = lineReader(ctx);
+    const read = await lineReader(ctx, args.orgId);
     const all = await Promise.all(LINE_KINDS.filter((kind) => !WITH_TEXT.includes(kind)).flatMap((kind) => [true, false].map(async (dated) => ({ kind, dated, found: await linesOf(ctx, { ...args, kind, dated }).take(FIRST_LINES) }))));
     const whole = all.filter((k) => k.found.length < FIRST_LINES);
     return { rows: await read(whole.flatMap((k) => k.found)), more: [...all.filter((k) => !whole.includes(k)), ...WITH_TEXT.flatMap((kind) => [{ kind, dated: true }, { kind, dated: false }])].map(({ kind, dated }) => ({ kind, dated })) };
@@ -147,7 +150,7 @@ export const lines = internalQuery({
   handler: async (ctx, args): Promise<Lines> => {
     const page = await linesOf(ctx, args).paginate({ numItems: LINES_PER_READ, cursor: args.cursor, maximumBytesRead: BYTES_PER_READ });
     const last = page.page.at(-1);
-    return { rows: await lineReader(ctx)(page.page), cursor: page.isDone ? null : page.continueCursor, oldest: last ? last.occurredAt ?? last.observedAt : null };
+    return { rows: await (await lineReader(ctx, args.orgId))(page.page), cursor: page.isDone ? null : page.continueCursor, oldest: last ? last.occurredAt ?? last.observedAt : null };
   },
 });
 

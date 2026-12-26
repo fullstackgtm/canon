@@ -17,6 +17,7 @@ import { eraseConversation, eraseMessageOfKey, readableTexts } from "./lib/conve
 import { enquiriesOf } from "./lib/enquiries";
 import { forgetSubmission } from "./lib/modules/intake";
 import { buyerEventOf, tellBuyerEvents } from "./lib/buyerEvents";
+import { dayOrder } from "./lib/region";
 import { linkedinEchoes } from "./lib/signals/linkedinEcho";
 import { touchBodyOf } from "./lib/signals/observationTouches";
 import { deleteFile, seenDeal } from "./lib/email/dealMail";
@@ -36,7 +37,11 @@ export async function appendObservations(ctx: MutationCtx, orgId: Id<"organizati
   for (const p of planned) await ctx.db.insert("observations", { orgId, subject, shard, seq: ++seq, source, ...p });
   if (head) await ctx.db.patch(head._id, { seq });
   else await ctx.db.insert("observationHeads", { orgId, shard, seq });
-  if (subject.object === "contact") await tellBuyerEvents(ctx, orgId, subject.contactId, planned.flatMap((p) => buyerEventOf(p) ?? []));
+  if (subject.object === "contact") {
+    // Only an email that came in and names a day needs to know where the workspace is.
+    const order = planned.some(({ body }) => body.type === "email" && body.event.kind === "logged" && body.event.direction !== "outbound") ? dayOrder(await ctx.db.get(orgId)) : null;
+    await tellBuyerEvents(ctx, orgId, subject.contactId, planned.flatMap((p) => buyerEventOf(p, order) ?? []));
+  }
 }
 
 const byContact = (ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) =>

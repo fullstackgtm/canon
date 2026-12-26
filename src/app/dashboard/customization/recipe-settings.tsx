@@ -8,6 +8,7 @@ import { ROLE_LABEL } from "../../../../convex/lib/committee";
 import { CHANNEL_LABEL } from "../../../../convex/lib/plays/model";
 import { LEVELS } from "../../../../convex/lib/addRecords";
 import { MORE_TOOLS, NAV_SECTIONS } from "@/components/shell/nav";
+import { NAV_SLOTS } from "../../../../modules/kernel/nav";
 import { checkSetting, sameSetting, type AnyDescriptor, type SettingValue } from "../../../../recipes";
 import { declaredTheme, themeProblems, themeVars, type ThemeDecl } from "../../../../recipes/theme";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
@@ -21,6 +22,7 @@ const btn = "border border-border px-2 py-1 text-xs hover:bg-muted disabled:opac
 const input = "border border-border bg-background px-2 py-1 text-sm";
 const LABELS: Record<string, string> = {
   ...ROLE_LABEL, ...CHANNEL_LABEL, ...Object.fromEntries(LEVELS.map((l) => [l.value, l.label])),
+  home: "Home", ...Object.fromEntries(Object.entries(NAV_SLOTS).map(([id, slot]) => [id, slot.label])),
   ...Object.fromEntries([...NAV_SECTIONS.flatMap((s) => s.items), ...MORE_TOOLS].flatMap((i) => (i.id ? [[i.id, i.label]] : []))),
 };
 

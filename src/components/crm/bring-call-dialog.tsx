@@ -8,6 +8,8 @@ import { api } from "../../../convex/_generated/api";
 import type { CallBrought, CallLook } from "../../../convex/callImportActions";
 import { MAX_TRANSCRIPT_CHARS } from "../../../convex/lib/calls/limits";
 import { comeBackOn } from "../../../convex/lib/email/replies";
+import type { DayOrder } from "../../../convex/lib/region";
+import { useDayOrder } from "@/components/records/money";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useConfirm } from "@/components/ui/confirm-dialog";
@@ -227,10 +229,10 @@ function CheckStep({ about, source, look, onBack, onSaved }: { about?: CallAbout
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 /** The day a next step names, counted from the day it was said, when it is still ahead; else tomorrow. */
-function dueFrom(nextStep: string, saidAt: number): string {
+function dueFrom(nextStep: string, saidAt: number, order: DayOrder | null): string {
   const weekday = DAYS.findIndex((d) => new RegExp(`\\b${d}\\b`, "i").test(nextStep));
   const said = new Date(saidAt);
-  const named = weekday >= 0 ? localDay(new Date(said.getFullYear(), said.getMonth(), said.getDate() + ((weekday - said.getDay() + 7) % 7 || 7))) : comeBackOn(nextStep, saidAt);
+  const named = weekday >= 0 ? localDay(new Date(said.getFullYear(), said.getMonth(), said.getDate() + ((weekday - said.getDay() + 7) % 7 || 7))) : comeBackOn(nextStep, saidAt, order);
   return named && named >= localDay() ? named : tomorrow();
 }
 
@@ -241,6 +243,7 @@ function BroughtIn({ callId, already, onDone }: { callId: string; already: boole
   const plan = useQuery(api.chatgptAuth.status)?.status === "connected";
   const [accepted, setAccepted] = useState<Accepted | null>(null);
   const [followUp, setFollowUp] = useState<string | null>(null);
+  const order = useDayOrder();
   const [problem, setProblem] = useState<string | null>(null);
   if (status === undefined) return <p role="status" className="text-sm text-muted-foreground">Loading the call…</p>;
   if (!status) return <Problem>This call is not here any more.</Problem>;
@@ -269,7 +272,7 @@ function BroughtIn({ callId, already, onDone }: { callId: string; already: boole
         ? <section aria-label="What comes next" className="grid gap-2 border-t border-border pt-3">
           <h3 className="font-medium">What comes next?</h3>
           <LogActivity key={accepted?.nextStep ?? ""} targets={about} onLogged={({ kind, values }) => { if (kind === "task") setFollowUp(typeof values.dueDate === "string" ? values.dueDate : ""); }}
-            composer={{ draftKey: `brought:${callId}:${accepted?.nextStep ? "next" : ""}`, controls: NEXT_STEPS, due: () => (accepted?.nextStep ? dueFrom(accepted.nextStep, status.at) : tomorrow()),
+            composer={{ draftKey: `brought:${callId}:${accepted?.nextStep ? "next" : ""}`, controls: NEXT_STEPS, due: () => (accepted?.nextStep ? dueFrom(accepted.nextStep, status.at, order) : tomorrow()),
               ...(accepted?.nextStep ? { text: accepted.nextStep, start: "task" as const } : {}) }} />
         </section>
         : <p role="status"><Check className="mr-1 inline size-3.5" />Follow-up saved.{followUp && <> It is on <Link href="/dashboard/home" className="underline">Home</Link> {dayOf(followUp)}.</>}</p>)}

@@ -11,7 +11,9 @@
  * text of every 1:1 message, the ones the account sent included. The webhook
  * route asks whether the account opted in before it keeps anything.
  */
-import { bareMessageId } from "../email/messageIds.ts";
+import { bareMessageId, headerIds } from "../email/messageIds.ts";
+import { isAutomated, sentByMachine } from "../email/replies.ts";
+import { htmlToText, markQuotes } from "../emailLog/mime.ts";
 
 const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 const obj = (x: unknown) => (x && typeof x === "object" ? (x as Record<string, unknown>) : null);
@@ -87,11 +89,51 @@ export function linkedinMessageOf(body: unknown): LinkedinMessage | null {
   };
 }
 
-export type EmailReply = { accountId: string; from: string; subject: string; body: string; inReplyTo: string | null; messageId: string; at: number | null };
+export type MailPerson = { email: string; name?: string };
 
-/** HTML as plain text: tags out, breaks and paragraphs as new lines, the common entities decoded. */
-export const plainOf = (html: string) => html.replace(/<(br|\/p|\/div)\b[^>]*>/gi, "\n").replace(/<[^>]+>/g, "")
-  .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+/** One name and address on an email, as Unipile gives them; null without an address. */
+export function mailPersonOf(raw: unknown): MailPerson | null {
+  const r = obj(raw);
+  const email = str(r?.identifier)?.toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  const name = str(r?.display_name);
+  return name && name.toLowerCase() !== email ? { email, name: name.slice(0, 200) } : { email };
+}
+
+/** An email's headers by lowercased name, the first of each. */
+export function mailHeadersOf(mail: Record<string, unknown>): Map<string, string> {
+  const headers = new Map<string, string>();
+  for (const h of Array.isArray(mail.headers) ? mail.headers : []) {
+    const name = str(obj(h)?.name)?.toLowerCase();
+    const value = str(obj(h)?.value);
+    if (name && value && !headers.has(name)) headers.set(name, value);
+  }
+  return headers;
+}
+
+export type EmailReply = {
+  accountId: string; from: string; fromName: string | null; subject: string; body: string; inReplyTo: string | null; messageId: string; at: number | null;
+  /** Unipile's id, to read the email again. */
+  emailId: string | null;
+  /** To and Cc. */
+  recipients: MailPerson[];
+  /** What its headers say, where they came along: the emails before it, latest first, and whether a machine answered for the person (`automatic`), or it or a mailing list wrote it. */
+  headers: { references: string[]; automatic: boolean; automated: boolean } | null;
+};
+/** The most people on one email that are read. */
+const RECIPIENTS_READ = 30;
+/** A thread's emails read, latest first. */
+const REFERENCES_READ = 20;
+/** What a received email's headers say of the ones before it and of who sent it. */
+export const threadHeaders = (headers: ReadonlyMap<string, string>, from: string) => ({ references: headerIds(headers.get("references")).reverse().slice(0, REFERENCES_READ), automatic: sentByMachine(headers), automated: sentByMachine(headers) || isAutomated(headers, from) });
+
+/** A received email as emailActions.receive takes it. */
+export const receivedArgs = ({ accountId, fromName, inReplyTo, at, emailId, headers, ...mail }: EmailReply) => ({
+  unipileAccountId: accountId, ...mail, ...(fromName ? { fromName } : {}), ...(inReplyTo ? { inReplyTo } : {}), ...(at ? { at } : {}), ...(emailId ? { emailId } : {}), ...(headers ? { headers } : {}),
+});
+
+/** A received email's HTML as plain text, a quoted email behind ">". */
+export const plainOf = (html: string) => htmlToText(markQuotes(html));
 
 /** An email received in a linked inbox (Unipile `email` source, `mail_received`). Sent mail is ignored. */
 export function emailReplyOf(body: unknown): EmailReply | null {
@@ -107,5 +149,9 @@ export function emailReplyOf(body: unknown): EmailReply | null {
   const parent = str(obj(b.in_reply_to)?.message_id);
   const inReplyTo = parent ? bareMessageId(parent).slice(0, 300) : null;
   // Bare, as conversation intake keys the same email (lib/conversations/email.ts), so the two lines meet.
-  return { accountId, from, subject: (str(b.subject) ?? "").slice(0, 300), body: text, inReplyTo, messageId: bareMessageId(messageId).slice(0, 300), at: when(b.date) };
+  const recipients = [...new Map([b.to_attendees, b.cc_attendees].flatMap((list) => (Array.isArray(list) ? list : [])).flatMap((p) => mailPersonOf(p) ?? []).map((p) => [p.email, p])).values()].slice(0, RECIPIENTS_READ);
+  return {
+    accountId, from, fromName: mailPersonOf(b.from_attendee)?.name ?? null, subject: (str(b.subject) ?? "").slice(0, 300), body: text, inReplyTo, messageId: bareMessageId(messageId).slice(0, 300), at: when(b.date),
+    emailId: str(b.email_id) ?? str(b.id), recipients, headers: Array.isArray(b.headers) && b.headers.length ? threadHeaders(mailHeadersOf(b), from) : null,
+  };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
@@ -43,32 +43,39 @@ const FIRST_ASKED = 4;
 /** The pages the viewer has in their sidebar: what a hidden one lists is not listed here either. */
 export type Pages = { deals?: string; people?: string; accounts?: string; tasks?: string };
 export type SetupStep = { href: string; label: string; hint?: string };
+/** What Today turned out to be: an empty workspace to start, a quiet day that offers the setup step, or anything else. */
+export type TodayIs = "start" | "setup" | "other";
 
 /**
  * Home's list of what to do today: every buyer once, in the order of convex/lib/homeOrder.ts, which an agent's
- * canon_home reads too. With nothing left it says so and offers one next step; `onOffer` tells the page when that is the
- * setup step, so it does not say it twice. It needs no AI plan. `known` is undefined until the sidebar has loaded: what
- * hangs on no page is read meanwhile.
+ * canon_home reads too. With nothing left it says so and offers one next step, and in an empty workspace the first one,
+ * with the other `ways` to start; `onSettled` tells the page which, so it does not say it twice. It needs no AI plan.
+ * `known` is undefined until the sidebar has loaded, and `setup` until it is known. Every list the viewer's role sees is
+ * asked for at once, without waiting for the sidebar; what a page hidden there lists is then dropped and not read again.
  */
-export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefined; setup?: SetupStep; onOffer: (offered: boolean) => void }) {
+export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages | undefined; setup: SetupStep | null | undefined; ways: readonly SetupStep[]; onSettled: (is: TodayIs) => void }) {
   const { mine } = useViewerSnapshot();
   const loaded = known !== undefined, pages = known ?? {};
   const today = useLocalDay();
   const labels = useObjectLabels();
   const handover = useHandover();
   const reads = (object: "deal" | "contact", field: string) => !!mine.objects[object]?.read && mine.objects[object].fields[field] !== "hidden";
-  const seesDeals = Boolean(pages.deals) && reads("deal", "isClosed");
-  const seesCalls = seesDeals || (Boolean(pages.people) && reads("contact", "phone"));
+  const listed = (on: (page: keyof Pages) => boolean) => {
+    const deals = on("deals") && reads("deal", "isClosed");
+    return { deals, calls: deals || (on("people") && reads("contact", "phone")), tasks: on("tasks") && !!mine.objects.task?.read, accounts: on("accounts") && !!mine.objects.account?.read };
+  };
+  const sees = listed((page) => Boolean(pages[page])), asks = loaded ? sees : listed(() => true);
+  const { deals: seesDeals, calls: seesCalls } = sees;
+  const kept = <R extends { value: unknown; failed: boolean }>(read: R, on: boolean): R => (on ? read : { ...read, value: null, failed: false });
 
   const enquiries = useEnquiries();
   const replies = useReplies();
   const meetings = useMeetings();
   const unanswered = useUnanswered();
-  const accounts = useYourAccounts(Boolean(pages.accounts));
-  const review = useDealReview({ on: loaded ? seesDeals : null });
-  const seesTasks = Boolean(pages.tasks);
-  const tasks = useProjectedRead<FollowUps>(useMemo(() => (loaded ? async (client: ViewerClient) => (seesTasks ? client.action(api.followUps.forHome, { today }) : null) : null), [loaded, seesTasks, today]));
-  const calls = useProjectedRead<Calls>(useMemo(() => (loaded ? async (client: ViewerClient) => (seesCalls ? client.action(api.callList.forHome, { today }) : null) : null), [loaded, seesCalls, today]));
+  const yours = useYourAccounts(asks.accounts), accounts = sees.accounts ? yours : { ...yours, list: null, failed: false };
+  const review = kept(useDealReview({ on: asks.deals }), sees.deals);
+  const tasks = kept(useProjectedRead<FollowUps>(useCallback(async (client: ViewerClient) => (asks.tasks ? client.action(api.followUps.forHome, { today }) : null), [asks.tasks, today])), sees.tasks);
+  const calls = kept(useProjectedRead<Calls>(useCallback(async (client: ViewerClient) => (asks.calls ? client.action(api.callList.forHome, { today }) : null), [asks.calls, today])), sees.calls);
   const { load: loadTasks } = tasks, { load: loadCalls } = calls;
   useTasksChanged(loadTasks);
   useTasksChanged(loadCalls);
@@ -126,12 +133,16 @@ export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefin
     { what: "your follow-ups", failed: tasks.failed, reload: () => loadTasks() }, { what: "who to call", failed: calls.failed, reload: () => loadCalls() }, { what: "who hasn’t answered", failed: unanswered.failed, reload: unanswered.reload },
     { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
   ];
-  const quiet = stage === 3 && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
+  const nothing = stage === 3 && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
+  const quiet = nothing && setup !== undefined;
   const list = calls.value;
   // Their companies all buy already, so what comes next is more like them.
   const customers = list?.startFrom === "customers" || Boolean(accounts.list?.customers);
-  const offersSetup = quiet && !list?.writeTo && !customers && setup !== undefined;
-  useEffect(() => { onOffer(offersSetup); }, [offersSetup, onOffer]);
+  const offersSetup = quiet && !list?.writeTo && !customers && Boolean(setup);
+  // Nobody and no company to go on from. The call list can't say so to a role that sees no phone numbers or no accounts.
+  const empty = offersSetup && Boolean(list) && !list?.startFrom && reads("contact", "phone") && !!mine.objects.account?.read;
+  const is = stage < 3 || (nothing && !quiet) ? undefined : empty ? "start" : offersSetup ? "setup" : "other";
+  useEffect(() => { if (is) onSettled(is); }, [is, onSettled]);
 
   const { labelOf: stageOf } = useDealStages(null);
   const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say, reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
@@ -152,18 +163,19 @@ export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefin
 
   return <>
     <section aria-label="Today" className="min-w-0">
-      <h2 className="mb-2 text-sm font-medium">Today</h2>
+      <h2 className="mb-2 text-sm font-medium">{empty ? "Start here" : "Today"}</h2>
       {handover && <p className="mb-2 border-l-2 border-primary pl-2 text-sm">{handover.from} <Link className="underline" href="/dashboard/accounts?owner=me" onClick={handover.read}>See them</Link></p>}
       {failures.map(({ what, ...waiting }) => <WaitingFailed key={what} waiting={waiting} what={what} />)}
       {shown.length > 0 && <ol className="divide-y divide-border border border-border">
         {shown.map((item, i) => <TodayRow key={item.id} item={item} place={i + 1} day={day} onBusy={held.hold(item, i)} />)}
       </ol>}
-      {stage < 3 && <LoadingRows count={shown.length ? 1 : 3} />}
+      {(stage < 3 || (nothing && !quiet)) && <LoadingRows count={shown.length ? 1 : 3} />}
       {items.length > first.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {items.length - first.length} more</button>}
       {unsettled.length > 0 && <p className="mt-2 text-sm">
         {unsettled.length} {has("call") || items.some((i) => i.settle.length) ? "more " : ""}open {(unsettled.length === 1 ? deals.label : deals.pluralLabel).toLowerCase()} {unsettled.length === 1 ? "needs" : "need"} a decision. <Link className="underline" href="/dashboard/deals/review">Go through {unsettled.length === 1 ? "it" : "them"}</Link>
       </p>}
-      {quiet && <Nothing list={list} customers={customers} setup={setup} pages={pages} companies={companies} />}
+      {empty && setup && <Start setup={setup} ways={ways} />}
+      {quiet && !empty && <Nothing list={list} customers={customers} setup={setup} pages={pages} companies={companies} />}
       {nobodyAt.length > 0 && <div className="mt-2"><BuyersAtAccounts ids={nobodyAt} /></div>}
       {notes && <p className="mt-2 text-xs text-muted-foreground">{notes}</p>}
       {missing && seesCalls && !quiet && <div className="mt-2"><MissingHistory missing={missing} /></div>}
@@ -178,8 +190,25 @@ export function Today({ pages: known, setup, onOffer }: { pages: Pages | undefin
   </>;
 }
 
+/** A workspace with nobody in it yet: the first thing to do, and the other ways to begin. */
+function Start({ setup, ways }: { setup: SetupStep; ways: readonly SetupStep[] }) {
+  return (
+    <div className="border border-border p-4 text-sm">
+      {setup.hint && <p className="mb-3 max-w-[60ch]">{setup.hint}</p>}
+      <Link className="view-action view-action-primary" href={setup.href}>{setup.label}</Link>
+      {ways.length > 0 && <>
+        <p className="mt-5 text-muted-foreground">Or begin another way</p>
+        <ul className="mt-1 divide-y divide-border">
+          {ways.map((way) => <li key={way.href}><Link className="flex items-center justify-between gap-3 py-3 hover:underline" href={way.href}>{way.label}<ArrowRight className="size-3.5 shrink-0" /></Link></li>)}
+        </ul>
+      </>}
+      <p className="mt-3 text-muted-foreground">Once there is someone to contact, this page says who comes first each day.</p>
+    </div>
+  );
+}
+
 /** Nothing left for today: say so, with one thing to go on with. */
-function Nothing({ list, customers, setup, pages, companies }: { list: Calls | null | undefined; customers: boolean; setup?: SetupStep; pages: Pages; companies: string }) {
+function Nothing({ list, customers, setup, pages, companies }: { list: Calls | null | undefined; customers: boolean; setup: SetupStep | null | undefined; pages: Pages; companies: string }) {
   const search = useBuyerSearch();
   const icp = useOptionalQuery(api.addRecords.context)?.icps.find((i) => i.active);
   const buyers = list?.startFrom === "companies" && (search.mayRun || (!search.on && search.mayAdd));

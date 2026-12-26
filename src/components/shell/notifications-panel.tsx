@@ -30,8 +30,8 @@ function useReplyNames(ids: string) {
     return () => { current = false; };
   }, [session, ids]);
   return new Map(ids ? named.map((r) => [r.id, {
-    subject: `${r.name}${r.company ? ` at ${r.company}` : ""} replied`, badge: r.class ? REPLY_CLASS_LABEL[r.class] : "Reply",
-    message: "Open them to answer, set a follow-up or start a deal.", link: recordHref("contact", r.contactId),
+    subject: r.writer ? `${r.writer} answered your email to ${r.name}${r.company ? ` at ${r.company}` : ""}` : `${r.name}${r.company ? ` at ${r.company}` : ""} replied`, badge: r.class ? REPLY_CLASS_LABEL[r.class] : "Reply",
+    message: r.writer ? "Open it to add them and write to them." : "Open them to answer, set a follow-up or start a deal.", link: recordHref("contact", r.contactId),
   }]) : []);
 }
 

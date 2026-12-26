@@ -8,6 +8,8 @@ import { intakeMailOf, mailEventOf, mailVerdict, sentMailOf } from "../convex/li
 import { contactBySlug } from "../convex/lib/conversations/intake.ts";
 import { ownerThreadWith, readableTexts, readableThread } from "../convex/lib/conversations/store.ts";
 import { conversationRows, type ConversationSummary } from "../convex/lib/conversations/view.ts";
+import { messageEntries } from "../convex/lib/email/history.ts";
+import { loggedAway } from "../convex/lib/email/silence.ts";
 import { linkedinMessageOf } from "../convex/lib/linkedin/inbound.ts";
 import { createUnipileClient } from "../convex/lib/linkedin/unipile.ts";
 import { linkedinEventOf } from "../convex/lib/signals/contactLog.ts";
@@ -196,15 +198,29 @@ test("email intake logs each email once without text, and leaves Canon's sends a
   assert.equal(await store([mail("m9", "in")], { accountId: "emailAccounts:off" }), 0);
 
   // The reply path keeps no text, and skips an email intake already logged while its reply still wakes the plays.
-  const log = (messageId: string) => M["emailAccounts.ts"].logReceived.handler(ctx, {
+  const log = (messageId: string, over = {}) => M["emailAccounts.ts"].logReceived.handler(ctx, {
     orgId: "organizations:o", userId: "users:owner", contactId: "contact-grace", from: "grace@hopper.io", to: "ada@acme.com", subject: "Re: Pricing",
-    messageId, at: Date.now(), body: "secret reply", reply: "reply", class: "interested",
+    messageId, at: Date.now(), body: "secret reply", reply: "reply", class: "interested", ...over,
   });
   await log("m6");
   await log("m5");
   assert.deepEqual(keys(), ["email:msg:m1", "email:msg:m5", "email:received:m2", "email:received:m6", "gmail:m6"]);
   assert.doesNotMatch(JSON.stringify(db.rows("observations")), /secret/);
   assert.equal(scheduled.filter((f) => f === "internal.dealPlayKeeper.onReply").length, 2);
+  // Intake's line has no text to read, so the reply path tells it that this was an out-of-office.
+  assert.equal(await store([mail("m7", "in", { inReplyTo: "m1" })], { threadId: null }), 1);
+  await log("m7", { reply: "auto_reply", class: undefined, returnOn: "2027-01-07" });
+  const away = db.rows("observations").find((o) => (o.body as { key: string }).key === "email:msg:m7")!;
+  assert.deepEqual(plain(loggedAway(away.body as never, Date.now(), null)), { returnOn: "2027-01-07" });
+  assert.deepEqual(messageEntries([away as never], {}, "users:owner"), [], "an out-of-office is nothing they said");
+  const m5 = db.rows("observations").find((o) => (o.body as { key: string }).key === "email:msg:m5")!;
+  assert.equal((m5.body as { event: { class?: string } }).event.class, "interested", "the timeline says what Home does");
+  // A lead someone has since said is none is no longer one.
+  const lead = () => recordTimeline([], plain(db.rows("observations")), []).some((i) => i.kind === "hot_lead");
+  const m6 = db.rows("observations").find((o) => (o.body as { key: string }).key === "email:received:m6")! as unknown as { _id: string; body: { event: object } };
+  assert.equal(lead(), true);
+  await db.patch(m6._id, { body: { ...m6.body, event: { ...m6.body.event, class: "not_now" } } });
+  assert.equal(lead(), false);
 });
 
 test("a buyer's reply is told once to the inbox's owner, and waits on Home until they answer or mark it done", async () => {

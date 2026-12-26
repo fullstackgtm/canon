@@ -69,8 +69,7 @@ test("workspace.nav hides pages by id, drops an emptied section, keeps Settings 
   assert.deepEqual(left.map((s) => [s.label, s.items.map((i) => i.label)]), [["Admin", ["Settings", "Customization"]]]);
   const some = withoutHidden(withModules(NAV_SECTIONS, [REPORTS]), ["deals", "accounts"]);
   assert.equal(homeHref(some, "reports"), "/dashboard/m/reports/pacing");
-  assert.equal(homeHref(some, "deals"), "/dashboard/contacts", "a hidden landing page falls back to the first visible page");
-  assert.equal(homeHref(left, "deals"), "/dashboard/accounts");
+  assert.equal(homeHref(some, "deals"), "/dashboard/home", "a hidden landing page falls back to Home, which everyone has");
   const visits = { slug: "visit-log", nav: { label: "Visits", icon: "map" as const, section: "Work", href: "/dashboard/m/visit-log/visits" } };
   assert.deepEqual(visibleSections(all, [visits, WORK]).map((s) => s.label), ["Work", "Admin"], "a module keeps its section when workspace.nav hides the rest of it");
 });

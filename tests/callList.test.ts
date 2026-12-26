@@ -107,6 +107,7 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
   const runQuery = async (ref: unknown, args: unknown) => {
     const name = String(ref);
     if (name.endsWith("checkIdentifiers")) return M["suppressions.ts"].checkIdentifiers.handler({ db }, args);
+    if (name.endsWith("peopleOnEach")) return (args as { streams: string[] }).streams.map(() => []);
     if (name.endsWith("dealtWith")) return M["callList.ts"].dealtWith.handler({ db }, args);
     if (name.endsWith("lostAtOf")) return (args as { people: Array<{ contactId: string }> }).people.map((p) => (onLost.includes(p.contactId) ? Date.now() - DAY : null));
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);

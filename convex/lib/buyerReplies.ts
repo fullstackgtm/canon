@@ -13,6 +13,7 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { currentContact } from "../dealCommittee";
 import { workspaceMembers } from "../permissions";
 import { answerEnquiries } from "./enquiries";
+import { writerOf, type Colleague } from "./email/colleagues";
 import { answersAnEmail, type ReplyClass } from "./email/replies";
 import { noticeRecipient, writeNotice } from "./notifications";
 
@@ -28,6 +29,10 @@ export type ReceivedReply = {
   class?: ReplyClass;
   /** The day they asked to hear from the member again, when they named one. */
   backOn?: string;
+  /** The language they wrote in. */
+  language?: string;
+  /** Whom it leads to. When one of them `wrote` it, it answers the member's email to `contactId`, who said nothing themselves. */
+  colleagues?: Colleague[];
 };
 
 /** Whether this mail is a buyer's answer to the member, not mail that answers nothing or a teammate's. */
@@ -45,18 +50,22 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
   const told = await ctx.db.query("notifications")
     .withIndex("by_orgId_and_userId_and_replyMessageId", (q) => q.eq("orgId", m.orgId).eq("userId", m.userId).eq("reply.messageId", m.messageId)).first();
   if (told || !(await noticeRecipient(ctx, m.orgId, m.userId))) return;
-  if (!await answersMember(ctx, m)) return;
+  const writer = writerOf(m);
+  // A colleague's answer is known by the email it answers.
+  if (!writer && !await answersMember(ctx, m)) return;
   await writeNotice(ctx, m.orgId, m.userId, {
     source: { kind: "module", moduleId: "core:buyer-replies" },
-    subject: "A buyer replied",
+    subject: writer ? "Someone else at a buyer's company answered you" : "A buyer replied",
     badge: "Reply",
-    message: "Answer, set a follow-up or start a deal from Home.",
+    message: writer ? "See who, and write to them from Home." : "Answer, set a follow-up or start a deal from Home.",
     link: "/dashboard/home",
     reply: {
       state: "waiting", contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()),
-      ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}),
+      ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}), ...(m.language ? { language: m.language } : {}), ...(m.colleagues?.length ? { colleagues: m.colleagues } : {}),
     },
   });
+  // What the member wrote to the person emailed since is no answer to their colleague.
+  if (writer) return;
   // They may have answered from the mailbox before Canon heard of the reply. An email they were only copied on answers nothing.
   const receivedAt = Math.min(m.at, Date.now());
   const since = await ctx.db.query("observations")
@@ -82,11 +91,11 @@ export async function waitingReplies(ctx: QueryCtx, orgId: Id<"organizations">, 
   return rows.flatMap((n) => (n.reply ? [{ notice: n, reply: n.reply, contactId: current.get(n.reply.contactId)! }] : []));
 }
 
-/** Every member's notices of a reply from this person, under any id of theirs. */
+/** Every member's notices of a reply this person wrote, under any id of theirs. */
 export async function noticesFrom(ctx: QueryCtx, orgId: Id<"organizations">, contactIds: readonly string[]) {
   const pages = await Promise.all(contactIds.map((id) => ctx.db.query("notifications")
     .withIndex("by_orgId_and_replyContactId", (q) => q.eq("orgId", orgId).eq("reply.contactId", id)).order("desc").take(WAITING_READ)));
-  return pages.flat();
+  return pages.flat().filter((n) => !writerOf(n.reply));
 }
 /** Those in which they asked to be left alone, as Canon read them. */
 export const saysStop = (notice: Doc<"notifications">) => notice.reply?.class === "unsubscribe";
@@ -94,7 +103,9 @@ export const saysStop = (notice: Doc<"notifications">) => notice.reply?.class ==
 /** Take a reply off Home; its notice is read too. */
 export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">, now: number): Promise<void> {
   if (notice.reply?.state !== "waiting") return;
-  await ctx.db.patch(notice._id, { reply: { ...notice.reply, state: "done", doneAt: now }, readAt: notice.readAt ?? now });
+  // Whom it led to is no longer needed, but for who wrote it, whom the bell still names.
+  const { colleagues, ...reply } = notice.reply, writer = writerOf({ colleagues });
+  await ctx.db.patch(notice._id, { reply: { ...reply, ...(writer ? { colleagues: [writer] } : {}), state: "done", doneAt: now }, readAt: notice.readAt ?? now });
 }
 
 /**
@@ -105,7 +116,16 @@ export async function finishReply(ctx: MutationCtx, notice: Doc<"notifications">
 export async function answerReplies(ctx: MutationCtx, send: Pick<Doc<"emailSends">, "orgId" | "userId" | "contactId" | "at">, fromMailbox?: { inReplyTo?: string }): Promise<void> {
   for (const { notice, reply, contactId } of await waitingReplies(ctx, send.orgId, send.userId)) {
     const had = fromMailbox ? reply.receivedAt <= send.at || reply.messageId === fromMailbox.inReplyTo : notice.at <= send.at;
-    if (contactId === send.contactId && had) await finishReply(ctx, notice, Date.now());
+    if (contactId === send.contactId && had && !writerOf(reply)) await finishReply(ctx, notice, Date.now());
   }
   await answerEnquiries(ctx, send);
+}
+
+/** The member's email went to these addresses: a colleague among them who had answered in someone's place has their answer, in Canon or not. */
+export async function answerColleagues(ctx: MutationCtx, { orgId, userId, at, to }: Pick<Doc<"emailSends">, "orgId" | "userId" | "at"> & { to: readonly string[] }): Promise<void> {
+  const went = new Set(to.map((address) => address.toLowerCase()));
+  for (const notice of await waitingNotices(ctx, orgId, userId)) {
+    const writer = writerOf(notice.reply);
+    if (writer?.address && went.has(writer.address) && notice.reply!.receivedAt <= at) await finishReply(ctx, notice, Date.now());
+  }
 }
