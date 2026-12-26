@@ -20,7 +20,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib";
 import { asListError, linkedMeeting, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
-import { edgeStore, rowsById } from "./associations";
+import { edgeStore, linkedCompanyEdges } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
 import { ACTIVITY_OBJECTS, ACTIVITY_TARGET_OBJECTS, activityReads, linkedActivityPages, targetNames, targetObjectOf, type Activity, type ActivityObject, type LedgerActivity, type ModuleActivityRow, type TargetObject } from "./lib/activities";
 import type { ListResponse, ProjectedThrough } from "./lib/objects/listSpec";
@@ -324,11 +324,10 @@ export async function activitiesForRecord(
   // Read beside the ledger's. A failure there says nothing about the ledger, so it leaves null, to be read again alone.
   const modulesBeside = (on: Record<TargetObject, string[]>) => moduleRows(on).catch(() => null);
 
-  /** The people an edge links to the company. Edges know nothing of roles: only people the caller sees, and none when a person's company is hidden from them, as listContacts answers. */
+  /** The people an edge links to the company, those the caller sees. */
   const linkedPeople = async () => {
-    if (hiddenFields(caller.access, "contact").includes("accountId")) return [];
-    const { active } = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id });
-    const people = await rowsById(client, caller.orgId, "contact", active.map((e) => e.fromId));
+    const { active } = await linkedCompanyEdges(ctx, client, orgId, "to", id);
+    const people = await visibleIds(client, caller.orgId, "contact", active.map((e) => e.fromId));
     return active.flatMap((e) => (people.has(e.fromId) ? [e.fromId] : []));
   };
 
@@ -352,7 +351,8 @@ export async function activitiesForRecord(
       linkedPeople(),
     ]);
     if (!seen(pages)) return null;
-    on.contact.push(...new Set([...primary.rows.map((c) => c.id), ...others].slice(0, RELATED_MAX)));
+    // Someone at this company first is often linked to it too: counted once, or they take another's place.
+    on.contact.push(...[...new Set([...primary.rows.map((c) => c.id), ...others])].slice(0, RELATED_MAX));
     on.deal.push(...pages.slice(target.length).flatMap((p) => p.rows.map((r) => r.id)));
     const reads = lookupReads(on);
     const [found, edgeIds, modules] = await Promise.all([client.listBatch(caller.orgId, reads.queries), aboutAny(Object.values(on).flat()), modulesBeside(on)]);

@@ -21,7 +21,7 @@ import { ID } from "./lib/canon/identity";
 import { asEntry, convexObjectStore, registerIdOf } from "./objects";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { callerClient, requireCaller, waitForProjector, type ActionCaller } from "./records";
-import { may } from "./lib/access";
+import { may, seesDealCompany } from "./lib/access";
 import { chunk } from "./lib/collections";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
 import { allValuesOf, type AssociationName, type DealRole } from "./lib/objects/registry";
@@ -525,9 +525,10 @@ export type CrmParent = { provider: "salesforce" | "hubspot"; ref: string; paren
 /** What a CRM record says about a person's company, where it differs from what a person chose in Canon: that they are at it, or (`primary`) that it is their primary company. */
 export type CrmCompany = { id: string; provider: "salesforce" | "hubspot"; company: RelatedCompany; primary: boolean };
 export type RelatedPerson = { id: string; name: string; title: string | null; email: string | null; /** `invalid`: it doesn't work. */ emailStatus?: string | null; phone: string | null; linkedinUrl: string | null; primary: boolean };
-export type Related =
+/** `companyHidden`: the caller's role hides which company a person works at, so none is named on either side. */
+export type Related = { companyHidden?: true } & (
   | { object: "contact"; companies: RelatedCompany[]; deals: ContactDeal[]; crmCompanies: CrmCompany[] }
-  | { object: "account"; people: RelatedPerson[]; parent: RelatedCompany | null; children: RelatedCompany[]; crmParents: CrmParent[] };
+  | { object: "account"; people: RelatedPerson[]; parent: RelatedCompany | null; children: RelatedCompany[]; crmParents: CrmParent[] });
 
 const companyOf = (row: RegisterListRow, primary: boolean): RelatedCompany => ({ id: row.id, name: row.title || row.id, domain: text(row.values.domain), primary });
 
@@ -551,9 +552,20 @@ export const linksTo = internalQuery({
   },
 });
 
+const hidesPersonCompany = async (client: RecordClient) => await client.hidesField?.("contact", "accountId") ?? false;
+
+/**
+ * The links between a person (`from`) or a company (`to`) and the other, for a caller. Edges know nothing of roles, so
+ * every caller's read of these goes through here: none for one whose role hides where a person works, as listContacts answers.
+ */
+export async function linkedCompanyEdges(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, side: "from" | "to", id: string, tooMany?: string): Promise<Awaited<ReturnType<typeof edgesOf>>> {
+  if (await hidesPersonCompany(client)) return { active: [], worked: false };
+  return ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side, id, tooMany });
+}
+
 /** A company's people: those whose primary company it is first, then anyone else linked to it, by name. */
 export async function peopleOfCompany(ctx: ActionCtx, client: RecordClient, orgId: Id<"organizations">, accountId: string, tooMany?: string): Promise<RelatedPerson[]> {
-  const inbound = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id: accountId, tooMany });
+  const inbound = await linkedCompanyEdges(ctx, client, orgId, "to", accountId, tooMany);
   // Before the projector catches up, the register can still name an absorbed company.
   const filter = inbound.accountIds ? { accountIds: inbound.accountIds } : { accountId };
   const primaryPeople = await client.listContacts(orgId, { filter, limit: EDGES_PER_RECORD_MAX });
@@ -613,15 +625,18 @@ export const related = action({
     // The record and every related one as the caller sees them (CP14).
     const client = callerClient(ctx, caller);
     const orgId = caller.orgId as Id<"organizations">;
+    const companyHidden = await hidesPersonCompany(client);
+    const hidden = companyHidden ? { companyHidden: true as const } : {};
 
     if (args.object === "contact") {
       const [contacts, deals, kept] = await Promise.all([
         rowsById(client, caller.orgId, "contact", [args.id]),
         ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId, contactId: args.id, access: caller.access }),
-        ctx.runQuery(internal.associations.claimsOf, { orgId, fromId: args.id }),
+        companyHidden ? [] : ctx.runQuery(internal.associations.claimsOf, { orgId, fromId: args.id }),
       ]);
       const contact = contacts.get(args.id);
       if (!contact) return null;
+      if (companyHidden) return { object: "contact", ...hidden, companies: [], deals, crmCompanies: [] };
       const links = await ctx.runQuery(internal.associations.contactCompanies, { orgId, contactId: args.id, linked: registerCompanyId(contact) });
       // A CRM's company shows while Canon still differs: the person is not at it, or (primary) it is not their primary.
       const claims = kept.filter((d) => d.association === "contact_account" && d.toId && !links.some((l) => l.id === d.toId && (l.primary || !d.primary)));
@@ -645,6 +660,7 @@ export const related = action({
     const parent = parentIds.map((id) => companies.get(id)).find((r) => r !== undefined);
     return {
       object: "account",
+      ...hidden,
       people,
       parent: parent ? companyOf(parent, false) : null,
       children: childIds.flatMap((id) => (companies.has(id) ? [companyOf(companies.get(id)!, false)] : [])),
@@ -674,7 +690,7 @@ export const relatedBatch = action({
         if (data && wanted.has("contact")) links.push(...data.members.map(m => ({ object: "contact", id: m.contactId })));
       } else if (source?.has(id)) {
         if (args.object === "contact" && wanted.has("account")) {
-          const edges = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "from", id });
+          const edges = await linkedCompanyEdges(ctx, client, orgId, "from", id);
           const row = source.get(id)!;
           links.push(...(edges.worked ? edges.active.map(e => e.toId) : row.accountId ? [row.accountId] : []).map(id => ({ object: "account", id })));
         }
@@ -683,7 +699,7 @@ export const relatedBatch = action({
           links.push(...deals.map(d => ({ object: "deal", id: d.streamId })));
         }
         if (args.object === "account" && wanted.has("contact")) {
-          const edges = await ctx.runQuery(internal.associations.edges, { orgId, association: "contact_account", side: "to", id });
+          const edges = await linkedCompanyEdges(ctx, client, orgId, "to", id);
           links.push(...edges.active.map(e => ({ object: "contact", id: e.fromId })));
         }
       }
@@ -697,7 +713,8 @@ export const relatedBatch = action({
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
     }
-    if (args.object === "account" && wanted.has("deal") && source?.size) {
+    // Refused as a filter where the role hides a deal's Account: no deal is named, rather than the whole batch failing.
+    if (args.object === "account" && wanted.has("deal") && source?.size && seesDealCompany(caller.access)) {
       let cursor: string | undefined;
       do {
         const page = await ctx.runAction(api.objects.list, { object: "deal", filter: [{ field: "companyId", op: "in", value: [...source.keys()] }], limit: 200, ...(cursor ? { cursor } : {}) });

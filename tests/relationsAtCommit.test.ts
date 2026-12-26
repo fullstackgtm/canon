@@ -126,7 +126,7 @@ async function world(opts: { members?: Member[] } = {}) {
   const fn = (file: string, name: string) => (args: Record<string, unknown>) => M[file]![name]!.handler(ctx, args);
   const a = {
     link: fn("associations.ts", "link"), unlink: fn("associations.ts", "unlink"), makePrimary: fn("associations.ts", "makePrimary"), setParent: fn("associations.ts", "setParent"),
-    related: fn("associations.ts", "related"), merge: fn("recordMerges.ts", "merge"), undo: fn("recordMerges.ts", "undo"), preview: fn("recordMerges.ts", "preview"),
+    related: fn("associations.ts", "related"), relatedBatch: fn("associations.ts", "relatedBatch"), merge: fn("recordMerges.ts", "merge"), undo: fn("recordMerges.ts", "undo"), preview: fn("recordMerges.ts", "preview"),
     writeScoped: fn("objects.ts", "writeScoped"),
   };
   const caller = async () => M["records.ts"]!.callerContext!.handler(ctx, {});
@@ -360,6 +360,37 @@ test("a member who may not see a record gets one answer for it whether it does n
     assert.deepEqual(service.calls, [], `${label} read the record service before refusing`);
   }
   assert.equal(w.entries(), entries);
+});
+
+test("a role that can't see where a person works is told by no link, from either side, and one that can't see a deal's Account still gets the rest", async () => {
+  const w = await world({
+    members: [
+      { id: "users:nocompany", role: "nocompany", rules: [{ object: "contact", fields: [{ apiName: "accountId", level: "hidden" }] }] },
+      { id: "users:nodealcompany", role: "nodealcompany", rules: [{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }] },
+    ],
+  });
+  w.company("acc_atlas");
+  w.company("acc_other");
+  w.person("con_ada", { accountId: "acc_atlas" });
+  w.person("con_grace", { accountId: "acc_other" });
+  await w.link({ contactId: "con_grace", accountId: "acc_atlas" });
+  // What HubSpot says of where Grace works, held against what a person chose.
+  w.company("acc_crm");
+  await w.db.insert("parentDisagreements", { orgId: ORG, accountId: "con_grace", association: "contact_account", provider: "hubspot", crmRef: "hs", crmParentId: "acc_crm", seenAt: 1 });
+  const reads = async (member: string) => {
+    await w.as(member);
+    const [company, person] = [await w.related({ object: "account", id: "acc_atlas" }), await w.related({ object: "contact", id: "con_grace" })];
+    const links = async (object: string, id: string, targets: string[]) => (await w.relatedBatch({ object, ids: [id], targets }))[0].links.map((l: { id: string }) => l.id).sort();
+    return plain({
+      people: company.people.map((p: { id: string }) => p.id).sort(), companies: person.companies.map((c: { id: string }) => c.id).sort(), crm: person.crmCompanies.length,
+      hidden: [company.companyHidden ?? false, person.companyHidden ?? false],
+      batch: [await links("account", "acc_atlas", ["contact", "deal"]), await links("contact", "con_grace", ["account"])],
+    });
+  };
+  const all = { people: ["con_ada", "con_grace"], companies: ["acc_atlas", "acc_other"], crm: 1, hidden: [false, false], batch: [["con_ada", "con_grace"], ["acc_atlas", "acc_other"]] };
+  assert.deepEqual(await reads(ADMIN), all);
+  assert.deepEqual(await reads("users:nodealcompany"), all);
+  assert.deepEqual(await reads("users:nocompany"), { people: [], companies: [], crm: 0, hidden: [true, true], batch: [[], []] });
 });
 
 // B1: a merge answers at commit, so its loser stays listed until the projector hides it. Its identities name its

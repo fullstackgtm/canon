@@ -132,6 +132,9 @@ function AddRecord({ object, offer, disabled, onPick, company }: { company?: str
   );
 }
 
+/** In place of a list the viewer's role hides, which would otherwise read as empty. */
+const CompanyHidden = () => <p className="text-sm text-muted-foreground">Your role doesn&apos;t show which company a person works at.</p>;
+
 const PrimaryBadge = () => <span className="border border-border px-1.5 py-0.5 text-xs font-medium">Primary</span>;
 
 /**
@@ -202,16 +205,17 @@ export function ContactRelations({ contactId, placed }: { contactId: string; pla
 /** A contact's companies: the primary marked, and the page's add, remove and make primary. */
 function ContactCompanies({ contactId, related, busy, run, placed }: { contactId: string; related: Related | null | undefined; busy: boolean; run: Run; placed: Placed }) {
   const companies = related?.object === "contact" ? related.companies : [];
-  const linkOffer = offerIn("contact", placed, "kernel.link");
+  const hidden = related?.companyHidden;
+  const linkOffer = hidden ? null : offerIn("contact", placed, "kernel.link");
   return (
     <Panel
-      title={`Companies (${companies.length})`}
+      title={hidden ? "Companies" : `Companies (${companies.length})`}
       // Whether it becomes their primary is the server's to say (a company this person is at that the caller cannot see,
       // or one deleted, still counts there): shown without a mark until a read has it.
       action={<AddRecord object="account" offer={linkOffer} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId, accountId: p.id }),
         { list: "companies", add: { ...pickedCompany(p), pending: true } })} />}
     >
-      {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : companies.length === 0 ? (
+      {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : hidden ? <CompanyHidden /> : companies.length === 0 ? (
         <p className="text-sm text-muted-foreground">Not linked to a company yet.</p>
       ) : (
         <ul className="divide-y divide-border text-sm">
@@ -293,12 +297,12 @@ export function CompanyRelations({ accountId, domain, placed, mayFindPeople }: {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] content-start gap-6">
       <Panel
-        title={`People (${people.length})`}
-        action={<AddRecord object="contact" company={domain} offer={offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
+        title={account?.companyHidden ? "People" : `People (${people.length})`}
+        action={<AddRecord object="contact" company={domain} offer={account?.companyHidden ? null : offer("kernel.link")} disabled={busy} onPick={(p) => void run((client) => client.action(api.associations.link, { contactId: p.id, accountId }),
           // Whether this becomes their primary company is the read's to say: shown without a mark until then.
           { list: "people", add: { id: p.id, name: p.title || p.id, title: null, email: null, phone: null, linkedinUrl: null, primary: false, pending: true } })} />}
       >
-        {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : people.length === 0 ? (
+        {related === undefined ? <p className="text-sm text-muted-foreground">Loading…</p> : account?.companyHidden ? <CompanyHidden /> : people.length === 0 ? (
           <NoPeople mayFind={placed.ctx.deleted ? null : mayFindPeople} />
         ) : (
           <table className="w-full text-sm">
