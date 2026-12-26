@@ -23,8 +23,8 @@ const COUNTRY_ENDING = /^(ac|co|com|edu|gov|net|org)\.[a-z]{2}$/;
 
 /** Shared sites that give each company a subdomain; the others in sharedSites.ts keep companies on paths. */
 const TENANT_HOSTS = new Set(("appspot.com azurewebsites.net beehiiv.com blogspot.com business.site carrd.co etsy.com firebaseapp.com github.io godaddysites.com "
-  + "herokuapp.com hs-sites.com myshopify.com mystrikingly.com netlify.app notion.site pages.dev squarespace.com substack.com tumblr.com vercel.app web.app "
-  + "webflow.io weebly.com wixsite.com wordpress.com").split(" "));
+  + "herokuapp.com hs-sites.com myshopify.com mystrikingly.com netlify.app notion.site onmicrosoft.com pages.dev squarespace.com substack.com tumblr.com vercel.app web.app "
+  + "webflow.io wecom.work weebly.com wixsite.com wordpress.com").split(" "));
 
 let endings: Set<string> | undefined;
 /** Read on first use: most code that loads this file never matches a company. */

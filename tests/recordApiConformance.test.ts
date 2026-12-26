@@ -645,7 +645,7 @@ test("links, a parent, a merge and its undo run by method over HTTP; a held merg
   // A method on several records takes its ids in the body.
   const dismissed = await call([staticDoc], "post", "/records/account/methods/dismissDuplicates", { body: { ids: [company, other] } });
   assert.deepEqual([dismissed.status, dismissed.body], [200, { status: "applied" }]);
-  const tooMany = await call([staticDoc], "post", "/records/account/methods/dismissDuplicates", { body: { ids: Array.from({ length: 10 }, (_, i) => `acc_${i}`) }, invalid: true });
+  const tooMany = await call([staticDoc], "post", "/records/account/methods/dismissDuplicates", { body: { ids: Array.from({ length: 51 }, (_, i) => `acc_${i}`) }, invalid: true });
   assert.equal(tooMany.status, 422);
 
   // The amount from the lines, with a deal version that is not the deal's: 409 with the deal's version.

@@ -96,7 +96,7 @@ const MERGE_OBJECTS = ["account", "contact"] as const;
 export const ACTIVITY_OBJECTS = ["note", "task", "call", "meeting"] as const;
 export const TIMELINE_OBJECTS = ["account", "contact", "deal"] as const;
 
-export const DismissBody = z.object({ ids: ids.describe("2 to 8 record ids that are not duplicates") });
+export const DismissBody = z.object({ ids: ids.describe("2 to 50 record ids that are not duplicates") });
 export const MergePreviewBody = z.object({ ids });
 export const MergeBody = z.object({
   survivorId: z.string(),

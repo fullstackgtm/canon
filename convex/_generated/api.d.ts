@@ -537,6 +537,7 @@ import type * as lib_objects_associations from "../lib/objects/associations.js";
 import type * as lib_objects_automaticMerge from "../lib/objects/automaticMerge.js";
 import type * as lib_objects_calendar from "../lib/objects/calendar.js";
 import type * as lib_objects_cellFormats from "../lib/objects/cellFormats.js";
+import type * as lib_objects_companyFamily from "../lib/objects/companyFamily.js";
 import type * as lib_objects_companyName from "../lib/objects/companyName.js";
 import type * as lib_objects_companySite from "../lib/objects/companySite.js";
 import type * as lib_objects_createArgs from "../lib/objects/createArgs.js";
@@ -1491,6 +1492,7 @@ declare const fullApi: ApiFromModules<{
   "lib/objects/automaticMerge": typeof lib_objects_automaticMerge;
   "lib/objects/calendar": typeof lib_objects_calendar;
   "lib/objects/cellFormats": typeof lib_objects_cellFormats;
+  "lib/objects/companyFamily": typeof lib_objects_companyFamily;
   "lib/objects/companyName": typeof lib_objects_companyName;
   "lib/objects/companySite": typeof lib_objects_companySite;
   "lib/objects/createArgs": typeof lib_objects_createArgs;

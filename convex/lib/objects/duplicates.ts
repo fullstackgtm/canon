@@ -33,7 +33,10 @@ export type DuplicateRow = {
 };
 
 export type DuplicateGroup = {
-  /** At most `GROUP_IDS_MAX` members, the merge dialog's limit. */
+  /**
+   * At most `GROUP_IDS_MAX` members, the merge dialog's limit; `BUCKET_MAX` of a family (`domain_family` among its
+   * matches), which is one company's related websites and nobody else: they go under a parent.
+   */
   members: DuplicateRow[];
   /** How many records the group really has. */
   size: number;
@@ -44,7 +47,7 @@ export type DuplicateGroup = {
 
 export const GROUP_IDS_MAX = 9;
 /** A key shared by more rows than this is generic ("unknown", a parked domain), never proof. */
-const BUCKET_MAX = 50;
+export const BUCKET_MAX = 50;
 
 /** Strength per reason: an identifier first, a name alone last. */
 export const REASON_WEIGHT: Record<MatchReason, number> = { email: 100, linkedin: 90, domain: 80, name_at_company: 70, name: 50, domain_family: 40 };
@@ -73,7 +76,7 @@ export const brandKey = (domain: string | null | undefined): string => companySi
 
 /** What a CRM or a form writes where it has no company name. */
 const NO_NAME = new Set(["unknown", "none", "n a", "na", "test", "untitled", "my site", "home", "home page", "homepage", "website"]);
-const companyNameKey = (name: string | null | undefined) => { const key = nameKey(name); return NO_NAME.has(key) ? "" : key; };
+export const companyNameKey = (name: string | null | undefined) => { const key = nameKey(name); return NO_NAME.has(key) ? "" : key; };
 
 const SMALL_WORDS = new Set(["a", "and", "de", "for", "in", "of", "the"]);
 const joined = (s: string) => s.normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
@@ -140,10 +143,11 @@ type Bucketer = {
 
 const BUCKETERS: Record<DuplicateObject, Bucketer[]> = {
   account: [
+    // First: what the others match inside a family is about the family.
+    { reason: "domain_family", keyOf: (r) => brandKey(r.domain), linked: relatedSites },
     { reason: "linkedin", keyOf: (r) => linkedinKey(r.linkedinUrl, "account") },
     { reason: "domain", keyOf: domainKey },
     { reason: "name", keyOf: (r) => companyNameKey(r.name), linked: sameName },
-    { reason: "domain_family", keyOf: (r) => brandKey(r.domain), linked: relatedSites },
   ],
   contact: [
     { reason: "email", keyOf: (r) => [...new Set([r.email, ...(r.otherEmails ?? [])].map(emailKey).filter(Boolean))] },
@@ -152,7 +156,11 @@ const BUCKETERS: Record<DuplicateObject, Bucketer[]> = {
   ],
 };
 
-/** Candidate groups among `rows`, strongest first (ties by the smallest member id). Rows with no key match nothing. */
+/**
+ * Candidate groups among `rows`, strongest first (ties by the smallest member id). Rows with no key match nothing. A
+ * family is a group of its own: a company that shares only a name with one of its websites is that one's possible
+ * duplicate, in another group, never one of the family.
+ */
 export function findDuplicates(object: DuplicateObject, rows: readonly DuplicateRow[]): DuplicateGroup[] {
   const parent = new Map<string, string>();
   const find = (x: string): string => {
@@ -168,6 +176,34 @@ export function findDuplicates(object: DuplicateObject, rows: readonly Duplicate
   for (const r of rows) parent.set(r.id, r.id);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const links: Array<{ reason: MatchReason; value: string; ids: string[] }> = [];
+  type Found = { ids: Set<string>; matches: Map<MatchReason, string> };
+  const families: Found[] = [];
+  const familyOf = new Map<string, Found>();
+  const hostOf = (id: string) => companySite(byId.get(id)!.domain)!.host;
+  /** By a group's root: the one website of each family that is in it. */
+  const sites = new Map<string, Map<Found, string>>();
+  const sitesAt = (root: string) => sites.get(root) ?? (familyOf.has(root) ? new Map([[familyOf.get(root)!, hostOf(root)]]) : undefined);
+  /** Join two rows, unless that would put two websites of one family in one group, which a merge would make one company. */
+  const join = (x: string, y: string) => {
+    const [from, to] = [find(x), find(y)];
+    if (from === to) return;
+    const [mine, theirs] = [sitesAt(from), sitesAt(to)];
+    if (mine && theirs) for (const [family, host] of mine) if ((theirs.get(family) ?? host) !== host) return;
+    if (mine) sites.set(to, new Map([...(theirs ?? []), ...mine]));
+    parent.set(from, to);
+  };
+  /** A link's rows, a family's main website first, so that it is the one the others join; what it says of a family goes on it. */
+  const mainFirst = (set: readonly DuplicateRow[], reason: MatchReason, value: string): readonly DuplicateRow[] => {
+    if (!set.some((r) => familyOf.has(r.id))) return set;
+    const seen = new Map<Found, string>();
+    for (const r of set) {
+      const family = familyOf.get(r.id);
+      if (family && (seen.get(family) ?? hostOf(r.id)) !== hostOf(r.id) && !family.matches.has(reason)) family.matches.set(reason, value);
+      if (family) seen.set(family, hostOf(r.id));
+    }
+    const length = (r: DuplicateRow) => (familyOf.has(r.id) ? hostOf(r.id).length : Infinity);
+    return [...set].sort((x, y) => (length(x) === length(y) ? 0 : length(x) - length(y)));
+  };
   for (const { reason, keyOf, linked } of BUCKETERS[object]) {
     const buckets = new Map<string, DuplicateRow[]>();
     for (const r of rows) {
@@ -183,27 +219,38 @@ export function findDuplicates(object: DuplicateObject, rows: readonly Duplicate
       if (bucket.length < 2 || bucket.length > BUCKET_MAX) continue;
       for (const set of linked ? linked(bucket) : [bucket]) {
         if (set.length < 2) continue;
-        const ids = set.map((r) => r.id);
+        if (reason === "domain_family") {
+          const family: Found = { ids: new Set(set.map((r) => r.id)), matches: new Map([[reason, value]]) };
+          families.push(family);
+          for (const r of set) familyOf.set(r.id, family);
+          continue;
+        }
+        const ids = mainFirst(set, reason, value).map((r) => r.id);
         links.push({ reason, value, ids });
-        for (const id of ids.slice(1)) parent.set(find(id), find(ids[0]));
+        // The strongest reasons come first, so where two would join a family's websites the stronger one holds.
+        for (const id of ids.slice(1)) join(id, ids[0]);
       }
     }
   }
-  const groups = new Map<string, { ids: Set<string>; matches: Map<MatchReason, string> }>();
+  const groups = new Map<string, Found>();
   for (const link of links) {
-    const root = find(link.ids[0]);
-    const g = groups.get(root) ?? { ids: new Set<string>(), matches: new Map<MatchReason, string>() };
-    for (const id of link.ids) g.ids.add(id);
-    // A name at a company is keyed by both; the view shows the name.
-    if (!g.matches.has(link.reason)) g.matches.set(link.reason, link.reason === "name_at_company" ? link.value.slice(0, link.value.lastIndexOf("@")) : link.value);
-    groups.set(root, g);
+    const joined = new Map<string, string[]>();
+    for (const id of link.ids) { const root = find(id); const ids = joined.get(root); if (ids) ids.push(id); else joined.set(root, [id]); }
+    for (const [root, ids] of joined) {
+      if (ids.length < 2) continue;
+      const g = groups.get(root) ?? { ids: new Set<string>(), matches: new Map<MatchReason, string>() };
+      for (const id of ids) g.ids.add(id);
+      // A name at a company is keyed by both; the view shows the name.
+      if (!g.matches.has(link.reason)) g.matches.set(link.reason, link.reason === "name_at_company" ? link.value.slice(0, link.value.lastIndexOf("@")) : link.value);
+      groups.set(root, g);
+    }
   }
-  return [...groups.values()]
+  return [...families, ...groups.values()]
     .map((g) => {
       const ids = [...g.ids].sort();
       const matches = [...g.matches].map(([reason, value]) => ({ reason, value })).sort((a, b) => REASON_WEIGHT[b.reason] - REASON_WEIGHT[a.reason]);
       return {
-        members: ids.slice(0, GROUP_IDS_MAX).map((id) => byId.get(id)!),
+        members: ids.slice(0, g.matches.has("domain_family") ? BUCKET_MAX : GROUP_IDS_MAX).map((id) => byId.get(id)!),
         size: ids.length,
         matches,
         score: REASON_WEIGHT[matches[0].reason] + 5 * (matches.length - 1),

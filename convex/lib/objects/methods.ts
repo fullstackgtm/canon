@@ -11,7 +11,7 @@ import { hiddenFields, isRestricted, lockedFields, may, narrowsReads, type Acces
 import { REFRESH_FIELDS } from "../offerings.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
-import { GROUP_IDS_MAX } from "./duplicates.ts";
+import { BUCKET_MAX, GROUP_IDS_MAX } from "./duplicates.ts";
 import { DEPARTMENTS, LEVELS, MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../addRecords.ts";
 import { LINE_EDIT_FIELDS, MAX_DEAL_LINES } from "./lineItems.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
@@ -146,7 +146,7 @@ const related: MethodDecl = {
 const duplicates: MethodDecl = {
   ...readOne, target: "object",
   label: "List duplicates",
-  description: "Groups of records that look like the same company or person, strongest first, each with why, among the records you see. Groups someone dismissed are left out. canAct says whether you may merge and dismiss.",
+  description: "Groups of records that look like the same company or person, strongest first, each with why, among the records you see. Groups someone dismissed are left out. A group with family is one company on several websites: put its companies under a parent with setParent, do not merge them. family.parent suggests one of them, or a company to add first. canAct says whether you may merge and dismiss.",
 };
 
 const previewMerge: MethodDecl = {
@@ -158,7 +158,8 @@ const previewMerge: MethodDecl = {
 const dismissDuplicates: MethodDecl = {
   ...writeOne, target: "records", capability: "cleanup.run", risk: "write", access: { may: "read", row: "visible" },
   label: "Dismiss duplicates",
-  description: `Mark the 2 to ${GROUP_IDS_MAX} records named in ids as not duplicates of each other, so none of them is offered again, even in a bigger group.`,
+  ids: { min: 2, max: BUCKET_MAX },
+  description: `Mark the 2 to ${BUCKET_MAX} records named in ids as not duplicates of each other, so none of them is offered again, even in a bigger group.`,
 };
 
 /** logActivity on a lead or a custom object: a record of its own kind, read where the activity's form saves it. */
