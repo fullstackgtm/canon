@@ -181,6 +181,14 @@ with an app password or by signing in with Microsoft.
   kept only when **Read my messages** is on.
 - **ChatGPT:** when you connected a plan, a reply Canon can't place is sent to
   it once to tell whether it shows interest.
+  With **Read my messages** on, it also gets each conversation, to look for
+  people, deals and updates to suggest. A Claude plan gets one only when you
+  press for it.
+- **Jev:** only when the install has a `JEV_API_KEY` and **Read my messages** is
+  on. TypeSafe's classifier (`api.typesafe.ai`) can get who a conversation
+  ChatGPT reads is with, up to its last 6,000 characters, how many messages each
+  side sent, and whether they are a customer or on an open deal. Where an admin lets updates from messages apply by
+  themselves, it also gets each update and the words quoted for it.
 - **Never:** the password, tokens and client secret aren't shown again, logged,
   or put in a workspace export. **Unlink** deletes the mailbox's password or
   tokens and stops the reading. Revoke them at your provider too.

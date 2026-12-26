@@ -111,6 +111,7 @@ export async function intakeView(ctx: QueryCtx, row: Doc<"linkedinAccounts"> | D
   return {
     on: row.ingest === true,
     consentAt: row.ingestConsentAt ?? null,
+    textVersion: row.ingestTextVersion ?? null,
     backfilledAt: row.ingestBackfilledAt ?? null,
     syncedAt: row.ingestSyncedAt ?? null,
     hasRead: kept.length > 0,

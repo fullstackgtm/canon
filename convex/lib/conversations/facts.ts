@@ -29,7 +29,7 @@ export type ConversationSource = { kind: ConversationKind; id: string };
 
 export type ConversationFactsContext = {
   source: ConversationSource;
-  /** A meeting's title, an email thread's subject, or a LinkedIn conversation's label. */
+  /** A meeting's title, or who an email thread or LinkedIn conversation is with (their name, else address). */
   title: string;
   /** YYYY-MM-DD: the meeting's day or the thread's latest message. Close dates are read relative to it. */
   day: string;

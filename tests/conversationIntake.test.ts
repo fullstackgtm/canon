@@ -539,7 +539,13 @@ test("an inbox's 90-day read is a tray job its owner alone sees, also when it be
   await call("backfillAdvance", { accountId: "emailAccounts:a", since, cursor: null, read: 1 });
   assert.equal(db.rows("backgroundJobs").length, 1);
 
+  // Agreeing to a newer text while it reads starts no second read, also when agreed twice.
+  for (let i = 0; i < 2; i++) await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: EMAIL_INTAKE_TEXT_VERSION });
+  const agreed = await db.get("emailAccounts:a");
+  assert.deepEqual(plain([agreed?.ingestTextVersion, agreed?.ingestSince, typeof agreed?.ingestBackfilledAt, db.rows("backgroundJobs").length]), [EMAIL_INTAKE_TEXT_VERSION, since, "number", 1]);
+
   // Turning reading off and on starts a fresh job; turning it off closes it; a step that fails says why.
+  await call("setIntake", { accountId: "emailAccounts:a", on: false });
   await call("setIntake", { accountId: "emailAccounts:a", on: true, textVersion: EMAIL_INTAKE_TEXT_VERSION });
   assert.deepEqual(plain([db.rows("backgroundJobs").length, (await job()).status]), [2, "processing"]);
   await call("backfillAdvance", { accountId: "emailAccounts:a", since: (await db.get("emailAccounts:a"))?.ingestSince, cursor: null, stop: true, error: "Reading this inbox stopped: Unipile said no." });

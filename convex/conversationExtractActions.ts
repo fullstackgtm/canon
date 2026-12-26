@@ -174,7 +174,8 @@ async function readThread(ctx: ActionCtx, args: Pass, press?: { llm: LlmCallOpti
   }
 
   // Only a sales conversation suggests a deal; vendors, newsletters and cold outreach to us suggest nothing.
-  // A press sends the text to the person's own Claude plan and nowhere else: only the rules look at it then.
+  // A press sends the conversation to the person's own Claude plan only, so the rules alone sort it. A quote from it
+  // can still go to Jev for an update that may apply by itself (canonGate.verifyProposals).
   const jevKey = !press && integrationEnabled("jev") ? process.env.JEV_API_KEY : undefined;
   const classification = await classifyConversation({
     channel: c.channel, title: c.title, email: c.channel === "email" ? c.counterpart.email ?? null : null, text: context.text,

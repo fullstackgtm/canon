@@ -8,6 +8,7 @@
  */
 import { jevSystemOne, type SystemOneQuestion } from "../segments/jev.ts";
 import type { PlannedSuggestion } from "../calls/suggestions.ts";
+import { JEV_TEXT_CHARS } from "./consent.ts";
 
 export type ConversationClass = "sales" | "customer" | "vendor" | "marketing" | "other";
 
@@ -58,12 +59,12 @@ const CLASSES: Record<ConversationClass, string> = {
   other: "Anything else: recruiting, hiring, investors, partners, friends, personal or internal matters.",
 };
 
-/** The Jev question; `state` is what it reads. */
+/** The Jev question; `state` is what it reads, which the consent text (consent.ts) spells out: change them together. */
 export function classifyRequest(i: ClassifyInput): { state: unknown; questions: Record<string, SystemOneQuestion> } {
   return {
     state: {
       channel: i.channel, title: i.title, counterpartEmail: i.email ?? null, summary: i.summary ?? null,
-      text: i.text.slice(-6000), messagesFromUs: i.fromUs ?? null, messagesFromThem: i.fromThem ?? null,
+      text: i.text.slice(-JEV_TEXT_CHARS), messagesFromUs: i.fromUs ?? null, messagesFromThem: i.fromThem ?? null,
       counterpartIsCurrentCustomer: i.customer, counterpartHasOpenDeal: i.openDeal, whatWeSell: i.weSell ?? null,
     },
     questions: {

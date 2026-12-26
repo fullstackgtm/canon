@@ -5,7 +5,7 @@ import { useMutation, useQuery } from "convex/react";
 import { Loader2 } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
-import { INTAKE_CONSENT } from "../../../../convex/lib/conversations/consent";
+import { INTAKE_CONSENT, JEV_TEXT_CHARS } from "../../../../convex/lib/conversations/consent";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 import { Panel } from "@/components/salesforce-sync/ui";
@@ -22,6 +22,7 @@ type AccountId = Id<"linkedinAccounts"> | Id<"emailAccounts">;
 type Intake = {
   on: boolean;
   consentAt: number | null;
+  textVersion: string | null;
   backfilledAt: number | null;
   syncedAt: number | null;
   hasRead: boolean;
@@ -142,12 +143,21 @@ export function ReadMyMessages({ accountId, intake, channel, subject }: { accoun
     on: `On since ${day(intake.consentAt)} · last read ${formatRelativeTime(intake.syncedAt ?? intake.backfilledAt ?? undefined)} · ${kept} read.`,
   }[state];
 
+  const reworded = intake.on && intake.textVersion !== consent.version;
+
   return (
-    <ReadingPanel title="Read my messages" subject={subject} state={state} status={status} what={consent.text} testId={`${channel}-intake`}>
+    <ReadingPanel title="Read my messages" subject={subject} state={state} status={reworded ? `${status} The list below has changed since you agreed to it: read it again, then agree or turn this off.` : status} what={consent.text} testId={`${channel}-intake`}>
       {intake.on ? (
-        <button type="button" disabled={busy} className={button} onClick={() => void run(() => setIntake({ accountId, on: false }), "Canon stopped reading your messages")}>
-          Turn off
-        </button>
+        <>
+          {reworded && (
+            <button type="button" disabled={busy} className={button} onClick={() => void run(() => setIntake({ accountId, on: true, textVersion: consent.version }), "Canon keeps reading your messages")}>
+              Agree and keep reading
+            </button>
+          )}
+          <button type="button" disabled={busy} className={button} onClick={() => void run(() => setIntake({ accountId, on: false }), "Canon stopped reading your messages")}>
+            Turn off
+          </button>
+        </>
       ) : (
         <>
           <label className="flex items-center gap-2 text-sm">
@@ -185,6 +195,7 @@ export function ReadMyMeetings() {
     `Every meeting note ${status.folders.length ? "in the chosen folders and their subfolders" : "your Granola key can read"}: the last ${status.lookbackDays} days when connected, then new meetings every 15 minutes.`,
     "It keeps each meeting's transcript and summary, and logs the meeting on its people, company and deal.",
     "A meeting held in the last 7 days can update fields such as next step and close date (in Fact Review, or on their own where you allowed it). Older meetings only suggest new people, companies and deals.",
+    `On canoncrm.com, and on your own install if it has a Jev key, a classifier called Jev, run by TypeSafe, gets a meeting's title, summary and last ${JEV_TEXT_CHARS.toLocaleString("en-US")} characters, and whether they are a customer or on an open deal, to tell a sale from the rest. Where updates apply on their own, it also checks each one against the words quoted for it.`,
     "Granola is connected for the whole workspace, not per person.",
     "Disconnecting stops it and deletes what was read. Companies, people and deals stay.",
   ];
