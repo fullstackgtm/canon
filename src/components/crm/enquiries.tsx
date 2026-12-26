@@ -21,6 +21,7 @@ import { tomorrow } from "@/lib/my-tasks";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { cn } from "@/lib/utils";
 import type { ViewerClient } from "@/lib/viewer-session";
+import { Words } from "./email-parts";
 import { LOG, OpenDeals } from "./buyer-replies";
 import { ANSWER_HASH, TextThem } from "./write-to";
 import { LogActivity } from "./log-activity";
@@ -47,18 +48,6 @@ export function useEnquiries({ contactId, leadId, dealId, submission }: { contac
     return out;
   }, [contactId, leadId, dealId, submission]);
   return { ...useWaitingRows(useOptionalQuery(api.enquiries.live, { contactId, leadId, dealId, submission }), read, idsOf), more };
-}
-
-/** What they wrote, each question over its answer. */
-export function Words({ said }: { said: Said }) {
-  if (!said.words.length) return null;
-  return (
-    <blockquote className="max-h-64 space-y-2 overflow-y-auto border-l-2 border-border pl-3">
-      {said.words.map(({ label, value }, i) => (
-        <div key={i}><p className="text-xs text-muted-foreground">{label}</p><p className="whitespace-pre-wrap break-words">{value}</p></div>
-      ))}
-    </blockquote>
-  );
 }
 
 /** `dealId`: the deal whose page this is, which a row need not link to again. */

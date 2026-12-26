@@ -10,6 +10,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { bareMessageId, messageIdForms } from "../email/messageIds.ts";
 import type { Tier } from "./limits.ts";
 
 export class UnipileError extends Error {
@@ -520,6 +521,20 @@ export function createUnipileClient(config: UnipileConfig) {
         if (cause instanceof UnipileError && cause.status === 404) return null;
         throw cause;
       }
+    },
+
+    /** The mailbox's emails with this Message-ID, in full. `from`, who wrote it, is for a mailbox that is searched folder by folder (lib/email/mailboxWire.ts). */
+    async emailsById(accountId: string, messageId: string, _from?: string): Promise<unknown[]> {
+      const id = bareMessageId(messageId);
+      // An email that had no Message-ID is known by Unipile's own id.
+      if (!id.includes("@")) { const mail = await this.getEmail(accountId, id); return mail ? [mail] : []; }
+      // Unipile's documentation doesn't say whether its filter takes the id's angle brackets.
+      for (const form of messageIdForms(id).reverse()) {
+        const { items = [] } = await call<{ items?: unknown[] }>("GET", `/emails?account_id=${encodeURIComponent(accountId)}&limit=5&include_headers=true&message_id=${encodeURIComponent(form)}`);
+        const found = items.filter((raw) => bareMessageId(str((raw as { message_id?: unknown } | null)?.message_id) ?? "") === id);
+        if (found.length) return found;
+      }
+      return [];
     },
   };
 }

@@ -160,6 +160,12 @@ test("an email from a deal goes only from someone who sees it, to nobody on a do
   await assert.rejects(draft("sam@buyer.example", ["stop@buyer.example"]), (e: { data: { message: string } }) => /can't be in copy/.test(e.data.message));
   await assert.rejects(draft("stop@buyer.example", []), (e: { data: { message: string } }) => Boolean(e.data.message));
   assert.equal((await draft("sam@buyer.example", [])).files.length, 1);
+  // Nor an answer to everyone on a buyer's email, which is on no deal; the one that goes says who was in copy.
+  const answer = (cc: string[]) => w.M["emailAccounts.ts"].claimSend.handler(w.ctx(), { userId: "ada", orgId: "o", accountId: "mail", contactId: "buyer", to: "sam@buyer.example", subject: "Re: Pilot", body: "Yes.", cc });
+  await assert.rejects(answer(["stop@buyer.example"]), (e: { data: { message: string } }) => /can't be in copy/.test(e.data.message));
+  const { sendId } = await answer(["kim@buyer.example"]);
+  await w.M["emailAccounts.ts"].finishSend.handler(w.ctx(), { sendId, ok: true, body: "Yes." });
+  assert.match(JSON.stringify(w.db.rows("observations").at(-1)!.body), /"cc":\["kim@buyer.example"\]/);
   await assert.rejects(w.claim({}, "bob"), /Deal not found/);
   for (const id of ["theirs", "elsewhere"]) await assert.rejects(w.claim({ files: [id] }), /no longer here/);
   // Until it is sent, a file is its uploader's alone.

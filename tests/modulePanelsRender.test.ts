@@ -399,9 +399,9 @@ test("money charts format full and compact amounts in the workspace currency", (
 });
 
 test("what a stranger wrote in a website form renders as inert text", () => {
-  const { Words } = load<typeof import("../src/components/crm/enquiries")>("../src/components/crm/enquiries.tsx", { "./buyer-replies": { LOG: [] } });
+  const { Words } = load<typeof import("../src/components/crm/email-parts")>("../src/components/crm/email-parts.tsx", {});
   const words = '<img src=x onerror="alert(1)">';
-  const html = renderToStaticMarkup(createElement(Words, { said: { id: "e", live: "e", state: "waiting", at: 1, form: "Contact us", words: [{ label: words, value: words }] } }));
+  const html = renderToStaticMarkup(createElement(Words, { said: { words: [{ label: words, value: words }] } }));
   assert.equal(html.split("&lt;img").length, 3);
   assert.doesNotMatch(html, /<img|<script/);
 });

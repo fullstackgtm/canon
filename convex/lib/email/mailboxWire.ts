@@ -7,12 +7,13 @@
 import { resolveMx } from "node:dns/promises";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
-import { ImapFlow } from "imapflow";
+import { ImapFlow, type MessageStructureObject } from "imapflow";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import SMTPConnection from "nodemailer/lib/smtp-connection/index.js";
 import { PublicHttpSsrfError, resolvePublicAddresses } from "../../../engine/src/publicHttp.ts";
 import type { MailCalendar } from "../linkedin/unipile.ts";
 import { parseMime } from "../emailLog/mime.ts";
+import { bareMessageId } from "./messageIds.ts";
 import { allowedPrivateHosts, imapUserOf, MailboxError, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
 
 export type SmtpPort = 465 | 587;
@@ -137,17 +138,27 @@ async function open(imap: ImapFlow, box: Mailbox, path: string) {
 
 type RawMail = ReturnType<typeof rawMailOf>;
 
-async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailRole, uidValidity: string): Promise<Array<{ uid: number; at: number; mail: RawMail | null }>> {
+/** The files on an email, as Unipile's API lists them. From its structure: a file can lie past the bytes that are read. */
+function filesIn(part: MessageStructureObject | undefined): NonNullable<RawMail["attachments"]> {
+  if (!part) return [];
+  if (part.childNodes?.length && part.type !== "message/rfc822") return part.childNodes.flatMap(filesIn);
+  const name = part.dispositionParameters?.filename ?? part.parameters?.name;
+  const isText = part.type === "text/plain" || part.type === "text/html";
+  if (!name && part.disposition !== "attachment" && (isText || part.type.startsWith("multipart/"))) return [];
+  return [{ name: name ?? "", mime: part.type, ...(part.id ? { cid: part.id } : {}), ...(part.disposition ? { inline: part.disposition === "inline" } : {}) }];
+}
+
+async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailRole, uidValidity: string, files = false): Promise<Array<{ uid: number; at: number; mail: RawMail | null }>> {
   const out: Array<{ uid: number; at: number; mail: RawMail | null }> = [];
   if (!uids.length) return out;
-  for await (const m of imap.fetch(uids, { uid: true, internalDate: true, flags: true, source: { start: 0, maxLength: SOURCE_MAX } }, { uid: true })) {
+  for await (const m of imap.fetch(uids, { uid: true, internalDate: true, flags: true, source: { start: 0, maxLength: SOURCE_MAX }, ...(files ? { bodyStructure: true } : {}) }, { uid: true })) {
     const date = new Date(m.internalDate ?? NaN).getTime();
     const at = Number.isFinite(date) ? date : Date.now();
-    if (!m.source || m.flags?.has("\\Draft")) { out.push({ uid: m.uid, at, mail: null }); continue; }
+    if (!m.source || m.flags?.has("\\Draft") || (files && m.flags?.has("\\Deleted"))) { out.push({ uid: m.uid, at, mail: null }); continue; }
     const parsed = parseMime(new Uint8Array(m.source), { quotes: true });
     out.push({ uid: m.uid, at, mail: rawMailOf(parsed, {
       accountId: box.accountId, inbox: box.address, id: `${role}:${uidValidity}:${m.uid}`, at,
-      role: parsed.from?.email === box.address ? "sent" : role, source: m.source.toString("latin1"),
+      role: parsed.from?.email === box.address ? "sent" : role, source: m.source.toString("latin1"), ...(files ? { attachments: filesIn(m.bodyStructure) } : {}),
     }) });
   }
   return out.sort((a, b) => a.uid - b.uid);
@@ -230,6 +241,30 @@ export const pastMail = (box: Mailbox, page: { afterMs: number; cursor?: string;
   const mails = await mailsAt(imap, box, picked, folder.role, String(opened.uidValidity));
   const next = uids.length > picked.length ? `${index}:${picked[picked.length - 1]}` : index + 1 < folders.length ? `${index + 1}:0` : null;
   return { items: mails.flatMap((m) => (m.mail && m.at >= page.afterMs ? [m.mail] : [])).reverse(), cursor: next };
+});
+
+const NOT_KEPT = new Set(["\\Trash", "\\Junk", "\\Drafts", "\\Sent", "\\All"]);
+/** Folders looked in for one email, the likely ones first. */
+const FOLDERS_MAX = 30;
+
+/** The email with this Message-ID, wherever its owner filed it; none once it is deleted. */
+export const mailsById = (box: Mailbox, messageId: string, from?: string): Promise<RawMail[]> => reading(box, async (imap) => {
+  const id = bareMessageId(messageId);
+  const all = await folderOf(imap, "\\All");
+  const rank = (f: { path: string; specialUse?: string }) => (f.path === "INBOX" ? 0 : f.specialUse === "\\Archive" ? 1 : 2);
+  const paths = all ? [all] : (await imap.list()).filter((f) => !f.flags.has("\\Noselect") && !NOT_KEPT.has(f.specialUse ?? ""))
+    .sort((a, b) => rank(a) - rank(b)).slice(0, FOLDERS_MAX).map((f) => f.path);
+  const mails: RawMail[] = [];
+  for (const path of paths) {
+    const folder = path === "INBOX" || path === all ? await open(imap, box, path) : await open(imap, box, path).catch(noFolder);
+    if (!folder?.exists) continue;
+    const uids = await search(imap, box, { header: { "message-id": id } });
+    const found = (await mailsAt(imap, box, uids.slice(-5), "inbox", String(folder.uidValidity), true)).flatMap(({ mail }) => (mail && bareMessageId(mail.message_id) === id ? [mail] : []));
+    mails.push(...found);
+    // Another email with the same id may be in a folder before theirs.
+    if (found.some((mail) => !from || mail.from_attendee?.identifier.toLowerCase() === from)) break;
+  }
+  return mails;
 });
 
 /** Save an email in the mailbox's drafts. */

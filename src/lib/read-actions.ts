@@ -21,7 +21,7 @@ const READS = [
   api.records.chart, api.records.count, api.records.get, api.records.list, api.records.listContacts,
   api.reportPacing.run, api.reports.run, api.reports.runBatch, api.researchAgents.answersScoped,
   api.researchAgents.contactAnswersScoped, api.signals.heatByDomainScoped, api.staging.countSelection,
-  api.tam.facets, api.targets.history,
+  api.tam.facets, api.targets.history, api.theirEmail.read,
 ];
 
 export const READ_ACTIONS: ReadonlySet<string> = new Set(READS.map((ref) => getFunctionName(ref)));

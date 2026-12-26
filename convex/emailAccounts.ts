@@ -254,6 +254,8 @@ export const claimSend = internalMutation({
     subject: v.string(),
     body: v.string(),
     after: v.optional(v.id("emailSends")),
+    /** Who is in copy. */
+    cc: v.optional(v.array(v.string())),
     /** The deal it is written on, with who is in copy, its files and its text, and the caller's access to judge it by. */
     onDeal: v.optional(dealMail),
     access: v.optional(v.any()),
@@ -271,7 +273,8 @@ export const claimSend = internalMutation({
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't send right now. Link it again on the Integrations page.`);
-    await mayReach(ctx, args.orgId, args.contactId, args.to, args.onDeal?.cc);
+    const cc = args.onDeal?.cc ?? args.cc ?? [];
+    await mayReach(ctx, args.orgId, args.contactId, args.to, cc);
     if (args.onDeal) {
       const { dealId } = args.onDeal;
       await writableDeal(ctx, args, dealId, args.access);
@@ -296,7 +299,7 @@ export const claimSend = internalMutation({
     const now = Date.now();
     // No key makes a mail server drop a second copy, so from a person's own mailbox one email goes once: the page may still
     // offer it long after a send nobody confirmed. Only one known not to have gone can be sent again as it is.
-    const textKey = isOwnMailbox(account.unipileAccountId) ? await sha256Hex(JSON.stringify([args.to, args.subject, args.body, args.onDeal?.cc ?? [], args.onDeal?.files ?? [], ...(invitation ? [[invitation.meetingId, invitation.method, invitation.sequence]] : [])])) : undefined;
+    const textKey = isOwnMailbox(account.unipileAccountId) ? await sha256Hex(JSON.stringify([args.to, args.subject, args.body, cc, args.onDeal?.files ?? [], ...(invitation ? [[invitation.meetingId, invitation.method, invitation.sequence]] : [])])) : undefined;
     if (textKey) for (const state of ["sending", "unknown", "sent"] as const) {
       const same = await ctx.db.query("emailSends").withIndex("by_accountId_textKey_state", (q) => q.eq("accountId", account._id).eq("textKey", textKey).eq("state", state)).order("desc").first();
       if (same) throw new ConvexError(same.state === "sent" ? `This email already went out to ${same.to}. Change its text to send another.`
@@ -312,7 +315,7 @@ export const claimSend = internalMutation({
     const sendId = await ctx.db.insert("emailSends", {
       ...(agent && { via: agent.via }),
       orgId: args.orgId, accountId: account._id, userId: args.userId, contactId: args.contactId, to: args.to, subject: args.subject, state: "sending", at: now, ...(textKey ? { textKey } : {}),
-      ...(args.onDeal ? { onDeal: { dealId: args.onDeal.dealId, files: args.onDeal.files, body: args.onDeal.body }, cc: args.onDeal.cc } : {}),
+      ...(args.onDeal ? { onDeal: { dealId: args.onDeal.dealId, files: args.onDeal.files, body: args.onDeal.body } } : {}), ...(cc.length || args.onDeal ? { cc } : {}),
       ...(invitation ? { invitation: { ...invitation, body: args.body } } : {}),
     });
     const files = args.onDeal ? await takeFiles(ctx, args, args.onDeal) : [];
@@ -327,14 +330,14 @@ export const claimSend = internalMutation({
 
 /** One of the caller's own linked inboxes that can take a draft: the same ownership and status rules as a send, no daily cap. */
 export const draftAccount = internalQuery({
-  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), contactId: v.string(), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")), onDeal: v.optional(dealMail), access: v.optional(v.any()) },
+  args: { userId: v.id("users"), orgId: v.id("organizations"), accountId: v.id("emailAccounts"), contactId: v.string(), to: v.string(), subject: v.string(), after: v.optional(v.id("emailSends")), cc: v.optional(v.array(v.string())), onDeal: v.optional(dealMail), access: v.optional(v.any()) },
   handler: async (ctx, args): Promise<Pick<Doc<"emailAccounts">, "unipileAccountId" | "address"> & { replyTo: string | null; files: Array<{ storageId: Id<"_storage">; name: string }> }> => {
     const account = await ctx.db.get(args.accountId);
     if (!account || account.orgId !== args.orgId || account.userId !== args.userId || account.status === "disconnected") {
       throw new ConvexError("Pick one of your own linked email accounts.");
     }
     if (account.status !== "ok") throw new ConvexError(account.statusReason ?? `${account.address} can't take drafts right now. Link it again on the Integrations page.`);
-    await mayReach(ctx, args.orgId, args.contactId, args.to, args.onDeal?.cc);
+    await mayReach(ctx, args.orgId, args.contactId, args.to, args.onDeal?.cc ?? args.cc);
     if (args.onDeal) await writableDeal(ctx, args, args.onDeal.dealId, args.access);
     // The mailbox keeps its own copy of a draft's files: here they stay unused, and go in a day.
     const files = args.onDeal ? await readFiles(ctx, args, args.onDeal) : [];
@@ -414,7 +417,7 @@ async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { provid
     body: {
       type: "email",
       key,
-      event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body, ...await dealPart(ctx, onDeal && { ...onDeal, cc: send.cc ?? [] }) },
+      event: { kind: "sent", userId: send.userId, ...(send.via && { via: send.via }), from: account?.address ?? "", to: send.to, subject: send.subject, body: args.body, ...(send.cc?.length ? { cc: send.cc } : {}), ...await dealPart(ctx, onDeal && { ...onDeal, cc: send.cc ?? [] }) },
     },
   }]);
 }

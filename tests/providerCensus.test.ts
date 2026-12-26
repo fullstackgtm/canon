@@ -61,6 +61,7 @@ const CENSUS: Record<string, Partial<Record<Entry, readonly Use[]>>> = {
   "convex/researchAgentActions.ts": { treg: ["web.search"] },
   "convex/conversationActions.ts": { unipile: ["email.read"] },
   "convex/emailActions.ts": { unipile: ["email.send"] },
+  "convex/theirEmail.ts": { unipile: ["email.read"] },
   "convex/lib/outbound/mailboxAdapter.ts": { unipile: ["email.send"] },
   "convex/moduleMeActions.ts": { unipile: ["email.send"] },
   "convex/dialerActions.ts": { telnyx: ["phone.call"] },

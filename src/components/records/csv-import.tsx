@@ -17,7 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
-import { isArchivedDealWarning, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
+import { isArchivedDealWarning, nameOrPerson, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
@@ -162,6 +162,9 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     const label = m ? fields.find((f) => f.apiName === m)?.label ?? m : newFields.find((f) => f.column === i)?.label;
     return label ? [{ i, label }] : [];
   });
+  // A bare Name can be the deal's or its person's. The matching step says which it was read as, and changes it.
+  const eitherName = object === "deal" && !move && has("company") ? nameOrPerson(result?.header ?? [])[0] : undefined;
+  const readAs = eitherName === undefined ? null : mapping[eitherName] === "contactName" && !has("name") ? "person" : mapping[eitherName] === "name" && !has("contactName") ? "deal" : null;
   const isActivity = object === "activity";
   const companyMapped = !isActivity && (has("company") || has("companies"));
   // What else the file holds: imports to run before this one, and the one to go on to.
@@ -274,7 +277,8 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
 
   /** Back to the drop zone to pick another file, or a corrected copy of this one: the choices made so far stay. */
   const replace = () => {
-    result?.header.forEach((h, i) => kept.current.set(h, mapping[i]));
+    // Only what someone chose: another file's columns are matched for what they are there.
+    result?.header.forEach((h, i) => { if (mapping[i] !== found.current[i]) kept.current.set(h, mapping[i]); });
     setFile(null);
     setTable(null);
     setRefusal(null);
@@ -455,7 +459,16 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
             )}
             {object === "deal" && (
               <div className="space-y-2 border border-border p-3 text-xs">
-                {!has("name") && has("company") && <p>Your file has no deal names, so each deal is named after its company.</p>}
+                {readAs ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 flex-1 basis-60">{readAs === "person"
+                      ? `Canon reads ${result.header[eitherName!]} as the person on the deal. Each deal is named after its company, and rows with the same company become one deal.`
+                      : `Canon reads ${result.header[eitherName!]} as the name of the deal, not of a person.`}</p>
+                    <button type="button" className={`${btn} max-sm:min-h-11 max-sm:px-3`} disabled={busy} onClick={() => setMapping((cur) => cur.map((m, i) => (i === eitherName ? (readAs === "person" ? "name" : "contactName") : m)))}>
+                      {readAs === "person" ? "It names the deal" : "It names a person"}
+                    </button>
+                  </div>
+                ) : !has("name") && has("company") && <p>Your file has no deal names, so each deal is named after its company.</p>}
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="grid gap-1">
                     {has("closeDate") ? "Close date for new deals without one" : "Your file has no close date. New deals get"}

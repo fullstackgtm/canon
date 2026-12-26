@@ -138,7 +138,7 @@ const attendee = (a: MailAddress) => ({ identifier: a.email, ...(a.name ? { disp
  * conversation intake (lib/conversations/email.ts intakeMailOf) read it as they read the hosted app's. `at` is when
  * the server took it in. A bounce notice keeps its address and status in a part the text leaves out: `source` adds them.
  */
-export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: string; id: string; at: number; role: MailRole; source: string }) {
+export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: string; id: string; at: number; role: MailRole; source: string; attachments?: Array<{ name: string; mime: string; cid?: string; inline?: boolean }> }) {
   const messageId = mail.messageId ?? read.id;
   const report = /^multipart\/report/i.test(mail.headers.get("content-type") ?? "")
     ? [...read.source.matchAll(/^(?:Final-Recipient|Original-Recipient|Status|Diagnostic-Code):[^\r\n]*/gim)].slice(0, 6).map((m) => m[0]).join("\n") : "";
@@ -155,6 +155,7 @@ export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: st
     headers: ["list-unsubscribe", "list-id", "precedence", "auto-submitted", "x-autoreply", "x-autorespond", "in-reply-to", "references"].flatMap((name) => { const value = mail.headers.get(name); return value ? [{ name, value }] : []; }),
     subject: mail.subject,
     body_plain: `${report ? `${report}\n\n` : ""}${mail.text}`.slice(0, 50_000),
+    ...(read.attachments ? { attachments: read.attachments } : {}),
     role: read.role,
     folders: [read.role.toUpperCase()],
     in_reply_to: mail.inReplyTo ? { message_id: mail.inReplyTo } : null,

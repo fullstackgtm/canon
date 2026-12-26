@@ -60,7 +60,7 @@ export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<voi
     message: writer ? "See who, and write to them from Home." : "Answer, set a follow-up or start a deal from Home.",
     link: "/dashboard/home",
     reply: {
-      state: "waiting", contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()),
+      state: "waiting", contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()), from: m.from.toLowerCase(),
       ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}), ...(m.language ? { language: m.language } : {}), ...(m.colleagues?.length ? { colleagues: m.colleagues } : {}),
     },
   });

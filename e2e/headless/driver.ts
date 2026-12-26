@@ -119,7 +119,7 @@ export function createDriver() {
       startConnect: (provider: "google" | "microsoft" = "google", contactId?: string) =>
         client.action(api.emailActions.startConnect, { provider, ...(contactId ? { contactId } : {}) }) as Promise<{ url: string | null }>,
       accounts: () => client.query(api.emailAccounts.mine, {}),
-      sendToContact: (args: { accountId: string; contactId: string; subject: string; body: string }) =>
+      sendToContact: (args: { accountId: string; contactId: string; subject: string; body: string; cc?: string[] }) =>
         client.action(api.emailActions.sendToContact, args),
       draftToContact: (args: { accountId: string; contactId: string; subject: string; body: string }) =>
         client.action(api.emailActions.draftToContact, args),

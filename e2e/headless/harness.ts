@@ -92,9 +92,12 @@ export const twins = {
     accountId: string;
     from: { address: string; name?: string };
     to?: { address: string; name?: string };
+    cc?: Array<{ address: string; name?: string }>;
+    files?: string[];
     subject: string;
     body: string;
     inReplyTo?: string;
+    messageId?: string;
     webhookUrl?: string;
   }) => twinControl<{ email: Record<string, any>; webhookStatus: number | null; webhookBody?: string }>("POST", "/unipile/deliver-mail", opts),
   unipileDeliverLinkedin: (opts: {

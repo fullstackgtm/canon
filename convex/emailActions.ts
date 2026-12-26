@@ -128,13 +128,14 @@ const deal = v.optional(v.object({ id: v.string(), cc: v.optional(v.array(v.stri
 
 /** The times the email offers, as its lines have them (lib/calendar/offers.ts). They are kept, so the one agreed is planned without typing it again. */
 const offer = v.optional(offerV);
+/** Who is in copy on an email that isn't written on a deal: the others on the email it answers. */
+const cc = v.optional(v.array(v.string()));
 
-/** What the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
-function onDealOf(args: { deal?: Infer<typeof deal>; body: string }, to: string) {
-  if (!args.deal) return {};
-  const { cc, problem } = readCc(args.deal.cc ?? [], to);
+/** Who is in copy, and what the server holds of the deal an email is written on, or a refusal. `to` is never also in copy. */
+function onDealOf(args: { deal?: Infer<typeof deal>; cc?: string[]; body: string }, to: string) {
+  const { cc, problem } = readCc((args.deal ? args.deal.cc : args.cc) ?? [], to);
   if (problem !== undefined) throw new ConvexError(problem);
-  return { onDeal: { dealId: args.deal.id, cc, files: [...new Set(args.deal.files ?? [])], body: args.body } };
+  return { cc, ...(args.deal ? { onDeal: { dealId: args.deal.id, cc, files: [...new Set(args.deal.files ?? [])], body: args.body } } : {}) };
 }
 
 /** The stored files, as an email carries them. */
@@ -150,13 +151,13 @@ const load = (ctx: ActionCtx, files: ReadonlyArray<{ storageId: Id<"_storage">; 
  */
 export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, mail: {
   accountId: Id<"emailAccounts">; contactId: string; name: string | null; to: string; subject: string; body: string;
-  after?: Id<"emailSends">; deal?: Infer<typeof deal>; offer?: OfferArgs;
+  after?: Id<"emailSends">; deal?: Infer<typeof deal>; cc?: string[]; offer?: OfferArgs;
   /** The meeting it tells of, and its calendar message as the mailbox that sends it writes it. */
   invitation?: { version: number; of: Invitation; calendar: (organizer: string) => string };
 }): Promise<{ ok: true; threaded: boolean }> {
   const { to, subject, invitation } = mail;
   const body = mail.body.replace(/\r\n?/g, "\n").trim();
-  const { onDeal } = onDealOf({ deal: mail.deal, body }, to);
+  const { cc, onDeal } = onDealOf({ deal: mail.deal, cc: mail.cc, body }, to);
   const offered = mail.offer ? { offer: mail.offer } : {};
   const { sendId, account, replyTo, files } = await ctx.runMutation(internal.emailAccounts.claimSend, {
     userId: caller.userId as Id<"users">,
@@ -167,6 +168,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
     subject,
     body,
     after: mail.after,
+    cc,
     ...(onDeal ? { onDeal, access: caller.access } : {}),
     ...(invitation ? { invitation: invitation.of, meetingVersion: invitation.version } : {}),
   });
@@ -193,7 +195,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
         html: bodyHtml(body),
         idempotencyKey: `${sendId}${attempt}`,
         replyTo,
-        cc: onDeal?.cc,
+        cc,
         files: attached,
         ...(calendar ? { calendar } : {}),
       })));
@@ -214,7 +216,7 @@ export async function deliver(ctx: ActionCtx, caller: Awaited<ReturnType<typeof 
  * from Canon, not taken from the client. `threaded` says whether it went out in the thread of the email it follows.
  */
 export const sendToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, offer },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, cc, offer },
   handler: async (ctx, args): Promise<{ ok: true; threaded: boolean }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -232,7 +234,7 @@ export const sendToContact = action({
  * sent and nothing goes on the timeline until they send it there (`sent` below).
  */
 export const draftToContact = action({
-  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, offer },
+  args: { accountId: v.id("emailAccounts"), contactId: v.string(), subject: v.string(), body: v.string(), after, deal, cc, offer },
   handler: async (ctx, args): Promise<{ ok: true; address: string }> => {
     const caller = await requireCaller(ctx);
     const contact = await callerClient(ctx, caller).getContact(caller.orgId, args.contactId);
@@ -241,9 +243,9 @@ export const draftToContact = action({
     const subject = args.subject.trim();
     const problem = composeProblem({ to, subject, body: args.body }) ?? (args.offer ? offerProblem(args.offer) : null);
     if (problem || !to) throw new ConvexError(problem ?? "This contact has no email address.");
-    const { onDeal } = onDealOf(args, to);
+    const { cc, onDeal } = onDealOf(args, to);
     const account = await ctx.runQuery(internal.emailAccounts.draftAccount, {
-      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after,
+      userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations">, accountId: args.accountId, contactId: args.contactId, to, subject, after: args.after, cc,
       ...(onDeal ? { onDeal, access: caller.access } : {}),
     });
     const { offer } = args;
@@ -263,7 +265,7 @@ export const draftToContact = action({
         subject,
         html: bodyHtml(args.body.replace(/\r\n?/g, "\n").trim()),
         replyTo,
-        cc: onDeal?.cc,
+        cc,
         files,
       }));
     } catch (cause) {

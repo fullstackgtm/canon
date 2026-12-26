@@ -14,7 +14,7 @@ import { htmlToText } from "../emailLog/mime.ts";
 import { stageOutcome, type Pipeline } from "../pipelines.ts";
 import { allValuesOf } from "./registry.ts";
 import { saysProspect } from "../customers.ts";
-import { customerCell, namesCustomers, norm, normalizeDay, plainRecords, unsettledCell, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
+import { addressIn, customerCell, namesCustomers, norm, normalizeDay, plainRecords, unsettledCell, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
 import { columnFormats, joinedCell, openFormats, unsettled, type ColumnFormat, type FormatColumn } from "./cellFormats.ts";
 import { activityKind, parseDateCell, type Column, type RecordRead } from "./csvRecords.ts";
 
@@ -396,9 +396,9 @@ export function readMove(o: MoveOptions): Moved {
       const person = refer("person", ids[i].personId, cell.get("contactName"));
       if (person) at.people.push({ id: person });
       else if (person === undefined) {
-        const email = cell.get("contactEmail");
+        const email = addressIn(cell.get("contactEmail"));
         const names = list(all("contactName"));
-        at.people.push(...(email ? [{ email: normalizeEmail(email), ...(names[0] ? { name: names[0] } : {}) }] : names.map((name) => ({ name }))));
+        at.people.push(...(email ? [{ email, ...(names[0] ? { name: names[0] } : {}) }] : names.map((name) => ({ name }))));
       }
       for (const f of ["contactName", "contactEmail"]) cell.delete(f);
       const named = cell.get("pipeline");

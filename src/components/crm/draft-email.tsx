@@ -28,7 +28,7 @@ type Basis = { sources: readonly DraftSource[]; read: string | null; quote: stri
  * answer to a reply that waits (convex/emailDraftActions.ts). `button` starts it, with the language it writes in to see and change, `connect` says what to connect without a plan, and `note` says what
  * the draft came from or why there is none.
  */
-export function useEmailDraft({ contactId, dealId, about, channel, answers: waiting, written, className, disabled, onDraft }: {
+export function useEmailDraft({ contactId, dealId, about, channel, answers: waiting, shown, written, className, disabled, onDraft }: {
   contactId: string;
   /** The deal it is written on. */
   dealId?: string;
@@ -38,6 +38,8 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   channel?: Exclude<WriteBy, "email">;
   /** When the reply of theirs that waits came in, and this answers it; null when none does. */
   answers: number | null;
+  /** That reply as the box shows it (their-email.tsx), so nobody pastes it. */
+  shown?: { text: string; language: string | null | "short" } | null;
   /** The box holds a message. */
   written: boolean;
   className: string; disabled: boolean;
@@ -54,7 +56,8 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   const [pasted, setPasted] = useState<{ at: number; text: string } | null>(null);
   const now = useRef(contactId);
   useEffect(() => { now.current = contactId; }, [contactId]);
-  const theirs = pasted && pasted.at === answers ? pasted.text : null;
+  const paste = pasted && pasted.at === answers ? pasted.text : null;
+  const theirs = answers !== null && shown ? shown.text : paste;
   /** The language Canon would write to them in, and the one the person chose for this box instead. */
   const [usual, setUsual] = useState<Language | null>(null);
   const [chosen, setChosen] = useState<Language | null>(null);
@@ -67,8 +70,9 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   }, [session, writes, contactId, answers]);
   const own = chosen?.to === contactId ? chosen.language : null;
   const known = own !== null ? { language: own }
+    : answers !== null && shown && shown.language !== "short" ? { language: shown.language }
     // The server reads the language of what they pasted.
-    : theirs?.trim() ? { language: null } : usual?.to === contactId ? usual : null;
+    : !shown && paste?.trim() ? { language: null } : usual?.to === contactId ? usual : null;
 
   function draft() {
     setProblem("");
@@ -105,9 +109,9 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
       {known && <SelectField aria-label="Language to draft in" className="h-auto py-1.5" disabled={disabled || drafting} value={known.language ?? ""} options={usual?.language === null || known.language === null ? [THEIRS, ...LANGUAGE_OPTIONS] : LANGUAGE_OPTIONS}
         onValueChange={(language) => setChosen(language ? { to: contactId, language } : null)} />}
     </span>,
-    note: <>{answers !== null && plan && theirs !== null && <label className="grid gap-1 text-sm">What they wrote
-      <span className="text-xs text-muted-foreground">Canon doesn&apos;t read this mailbox&apos;s messages, so it has only the subject. Paste their reply to draft an answer from it. It isn&apos;t saved.</span>
-      <textarea className="min-h-20 w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" value={theirs} maxLength={3000} onChange={(e) => setPasted({ at: answers, text: e.target.value })} />
+    note: <>{answers !== null && plan && !shown && paste !== null && <label className="grid gap-1 text-sm">What they wrote
+      <span className="text-xs text-muted-foreground">Canon has only the subject of it. Paste their reply to draft an answer from it. It isn&apos;t saved.</span>
+      <textarea className="min-h-20 w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" value={paste} maxLength={3000} onChange={(e) => setPasted({ at: answers, text: e.target.value })} />
     </label>}{problem ? <p role="alert" className="text-xs text-destructive">{problem}</p> : basis && written && <div className="space-y-1 text-xs text-muted-foreground" data-testid="draft-basis">
       {basis.sources.length > 0 && <p>Drafted from:</p>}
       {basis.sources.length > 0 && <ul className="space-y-1">{basis.sources.map((s) => <li key={`${s.at}${s.label}`}><SourceLine source={s} /></li>)}</ul>}

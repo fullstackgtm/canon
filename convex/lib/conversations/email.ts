@@ -64,6 +64,9 @@ const providerIdsOf = (r: Record<string, unknown>) => [r.provider_id, r.tracking
 const isSetAside = (r: Record<string, unknown>) => SKIPPED_ROLES.has(str(r.role)?.toLowerCase() ?? "") ||
   (Array.isArray(r.folders) ? r.folders : []).some((f) => /DRAFT|TRASH|SPAM|DELETED|JUNK/i.test(String(f)));
 
+/** All of an email as plain text, the quoted ones included. */
+export const mailTextOf = (raw: unknown): string => { const r = rec(raw); return str(r.body_plain) ?? plainOf(str(r.body) ?? ""); };
+
 /** One Unipile email as intake reads it, seen from the inbox `inbox`; null for a draft, trash, spam or one without an id or sender. */
 export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   const r = rec(raw);
@@ -94,7 +97,7 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
     to,
     providerIds: providerIdsOf(r),
     subject: (str(r.subject) ?? "").slice(0, 300),
-    text: stripQuoted(str(r.body_plain) ?? plainOf(str(r.body) ?? "")),
+    text: stripQuoted(mailTextOf(r)),
     viaCanon: str(r.origin) === "unipile",
     automated: isAutomated(headers, from.email),
   };

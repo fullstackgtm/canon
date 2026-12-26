@@ -308,10 +308,25 @@ const COMPANY_HEADERS = new Set(["company", "companyname", "account", "accountna
 const OF_A_PERSON = new Set(["email", "phone", "title"]);
 
 /**
+ * The bare Name columns beside a company column and a person's own details: each row's person in a list of prospects,
+ * the deal in a list of deals. Alone, a bare Name is a company's or a deal's.
+ */
+export function nameOrPerson(header: readonly string[]): number[] {
+  const keys = header.map(norm);
+  const either = keys.some((k) => COMPANY_HEADERS.has(k)) && keys.some((k) => OF_A_PERSON.has(SYNONYMS.contact[k] ?? k));
+  return either ? keys.flatMap((k, i) => (k === "name" ? [i] : [])) : [];
+}
+
+/** A Stage beside a close date is a list of deals. A Status says as much of a person, so it does not count. */
+function listsDeals(header: readonly string[]): boolean {
+  const has = (field: string) => header.some((h) => norm(h) !== "status" && (norm(h) === norm(field) || SYNONYMS.deal[norm(h)] === field));
+  return has("stage") && has("closeDate");
+}
+
+/**
  * The columns that name each row's person, or none when the file names nobody. Every import of the file reads this one
  * answer, so they agree on whose a column is. First and last name go together, else it is one column with the whole
- * name. A bare Name is the person's only beside a company column and a person's own details: alone it may be a
- * company's or a deal's.
+ * name. A Name that could be the person's or the deal's (nameOrPerson) is the deal's in a list of deals.
  */
 function personNames(header: readonly string[]): number[] {
   const at = (is: (key: string) => boolean) => header.flatMap((h, i) => (is(norm(h)) ? [i] : []));
@@ -320,9 +335,7 @@ function personNames(header: readonly string[]): number[] {
   if (first.length && last.length) return [...first, ...last];
   const whole = at((k) => k === "fullname" || (!["name", "firstname", "lastname"].includes(k) && SYNONYMS.contact[k] === "fullName"));
   if (whole.length) return whole.slice(0, 1);
-  const bare = at((k) => k === "name");
-  const ofPerson = at((k) => COMPANY_HEADERS.has(k)).length > 0 && at((k) => OF_A_PERSON.has(SYNONYMS.contact[k] ?? k)).length > 0;
-  return [...(bare.length && ofPerson ? bare : []), ...first, ...last];
+  return [...(listsDeals(header) ? [] : nameOrPerson(header)), ...first, ...last];
 }
 
 /** What a person's name fills in each import. */
@@ -355,7 +368,7 @@ export function autoMap(object: ImportObject, def: ResolvedObjectDef, header: re
     if (!apiName || (taken.has(apiName) && !JOINED.has(apiName))) return null;
     if (JOINED.has(apiName) && !names.includes(i)) return null;
     if (bareName && norm(h) === "name" && apiName === "name") return null;
-    if (object === "account" && people.length && PERSONAL.has(apiName) && !norm(h).startsWith("company")) return null;
+    if (object === "account" && (people.length || nameOrPerson(header).length) && PERSONAL.has(apiName) && !norm(h).startsWith("company")) return null;
     if (staged && norm(h) === "status" && apiName === "stage") return null;
     taken.add(apiName);
     return apiName;
@@ -684,8 +697,7 @@ export function readRows(
     const people = parseDealPeople(extra.contacts);
     if (!people.ok) return { kind: "error", row, errors: [{ field: "contacts", message: people.message }] };
     const owner = extra.owner;
-    // An address that is not one ("n/a") leaves the name to find the person by.
-    const email = extra.contactEmail && EMAIL.test(normalizeEmail(extra.contactEmail)) ? normalizeEmail(extra.contactEmail) : undefined;
+    const email = addressIn(extra.contactEmail);
     const person: RowPerson = { ...(email ? { email } : {}), ...(extra.contactName ? { name: extra.contactName } : {}) };
     const columns = dealColumnsOf(extra);
     if (!columns.ok) return { kind: "error", row, errors: [columns.error] };
@@ -735,6 +747,8 @@ function dealColumnsOf(extra: Record<string, string>): { ok: true; columns: Deal
 export const splitList = (cell: string | undefined): string[] => (cell ?? "").split(/[;|\n]/).map((s) => s.trim()).filter(Boolean);
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The address in a person's email cell. "n/a" has none, which leaves their name to find them by. A mistyped one is still an address: nobody has it. */
+export const addressIn = (cell: string | undefined) => (cell?.includes("@") ? normalizeEmail(cell) : undefined);
 
 /** A Contacts cell: `jane@x.com:champion; bob@y.com`. A role is a deal role's value or label (`N-1`); none means `involved`. */
 export function parseDealPeople(cell: string | undefined): { ok: true; people: DealPerson[] } | { ok: false; message: string } {
@@ -788,7 +802,7 @@ export function memberNamed(cell: string, members: readonly CsvMember[]): { ok: 
 }
 
 /** The emails of the people the Contacts and Contact email cells name. */
-export const personEmails = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" ? [...(r.people ?? []).map((p) => p.email), ...(r.person?.email ? [r.person.email] : [])] : [])))];
+export const personEmails = (rows: readonly ReadRow[]) => [...new Set(rows.flatMap((r) => (r.kind === "read" ? [...(r.people ?? []).map((p) => p.email), ...(r.person?.email && EMAIL.test(r.person.email) ? [r.person.email] : [])] : [])))];
 
 /** A person's name at a company: how someone with no email is found. */
 export const nameAt = (name: string, companyId: string) => `${name.trim().toLowerCase()}\u0000${companyId}`;
@@ -975,8 +989,9 @@ export function classifyDeals(
     const members: DealMember[] = (r.people ?? []).flatMap((p) => (people.has(p.email) ? [{ contactId: people.get(p.email)!, role: p.role }] : []));
     const warnings = [...(r.warnings ?? []), ...(r.people ?? []).filter((p) => !people.has(p.email)).map((p) => `No person has the email ${p.email}; not added to the deal`)];
     for (const { email, name, id } of [...(r.person ? [r.person] : []), ...(r.others ?? [])]) {
-      const contactId = id ?? (email && people.get(email)) ?? (name && link?.kind === "linked" ? byName.get(nameAt(name, link.companyId)) : undefined);
-      if (!contactId) warnings.push(`${name ?? email} is not in Canon yet; not added to the deal`);
+      // An email nobody has is someone else than the person with that name at the company.
+      const contactId = id ?? (email ? people.get(email) : name && link?.kind === "linked" ? byName.get(nameAt(name, link.companyId)) : undefined);
+      if (!contactId) warnings.push(`${name && email ? `${name} (${email})` : name ?? email} is not in Canon yet; not added to the deal`);
       else if (!members.some((m) => m.contactId === contactId)) members.push({ contactId, role: "involved", keep: true });
     }
     return { members, warnings };
