@@ -15,7 +15,7 @@ import type { Id } from "./_generated/dataModel";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
-import { claudeStopped, requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressStopped, requireClickLlm, resolveLlm } from "./lib/llmResolver";
 import { clientFor, principalClient, requireCaller } from "./records";
 import { CONVERSATION_FACTS_SCHEMA, conversationFactsPrompt, groundedFacts, groundedOutcome, groundedThesisGrade, groundedSuggestionRead, threadText, type ConversationFactsContext } from "./lib/conversations/facts";
 import { contactBySlug } from "./lib/conversations/intake";
@@ -44,7 +44,7 @@ export const readNext = action({
   args: {},
   handler: async (ctx): Promise<{ came: "read" | "failed" | "none" }> => {
     const caller = await requireCaller(ctx);
-    const llm = await requireClickLlm(ctx, caller.userId as Id<"users">, true, "look through your conversations");
+    const llm = await requireClickLlm(ctx, caller.userId as Id<"users">, { useClaude: true }, "look through your conversations");
     const claim: (Pass & { was: string }) | null = await ctx.runMutation(internal.conversationExtract.claimNext, {});
     if (!claim) return { came: "none" };
     const { was, ...pass } = claim;
@@ -54,7 +54,7 @@ export const readNext = action({
       await readThread(ctx, pass, { llm, failed: async (cause) => {
         failed = true;
         // One late or malformed answer costs that thread a try. What the next call would meet too stops the press.
-        problem = claudeStopped(cause);
+        problem = pressStopped(cause);
         await ctx.runMutation(internal.conversationExtract.giveBack, { ...pass, was, failed: problem === null });
       } });
     } catch (cause) {

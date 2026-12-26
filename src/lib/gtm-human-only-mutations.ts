@@ -61,9 +61,11 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.cliAuth.approveConnection": "a person checks which app is asking and where its answer goes before granting workspace access",
   "api.claudeAuth.save": "the owner connects their own Claude plan from their signed-in session",
   "api.claudeAuth.disconnect": "the owner removes their Claude setup token from their signed-in session",
-  "api.icpChallengeActions.startWithClaude": "a dashboard click spends the signed-in owner's Claude plan",
+  "api.aiKeyActions.save": "the owner pastes their own AI key, a secret that costs them money per use, in their signed-in session",
+  "api.aiKey.remove": "the owner removes their own AI key from their signed-in session",
+  "api.icpChallengeActions.startWithClaude": "a dashboard click spends the signed-in owner's Claude plan or own AI key",
   "api.conversationExtractActions.readNext": "a click spends the signed-in owner's Claude plan on their own conversations",
-  "api.icpActions.suggestWithClaude": "a dashboard click spends the signed-in owner's Claude plan; an agent asks for a suggestion with icpSuggestions.request",
+  "api.icpActions.suggestWithClaude": "a dashboard click spends the signed-in owner's Claude plan or own AI key; an agent asks for a suggestion with icpSuggestions.request",
   // docs/remote-mcp.md: approving a held MCP call, and the workspace's approval policy, are a person's decisions.
   "api.mcpApprovals.decide": "approving or denying a held dangerous call is the person's own decision in the app; an agent never approves its own call",
   "api.mcpApprovals.savePolicy": "which dangerous calls wait for approval is a signed-in admin's setting; an agent never loosens its own approval floor",

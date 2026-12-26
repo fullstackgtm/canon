@@ -229,6 +229,6 @@ function Questions({ id, onAdd }: { id: string; onAdd: (question: string) => voi
       <p className="break-words">{question}</p>
       <p className="break-words text-xs text-muted-foreground">From {source.label}{source.at !== null && `, ${on(source.at)}`}: “{source.quote}”</p>
       {added.includes(question) ? <span role="status" className="text-xs text-muted-foreground">Added above</span> : <button type="button" className="view-action" aria-label={`Add to your notes: ${question}`} onClick={() => { onAdd(question); setAdded([...added, question]); }}><Plus className="size-3" /> Add to notes</button>}
-    </li>)}</ul> : <p role="status" className="text-xs text-muted-foreground">{name} found nothing on record that calls for a question.</p>)}
+    </li>)}</ul> : <p role="status" className="text-xs text-muted-foreground">{plan === "key" ? "Canon" : name} found nothing on record that calls for a question.</p>)}
   </div>;
 }

@@ -197,6 +197,7 @@ const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "integrations.accessToken": "sealed",
   "integrations.refreshToken": "sealed",
   "integrations.clientCredentials": "sealed",
+  "aiKeys.key": "sealed",
   "claudeAuth.token": "sealed",
   "chatgptAuth.deviceAuthId": "sealed",
   "chatgptAuth.accessToken": "sealed",

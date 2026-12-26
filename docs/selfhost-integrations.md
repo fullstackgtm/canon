@@ -13,8 +13,8 @@ doesn't validate credentials or connect an account.
 
 The Docker entrypoint sets `RECORD_SERVICE_URL` and generates
 `RECORD_SERVICE_TOKEN` and `TOKEN_ENCRYPTION_KEY`. **Claude Code** needs all
-three. **ChatGPT** needs just the encryption key. Both can show **On** on
-a fresh install.
+three. **ChatGPT** and **AI key** need just the encryption key. All can show
+**On** on a fresh install.
 
 ## Connect a personal AI plan
 
@@ -48,6 +48,41 @@ To remove a connection, open that plan's page and select **Disconnect**.
 Canon deletes your stored connection. Calls in progress can finish. Saved
 work and backups remain. Revoke credentials separately at the provider.
 To remove a deal chat you own, use **Delete chat and messages**.
+
+### Without a plan: your own AI key
+
+Paste an API key from OpenAI, Anthropic or OpenRouter in **Integrations → AI
+key** (`/dashboard/integrations/ai-key`), or wherever Canon asks for a plan.
+Canon recognises the provider, makes one very small call to try the key, and
+saves it encrypted if that works. If it doesn't, Canon says why and saves
+nothing. It shows only the last four characters afterwards.
+
+**A key costs you money each time, unlike a plan.** Set a spending limit at the
+provider. Canon uses the key only when you press something, and the button
+names it: "Draft with your OpenAI key". Nothing runs on it in the background,
+and there is no switch for that.
+
+- **Runs on it:** suggesting and challenging your ideal customer profile,
+  reading company websites (without a web search), drafting an email or an
+  answer, meeting questions, deal drafts, Ask Canon and its briefs.
+- **Still needs a ChatGPT plan:** searching the web for companies and buyers (or
+  [a data source key](#with-a-treg-key-for-larger-lists)), agents, call notes and
+  other background work. Looking through your conversations for deals needs a
+  ChatGPT or Claude plan.
+- **The model is fixed:** `gpt-6-luna` at OpenAI, `claude-haiku-5-5` at
+  Anthropic and `anthropic/claude-haiku-5.5` at OpenRouter. A key restricted to
+  other models fails the try.
+- **It is yours alone.** Teammates, the workspace and connected assistants can't
+  use it.
+- **A plan goes first.** While a ChatGPT or Claude plan is connected, also one
+  that waits for you to sign in again, Canon doesn't use the key. Its page has
+  a button to disconnect the plan and use the key.
+
+**Replace** or **Remove** it on the same page. Delete the key at the provider
+too if you no longer want it to work anywhere.
+
+This is separate from `OPENROUTER_API_KEY` in `.env.integrations`, which
+belongs to the whole install and suggests ideal customer profiles.
 
 ## Bring in the CRM you use now
 

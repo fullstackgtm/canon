@@ -35,7 +35,11 @@ const HINTS: Partial<Record<Steps[number]["id"], string>> = {
   send_email: "Open an account, find a person there, then email them from their page.",
 };
 const HANDOFF = { label: "Write your first email", hint: "Open an account, open or add a person there, then draft the email on their page and send it from your own mail program." };
-const EITHER_PLAN = { label: "Connect your ChatGPT or Claude plan", hint: `${HINTS.connect_chatgpt} ChatGPT also works in the background; Claude works when you press a button.` };
+/** The same step where a Claude plan or a person's own AI key does it too. */
+const planStep = (claude: boolean, key: boolean) => ({
+  label: `Connect your ${claude ? "ChatGPT or Claude" : "ChatGPT"} plan${key ? ", or an AI key" : ""}`,
+  hint: `${HINTS.connect_chatgpt} ChatGPT also works in the background; ${[claude && "Claude", key && "a key"].filter(Boolean).join(" and ")} ${claude && key ? "work" : "works"} when you press a button.`,
+});
 /** Where Canon can search for companies, that is the first step: from an ICP, or by saying who it is. */
 const FIND = {
   icp: { label: "Say who you sell to", hint: "Your website or a sentence is enough. Then Canon finds companies and buyers that fit." },
@@ -104,7 +108,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
 
   const result: OnboardingStep[] = [];
   const needsAccount = hasAccounts === false && steps.some((step) => step.entry && !step.done);
-  for (const { id, done, skippable, entry, task, crmProvider, handoff, orClaude } of steps) {
+  for (const { id, done, skippable, entry, task, crmProvider, handoff, orClaude, orKey } of steps) {
     // A previous backend returns unfiltered steps without the permission-aware action flags.
     if (typeof skippable !== "boolean") continue;
     // A saved plan needs the entry link only while its workspace is empty.
@@ -124,7 +128,9 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
       href = `/dashboard/accounts?fill=${encodeURIComponent(entry.find.icp)}`;
     }
     if (handoff) label = HANDOFF.label;
-    if (orClaude) label = EITHER_PLAN.label;
+    // A previous backend sends no orKey.
+    const eitherPlan = orClaude || orKey ? planStep(orClaude, Boolean(orKey)) : null;
+    if (eitherPlan) label = eitherPlan.label;
     if (id === "research_accounts") label = LABELS[id]; // AI fields opens without the saved segment.
     if (id === "connect_crm") {
       label = LABELS[id];
@@ -142,7 +148,7 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
       href: href || undefined, done: done || (id === "add_records" && hasAccounts === true), skippable,
       // Anyone may skip these, but the steps before or after them rest on them.
       optional: skippable && id !== "send_email" && id !== "connect_chatgpt",
-      hint: moving ? "Canon shows which files to export from it, and links the companies, people, deals and notes in them." : label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? entry?.find?.turnOn ? FIND.turnOn : FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : orClaude ? EITHER_PLAN.hint : HINTS[id],
+      hint: moving ? "Canon shows which files to export from it, and links the companies, people, deals and notes in them." : label === FIND.icp.label ? FIND.icp.hint : label === FIND.records.label ? entry?.find?.turnOn ? FIND.turnOn : FIND.records.hint : entry ? entryHint(entry) : handoff ? HANDOFF.hint : eitherPlan ? eitherPlan.hint : HINTS[id],
       prompt: prompt ?? undefined, completable: Boolean(task && !skippable),
     });
   }

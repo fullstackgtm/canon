@@ -1962,6 +1962,15 @@ export default defineSchema({
     lastError: v.optional(v.string()),
   }).index("by_userId", ["userId"]),
 
+  /** A person's own key at a model provider, for what they press themselves (convex/aiKey.ts). */
+  aiKeys: defineTable({
+    userId: v.id("users"),
+    provider: v.union(v.literal("openai"), v.literal("anthropic"), v.literal("openrouter")),
+    key: sealedV,
+    last4: v.string(),
+    savedAt: v.number(),
+  }).index("by_userId", ["userId"]),
+
   // Durable acquisition traversal checkpoints shared by paired CLIs. The
   // opaque key binds provider/list/filter/ICP identity; no prospect PII or
   // provider credential is stored here. userId/cliTokenId are attribution,

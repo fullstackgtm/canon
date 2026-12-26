@@ -30,8 +30,8 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
   const [chatId, setChatId] = useState<Id<"dealChats"> | null>(null);
   const chat = useQuery(api.dealChats.get, chatId ? { chatId } : "skip");
   const session = useViewerSession();
-  const { chatgpt, useClaude, loading } = useClickPlan();
-  const connected = chatgpt?.status === "connected" || useClaude;
+  const { plan, name, pressOnly, click, loading } = useClickPlan();
+  const connected = plan !== null;
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -68,10 +68,10 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
       if (id) setChatId(id);
       void session.run((client) => client.action(api.askCanon.send, {
         question, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        useClaude: useClaude ? true : undefined, ...(id ? { chatId: id } : { streamId }),
+        ...click, ...(id ? { chatId: id } : { streamId }),
       }), (reply) => {
         setBusy(false);
-        if (reply.status === "not_connected") setError("Connect a plan to ask about this deal.");
+        if (reply.status === "not_connected") setError("Connect a plan or an AI key to ask about this deal.");
         else if (reply.status === "error") setError(reply.message);
         else {
           if (!id) setAnswer({ text: reply.answer, sources: reply.sources });
@@ -113,10 +113,10 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
         <div className="max-h-[32rem] space-y-4 overflow-y-auto" aria-live="polite">{chat.messages.map((message) => <article key={message._id} className="border-t border-border pt-3 text-sm"><p className="mb-1 text-xs font-semibold text-muted-foreground">{message.role === 'user' ? 'You' : 'Canon'}</p><Answer text={message.content} sources={message.sources} /></article>)}</div>
       </>}
       {answer && <div className="my-4 text-sm" aria-live="polite"><Answer {...answer} /></div>}
-      {(!chatId || chat?.owned) && <form className="mt-4 space-y-2" onSubmit={(e) => { e.preventDefault(); if (!useClaude) void ask(); }}>
+      {(!chatId || chat?.owned) && <form className="mt-4 space-y-2" onSubmit={(e) => { e.preventDefault(); if (!pressOnly) void ask(); }}>
         <textarea aria-label="Ask about this deal" placeholder="Draft that for me…" className="min-h-24 w-full border border-border bg-background p-2 text-sm" maxLength={2000} value={question} disabled={busy} onChange={(e) => setQuestion(e.target.value)} />
-        <button type={useClaude ? "button" : "submit"} onClick={useClaude ? () => void ask() : undefined} className={button} disabled={loading || !connected || busy || !question.trim()}>{busy ? "Thinking…" : useClaude ? "Ask with Claude Code" : "Ask Canon"}</button>
-        {!loading && !connected && <p className="text-xs text-muted-foreground"><Link className={button} href="/dashboard/integrations">Connect ChatGPT or Claude Code</Link> to ask about this deal.</p>}
+        <button type={pressOnly ? "button" : "submit"} onClick={pressOnly ? () => void ask() : undefined} className={button} disabled={loading || !connected || busy || !question.trim()}>{busy ? "Thinking…" : plan === "claude" ? "Ask with Claude Code" : plan === "key" ? `Ask with ${name}` : "Ask Canon"}</button>
+        {!loading && !connected && <p className="text-xs text-muted-foreground"><Link className={button} href="/dashboard/integrations">Connect ChatGPT, Claude Code or your own AI key</Link> to ask about this deal.</p>}
       </form>}
       {error && <p role="alert" className="mt-2 text-sm text-destructive">{error} <Link className={button} href="/dashboard/integrations">Manage connections</Link></p>}
     </>}
@@ -124,12 +124,12 @@ function DealChatEnabled({ streamId, team }: { streamId: string; team?: Readonly
 }
 
 export function DealChatButton(props: React.ComponentProps<typeof DealChatButtonEnabled>) {
-  return <IntegrationGate feature={["chatgpt", "claude"]}><DealChatButtonEnabled {...props} /></IntegrationGate>;
+  return <IntegrationGate feature={["chatgpt", "claude", "aiKey"]}><DealChatButtonEnabled {...props} /></IntegrationGate>;
 }
 
 export function DealChat(props: React.ComponentProps<typeof DealChatEnabled>) {
   const { mine: view } = useViewerSnapshot();
-  return <IntegrationGate feature={["chatgpt", "claude"]}>
+  return <IntegrationGate feature={["chatgpt", "claude", "aiKey"]}>
     {view?.scope && <DealChatEnabled key={view.scope} {...props} />}
   </IntegrationGate>;
 }

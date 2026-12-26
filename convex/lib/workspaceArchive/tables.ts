@@ -156,6 +156,7 @@ export const ARCHIVE_TABLES = {
   approvalEmails: local("Email timing belongs to the held calls on this deployment"),
   pendingActions: local("Approvals are bound to the original authenticated workspace and must never replay after import"),
   agentConnections: identity("which OAuth clients signed in as a member"),
+  aiKeys: secret("people's own AI keys, encrypted with this deployment's key"),
   claudeAuth: secret("Claude setup tokens encrypted with this deployment's key"),
   chatgptAuth: secret("ChatGPT tokens encrypted with this deployment's key"),
   acquisitionCheckpoints: local("traversal checkpoints for paired CLIs"),

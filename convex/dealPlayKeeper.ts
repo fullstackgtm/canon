@@ -16,7 +16,8 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { callGate, type CallGate } from "../engine/src/callGate.ts";
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
-import { claudeProblem, requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressProblem, requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 import { requireCaller } from "./records";
 import { may } from "./lib/access";
 import { decryptFromStorage } from "./lib/tokenHelpers";
@@ -235,7 +236,7 @@ export const checkNow = action({
 
 /** Draft one step now on the caller's plan, whatever its due date. Replaces a keeper draft, never a person's. */
 export const draftStep = action({
-  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), useClaude: v.optional(v.literal(true)) },
+  args: { streamId: v.string(), stepId: v.id("dealPlaySteps"), ...pressArgs },
   handler: async (ctx, args): Promise<{ subject?: string; body: string; review?: DraftReview }> => {
     const caller = await editor(ctx, args.streamId);
     const plane = await buildPlane(ctx, caller, args.streamId);
@@ -246,8 +247,8 @@ export const draftStep = action({
       throw new ConvexError("Only a planned email, LinkedIn or call step for someone on the deal can be drafted");
     }
     const userId = caller.userId as Id<"users">;
-    const llm = await requireClickLlm(ctx, userId, args.useClaude, "draft messages");
-    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner", (call) => call()).catch((error) => { throw claudeProblem(error) ?? error; });
+    const llm = await requireClickLlm(ctx, userId, args, "draft messages");
+    const draft = await writeDraft(ctx, caller.orgId as Id<"organizations">, llm, plane, step, caller.name ?? "the account owner", (call) => call()).catch((error) => { throw pressProblem(error) ?? error; });
     if (!draft) throw new ConvexError("The model returned no draft. Try again.");
     const saved = await ctx.runMutation(internal.dealPlays.saveDrafts, { orgId: caller.orgId as Id<"organizations">, streamId: args.streamId, drafts: [{ stepId: step.id, contactId: step.targetId!, ...draft }] });
     if (!saved) throw new ConvexError("The step changed. Reload the deal to see the current draft.");
@@ -264,12 +265,12 @@ export const FIRST_TOUCHES_MAX = FIRST_TOUCH_BATCH;
  * plan. A person who already has an open step keeps it; a person's own draft is never replaced. Never sends.
  */
 export const firstTouches = action({
-  args: { streamId: v.string(), contactIds: v.array(v.string()), useClaude: v.optional(v.literal(true)) },
+  args: { streamId: v.string(), contactIds: v.array(v.string()), ...pressArgs },
   handler: async (ctx, args): Promise<{ drafted: number; error: string | null }> => {
     const caller = await editor(ctx, args.streamId);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
-    const llm = await requireClickLlm(ctx, userId, args.useClaude, "draft messages");
+    const llm = await requireClickLlm(ctx, userId, args, "draft messages");
     let plane = await buildPlane(ctx, caller, args.streamId);
     if (!plane) throw new ConvexError("Deal not found");
     // Only people this deal's page offers: on the deal already, or at its company and visible to the caller.

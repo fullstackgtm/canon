@@ -1,7 +1,7 @@
 "use node";
 /**
  * Read the industry, country and employee count an ICP ranks accounts on from each company's public pages, on the
- * ChatGPT or Claude plan of the person who asked (lib/research/companyBasics.ts). Only ChatGPT can also search the web. It is what an install with no data provider
+ * ChatGPT or Claude plan, or the own AI key, of the person who asked (lib/research/companyBasics.ts). Only ChatGPT can also search the web. It is what an install with no data provider
  * has instead of enrichment. Nothing starts it but a person's press, and it saves nothing: they see each value beside
  * the sentence it came from, and `save` writes the ones they keep, as their edit, into fields that are still empty.
  */
@@ -16,7 +16,8 @@ import { withDeadline } from "./lib/deadline";
 import { fetchPage } from "./researchAgentActions";
 import { may, mayWriteField } from "./lib/access";
 import { EditConflictError } from "./lib/canon/partyLedger";
-import { claudeStopped, requireClickLlm } from "./lib/llmResolver";
+import { pressStopped, requireClickLlm } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 import { moduleErrorMessage } from "./lib/modules/revision";
 import { normalizeDomain } from "./lib/recordClient";
 import { ACCOUNT_MS, evidenceText, RESEARCH_CONCURRENCY, saveBatches } from "./lib/research/agentLoop";
@@ -29,14 +30,14 @@ export type BasicsRead = { id: string; name: string; facts: BasicFact[]; failed?
 
 /** Read a few companies at once (at most RESEARCH_CONCURRENCY, or one on Claude, which answers a person one call at a time); the page calls it again for the next ones. */
 export const read = action({
-  args: { accountIds: v.array(v.string()), useClaude: v.optional(v.literal(true)) },
+  args: { accountIds: v.array(v.string()), ...pressArgs },
   handler: async (ctx, args): Promise<BasicsRead[]> => {
     await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx);
     if (!may(caller.access, "account", "edit")) throw new ConvexError("Your role cannot edit companies");
     if (args.accountIds.length > (args.useClaude ? 1 : RESEARCH_CONCURRENCY)) throw new ConvexError(args.useClaude ? "Claude reads one company at a time" : `Read at most ${RESEARCH_CONCURRENCY} companies at a time`);
     const orgId = caller.orgId as Id<"organizations">;
-    const llm = await requireClickLlm(ctx, caller.userId as Id<"users">, args.useClaude, "read company websites");
+    const llm = await requireClickLlm(ctx, caller.userId as Id<"users">, args, "read company websites");
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const client = callerClient(ctx, caller);
     const checked = checkedBasics(await ctx.runQuery(internal.icps.specsForOrg, { orgId })).filter((key) => mayWriteField(caller.access, "account", key));
@@ -57,7 +58,7 @@ export const read = action({
       return { id, name: row.name, facts };
     };
     return Promise.all(args.accountIds.map((id) => one(id).catch((error): BasicsRead => {
-      const stopped = claudeStopped(error);
+      const stopped = pressStopped(error);
       if (stopped) throw stopped;
       console.warn(`basics: ${id} failed: ${error instanceof Error ? error.message.slice(0, 200) : error}`);
       return { id, name: "", facts: [], failed: true };

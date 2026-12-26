@@ -69,14 +69,14 @@ function AskCanonEnabled() {
   const draft = thread?.draft ?? "";
   const setDraft = (text: string) => askThreads.setDraft(activeId ?? askThreads.create(), text);
   const session = useViewerSession();
-  const { chatgpt: status, plan, loading, name: planName, useClaude } = useClickPlan();
+  const { chatgpt: status, plan, loading, runsOn, click } = useClickPlan();
   const send = useCallback<AskSend>((body) => askRequest<AskReply>(session, async (client) => {
     const response = await client.step((signal) => fetch("/api/ask", {
       method: "POST", signal, headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...body, ...(useClaude && { useClaude }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      body: JSON.stringify({ ...body, ...click, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
     }));
     return client.step(() => readAskReply(response));
-  }), [session, useClaude]);
+  }), [session, click]);
   const decide = useCallback<AskDecide>((callId, approve) => askRequest(session, async (client) => {
     try {
       await client.mutation(api.mcpApprovals.decide, { id: callId as Id<"pendingActions">, approve });
@@ -157,7 +157,7 @@ function AskCanonEnabled() {
           <SheetDescription id="ask-canon-desc" className="text-xs">
             {act
               ? "Changes enabled. Routine edits and paid research can run immediately. Risky actions follow your workspace’s approval rules. Closing this panel won’t stop a request."
-              : "Read only. Ask about your records, prepare for a meeting or draft a reply. Canon can’t change records or send messages here."}{connected && ` Runs on your ${planName} plan.`}
+              : "Read only. Ask about your records, prepare for a meeting or draft a reply. Canon can’t change records or send messages here."}{connected && ` Runs on ${runsOn}.`}
           </SheetDescription>
           {connected && (
             <div className="flex items-center gap-2 pt-1 text-xs">

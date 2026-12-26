@@ -100,7 +100,7 @@ export function TurnOnSearch({ folded = false }: { folded?: boolean }) {
     <section aria-label="Turn on search">
       <h3 className={heading}>Let Canon find companies and buyers</h3>
       {ctx?.plan ? <>
-        <p className={quiet}>Connect your ChatGPT plan and Canon searches the web for companies that fit and the buyers there. You choose who to keep. A Claude plan can&apos;t search the web for Canon.</p>
+        <p className={quiet}>Connect your ChatGPT plan and Canon searches the web for companies that fit and the buyers there. You choose who to keep. A Claude plan or your own AI key can&apos;t search the web for Canon.</p>
         <div className="mt-3"><ChatgptConnect /></div>
         <PlanSearch />
         {ctx.mayTurnOn && <LargerLists />}

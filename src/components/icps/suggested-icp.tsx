@@ -119,7 +119,7 @@ function SpecFacts({ spec }: { spec: IcpSpec }) {
 
 /**
  * "Who do you sell to?": shown where a workspace with no ICP would otherwise see an empty page. It starts a suggestion
- * from the workspace's domain on its own (once per domain), or when pressed if it would run on a Claude plan, and saves
+ * from the workspace's domain on its own (once per domain), or when pressed if it would run on a Claude plan or their own AI key, and saves
  * it only when accepted. Someone with no company
  * website gives one here, or describes their market. Either way the saved ICP opens the search for who fits it.
  */
@@ -155,8 +155,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const domain = state?.domain?.domain ?? null;
   const stale = suggestion?.status === "running" && now - suggestion.updatedAt > STALE_RUNNING_MS;
   const unasked = !suggestion || suggestion.domain !== domain || suggestion.status === "accepted";
-  // A suggestion asked for without a model fails and spends one of the day's, so a plan is connected first. Claude does it only when pressed.
-  const onClaude = plan.useClaude;
+  // A suggestion asked for without a model fails and spends one of the day's, so a plan or key is connected first. Claude and an own key do it only when pressed.
+  const onPress = plan.pressOnly;
   const needsPress = Boolean(state?.needsChatgpt && domain && !research && (unasked || suggestion?.status === "failed"));
   const shouldAsk = Boolean(state && state.canEdit && !state.hasIcps && !research && domain && !needsPress && (unasked || (waited && suggestion?.status === "failed")));
 
@@ -212,31 +212,31 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => {
         event.preventDefault();
         setRequestError("");
-        void run(() => onClaude ? suggestWithClaude({ domain: website }) : request({ domain: website }));
+        void run(() => onPress ? suggestWithClaude({ domain: website, ...plan.click }) : request({ domain: website }));
       }}>
         <label className="grid min-w-0 flex-1 basis-56 gap-1 text-sm">Your company&apos;s website
           <input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="acme.com" autoCapitalize="none" autoCorrect="off" spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
         </label>
         <button type="submit" className={cn(primary, "py-2")} disabled={busy || plan.loading || !website.trim()}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest who I sell to</button>
       </form>
-      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website{onClaude && " with your Claude plan"} and suggests your ideal customer. Nothing is saved until you accept it.</p>
+      <p className="mt-2 text-xs text-muted-foreground">Canon reads the website{onPress && ` with ${plan.runsOn}`} and suggests your ideal customer. Nothing is saved until you accept it.</p>
     </>);
   }
 
   const retry = () => {
     setBusy(true);
     setRequestError("");
-    (onClaude ? suggestWithClaude({}) : request({ retry: true })).catch((cause) => setRequestError(getErrorMessage(cause))).finally(() => setBusy(false));
+    (onPress ? suggestWithClaude(plan.click) : request({ retry: true })).catch((cause) => setRequestError(getErrorMessage(cause))).finally(() => setBusy(false));
   };
 
   if (needsPress && plan.loading) return frame(null);
-  if (needsPress && !onClaude) {
+  if (needsPress && !onPress) {
     return frame(<>
-      <p className="mt-2 text-sm">Canon reads {domain} with your {planNames} to suggest who you sell to. Connect {plan.offersClaude ? "one" : "it"} here{plan.offersClaude ? ": with ChatGPT the suggestion starts by itself, with Claude when you press the button." : " and the suggestion starts by itself."}</p>
+      <p className="mt-2 text-sm">Canon reads {domain} with your {planNames} to suggest who you sell to. Connect {plan.offersClaude || plan.offersKey ? "one" : "it"} here{plan.offersClaude || plan.offersKey ? `: with ChatGPT the suggestion starts by itself, with ${[plan.offersClaude && "Claude", plan.offersKey && "a key"].filter(Boolean).join(" or ")} when you press the button.` : " and the suggestion starts by itself."}</p>
       <div className="mt-3"><ConnectPlan /></div>
     </>);
   }
-  const again = onClaude ? "Try again with Claude" : "Try again";
+  const again = onPress ? `Try again with ${plan.name}` : "Try again";
 
   if (requestError || stale) {
     return frame(<>
@@ -250,8 +250,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
 
   if (needsPress && unasked) {
     return frame(<>
-      <p className="mt-2 text-sm">Canon can read {domain} with your Claude plan and suggest who you sell to. Nothing is saved until you accept it.</p>
-      <div className="mt-3"><button type="button" className={primary} disabled={busy} onClick={retry}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest with Claude</button></div>
+      <p className="mt-2 text-sm">Canon can read {domain} with {plan.runsOn} and suggest who you sell to. Nothing is saved until you accept it.</p>
+      <div className="mt-3"><button type="button" className={primary} disabled={busy} onClick={retry}>{busy && <Loader2 className="size-3 animate-spin" />}Suggest with {plan.name}</button></div>
     </>);
   }
 
@@ -274,8 +274,8 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   if (suggestion.status === "dismissed") {
     return frame(<div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
       You dismissed the ICP suggested from {suggestion.domain}.
-      {state.needsChatgpt && !onClaude ? !plan.loading && <span><ConnectPlanLink /> to have one suggested again.</span>
-        : <button type="button" className={btn} disabled={busy} onClick={retry}>Suggest again{onClaude && " with Claude"}</button>}
+      {state.needsChatgpt && !onPress ? !plan.loading && <span><ConnectPlanLink /> to have one suggested again.</span>
+        : <button type="button" className={btn} disabled={busy} onClick={retry}>Suggest again{onPress && ` with ${plan.name}`}</button>}
     </div>);
   }
 

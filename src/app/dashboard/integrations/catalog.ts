@@ -19,7 +19,8 @@ export type IntegrationKey =
   | "avoma"
   | "slack"
   | "chatgpt"
-  | "claude";
+  | "claude"
+  | "ai-key";
 
 export type IntegrationDef = {
   key: IntegrationKey;
@@ -96,6 +97,14 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
         summary: "Run supported actions on your Claude plan",
         description: "Connect your Claude plan and press a button to have it suggest who you sell to, read company websites, draft emails and answers, brief you and answer questions. Canon runs Claude Code on your account only when you press. Work that runs by itself needs a ChatGPT plan: agents, signals, AI fields and suggestions from your messages.",
         href: "/dashboard/integrations/claude",
+      },
+      {
+        key: "ai-key",
+        name: "AI key",
+        mark: "AK",
+        summary: "Use an OpenAI, Anthropic or OpenRouter key",
+        description: "No ChatGPT or Claude plan? Paste an API key and press a button to have Canon suggest who you sell to, read company websites, draft emails and answers, suggest meeting questions and answer in Ask Canon. The provider bills you for each use, so Canon runs nothing on it unless you press.",
+        href: "/dashboard/integrations/ai-key",
       },
     ],
   },
@@ -246,5 +255,5 @@ export function isIntegrationKey(value: string | null | undefined): value is Int
 }
 
 export const INTEGRATION_FEATURES: Partial<Record<IntegrationKey, IntegrationFeature | readonly IntegrationFeature[]>> = {
-  chatgpt: "chatgpt", claude: "claude", gmail: MAILBOX_FEATURES, linkedin: "unipile", dialer: "dialer",
+  chatgpt: "chatgpt", claude: "claude", "ai-key": "aiKey", gmail: MAILBOX_FEATURES, linkedin: "unipile", dialer: "dialer",
 };

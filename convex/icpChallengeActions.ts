@@ -8,6 +8,7 @@ import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "../engine/s
 import type { Icp } from "../engine/src/icp.ts";
 import { clientFor } from "./records";
 import { requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 import { fetchPage } from "./researchAgentActions";
 import { icpToLeadsforge, type LeadsforgeFilters } from "./lib/leadsforge";
 import type { QuickEnrichQuery } from "./lib/quickenrich";
@@ -32,12 +33,13 @@ export const run = internalAction({
   handler: (ctx, { runId, userId }) => runChallenge(ctx, runId, () => resolveLlm(ctx, userId)),
 });
 
+/** The same on the Claude plan, or with `useKey` the own AI key, of the person who presses, while they wait. */
 export const startWithClaude = action({
-  args: {},
-  handler: async (ctx): Promise<null> => {
+  args: pressArgs,
+  handler: async (ctx, press): Promise<null> => {
     const userId = await ctx.runQuery(internal.chatgptAuth.currentUserId, {});
     if (!userId) throw new ConvexError("Not authenticated");
-    const llm = await requireClickLlm(ctx, userId, true, "challenge your ICP");
+    const llm = await requireClickLlm(ctx, userId, press.useKey ? press : { useClaude: true }, "challenge your ICP");
     const runId = await ctx.runMutation(internal.icpChallenge.claimForClaude, { expectedUserId: userId });
     return runChallenge(ctx, runId, async () => llm);
   },

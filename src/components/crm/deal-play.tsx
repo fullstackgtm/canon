@@ -461,7 +461,8 @@ function StageRail({ data }: { data: ControlPlane }) {
 function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
   const session = useViewerSession();
   const { me, mine } = useViewerSnapshot();
-  const { useClaude } = useClickPlan();
+  const { plan, runsOn, pressOnly, name: planName, click } = useClickPlan();
+  const via = plan === "claude" ? " with Claude Code" : pressOnly ? ` with ${planName}` : "";
   const addPerson = addNamedPerson(data, run);
   const people = data.prospects;
   const [picked, setPicked] = useState<string[]>(people.filter((p) => p.buyer && p.suggested && p.contactId).map((p) => p.contactId!));
@@ -557,11 +558,11 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
             ) },
             "kernel.firstTouches": { ctx: { "picked.count": picked.length, "shown.count": visible.length }, values: { n: picked.length }, render: (o) => (
               <button type="button" disabled={busy || o.disabled} className={btn}
-                title={useClaude ? "Uses your Claude plan via Claude Code." : "Drafts one message per person. You review and send each draft."}
+                title={plan === "claude" ? "Uses your Claude plan via Claude Code." : pressOnly ? `Uses ${runsOn}. You review and send each draft.` : "Drafts one message per person. You review and send each draft."}
                 onClick={() => void run(async (client) => {
-                  await draftSelected(picked, (contactIds) => client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds, useClaude: useClaude ? true : undefined }));
+                  await draftSelected(picked, (contactIds) => client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds, ...click }));
                 }, "First touches drafted. Open each from its row.")}>
-                <Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}
+                <Sparkles className="h-3 w-3" /> {o.label}{via}
               </button>
             ) },
           })}
@@ -630,9 +631,9 @@ function FanOut({ data, busy, run, section, page }: PlaySection<"fanOut">) {
                   <span>{p.contactId && <RowDraft data={data} contactId={p.contactId} name={p.name} busy={busy} run={run} page={page} actions={slot(actions, "fanOut", { ...ctx, ...rowContext(data, p) }, {
                     "kernel.firstTouch": (o) => (
                       <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run(async (client) => {
-                        const out = await client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds: [p.contactId!], useClaude: useClaude ? true : undefined });
+                        const out = await client.action(api.dealPlayKeeper.firstTouches, { streamId: data.streamId, contactIds: [p.contactId!], ...click });
                         if (out.error) throw new Error(out.error);
-                      }, `First touch to ${p.name} drafted`)}>{o.label}{useClaude && " with Claude Code"}</button>
+                      }, `First touch to ${p.name} drafted`)}>{o.label}{via}</button>
                     ),
                   })} />}</span>
                 </li>
@@ -1247,7 +1248,8 @@ function AsideMessages({ streamId, step, busy, run }: { streamId: string; step: 
  */
 function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane; step: PlayStep; busy: boolean; run: Run; page: PageSpec }) {
   const copyMessage = useCopyMessage();
-  const { useClaude } = useClickPlan();
+  const { plan, pressOnly, name: planName, click } = useClickPlan();
+  const via = plan === "claude" ? " with Claude Code" : pressOnly ? ` with ${planName}` : "";
   const mail = useQuery(api.emailAccounts.mine);
   const linkedin = useQuery(api.linkedin.mine);
   const [editing, setEditing] = useState(false);
@@ -1271,7 +1273,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
   const ctx = { ...pageContext(data), ...stepContext(data, step), "gmail.linked": Boolean(sender), "linkedin.sender": Boolean(liSender) };
   const footer = slot(actions, "draftPanel", ctx, {
     "kernel.editDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
-    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Redrafted")}>{o.label}{useClaude && " with Claude Code"}</button>,
+    "kernel.redraftStep": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, ...click }), "Redrafted")}>{o.label}{via}</button>,
   });
   const scheduleNote = d && offered(actions, "draftPanel", ["kernel.saveGmailDraft"], ctx).length > 0;
 
@@ -1279,7 +1281,7 @@ function StepDraftContent({ data, step, busy, run, page }: { data: ControlPlane;
     return (
       <div className="mt-2 flex gap-2">
         {slot(actions, "draftPanel", ctx, {
-          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, useClaude: useClaude ? true : undefined }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}{useClaude && " with Claude Code"}</button>,
+          "kernel.draftStep": (o) => <button type="button" disabled={busy || o.disabled} className={btn} onClick={() => void run((client) => client.action(api.dealPlayKeeper.draftStep, { streamId: data.streamId, stepId: step.id, ...click }), "Drafted")}><Sparkles className="h-3 w-3" /> {o.label}{via}</button>,
           "kernel.writeDraft": (o) => <button type="button" disabled={busy || o.disabled} className={linkBtn} onClick={edit}>{o.label}</button>,
         })}
       </div>

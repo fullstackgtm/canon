@@ -41,6 +41,8 @@ const base = {
   orgId: z.string().min(1).max(200), history: z.unknown().optional(),
   /** The person asked on their Claude plan (useClickPlan); without it, their ChatGPT plan. */
   useClaude: z.literal(true).optional(),
+  /** The same for their own AI key. */
+  useKey: z.enum(["openai", "anthropic", "openrouter"]).optional(),
 };
 const scoped = { ...base, timeZone: z.string().max(80).optional(), scope: z.string().regex(/^[0-9a-f]{64}$/) };
 const text = z.string().trim().min(1).max(MAX_QUESTION_CHARS);
@@ -106,7 +108,7 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = turnRequest.safeParse(raw);
   if (!parsed.success) return Response.json({ status: "error", message: "This request is incomplete or outdated. Reload the page and try again." } satisfies AskRouteReply, { status: 400 });
   const body = parsed.data;
-  const plan = body.useClaude ? { useClaude: true as const } : {};
+  const plan = body.useKey ? { useKey: body.useKey } : body.useClaude ? { useClaude: true as const } : {};
   const readOnly = !("mode" in body) || body.mode === "read";
 
   const person = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!, { logger: false });
@@ -243,7 +245,7 @@ export async function POST(request: Request): Promise<Response> {
       const held = modelBridge?.pendingCalls() ?? [];
       const changes = [...(ran ? [ran] : []), ...(modelBridge?.changes() ?? [])];
       if (!changes.length && !held.length && !approval) throw error;
-      const why = error instanceof NotConnected ? `your ${body.useClaude ? "Claude" : "ChatGPT"} connection dropped` : controller.signal.aborted ? "it ran out of time" : errorText(error);
+      const why = error instanceof NotConnected ? body.useKey ? "your AI key was removed" : `your ${body.useClaude ? "Claude" : "ChatGPT"} connection dropped` : controller.signal.aborted ? "it ran out of time" : errorText(error);
       const waiting = held.length === 1 ? " One call is waiting for your approval." : held.length ? ` ${held.length} calls are waiting for your approval.` : "";
       return reply({ status: "ok", answer: `Ask Canon stopped before it finished (${why}).${changes.length ? " Check the action results below before retrying." : ""}${waiting}`, sources: [], writes,
         ...heldOf(held), ...(changes.length ? { changes } : {}), ...(approval ? { approval } : {}) });

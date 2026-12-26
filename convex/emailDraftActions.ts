@@ -1,6 +1,6 @@
 "use node";
 /**
- * Draft an email, a LinkedIn note or a text to a person, on the ChatGPT or Claude plan of whoever asks. What happened with them
+ * Draft an email, a LinkedIn note or a text to a person, on the ChatGPT or Claude plan, or the own AI key, of whoever asks. What happened with them
  * decides which one (lib/email/history.ts): a first one, a recap of the call or meeting, a second one after silence, the
  * answer to their website enquiry, or the next one. `answer` writes the answer to a reply that waits. Each is written
  * from what Canon holds of them that the person asking may see, and says which entries it used. Nothing is saved or
@@ -20,7 +20,8 @@ import { ANSWER_SCHEMA, ANSWER_TOOL, answerPrompt, dayIn, MESSAGE_SCHEMA, MESSAG
 import { LANGUAGE_NAME, LANGUAGES } from "./lib/email/languageNames";
 import { capHistory, draftKindOf, languageToWrite, sourceOf, sourcesOf, type DraftKind, type DraftSource, type HistoryEntry } from "./lib/email/history";
 import { answerSubject, threadSubject } from "./lib/email/replies";
-import { claudeProblem, planName, requireClickLlm } from "./lib/llmResolver";
+import { planName, pressProblem, requireClickLlm } from "./lib/llmResolver";
+import { pressArgs, type Press } from "./lib/press";
 import { locateQuote } from "./lib/research/agentLoop";
 import type { WriteBy } from "./lib/contactRules";
 import { cleanDraft } from "./lib/plays/drafts";
@@ -30,7 +31,7 @@ import { twinFetch } from "./lib/twins";
 const DRAFT_MS = 120_000;
 
 const args = {
-  contactId: v.string(), useClaude: v.optional(v.literal(true)),
+  contactId: v.string(), ...pressArgs,
   /** The deal it is written on, whose calls, meetings and next step it then reads too. */
   dealId: v.optional(v.string()),
   /** The caller's time zone (IANA), for the days the draft names; UTC without it. */
@@ -43,15 +44,15 @@ const asked = (language: string | undefined) => {
   return language;
 };
 
-/** Who writes to whom, and the caller's plan to write it on. */
-async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }, channel: WriteBy = "email") {
+/** Who writes to whom, and the caller's plan or key to write it on. */
+async function draftFor(ctx: ActionCtx, { contactId, ...press }: { contactId: string } & Press, channel: WriteBy = "email") {
   await requireWritableAgent(ctx);
   const caller = await requireCaller(ctx);
   const userId = caller.userId as Id<"users">;
   const client = callerClient(ctx, caller);
   const contact = await client.getContact(caller.orgId, contactId);
   if (!contact) throw new ConvexError("Contact not found");
-  const llm = await requireClickLlm(ctx, userId, useClaude, { email: "draft an email", linkedin: "draft a LinkedIn note", text: "draft a text" }[channel]);
+  const llm = await requireClickLlm(ctx, userId, press, { email: "draft an email", linkedin: "draft a LinkedIn note", text: "draft a text" }[channel]);
   const [account, seller] = await Promise.all([
     contact.accountId ? client.get(caller.orgId, contact.accountId).then((r) => r?.account ?? null) : null,
     ctx.runQuery(internal.icpSuggestions.sellerOf, { userId, orgId: caller.orgId as Id<"organizations"> }),
@@ -65,7 +66,7 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
     write: async (signal: AbortSignal, prompt: string, tool: string, schema: object) => {
       const raw = await forcedToolCall(prompt, tool, schema, llm.model ?? DEFAULT_MODELS[llm.provider], {
         ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }),
-      }).catch((error) => { throw claudeProblem(error) ?? error; });
+      }).catch((error) => { throw pressProblem(error) ?? error; });
       const draft = cleanDraft(channel, raw);
       if (!draft) throw new ConvexError(`${planName(llm)} returned no message. Try again.`);
       return { draft, raw };

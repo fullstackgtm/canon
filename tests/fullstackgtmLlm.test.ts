@@ -13,6 +13,7 @@ import {
   scoreCallLlm,
   validateLlmKey,
 } from "../engine/src/llm.ts";
+import { OPENROUTER_API_BASE, type OwnKeyProblem, type OwnKeyProvider } from "../engine/src/ownKey.ts";
 import { storeCredential } from "../engine/src/credentials.ts";
 
 process.env.FSGTM_NO_BROWSER = "1";
@@ -183,6 +184,55 @@ test("OpenRouter auth errors name the replacement login and env precedence", asy
       return true;
     },
   );
+});
+
+test("a person's own key fails in words that name the fix and never repeat the provider's", async () => {
+  const call = (provider: OwnKeyProvider, respond: () => Response | Promise<Response>) => forcedToolCall("Summarize.", "submit", {}, "m", {
+    provider: provider === "openrouter" ? "openai" : provider, ...(provider === "openrouter" ? { openaiBaseUrl: OPENROUTER_API_BASE } : {}),
+    apiKey: "sk-fixture", ownKey: provider, fetchImpl: (async () => respond()) as typeof fetch,
+  });
+  const refusal = (status: number, error: object) => () => Response.json({ error: { message: "prompt-laden", ...error } }, { status });
+  const cases: Array<[OwnKeyProvider, () => Response, RegExp, boolean]> = [
+    ["openai", refusal(401, { code: "invalid_api_key" }), /OpenAI refused your key/, false],
+    // OpenAI and Anthropic report an empty account or a reached limit under a status that means something else.
+    ["openai", refusal(429, { code: "insufficient_quota" }), /no credit left.*platform\.openai\.com/, false],
+    ["openai", refusal(429, { code: "rate_limit_exceeded" }), /rate limit/, false],
+    ["anthropic", refusal(400, { type: "invalid_request_error", message: "prompt-laden: Your credit balance is too low" }), /no credit left/, false],
+    ["anthropic", refusal(400, { type: "invalid_request_error", message: "prompt-laden: You have reached your specified workspace API usage limits." }), /reached its spending limit/, false],
+    ["anthropic", refusal(400, { type: "invalid_request_error" }), /refused this request/, true],
+    ["openrouter", refusal(402, { code: 402 }), /no credit left/, false],
+    // OpenRouter also fails inside an answer with status 200.
+    ["openrouter", refusal(200, { code: 502 }), /busy or down/, false],
+    ["openrouter", () => new Response("<html>", { status: 503 }), /busy or down/, false],
+  ];
+  for (const [provider, respond, words, passing] of cases) {
+    await assert.rejects(call(provider, respond), (error: OwnKeyProblem) => {
+      assert.equal(error.name, "OwnKeyProblem");
+      assert.match(error.message, words);
+      assert.doesNotMatch(error.message, /laden|sk-fixture/);
+      assert.equal(error.passing, passing);
+      return true;
+    });
+  }
+  const ended = Object.assign(new Error("ended"), { name: "AbortError" });
+  for (const provider of ["openai", "anthropic", "openrouter"] as const) {
+    await assert.rejects(call(provider, () => Promise.reject(ended)), (error) => error === ended);
+  }
+});
+
+test("a person's own OpenAI key asks the public Responses API and sends nothing of the ChatGPT plan's", async () => {
+  let asked: { url: string; init: RequestInit } | undefined;
+  const event = { type: "response.output_item.done", item: { type: "function_call", name: "submit", arguments: '{"ok":true}' } };
+  const answer = await forcedToolCall("Summarize.", "submit", {}, "m", {
+    provider: "openai", apiKey: "sk-fixture", ownKey: "openai",
+    fetchImpl: (async (url: string, init: RequestInit) => (asked = { url, init }, new Response(`data: ${JSON.stringify(event)}\n\n`))) as typeof fetch,
+  });
+  assert.deepEqual(answer, { ok: true });
+  assert.equal(asked?.url, "https://api.openai.com/v1/responses");
+  const headers = new Headers(asked?.init.headers);
+  assert.equal(headers.get("authorization"), "Bearer sk-fixture");
+  assert.equal(headers.has("originator") || headers.has("chatgpt-account-id"), false);
+  assert.equal(JSON.parse(String(asked?.init.body)).store, false);
 });
 
 test("validateLlmKey hits the models endpoint per provider", async () => {

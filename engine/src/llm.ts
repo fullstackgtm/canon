@@ -3,6 +3,7 @@ import { getCredential } from "./credentials.ts";
 import type { CallInsightType, ExtractedCallInsight } from "./calls.ts";
 import { CALL_TYPE_IDS, type CallType } from "./callTypes.ts";
 import { loggedModelCall, type CountTokens } from "./modelCallLog.ts";
+import { OWN_KEY_MAX_TOKENS, ownKeyProblem, ProviderRefusal, refusalCodes, type OwnKeyProvider } from "./ownKey.ts";
 import { readSseEvents } from "./portable/sse.ts";
 
 /**
@@ -27,6 +28,7 @@ export const DEFAULT_MODELS: Record<LlmProvider, string> = {
 
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
+const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 
 /**
  * Resolve the effective endpoint, honoring an optional base-URL override.
@@ -136,6 +138,8 @@ export type LlmCallOptions = {
   chatgptSignal?: AbortSignal;
   /** Called when ChatGPT answers 401, before the call fails. */
   onChatgptRefused?: () => Promise<void>;
+  /** `apiKey` is a person's own key at this provider: a failure is told in words for them (OwnKeyProblem). */
+  ownKey?: OwnKeyProvider;
   claudeCode?: { userId: string; baseUrl: string; serviceToken: string };
   claudeCodeSignal?: AbortSignal;
   /** Optional OpenAI-compatible streaming telemetry. Raw reasoning text is
@@ -452,7 +456,15 @@ export async function forcedToolCall(
 ): Promise<unknown> {
   // OpenRouter speaks OpenAI's protocol, so callers name it by its address.
   const provider = options.provider === "openai" && options.openaiBaseUrl?.startsWith("https://openrouter.ai/") ? "openrouter" : options.provider;
-  return loggedModelCall({ feature: options.feature ?? toolName, provider, model }, (count) => callTool(prompt, toolName, schema, model, options, count));
+  return loggedModelCall({ feature: options.feature ?? toolName, provider, model }, async (count) => {
+    try {
+      return await callTool(prompt, toolName, schema, model, options, count);
+    } catch (error) {
+      // A call Canon itself ended is no fault of the key.
+      if (!options.ownKey || (error instanceof Error && error.name === "AbortError")) throw error;
+      throw ownKeyProblem(options.ownKey, error);
+    }
+  });
 }
 
 async function callTool(prompt: string, toolName: string, schema: object, model: string, options: LlmCallOptions, count: CountTokens): Promise<unknown> {
@@ -460,14 +472,15 @@ async function callTool(prompt: string, toolName: string, schema: object, model:
   if (options.provider !== "claude-code" && options.apiKey.startsWith("sk-ant-oat")) {
     throw new Error("Claude setup tokens require the Claude Code runner.");
   }
-  if (options.provider === "chatgpt") {
-    return chatgptToolCall(fetchImpl, prompt, toolName, schema, model, options, count);
+  // OpenAI's newer models take a tool with reasoning on the Responses API only, which is what the ChatGPT backend speaks.
+  if (options.provider === "chatgpt" || options.ownKey === "openai") {
+    return responsesToolCall(fetchImpl, prompt, toolName, schema, model, options, count);
   }
   if (options.imageUrls?.length) throw new Error("Image references require a connected ChatGPT plan.");
   if (options.provider === "claude-code") return claudeCodeToolCall(fetchImpl, prompt, schema, model, options, count);
   if (options.provider === "anthropic") {
     const anthropicUrl = resolveLlmUrl(options.anthropicBaseUrl, ANTHROPIC_URL, "/v1/messages");
-    const response = await llmFetch(fetchImpl, anthropicUrl, {
+    const response = await llmFetch(fetchImpl, anthropicUrl, options, {
       method: "POST",
       headers: {
         "x-api-key": options.apiKey,
@@ -476,7 +489,7 @@ async function callTool(prompt: string, toolName: string, schema: object, model:
       },
       body: JSON.stringify({
         model,
-        max_tokens: 4096,
+        max_tokens: options.ownKey ? OWN_KEY_MAX_TOKENS : 4096,
         tools: [{ name: toolName, description: `Return the ${toolName} result.`, input_schema: schema }],
         tool_choice: { type: "tool", name: toolName },
         messages: [{ role: "user", content: prompt }],
@@ -492,6 +505,7 @@ async function callTool(prompt: string, toolName: string, schema: object, model:
   const openaiUrl = resolveLlmUrl(options.openaiBaseUrl, OPENAI_URL, "/v1/chat/completions");
   const requestBody = {
     model,
+    ...(options.ownKey ? { max_tokens: OWN_KEY_MAX_TOKENS } : {}),
     messages: [{ role: "user", content: prompt }],
     tools: [{ type: "function", function: { name: toolName, parameters: schema } }],
     tool_choice: { type: "function", function: { name: toolName } },
@@ -499,7 +513,7 @@ async function callTool(prompt: string, toolName: string, schema: object, model:
   if (options.onReasoningSummary || options.onReasoningActivity || options.onReasoningPhase) {
     return streamOpenAiToolCall(fetchImpl, openaiUrl, requestBody, options, count);
   }
-  const response = await llmFetch(fetchImpl, openaiUrl, {
+  const response = await llmFetch(fetchImpl, openaiUrl, options, {
     method: "POST",
     headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify(requestBody),
@@ -507,6 +521,9 @@ async function callTool(prompt: string, toolName: string, schema: object, model:
   count((response as { usage?: unknown }).usage);
   const call = (response as { choices?: Array<{ message?: { tool_calls?: Array<{ function?: { arguments?: string } }> } }> })
     .choices?.[0]?.message?.tool_calls?.[0];
+  // OpenRouter reports a failure of the model behind it inside an answer with status 200.
+  const failed = (response as { error?: { code?: unknown } }).error;
+  if (failed) throw new ProviderRefusal("OpenRouter returned an error.", Number(failed.code) || 0, refusalCodes(response));
   if (!call?.function?.arguments) throw new Error("OpenAI returned no tool call — try again or a different --model.");
   return JSON.parse(call.function.arguments);
 }
@@ -529,7 +546,7 @@ async function streamOpenAiToolCall(
     const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
     throw new Error(`Cannot reach ${new URL(url).hostname}${cause}. Check network access.`);
   }
-  if (!response.ok) throw llmApiError(response, url);
+  if (!response.ok) throw await llmApiError(response, url, options);
   if (!response.body) throw new Error("LLM API returned no streaming response body.");
   let argumentsJson = "";
   let reasoningCharacters = 0;
@@ -641,9 +658,10 @@ const CHATGPT_CODEX_URL = "https://chatgpt.com/backend-api/codex";
  * Forced tool call against the ChatGPT Codex backend (Responses API shape),
  * billed to the signed-in user's ChatGPT plan rather than an API key. The
  * backend only accepts streamed, unstored requests, so this reads the SSE
- * stream and returns the single function call's parsed arguments.
+ * stream and returns the single function call's parsed arguments. A person's
+ * own OpenAI key makes the same request of the public Responses API.
  */
-async function chatgptToolCall(
+async function responsesToolCall(
   fetchImpl: typeof fetch,
   prompt: string,
   toolName: string,
@@ -652,8 +670,9 @@ async function chatgptToolCall(
   options: LlmCallOptions,
   count: CountTokens,
 ): Promise<unknown> {
-  if (!options.chatgptAccountId) throw new Error("ChatGPT provider needs chatgptAccountId.");
-  const url = resolveLlmUrl(options.chatgptBaseUrl, `${CHATGPT_CODEX_URL}/responses`, "/responses");
+  const onPlan = options.provider === "chatgpt";
+  if (onPlan && !options.chatgptAccountId) throw new Error("ChatGPT provider needs chatgptAccountId.");
+  const url = onPlan ? resolveLlmUrl(options.chatgptBaseUrl, `${CHATGPT_CODEX_URL}/responses`, "/responses") : OPENAI_RESPONSES_URL;
   const images = options.imageUrls ?? [];
   let response: Response;
   try {
@@ -662,9 +681,7 @@ async function chatgptToolCall(
       signal: options.chatgptSignal,
       headers: {
         Authorization: `Bearer ${options.apiKey}`,
-        "chatgpt-account-id": options.chatgptAccountId,
-        "OpenAI-Beta": "responses=experimental",
-        originator: "codex_cli_rs",
+        ...(onPlan ? { "chatgpt-account-id": options.chatgptAccountId!, "OpenAI-Beta": "responses=experimental", originator: "codex_cli_rs" } : {}),
         Accept: "text/event-stream",
         "Content-Type": "application/json",
       },
@@ -685,10 +702,11 @@ async function chatgptToolCall(
     });
   } catch (error) {
     if (images.length) throw new Error("Cannot reach ChatGPT. Check network access.");
+    if (options.ownKey && error instanceof Error && error.name === "AbortError") throw error;
     const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
     throw new Error(`Cannot reach ${new URL(url).hostname}${cause}. Check network access.`);
   }
-  if (!response.ok) throw await chatgptRefusal(response, options);
+  if (!response.ok) throw onPlan ? await chatgptRefusal(response, options) : await llmApiError(response, url, options);
   if (!response.body) throw new Error("ChatGPT returned no streaming response body.");
   try {
     const argumentsJson = await readChatgptFunctionArguments(response.body, toolName, count);
@@ -789,7 +807,7 @@ export async function readChatgptFunctionArguments(body: ReadableStream<Uint8Arr
     }
     if (event.type === "response.failed" || event.type === "error") {
       // The backend's own message (model/plan errors); never request content.
-      throw new Error(`ChatGPT request failed: ${streamFailure(event)}`);
+      throw new ProviderRefusal(`ChatGPT request failed: ${streamFailure(event)}`, 0, (event.response?.error ?? event).code ?? "");
     }
   }
   return done || deltas;
@@ -825,24 +843,26 @@ function reasoningPhase(text: string): string | undefined {
   return phases.find(([pattern]) => pattern.test(normalized))?.[1];
 }
 
-async function llmFetch(fetchImpl: typeof fetch, url: string, init: RequestInit): Promise<unknown> {
+async function llmFetch(fetchImpl: typeof fetch, url: string, options: LlmCallOptions, init: RequestInit): Promise<unknown> {
   let response: Response;
   try {
     response = await fetchImpl(url, init);
   } catch (error) {
+    if (options.ownKey && error instanceof Error && error.name === "AbortError") throw error;
     const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
     throw new Error(`Cannot reach ${new URL(url).hostname}${cause}. Check network access.`);
   }
   if (!response.ok) {
-    // Status line only — provider error bodies can reflect request content.
-    throw llmApiError(response, url);
+    throw await llmApiError(response, url, options);
   }
   return response.json();
 }
 
-function llmApiError(response: Response, url: string): Error {
+/** Status line only: provider error bodies can reflect request content. For a person's own key, the body's codes come along unshown. */
+async function llmApiError(response: Response, url: string, { ownKey }: LlmCallOptions): Promise<Error> {
   const host = new URL(url).hostname;
   const prefix = `LLM API error ${response.status} ${response.statusText} from ${host}.`;
+  if (ownKey) return new ProviderRefusal(prefix, response.status, refusalCodes(await response.json().catch(() => null)));
   if ((response.status === 401 || response.status === 403) && host === "openrouter.ai") {
     return new Error(`${prefix} Replace the saved key with \`fullstackgtm login openrouter\`. If OPENROUTER_API_KEY is set, update or unset it first because environment credentials override saved login.`);
   }
