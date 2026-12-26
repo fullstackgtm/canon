@@ -54,6 +54,9 @@ test("the matcher is exact — no accidental broadening", () => {
     "/api/agents/claim",
     "/api/public", // only the subtree, and every route in it gates itself
     "/api/oauth",
+    // An own install's sign-in for assistants: public only there (isConnectPath), never on the hosted app.
+    "/api/oauth/register",
+    "/api/oauth/authorize",
     "/api/oauth/revoke",
     "/api/oauth/token/extra",
     "/api/v1",

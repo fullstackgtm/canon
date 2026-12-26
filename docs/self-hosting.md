@@ -500,14 +500,46 @@ command-line tools**. Do that if someone else may know the password.
 
 ## Use the canon CLI and MCP clients
 
-With `CANON_AUTH=local` or `CANON_AUTH=convex`, your agent connects to
-`<your URL>/mcp` with a paired token. It acts as the member who approves the
-login. Choose the owner or a member who can manage API tokens.
+With `CANON_AUTH=local` or `CANON_AUTH=convex`, an assistant connects to
+`<your URL>/mcp` and signs in to your own Canon. It acts as the member who
+approves it. Sign in as the owner or a member who can manage API tokens.
 
-### Pair from a private terminal
+### Connect an assistant
 
-Use one of the following methods. Leave `CANON_TOKEN` unset while pairing.
-If set, it takes precedence over the saved login.
+Replace `http://localhost:3000` with your install's address. There is no token
+to copy.
+
+- **Claude Code**: `claude mcp add --scope user --transport http canon http://localhost:3000/mcp`,
+  then `claude mcp login canon`.
+- **Codex**: `codex mcp add canon --url http://localhost:3000/mcp`, then
+  `codex mcp login canon`.
+- **Cursor**: add `{"mcpServers": {"canon": {"url": "http://localhost:3000/mcp"}}}`
+  to `~/.cursor/mcp.json`, keeping any other servers, then click **Connect**
+  beside canon under **Settings > MCP**.
+- **Claude app**: under **Settings > Connectors**, choose **Add custom
+  connector** and paste `https://crm.example.com/mcp`.
+- **ChatGPT**, where your plan lets you add a connector: the same address, with
+  OAuth.
+
+The Claude app and ChatGPT run on their makers' servers, so they can't reach an
+install at localhost. They need a public https address:
+[give Canon a domain](#open-canon-to-a-teammate-or-your-phone), or use Render or Railway. Claude Code, Codex and Cursor on the same computer work at localhost.
+
+Your browser opens a page on your own Canon, after signing in if you were signed
+out. It shows the name the app gives itself, which Canon can't check, where the
+approval is sent, and what it may do. **Approve only a connection you just
+started.** Then paste the starter prompt from `/dashboard/cli-auth`.
+
+A connection lasts while it is used at least once every 90 days, up to a year.
+Canon finds its own address in `SITE_URL`. At an `http://` address other than
+localhost there is no sign-in, because it would cross the network unprotected:
+pair the agent instead.
+
+### Without a browser: pair an agent
+
+Use this for scripts, servers, containers and the [record API](record-api.md).
+Run one of the following methods in a private terminal. Leave `CANON_TOKEN`
+unset while pairing. If set, it takes precedence over the saved login.
 
 **Docker Compose.** Run these commands in the install directory on the host.
 The container includes Node.js.
@@ -539,7 +571,7 @@ either detail differs. For a missing or expired request, start a new login.
 After approval, check the member, role and workspace in `whoami`. If any are
 wrong, revoke the pairing and sign in again with the intended account.
 
-### Connect your MCP client
+### Give a paired token to an MCP client
 
 `mcp-config` shows the public URL and client settings with the token hidden.
 To fill in the private configuration, run just the last command again with
@@ -560,11 +592,12 @@ workspace before letting the agent change anything.
 
 ### Manage access
 
-Open `/dashboard/cli-auth` to revoke a device. Admins can also open
-**Settings > Agents and API > Paired agents**. Revocation stops every client
-using that token. Turning off a member revokes their tokens too. Tokens expire
-after 90 days. `canon logout` only removes the CLI's local copy. The same token
-also works with the [record API](record-api.md).
+Open `/dashboard/cli-auth` to change what a connected assistant or paired device
+may do, or to revoke it. Admins can also open **Settings > Agents and API >
+Paired agents**. Revoking stops it at once. Turning off a member revokes theirs
+too. Paired tokens expire after 90 days, unless you chose renewal on use.
+`canon logout` only removes the CLI's local copy. A paired token also works with
+the record API. An assistant that signed in reaches only `/mcp`.
 
 The CLI stores credentials with mode `0600` in `/data/canon-cli/credentials.json`
 on the persistent Compose volume or `~/.canon/credentials.json` anywhere else.
@@ -665,9 +698,8 @@ The bundled Convex backend uses FSL-1.1-Apache-2.0 separately.
 
 ## Set up your CRM with your agent
 
-Pair your agent's MCP client first, as
-[Use the canon CLI and MCP clients](#use-the-canon-cli-and-mcp-clients) describes.
-Reconnect the client, then paste this prompt into your agent:
+[Connect your assistant](#connect-an-assistant) first, then paste this prompt
+into it:
 
 > Help me set up our CRM. Call canon_whoami and show me the member, role and
 > workspace. Wait for me to confirm them, then call get_docs. Ask about our

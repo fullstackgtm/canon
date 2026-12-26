@@ -9,18 +9,36 @@
  */
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { action } from "./_generated/server";
+import { action, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { liveCliToken, touchCliToken } from "./cliAuth";
+import { liveCliToken, requireAuthBroker, touchCliToken } from "./cliAuth";
+import { CONNECTION_TOKEN_PREFIX } from "./lib/agents/connect";
+
+type Resolved = { clerkUserId: string; clerkOrgId: string | null; cliTokenId: Id<"cliTokens">; readOnly?: boolean; expiresAt?: number } | null;
+
+async function resolve(ctx: ActionCtx, args: { cliToken: string; workspace?: string }, connection?: true): Promise<Resolved> {
+  const token = await liveCliToken(ctx, args.cliToken, { enforcesReadOnly: true, ...(connection ? { connection } : {}) });
+  if (!token || (args.workspace !== undefined && args.workspace !== token.orgId)) return null;
+  await touchCliToken(ctx, token);
+  const member = await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: token.userId, orgId: token.orgId });
+  return member && { ...member, ...(token.access === "readOnly" ? { readOnly: true } : {}), cliTokenId: token._id, ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}) };
+}
+
+const tokenArgs = { cliToken: v.string(), workspace: v.optional(v.string()) };
 
 export const resolveCliToken = action({
-  args: { cliToken: v.string(), workspace: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<{ clerkUserId: string; clerkOrgId: string | null; cliTokenId: Id<"cliTokens">; readOnly?: boolean; expiresAt?: number } | null> => {
-    if (!args.cliToken.startsWith("fsgtm_") || args.cliToken.startsWith("fsgtm_agent_")) return null;
-    const token = await liveCliToken(ctx, args.cliToken, { enforcesReadOnly: true });
-    if (!token || (args.workspace !== undefined && args.workspace !== token.orgId)) return null;
-    await touchCliToken(ctx, token);
-    const member = await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: token.userId, orgId: token.orgId });
-    return member && { ...member, ...(token.access === "readOnly" ? { readOnly: true } : {}), cliTokenId: token._id, ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}) };
+  args: tokenArgs,
+  handler: async (ctx, args): Promise<Resolved> => {
+    if (!args.cliToken.startsWith("fsgtm_") || args.cliToken.startsWith("fsgtm_agent_") || args.cliToken.startsWith(CONNECTION_TOKEN_PREFIX)) return null;
+    return resolve(ctx, args);
+  },
+});
+
+/** The access token of an assistant that connected by signing in. It is for /mcp only, so only the app server asks. */
+export const resolveConnection = action({
+  args: tokenArgs,
+  handler: async (ctx, args): Promise<Resolved> => {
+    await requireAuthBroker(ctx);
+    return args.cliToken.startsWith(CONNECTION_TOKEN_PREFIX) ? resolve(ctx, args, true) : null;
   },
 });

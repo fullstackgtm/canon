@@ -1,5 +1,7 @@
 import { PAIRED_CLIENT_PREFIX } from "../../../convex/lib/agents/attribution.ts";
 import { failedAuthLimit, rateLimitResponse } from "../../lib/failedAuthLimit.ts";
+import { CONNECTION_TOKEN_PREFIX } from "../../../convex/lib/agents/connect.ts";
+import { connectOrigin, ownInstall } from "../../lib/ownInstall.ts";
 import type { RateKind } from "../api/v1/_rateLimit.ts";
 
 /**
@@ -14,8 +16,8 @@ import type { RateKind } from "../api/v1/_rateLimit.ts";
  *
  * Callers authenticate with a Clerk OAuth access token (MCP clients, `canon
  * login`) or a paired CLI token (headless agents). A self-hosted install
- * (CANON_AUTH=local or convex) has no Clerk: it serves /mcp without the flag, to paired
- * CLI tokens only (`canon login` pairs one). Canon tools (./_canonTools.ts)
+ * (CANON_AUTH=local or convex) has no Clerk: it serves /mcp without the flag, to assistants that
+ * signed in on the install itself (docs/remote-mcp.md) and to paired CLI tokens. Canon tools (./_canonTools.ts)
  * then run as that user through a short-lived service JWT, so normal role and
  * org checks apply. A connection can do what its user can do in the dashboard.
  */
@@ -70,7 +72,8 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
   const budgetFor = (caller: Caller | undefined, kind: RateKind) => {
     const userId = caller?.extra?.clerkUserId;
     const token = caller?.token;
-    const credential = token?.startsWith("fsgtm_") ? limits.tokenKey(token) : `mcp:${userId}:${caller?.clientId ?? ""}`;
+    // A connected assistant's token changes every hour, so its limit follows the pairing.
+    const credential = token?.startsWith("fsgtm_") && !token.startsWith(CONNECTION_TOKEN_PREFIX) ? limits.tokenKey(token) : `mcp:${userId}:${caller?.clientId ?? ""}`;
     const budget = limits.limitsFrom(process.env);
     return limits.apiLimiter.admit([
       { key: `${credential}:${kind}`, limit: budget.token[kind] },
@@ -100,10 +103,15 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
       if (ids.length && (ids.length !== 1 || !workspace?.trim())) return Response.json({ error: "Supply one workspace id." }, { status: 400 });
       if (token.startsWith("fsgtm_agent_")) return undefined;
       if (token.startsWith("fsgtm_")) {
-        // Paired CLI token (headless agents).
-        const who = await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token, workspace });
+        // A connected assistant's access token, which only this server may look up, or a paired CLI token (headless agents).
+        const connected = token.startsWith(CONNECTION_TOKEN_PREFIX);
+        if (connected && !ownInstall()) return undefined;
+        const who = connected
+          // An assistant drops its sign-in on a 401, so a backend that is only restarting must not answer one.
+          ? await (await import("../api/cli/_lib.ts")).authBrokerClient().action(api.agentIdentity.resolveConnection, { cliToken: token, workspace }).catch(() => "unavailable" as const)
+          : await new ConvexHttpClient(convexUrl()).action(api.agentIdentity.resolveCliToken, { cliToken: token, workspace });
         if (!who) return undefined;
-        if (!who.cliTokenId) return Response.json(
+        if (who === "unavailable" || !who.cliTokenId) return Response.json(
           { error: "temporarily_unavailable", error_description: jwt.PAIRING_UNAVAILABLE.message },
           { status: 503, headers: jwt.PAIRING_UNAVAILABLE.headers },
         );
@@ -111,7 +119,7 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
         await recordConnection(who, clientId);
         return { token, clientId, scopes: ["canon"], extra: { ...who, researchRequest: _request } };
       }
-      if (pairedTokensOnly()) return undefined;
+      if (ownInstall()) return undefined;
       const [{ verifyClerkToken }, { auth }] = await Promise.all([import("./_auth.ts"), import("@clerk/nextjs/server")]);
       const clerkAuth = await auth({ acceptsToken: "oauth_token" });
       const info = verifyClerkToken(clerkAuth, token);
@@ -140,7 +148,9 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
   );
   return async (request) => {
     const failures = failedAuthLimit(request, "mcp");
-    if (failures.exhausted()) return rateLimitResponse();
+    // An assistant's first request carries nothing and learns here where to sign in. Strangers sending the same must not shut that.
+    const opening = ownInstall() && !request.headers.has("authorization");
+    if (!opening && failures.exhausted()) return rateLimitResponse();
     const token = request.headers.get("authorization")?.match(/^Bearer\s+(fsgtm_\S+)$/i)?.[1];
     if (token) {
       const tokenBudget = limits.limitsFrom(process.env).token;
@@ -152,21 +162,18 @@ async function buildHandler(requestedMode: "automatic" | "agent" | "elicitation"
       if (!lookup.allowed) return rateLimitResponse(lookup);
     }
     const response = await authenticated(request);
-    if (response.status === 401) failures.record();
-    if (!pairedTokensOnly() || response.status !== 401) return response;
-    return Response.json({ error: "invalid_token", error_description: "Pair a token with canon login, then send Authorization: Bearer <token>." }, {
+    if (response.status === 401 && !opening) failures.record();
+    if (!ownInstall() || response.status !== 401) return response;
+    const origin = connectOrigin();
+    return Response.json({ error: "invalid_token", error_description: `${origin ? "Sign in through your MCP client, or pair" : "Pair"} a token with canon login, then send Authorization: Bearer <token>.` }, {
       status: 401,
-      headers: { "WWW-Authenticate": 'Bearer realm="canon"' },
+      headers: { "WWW-Authenticate": origin ? `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="canon"` : 'Bearer realm="canon"' },
     });
   };
 }
 
-function pairedTokensOnly() {
-  return process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex";
-}
-
 async function route(request: Request): Promise<Response> {
-  if (!pairedTokensOnly() && process.env.MCP_REMOTE_ENABLED !== "true") {
+  if (!ownInstall() && process.env.MCP_REMOTE_ENABLED !== "true") {
     return new Response(null, { status: 404 });
   }
   const params = new URL(request.url).searchParams;

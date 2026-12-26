@@ -202,10 +202,13 @@ function awaitCallback(expectedState: string): { server: Server; code: Promise<s
   return { server, code };
 }
 
-/** Whether `base` signs MCP clients in with OAuth. A self-hosted Canon advertises none: its /mcp takes paired CLI tokens. */
+/** Whether this CLI signs in to `base` with OAuth. An own install signs assistants in itself, and pairs this CLI. */
 async function offersOAuth(base: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
-    return (await fetchImpl(`${base}/.well-known/oauth-protected-resource/mcp`)).status !== 404;
+    const response = await fetchImpl(`${base}/.well-known/oauth-protected-resource/mcp`);
+    if (response.status === 404) return false;
+    const { resource, authorization_servers: servers } = await response.json() as { resource?: string; authorization_servers?: string[] };
+    return !resource || servers?.[0] !== new URL(resource).origin;
   } catch {
     return true;
   }

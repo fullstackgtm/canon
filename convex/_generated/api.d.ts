@@ -216,6 +216,7 @@ import type * as lib_addRecords from "../lib/addRecords.js";
 import type * as lib_ads_library from "../lib/ads/library.js";
 import type * as lib_agentReads from "../lib/agentReads.js";
 import type * as lib_agents_attribution from "../lib/agents/attribution.js";
+import type * as lib_agents_connect from "../lib/agents/connect.js";
 import type * as lib_agents_crmEvents from "../lib/agents/crmEvents.js";
 import type * as lib_agents_definitionModel from "../lib/agents/definitionModel.js";
 import type * as lib_agents_definitions from "../lib/agents/definitions.js";
@@ -1153,6 +1154,7 @@ declare const fullApi: ApiFromModules<{
   "lib/ads/library": typeof lib_ads_library;
   "lib/agentReads": typeof lib_agentReads;
   "lib/agents/attribution": typeof lib_agents_attribution;
+  "lib/agents/connect": typeof lib_agents_connect;
   "lib/agents/crmEvents": typeof lib_agents_crmEvents;
   "lib/agents/definitionModel": typeof lib_agents_definitionModel;
   "lib/agents/definitions": typeof lib_agents_definitions;

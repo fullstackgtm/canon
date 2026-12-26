@@ -5,14 +5,13 @@
  * the Clerk domain); THIS document describes the agent-facing issuer on the
  * app domain: self-registration for read-only tokens and the RFC 8628 device
  * flow for human-approved org access. Every endpoint listed here is real —
- * see src/app/.well-known/_lib.ts.
+ * see src/app/.well-known/_lib.ts. An own install serves its own document: the sign-in for /mcp.
  */
-import { authorizationServerMetadata } from "../_lib.ts";
+import { authorizationServerMetadata, discovery, ownServerMetadata } from "../_lib.ts";
+
+// The published image is built before anyone knows its address.
+export const dynamic = "force-dynamic";
 
 export function GET() {
-  return Response.json(authorizationServerMetadata(), {
-    headers: {
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
-    },
-  });
+  return discovery(ownServerMetadata, authorizationServerMetadata);
 }

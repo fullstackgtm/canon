@@ -6,6 +6,7 @@ import { action, internalMutation, internalQuery, mutation, query, type ActionCt
 import { internal } from "./_generated/api";
 import { agentClientOf, getCurrentUser, requireUser, withRole } from "./lib";
 import { credentialMember, revokePairing } from "./lib/membership";
+import { isCodeChallenge, isHash, redirectAddress } from "./lib/agents/connect";
 import type { Doc, Id } from "./_generated/dataModel";
 
 const crmProviderValidator = v.union(v.literal("hubspot"), v.literal("salesforce"));
@@ -165,7 +166,7 @@ export const poll = mutation({
       .query("cliAuthRequests")
       .withIndex("by_deviceCodeHash", (q) => q.eq("deviceCodeHash", args.deviceCodeHash))
       .unique();
-    if (!request) return { status: "expired" as const };
+    if (!request || request.connection) return { status: "expired" as const };
     if (request.status === "pending" && Date.now() > request.expiresAt) {
       await ctx.db.patch(request._id, { status: "expired" });
       return { status: "expired" as const };
@@ -187,7 +188,7 @@ export const claim = mutation({
       .query("cliAuthRequests")
       .withIndex("by_deviceCodeHash", (q) => q.eq("deviceCodeHash", args.deviceCodeHash))
       .unique();
-    if (!request || request.status !== "approved" || request.cliTokenId) {
+    if (!request || request.connection || request.status !== "approved" || request.cliTokenId) {
       throw new ConvexError("Pairing request is not claimable");
     }
     if (!request.orgId || !request.userId) {
@@ -284,6 +285,123 @@ export const approve = mutation({
   },
 });
 
+/**
+ * Connecting an assistant by signing in, on an own install (docs/remote-mcp.md, "Signing in on an own install"). It ends
+ * in the same pairing as canon login: the member approves on the same page, with the same choices, and it is listed,
+ * changed and revoked like any other. Only its secrets differ: an access token for an hour and a renewal token.
+ */
+const CODE_TTL_MS = 5 * 60 * 1000;
+const ACCESS_TTL_MS = 60 * 60 * 1000;
+/** A renewal whose answer was lost, or two processes sharing one sign-in, may ask again this long and get the same answer. */
+const RENEWAL_RETRY_MS = 60 * 1000;
+
+export const approveConnection = mutation({
+  args: {
+    ...pairingFields, name: v.string(), codeHash: v.string(),
+    clientHash: v.string(), redirectUri: v.string(), codeChallenge: v.string(),
+  },
+  handler: async (ctx, { name, codeHash, clientHash, redirectUri, codeChallenge, ...asked }) => {
+    if (process.env.CANON_AUTH !== "local" && process.env.CANON_AUTH !== "convex") throw new ConvexError("Assistants sign in through Clerk here.");
+    const user = await approver(ctx, asked);
+    if (!isHash(codeHash) || !isHash(clientHash) || !redirectAddress(redirectUri) || !isCodeChallenge(codeChallenge)) throw new ConvexError("This request is not complete. Start again from your assistant.");
+    if (await ctx.db.query("cliAuthRequests").withIndex("by_deviceCodeHash", (q) => q.eq("deviceCodeHash", codeHash)).first()) throw new ConvexError("Start again from your assistant.");
+    const now = Date.now();
+    const grant = choices({ approvals: "ask", ...asked });
+    const id = await ctx.db.insert("cliAuthRequests", {
+      deviceCodeHash: codeHash, userCode: "", status: "approved", requesterLabel: pairingLabel(name),
+      connection: { clientHash, redirectUri, codeChallenge },
+      ...grant, orgId: user.orgId, userId: user._id, createdAt: now, expiresAt: now + CODE_TTL_MS,
+    });
+    await auditPairing(ctx, user, "approved", id, grant);
+    return null;
+  },
+});
+
+/** The member a connection acts as now, if they may still pair one. */
+async function connectionMember(ctx: MutationCtx, userId: Id<"users">, orgId: Id<"organizations">) {
+  const member = await withRole(ctx, await credentialMember(ctx, await ctx.db.get(userId), orgId));
+  return member && can(member, "tokens.manage") ? member : null;
+}
+
+async function endConnection(ctx: MutationCtx, id: Id<"cliTokens">) {
+  const token = await ctx.db.get(id);
+  if (token && token.revokedAt === undefined) await revokePairing(ctx, id);
+}
+
+const grantHashes = { accessTokenHash: v.string(), refreshTokenHash: v.string() };
+
+async function addGrant(ctx: MutationCtx, token: Pick<Doc<"cliTokens">, "_id" | "orgId" | "expiresAt">, { accessTokenHash, refreshTokenHash }: { accessTokenHash: string; refreshTokenHash: string }, now: number) {
+  const accessExpiresAt = Math.min(now + ACCESS_TTL_MS, token.expiresAt ?? Infinity);
+  await ctx.db.insert("cliTokenGrants", { orgId: token.orgId, cliTokenId: token._id, accessTokenHash, refreshTokenHash, accessExpiresAt });
+  return { expiresInSeconds: Math.floor((accessExpiresAt - now) / 1000) };
+}
+
+/** Null refuses. It is returned and not thrown, so that ending a pairing whose code was used twice is saved. */
+export const exchangeCode = mutation({
+  args: { codeHash: v.string(), clientHash: v.string(), redirectUri: v.string(), codeChallenge: v.string(), tokenHash: v.string(), ...grantHashes },
+  handler: async (ctx, args): Promise<{ expiresInSeconds: number } | null> => {
+    await requireAuthBroker(ctx);
+    const request = await ctx.db.query("cliAuthRequests").withIndex("by_deviceCodeHash", (q) => q.eq("deviceCodeHash", args.codeHash)).unique();
+    if (!request?.connection || !request.orgId || !request.userId) return null;
+    if (request.cliTokenId) {
+      await endConnection(ctx, request.cliTokenId);
+      return null;
+    }
+    const now = Date.now();
+    const { clientHash, redirectUri, codeChallenge } = request.connection;
+    if (request.status !== "approved" || now > request.expiresAt || clientHash !== args.clientHash || redirectUri !== args.redirectUri || codeChallenge !== args.codeChallenge) return null;
+    const member = await connectionMember(ctx, request.userId, request.orgId);
+    if (!member) return null;
+    await requireUnusedTokenHash(ctx, args.tokenHash);
+    const token = {
+      access: request.access, approvals: request.approvals === "automatic" && member.role !== "admin" ? "ask" as const : request.approvals, renews: request.renews,
+      orgId: request.orgId, userId: request.userId, tokenHash: args.tokenHash, clientHash,
+      requesterLabel: pairingLabel(request.requesterLabel), createdAt: now, expiresAt: now + TOKEN_TTL_MS,
+    };
+    const cliTokenId = await ctx.db.insert("cliTokens", token);
+    await ctx.db.patch(request._id, { status: "claimed", cliTokenId });
+    return addGrant(ctx, { ...token, _id: cliTokenId }, args, now);
+  },
+});
+
+const grantByRefresh = (ctx: MutationCtx, hash: string) =>
+  ctx.db.query("cliTokenGrants").withIndex("by_refreshTokenHash", (q) => q.eq("refreshTokenHash", hash)).unique();
+
+/** Replace a renewal token. The server derives the next one from the one sent, so a retry names the same successor. */
+export const renewConnection = mutation({
+  args: { spentHash: v.string(), clientHash: v.string(), ...grantHashes },
+  handler: async (ctx, { spentHash, clientHash, ...next }): Promise<{ expiresInSeconds: number } | null> => {
+    await requireAuthBroker(ctx);
+    const grant = await grantByRefresh(ctx, spentHash);
+    const token = grant && await ctx.db.get(grant.cliTokenId);
+    if (!grant || !token || token.clientHash !== clientHash || !pairingIsLive(token) || !await connectionMember(ctx, token.userId, token.orgId)) return null;
+    const now = Date.now();
+    if (grant.replacedAt !== undefined) {
+      const successor = now - grant.replacedAt < RENEWAL_RETRY_MS && grant.replacedBy === next.refreshTokenHash ? await grantByRefresh(ctx, next.refreshTokenHash) : null;
+      if (successor && successor.replacedAt === undefined) return { expiresInSeconds: Math.max(0, Math.floor((successor.accessExpiresAt - now) / 1000)) };
+      await endConnection(ctx, token._id);
+      return null;
+    }
+    const expiresAt = renewalExpiry(token, now);
+    await ctx.db.patch(token._id, { lastUsedAt: now, expiresAt });
+    await ctx.db.patch(grant._id, { replacedAt: now, replacedBy: next.refreshTokenHash });
+    return addGrant(ctx, { ...token, expiresAt }, next, now);
+  },
+});
+
+/** The assistant disconnects itself, with either of its tokens. */
+export const disconnect = mutation({
+  args: { tokenHash: v.string(), clientHash: v.string() },
+  handler: async (ctx, { tokenHash, clientHash }) => {
+    await requireAuthBroker(ctx);
+    const grant = await grantByRefresh(ctx, tokenHash)
+      ?? await ctx.db.query("cliTokenGrants").withIndex("by_accessTokenHash", (q) => q.eq("accessTokenHash", tokenHash)).unique();
+    const token = grant && await ctx.db.get(grant.cliTokenId);
+    if (token && token.clientHash === clientHash) await endConnection(ctx, token._id);
+    return null;
+  },
+});
+
 export const list = query({
   args: {},
   handler: async (ctx) => {
@@ -309,6 +427,7 @@ export const list = query({
           expiresAt: token.expiresAt ?? null,
           revokedAt: token.revokedAt ?? null,
           expired,
+          signedIn: token.clientHash !== undefined,
         };
       }),
     );
@@ -347,26 +466,28 @@ export const revoke = mutation({
 });
 
 export const getTokenByHash = internalQuery({
-  args: { requiresAutomatic: v.optional(v.boolean()), enforcesReadOnly: v.optional(v.boolean()), tokenHash: v.string() },
+  // `connection`: the hash is a connected assistant's access token, which only /mcp takes (resolveConnection).
+  args: { requiresAutomatic: v.optional(v.boolean()), enforcesReadOnly: v.optional(v.boolean()), connection: v.optional(v.boolean()), tokenHash: v.string() },
   handler: async (ctx, args) => {
-    const token = await ctx.db
-      .query("cliTokens")
-      .withIndex("by_tokenHash", (q) => q.eq("tokenHash", args.tokenHash))
-      .unique();
-    if (!token || !pairingIsLive(token) || (token.access === "readOnly" && !args.enforcesReadOnly)) return null;
+    const grant = args.connection ? await ctx.db.query("cliTokenGrants").withIndex("by_accessTokenHash", (q) => q.eq("accessTokenHash", args.tokenHash)).unique() : null;
+    const token = args.connection ? grant && await ctx.db.get(grant.cliTokenId)
+      : await ctx.db.query("cliTokens").withIndex("by_tokenHash", (q) => q.eq("tokenHash", args.tokenHash)).unique();
+    if (!token || Boolean(token.clientHash) !== Boolean(args.connection) || !pairingIsLive(token) || (token.access === "readOnly" && !args.enforcesReadOnly)) return null;
+    const expiresAt = grant ? Math.min(grant.accessExpiresAt, token.expiresAt ?? Infinity) : token.expiresAt;
+    if (grant && Date.now() >= grant.accessExpiresAt) return null;
     // Bound to the workspace it was paired in: its member must be active there now, and still hold what pairing took
     // (approve's tokens.manage, or the CRM OAuth's integrations.manage), read now and not when it was paired.
     const member = await withRole(ctx, await credentialMember(ctx, await ctx.db.get(token.userId), token.orgId));
-    if (!member || !(can(member, "tokens.manage") || can(member, "integrations.manage"))) return null;
+    if (!member || !(can(member, "tokens.manage") || (!grant && can(member, "integrations.manage")))) return null;
     if (args.requiresAutomatic && token.approvals !== undefined && (token.approvals !== "automatic" || member.role !== "admin")) {
       throw new ConvexError(CRM_APPROVAL_REQUIRED);
     }
-    return { _id: token._id, access: token.access, orgId: token.orgId, userId: token.userId, expiresAt: token.expiresAt, lastUsedAt: token.lastUsedAt ?? null };
+    return { _id: token._id, access: token.access, orgId: token.orgId, userId: token.userId, expiresAt, lastUsedAt: token.lastUsedAt ?? null };
   },
 });
 
 /** The query tracks revocation and membership. A cached result can outlive its expiry, so check the action's clock too. */
-export async function liveCliToken(ctx: ActionCtx, raw: string, options: { enforcesReadOnly?: true; requiresAutomatic?: boolean } = {}) {
+export async function liveCliToken(ctx: ActionCtx, raw: string, options: { enforcesReadOnly?: true; requiresAutomatic?: boolean; connection?: true } = {}) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   const token = await ctx.runQuery(internal.cliAuth.getTokenByHash, { tokenHash, ...options });

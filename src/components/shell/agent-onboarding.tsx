@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useOptionalQuery } from "@/lib/use-optional-query";
+import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { lazyPart, PartFailed } from "@/lib/lazy-part";
 import { api } from "../../../convex/_generated/api";
 import { useViewerSession } from "./viewer-session";
@@ -34,11 +35,18 @@ export function useAgentGate(pathname: string): { locked: boolean } {
   return { locked: mcpLive && agent?.connected === false && !ungated };
 }
 
+/** The address assistants connect to. An own install may be open at a second one, but signs them in at the one it is configured with. */
 export function useOrigin(): string {
   const [origin, setOrigin] = useState(process.env.NEXT_PUBLIC_SITE_URL || "");
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setOrigin(window.location.origin);
+    if (!LOCAL_AUTH && !CONVEX_AUTH) return;
+    const gone = new AbortController();
+    fetch("/.well-known/oauth-protected-resource/mcp", { signal: gone.signal })
+      .then(async (res) => { if (res.ok) setOrigin(new URL((await res.json()).resource).origin); })
+      .catch(() => {});
+    return () => gone.abort();
   }, []);
   return origin;
 }

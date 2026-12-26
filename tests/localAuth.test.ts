@@ -57,7 +57,7 @@ test("local auth gates pages and APIs using a live session, while sign-in and in
   sessions.clear();
   assert.equal((await localAuthGate(request("/dashboard", "canon_session=valid"), resolve))?.status, 307);
   assert.equal((await localAuthGate(request("/api/modules/transition"), resolve))?.status, 401);
-  for (const path of ["/sign-in", "/sign-up?invite=test", "/api/local-auth", "/api/public/version"]) assert.equal(await localAuthGate(request(path), resolve), null);
+  for (const path of ["/sign-in", "/sign-up?invite=test", "/api/local-auth", "/api/public/version", "/api/oauth/authorize", "/api/oauth/register", "/api/oauth/revoke"]) assert.equal(await localAuthGate(request(path), resolve), null);
 });
 
 test("an own install's sign-in returns to the page asked for, and never to another site", async () => {

@@ -1778,6 +1778,9 @@ export default defineSchema({
     orgId: v.optional(v.id("organizations")),
     userId: v.optional(v.id("users")),
     cliTokenId: v.optional(v.id("cliTokens")),
+    // An assistant that connected by signing in (own installs): what its one-time code is tied to. The code's hash is
+    // deviceCodeHash, and only cliAuth.exchangeCode takes it.
+    connection: v.optional(v.object({ clientHash: v.string(), redirectUri: v.string(), codeChallenge: v.string() })),
     createdAt: v.number(),
     expiresAt: v.number(),
   })
@@ -1798,10 +1801,28 @@ export default defineSchema({
     expiresAt: v.optional(v.number()),
     revokedAt: v.optional(v.number()),
     createdAt: v.number(),
+    // Set on a pairing made by signing in: the client it belongs to. Its secrets are in cliTokenGrants, and nobody
+    // holds the token behind tokenHash.
+    clientHash: v.optional(v.string()),
   })
     .index("by_tokenHash", ["tokenHash"])
     .index("by_orgId", ["orgId"])
     .index("by_userId", ["userId"]),
+
+  // The short-lived access token and the renewal token of a pairing made by signing in. Each renewal adds one row and
+  // names it on the old one, which stays so that a second use of a spent renewal token ends the pairing.
+  cliTokenGrants: defineTable({
+    orgId: v.id("organizations"),
+    cliTokenId: v.id("cliTokens"),
+    accessTokenHash: v.string(),
+    accessExpiresAt: v.number(),
+    refreshTokenHash: v.string(),
+    replacedAt: v.optional(v.number()),
+    replacedBy: v.optional(v.string()),
+  })
+    .index("by_accessTokenHash", ["accessTokenHash"])
+    .index("by_refreshTokenHash", ["refreshTokenHash"])
+    .index("by_cliTokenId", ["cliTokenId"]),
 
   // A key an admin created in Settings to export the workspace (convex/workspaceTransfer.ts): the export CLI presents
   // it for an hour. Its SHA-256 only; creating another replaces it.

@@ -36,6 +36,7 @@ const THROUGH_A_GATE = ["credentialMember(", "scopeUserToActiveOrg(", "getTokenB
 /** Each table holding a credential: the gate that resolves it, or why it names no member who could act. */
 const CREDENTIAL_TABLES: Record<string, string> = {
   cliTokens: "convex/cliAuth.ts#getTokenByHash",
+  cliTokenGrants: "convex/cliAuth.ts#getTokenByHash", // a connected assistant's access token; renewing one asks credentialMember too (connectionMember)
   claudeAuth: "an outbound provider credential. getOwnConnection reads it for an already authenticated member",
   localSessions: "convex/localAuth.ts#sessionMember",
   localCredentials: "convex/localAuth.ts#signIn",
@@ -77,6 +78,10 @@ const NOT_A_CREDENTIAL: Record<string, string> = {
   "convex/cliAuth.ts#requireUnusedTokenHash": "checks for a collision before issuance and never resolves a caller",
   "convex/cliAuth.ts#poll": "a pending pairing's status, by its device code",
   "convex/cliAuth.ts#claim": "turns an approved pairing into a token, which getTokenByHash then gates",
+  "convex/cliAuth.ts#approveConnection": "checks for a code collision; the approver signs the member in",
+  "convex/cliAuth.ts#exchangeCode": "turns an approved code into a pairing, after connectionMember asks credentialMember",
+  "convex/cliAuth.ts#grantByRefresh": "finds a renewal token's pairing; renewConnection then asks credentialMember (connectionMember)",
+  "convex/cliAuth.ts#disconnect": "ends a pairing and acts as nobody",
   "convex/agentAuth.ts#validate": "a public agent registration: public endpoints only, no workspace",
   "convex/githubRecipes.ts#ownState": "a one-time state of the signed-in member (requireDecider signs them in)",
   "convex/gtm.ts#doAction": "a dry run reads nothing; an apply runs a handler that signs the caller in (getCurrentUser)",
@@ -122,7 +127,7 @@ function declarationAt(text: string, index: number): { name: string; body: strin
 const LOOKUPS = [
   /ctx\.auth\.getUserIdentity\(\)/g,
   /withIndex\("by_clerkUserId"/g,
-  /withIndex\("by_(?:tokenHash|keyHash|sessionHash|claimTokenHash|deviceCodeHash|stateHash|codeHash|token)"/g,
+  /withIndex\("by_(?:tokenHash|accessTokenHash|refreshTokenHash|keyHash|sessionHash|claimTokenHash|deviceCodeHash|stateHash|codeHash|token)"/g,
 ];
 const SOURCES = files("convex").filter((f) => !/^convex\/(?:dev[A-Z]\w*|devSeed)\.ts$/.test(f) && f !== "convex/schema.ts");
 

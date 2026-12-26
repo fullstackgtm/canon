@@ -8,21 +8,21 @@
  * deliberately NOT replaced by Clerk's; see docs/remote-mcp.md.
  *
  * Feature-flagged with the /mcp route itself: metadata must never advertise
- * an endpoint that 404s.
+ * an endpoint that 404s. An own install serves /mcp without the flag and names itself (../../_lib.ts).
  */
 
+import { ownInstall } from "../../../../lib/ownInstall.ts";
+import { discovery, ownResourceMetadata, protectedResourceMetadata } from "../../_lib.ts";
 import { siteBase } from "../../../api/agents/_lib.ts";
 
 export const dynamic = "force-dynamic";
 
-// A self-hosted install's /mcp takes paired CLI tokens only, so it advertises no authorization server.
 function flagOff(): Response | null {
-  return process.env.MCP_REMOTE_ENABLED !== "true" || (process.env.CANON_AUTH === "local" || process.env.CANON_AUTH === "convex")
-    ? new Response(null, { status: 404 })
-    : null;
+  return process.env.MCP_REMOTE_ENABLED !== "true" ? new Response(null, { status: 404 }) : null;
 }
 
 export async function GET(request: Request): Promise<Response> {
+  if (ownInstall()) return discovery(ownResourceMetadata, protectedResourceMetadata);
   const off = flagOff();
   if (off) return off;
   const { protectedResourceHandlerClerk } = await import("../../../mcp/_auth.ts");
@@ -32,7 +32,7 @@ export async function GET(request: Request): Promise<Response> {
 }
 
 export async function OPTIONS(): Promise<Response> {
-  const off = flagOff();
+  const off = ownInstall() ? null : flagOff();
   if (off) return off;
   const { metadataCorsOptionsRequestHandler } = await import("../../../mcp/_auth.ts");
   return metadataCorsOptionsRequestHandler()();

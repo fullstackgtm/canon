@@ -43,9 +43,14 @@ async function closeCalls(ctx: MutationCtx, agent: Agent) {
 
 export const closePairing = internalMutation({
   args: { id: v.id("cliTokens") },
-  handler: async (ctx, { id }) => {
+  handler: async (ctx, { id }): Promise<void> => {
     const token = await ctx.db.get(id);
-    if (token && !pairingIsLive(token)) await closeCalls(ctx, { orgId: token.orgId, userId: token.userId, clientId: PAIRED_CLIENT_PREFIX + id });
+    if (!token || pairingIsLive(token)) return;
+    await closeCalls(ctx, { orgId: token.orgId, userId: token.userId, clientId: PAIRED_CLIENT_PREFIX + id });
+    // A connected assistant left one row an hour it was used, a year of them at most.
+    const grants = await ctx.db.query("cliTokenGrants").withIndex("by_cliTokenId", (q) => q.eq("cliTokenId", id)).take(500);
+    for (const grant of grants) await ctx.db.delete(grant._id);
+    if (grants.length === 500) await ctx.scheduler.runAfter(0, internal.approvalNotices.closePairing, { id });
   },
 });
 

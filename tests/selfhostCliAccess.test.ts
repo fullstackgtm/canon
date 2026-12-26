@@ -17,8 +17,9 @@ const toolsList = (authorization?: string) => new Request("http://localhost/mcp"
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
 });
 
-test("a self-hosted /mcp is served without the hosted flag, takes only paired CLI tokens, and advertises no OAuth", async () => {
+test("a self-hosted /mcp is served without the hosted flag, and on an address a sign-in would cross in the open it takes only paired CLI tokens and advertises no OAuth", async () => {
   process.env.CANON_AUTH = "local";
+  process.env.SITE_URL = "http://192.168.1.20:3000";
   delete process.env.MCP_REMOTE_ENABLED;
   // mcp-handler starts a cleanup interval on its first request and never unrefs it, which would keep this file running.
   const setIntervalReal = globalThis.setInterval;
@@ -34,6 +35,8 @@ test("a self-hosted /mcp is served without the hosted flag, takes only paired CL
         assert.match(body.error_description, /canon login/);
         assert.match(body.error_description, /Authorization: Bearer/);
       }
+      // Strangers knocking without a token must not hide where to sign in.
+      for (let knock = 0; knock < 40; knock++) assert.equal((await mcpPost(toolsList())).status, 401);
       process.env.MCP_REMOTE_ENABLED = "true";
       assert.equal((await mcpResourceMetadata(new Request("http://localhost/.well-known/oauth-protected-resource/mcp"))).status, 404);
       delete process.env.MCP_REMOTE_ENABLED;
@@ -41,6 +44,7 @@ test("a self-hosted /mcp is served without the hosted flag, takes only paired CL
   } finally {
     globalThis.setInterval = setIntervalReal;
     delete process.env.CANON_AUTH;
+    delete process.env.SITE_URL;
     delete process.env.MCP_REMOTE_ENABLED;
   }
 });
