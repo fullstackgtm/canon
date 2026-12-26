@@ -282,6 +282,7 @@ import type * as lib_calls_pastedCall from "../lib/calls/pastedCall.js";
 import type * as lib_calls_purge from "../lib/calls/purge.js";
 import type * as lib_calls_suggestions from "../lib/calls/suggestions.js";
 import type * as lib_calls_transcriptSearch from "../lib/calls/transcriptSearch.js";
+import type * as lib_calls_waiting from "../lib/calls/waiting.js";
 import type * as lib_calls_whoIs from "../lib/calls/whoIs.js";
 import type * as lib_calls_words from "../lib/calls/words.js";
 import type * as lib_canon_attributes from "../lib/canon/attributes.js";
@@ -1231,6 +1232,7 @@ declare const fullApi: ApiFromModules<{
   "lib/calls/purge": typeof lib_calls_purge;
   "lib/calls/suggestions": typeof lib_calls_suggestions;
   "lib/calls/transcriptSearch": typeof lib_calls_transcriptSearch;
+  "lib/calls/waiting": typeof lib_calls_waiting;
   "lib/calls/whoIs": typeof lib_calls_whoIs;
   "lib/calls/words": typeof lib_calls_words;
   "lib/canon/attributes": typeof lib_canon_attributes;

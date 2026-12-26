@@ -25,6 +25,7 @@ import { may } from "./lib/access";
 import { accessFor } from "./permissions";
 import { candidateDeals } from "./granola";
 import { pickDeal } from "./lib/calls/granola";
+import { waitingSuggestions } from "./lib/calls/waiting";
 import { installedAndEnabled, modelSettings } from "./lib/recipes";
 import type { CallsModel } from "../recipes/models.ts";
 import { messagesToRead, RETRY_AFTER_MS, SKIP, THREAD_READ_MAX } from "./lib/conversations/extract";
@@ -371,8 +372,6 @@ export const retry = mutation({
 /** Counts stop here; the screen then says "200+". */
 const COUNT_MAX = 200;
 const RECENT_MS = 7 * 86_400_000;
-/** Pending suggestions counted, at most (as callSuggestions.mine lists). */
-const PENDING_MAX = 500;
 
 /**
  * What came of reading the caller's messages, for Home, the conversations page and the "Read my messages" panels:
@@ -401,10 +400,10 @@ export const findings = query({
       counts.gaveUp += gaveUp.length;
       counts.pressGaveUp += gaveUp.filter((c) => (c.extractAttempts ?? 0) >= PRESS_TRIES).length;
     }
-    const mine = (status: "pending" | "created" | "dismissed", max: number) => ctx.db.query("callSuggestions")
+    const decided = (status: "created" | "dismissed", max: number) => ctx.db.query("callSuggestions")
       .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", status)).order("desc").take(max);
-    const waiting = await mine("pending", PENDING_MAX);
-    const pending = waiting.filter((s) => s.conversationId && !s.dealId);
+    const waiting = await waitingSuggestions(ctx, user);
+    const pending = waiting.rows.filter((s) => s.conversationId && !s.dealId);
     const access = await accessFor(ctx, user), connected = await chatgptConnected(ctx, user._id);
     const of = (kind: string) => pending.filter((s) => s.kind === kind).length;
     const backfilled = accounts.map((a) => a.ingestBackfilledAt);
@@ -419,12 +418,12 @@ export const findings = query({
       limitedUntil: await heldUntil(ctx, user._id, now),
       found: { companies: of("account"), people: of("contact"), deals: of("deal") },
       /** More wait than are counted here and listed at once. */
-      foundMore: waiting.length >= PENDING_MAX,
+      foundMore: waiting.more,
       /** Some are there because both sides wrote, and no plan read what about. */
       listed: pending.some((s) => s.spoke),
       canCreateDeals: can(user, "deals.write") && may(access, "deal", "create"),
       // Something was suggested and decided before: with nothing waiting now, that is not "found nothing".
-      reviewed: [...await mine("created", 50), ...await mine("dismissed", 50)].some((s) => s.conversationId),
+      reviewed: [...await decided("created", 50), ...await decided("dismissed", 50)].some((s) => s.conversationId),
     };
   },
 });

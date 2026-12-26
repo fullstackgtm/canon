@@ -3183,6 +3183,7 @@ export default defineSchema({
     .index("by_orgId_recordId", ["orgId", "recordId"])
     .index("by_orgId_matchId", ["orgId", "matchId"])
     .index("by_orgId_and_userId_and_status", ["orgId", "userId", "status"])
+    .index("by_orgId_and_userId_and_status_and_spoke_at", ["orgId", "userId", "status", "spoke.at"])
     .index("by_orgId_and_dealId_and_status", ["orgId", "dealId", "status"])
     .index("by_orgId_and_kind_and_key", ["orgId", "kind", "key"])
     .index("by_callId", ["callId"])
