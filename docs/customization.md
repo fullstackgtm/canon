@@ -62,7 +62,7 @@ doesn't compile until it has one.
 
 | Surface | What a workspace changes | Through |
 |---|---|---|
-| Sidebar and command palette | Pages hidden from everyone or from reps; the page Canon opens on | `workspace.nav` |
+| Sidebar and command palette | Pages hidden from everyone or from reps; the page Canon opens on (Home, unless the workspace picks another) | `workspace.nav` |
 | Theme | Colours, heading type, corners | `workspace.theme` |
 | Deal, account and contact pages | Sections, their order and folding, buttons | `deal.page`, `account.page`, `contact.page` |
 | Record lists at `/dashboard/records/<object>` | Saved views: filters, sort, columns, grouping, table, board or calendar; private or shared | `savedViews` |

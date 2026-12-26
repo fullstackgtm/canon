@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, CalendarDays, ChartColumn, Combine, Mail, MessageCircleReply, Plug, Search, Target, TrendingUp, Users, Zap } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -17,7 +17,7 @@ import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { openAddPerson } from "@/lib/open-add-person";
 import { useOptionalQuery } from "@/lib/use-optional-query";
-import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
+import { useSetup } from "@/hooks/use-onboarding-steps";
 import { partitionBackgroundActivity } from "@/lib/background-activity";
 import { HomeFindings } from "@/components/crm/conversation-findings";
 import { WebsiteFormGoal } from "@/components/crm/website-form";
@@ -25,7 +25,7 @@ import { DealTwinsNotice } from "@/components/crm/deal-twins";
 import { RegionNotice } from "./region-notice";
 import { StoppedConnections } from "./stopped-connections";
 import { DailyBriefs } from "./daily-briefs";
-import { Today } from "./today";
+import { Today, type SetupStep, type TodayIs } from "./today";
 
 /** `needs`: what a role must be able to do for the shortcut to lead anywhere. */
 const goals: { id: string; label: string; icon: typeof Search; needs?: Capability }[] = [
@@ -39,17 +39,27 @@ const goals: { id: string; label: string; icon: typeof Search; needs?: Capabilit
 
 export default function HomePage() {
   const { sections, tools, home } = useNav();
-  const steps = useOnboardingSteps();
+  const setup = useSetup();
+  const steps = setup ?? [];
   const { me, mine } = useViewerSnapshot();
   const session = useViewerSession();
-  // Today offers the setup step itself once nothing else waits.
-  const [offered, setOffered] = useState(false);
+  // What stands around Today is read once Today is known, so its rows come first and nothing goes away again: Today
+  // offers the setup step itself once nothing else waits, and in an empty workspace only notices and imports stand under it.
+  // Each viewer's own: view-as starts and ends on this page.
+  const [settled, setSettled] = useState<{ scope: string; is: TodayIs }>();
+  const onSettled = useCallback((is: TodayIs) => setSettled({ scope: mine.scope, is }), [mine.scope]);
+  const today = settled?.scope === mine.scope ? settled.is : undefined;
+  const only = today === undefined || today === "start";
+  const calendar = useOptionalQuery(api.calendarFeeds.mine, only ? "skip" : {});
   const activity = useQuery(api.activity.background, {});
-  const calendar = useOptionalQuery(api.calendarFeeds.mine, {});
   const hostedMail = useIntegrationAvailable("unipile");
   const items = [...sections.flatMap((section) => section.items), ...(tools?.items ?? [])];
-  const next = steps.find((step) => !step.done && !step.optional && step.href &&
-    items.some((item) => item.href === step.href?.split(/[?#]/)[0]));
+  const reachable = (step: (typeof steps)[number]) => Boolean(step.href) && items.some((item) => item.href === step.href?.split(/[?#]/)[0]);
+  const next = steps.find((step) => !step.done && !step.optional && reachable(step));
+  const ways = ["add_records", "connect_crm", "link_mailbox"].flatMap((id): SetupStep[] => {
+    const step = steps.find((s) => s.id === id && s !== next && !s.done);
+    return step?.href ? [{ href: step.href, label: step.label }] : [];
+  });
   const runs = items.find((item) => item.id === "runs");
   const hrefOf = (id: string) => items.find((item) => item.id === id)?.href;
   const { active, recent } = partitionBackgroundActivity(activity ?? []);
@@ -69,15 +79,17 @@ export default function HomePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,3fr)_minmax(16rem,2fr)]">
         <div className="min-w-0 space-y-6">
           <StoppedConnections />
-          <DealTwinsNotice />
-          <RegionNotice />
           <Today key={mine.scope} pages={home ? { deals: hrefOf("deals"), people: hrefOf("people"), accounts: hrefOf("accounts"), tasks: hrefOf("my-work") } : undefined}
-            setup={next?.href ? { href: next.href, label: next.label, hint: next.hint } : undefined} onOffer={setOffered} />
-          {home && <HomeFindings />}
-          <DailyImports />
-          <DailyBriefs />
+            setup={next?.href ? { href: next.href, label: next.label, hint: next.hint } : setup && null} ways={ways} onSettled={onSettled} />
+          {today && <>
+            <DealTwinsNotice />
+            <RegionNotice />
+            {home && <HomeFindings />}
+            <DailyImports />
+          </>}
+          {!only && <DailyBriefs />}
           <section aria-label="Activity" id="activity" className="space-y-6">
-            {activity === undefined ? <LoadingRows count={3} /> : activity.length === 0 ? (
+            {activity === undefined ? (only ? null : <LoadingRows count={3} />) : activity.length === 0 ? !only && (
               <div className="border border-border p-5">
                 <h2 className="font-medium">No recent research, imports or syncs</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Track research, imports and syncs here as they run.</p>
@@ -92,8 +104,8 @@ export default function HomePage() {
             ))}
           </section>
         </div>
-        {(!home || destinations.length > 0 || (next && !offered)) && <section aria-label="Next steps" className="space-y-5">
-          {home && next?.href && !offered && (
+        {!only && (!home || destinations.length > 0 || (next && today !== "setup")) && <section aria-label="Next steps" className="space-y-5">
+          {home && next?.href && today !== "setup" && (
             <div className="border border-border bg-muted/30 p-4">
               <h2 className="text-xs font-medium text-muted-foreground">Suggested next step</h2>
               <Link href={next.href} className="mt-2 flex items-center justify-between gap-3 font-medium hover:underline">

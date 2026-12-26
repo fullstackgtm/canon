@@ -132,7 +132,7 @@ test("where companies can be searched for, or an admin can turn that on, setup a
     assert.deepEqual([(await next())?.label, (await next())?.href], ["Find your first companies and buyers", "/dashboard/accounts?fill=clinics"]);
     // A manager can't save the key, so where there is none they start from what they know.
     await ctx.db.patch("owner", { role: "manager" });
-    assert.equal((await next())?.href, key ? "/dashboard/accounts?fill=clinics" : "/dashboard/accounts");
+    assert.equal((await next())?.href, key ? "/dashboard/accounts?fill=clinics" : "/dashboard/accounts?fill=new");
   }
   // Someone leaving a CRM Canon doesn't connect to brings its files in first.
   const moving = workspace();
@@ -147,7 +147,7 @@ test("a core workspace offers only usable record entry paths and needs no resear
   await ctx.db.patch("owner", { role: "manager" });
   const next = (await checklist(ctx)).find((step) => !step.skippable && !step.done);
   assert.equal(next?.id, "add_records");
-  assert.equal(next?.href, "/dashboard/accounts");
+  assert.equal(next?.href, "/dashboard/accounts?fill=new", "it opens the box to add one in");
   await ctx.db.patch("owner", { role: "admin" });
   const steps = await checklist(ctx);
   assert.ok(!steps.some((step) => step.id === "research_accounts"));

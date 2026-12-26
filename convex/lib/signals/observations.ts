@@ -48,6 +48,11 @@ export const linkedinEventValidator = v.union(
 
 /** A reply's class (lib/email/replies.ts ReplyClass). */
 export const replyClassValidator = v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested"), v.literal("unsubscribe"));
+/** A colleague a reply leads to (lib/email/colleagues.ts Colleague). */
+export const colleagueValidator = v.object({
+  how: v.union(v.literal("wrote"), v.literal("copied"), v.literal("named")),
+  address: v.optional(v.string()), name: v.optional(v.string()), class: v.optional(replyClassValidator), backOn: v.optional(v.string()),
+});
 
 export const emailEventValidator = v.union(
   // `own`: the member sent it from their own mail program and says so (convex/unanswered.ts); Canon didn't see it go, so `from` is "".
@@ -70,12 +75,20 @@ export const emailEventValidator = v.union(
     kind: v.literal("received"), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), body: v.string(),
     reply: v.optional(v.union(v.literal("reply"), v.literal("auto_reply"), v.literal("bounce"))),
     class: v.optional(replyClassValidator),
+    /** The language they wrote in ("de"), where its words say (lib/email/languages.ts): the text itself isn't here. */
+    language: v.optional(v.string()),
     returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), /** The address the notice is about; lines before 2026-12-25 lack it. */ bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
+    /** A colleague (`from`) wrote it, in answer to the member's email to this person: it has no class of theirs. */
+    colleague: v.optional(v.literal(true)),
   }),
   // An email conversation intake read (CI2), keyed `email:msg:<Message-ID>`: who and what, never the text, which stays
   // in conversationMessages behind the owner's permission check.
+  // `reply` to `language`: what the inbox that received it read in it, as `received` has it, where intake logged it first (emailAccounts.logReceived).
   // `addressed`: the owner sent it to this person, not only a copy, so it answers their replies (lib/buyerReplies.ts).
-  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), addressed: v.optional(v.boolean()) }),
+  v.object({ kind: v.literal("message"), direction: v.union(v.literal("in"), v.literal("out")), userId: v.id("users"), from: v.string(), to: v.string(), subject: v.string(), addressed: v.optional(v.boolean()),
+    reply: v.optional(v.literal("auto_reply")), returnOn: v.optional(v.string()), class: v.optional(replyClassValidator), language: v.optional(v.string()),
+    // It also went to someone outside the team who is not in Canon. Their address is not kept.
+    others: v.optional(v.literal(true)) }),
 );
 
 export const observationBodyValidator = v.union(

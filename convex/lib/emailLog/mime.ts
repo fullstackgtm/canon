@@ -163,7 +163,13 @@ function dateOf(value: string | undefined): { at: number | null; offset: number 
   return { at: Number.isFinite(at) ? at : null, offset: zone ? (zone[1] === "-" ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3])) : /\b(GMT|UTC|UT|Z)\s*$/i.test(v) ? 0 : null };
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", copy: "©", reg: "®", trade: "™" };
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", copy: "©", reg: "®", trade: "™", szlig: "ß", laquo: "«", raquo: "»" };
+const MARKS: Record<string, string> = { grave: "\u0300", acute: "\u0301", circ: "\u0302", tilde: "\u0303", uml: "\u0308", ring: "\u030a", cedil: "\u0327" };
+
+/** The element a mail program puts the email it quotes in: a blockquote, or Gmail's, Outlook's, Thunderbird's, Yahoo's and Proton's own. */
+const QUOTED = /<(?=blockquote\b|[a-z]+\s[^<>]*\b(?:gmail_quote|gmail_attr|divRplyFwdMsg|appendonsend|moz-cite-prefix|yahoo_quoted|protonmail_quote)\b)/gi;
+/** An email's HTML with ">" on a line of its own before each email it quotes, so the text made of it still says where that starts. */
+export const markQuotes = (html: string) => html.replace(QUOTED, "\n&gt;\n<");
 
 /** HTML as plain text: scripts, styles and comments go, blocks become lines, tags go, entities are decoded. */
 export function htmlToText(html: string): string {
@@ -176,8 +182,10 @@ export function htmlToText(html: string): string {
     .replace(/<[^>]*>/g, "")
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
       const code = e[0] === "#" ? (e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)) : null;
-      if (code !== null) return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : "";
-      return ENTITIES[e.toLowerCase()] ?? m;
+      // Half of a surrogate pair is no character either.
+      if (code !== null) return code > 0 && code < 0x110000 && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "";
+      const marked = /^([a-z])(grave|acute|circ|tilde|uml|ring|cedil)$/i.exec(e);
+      return marked ? `${marked[1]}${MARKS[marked[2].toLowerCase()]}`.normalize("NFC") : ENTITIES[e.toLowerCase()] ?? m;
     })
     .replace(/[ \t ]+\n/g, "\n")
     .replace(/[ \t ]{2,}/g, " ")
@@ -240,14 +248,14 @@ function walk(headers: Map<string, string>, body: string, depth: number, w: Walk
   if (w.attachments.length < ATTACHMENTS_MAX) w.attachments.push({ name: (name ?? "attachment").slice(0, 200), size: binary.length, type: type.value || "application/octet-stream" });
 }
 
-function parseBinary(binary: string, depth: number): ParsedMail {
+function parseBinary(binary: string, depth: number, quotes = false): ParsedMail {
   const { head, body } = splitHead(binary);
   const headers = headersOf(head);
   const w: Walk = { text: null, html: null, attachments: [], attached: [], parts: 0 };
   walk(headers, body, depth, w);
   const decoded = new Map([...headers].map(([k, val]) => [k, decodeWords(val)]));
   const { at, offset } = dateOf(headers.get("date"));
-  const text = w.text ?? (w.html !== null ? htmlToText(w.html) : "");
+  const text = w.text ?? (w.html !== null ? htmlToText(quotes ? markQuotes(w.html) : w.html) : "");
   return {
     messageId: ids(headers.get("message-id"))[0] ?? null,
     inReplyTo: ids(headers.get("in-reply-to"))[0] ?? null,
@@ -267,7 +275,7 @@ function parseBinary(binary: string, depth: number): ParsedMail {
   };
 }
 
-/** A raw RFC 822 message. */
-export function parseMime(raw: Uint8Array | string): ParsedMail {
-  return parseBinary(typeof raw === "string" ? binaryOf(new TextEncoder().encode(raw)) : binaryOf(raw), 0);
+/** A raw RFC 822 message. `quotes`: text made from its HTML marks where a quoted email starts (markQuotes). */
+export function parseMime(raw: Uint8Array | string, { quotes = false } = {}): ParsedMail {
+  return parseBinary(typeof raw === "string" ? binaryOf(new TextEncoder().encode(raw)) : binaryOf(raw), 0, quotes);
 }

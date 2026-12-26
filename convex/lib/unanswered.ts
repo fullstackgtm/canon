@@ -13,11 +13,12 @@ import { contactNames, currentContact } from "../dealCommittee";
 import { roleIn } from "../permissions";
 import { emailReceivedKey } from "./conversations/intake";
 import { answerSubject } from "./email/replies";
+import { dayOrder } from "./region";
 import { unreadMail, type Unread } from "./connectionStops";
 import { freedStops } from "./suppressions/store";
 import { resolveInterface } from "./modules/interfaceChoices";
 import { systemScope } from "./modules/scope";
-import { readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
+import { loggedAway, readSilence, SAME_EMAIL_MS, SILENT_DAYS, type Silence } from "./email/silence";
 
 const DAY = 86_400_000;
 /** Home stops bringing up an email this long after it first could. */
@@ -136,7 +137,8 @@ export async function silenceOf(ctx: QueryCtx, row: Pick<Doc<"unansweredEmails">
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_observedAt", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("observedAt", Math.min(row.startedAt ?? row.at, row.at))).order("desc").take(LOG_READ),
     ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", id).gte("body.key", emailReceivedKey("")).lt("body.key", emailReceivedKey("\uffff"))).take(SAID_READ),
   ]));
-  const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body }));
+  const order = dayOrder(await ctx.db.get(row.orgId));
+  const log = logs.flat().map((o) => ({ at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, body: o.body, away: loggedAway(o.body, o.occurredAt ?? o.observedAt, order) }));
   // Null for one sent outside Canon, whose key names no send.
   const send = ctx.db.normalizeId("emailSends", row.key.slice("email:".length));
   const accountId = (send && await ctx.db.get(send))?.accountId ?? null;

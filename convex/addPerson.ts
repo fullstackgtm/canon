@@ -10,7 +10,7 @@
  * steps are not one transaction (the register is another store), so each is keyed by the caller's `idempotencyKey`: a
  * retry finds what the first try made.
  */
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -190,56 +190,60 @@ async function keepPhone(ctx: ActionCtx, caller: ActionCaller, id: string, phone
 
 const person = v.object({ fullName: v.string(), title: v.optional(v.string()), email: v.optional(v.string()), linkedinUrl: v.optional(v.string()), phone: v.optional(v.string()) });
 
+const addArgs = {
+  person,
+  /** Where they work: a company of the workspace, one by its website, or one by its name alone. */
+  company: v.optional(v.union(v.object({ id: v.string() }), v.object({ domain: v.string(), name: v.string() }), v.object({ name: v.string() }))),
+  /** The same for every try at one save. */
+  idempotencyKey: v.string(),
+};
+
 export const add = action({
-  args: {
-    person,
-    /** Where they work: a company of the workspace, one by its website, or one by its name alone. */
-    company: v.optional(v.union(v.object({ id: v.string() }), v.object({ domain: v.string(), name: v.string() }), v.object({ name: v.string() }))),
-    /** The same for every try at one save. */
-    idempotencyKey: v.string(),
-  },
+  args: addArgs,
   /** `accountId`: the company they are at, where the caller sees one. */
   returns: v.object({ id: v.string(), accountId: v.optional(v.string()) }),
-  handler: async (ctx, { person: given, company, idempotencyKey: key }): Promise<{ id: string; accountId?: string }> => {
-    const caller = await requireCaller(ctx);
-    requireRowAccess(caller.access, "contact", "create", null);
-    if (!mayUpsertPeople(caller.access)) throw new ConvexError(NO_PEOPLE);
-    if (company && !Object.values(company).some((given) => given.trim())) company = undefined;
-    const values = Object.fromEntries(Object.entries(given).flatMap(([field, value]) => value?.trim() ? [[field, value.trim()]] : [])) as typeof given;
-    if (!values.fullName) throw new ConvexError("Add a name first.");
-    // Everything the role may not fill in is refused before anything is written.
-    refuseLockedWrite(caller.access, "contact", [...Object.keys(values), ...(company ? ["accountId"] : [])]);
-    const { phone, ...rest } = values;
-    refuseNoNumber(phone);
-
-    let id: string;
-    // Before a company is made. At a company, the register finds the holder itself.
-    const known = await holderOf(ctx, caller, company ? rest : values, `${key}:person`);
-    if (!company) {
-      if (!known) id = await startRecord(ctx, caller, "contact", values, `${key}:person`);
-      else { id = known; if (phone) await keepPhone(ctx, caller, id, phone, key); }
-    } else {
-      const site = "domain" in company ? company : undefined;
-      const accountId = "id" in company ? company.id : site ? undefined : await companyByName(ctx, caller, company.name.trim(), key);
-      const scoped = callerClient(ctx, caller);
-      const accountAt = accountId ?? (await registerRows(scoped, caller.orgId, "account", "domain", [normalizeDomain(site!.domain)]))[0]?.id;
-      const namesake = accountAt && !values.email && !await ctx.runQuery(internal.apiIdempotency.started, { key: `${key}:person` }) ? await namesakeAt(scoped, caller.orgId, accountAt, values) : null;
-      const saved = namesake ? { ids: [namesake], rejected: undefined, created: undefined } : await upsertAs(ctx, caller, {
-        object: "contact", idempotencyKey: `${key}:person`, ...(site ? { company: site } : {}),
-        contacts: [{ ...rest, ...(accountId ? { accountId } : { accountDomain: site!.domain }) }],
-      });
-      if (saved.rejected?.length || !saved.ids[0]) throw new ConvexError(saved.rejected?.[0]?.reason ?? "This person wasn't saved. Try again.");
-      // Someone was saved there between the look and the write: their record is not this person's. A retry reads its first answer.
-      if (!known && saved.created === 0) throw new ConvexError(values.email ? EMAIL_HELD : namesakeSaid(values.fullName));
-      id = saved.ids[0];
-      if (phone) await keepPhone(ctx, caller, id, phone, key);
-    }
-    await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
-    const scoped = callerClient(ctx, caller);
-    const employer = (await scoped.getContact(caller.orgId, id))?.accountId;
-    return { id, ...(employer && (await visibleIds(scoped, caller.orgId, "account", [employer])).has(employer) ? { accountId: employer } : {}) };
-  },
+  handler: async (ctx, args): Promise<{ id: string; accountId?: string }> => addPersonAs(ctx, await requireCaller(ctx), args),
 });
+
+/** `add` for a caller already resolved, for a step that goes on with the person (colleagues.ts). */
+export async function addPersonAs(ctx: ActionCtx, caller: ActionCaller, { person: given, company, idempotencyKey: key }: ObjectType<typeof addArgs>): Promise<{ id: string; accountId?: string }> {
+  requireRowAccess(caller.access, "contact", "create", null);
+  if (!mayUpsertPeople(caller.access)) throw new ConvexError(NO_PEOPLE);
+  if (company && !Object.values(company).some((given) => given.trim())) company = undefined;
+  const values = Object.fromEntries(Object.entries(given).flatMap(([field, value]) => value?.trim() ? [[field, value.trim()]] : [])) as typeof given;
+  if (!values.fullName) throw new ConvexError("Add a name first.");
+  // Everything the role may not fill in is refused before anything is written.
+  refuseLockedWrite(caller.access, "contact", [...Object.keys(values), ...(company ? ["accountId"] : [])]);
+  const { phone, ...rest } = values;
+  refuseNoNumber(phone);
+
+  let id: string;
+  // Before a company is made. At a company, the register finds the holder itself.
+  const known = await holderOf(ctx, caller, company ? rest : values, `${key}:person`);
+  if (!company) {
+    if (!known) id = await startRecord(ctx, caller, "contact", values, `${key}:person`);
+    else { id = known; if (phone) await keepPhone(ctx, caller, id, phone, key); }
+  } else {
+    const site = "domain" in company ? company : undefined;
+    const accountId = "id" in company ? company.id : site ? undefined : await companyByName(ctx, caller, company.name.trim(), key);
+    const scoped = callerClient(ctx, caller);
+    const accountAt = accountId ?? (await registerRows(scoped, caller.orgId, "account", "domain", [normalizeDomain(site!.domain)]))[0]?.id;
+    const namesake = accountAt && !values.email && !await ctx.runQuery(internal.apiIdempotency.started, { key: `${key}:person` }) ? await namesakeAt(scoped, caller.orgId, accountAt, values) : null;
+    const saved = namesake ? { ids: [namesake], rejected: undefined, created: undefined } : await upsertAs(ctx, caller, {
+      object: "contact", idempotencyKey: `${key}:person`, ...(site ? { company: site } : {}),
+      contacts: [{ ...rest, ...(accountId ? { accountId } : { accountDomain: site!.domain }) }],
+    });
+    if (saved.rejected?.length || !saved.ids[0]) throw new ConvexError(saved.rejected?.[0]?.reason ?? "This person wasn't saved. Try again.");
+    // Someone was saved there between the look and the write: their record is not this person's. A retry reads its first answer.
+    if (!known && saved.created === 0) throw new ConvexError(values.email ? EMAIL_HELD : namesakeSaid(values.fullName));
+    id = saved.ids[0];
+    if (phone) await keepPhone(ctx, caller, id, phone, key);
+  }
+  await settleAfterCommit(ctx, clientFor(ctx), caller.orgId);
+  const scoped = callerClient(ctx, caller);
+  const employer = (await scoped.getContact(caller.orgId, id))?.accountId;
+  return { id, ...(employer && (await visibleIds(scoped, caller.orgId, "account", [employer])).has(employer) ? { accountId: employer } : {}) };
+}
 
 /** Save a number typed for someone who is in Canon already. */
 export const savePhone = action({

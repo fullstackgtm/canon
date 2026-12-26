@@ -7,7 +7,7 @@ import { useOptionalQuery } from "@/lib/use-optional-query";
 import { api } from "../../../convex/_generated/api";
 import { useViewerSnapshot } from "./viewer-snapshot";
 import { useObjectLabels } from "../records/object-labels";
-import { navFor, type NavSection } from "./nav";
+import { HOME_HREF, navFor, type NavSection } from "./nav";
 
 /**
  * The sidebar's and the palette's sections: the fixed pages less those workspace.nav hides from the viewer, each
@@ -27,7 +27,7 @@ export function useNav(): { sections: readonly NavSection[]; home: string | null
   const tasks = Boolean(mine.objects.task?.read);
   return useMemo(() => {
     const { sections, tools, home } = navFor({ nav, modules, available, pages, tasks, objects, plural: (o) => names(o)?.pluralLabel });
-    const primary: NavSection = { label: "Workspace", items: [{ label: "Home", href: "/dashboard/home", icon: House }] };
+    const primary: NavSection = { label: "Workspace", items: [{ label: "Home", href: HOME_HREF, icon: House }] };
     return { tools, sections: [primary, ...sections], home };
   }, [objects, nav, modules, names, available, pages, tasks]);
 }

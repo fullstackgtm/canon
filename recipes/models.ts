@@ -7,7 +7,7 @@
  */
 import type { CallInsightType } from "../engine/src/calls.ts";
 import { builtinAuditRules } from "../engine/src/rules.ts";
-import { NAV_PAGES, type NavPage } from "../modules/kernel/nav.ts";
+import { NAV_HOMES, NAV_PAGES, type NavHome, type NavPage } from "../modules/kernel/nav.ts";
 import { SENIORITY } from "../modules/kernel/titles.ts";
 import type { TableRows } from "./builtins.ts";
 import type { AnyDescriptor, RECIPE_OBJECTS, RecipeDefinition, Settings } from "./kernel.ts";
@@ -159,7 +159,7 @@ export type NavModel = {
   hidden: readonly NavPage[];
   repHidden: readonly NavPage[];
   /** Where /dashboard opens. */
-  home: NavPage;
+  home: NavHome;
 };
 
 /** The GtmPolicy keys a workspace sets (engine/src/types.ts); `today` is the run's own. */
@@ -471,8 +471,8 @@ export const ABM_MODEL = modelPoint<AbmModel>({
 export const NAV_MODEL = modelPoint<NavModel>({
   id: "workspace.nav", title: "Navigation", reads: [],
   description: "Which pages the sidebar shows, to everyone and to reps, and the page Canon opens on.",
-  settings: { navHome: { kind: "choice", options: NAV_PAGES.slice(0, 12) }, navHidden: { kind: "rules", options: NAV_HIDEABLE }, navRepHidden: { kind: "rules", options: NAV_HIDEABLE }, navShown: { kind: "rules", options: NAV_ADDABLE, fallback: [] } },
-  values: (s) => ({ shown: s.list("navShown") as NavPage[], hidden: s.list("navHidden") as NavPage[], repHidden: s.list("navRepHidden") as NavPage[], home: s.text("navHome") as NavPage }),
+  settings: { navHome: { kind: "choice", options: NAV_HOMES }, navHidden: { kind: "rules", options: NAV_HIDEABLE }, navRepHidden: { kind: "rules", options: NAV_HIDEABLE }, navShown: { kind: "rules", options: NAV_ADDABLE, fallback: [] } },
+  values: (s) => ({ shown: s.list("navShown") as NavPage[], hidden: s.list("navHidden") as NavPage[], repHidden: s.list("navRepHidden") as NavPage[], home: s.text("navHome") as NavHome }),
 });
 
 export const MODEL_POINTS = {

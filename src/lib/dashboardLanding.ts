@@ -1,6 +1,6 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../convex/_generated/api";
-import { HANDOVER_NOTICES, navFor } from "../components/shell/nav.ts";
+import { HANDOVER_NOTICES, HOME_HREF, navFor } from "../components/shell/nav.ts";
 
 /** How long the server waits for the reads (and the token) before it leaves the choice to the browser. */
 const WAIT_MS = 1500;
@@ -24,13 +24,17 @@ export async function dashboardLanding(token: LandingToken): Promise<string | nu
       fetch: (input, init) => fetch(input, { ...init, signal }),
     });
     if (jwt) client.setAuth(jwt);
-    const [mine, nav, modules, available, pages, handover] = await Promise.all([
-      client.query(api.permissions.mine, {}), client.query(api.recipeViews.nav, {}), client.query(api.shell.modules, {}),
+    const nav = await client.query(api.recipeViews.nav, {});
+    if (!nav) return null;
+    // Everyone sees Home, so nothing else can change the answer.
+    if (nav.home === "home") return HOME_HREF;
+    const [mine, modules, available, pages, handover] = await Promise.all([
+      client.query(api.permissions.mine, {}), client.query(api.shell.modules, {}),
       client.query(api.integrationsAvailable.status, {}), client.query(api.recipeViews.workspacePages, {}),
       client.query(api.notifications.list, HANDOVER_NOTICES),
     ]);
-    if (!mine || !nav) return null;
-    if (handover.items.some((n) => !n.read)) return "/dashboard/home";
+    if (!mine) return null;
+    if (handover.items.some((n) => !n.read)) return HOME_HREF;
     return navFor({ nav, modules, available, pages, tasks: Boolean(mine.objects.task?.read) }).home;
   };
   return Promise.race([decide(), late]).catch(() => null);

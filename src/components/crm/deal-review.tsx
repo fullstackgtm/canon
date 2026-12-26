@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Clock, RefreshCw } from "lucide-react";
 import { useQuery } from "convex/react";
@@ -30,10 +30,10 @@ import { useDealStages } from "./deal-stages";
 import { LogActivity, type Logged } from "./log-activity";
 import { useHeld } from "./waiting-rows";
 
-/** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. `on` false reads nothing, and null is not known yet. */
-export function useDealReview({ owner, on = true }: { owner?: string; on?: boolean | null } = {}) {
+/** The open deals that need a decision (convex/dealReview.ts), read again after every save on the page. `on` false reads nothing. */
+export function useDealReview({ owner, on = true }: { owner?: string; on?: boolean } = {}) {
   const today = useLocalDay();
-  const review = useProjectedRead<Review>(useMemo(() => (on === null ? null : async (client: ViewerClient) => (on ? client.action(api.dealReview.list, { today, ...(owner ? { owner } : {}) }) : null)), [today, owner, on]));
+  const review = useProjectedRead<Review>(useCallback(async (client: ViewerClient) => (on ? client.action(api.dealReview.list, { today, ...(owner ? { owner } : {}) }) : null), [today, owner, on]));
   const { load } = review;
   useTasksChanged(load);
   return { ...review, today };

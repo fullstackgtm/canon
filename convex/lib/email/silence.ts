@@ -3,7 +3,8 @@
  * (docs/gmail-sending.md, "No reply"). Pure: no database access, no Node-only imports.
  */
 import { touchesFromLog } from "../plays/model.ts";
-import { deadByStatus, loggedAutoReply, type ReplyClass } from "./replies.ts";
+import type { DayOrder } from "../region.ts";
+import { autoReplyOf, deadByStatus, type AutoReply, type ReplyClass } from "./replies.ts";
 import { linkedinEchoes, SAME_SEND_MS } from "../signals/linkedinEcho.ts";
 import type { Observation } from "../signals/observations.ts";
 
@@ -16,7 +17,18 @@ export const SAME_EMAIL_MS = SAME_SEND_MS;
 const CLOCK_SLACK_MS = 60_000;
 
 /** `at` is when it happened, `loggedAt` when Canon wrote it down. */
-export type Logged = { at: number; loggedAt: number; body: Observation };
+export type Logged = { at: number; loggedAt: number; body: Observation; /** What `loggedAway` says of it, asked where its text still is. */ away: AutoReply | null };
+/**
+ * An out-of-office among the emails a CRM or conversation intake logged, which don't say what came in. Intake's line
+ * holds no text, so the inbox that received the email tells it. `order`: how the workspace writes 11/01 (lib/region.ts dayOrder).
+ */
+export function loggedAway(body: Observation, at: number, order: DayOrder | null): AutoReply | null {
+  const event = body.type === "email" ? body.event : null;
+  if (!event || (event.kind !== "message" && event.kind !== "logged") || !event.direction.startsWith("in")) return null;
+  if (event.kind === "message" && event.returnOn) return { returnOn: event.returnOn };
+  return autoReplyOf(event.subject, event.kind === "logged" ? event.body : "", at, order);
+}
+
 /** Stops that no longer count: these messages, by their key on the log, and all before `at`. */
 export type FreedStops = { at: number; keys: ReadonlySet<string> };
 
@@ -52,7 +64,7 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
   // A LinkedIn message the member said they sent, read from their linked account too, is not another one.
   const echoes = linkedinEchoes(log.map(({ at, body }) => ({ observedAt: at, body })));
   const echoed = new Set([...echoes].map((line) => line.body));
-  for (const { at, loggedAt, body } of log) {
+  for (const { at, loggedAt, body, away } of log) {
     const event = body.type === "email" ? body.event : null;
     if (event?.kind === "received") {
       const since = loggedAt >= email.at && at >= email.at - CLOCK_SLACK_MS;
@@ -70,9 +82,8 @@ export function readSilence(log: readonly Logged[], email: { key: string; at: nu
       continue;
     }
     if (at < from || body.key === email.key || echoed.has(body)) continue;
-    const auto = event && (event.kind === "message" || event.kind === "logged") && event.direction.startsWith("in") ? loggedAutoReply(event.subject, event.kind === "logged" ? event.body : "", at) : null;
-    if (auto) {
-      if (auto.returnOn > (out.backOn ?? "")) out.backOn = auto.returnOn;
+    if (away) {
+      if (away.returnOn > (out.backOn ?? "")) out.backOn = away.returnOn;
       continue;
     }
     for (const touch of touchesFromLog(null, [{ observedAt: at, body }])) {

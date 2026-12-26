@@ -13,6 +13,7 @@ import { LIST_LIMIT_MAX, type ListRow, type ProjectedThrough, type RegisterListR
 import { reachedNobody, touchesFromLog, type Touch } from "./lib/plays/model";
 import type { CallRules } from "./lib/contactRules";
 import type { ListBatchItem, RecordClient } from "./lib/recordClient";
+import { PEOPLE_FILTER_DEAL_BATCH } from "./lib/peopleFilterClient";
 import { asListError } from "./objects";
 import type { ActionCaller } from "./records";
 
@@ -44,10 +45,16 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
   const orgId = caller.orgId as Id<"organizations">;
   const seesPeople = may(caller.access, "contact", "read");
   const contacts = new Map<string, Person>();
-  const [companies, members] = await Promise.all([
+  const [companies, read] = await Promise.all([
     companiesSeen(caller, client, deals.flatMap((d) => d.companyId ?? [])),
-    Promise.all(deals.map(async (d) => (seesPeople && d.id ? (await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: caller.userId as Id<"users">, streamId: d.id, access: caller.access }))?.members : undefined) ?? [])),
+    // In one order, so that two lists asking about the same deals at once share one answer.
+    Promise.all(inBatches(seesPeople ? [...new Set(deals.flatMap((d) => d.id ?? []))].sort() : [], PEOPLE_FILTER_DEAL_BATCH).map(async (streams) => {
+      const each = await ctx.runQuery(internal.dealCommittee.peopleOnEach, { orgId, userId: caller.userId as Id<"users">, streams, access: caller.access });
+      return streams.map((id, i) => [id, each[i]!] as const);
+    })),
   ]);
+  const membersOf = new Map(read.flat());
+  const members = deals.map((d) => (d.id ? membersOf.get(d.id) : undefined) ?? []);
   const memberIds = [...new Set(members.flatMap((m) => m.filter((x) => !x.unavailable).map((x) => x.contactId)))];
   for (const rows of await Promise.all(inBatches(memberIds, IDS_PER_READ).map((ids) => rowsById(client, orgId, "contact", ids)))) for (const [id, row] of rows) contacts.set(id, row);
   const onDeal = members.map((m) => m.filter((x) => contacts.has(x.contactId)).map((x) => x.contactId));

@@ -42,7 +42,7 @@ const FIND = {
   records: { label: "Find your first companies and buyers", hint: "Canon looks for ones that fit your ideal customer, and you choose who to keep. Or add your own by name, website or spreadsheet." },
   turnOn: "First turn on search with a key from treg, a separate data service. Then Canon looks for ones that fit, and you choose who to keep. Or add your own by name, website or spreadsheet.",
 };
-const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose Add, then choose a spreadsheet file." : csv ? "Choose Add, then type its name or website, or choose a spreadsheet of the companies, people and deals you have." : "Choose Add, then type its name or website.");
+const entryHint = ({ manual, csv }: { manual: boolean; csv: boolean }) => (!manual ? "Choose a spreadsheet file." : csv ? "Type its name or website, or choose a spreadsheet of the companies, people and deals you have." : "Type its name or website.");
 
 /** A register-only account can predate checklist marks. Never carry its count into another workspace. */
 function useExistingAccounts(scope?: string) {
@@ -60,7 +60,10 @@ function useExistingAccounts(scope?: string) {
   return !scope ? false : result?.scope === scope ? result.present : undefined;
 }
 
-export function useOnboardingSteps(): OnboardingStep[] {
+export const useOnboardingSteps = (): OnboardingStep[] => useSetup() ?? [];
+
+/** The steps for this person, none if setup isn't theirs; undefined while they load. */
+export function useSetup(): OnboardingStep[] | undefined {
   const steps = useOptionalQuery(api.onboarding.getSteps, {});
   const agent = useOptionalQuery(api.agentConnections.mine, {});
   const permissions = useOptionalQuery(api.permissions.mine);
@@ -70,8 +73,9 @@ export function useOnboardingSteps(): OnboardingStep[] {
   const writable = permissions && !permissions.preview;
   const entry = steps?.find((step) => step.entry && !step.done)?.entry;
   const hasAccounts = useExistingAccounts(writable && home && items.some((item) => item.href === "/dashboard/accounts") ? entry?.scope : undefined);
-  if (!writable || !steps?.length || !home || hasAccounts === undefined) return [];
-  return checklistSteps({ steps, agent, origin, items, hasAccounts });
+  if (steps === undefined || permissions === undefined || (writable && steps?.length && (!home || hasAccounts === undefined))) return undefined;
+  if (!writable || !steps?.length) return [];
+  return checklistSteps({ steps, agent, origin, items, hasAccounts: hasAccounts ?? null });
 }
 
 export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
@@ -84,7 +88,8 @@ export function checklistSteps({ steps, agent, origin, items, hasAccounts }: {
   const visible = (href: string) => items.some((item) => item.href === href);
   const accounts = visible("/dashboard/accounts");
   const links = {
-    add_records: accounts && "/dashboard/accounts",
+    // Opens the box to add them in, not only the list.
+    add_records: accounts && "/dashboard/accounts?fill=new",
     link_mailbox: visible("/dashboard/integrations") && "/dashboard/integrations/gmail",
     connect_chatgpt: visible("/dashboard/integrations") && "/dashboard/integrations/chatgpt",
     review_icp: items.find((item) => item.id === "icps")?.href,

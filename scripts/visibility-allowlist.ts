@@ -42,6 +42,9 @@ export const ALLOWLIST: Record<string, string[]> = {
     "dialer.nextOfList", "dialer.overview", "dialer.profile",
     "emailAccounts.mine", "linkedin.mine",
   ],
+  "What a reply in the caller's own mailbox says, by the id of their own notice of it: it writes that word on the notice and on the caller's own copy of the email, and returns only whether it did": [
+    "buyerReplies.say",
+  ],
   "The times the caller offered someone in their own email, by the ids they passed: the rows are theirs alone, and no person or deal is looked up or named": [
     "meetingOffers.open",
   ],

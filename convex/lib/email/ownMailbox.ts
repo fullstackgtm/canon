@@ -152,7 +152,7 @@ export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: st
     from_attendee: mail.from ? attendee(mail.from) : null,
     to_attendees: mail.to.slice(0, 50).map(attendee),
     cc_attendees: mail.cc.slice(0, 50).map(attendee),
-    headers: ["list-unsubscribe", "list-id", "precedence", "auto-submitted", "in-reply-to", "references"].flatMap((name) => { const value = mail.headers.get(name); return value ? [{ name, value }] : []; }),
+    headers: ["list-unsubscribe", "list-id", "precedence", "auto-submitted", "x-autoreply", "x-autorespond", "in-reply-to", "references"].flatMap((name) => { const value = mail.headers.get(name); return value ? [{ name, value }] : []; }),
     subject: mail.subject,
     body_plain: `${report ? `${report}\n\n` : ""}${mail.text}`.slice(0, 50_000),
     role: read.role,

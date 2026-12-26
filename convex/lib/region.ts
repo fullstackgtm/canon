@@ -62,3 +62,16 @@ export function currencyAt(timezone: string, languages: readonly string[] = []):
 /** Dollars on a clock of the United States: what a workspace starts with, so there is nothing to check. */
 export const isAmerican = (currency: string, timezone: string): boolean =>
   currency === "USD" && countryAt(timezone) === "US";
+
+/** Which number of 11/01 is the day: the second ("month" first) or the first ("day"). */
+export type DayOrder = "month" | "day";
+/** Where people write it both ways, or put the year first. */
+const EITHER_WAY = new Set(words("CA PH JP KR CN TW HK"));
+/** How people where the workspace is write 11/01. Null where that doesn't settle it, or nobody has said yet where that is. */
+export function dayOrder(org: { defaultCurrency?: string; timezone?: string; regionSource?: { timezone: string } } | null): DayOrder | null {
+  if (!org || org.regionSource?.timezone === "default") return null;
+  const country = countryAt(org.timezone ?? "");
+  if (country) return country === "US" ? "month" : EITHER_WAY.has(country) ? null : "day";
+  const countries = COUNTRIES[(org.defaultCurrency || "USD").toUpperCase()] ?? [];
+  return countries.some((c) => EITHER_WAY.has(c)) || !countries.length ? null : countries.includes("US") ? "month" : "day";
+}

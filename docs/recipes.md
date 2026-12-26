@@ -1063,6 +1063,7 @@ Some grammar changes add to format 3 without refusing anything it read, so they 
 | DS1 | The plays data key `qualification`: the deal state's qualification framework. A recipe without it reads BANT+. |
 | DS4 | Optional Plays `data.terms` with keyed label, rule and severity for workspace deal terms. Existing packages inherit defaults. |
 | #2171 | The `owner` filter of an accounts list block. |
+| #2325 | `home` as a landing page of `workspace.nav`. |
 
 Canon doesn't translate format 1. P3's renames would fit a small table, but
 format 1's prose conditions and P4's new blocks have no mechanical

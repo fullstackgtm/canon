@@ -6,18 +6,21 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, mutation, query, type ActionCtx, type QueryCtx } from "./_generated/server";
-import { rowsById } from "./associations";
+import { peopleByEmail, rowsById } from "./associations";
 import { currentContact } from "./dealCommittee";
 import { getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { finishReply, waitingNotices, waitingReplies } from "./lib/buyerReplies";
 import { contactRules } from "./lib/contactRules";
+import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { ownerThreadWith } from "./lib/conversations/store";
+import { colleagueName, sameColleague, writerOf, type Colleague } from "./lib/email/colleagues";
 import type { ReplyClass } from "./lib/email/replies";
 import { nextMeetings } from "./lib/meetings";
 import { accessFor } from "./permissions";
 import type { ProjectedThrough, RegisterListRow } from "./lib/objects/listSpec";
 import type { RecordClient } from "./lib/recordClient";
+import { appendObservations } from "./observations";
 import { callerClient, requireCaller } from "./records";
 
 /** People listed at once. */
@@ -25,16 +28,31 @@ const PEOPLE_MAX = 20;
 /** Open deals offered per person. */
 const DEALS_MAX = 3;
 
+/** Someone at the buyer's company a reply leads to: who `wrote` it in place of the person emailed, or whom it copied in or named. */
+export type WaitingColleague = Pick<Colleague, "how" | "address" | "class" | "backOn"> & {
+  /** The notice it is on, for colleagues.add. */
+  id: Id<"notifications">; name: string; subject: string; receivedAt: number;
+};
+export type HomeColleague = WaitingColleague & {
+  /** Who they are in Canon, where the caller sees them. */
+  contactId: string | null;
+  /** The caller may not email them: they asked not to be written to, or their address failed. */
+  barred: boolean;
+};
 export type WaitingReply = {
   /** The person's waiting notices, for `done`: a reply that arrives later stays. */
   ids: Id<"notifications">[];
+  /** False when only a colleague wrote: `subject`, `receivedAt` and `inbox` are of that email, and the person said nothing. */
+  wrote: boolean;
+  colleagues: WaitingColleague[];
   contactId: string; subject: string; class: ReplyClass | null; receivedAt: number; inbox: string;
   /** The day (YYYY-MM-DD) they asked to hear from the member again, when they named one. */
   backOn: string | null;
   /** When Canon told the member of the latest of them, for suppressions.release. */
   toldAt: number;
 };
-export type HomeReply = WaitingReply & {
+export type HomeReply = Omit<WaitingReply, "colleagues"> & {
+  colleagues: HomeColleague[];
   person: { name: string; title: string | null };
   /** `customer`: they buy from us already (lib/customers.ts). */
   company: { id: string; name: string; customer?: true } | null;
@@ -56,9 +74,21 @@ async function waitingFor(ctx: QueryCtx, user: Doc<"users"> | null): Promise<Wai
   const { userId } = await accessFor(ctx, user);
   const people = new Map<string, WaitingReply>();
   for (const { notice, reply, contactId } of await waitingReplies(ctx, user.orgId, userId as Id<"users">)) {
-    const held = people.get(contactId);
-    if (held) held.ids.push(notice._id);
-    else people.set(contactId, { ids: [notice._id], contactId, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox, backOn: reply.backOn ?? null, toldAt: notice.at });
+    const wrote = !writerOf(reply), held = people.get(contactId);
+    const said = { wrote, subject: reply.subject, class: reply.class ?? null, receivedAt: reply.receivedAt, inbox: reply.inbox, backOn: reply.backOn ?? null, toldAt: notice.at };
+    const row = held ?? { ids: [], contactId, colleagues: [], ...said };
+    // What they said themselves goes before what a colleague did, whichever came last.
+    const theirs = held && wrote && !held.wrote;
+    if (theirs) Object.assign(held, said);
+    // The reply `class` is of comes first, for `say`.
+    if (theirs) row.ids.unshift(notice._id); else row.ids.push(notice._id);
+    for (const c of reply.colleagues ?? []) {
+      const at = row.colleagues.findIndex((k) => sameColleague(k, { ...c, name: colleagueName(c) }));
+      const them = { ...c, id: notice._id, name: colleagueName(c), subject: reply.subject, receivedAt: reply.receivedAt };
+      if (at < 0) row.colleagues.push(them);
+      else if (c.how === "wrote" && row.colleagues[at].how !== "wrote") row.colleagues[at] = them;
+    }
+    people.set(contactId, row);
   }
   return [...people.values()];
 }
@@ -86,7 +116,7 @@ async function seenNow(client: RecordClient, access: Access, orgId: string, cont
 /** Who the caller's reply notices are about, for the bell. The notices themselves name nobody (lib/buyerReplies.ts). */
 export const named = action({
   args: { ids: v.array(v.id("notifications")) },
-  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; name: string; company: string | null; class: ReplyClass | null }>> => {
+  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; name: string; company: string | null; class: ReplyClass | null; /** Who answered in their place. */ writer?: string }>> => {
     const caller = await requireCaller(ctx, { read: true });
     if (!may(caller.access, "contact", "read")) return [];
     const told = await ctx.runQuery(internal.buyerReplies.toldOf, args);
@@ -101,13 +131,16 @@ export const named = action({
 /** The caller's own reply notices among `ids`, each under the person it is about now. */
 export const toldOf = internalQuery({
   args: { ids: v.array(v.id("notifications")) },
-  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; class: ReplyClass | null }>> => {
+  handler: async (ctx, args): Promise<Array<{ id: Id<"notifications">; contactId: string; class: ReplyClass | null; writer?: string }>> => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
     const { userId } = await accessFor(ctx, user);
     const rows = await Promise.all(args.ids.slice(0, 100).map((id) => ctx.db.get(id)));
     return Promise.all(rows.flatMap((n) => (n?.reply && n.orgId === user.orgId && n.userId === userId ? [{ id: n._id, reply: n.reply }] : []))
-      .map(async ({ id, reply }) => ({ id, contactId: await currentContact(ctx, user.orgId, reply.contactId) ?? reply.contactId, class: reply.class ?? null })));
+      .map(async ({ id, reply }) => {
+        const writer = writerOf(reply);
+        return { id, contactId: await currentContact(ctx, user.orgId, reply.contactId) ?? reply.contactId, class: (writer ?? reply).class ?? null, ...(writer ? { writer: colleagueName(writer) } : {}) };
+      }));
   },
 });
 
@@ -142,7 +175,7 @@ export const toAnswer = internalQuery({
   handler: async (ctx, { contactId }): Promise<{ subject: string; receivedAt: number; inbox: string; messages: Array<{ from: string; direction: "us" | "them"; text: string }> } | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
-    const latest = (await waitingReplies(ctx, user.orgId, user._id)).find((r) => r.contactId === contactId)?.reply;
+    const latest = (await waitingReplies(ctx, user.orgId, user._id)).find((r) => r.contactId === contactId && !writerOf(r.reply))?.reply;
     if (!latest || latest.class === "unsubscribe") return null;
     const thread = await ownerThreadWith(ctx, user.orgId, user._id, latest.messageId, ANSWER_FROM);
     return { subject: latest.subject, receivedAt: latest.receivedAt, inbox: latest.inbox, messages: thread.sort((a, b) => a.at - b.at).map(({ from, direction, text }) => ({ from, direction, text })) };
@@ -185,6 +218,17 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   })));
 }
 
+/** The colleagues on these rows, by address: who of them is in Canon as the caller sees it, and whom they may not email. */
+async function knownColleagues(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, colleagues: readonly WaitingColleague[]): Promise<HomeColleague[]> {
+  const addresses = [...new Set(colleagues.flatMap((c) => c.address ?? []))];
+  const people = addresses.length && !hiddenFields(caller.access, "contact").includes("email") ? await peopleByEmail(callerClient(ctx, caller), caller.orgId, addresses) : new Map<string, RegisterListRow[]>();
+  const rules = await contactRules(ctx, caller.orgId as Id<"organizations">, "email", addresses, addresses.map((a) => people.get(a)?.[0]?.id ?? null));
+  return colleagues.map((c) => {
+    const row = c.address ? people.get(c.address)?.[0] : undefined;
+    return { ...c, name: row?.title || c.name, contactId: row?.id ?? null, barred: c.class === "unsubscribe" || (c.address !== undefined && rules[addresses.indexOf(c.address)] !== "open") };
+  });
+}
+
 export const forHome = action({
   /** One person's, for their page. */
   args: { contactId: v.optional(v.string()) },
@@ -193,10 +237,41 @@ export const forHome = action({
     const rows = (await ctx.runQuery(internal.buyerReplies.waitingInFull, {})).filter((r: WaitingReply) => !args.contactId || r.contactId === args.contactId);
     const people = await homePeople(ctx, caller, rows.map((r) => r.contactId));
     const { next: meetings, projectedThrough } = await nextMeetings(callerClient(ctx, caller), caller.access, caller.orgId, [...people.keys()], Date.now());
+    const colleagues = await knownColleagues(ctx, caller, rows.flatMap((r) => (people.has(r.contactId) ? r.colleagues : [])));
     return { projectedThrough, rows: rows.flatMap((r) => {
       const p = people.get(r.contactId);
-      return p ? [{ ...r, person: p.person, company: p.company, phone: p.phone, ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
+      return p ? [{ ...r, colleagues: colleagues.splice(0, r.colleagues.length), person: p.person, company: p.company, phone: p.phone, ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
     }) };
+  },
+});
+
+/**
+ * What a reply of the caller's says, in their own words for it: where Canon couldn't tell, or read it wrong. Home, the
+ * person's page and What gets answers then go by it. A stop isn't said here: suppressions.record holds the person back.
+ * Nor is a colleague's answer, which says nothing of the person it is kept on.
+ */
+export const say = mutation({
+  args: { id: v.id("notifications"), class: v.union(v.literal("interested"), v.literal("not_now"), v.literal("not_interested")) },
+  handler: async (ctx, args): Promise<boolean> => {
+    const user = await requireUser(ctx);
+    const notice = await ctx.db.get(args.id);
+    if (!notice?.reply || notice.userId !== user._id || notice.orgId !== user.orgId || notice.reply.class === "unsubscribe" || writerOf(notice.reply)) return false;
+    const { backOn, ...reply } = notice.reply;
+    await ctx.db.patch(notice._id, { reply: { ...reply, class: args.class, ...(backOn && args.class === "not_now" ? { backOn } : {}) } });
+    const lines = await Promise.all([emailReceivedKey(reply.messageId), emailMessageKey(reply.messageId)].map((key) => ctx.db.query("observations")
+      .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", user.orgId).eq("subject.contactId", reply.contactId).eq("body.key", key)).first()));
+    const line = lines.find((l) => l);
+    // Their timeline says it too. A teammate's copy of the same email is theirs to read.
+    if (line?.body.type === "email" && (line.body.event.kind === "received" || line.body.event.kind === "message") && line.body.event.userId === user._id && line.body.event.class !== "unsubscribe") {
+      await ctx.db.patch(line._id, { body: { ...line.body, event: { ...line.body.event, class: args.class } } });
+      const lead = `gmail:${reply.messageId}`;
+      if (args.class === "interested" && !(await ctx.db.query("observations").withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", user.orgId).eq("subject.contactId", reply.contactId).eq("body.key", lead)).first())) {
+        await appendObservations(ctx, user.orgId, { object: "contact", contactId: reply.contactId }, { kind: "pipeline", ref: "email" }, [
+          { observedAt: Date.now(), occurredAt: line.occurredAt, body: { type: "hot_lead", key: lead, provider: "gmail", userId: user._id, reply: "" } },
+        ]);
+      }
+    }
+    return true;
   },
 });
 

@@ -190,12 +190,12 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
         </>
       );
     case "email": {
-      const got = item.event.kind === "received" ? item.event : null;
+      const got = item.event.kind === "received" || (item.event.kind === "message" && item.event.direction === "in") ? item.event : null;
       const via = item.event.kind === "sent" && item.event.via;
       const member = item.event.userId && userName(item.event.userId);
       const what = got && receivedAs(got);
       // The member's side of an email Canon keeps no text of.
-      const inbox = got ? got.reply !== "bounce" && got.to : item.event.kind === "message" && (item.event.direction === "out" ? item.event.from : item.event.to);
+      const inbox = got ? got.reply !== "bounce" && got.to : item.event.kind === "message" && item.event.from;
       return (
         <>
           <span className="font-medium">{item.event.kind === "received" || (item.event.kind === "logged" && item.event.direction === "inbound") || (item.event.kind === "message" && item.event.direction === "in") ? "Email received" : "Email sent"}: {item.event.subject || "(no subject)"}</span>

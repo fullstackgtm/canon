@@ -29,7 +29,10 @@ export type NavSlot = keyof typeof NAV_SLOTS;
 
 /**
  * The pages a workspace can hide from the sidebar and the command palette (src/components/shell/nav.ts). Settings and
- * Recipes always show, so an admin can always undo a change here. The first twelve are the pages Canon can open on.
+ * Recipes always show, so an admin can always undo a change here.
  */
 export const NAV_PAGES = ["accounts", "people", "icps", "audiences", "my-work", "review", "deals", "reports", "linkedin", "dialer", "runs", "agents", "integrations", "ai-fields", "cli-pairing", "automations", "canon-fields", "account-hierarchy"] as const;
 export type NavPage = (typeof NAV_PAGES)[number];
+/** The pages Canon can open on: Home, which everyone has, or one of the first twelve above. */
+export const NAV_HOMES: readonly NavHome[] = ["home", ...NAV_PAGES.slice(0, 12)];
+export type NavHome = "home" | NavPage;

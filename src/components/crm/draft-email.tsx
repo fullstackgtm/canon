@@ -8,16 +8,23 @@ import { useIntegrationAvailable } from "@/components/integration-gate";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useClickPlan } from "@/lib/use-click-plan";
 import { getErrorMessage } from "@/lib/utils";
+import { SelectField } from "@/components/ui/select";
+import { useViewerSession } from "@/components/shell/viewer-session";
+import { LANGUAGE_NAME, LANGUAGES } from "../../../convex/lib/email/languageNames";
 import type { DraftSource } from "../../../convex/lib/email/history";
 import { SourceLine } from "./last-note";
 
 type Drafted = { subject: string; body: string };
+type Language = { to: string; language: string | null };
+const LANGUAGE_OPTIONS = LANGUAGES.map((value) => ({ value, label: LANGUAGE_NAME[value] }));
+/** They wrote in one Canon can't name: the draft matches it. */
+const THEIRS = { value: "", label: "Their language" };
 /** What it was written from: entries on the person's timeline, the reply it answers among them, and their site. */
 type Basis = { sources: readonly DraftSource[]; read: string | null; quote: string | null; /** Who it was written to: a deal's box can turn to someone else. */ to: string };
 
 /**
  * Have the person's plan write the message in a box of theirs: the one that fits what happened with them last, or the
- * answer to a reply that waits (convex/emailDraftActions.ts). `button` starts it, `connect` says what to connect without a plan, and `note` says what
+ * answer to a reply that waits (convex/emailDraftActions.ts). `button` starts it, with the language it writes in to see and change, `connect` says what to connect without a plan, and `note` says what
  * the draft came from or why there is none.
  */
 export function useEmailDraft({ contactId, dealId, about, channel, answers: waiting, written, className, disabled, onDraft }: {
@@ -47,11 +54,25 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
   const now = useRef(contactId);
   useEffect(() => { now.current = contactId; }, [contactId]);
   const theirs = pasted && pasted.at === answers ? pasted.text : null;
+  /** The language Canon would write to them in, and the one the person chose for this box instead. */
+  const [usual, setUsual] = useState<Language | null>(null);
+  const [chosen, setChosen] = useState<Language | null>(null);
+  const session = useViewerSession(), writes = Boolean(available && plan);
+  useEffect(() => {
+    // Without an answer the draft still finds the language itself.
+    let latest = true;
+    if (writes) void session.run((client) => client.action(api.emailHistory.language, { contactId }), ({ language }) => { if (latest) setUsual({ to: contactId, language }); }, () => undefined);
+    return () => { latest = false; };
+  }, [session, writes, contactId, answers]);
+  const own = chosen?.to === contactId ? chosen.language : null;
+  const known = own !== null ? { language: own }
+    // The server reads the language of what they pasted.
+    : theirs?.trim() ? { language: null } : usual?.to === contactId ? usual : null;
 
   function draft() {
     setProblem("");
-    const asked = { contactId, ...click, ...(dealId && { dealId }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
-    void run(async (client): Promise<(Drafted & { basis: Basis }) | null> => {
+    const asked = { contactId, ...click, ...(dealId && { dealId }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(own && { language: own }) };
+    void run(async (client): Promise<(Drafted & { language: string | null; basis: Basis }) | null> => {
       if (answers !== null) {
         const made = await client.action(api.emailDraftActions.answer, { ...asked, ...(theirs?.trim() ? { theirs } : {}) });
         return "needsTheirs" in made ? null : { ...made, basis: { sources: made.sources, read: null, quote: null, to: contactId } };
@@ -62,6 +83,7 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
       if (contactId !== now.current) return;
       if (!made) { if (answers !== null) setPasted((had) => had?.at === answers ? had : { at: answers, text: "" }); return; }
       setBasis(made.basis);
+      if (!own) setUsual({ to: contactId, language: made.language });
       onDraft(made);
     }, (cause) => { setProblem(getErrorMessage(cause)); });
   }
@@ -75,11 +97,13 @@ export function useEmailDraft({ contactId, dealId, about, channel, answers: wait
     connect: available && !loading && !plan && (
       <p className="text-sm text-muted-foreground"><ConnectPlanLink /> to have it draft the {answers ? "answer" : "message"}, or write it yourself.</p>
     ),
-    button: available && plan && (
+    button: writes && <span className="inline-flex max-w-full items-center gap-2">
       <button type="button" className={className} disabled={disabled || drafting || (theirs !== null && !theirs.trim())} onClick={draft} data-testid="draft-email">
         {drafting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} {drafting ? "Drafting…" : `${written ? "Draft again" : answers ? "Draft an answer" : "Draft"} with ${name}`}
       </button>
-    ),
+      {known && <SelectField aria-label="Language to draft in" className="h-auto py-1.5" disabled={disabled || drafting} value={known.language ?? ""} options={usual?.language === null || known.language === null ? [THEIRS, ...LANGUAGE_OPTIONS] : LANGUAGE_OPTIONS}
+        onValueChange={(language) => setChosen(language ? { to: contactId, language } : null)} />}
+    </span>,
     note: <>{answers !== null && plan && theirs !== null && <label className="grid gap-1 text-sm">What they wrote
       <span className="text-xs text-muted-foreground">Canon doesn&apos;t read this mailbox&apos;s messages, so it has only the subject. Paste their reply to draft an answer from it. It isn&apos;t saved.</span>
       <textarea className="min-h-20 w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" value={theirs} maxLength={3000} onChange={(e) => setPasted({ at: answers, text: e.target.value })} />

@@ -9,7 +9,7 @@ import { parseMime } from "../convex/lib/emailLog/mime.ts";
 import { emailReplyOf } from "../convex/lib/linkedin/inbound.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
-const { "emailAccounts.ts": accounts, "ownMailbox.ts": own } = loadConvex(["emailAccounts.ts", "ownMailbox.ts"], {
+const { "emailAccounts.ts": accounts, "emailActions.ts": actions, "ownMailbox.ts": own } = loadConvex(["emailAccounts.ts", "emailActions.ts", "ownMailbox.ts"], {
   "lib.ts": (real) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user }),
 });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
@@ -99,7 +99,7 @@ test("mail read over IMAP says who bounced and who replied, and only the owner's
     'Content-Type: multipart/report; report-type=delivery-status; boundary="b"', "", "--b", "Content-Type: text/plain", "", "I'm sorry, your message could not be delivered.",
     "--b", "Content-Type: message/delivery-status", "", "Reporting-MTA: dns; acme.example", "", "Final-Recipient: rfc822; sam@atlas.example", "Status: 5.1.1", "--b--", "",
   ].join("\r\n")) });
-  const said = readReceived({ from: bounce!.from, subject: bounce!.subject, body: bounce!.body, inbox: "riley@acme.example", now: 0 });
+  const said = readReceived({ from: bounce!.from, subject: bounce!.subject, body: bounce!.body, inbox: "riley@acme.example", now: 0, order: null });
   assert.deepEqual(said, { kind: "bounce", bounce: { hard: true, status: "5.1.1", recipient: "sam@atlas.example" } });
 
   const reply = read("From: Sam <sam@atlas.example>\r\nTo: riley@acme.example\r\nSubject: Re: Hi\r\nMessage-ID: <canon-fake@atlas.example>\r\nIn-Reply-To: <canon-1@acme.example>\r\n\r\nLet's talk\r\n");
@@ -108,4 +108,41 @@ test("mail read over IMAP says who bounced and who replied, and only the owner's
   // A draft Canon saved is the person's own email once they send it.
   const own = (id: string) => intakeMailOf(read(`From: riley@acme.example\r\nTo: sam@atlas.example\r\nSubject: Hi\r\nMessage-ID: <${id}@acme.example>\r\n\r\nHello\r\n`), "riley@acme.example")?.viaCanon;
   assert.deepEqual([own("canon-1"), own("canon-draft-1")], [true, false]);
+});
+
+test("an email is known before an answer to it is read, however much mail there is", async () => {
+  const mail = (role: "inbox" | "sent", from: string, to: string, id: string, at: number) => {
+    const source = `From: ${from}\r\nTo: ${to}\r\nSubject: Hi\r\nMessage-ID: <${id}@x>\r\n\r\nHello\r\n`;
+    return { uid: at, at, mail: { ...rawMailOf(parseMime(source), { accountId: "own-1", inbox: "riley@acme.example", id: `${role}:7:${at}`, at, role, source }), ...(role === "sent" ? { origin: "unipile" } : {}) } };
+  };
+  const [riley, jane] = ["riley@acme.example", "jane@atlas.example"], calls: string[] = [], DAY = Date.UTC(2026, 10, 3), place = { uidValidity: "7", lastUid: 0 };
+  const ends: Array<{ place: { lastUid: number }; sent: { lastUid: number }; more: boolean }> = [];
+  const run = async (read: unknown) => { calls.length = 0; await own.check.handler({
+    runAction: async () => ({ ok: true, value: read }), runQuery: async () => { calls.push("read"); return null; }, scheduler: { runAfter: async () => undefined },
+    runMutation: async (_ref: unknown, args: any) => { if (args.messageId) calls.push(args.messageId); if (args.place) ends.push(args); return null; },
+  }, { accountId: "own-1", linkedAt: 1 }); };
+  const read = { inbox: { mails: [mail("inbox", jane, riley, "answer", DAY + 2_000)], more: false, place }, sent: { mails: [mail("sent", riley, jane, "first", DAY + 1_000), mail("sent", riley, jane, "second", DAY + 3_000)], more: false, place }, tries: 0 };
+  await run(read);
+  // Each email reads its mailbox once: the first one, the answer to it, the second.
+  assert.deepEqual(calls.slice(0, 5).map((c) => c.replace(/[<>]/g, "")), ["first@x", "read", "read", "second@x", "read"]);
+
+  // Sent has more than one read takes, and the email this answers may be in the rest: the answer waits for the next read.
+  await run({ ...read, sent: { ...read.sent, mails: read.sent.mails.slice(0, 1), more: true } });
+  assert.deepEqual(calls.slice(0, 2).map((c) => c.replace(/[<>]/g, "")), ["first@x", "read"]);
+  assert.equal(calls.filter((c) => c !== "read").length, 1);
+  const end = ends.at(-1)!;
+  assert.deepEqual([end.place.lastUid, end.sent.lastUid, end.more], [0, DAY + 1_000, true]);
+
+  // Catching up after a stop, pages come newest first: all that was sent is read before any answer.
+  const pages = [[read.inbox.mails[0].mail], [read.sent.mails[0].mail]], order: string[] = [];
+  let next: Record<string, unknown> | null = { ref: "r", endedAt: DAY + 10_000 };
+  const ctx = {
+    runQuery: async (ref: unknown) => { if (/gap$/.test(String(ref))) return { unipileAccountId: "own-1", address: riley, from: DAY, to: DAY + 10_000 }; order.push(reading); return null; },
+    runAction: async (_ref: unknown, { cursor }: { cursor?: string }) => { const page = Number(cursor ?? 0); reading = page ? "sent" : "answer"; return { ok: true, value: { items: pages[page], cursor: page ? null : "1" } }; },
+    runMutation: async (ref: unknown) => { order.push(String(ref).split(".").at(-1)!); return null; },
+    scheduler: { runAfter: async (_ms: number, _fn: unknown, args: Record<string, unknown>) => { next = args; } },
+  };
+  let reading = "";
+  while (next) { const args: Record<string, unknown> = next; next = null; await actions.catchUp.handler(ctx, args); }
+  assert.deepEqual(order, ["sent", "answer", "sent", "gapDone"]);
 });

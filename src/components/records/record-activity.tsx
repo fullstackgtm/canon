@@ -85,10 +85,9 @@ function activityDetail(item: ActivityItem): string | null {
   if (item.kind === "module") return item.status;
   if (item.kind === "email") {
     const event = item.event;
-    if (event.kind === "received") return ["Received", receivedAs(event)].filter(Boolean).join(" · ");
+    if (event.kind === "received" || (event.kind === "message" && event.direction === "in")) return ["Received", receivedAs(event)].filter(Boolean).join(" · ");
     if (event.kind === "sent" && event.to) return `Sent to ${event.to}`;
-    return (event.kind === "message" && event.direction === "in") ||
-      (event.kind === "logged" && event.direction === "inbound") ? "Received" : "Sent";
+    return event.kind === "logged" && event.direction === "inbound" ? "Received" : "Sent";
   }
   return null;
 }

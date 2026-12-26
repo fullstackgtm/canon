@@ -3,6 +3,7 @@
  * the first one, or what fits now that they have been spoken to (history.ts draftKindOf), and the answer to a reply of
  * theirs. A deal play's touches are drafted by its recipe instead (lib/plays/drafts.ts). Pure.
  */
+import { LANGUAGE_NAME } from "./languageNames.ts";
 import { trimPages, type FetchedPage } from "../research/agentLoop.ts";
 import type { DraftKind, HistoryEntry } from "./history.ts";
 
@@ -11,6 +12,8 @@ type Who = {
   seller: { name: string; domain: string | null };
   person: { name: string; title: string | null };
   company: string | null;
+  /** The code of the language to write in; null for the one the person last wrote in, which Canon couldn't name. */
+  language: string | null;
   /** The company buys from us already. */
   customer?: boolean;
 };
@@ -63,6 +66,9 @@ const from = (e: Who) => `${e.sender ?? "the sender"} at ${e.seller.name}`;
 const weDo = (ours: FetchedPage | null) => (ours ? `What we do, from our own site:\n${trimPages([ours])}` : "We have no description of what we sell. Don't guess it.");
 const signOff = (sender: string | null) => `- ${sender ? "Sign off with the sender's first name." : "End without a name; the sender adds theirs."}`;
 const GAP = "Never invent facts, prices, dates, customers or promises. Where the message needs something that isn't above, leave a gap in square brackets that says what to fill in, such as [two times that suit you].";
+
+/** The sender checks the draft in English, so only what goes to the buyer is in their language. */
+const inLanguage = (e: Who, what: string) => `- Write ${what} in ${e.language ? LANGUAGE_NAME[e.language] ?? e.language : "the language they last wrote in; English if you can't tell"}, whatever language the rest of this is in, as someone who does business in it would, with the polite form of address where it has one unless they use the familiar one. Keep names as they are. What a gap in [square brackets] says stays in English, for the sender.`;
 
 /** Who wrote or said an entry, so a buyer's words are never taken for ours. */
 export const by = (e: HistoryEntry) => (e.kind === "email" || e.kind === "linkedin" ? (e.direction === "in" ? "their words" : e.mine ? "the sender's words" : "a teammate's words") : e.kind === "enquiry" ? "their words" : "our own notes");
@@ -128,8 +134,8 @@ export function messagePrompt(e: Message, channel: "email" | "linkedin" = "email
         "Rules:", ...HELD_RULES, `- ${GAP}`, ...rules,
         note ? noteLength : "- Under 90 words between greeting and sign-off. Short sentences, everyday words, paragraphs separated by a blank line, no links.",
         "- No feature list, no exclamation marks, no \"hope this finds you well\".",
-        ...(note ? [] : [signOff(e.sender)]),
-      ].join("\n"),
+        ...(note ? [] : [signOff(e.sender)]), inLanguage(e, note ? "the message" : "the subject and the message"),
+      ].filter(Boolean).join("\n"),
     ].filter(Boolean).join("\n\n");
   }
   return [
@@ -147,8 +153,8 @@ export function messagePrompt(e: Message, channel: "email" | "linkedin" = "email
       note ? "- One specific fact about their company if there is one, then one question they can answer in a word."
         : "- Open with one specific fact about their company if there is one, then what it means for them, then one question they can answer in a word.",
       "- No feature list, no request for a meeting, no exclamation marks, no \"hope this finds you well\".",
-      ...(note ? [] : [signOff(e.sender)]),
-    ].join("\n"),
+      ...(note ? [] : [signOff(e.sender)]), inLanguage(e, note ? "the message" : "the subject and the message"),
+    ].filter(Boolean).join("\n"),
   ].filter(Boolean).join("\n\n");
 }
 
@@ -180,7 +186,7 @@ export function answerPrompt(e: Who & Pick<Message, "ours" | "held"> & {
       "- Answer what they asked or said, first thing. Under 90 words between greeting and sign-off. Short sentences, everyday words, paragraphs separated by a blank line.",
       `- ${GAP}`,
       "- No feature list, no exclamation marks.",
-      signOff(e.sender),
-    ].join("\n"),
+      signOff(e.sender), inLanguage(e, "the answer"),
+    ].filter(Boolean).join("\n"),
   ].filter(Boolean).join("\n\n");
 }

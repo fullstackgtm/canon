@@ -16,7 +16,8 @@ import { callerClient, requireCaller } from "./records";
 import { fetchPage, withDeadline } from "./researchAgentActions";
 import { buyerHistory } from "./emailHistory";
 import { ANSWER_SCHEMA, ANSWER_TOOL, answerPrompt, dayIn, MESSAGE_SCHEMA, MESSAGE_TOOL, messagePrompt } from "./lib/email/draft";
-import { capHistory, draftKindOf, sourceOf, sourcesOf, type DraftKind, type DraftSource, type HistoryEntry } from "./lib/email/history";
+import { LANGUAGE_NAME, LANGUAGES } from "./lib/email/languageNames";
+import { capHistory, draftKindOf, languageToWrite, sourceOf, sourcesOf, type DraftKind, type DraftSource, type HistoryEntry } from "./lib/email/history";
 import { answerSubject, threadSubject } from "./lib/email/replies";
 import { claudeProblem, planName, requireClickLlm } from "./lib/llmResolver";
 import { locateQuote } from "./lib/research/agentLoop";
@@ -32,6 +33,12 @@ const args = {
   dealId: v.optional(v.string()),
   /** The caller's time zone (IANA), for the days the draft names; UTC without it. */
   timeZone: v.optional(v.string()),
+  /** The language to write in ("de"), where the caller chose one; else the one the buyer last wrote in. */
+  language: v.optional(v.string()),
+};
+const asked = (language: string | undefined) => {
+  if (language !== undefined && !Object.hasOwn(LANGUAGE_NAME, language)) throw new ConvexError(`Canon doesn’t know the language “${language}”. Use one of ${LANGUAGES.join(", ")}.`);
+  return language;
 };
 
 /** Who writes to whom, and the caller's plan to write it on. */
@@ -66,13 +73,15 @@ async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: s
 
 export const home = (domain: string | null | undefined, signal: AbortSignal) => (domain ? fetchPage(`https://${normalizeDomain(domain)}/`, signal).catch(() => null) : null);
 
-type Drafted = { subject: string; body: string; kind: DraftKind; sources: DraftSource[] };
+/** `language`: the one it was written in, null when Canon left matching the buyer's to the model. */
+type Drafted = { subject: string; body: string; kind: DraftKind; language: string | null; sources: DraftSource[] };
 
 /** The message that fits now. It is named for the first one, which it began with; `kind` says which it wrote. */
 export const firstEmail = action({
   /** `about`: the call or meeting to follow up on. Without it the message is about what happened last. */
   args: { ...args, channel: v.optional(v.literal("linkedin")), about: v.optional(v.string()) },
-  handler: async (ctx, { channel, about: written, dealId, timeZone, ...args }): Promise<Drafted & { read: string | null; quote: string | null }> => {
+  handler: async (ctx, { channel, about: written, dealId, timeZone, language: chosen, ...args }): Promise<Drafted & { read: string | null; quote: string | null }> => {
+    const want = asked(chosen);
     const { caller, account, about, write } = await draftFor(ctx, args, channel);
     const now = Date.now();
     const [icps, history] = await Promise.all([
@@ -81,19 +90,20 @@ export const firstEmail = action({
     ]);
     const icp = icps.find((i) => i.isDefault) ?? null;
     const { kind, anchor } = draftKindOf(history.entries, now, written);
+    const language = want ?? languageToWrite(history.entries);
     const { entries, anchorAt } = capHistory(history.entries, anchor);
     return withDeadline(DRAFT_MS, async (signal) => {
       // Their site helps where the message has to bring something of its own.
       const [theirs, ours] = await Promise.all([kind === "first" || kind === "again" ? home(account?.domain, signal) : null, home(about.seller.domain, signal)]);
       const { draft, raw } = await write(signal, messagePrompt({
-        ...about, kind, anchor: anchorAt, held: { entries, deals: history.deals, now, day: dayIn(timeZone) }, pointOfView: icp?.pointOfView ?? null, offer: icp?.offer ?? null, theirs, ours,
+        ...about, language, kind, anchor: anchorAt, held: { entries, deals: history.deals, now, day: dayIn(timeZone) }, pointOfView: icp?.pointOfView ?? null, offer: icp?.offer ?? null, theirs, ours,
       }, channel), MESSAGE_TOOL, MESSAGE_SCHEMA);
       // Shown beside the draft, so its claim about them can be checked without opening their site.
       const quote = String((raw as { quote?: unknown } | null)?.quote ?? "").trim();
       return {
         // The caller's second email stays in the first one's thread, and an answer under what it answers.
         subject: channel ? "" : ((kind === "again" && anchor?.mine) || kind === "enquiry") && anchor?.subject ? answerSubject(anchor.subject) : draft.subject ?? "",
-        body: draft.body, kind, sources: sourcesOf(raw, entries, anchorAt),
+        body: draft.body, kind, language, sources: sourcesOf(raw, entries, anchorAt),
         quote: theirs && locateQuote(quote, [theirs]) ? quote : null, read: theirs ? normalizeDomain(account!.domain!) : null,
       };
     });
@@ -111,7 +121,8 @@ const answered = (entries: readonly HistoryEntry[], reply: { subject: string; re
 export const answer = action({
   /** `theirs`: what they wrote, as the caller pasted it, for a mailbox whose messages Canon doesn't read. */
   args: { ...args, theirs: v.optional(v.string()) },
-  handler: async (ctx, { theirs, dealId, timeZone, ...args }): Promise<Drafted | { needsTheirs: true }> => {
+  handler: async (ctx, { theirs, dealId, timeZone, language: chosen, ...args }): Promise<Drafted | { needsTheirs: true }> => {
+    const want = asked(chosen);
     const { caller, about, write } = await draftFor(ctx, args);
     const reply = await ctx.runQuery(internal.buyerReplies.toAnswer, { contactId: args.contactId });
     if (!reply) throw new ConvexError("No reply from this person waits for your answer.");
@@ -126,12 +137,13 @@ export const answer = action({
       reply.messages = [...(ours ? [{ from: about.sender ?? "", direction: "us" as const, text: ours.words }] : kept), { from: about.person.name, direction: "them", text: theirs!.trim().slice(0, 3_000) }];
     }
     const said = reply.messages.filter((m) => m.direction === "them" && m.text.trim()).at(-1)!.text.trim();
+    const language = want ?? languageToWrite(history.entries, { words: said });
     const conversation = [sourceOf({ kind: "email", at: reply.receivedAt, label: `Their reply: ${reply.subject}`, words: said, direction: "in" }), ...(ours ? [sourceOf(ours)] : [])];
     // The emails are the conversation itself.
     const { entries, anchorAt } = capHistory(history.entries.filter((e) => e.kind !== "email"), null);
     return withDeadline(DRAFT_MS, async (signal) => {
-      const { draft, raw } = await write(signal, answerPrompt({ ...about, ...reply, held: { entries, deals: history.deals, now, day: dayIn(timeZone) }, ours: await home(about.seller.domain, signal) }), ANSWER_TOOL, ANSWER_SCHEMA);
-      return { subject: answerSubject(reply.subject), body: draft.body, kind: "answer", sources: [...conversation, ...sourcesOf(raw, entries, anchorAt)] };
+      const { draft, raw } = await write(signal, answerPrompt({ ...about, ...reply, language, held: { entries, deals: history.deals, now, day: dayIn(timeZone) }, ours: await home(about.seller.domain, signal) }), ANSWER_TOOL, ANSWER_SCHEMA);
+      return { subject: answerSubject(reply.subject), body: draft.body, kind: "answer", language, sources: [...conversation, ...sourcesOf(raw, entries, anchorAt)] };
     });
   },
 });

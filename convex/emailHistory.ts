@@ -14,7 +14,7 @@ import { openDealsOf } from "./buyerReplies";
 import { hiddenFields, may } from "./lib/access";
 import type { Activity } from "./lib/activities";
 import type { Held } from "./lib/email/draft";
-import { activityEntries, enquiryEntries, messageEntries, sourceOf, type DraftSource, type HistoryEntry } from "./lib/email/history";
+import { activityEntries, enquiryEntries, languageToWrite, messageEntries, sourceOf, type DraftSource, type HistoryEntry } from "./lib/email/history";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -126,6 +126,20 @@ export async function buyerHistory(ctx: ActionCtx, caller: ActionCaller, about: 
   const [said, written, deals] = await Promise.all([saying, writtenEntries(ctx, caller, client, contactId), dealsHeld(ctx, caller, about, saying)]);
   return { entries: [...said.entries, ...written], deals };
 }
+
+/** The language a message to this person would be drafted in, to see and change before Canon drafts it (history.ts languageToWrite). */
+export const language = action({
+  args: { contactId: v.string() },
+  handler: async (ctx, { contactId }): Promise<{ language: string | null }> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const [messages, enquiries] = await Promise.all([
+      admitThenRead(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.observations.forContactFor, { contactId, admitted })),
+      ctx.runQuery(internal.enquiries.read, { contactId }),
+    ]);
+    // Someone the caller can't see: nothing is said about them.
+    return { language: messages && languageToWrite([...messageEntries(messages.log, messages.texts, caller.userId), ...enquiryEntries(enquiries)]) };
+  },
+});
 
 /** The latest call, meeting or note with words about the person, or the deal, to have in view while writing to them; or the call or meeting they write `about`. */
 export const lastNote = action({
