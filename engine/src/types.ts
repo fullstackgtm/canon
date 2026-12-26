@@ -281,6 +281,8 @@ export type CanonicalDeal = {
   dealType?: string;
   forecastCategory?: string;
   nextStep?: string;
+  /** Why a lost deal was lost, in the CRM's own words. */
+  lossReason?: string;
   probability?: number;
   isClosed?: boolean;
   isWon?: boolean;

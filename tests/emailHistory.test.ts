@@ -100,6 +100,22 @@ test("a draft reads only what the person asking may read, and names what it came
   await draft("firstEmail", { dealId: deal.id }, { deal: other, atCompany: [{ id: dana.id }] });
 });
 
+test("the last note finds the deal lost with someone only for whoever sees them and which deals are lost", async () => {
+  const read = async (sees: boolean, rules: ObjectRule[] = []) => {
+    const asked: string[] = [];
+    const caller = { orgId: "org", userId: "u", role: "rep", access: accessOf({ userId: "u", role: "rep", rules }) };
+    const M = loadConvex(["emailHistory.ts"], {
+      "records.ts": (real) => ({ ...real, requireCaller: async () => caller, callerClient: () => ({ ...createFakeRecordClient({ store: createMemoryRecordStore() }), getContact: async () => (sees ? { id: dana.id } : null) }) }),
+      "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async (_ctx: unknown, _caller: unknown, object: string) => { asked.push(object); return { activities: [], projectedThrough: {} }; } }),
+    });
+    await M["emailHistory.ts"].lastNote.handler({ runQuery: async () => [{ streamId: deal.id, outcome: "lost" }] }, { contactId: dana.id });
+    return asked;
+  };
+  assert.deepEqual(await read(true), ["contact", "deal"]);
+  assert.deepEqual(await read(false), ["contact"]);
+  assert.deepEqual(await read(true, [{ object: "deal", fields: [{ apiName: "isWon", level: "hidden" }] }]), ["contact"]);
+});
+
 test("a message is drafted in the buyer's language, or the one the person picked", async () => {
   const german = mail(1, "Guten Tag, wir haben derzeit leider keinen Bedarf, melden Sie sich bitte im März wieder.", { kind: "received", reply: "reply", from: "dana@birch.example" });
   const cases: Array<["firstEmail" | "answer", object, LoggedLine[], string | null, RegExp]> = [

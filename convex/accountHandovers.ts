@@ -6,6 +6,7 @@
  * recipient's sight of them. An account that moves on, an Undo included, leaves the notice, and an empty one is deleted.
  */
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { settleAfterCommit } from "./associations";
@@ -16,7 +17,7 @@ import { phoneHref } from "./lib/dialer/telnyx";
 import { publicIdentifierOf } from "./lib/linkedin/cadence";
 import { nextMeetings } from "./lib/meetings";
 import { noticeRecipient, writeNotice } from "./lib/notifications";
-import type { ContactRow } from "./lib/recordContract";
+import type { AccountRow, ContactRow } from "./lib/recordContract";
 import { partyOwnerOf, partyRegisterId } from "./objects";
 import { principalAccess } from "./permissions";
 import { callerClient, requireCaller } from "./records";
@@ -28,6 +29,9 @@ const UNREAD_READ = 200;
 const COUNTED_MAX = 1000;
 /** Accounts Home lists, and people read at each. */
 const LISTED = 5;
+/** Accounts asked for at a time, and how often, while some were lost. */
+const PER_PAGE = 10;
+const PAGES = 10;
 const PEOPLE_READ = 200;
 
 /** A member who may not read accounts, or whose accounts they are, is not told of them. */
@@ -118,9 +122,22 @@ export const toStart = action({
     const client = callerClient(ctx, caller);
     if (settle) await settleAfterCommit(ctx, client, caller.orgId);
     const knows = seesCustomers(caller.access);
-    const { rows, total } = await client.list(caller.orgId, {
-      filter: { ownerId: caller.access.userId, status: "new", ...(knows ? { customer: false } : {}) }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: LISTED,
-    });
+    const orgId = caller.orgId as Id<"organizations">;
+    // One that was lost is not to start: Home brings it back when it is time (lostBuyers.ts).
+    const rows: AccountRow[] = [];
+    let total = 0, cursor: string | undefined;
+    for (let page = 0; page < PAGES && rows.length < LISTED; page++) {
+      const found = await client.list(caller.orgId, {
+        filter: { ownerId: caller.access.userId, status: "new", ...(knows ? { customer: false } : {}) }, sort: hidden.has("fit") ? { field: "updatedAt", dir: "desc" } : { field: "fit", dir: "desc" }, limit: PER_PAGE, ...(cursor ? { cursor } : {}),
+      });
+      const lost = found.rows.length ? await ctx.runQuery(internal.lostBuyers.lostLast, { orgId, access: caller.access, today: new Date().toISOString().slice(0, 10), companies: found.rows.map((r) => ({ companyId: r.id, ...(r.domain ? { domain: r.domain } : {}) })) }) : [];
+      if (!page) total = found.total;
+      total -= lost.filter(Boolean).length;
+      rows.push(...found.rows.filter((_, i) => !lost[i]));
+      if (!found.nextCursor) break;
+      cursor = found.nextCursor;
+    }
+    rows.splice(LISTED);
     if (!rows.length) {
       // Only says why the list is empty, so a record service too old to tell leaves it plainly empty.
       const customers = knows ? await client.list(caller.orgId, { filter: { ownerId: caller.access.userId, customer: true }, limit: 1 }).then((page) => page.total, () => 0) : 0;
@@ -129,7 +146,6 @@ export const toStart = action({
     const people = await Promise.all(rows.map(async (row): Promise<ContactRow[]> =>
       may(caller.access, "contact", "read") ? (await client.listContacts(caller.orgId, { filter: { accountIds: [row.id] }, limit: PEOPLE_READ })).rows : []));
     // The same check as Home's call list: a number or address on the do-not-contact list is not offered.
-    const orgId = caller.orgId as Id<"organizations">;
     const listed = await Promise.all(rows.map(async (row, i) => {
       const base = { id: row.id, name: row.name || row.domain, domain: row.domain };
       /** Those whose number or address may be used, and by whom. */

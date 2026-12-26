@@ -41,7 +41,7 @@ export const companiesSeen = async (caller: ActionCaller, client: RecordClient, 
   may(caller.access, "account", "read") ? rowsById(client, caller.orgId, "account", ids) : new Map();
 
 /** Each deal's company and people: those on the deal, or where it names nobody, some at its company. */
-export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, deals: ReadonlyArray<{ /** Null: only the company is known. */ id: string | null; companyId: string | null }>): Promise<{ companies: Map<string, RegisterListRow>; contacts: Map<string, Person>; of: string[][] }> {
+export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, deals: ReadonlyArray<{ /** Null: only the company is known. */ id: string | null; companyId: string | null }>): Promise<{ companies: Map<string, RegisterListRow>; contacts: Map<string, Person>; of: string[][]; /** Whether those are on the deal itself. */ named: boolean[] }> {
   const orgId = caller.orgId as Id<"organizations">;
   const seesPeople = may(caller.access, "contact", "read");
   const contacts = new Map<string, Person>();
@@ -67,7 +67,7 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
     for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null, email: c.email ?? null, linkedinUrl: c.linkedinUrl ?? null } });
     return [companyId, picked.map((c) => c.id)] as const;
   })));
-  return { companies, contacts, of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
+  return { companies, contacts, named: onDeal.map((ids) => ids.length > 0), of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
 }
 
 /** Whom to call of these people and at which number: someone with one, else their company's (`of: "company"`). Someone on the do-not-call list is not offered through the company's number either, and whoever is to be left alone is nobody to turn to. */

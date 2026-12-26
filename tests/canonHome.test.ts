@@ -81,6 +81,8 @@ test("a normal second day is one order on Home and in canon_home: each buyer onc
     calls: { rows: [call("Cara", "due", { id: "Send Cara the answers", subject: "Send Cara the answers", dueDate: "2026-12-25" }), call("Ida", "value"), call("Fay", "value"), call("Jo", "handled"), { ...call("Lu", "handled"), object: "contact" }] },
     // Cara's company is there for her follow-up; Kim's is there for this alone.
     renewals: { rows: ["Cara", "Kim"].map((name) => ({ ...who(name), id: `${name} Co`, date: "2027-01-10", from: "contract", bought: { id: null, name: "Pilot", closeDate: "2026-01-10" } })) },
+    // Ida is there for a call already.
+    lost: { rows: [["Ida", "Budget"], ["Moe", null]].map(([name, reason]) => ({ ...who(name!), id: `${name} lost`, reason, deal: { id: `${name} lost`, lostOn: "2026-05-01" } })) },
     deals: { rows: [{ id: "Fay deal", name: "Fay deal", reasons: ["past-close-date"] }, { id: "other", name: "other", reasons: ["stale-deal"] }] },
   } as unknown as Parameters<typeof todayItems>[0]);
   assert.deepEqual(items.map((i) => [i.kind, i.what, Object.entries(i.also ?? {}).flatMap(([k, v]) => (v ? k : []))]), [
@@ -96,7 +98,8 @@ test("a normal second day is one order on Home and in canon_home: each buyer onc
     ["account", "Start Dee Co with Dan", []],
     ["account", "Start Lu Co, where nobody is on record yet", []],
     ["account", "Start Hal Co, where nobody is on record yet", []],
-    ["call", "Call Fay at Fay Co", ["dealsToSettle"]], ["call", "Call Ida at Ida Co", []],
+    ["call", "Call Fay at Fay Co", ["dealsToSettle"]], ["call", "Call Ida at Ida Co", ["lost"]],
+    ["lost", "Try Moe at Moe Co again: their deal was lost on 2026-05-01, with no reason on record", []],
     ["deals_to_settle", "Settle 1 more open deal that needs a decision", []],
   ]);
   assert.deepEqual(comingUp.map((m) => m.person?.name), ["Gus"]);

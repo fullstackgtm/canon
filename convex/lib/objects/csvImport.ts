@@ -260,6 +260,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     amountcurrency: "currency", dealcurrency: "currency", currencycode: "currency",
     dealowner: "owner", owneremail: "owner", opportunityowner: "owner", rep: "owner", repemail: "owner", salesrep: "owner", assignedto: "owner",
     revenue: "revenueType", contractlength: "contractLength", contractmonths: "contractLength", term: "contractLength", termmonths: "contractLength",
+    lostreason: "lossReason", closedlostreason: "lossReason", deallostreason: "lossReason", reasonlost: "lossReason", reasonforloss: "lossReason", whylost: "lossReason",
     product: "products", productname: "products", notes: "description", note: "description", dealnotes: "description", comments: "description",
   },
 };

@@ -230,7 +230,15 @@ export function dealStores(ctx: MutationCtx, objects = convexObjectStore(ctx)): 
       return ctx.db.get(dealId as Id<"deals">);
     },
     async patchRow(dealId, patch) {
-      await ctx.db.patch(dealId as Id<"deals">, patch as Partial<Doc<"deals">>);
+      const id = dealId as Id<"deals">, to = patch as Partial<Doc<"deals">>;
+      const was = to.isClosed === false || to.isWon === true ? await ctx.db.get(id) : null;
+      const lostIn = was?.isClosed && !was.isWon ? was.orgId : null;
+      await ctx.db.patch(id, to);
+      // What was said about trying it again was said of that loss (lostBuyers.ts): the next one is asked about anew.
+      if (!lostIn) return;
+      const stream = await ctx.db.query("canonEntities").withIndex("by_orgId_projectionId", (q) => q.eq("orgId", lostIn).eq("projectionId", id)).first();
+      const said = stream && await ctx.db.query("lostDealAnswers").withIndex("by_orgId_and_dealId", (q) => q.eq("orgId", lostIn).eq("dealId", stream._id)).unique();
+      if (said) await ctx.db.delete(said._id);
     },
   };
 }

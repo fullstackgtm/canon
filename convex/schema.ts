@@ -6479,6 +6479,20 @@ export default defineSchema({
     .index("by_orgId_and_userId_and_state_and_showAt", ["orgId", "userId", "state", "showAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]),
 
+  // What a person said about trying a lost deal again (convex/lostBuyers.ts): the deal, by its stream, comes back to Home
+  // on `on`, or never with null. It is about one loss: a write that reopens or wins the deal removes it (canon.ts dealStores).
+  lostDealAnswers: defineTable({
+    orgId: v.id("organizations"),
+    dealId: v.id("canonEntities"),
+    on: v.union(v.string(), v.null()),
+    at: v.number(),
+    by: v.id("users"),
+    // The answer this one took the place of, for Undo.
+    was: v.optional(v.object({ on: v.union(v.string(), v.null()), at: v.number(), by: v.id("users") })),
+  })
+    .index("by_orgId_and_dealId", ["orgId", "dealId"])
+    .index("by_orgId_and_on", ["orgId", "on"]),
+
   // "Still fine" in the weekly deal review (convex/dealReview.ts): a member's deal, by its stream, stays off their list
   // until this calendar day.
   dealReviews: defineTable({

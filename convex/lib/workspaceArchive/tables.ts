@@ -373,6 +373,7 @@ export const ARCHIVE_TABLES = {
   emailLogKeys: local("dedupe keys for logged email; the logged messages move as observations"),
   emailSends: data("by_orgId_and_contactId"),
   emailFiles: data("by_orgId"),
+  lostDealAnswers: data("by_orgId_and_dealId"),
   dealReviews: local("which deals a member said are still fine, for a week at most"),
   unansweredEmails: local("whom a member may write to again; the emails themselves move as observations"),
   sequenceRecipientChecks: local(),

@@ -69,6 +69,8 @@ export const syncDealRow = v.object({
   probability: v.optional(v.number()),
   isClosed: v.boolean(),
   isWon: v.boolean(),
+  // Only on a lost deal that has one.
+  lossReason: v.optional(v.string()),
   closedAt: v.optional(v.number()),
   rawData: v.optional(v.any()),
   // When the deal was created in HubSpot.
@@ -151,7 +153,16 @@ export function dealSyncValues(deal: Infer<typeof syncDealRow>) {
     probability: deal.probability,
     isClosed: deal.isClosed,
     isWon: deal.isWon,
+    // Left out when HubSpot gives none, so one from a file or a person stays (`lossReasonGone` clears its own).
+    ...(deal.lossReason !== undefined ? { lossReason: deal.lossReason } : {}),
   };
+}
+
+/** Whether a deal's reason goes: the deal is not lost any more, or HubSpot, which gave one before, gives none now. */
+export function lossReasonGone(existing: Pick<Doc<"deals">, "lossReason" | "rawData"> | null, deal: Infer<typeof syncDealRow>): boolean {
+  if (!existing?.lossReason || deal.lossReason !== undefined) return false;
+  const gave = (existing.rawData as { properties?: Record<string, unknown> } | undefined)?.properties?.closed_lost_reason;
+  return !deal.isClosed || deal.isWon || (typeof gave === "string" && gave.trim() !== "");
 }
 
 /**

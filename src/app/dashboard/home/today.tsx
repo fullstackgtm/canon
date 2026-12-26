@@ -6,6 +6,7 @@ import { ArrowRight } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls } from "../../../../convex/callList";
 import type { FollowUp, FollowUps } from "../../../../convex/followUps";
+import type { LostBuyers } from "../../../../convex/lostBuyers";
 import type { Renewals } from "../../../../convex/renewals";
 import { homeOrder, personIn } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
@@ -77,15 +78,13 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const review = kept(useDealReview({ on: asks.deals }), sees.deals);
   const tasks = kept(useProjectedRead<FollowUps>(useCallback(async (client: ViewerClient) => (asks.tasks ? client.action(api.followUps.forHome, { today }) : null), [asks.tasks, today])), sees.tasks);
   const calls = kept(useProjectedRead<Calls>(useCallback(async (client: ViewerClient) => (asks.calls ? client.action(api.callList.forHome, { today }) : null), [asks.calls, today])), sees.calls);
-  const renewals = useProjectedRead<Renewals>(useMemo(() => {
-    // Read again, it waits for the save that asked for it.
-    let settle = false;
-    return async (client: ViewerClient) => { const again = settle; settle = true; return client.action(api.renewals.forHome, { today, settle: again }); };
-  }, [today]));
-  const { load: loadTasks } = tasks, { load: loadCalls } = calls, { load: loadRenewals } = renewals;
+  const renewals = useProjectedRead<Renewals>(useMemo(() => settling((client, settle) => client.action(api.renewals.forHome, { today, settle })), [today]));
+  const lost = kept(useProjectedRead<LostBuyers>(useMemo(() => settling(async (client, settle) => (asks.deals ? client.action(api.lostBuyers.forHome, { today, settle }) : null)), [asks.deals, today])), sees.deals);
+  const { load: loadTasks } = tasks, { load: loadCalls } = calls, { load: loadRenewals } = renewals, { load: loadLost } = lost;
   useTasksChanged(loadTasks);
   useTasksChanged(loadRenewals);
   useTasksChanged(loadCalls);
+  useTasksChanged(loadLost);
 
   // What a CRM brings in changes who comes first.
   const missing = useMissingHistory();
@@ -119,6 +118,9 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const [renewed, setRenewed] = useState<{ of: unknown; ids: readonly string[] }>({ of: null, ids: [] });
   const toRenew = renewals.value?.rows.filter((r) => renewed.of !== renewals.value || !renewed.ids.includes(r.id));
 
+  const [answered, setAnswered] = useState<{ of: unknown; ids: readonly string[] }>({ of: null, ids: [] });
+  const toTryAgain = lost.value?.rows.filter((r) => answered.of !== lost.value || !answered.ids.includes(r.id));
+
   // Rows come in from the top, so nothing moves down under the reader's finger.
   const settled = (read: { value: unknown; failed: boolean }) => read.value !== undefined || read.failed;
   const reached = !(enquiries.ready && replies.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls) && settled(renewals)) ? 1
@@ -129,7 +131,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const { items, deals: left } = homeOrder({
     ...(stage > 0 ? { enquiries: enquiries.rows, replies: replies.rows, meetings: meetings.lists } : {}),
     ...(stage > 1 ? { renewals: toRenew, tasks: dueTasks, calls: stage > 2 ? toCall : toCall?.filter((c) => c.reason === "due" || c.reason === "asked") } : {}),
-    ...(stage > 2 ? { unanswered: unanswered.rows, accounts: accounts.list?.rows, deals: review.value?.rows } : {}),
+    ...(stage > 2 ? { unanswered: unanswered.rows, accounts: accounts.list?.rows, deals: review.value?.rows, lost: toTryAgain } : {}),
   });
 
   // A call half written up on a row further down is in sight again on coming back.
@@ -142,9 +144,11 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const failures = [
     { what: "your website enquiries", failed: enquiries.failed, reload: enquiries.reload }, { what: "who replied", failed: replies.failed, reload: replies.reload }, { what: "your meetings", failed: meetings.failed, reload: meetings.reload },
     { what: "your follow-ups", failed: tasks.failed, reload: () => loadTasks() }, { what: "who to call", failed: calls.failed, reload: () => loadCalls() }, { what: "who hasn’t answered", failed: unanswered.failed, reload: unanswered.reload },
+    { what: "which lost buyers to try again", failed: lost.failed, reload: () => loadLost() },
     { what: "which customers to renew", failed: renewals.failed, reload: () => loadRenewals() }, { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
   ];
-  const nothing = stage === 3 && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
+  // Lost buyers come last, so the rest never waits for them.
+  const nothing = stage === 3 && settled(lost) && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
   const quiet = nothing && setup !== undefined;
   const list = calls.value;
   // Their companies all buy already, so what comes next is more like them.
@@ -152,22 +156,26 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const offersSetup = quiet && !list?.writeTo && !customers && Boolean(setup);
   // Nobody and no company to go on from. The call list can't say so to a role that sees no phone numbers or no accounts.
   const empty = offersSetup && Boolean(list) && !list?.startFrom && reads("contact", "phone") && !!mine.objects.account?.read;
-  const is = stage < 3 || (nothing && !quiet) ? undefined : empty ? "start" : offersSetup ? "setup" : "other";
+  const is = stage < 3 || (!shown.length && !settled(lost)) || (nothing && !quiet) ? undefined : empty ? "start" : offersSetup ? "setup" : "other";
   useEffect(() => { if (is) onSettled(is); }, [is, onSettled]);
 
   const { labelOf: stageOf } = useDealStages(null);
   const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say,
     renewed: (id: string) => { setRenewed((was) => ({ of: renewals.value, ids: [...(was.of === renewals.value ? was.ids : []), id] })); void loadRenewals(); },
+    lostDone: (id: string) => { setAnswered((was) => ({ of: lost.value, ids: [...(was.of === lost.value ? was.ids : []), id] })); void loadLost(); },
+    lostWith: (id: string) => toTryAgain?.find((r) => r.person?.id === id)?.id,
+    lostBack: () => { void loadLost(); },
     reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
   const deals = labels("deal")!, plural = deals.pluralLabel.toLowerCase(), companies = labels("account")!.pluralLabel.toLowerCase();
   const has = (kind: Item["kind"]) => shown.some((i) => i.kind === kind);
   const notes = [
-    shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then customers whose next sale comes up, people who haven’t answered and the other calls. Each person is here once.",
+    shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then customers whose next sale comes up, people who haven’t answered, the other calls, and last the buyers to try again. Each person is here once.",
     has("call") && list?.of === "people" && seesDeals && (list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so the calls are to people with one.` : `No open ${plural}, so the calls are to people with a phone number.`),
     has("call") && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
     has("call") && list?.whose === "everyone" && "They are everyone’s you can see.",
     has("call") && list?.partial && `Ranked from ${list.ranked} of them.`,
     renewals.value?.more && "More customers come up soon: they take the place of the ones you finish.",
+    has("lost") && `Buyers you lost come back once they were left alone for a while${lost.value?.more ? ". More take the place of the ones you answer" : ""}.`,
     has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Mark one working to take it off.`,
   ].filter(Boolean).join(" ");
   const nobodyAt = shown.flatMap((i) => (i.kind === "account" && !i.row.person ? [i.row.id] : []));
@@ -183,7 +191,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
       {shown.length > 0 && <ol className="divide-y divide-border border border-border">
         {shown.map((item, i) => <TodayRow key={item.id} item={item} place={i + 1} day={day} onBusy={held.hold(item, i)} />)}
       </ol>}
-      {(stage < 3 || (nothing && !quiet)) && <LoadingRows count={shown.length ? 1 : 3} />}
+      {(stage < 3 || (!shown.length && !settled(lost)) || (nothing && !quiet)) && <LoadingRows count={shown.length ? 1 : 3} />}
       {items.length > first.length && <button type="button" className="view-action mt-2" onClick={() => setAll(true)}>Show {items.length - first.length} more</button>}
       {unsettled.length > 0 && <p className="mt-2 text-sm">
         {unsettled.length} {has("call") || items.some((i) => i.settle.length) ? "more " : ""}open {(unsettled.length === 1 ? deals.label : deals.pluralLabel).toLowerCase()} {unsettled.length === 1 ? "needs" : "need"} a decision. <Link className="underline" href="/dashboard/deals/review">Go through {unsettled.length === 1 ? "it" : "them"}</Link>
@@ -202,6 +210,12 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
     </section>
     <NextMeetings meetings={stage > 0 ? meetings.lists.later : []} untold={stage > 0 ? meetings.untold : []} say={meetings.say} />
   </>;
+}
+
+/** A read that, asked again, waits for the save that asked for it. */
+function settling<T>(read: (client: ViewerClient, settle: boolean) => Promise<T>) {
+  let again = false;
+  return (client: ViewerClient) => { const settle = again; again = true; return read(client, settle); };
 }
 
 /** A workspace with nobody in it yet: the first thing to do, and the other ways to begin. */

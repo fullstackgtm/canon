@@ -166,12 +166,14 @@ function ComposeEmailEnabled(props: {
   start?: Start;
   /** The call or meeting they came from to write about. */
   about?: string;
+  /** The lost deal they came from to go back about. */
+  lost?: string;
   /** A message to them went, or they say it did. */
   onSent?: () => void;
   /** Goes up each time someone asks on this page to write to them. */
   asked?: number;
 }) {
-  const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, about, asked = 0, onSent } = props;
+  const { contactId, name, accountId, email, onFound, actions, ctx, title = "Email", reply: waiting, enquiry, deal, start, about, lost, asked = 0, onSent } = props;
   const mine = useQuery(api.emailAccounts.mine);
   const { busy: sending, run, session } = useViewerTask();
   // Drawn only after hydration (IntegrationGate), so the first render may read the address bar.
@@ -195,7 +197,7 @@ function ComposeEmailEnabled(props: {
   const [failedAddress, readAddress] = useFailedAddress(contactId, email);
   const [signing, setSigning] = useState(false);
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: sending });
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, answers: reply?.receivedAt ?? null, written: Boolean(typedBody?.trim()), className: btn, disabled: sending, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
   /** Whether they write from their own mail program: as they chose here, else when a message is written for them to read, else as they did last time. */
   const [ownMail, setOwnMail] = useState<boolean | null>(null);
@@ -276,7 +278,7 @@ function ComposeEmailEnabled(props: {
             {last.failed ? `This one goes to ${email}.`
               : sameThread ? "What you write now goes out in the same email thread." : `What you write now goes out as a new email, not in the same thread. ${last.sent ? "The same thread needs the same mailbox, address and subject." : "Canon can only continue a thread it sent the last email in."}`}
           </EarlierEmail>}
-          <LastNote contactId={contactId} dealId={deal?.id} about={about} />
+          <LastNote contactId={contactId} dealId={deal?.id ?? lost} about={about} />
           <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />
           <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
           {times.panel}
@@ -314,7 +316,7 @@ function ComposeEmailEnabled(props: {
  * (convex/unanswered.ts recordSent). With `profile` it is a LinkedIn message or an invitation's note instead, which they
  * paste there themselves.
  */
-function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
+function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, lost, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
   /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
   profile?: string; onClose?: () => void;
 }) {
@@ -336,7 +338,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   // A send from Canon refuses these; one from their own mail program goes past it.
   const inCopy = useQuery(api.suppressions.barredCopies, !profile && deal?.cc.length ? { addresses: deal.cc } : "skip");
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: busy });
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
@@ -384,7 +386,7 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         {!deal && <CustomerNote accountId={accountId} />}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
         {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{profile ? "What you write now goes under it in the same LinkedIn conversation." : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
-        <LastNote contactId={contactId} dealId={deal?.id} about={about} />
+        <LastNote contactId={contactId} dealId={deal?.id ?? lost} about={about} />
         {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
         <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
         {times.panel}
@@ -501,8 +503,8 @@ function EmailBox(props: React.ComponentProps<typeof ComposeEmailEnabled> & { ve
 /** Everything a person can be written to with from their page: by email, and on LinkedIn by hand when their profile is on record. */
 export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...given }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
   const { contactId, deal, onSent } = given;
-  const [asked, about, wrote] = useAskedToWrite((to) => !deal && to.contactId === contactId, { contactId });
-  const props = { ...given, asked, about: deal ? given.about : about, onSent: () => { wrote(); onSent?.(); } };
+  const [asked, on, wrote] = useAskedToWrite((to) => !deal && to.contactId === contactId, { contactId });
+  const props = { ...given, asked, about: deal ? given.about : on.about, lost: on.lost, onSent: () => { wrote(); onSent?.(); } };
   const profile = writableProfile(linkedinUrl, props.actions, props.ctx);
   const linkedin = profile && <WriteOnLinkedin {...props} onSent={wrote} profile={profile} version={version} />;
   if (noEmail) return linkedin;

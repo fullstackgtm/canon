@@ -144,7 +144,7 @@ export const crmDealIdsOfCompanies = internalQuery({
   },
 });
 
-/** A company's deals: those linked to it and those synced from its CRM accounts, at most COMPANY_DEALS_MAX. */
+/** A company's deals: those linked to it and those synced from its CRM accounts, by close date, the latest COMPANY_DEALS_MAX: a long history never hides what is open now. */
 export async function dealsOfCompany(ctx: QueryCtx, orgId: Id<"organizations">, a: { companyId: string; domain?: string; stream?: string }, access?: Access) {
   let crmAccountIds = await crmAccountsOfCompany(ctx, orgId, a);
   if (access) {
@@ -152,10 +152,10 @@ export async function dealsOfCompany(ctx: QueryCtx, orgId: Id<"organizations">, 
     crmAccountIds = crmAccountIds.filter((_, i) => accounts[i]?.orgId === orgId && readableCrmAccount(access, accounts[i]));
   }
   const [linked, ...synced] = await Promise.all([
-    ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId).eq("companyId", a.companyId)).take(COMPANY_DEALS_MAX),
-    ...crmAccountIds.map((id) => ctx.db.query("deals").withIndex("by_accountId", (q) => q.eq("accountId", id)).take(COMPANY_DEALS_MAX)),
+    ctx.db.query("deals").withIndex("by_orgId_companyId", (q) => q.eq("orgId", orgId).eq("companyId", a.companyId)).order("desc").take(COMPANY_DEALS_MAX),
+    ...crmAccountIds.map((id) => ctx.db.query("deals").withIndex("by_accountId", (q) => q.eq("accountId", id)).order("desc").take(COMPANY_DEALS_MAX)),
   ]);
-  return companyDeals(a.companyId, crmAccountIds, [...linked, ...synced.flat()].filter((d) => d.orgId === orgId && d.archivedAt === undefined)).slice(0, COMPANY_DEALS_MAX);
+  return companyDeals(a.companyId, crmAccountIds, [...linked, ...synced.flat()].filter((d) => d.orgId === orgId && d.archivedAt === undefined)).slice(-COMPANY_DEALS_MAX);
 }
 
 type CompanyDealView = {
