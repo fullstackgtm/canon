@@ -23,7 +23,7 @@ import { action, internalMutation, internalQuery, type ActionCtx, type MutationC
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { callerClient, requireCaller } from "./records";
-import { isRestricted, may, type Access } from "./lib/access";
+import { isRestricted, may, seesDealCompany, type Access } from "./lib/access";
 import { dealVisible, principalAccess, requireWriteAccess } from "./permissions";
 import { crmRolesOf, currentContact, currentMembers, dealOfStream, mayEdit, type CrmRole } from "./dealCommittee";
 import { peopleOfCompany, rowsById } from "./associations";
@@ -127,7 +127,7 @@ export const load = internalQuery({
       recipe, page: dealPage, canEdit: mayEdit(user, deal),
       deal: {
         name: deal.name, stage: deal.stage ?? null, amount: deal.amount ?? null, currency: deal.currency ?? null, closeDate: deal.closeDate ?? null,
-        probability: deal.probability ?? null, companyId: deal.companyId ?? null, ownerName: owner?.name ?? null, isClosed: Boolean(deal.isClosed),
+        probability: deal.probability ?? null, companyId: args.access && !seesDealCompany(args.access as Access) ? null : deal.companyId ?? null, ownerName: owner?.name ?? null, isClosed: Boolean(deal.isClosed),
       },
       play, items, people,
       steps: await Promise.all(steps.map(async (step) => ({ ...step, written: await writtenOn(ctx, step, known) }))),

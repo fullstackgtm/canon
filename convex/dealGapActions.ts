@@ -43,7 +43,7 @@ async function byField(client: RecordClient, orgId: string, object: "account" | 
 /** Look for one deal's missing company and people in the CRM and its owner's conversations; record what is found. */
 async function checkDeal(ctx: ActionCtx, orgId: Id<"organizations">, streamId: string): Promise<number> {
   const deal = await ctx.runQuery(internal.dealGaps.dealOf, { orgId, streamId });
-  if (!deal) return 0;
+  if (!deal || deal.companyHidden) return 0;
   const onDeal = await ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId: deal.ownerId, streamId });
   const memberIds = (onDeal?.members ?? []).map((m) => m.contactId);
   if (deal.companyId && memberIds.length) return 0;
@@ -154,6 +154,7 @@ export const search = action({
   handler: async (ctx, args): Promise<{ added: number; message: string }> => {
     const { caller, orgId, deal } = await visibleDeal(ctx, args.streamId);
     if (!may(caller.access, args.kind, "create")) throw new ConvexError(`Your role cannot create ${args.kind === "account" ? "company" : "person"} records`);
+    if (deal.companyHidden) throw new ConvexError("The deal owner's role can't see a deal's Account, so Canon doesn't search for its company or people");
     const meta = { customer: orgId, feature: "deal_gaps" };
     const baseUrl = process.env.TREG_BASE_URL;
     const name = coreName(deal.name);

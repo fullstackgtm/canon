@@ -21,7 +21,7 @@ import { canonResearchLlm } from "./lib/canonModel";
 import { twinFetch } from "./lib/twins";
 import { RECORD_MICRO } from "./lib/research/runPlan";
 import { principalClient, requireCaller } from "./records";
-import { may, type Access } from "./lib/access";
+import { may, refuseHiddenUse, type Access } from "./lib/access";
 import { peopleOfCompany, rowsById } from "./associations";
 import { fetchPage, googleSearch } from "./researchAgentActions";
 import { locateQuote, type FetchedPage } from "./lib/research/agentLoop";
@@ -106,6 +106,7 @@ export const research = action({
     const userId = caller.userId as Id<"users">;
     const loaded = await ctx.runQuery(internal.dealPlays.load, { orgId, userId, streamId: args.streamId, access: caller.access });
     if (!loaded) throw new ConvexError("Deal not found");
+    refuseHiddenUse(caller.access, "deal", ["companyId"]);
     if (!loaded.deal.companyId) throw new ConvexError("Link this deal to a company first");
     const onCredits = !(await resolveLlm(ctx, userId));
     if (onCredits) {
@@ -151,7 +152,8 @@ export const runResearch = internalAction({
         ctx.runQuery(internal.dealCommittee.dealPeople, { orgId, userId, streamId, access }),
       ]);
       if (!loaded || !committee) return await fail("The deal is gone, or you no longer see it.");
-      const companyId = loaded.deal.companyId;
+      // As their role stands now: it may have changed since they started this.
+      const { companyId } = committee;
       if (!companyId) return await fail("Link this deal to a company first.");
       const [companyRows, companyPeople, contacts] = await Promise.all([
         rowsById(client, orgId, "account", [companyId]),

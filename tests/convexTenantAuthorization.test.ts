@@ -539,6 +539,23 @@ test("scoped company deal and committee actions admit accounts through callerCli
   }).call;
   await assert.rejects(hidden("deals.forCompanyScoped", { companyId: "acc_visible" }), convexRefusal);
   await assert.rejects(hidden("dealCommittee.forCompany", { companyId: "acc_visible" }), convexRefusal);
+
+  // The people proposed for a deal say where they work, and research runs on its company: neither reaches that role.
+  const reads = async (rules: unknown[]) => {
+    const { call } = fixture("manager", {
+      ...rows, rolePermissions: [{ _id: "rules", orgId: "org", role: "manager", rules }],
+      canonEntities: [{ _id: "stream", orgId: "org", projectionTable: "deals", projectionId: "deal_visible" }],
+      callSuggestions: [{ _id: "gap", orgId: "org", userId: "member", dealId: "stream", kind: "contact", values: { name: "Bo" }, evidence: "Works at Acme", via: "crm", status: "pending", createdAt: 1 }],
+    });
+    const at = { orgId: "org", userId: "member", streamId: "stream" };
+    const { access } = await call("records.callerContext");
+    return [
+      (await call("dealGaps.forDeal", { streamId: "stream" })).suggestions.length, (await call("callSuggestions.mine")).groups.length,
+      (await call("dealPlays.load", { ...at, access })).deal.companyId, (await call("dealCommittee.dealPeople", { ...at, access })).companyId,
+    ];
+  };
+  assert.deepEqual(await reads([{ object: "deal", fields: [{ apiName: "companyId", level: "hidden" }] }]), [0, 0, null, null]);
+  assert.deepEqual(await reads([]), [1, 1, "acc_visible", "acc_visible"]);
 });
 
 test("routing rules accept active secondary members whose home workspace row is inactive", async () => {
