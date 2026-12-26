@@ -163,7 +163,7 @@ export const SETTINGS_AREAS: SettingsArea[] = [
       {
         key: "api",
         name: "Paired agents",
-        description: "Agents and the canon CLI reach the workspace with a token per paired machine, each revocable. Pair a new one from the CLI with canon login.",
+        description: "The assistants, agents and machines that reach the workspace: what each may do, and the way to end it. Connect a new one here, or pair one with canon login.",
         href: "/dashboard/cli-auth",
         adminOnly: true,
       },

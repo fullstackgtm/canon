@@ -1,4 +1,5 @@
 import { siteUrl } from "../../lib/siteUrl.ts";
+import { connectOrigin, ownInstall } from "../../lib/ownInstall.ts";
 /**
  * OAuth discovery metadata for canoncrm.com.
  *
@@ -108,4 +109,51 @@ export function authorizationServerMetadata() {
       documentation: `${issuer}/auth.md`,
     },
   };
+}
+
+/**
+ * An own install signs people in itself, so it is its own authorization server, for /mcp only. It never names Clerk or
+ * canoncrm.com. Served at both resource addresses; null (a 404) where the address can't take a sign-in.
+ */
+export function ownResourceMetadata() {
+  const origin = connectOrigin();
+  return origin === null ? null : {
+    resource: `${origin}/mcp`,
+    authorization_servers: [origin],
+    bearer_methods_supported: ["header"],
+    scopes_supported: ["canon"],
+    resource_name: "Canon",
+    resource_documentation: `${origin}/auth.md`,
+  };
+}
+
+export function ownServerMetadata() {
+  const origin = connectOrigin();
+  return origin === null ? null : {
+    issuer: origin,
+    authorization_endpoint: `${origin}/api/oauth/authorize`,
+    token_endpoint: `${origin}/api/oauth/token`,
+    registration_endpoint: `${origin}/api/oauth/register`,
+    revocation_endpoint: `${origin}/api/oauth/revoke`,
+    device_authorization_endpoint: `${origin}/api/oauth/device_authorization`,
+    response_types_supported: ["code"],
+    response_modes_supported: ["query"],
+    grant_types_supported: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+    revocation_endpoint_auth_methods_supported: ["none"],
+    authorization_response_iss_parameter_supported: true,
+    scopes_supported: ["canon"],
+    service_documentation: `${origin}/auth.md`,
+  };
+}
+
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Access-Control-Allow-Headers": "*" };
+
+/** One discovery document: the own install's when this is one, else the hosted site's, unchanged. */
+export function discovery(own: () => object | null, hosted: () => object): Response {
+  if (!ownInstall()) return Response.json(hosted(), { headers: { "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400" } });
+  const body = own();
+  // Not cached: the address changes when the install gets a domain.
+  return body ? Response.json(body, { headers: { ...CORS, "Cache-Control": "no-store" } }) : new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
 }

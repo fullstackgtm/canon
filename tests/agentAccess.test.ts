@@ -18,7 +18,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
   const exceptions = {
     "Only stamps the authenticated client's connection": ["agentConnections.record"],
     "A pairing lookup stamps use but grants no write": [
-      "agentIdentity.resolveCliToken",
+      "agentIdentity.resolveCliToken", "agentIdentity.resolveConnection",
     ],
     "Public research uses the server broker and its own limits": [
       "researchSessions.startFromServer",

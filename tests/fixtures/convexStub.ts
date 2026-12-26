@@ -25,13 +25,13 @@ export type ConvexStub = {
 };
 
 export function startConvexStub(
-  handle: (call: ConvexCall) => ConvexResult,
+  handle: (call: ConvexCall) => ConvexResult | Promise<ConvexResult>,
 ): Promise<ConvexStub> {
   const calls: ConvexCall[] = [];
   const server: Server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const kind = request.url?.replace("/api/", "") as ConvexCall["kind"];
       const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
       const call: ConvexCall = {
@@ -40,7 +40,7 @@ export function startConvexStub(
         args: (body.args?.[0] ?? {}) as Record<string, unknown>,
       };
       calls.push(call);
-      const result = handle(call);
+      const result = await handle(call);
       const payload =
         "value" in result
           ? { status: "success", value: result.value, logLines: [] }

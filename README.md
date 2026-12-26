@@ -102,24 +102,21 @@ To install by hand, follow [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Set up your CRM with your agent
 
-After creating the owner, pair your agent from a private terminal. For Docker
-Compose, run these commands in the install directory. The host needs no Node.js.
+After creating the owner, connect your assistant and sign in to your own Canon
+when it asks. For Claude Code on the same computer:
 
 ```sh
-docker compose exec canoncrm npm run canon -- login
-docker compose exec canoncrm npm run canon -- whoami
-docker compose exec canoncrm npm run canon -- mcp-config
+claude mcp add --scope user --transport http canon http://localhost:3000/mcp
+claude mcp login canon
 ```
 
-Open the printed link on your Canon site. Sign in as the owner or a member who
-can manage API tokens. Approve only a login you started, with the same code and
-device name as your terminal. The device supplies its own name. Deny a mismatch.
+Approve only a connection you just started. Then start `claude` and paste the
+starter prompt that `/dashboard/cli-auth` shows. It takes you to a first email or
+call with a buyer.
 
-Check the member, role and workspace in `whoami`. Follow the
-[private client setup](docs/self-hosting.md#use-the-canon-cli-and-mcp-clients)
-for Claude Code, Cursor or Codex. That guide also covers installs without Compose.
-Keep tokens out of commands and chat. Reconnect the client and ask it to call
-`canon_whoami`. When the account matches, try the
+[The guide](docs/self-hosting.md#use-the-canon-cli-and-mcp-clients) has the steps
+for Codex, Cursor, the Claude app and ChatGPT, and for agents without a browser.
+To set up fields, stages and views, try the
 [CRM setup prompt](docs/self-hosting.md#set-up-your-crm-with-your-agent).
 
 ## Updates

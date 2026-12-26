@@ -57,6 +57,7 @@ export const gtmHumanOnlyFunctions: Readonly<Record<string, string>> = {
   "api.organizations.startInRegion": "reads the clock and languages of the browser a new workspace was opened in; an agent sets either with update_settings",
   "api.nightlyEmails.visit": "only a member visiting the dashboard can refresh workspace activity for nightly email searches",
   "api.cliAuth.approve": "a person checks the requesting device and pairing code before granting workspace access",
+  "api.cliAuth.approveConnection": "a person checks which app is asking and where its answer goes before granting workspace access",
   "api.claudeAuth.save": "the owner connects their own Claude plan from their signed-in session",
   "api.claudeAuth.disconnect": "the owner removes their Claude setup token from their signed-in session",
   "api.icpChallengeActions.startWithClaude": "a dashboard click spends the signed-in owner's Claude plan",

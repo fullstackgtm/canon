@@ -55,6 +55,14 @@ export function isPublicPath(pathname: string) {
 }
 
 /**
+ * Public on an own install only, where an assistant signs in with the install itself. Each answers 404 anywhere else.
+ * The approval page these lead to is not public: approving takes a signed-in member.
+ */
+export function isConnectPath(pathname: string) {
+  return pathname === "/api/oauth/register" || pathname === "/api/oauth/authorize" || pathname === "/api/oauth/revoke";
+}
+
+/**
  * Paths where clerkMiddleware must RUN (its context headers are what let the
  * route call auth()) but must NOT session-protect. The homepage needs Clerk
  * context to branch signed-in users to /dashboard and signed-out users to

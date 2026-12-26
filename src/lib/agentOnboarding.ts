@@ -1,11 +1,14 @@
 import { CONVEX_AUTH, LOCAL_AUTH } from "./authMode.ts";
+import { isLoopbackHost } from "../../convex/lib/agents/connect.ts";
+import { canSignIn } from "./ownInstall.ts";
 
 /**
  * Copy for agent-driven onboarding: how to connect an agent to Canon's MCP
  * server, and the prompts that set a workspace up from that agent. Tool names
- * match src/app/mcp/_canonTools.ts and _canonJobTools.ts. Only clients known to
- * connect are listed: ChatGPT adds servers on some plans, but nobody has tried
- * it against Canon yet, and an own install's paired token has no place there.
+ * match src/app/mcp/_canonTools.ts and _canonJobTools.ts. An own install signs
+ * assistants in itself (docs/remote-mcp.md), so its steps are the hosted ones.
+ * Pairing with canon login is for agents without a browser, and for an install
+ * on plain http that isn't localhost, where a sign-in would cross the network open.
  */
 
 export const mcpUrl = (origin: string) => `${origin}/mcp`;
@@ -25,9 +28,35 @@ function pairingSteps(origin: string): AgentClient["steps"] {
   ];
 }
 
-export function agentClients(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH): AgentClient[] {
+/** An assistant in its maker's cloud can't open an address that only means this computer. */
+const onThisComputer = (origin: string) => {
+  try { return isLoopbackHost(new URL(origin).hostname); } catch { return false; }
+};
+const cloudCannotReach = (origin: string) =>
+  `The Claude app and ChatGPT run on their makers' servers, so they can't reach ${origin}. Claude Code, Codex and Cursor on this computer can.`;
+
+export function agentClients(origin: string, own = LOCAL_AUTH || CONVEX_AUTH): AgentClient[] {
+  if (!own) return signInClients(origin);
+  if (!canSignIn(origin)) return [{ id: "paired-clients", label: "Claude Code, Cursor or Codex", steps: pairingSteps(origin) }];
+  if (onThisComputer(origin)) return [
+    ...signInClients(origin).filter((client) => client.id !== "claude-app"),
+    { id: "cloud", label: "Claude app or ChatGPT", steps: [{ text: cloudCannotReach(origin) }, { text: "To use them, give Canon a public https address. The self-hosting guide says how." }] },
+  ];
+  return [
+    ...signInClients(origin),
+    {
+      id: "chatgpt",
+      label: "ChatGPT",
+      steps: [
+        { text: "If your ChatGPT plan lets you add your own connector, add one with this URL and choose OAuth:", code: mcpUrl(origin) },
+        { text: "Sign in to Canon when it asks, and approve it." },
+      ],
+    },
+  ];
+}
+
+function signInClients(origin: string): AgentClient[] {
   const url = mcpUrl(origin);
-  if (paired) return [{ id: "paired-clients", label: "Claude Code, Cursor or Codex", steps: pairingSteps(origin) }];
   return [
     {
       id: "claude-code",
@@ -67,23 +96,29 @@ const domainLine = (domain: string | null) =>
   domain ? `our company domain, ${domain}` : "our company domain (ask me for it)";
 
 /** How a hosted workspace is connected: the agent does what it can, the person signs in. */
-function hostedConnect(origin: string): string {
+function hostedConnect(origin: string, claudeApp = `Claude app: I add it under Settings, Connectors, Add custom connector, with ${mcpUrl(origin)}.`): string {
   const url = mcpUrl(origin);
   return `Do this first, before reading files or exploring anything. Canon's tools may be listed as canon_whoami or mcp__canon__canon_whoami.
    - If you have them, go on to step 2.
    - If you have an mcp__canon__authenticate tool, call it and give me the sign-in link it returns.
-   - Otherwise add the server once. Claude Code: \`claude mcp add --scope user --transport http canon ${url}\` (user scope, so it works in every folder; if it says canon already exists, carry on), then open the browser sign-in yourself: \`claude mcp login canon\` needs a terminal, so run it in the background under one (macOS: \`script -q /dev/null claude mcp login canon\`; Linux: \`script -qc "claude mcp login canon" /dev/null\`) and tell me in one line to finish signing in in the browser tab that opened (the command's output has the link if no tab opened). Claude Code loads a new server only at start, so also tell me to restart with \`claude --continue\` once I've signed in. Codex: \`codex mcp add canon --url ${url}\`, then \`codex mcp login canon\`. Claude app: I add it under Settings, Connectors, Add custom connector, with ${url}. Anything else: add a streamable HTTP MCP server named canon at ${url} with OAuth sign-in. Then end your turn; when I say I'm signed in, go on from step 2 without repeating this one.`;
+   - Otherwise add the server once. Claude Code: \`claude mcp add --scope user --transport http canon ${url}\` (user scope, so it works in every folder; if it says canon already exists, carry on), then open the browser sign-in yourself: \`claude mcp login canon\` needs a terminal, so run it in the background under one (macOS: \`script -q /dev/null claude mcp login canon\`; Linux: \`script -qc "claude mcp login canon" /dev/null\`) and tell me in one line to finish signing in in the browser tab that opened (the command's output has the link if no tab opened). Claude Code loads a new server only at start, so also tell me to restart with \`claude --continue\` once I've signed in. Codex: \`codex mcp add canon --url ${url}\`, then \`codex mcp login canon\`. ${claudeApp} Anything else: add a streamable HTTP MCP server named canon at ${url} with OAuth sign-in. Then end your turn; when I say I'm signed in, go on from step 2 without repeating this one.`;
 }
 
-/** An own install takes paired tokens only, which the person approves. */
+/** An own install signs the agent in like the hosted app. One that can't pairs a token, which the person approves too. */
+function ownConnect(origin: string): string {
+  if (!canSignIn(origin)) return pairedConnect(origin);
+  return `${hostedConnect(origin, onThisComputer(origin) ? cloudCannotReach(origin) : undefined)}
+   Canon asks me to approve you in the browser. Never approve it for me, and never ask for, read or print my password or tokens. If you run where no browser can open, point me to "Without a browser" in ${origin}/auth.md.`;
+}
+
 const pairedConnect = (origin: string) =>
   `If you have Canon's tools (canon_whoami, or mcp__canon__canon_whoami), go on to step 2. If not, point me to ${origin}/auth.md and wait while I pair the device and reconnect you. I check the code and the requester myself. Never approve a pairing for me or ask for, read or print my credentials.`;
 
 /** The one prompt: from connecting an agent to a first email or call. Where the workspace stands, and so each step after connecting, comes from canon_home (src/app/mcp/_canonHomeTool.ts). */
-export function starterPrompt(origin: string, paired = LOCAL_AUTH || CONVEX_AUTH): string {
+export function starterPrompt(origin: string, own = LOCAL_AUTH || CONVEX_AUTH): string {
   return `Connect to Canon, our CRM at ${origin}, and get me to a first email or call with a buyer.
 
-1. Connect. ${paired ? pairedConnect(origin) : hostedConnect(origin)}
+1. Connect. ${own ? ownConnect(origin) : hostedConnect(origin)}
 
 2. Call canon_whoami and tell me in one line which workspace this is and who you act as.
 
@@ -105,13 +140,25 @@ export function stepPrompt(stepId: string, domain: string | null): string | null
   return null;
 }
 
+const asText = (steps: AgentClient["steps"]) => steps.map(({ text, code }) => code ? `${text}\n\n\`\`\`\n${code}\n\`\`\`` : text).join("\n\n");
+
 export function selfHostedAuthText(origin: string): string {
-  const instructions = pairingSteps(origin).map(({ text, code }) => code ? `${text}\n\n\`\`\`sh\n${code}\n\`\`\`` : text);
-  return `## Connect your agent
+  const signIn = canSignIn(origin) ? `## Connect your assistant
 
-${instructions.join("\n\n")}
+Add ${mcpUrl(origin)} to the assistant and sign in to this Canon when it asks. A page here shows which app is asking and what it may do. A member who can manage API tokens approves it, and it acts as that member. There is no token to copy.
 
-The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}. This install accepts paired tokens only.
+${agentClients(origin, true).map(({ label, steps }) => `### ${label}\n\n${asText(steps)}`).join("\n\n")}
+
+A connection lasts while it is used at least once every 90 days, up to a year. Change or end it at ${origin}/dashboard/cli-auth.
+
+MCP clients find the sign-in at ${origin}/.well-known/oauth-protected-resource/mcp (OAuth 2.1, authorization code with PKCE S256, dynamic client registration).
+
+` : "";
+  return `${signIn}## ${signIn ? "Without a browser: pair an agent" : "Connect your agent"}
+
+${signIn ? "For a script, a server or a container, and for the record API.\n\n" : ""}${asText(pairingSteps(origin))}
+
+The client sends Authorization: Bearer <token> to ${mcpUrl(origin)}.
 With the same token, GET ${origin}/api/v1/tools to list tools. GET /api/v1/tools/<name> for its schema and POST its arguments there. For 200 ran, read value to see what was applied, proposed or queued. For 202 pending, follow next and POST /api/v1/tools/canon_approvals to confirm.
 The CLI stores credentials with mode 0600 in /data/canon-cli/credentials.json on the persistent Compose volume or ~/.canon/credentials.json anywhere else. CANON_HOME overrides the directory.
 Tokens stay in the paired workspace. They expire after 90 days unless you choose renewal on use, which extends access for 90 days at a time up to one year. Check access and expiry with canon whoami. Logging out of the CLI only removes the local copy.

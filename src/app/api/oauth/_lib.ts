@@ -1,3 +1,9 @@
+import { readBoundedBytes } from "../../../../convex/lib/byteLimit.ts";
+import { trustedClientIp } from "../../../lib/clientIp.ts";
+import { ownInstall } from "../../../lib/ownInstall.ts";
+import { sha256 } from "../cli/_lib.ts";
+import { readClientId } from "./_connect.ts";
+
 /**
  * RFC 8628 device-flow plumbing. These endpoints are a standards-shaped
  * front door onto the EXISTING cliAuth pairing machinery: the same pending →
@@ -21,13 +27,16 @@ export function oauthError(
   );
 }
 
+/** While Canon itself is down or restarting. Not invalid_grant, on which an assistant drops its sign-in. */
+export const unavailable = () => oauthError("temporarily_unavailable", "Canon could not answer. Try again.", 503);
+
 /**
  * Token requests are form-encoded per RFC; JSON is accepted as a courtesy to
  * agent frameworks that only speak JSON.
  */
 export async function readOauthBody(request: Request): Promise<Record<string, string>> {
   const contentType = request.headers.get("content-type") ?? "";
-  const raw = await request.text().catch(() => "");
+  const raw = await readBoundedBytes(request, 16 * 1024).then((bytes) => new TextDecoder().decode(bytes), () => "");
   if (contentType.includes("application/json")) {
     try {
       const parsed = JSON.parse(raw);
@@ -44,6 +53,15 @@ export async function readOauthBody(request: Request): Promise<Record<string, st
     return {};
   }
   return Object.fromEntries(new URLSearchParams(raw));
+}
+
+/**
+ * Whose limit a token request counts against. An own install often can't tell addresses apart, and there one caller's
+ * bad requests must not stop everyone else's renewals, so a registered app has a limit of its own. Registering is limited
+ * too, so made-up requests share one limit and can't fill the server's memory.
+ */
+export function callerIdentity(request: Request, clientId: string | undefined): string {
+  return trustedClientIp(request.headers) ?? (ownInstall() && clientId && readClientId(clientId) ? sha256(clientId) : "unknown");
 }
 
 /**

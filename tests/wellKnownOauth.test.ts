@@ -173,21 +173,27 @@ test("self-host discovery and documentation use SITE_URL before the public build
   }
 });
 
-test("self-hosted agent docs and onboarding use paired credentials in both auth modes", async () => {
+test("an own install's docs and prompts lead with signing in where it can, and with pairing where it can't", async () => {
   const { agentClients, starterPrompt } = await import("../src/lib/agentOnboarding.ts");
+  const text = async (response: Response) => response.text();
   try {
     for (const mode of ["local", "convex"]) {
       process.env.CANON_AUTH = mode;
-      for (const response of [getAuthMd(), getLlmsTxt()]) {
-        const text = await response.text();
-        assert.match(text, /canon.*login/);
-        assert.match(text, /Authorization: Bearer/);
-        assert.doesNotMatch(text, /Clerk|registration_endpoint|api\/agents\/register|oauth-authorization-server/);
+      for (const [site, signsIn] of [["https://crm.test", true], ["http://localhost:3000", true], ["http://192.168.1.20:3000", false]] as const) {
+        process.env.SITE_URL = site;
+        for (const body of [await text(getAuthMd()), await text(getLlmsTxt())]) {
+          assert.doesNotMatch(body, /Clerk|canoncrm\.com|api\/agents\/register/);
+          assert.match(body, /canon\.mjs login[\s\S]*Authorization: Bearer/, "pairing stays documented");
+          assert.equal(body.indexOf("claude mcp login canon") >= 0 && body.indexOf("claude mcp login canon") < body.indexOf("canon.mjs login"), signsIn);
+        }
+        const prompt = starterPrompt(site, true);
+        assert.equal(prompt.includes("claude mcp login canon"), signsIn);
+        assert.match(prompt, /auth\.md[\s\S]*canon_home/);
       }
-      const clients = agentClients("https://crm.test", true);
-      assert.ok(clients.flatMap((client) => client.steps).some((step) => step.code?.includes("mcp-config")));
-      assert.doesNotMatch(starterPrompt("https://crm.test", true), /OAuth|mcp login/);
-      assert.match(starterPrompt("https://crm.test", true), /crm\.test\/auth\.md[\s\S]*canon_home/);
+      // A cloud assistant can't open localhost: it says so, and the prompt does not send anyone there.
+      assert.match(JSON.stringify(agentClients("http://localhost:3000", true)), /can't reach http:\/\/localhost:3000/);
+      assert.doesNotMatch(starterPrompt("http://localhost:3000", true), /custom connector/);
+      assert.match(JSON.stringify(agentClients("https://crm.test", true)), /custom connector[\s\S]*ChatGPT/);
     }
-  } finally { delete process.env.CANON_AUTH; }
+  } finally { delete process.env.CANON_AUTH; delete process.env.SITE_URL; }
 });
