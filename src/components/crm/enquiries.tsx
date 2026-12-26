@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Mail, Phone, X } from "lucide-react";
@@ -12,8 +12,10 @@ import { PhoneLink } from "@/components/records/fields";
 import { RecordLink } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
 import { useObjectLabels } from "@/components/records/object-labels";
+import { EmailSwitch } from "@/components/shell/email-switch";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { formatRelativeTime } from "@/lib/background-activity";
 import { contactHref } from "@/lib/contact-href";
 import { resolveSubmission } from "@/lib/module-operations";
@@ -29,7 +31,7 @@ import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
 
-export type Enquiries = WaitingRows<Enquiry> & { more: boolean };
+export type Enquiries = WaitingRows<Enquiry> & { more: boolean; /** Whether any wait could not be read, which a list shows as none. */ unread: boolean };
 type Said = Enquiry["said"][number];
 
 /** A lead has no company or person yet to plan a meeting with. */
@@ -47,7 +49,29 @@ export function useEnquiries({ contactId, leadId, dealId, submission }: { contac
     setMore(out.more);
     return out;
   }, [contactId, leadId, dealId, submission]);
-  return { ...useWaitingRows(useOptionalQuery(api.enquiries.live, { contactId, leadId, dealId, submission }), read, idsOf), more };
+  const live = useOptionalQuery(api.enquiries.live, { contactId, leadId, dealId, submission });
+  return { ...useWaitingRows(live, read, idsOf), more, unread: live === null };
+}
+
+/** Under Today, when the enquiry an email led here to isn't in the list. Nothing once it was: answering it takes it off. */
+export function AskedEnquiry({ id, enquiries }: { id: string; enquiries: Enquiries }) {
+  const listed = enquiries.rows.some((r) => r.said.some((s) => s.id === id));
+  const [seen, setSeen] = useState(false);
+  if (listed && !seen) setSeen(true);
+  if (listed || seen || !enquiries.ready || enquiries.failed) return null;
+  return (
+    <p role="status" className="mb-2 border-l-2 border-primary pl-2 text-sm">
+      {enquiries.unread ? "Couldn’t load the enquiry from your email. Refresh to try again." : enquiries.more ? <>The enquiry from your email isn’t among the newest ones here. <Link className="underline" href="/dashboard/m/inbound/submissions">See every one in Submissions</Link></>
+        : "The enquiry from your email doesn’t wait here. Someone answered it or set it aside, or it came to another of your workspaces."}
+    </p>
+  );
+}
+
+/** For whoever came by such an email: the bell, which has this choice too, is gone while nothing is unread. */
+export function EnquiryEmailSwitch() {
+  const available = useOutboundAvailable();
+  const choice = useOptionalQuery(api.enquiryEmail.emailChoice, available ? {} : "skip");
+  return choice ? <EmailSwitch choice={choice} className="mt-2" label="Email me when someone fills in the website form" often="" /> : null;
 }
 
 /** `dealId`: the deal whose page this is, which a row need not link to again. */
@@ -67,8 +91,8 @@ export function EnquiryList({ enquiries, heading, dealId, className }: { enquiri
   );
 }
 
-/** One person's enquiry. `place` is its number in Home's Today, and `also` what else is due about them. */
-export function EnquiryRow({ row, dealId, reload, place, also, onBusy }: { row: Enquiry; dealId?: string; reload: () => Promise<void>; place?: number; also?: ReactNode; onBusy?: (open: boolean) => void }) {
+/** One person's enquiry. `place` is its number in Home's Today, and `also` what else is due about them. `asked`: the link the viewer came by leads to it. */
+export function EnquiryRow({ row, dealId, reload, place, also, asked = false, onBusy }: { row: Enquiry; dealId?: string; reload: () => Promise<void>; place?: number; also?: ReactNode; asked?: boolean; onBusy?: (open: boolean) => void }) {
   const { busy, run } = useViewerTask();
   const { mine } = useViewerSnapshot();
   const { person, company, contactId, leadId, email, deals, review } = row;
@@ -77,8 +101,15 @@ export function EnquiryRow({ row, dealId, reload, place, also, onBusy }: { row: 
   const about = contactId ? { object: "contact", id: contactId } : leadId ? { object: "lead", id: leadId } : null;
   const close = (as: "answered" | "set_aside") => void run((client) => client.action(api.enquiries.close, { ids: row.ids, as }), () => undefined);
 
+  const here = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!asked) return;
+    here.current?.scrollIntoView({ block: "nearest" });
+    here.current?.focus({ preventScroll: true });
+  }, [asked]);
+
   return (
-    <li className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
+    <li ref={here} tabIndex={asked ? -1 : undefined} className={cn("grid gap-2 px-3 py-3 text-sm sm:gap-3", asked && "scroll-my-4 outline-2 -outline-offset-2 outline-primary", place === undefined ? "sm:grid-cols-[minmax(0,1fr)_auto]" : "sm:grid-cols-[1.25rem_minmax(0,1fr)_auto]")}>
       {place !== undefined && <span aria-hidden className="hidden text-xs tabular-nums text-muted-foreground sm:block sm:pt-0.5">{place}</span>}
       <div className="min-w-0 space-y-2">
         <p className="break-words">

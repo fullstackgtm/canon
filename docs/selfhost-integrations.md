@@ -230,8 +230,9 @@ vendors. It cannot see keys generated inside Docker. Outside Compose, run
 - [Logging email by BCC or forward](email-logging.md) requires a mail receiver.
   [Automated outbound email](self-hosting.md#automated-outbound-email) requires
   a dedicated HTTPS origin for unsubscribe links.
-- [Website forms](self-hosting.md#website-forms) need `INBOUND_FORMS=on` and
-  `CANON_CLIENT_IP_HEADER`, behind a reverse proxy.
+- [Website forms](self-hosting.md#website-forms) are open on a domain Canon set up
+  itself. Behind your own reverse proxy they need `INBOUND_FORMS=on` and
+  `CANON_CLIENT_IP_HEADER`.
 - For DuckDB snapshots, set `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`,
   `BACKUP_S3_ACCESS_KEY_ID`, and `BACKUP_S3_SECRET_ACCESS_KEY`. For backups
   alone, set `PDL_INDEX_FROM_R2=0` to skip the startup prospect index fetch.

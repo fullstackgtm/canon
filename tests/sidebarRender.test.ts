@@ -134,6 +134,7 @@ test("self-hosted recovery can render sign out without subscribing to a closed c
     "./only-this-computer": {},
     "./ui/button": {},
     "../lib/convexAuthError": {},
+    "../lib/cliPairing": {},
   };
   const { LocalUserButton } = load<typeof import("../src/components/local-auth-controls")>("components/local-auth-controls", modules);
   const { ConvexUserButton } = load<typeof import("../src/components/convex-sign-in")>("components/convex-sign-in", modules);

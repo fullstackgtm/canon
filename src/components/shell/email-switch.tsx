@@ -7,8 +7,8 @@ import { viewerToast } from "@/lib/viewer-toast";
 import { useViewerSession } from "./viewer-session";
 import { useViewerSnapshot } from "./viewer-snapshot";
 
-/** One part of the morning email (convex/overnightEmail.ts), on or off for the reader. */
-export function EmailSwitch({ choice, label, className }: { choice: { moduleId: string; on: boolean }; label: string; className?: string }) {
+/** One of Canon's own emails, on or off for the reader: a part of the morning one (convex/overnightEmail.ts), or the one about enquiries. */
+export function EmailSwitch({ choice, label, often = ", at most once a day", className }: { choice: { moduleId: string; on: boolean }; label: string; often?: string; className?: string }) {
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
   return (
@@ -21,7 +21,7 @@ export function EmailSwitch({ choice, label, className }: { choice: { moduleId: 
           (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
         );
       }} />
-      {label}, at most once a day
+      {label}{often}
     </label>
   );
 }

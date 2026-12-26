@@ -4771,12 +4771,27 @@ person. Answering a lead with a work address first converts it, since Canon's
 email goes to people; for a free-mail address the page opens the member's own
 mail program instead. Erasing a person deletes their enquiries and submissions, whichever version is installed. A submission from before enquiries (0.1.0, or a restored workspace) has no row: its own page still shows it, and a held one can still be settled there.
 
+**The email about one** (`convex/enquiryEmail.ts`) is Canon's own, so every installed
+version of Inbound gets it. A mutation of its own, scheduled as the enquiry opens or
+gets its owner, queues it in the outbox for the owner, or for the admins and managers
+when nobody owns it or the owner can't see it. `enquiries.emailed` records whom it was
+told to, so nobody hears of one twice, and pressing Send twice counts as one. It names
+nobody and quotes nothing: roles hide people, admins read the outbox, and a stranger's
+words must not leave Canon under its name. Its link, `/dashboard/home?enquiry=<id>`,
+survives sign-in and marks the enquiry on Home. The gate asks again at each send: one
+answered or set aside meanwhile is dropped, and a member's emails are two minutes
+apart, fifteen after three in a day and two hours after eight. What arrives in between joins the email
+that waits. Its choice, `core:enquiries`, is under Email me in the bell, and on Home for
+whoever came by the email. Without a way to send email nothing is queued.
+
 All public entry points return the unknown-form 404 while `INBOUND_FORMS` is
 not `on`, except on the explicit local demo bypass. The page and the submit
 route also return it when `CANON_CLIENT_IP_HEADER` is unset, except on the local
 HTTP stack: without it every visitor shares one rate bucket, so one script could
-hold every form at its limit. The switch remains off on dev until that header is
-set there (#1335). Embeds, cross-origin intake, custom
+hold every form at its limit. On an own install that Canon put behind its own Caddy
+(`install.sh --domain`, `address.sh`) the entrypoint sets both, because that Caddy replaces
+`X-Forwarded-For` (`openFormsBehindOwnCaddy`). The switch remains off on dev until that
+header is set there (#1335). Embeds, cross-origin intake, custom
 field mapping, routing queues, SLA timers and booking are outside this slice.
 
 ### Inbound routing and review
@@ -4795,7 +4810,7 @@ or Dismiss and keep the row. Each action compares the version and accepts only
 an unresolved submission. Reps see only submissions assigned to them; other
 roles see none. Candidate links open record pages with their own access checks.
 
-Notices are in app only and contain fixed text. A new enquiry with no assignee
+Inbound's notices are in app only and contain fixed text. A new enquiry with no assignee
 tells every admin and manager. Each member receives at most
 one needs-review notice per form per hour, and at most ten other form notices
 per hour across forms in the workspace. The existing 50-recipient

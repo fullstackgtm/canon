@@ -70,6 +70,9 @@ test("local sign-in carries just one generated code back to CLI review", async (
   const signIn = await gate(review);
   assert.equal(signIn.pathname + signIn.search, "/sign-in?pair=ABCD-2345");
   assert.equal(localSignInDestination(signIn), review);
+  const enquiry = `/dashboard/home?enquiry=${"k5".repeat(16)}`;
+  assert.equal(localSignInDestination(await gate(enquiry)), enquiry);
+  assert.equal((await gate("/dashboard/home?enquiry=//other.test")).search, "");
   const env = process.env;
   try {
     process.env = { ...env, SITE_URL: "https://install.test", NEXT_PUBLIC_SITE_URL: "https://build.test" };

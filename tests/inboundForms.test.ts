@@ -109,6 +109,7 @@ test('forms stay closed where visitors cannot be told apart, except on the local
 });
 test('two submissions of one new email a moment apart create one lead',async()=>{
   const {db,ctx,args}=fixture(); const none={by:'none',candidates:[]};
+  const told:string[]=[]; ctx.scheduler.runAfter=async(_ms:number,ref:unknown,a:any)=>{ if(String(ref)==='internal.enquiryEmail.tell') told.push(a.id); };
   // Both were matched before either lead existed, as two tabs or a retry with a fresh token would be.
   const a=await inbound.admit.handler(ctx,args); await inbound.commit.handler(ctx,{...args,version:a.version,match:none});
   await inbound.commit.handler(ctx,{...args,nonce:'second',version:a.version,match:none});
@@ -116,6 +117,7 @@ test('two submissions of one new email a moment apart create one lead',async()=>
   assert.deepEqual(db.rows('moduleDocs').filter((r:any)=>r.collection==='submissions').map((r:any)=>[r.data.outcome,!!r.data.leadId]),[['received',true],['duplicate',false]]);
   await inbound.commit.handler(ctx,{...args,nonce:'third',answers:{...args.answers,email:'other@example.test'},version:a.version,match:none});
   assert.equal(db.rows('canonEntities').length,2);
+  assert.deepEqual(told,db.rows('enquiries').map((r:any)=>r._id));
 });
 
 

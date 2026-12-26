@@ -2,18 +2,19 @@ import { z } from 'zod';
 import { ConvexError } from 'convex/values';
 import type { MutationCtx, QueryCtx } from '../../_generated/server';
 import { isDevAuthBypassEnabled, requireUser, agentClientOf } from '../../lib';
-import { accessFor, principalAccess, roleIn, roleBasesOf, workspaceMembers } from '../../permissions';
+import { accessFor, principalAccess, roleIn, roleBasesOf } from '../../permissions';
 import { requireWritable, saveAsCaller, view, recordVisibleTo } from '../../objects';
 import { installedModule, isEnabled, manifestOf } from './packages';
 import { eraseDoc, systemScope } from './scope';
 import { formProblems, normalizeSubmission, leadValuesFrom, withFieldKeys, type InboundForm } from '../../../modules/kernel/inboundForms.ts';
 import { canSeeRecord, may, narrowsReads } from '../access';
 import { baseRole } from '../roles';
+import { internal } from '../../_generated/api';
 import type { Doc, Id } from '../../_generated/dataModel';
 import type { MatchCandidate, InboundMatch } from '../objects/inboundMatch.ts';
 import { archivedContact, currentContact } from '../../dealCommittee';
-import { openEnquiry, settleEnquiry } from '../enquiries';
-import { NOTIFY_MAX, notifyMembers } from '../notifications';
+import { managerIds, openEnquiry, settleEnquiry } from '../enquiries';
+import { notifyMembers } from '../notifications';
 const MODULE = '@canon/inbound';
 export const formsEnabled = () => process.env.INBOUND_FORMS === 'on' || isDevAuthBypassEnabled();
 const dead = () => new ConvexError('Form not found');
@@ -121,9 +122,7 @@ async function settledMatch(ctx: MutationCtx, orgId: Id<'organizations'>, match:
 }
 /** Tell the people who run the workspace of an enquiry nobody owns, once each. The notice names nobody: Home says who, to whoever may see them. */
 async function tellManagers(ctx: MutationCtx, orgId: Id<'organizations'>, formKey: string) {
-  const bases = await roleBasesOf(ctx, orgId);
-  const managers = (await workspaceMembers(ctx, orgId)).filter(m => ['admin','manager'].includes(baseRole(m.role, bases))).map(m => m.id as string).slice(0, NOTIFY_MAX);
-  await notifyMembers(ctx, orgId, await boundedInboundRecipients(ctx, orgId, formKey, false, managers), {
+  await notifyMembers(ctx, orgId, await boundedInboundRecipients(ctx, orgId, formKey, false, await managerIds(ctx, orgId)), {
     source: { kind: 'module', moduleId: MODULE }, subject: 'Someone filled in your website form', badge: 'Enquiry', message: 'Read what they wrote and answer them from Home.', link: '/dashboard/home',
   });
 }
@@ -157,8 +156,10 @@ export async function commit(ctx: MutationCtx, args: SubmitInput, version: numbe
   if (!('key' in submission)) throw new Error('A submission is stored, never proposed');
   // The lead's owner sees a second message too, without a second notice.
   if (duplicateOf) assignee = await linkedAssignee(ctx, f.link.orgId, duplicateOf);
-  await openEnquiry(ctx, { orgId: f.link.orgId, submission: submission.key, formKey: f.link.formKey, receivedAt, leadId: leadId ?? duplicateOf, contactId: personId, assignee });
+  const enquiry = await openEnquiry(ctx, { orgId: f.link.orgId, submission: submission.key, formKey: f.link.formKey, receivedAt, leadId: leadId ?? duplicateOf, contactId: personId, assignee });
   if (!assignee && (outcome === 'received' || outcome === 'failed')) await tellManagers(ctx, f.link.orgId, f.link.formKey);
+  // On its own, so that no trouble with email can lose what they sent.
+  await ctx.scheduler.runAfter(0, internal.enquiryEmail.tell, { id: enquiry });
   return { status: 200, message: f.config.message || 'Thank you. Your submission was received.', ...(f.config.redirect ? { redirect: f.config.redirect } : {}) };
 }
 

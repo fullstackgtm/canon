@@ -75,7 +75,7 @@ function harness(examples?: Record<string, Example>, imports: Record<string, Mod
     const result = loaded[`${file}.ts`][name]; assert.ok(result, `Unknown handler ${String(ref)}`); return result;
   };
   const scheduler = { runAfter: async (delay: number, ref: unknown, args: Record<string, unknown>) => {
-    if (["internal.recordActions.importSession", "internal.fitReconciler.reconcile", "internal.moduleJobs.feed"].includes(String(ref))) return;
+    if (["internal.recordActions.importSession", "internal.fitReconciler.reconcile", "internal.moduleJobs.feed", "internal.enquiryEmail.tell"].includes(String(ref))) return;
     handler(ref); assert.ok(delay >= 0);
     const queue = String(ref).split(".")[1] === "moduleActivityPublications" || String(ref) === "internal.modules.resumeImports" ? publications : scheduled;
     queue.push({ name: String(ref), args, delay });

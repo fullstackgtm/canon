@@ -14,6 +14,7 @@ import {
   convexFunctionEnvChanges,
   finalizeStartup,
   nextEnv,
+  openFormsBehindOwnCaddy,
   recordServiceEnv,
   resolveInternalUrl,
   workerdEnv,
@@ -152,6 +153,14 @@ test("per-process env allowlists isolate secrets across record-service, Next, wo
   const dockerfile = readFileSync("Dockerfile.selfhost", "utf8");
   assert.match(dockerfile, /^EXPOSE 3000$/m, "only the public app port is exposed");
   assert.match(dockerfile, /CANON_INTERNAL_URL=http:\/\/127\.0\.0\.1:3000/, "docker exec inherits a loopback CLI default");
+});
+
+test("website forms open by themselves only behind Canon's own Caddy, and never on a header the operator named", () => {
+  const open = (env: Record<string, string>) => { openFormsBehindOwnCaddy(env); return [env.INBOUND_FORMS, env.CANON_CLIENT_IP_HEADER]; };
+  assert.deepEqual(open({ CANON_OWN_CADDY: "yes" }), ["on", "x-forwarded-for"]);
+  assert.deepEqual(open({}), [undefined, undefined]);
+  assert.deepEqual(open({ CANON_OWN_CADDY: "yes", INBOUND_FORMS: "off" }), ["off", undefined]);
+  assert.deepEqual(open({ CANON_OWN_CADDY: "yes", CANON_CLIENT_IP_HEADER: "cf-connecting-ip" }), [undefined, "cf-connecting-ip"]);
 });
 
 test("finalizeStartup runs migrations before writing the ready marker and fails startup if a migration throws", async () => {

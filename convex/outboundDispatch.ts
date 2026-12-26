@@ -21,6 +21,7 @@ import { readP4EmailAttempt } from "./lib/outbound/mailboxReceipts";
 import { p4EmailAttemptRef } from "./lib/outbound/mailboxTypes";
 import { queuedByAutomation } from "./lib/automationOutbound";
 import { approvalEmailVerdict, isApprovalEmail } from "./approvalNotices";
+import { enquiryEmailVerdict, isEnquiryEmail } from "./enquiryEmail";
 import { isOvernightEmail, overnightEmailVerdict } from "./overnightEmail";
 import { activeRoleIn } from "./lib/membership";
 
@@ -64,6 +65,9 @@ async function draftOf(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<
   };
 }
 
+/** Canon's own emails about what waits for someone, written and judged again right before each is sent. */
+const isAboutWaiting = (row: Doc<"outboundMessages">) => isApprovalEmail(row) || isOvernightEmail(row) || isEnquiryEmail(row);
+
 async function sendVerdict(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<Verdict> {
   if (isApprovalEmail(row)) {
     const decision = await approvalEmailVerdict(ctx, row);
@@ -71,6 +75,10 @@ async function sendVerdict(ctx: MutationCtx, row: Doc<"outboundMessages">): Prom
   }
   if (isOvernightEmail(row)) {
     const decision = await overnightEmailVerdict(ctx, row);
+    if (decision) return decision;
+  }
+  if (isEnquiryEmail(row)) {
+    const decision = await enquiryEmailVerdict(ctx, row);
     if (decision) return decision;
   }
   const draft = await draftOf(ctx, row);
@@ -145,7 +153,7 @@ export const claim = internalMutation({
         claimed.push(candidate);
       }
       if (!claimed.length) continue;
-      if (isApprovalEmail(claimed[0]) || isOvernightEmail(claimed[0])) {
+      if (isAboutWaiting(claimed[0])) {
         jobs.push({ channel: "approval", id: claimed[0]._id });
         continue;
       }
@@ -159,12 +167,12 @@ export const claim = internalMutation({
   },
 });
 
-/** For an approval or morning email. A previous job can stall after claim. Read the current address and eligibility together at this job's turn. */
+/** For an approval, morning or enquiry email. A previous job can stall after claim. Read the current address and eligibility together at this job's turn. */
 export const prepareApproval = internalMutation({
   args: { id: v.id("outboundMessages") },
   handler: async (ctx, { id }): Promise<Job | null> => {
     const row = await ctx.db.get(id);
-    if (!row || row.state !== "sending" || !(isApprovalEmail(row) || isOvernightEmail(row))) return null;
+    if (!row || row.state !== "sending" || !isAboutWaiting(row)) return null;
     const verdict = await sendVerdict(ctx, row);
     if (verdict.state !== "queued") {
       await ctx.db.patch(id, { ...verdict, attempts: (row.attempts ?? 1) - 1 });

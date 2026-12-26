@@ -170,6 +170,18 @@ export async function chownRecursive(root, uid, gid, ops = { lstat, readdir, cho
   await ops.chown(root, uid, gid);
 }
 
+/**
+ * Website forms need the visitor's address from a header that a stranger can't write (src/lib/clientIp.ts). The Compose
+ * file that puts Canon's own Caddy in front (install.sh --domain, address.sh) says so: Caddy replaces X-Forwarded-For,
+ * and Canon's port is closed to other machines. Whoever set either value opens forms by their own settings.
+ * @param {Record<string, string | undefined>} env
+ */
+export function openFormsBehindOwnCaddy(env) {
+  if (env.CANON_OWN_CADDY !== "yes" || env.INBOUND_FORMS || (env.CANON_CLIENT_IP_HEADER && env.CANON_CLIENT_IP_HEADER !== "x-forwarded-for")) return;
+  env.CANON_CLIENT_IP_HEADER = "x-forwarded-for";
+  env.INBOUND_FORMS = "on";
+}
+
 /** Run pending data-epoch migrations before marking the container ready; fail startup if any migration fails. */
 export async function finalizeStartup({
   dataDir = "/data",
@@ -340,6 +352,7 @@ async function main() {
     DISABLE_BEACON: "true", DISABLE_METRICS_ENDPOINT: "true",
     INSTANCE_NAME: "canoncrm-selfhost",
   });
+  openFormsBehindOwnCaddy(env);
   // A push loads every module to analyze it (4 s by default) and evaluates the schema under the query and
   // mutation limit (1 s). On a slow host both ran out: at 0.2 CPU the push failed and the container restarted
   // 12 times in 17 minutes. With these it was healthy in 7 minutes. An operator's own values win.

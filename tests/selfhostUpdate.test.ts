@@ -260,6 +260,15 @@ test("a change of address keeps the old one when there is no certificate or the 
     assert.equal(run.status, 0, run.said);
     at(domain, true);
 
+    // An install from before Canon opened website forms by itself gets the line that does, and its other lines stay.
+    const now = file("install/docker-compose.override.yml"), before = now.replace(/^.*CANON_OWN_CADDY.*\n/m, "").replace(/caddy:2\S+/, "caddy:older");
+    assert.notEqual(now, before);
+    put("install/docker-compose.override.yml", before);
+    run = move("crm.example.com");
+    assert.equal(run.status, 0, run.said);
+    at(domain, true);
+    assert.equal(file("install/docker-compose.override.yml"), now.replace(/caddy:2\S+/, "caddy:older"));
+
     put("cut", "");
     assert.equal(move("localhost").signal, "SIGKILL");
     run = move("crm.example.com");

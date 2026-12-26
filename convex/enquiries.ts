@@ -13,7 +13,7 @@ import { currentContact, currentMembers, dealOfStream } from "./dealCommittee";
 import { getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, lockedFields, may, narrowsReads, type Access } from "./lib/access";
 import { contactRules } from "./lib/contactRules";
-import { closeEnquiry, ENQUIRIES_READ, enquiriesOf, waitingEnquiries } from "./lib/enquiries";
+import { closeEnquiry, ENQUIRIES_READ, enquiriesOf, enquiriesTo, waitingEnquiries } from "./lib/enquiries";
 import { isSelfHost } from "./lib/integrationsAvailable";
 import { nextMeetings } from "./lib/meetings";
 import { formsEnabled, formsSetup, submissionReader } from "./lib/modules/intake";
@@ -81,8 +81,7 @@ async function rowsAbout(ctx: QueryCtx, orgId: Id<"organizations">, access: Acce
   }
   if (leadId) return (await ctx.db.query("enquiries").withIndex("by_orgId_and_leadId", (q) => q.eq("orgId", orgId).eq("leadId", leadId)).order("desc").take(RECORD_READ)).map(rowOf);
   if (contactId) return (await enquiriesOf(ctx, orgId, contactId, RECORD_READ)).map(rowOf);
-  const waiting = (await (all ? waitingEnquiries(ctx, orgId) : ctx.db.query("enquiries")
-    .withIndex("by_orgId_and_assignee_and_state", (q) => q.eq("orgId", orgId).eq("assignee", access.userId as Id<"users">).eq("state", "waiting")).order("desc").take(ENQUIRIES_READ))).map(rowOf);
+  const waiting = (await (all ? waitingEnquiries(ctx, orgId) : enquiriesTo(ctx, orgId, access.userId as Id<"users">))).map(rowOf);
   if (!dealId) return waiting;
   const deal = await dealOfStream(ctx, orgId, dealId);
   if (!deal || !dealVisible(access, deal)) return [];
@@ -92,10 +91,10 @@ async function rowsAbout(ctx: QueryCtx, orgId: Id<"organizations">, access: Acce
   return [...own, ...waiting.filter((r) => r.contactId && !own.some((o) => o.id === r.id))];
 }
 
-async function mayRead(ctx: QueryCtx, user: Doc<"users">, access: Access, all: boolean, row: Pick<Row, "leadId" | "contactId" | "assignee">): Promise<boolean> {
+export async function mayRead(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, all: boolean, row: Pick<Row, "leadId" | "contactId" | "assignee">): Promise<boolean> {
   if ((!all && row.assignee !== access.userId) || !may(access, row.contactId ? "contact" : "lead", "read")) return false;
   const lead = !row.contactId && row.leadId ? ctx.db.normalizeId("canonEntities", row.leadId) : null;
-  return !lead || recordVisibleTo(ctx, access, user.orgId, lead);
+  return !lead || recordVisibleTo(ctx, access, orgId, lead);
 }
 
 /** The enquiries the caller may see. A linked person is checked by whoever names them (homePeople): only the register knows who sees one. */
@@ -103,7 +102,7 @@ async function seen(ctx: QueryCtx, user: Doc<"users">, args: About, read: Reader
   const access = await accessFor(ctx, user);
   const all = ["admin", "manager"].includes(baseRole(access.role, await roleBasesOf(ctx, user.orgId)));
   const rows: Row[] = [];
-  for (const row of await rowsAbout(ctx, user.orgId, access, all, args, read)) if (await mayRead(ctx, user, access, all, row)) rows.push(row);
+  for (const row of await rowsAbout(ctx, user.orgId, access, all, args, read)) if (await mayRead(ctx, user.orgId, access, all, row)) rows.push(row);
   return { access, all, rows };
 }
 
@@ -233,7 +232,7 @@ export const closeSeen = internalMutation({
     let closed = 0;
     for (const id of [...new Set(args.ids)].slice(0, ENQUIRIES_READ)) {
       const row = await ctx.db.get(id);
-      if (row?.orgId !== user.orgId || row.state !== "waiting" || !(await mayRead(ctx, user, access, all, row))) continue;
+      if (row?.orgId !== user.orgId || row.state !== "waiting" || !(await mayRead(ctx, user.orgId, access, all, row))) continue;
       if (row.contactId && narrowsReads(access) && !args.people.includes(await currentContact(ctx, user.orgId, row.contactId) ?? row.contactId)) continue;
       if ((await read?.(row.submission))?.review) continue;
       await closeEnquiry(ctx, row, args.as, user._id);

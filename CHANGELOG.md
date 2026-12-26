@@ -15,6 +15,11 @@ and verify releases.
 - Give an install a domain with one command, `sh scripts/selfhost/address.sh
   crm.example.com`, so teammates and phones can open it over https. Records and
   logins stay. If a check fails, Canon keeps its old address.
+- When someone fills in your website form, whoever should answer gets an email
+  that opens the enquiry on Home, if Canon can send email. Many in a short time
+  make few emails, and each member can turn them off.
+- Website forms work on a domain Canon set up itself without editing a file. If you set
+  yours up with an older release, run `sh scripts/selfhost/address.sh` with the same domain.
 - An invitation or password link made on an install at localhost says that
   it opens only on that computer, and what to do about it.
 - Update with one command, `sh scripts/selfhost/update.sh`. It backs up your

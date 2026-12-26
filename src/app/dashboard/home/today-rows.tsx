@@ -60,13 +60,15 @@ export type Day = {
   lostWith: (personId: string) => string | undefined;
   /** An answer was taken back. */
   lostBack: () => void;
+  /** The enquiry an email led here to. */
+  asked: string | null;
   reload: { enquiries: () => Promise<void>; replies: () => Promise<void>; accounts: () => Promise<void> };
 };
 
 export function TodayRow({ item, place, day, onBusy }: { item: Item; place: number; day: Day; onBusy: (open: boolean) => void }) {
   const also = <Also item={item} day={day} onBusy={onBusy} />;
   switch (item.kind) {
-    case "enquiry": return <EnquiryRow row={item.row} place={place} also={also} reload={day.reload.enquiries} onBusy={onBusy} />;
+    case "enquiry": return <EnquiryRow row={item.row} place={place} also={also} asked={item.row.said.some((s) => s.id === day.asked)} reload={day.reload.enquiries} onBusy={onBusy} />;
     case "reply": return <ReplyRow row={item.row} place={place} also={also} reload={day.reload.replies} onBusy={onBusy} />;
     case "no_reply": return <UnansweredRow row={item.row} place={place} also={also} onBusy={onBusy} />;
     case "account": return <AccountRow row={item.row} place={place} also={also} reload={day.reload.accounts} onBusy={onBusy} />;
