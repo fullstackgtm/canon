@@ -354,9 +354,9 @@ export const callerDealScope = internalQuery({
  */
 export function dealForCaller<D extends Record<string, unknown>>(access: Access, deal: D): D {
   const hidden = hiddenFields(access, "deal");
-  if (!hidden.length) return deal;
+  if (!hidden.length && !("closing" in deal)) return deal;
   const out: Record<string, unknown> = { ...deal };
-  // It repeats fields the role may not read. dealClosing.asked says each as the caller may see it.
+  // It repeats fields the role may not read, and names tasks and meetings. dealClosing.asked says each as the caller may see it.
   delete out.closing;
   for (const f of hidden) {
     if (f === "ownerId") for (const k of ["primaryRepId", "primaryRepName", "primaryRepEmail"]) delete out[k];
