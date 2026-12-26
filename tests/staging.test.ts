@@ -7,9 +7,11 @@ import { accountDims, cellFromKey, cellKey, contactDims, departmentOf, facetOf, 
 
 test("titles map to a level and a department", () => {
   assert.deepEqual(["VP Sales", "Vice President of Sales", "Director of RevOps", "Founder & CEO", "Account Executive",
-    "President & Chief Operating Officer", "Chief Technical Officer", "Chief Information Officer", "Chief Human Resource Officer", "Chief of Staff", "Chief Information Officer & General Counsel"].map((t) => [seniorityOf(t), departmentOf(t)]), [
+    "President & Chief Operating Officer", "Chief Technical Officer", "Chief Information Officer", "Chief Human Resource Officer", "Chief of Staff", "Chief Information Officer & General Counsel",
+    "VP of Information Technology", "VP, Information Systems & Technology", "VP Technology", "Software Engineer, Information Technology"].map((t) => [seniorityOf(t), departmentOf(t)]), [
     ["vp", "Sales"], ["vp", "Sales"], ["director", "Revenue operations"], ["founder", NONE], [NONE, "Sales"],
     ["cxo", "Operations"], ["cxo", "Engineering"], ["cxo", "IT"], ["cxo", "HR"], ["cxo", NONE], ["cxo", "Legal"],
+    ["vp", "IT"], ["vp", "IT"], ["vp", "Engineering"], [NONE, "Engineering"],
   ]);
 });
 

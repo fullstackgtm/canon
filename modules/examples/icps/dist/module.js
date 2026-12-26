@@ -1,11 +1,14 @@
 var DEPARTMENT = [
-  ["Revenue operations", /\brev(enue)?\s*ops\b|\brevenue operations\b|\bsales operations\b|\bsales ops\b|\bgtm operations\b/],
+  ["Revenue operations", /\brev(enue)? *ops\b|\brevenue operations\b|\bsales operations\b|\bsales ops\b|\bgtm operations\b/],
   ["Customer success", /\bcustomer success\b|\bcustomer experience\b|\bclient success\b/],
   ["Business development", /\bbusiness development\b|\bbdr\b|\bpartnerships?\b|\balliances\b/],
   ["Sales", /\bsales\b|\baccount executive\b|\bsdr\b|\bcro\b|\bchief revenue\b|\brevenue\b|\bcommercial\b/],
   ["Marketing", /\bmarketing\b|\bcmo\b|\bgrowth\b|\bdemand gen|\bbrand\b|\bcontent\b/],
   ["Finance", /\bfinance\b|\bfinancial\b|\bcfo\b|\baccounting\b|\bcontroller\b|\btreasur/],
-  ["Engineering", /\bengineer|\bcto\b|\bdeveloper\b|\bsoftware\b|\bdevops\b|\btechnology\b/],
+  ["Engineering", /\bengineer|\bcto\b|\bdeveloper\b|\bsoftware\b|\bdevops\b/],
+  // Before a bare "technology", which is Engineering's.
+  ["IT", /\binformation technology\b|\b(it|information|systems|security) (and|&) technology\b/],
+  ["Engineering", /\btechnology\b/],
   ["Product", /\bproduct\b|\bcpo\b/],
   ["IT", /\bit\b|\binformation technology\b|\bcio\b|\binformation security\b|\bciso\b|\bsystems\b/],
   ["HR", /\bhr\b|\bhuman resources\b|\bpeople\b|\btalent\b|\brecruit|\bchro\b/],
@@ -17,6 +20,7 @@ var DEPARTMENT = [
   ["Engineering", /\bchief technical\b/],
   ["HR", /\bchief human\b/]
 ];
+var DEPARTMENT_OPTIONS = [...new Set(DEPARTMENT.map(([k]) => k))].map((label) => ({ value: label.toLowerCase(), label }));
 function classifyTitle(table, title) {
   const t = (title ?? "").toLowerCase();
   return t && table.find(([, re]) => re.test(t))?.[0] || null;

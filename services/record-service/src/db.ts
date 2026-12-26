@@ -243,6 +243,9 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   // 24: chief titles written out ("Chief Operating Officer") name a department, so the accounts where one works can
   // pass an ICP they failed. A rescore with the same ICPs does nothing, so refit once here.
   [() => refitSql()],
+  // 25: "Information Technology" is IT, not Engineering, so the accounts where someone there buys change ICPs. Convex sends
+  // again the gates of an ICP that spells the department that way (fitReconciler.ts sweep).
+  [() => refitSql()],
 ];
 
 /**

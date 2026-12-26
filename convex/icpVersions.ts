@@ -7,6 +7,7 @@ import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import type { Icp } from "../engine/src/icp.ts";
 import { getCurrentUser } from "./lib";
+import { canonicalJson } from "./lib/artifactVersioning";
 import { icpToWeights } from "./lib/researchPipeline";
 import { defaultModel } from "../recipes/index.ts";
 import type { IcpGate, IcpWeights } from "./lib/recordContract";
@@ -16,8 +17,11 @@ import type { IcpVersion, IcpVersionWeights } from "./lib/scoreHistory";
 const VERSIONS_READ = 50;
 
 export const completeWeights = (w: IcpWeights): IcpVersionWeights => ({ base: w.base ?? 0, industries: w.industries ?? {}, countries: w.countries ?? {}, employeeBands: w.employeeBands ?? [] });
+/** With their keys sorted: Convex stores an object that way, so a stored gate reads back in another order than it was built. */
+const canonicalGates = (gates: IcpGate[]) => canonicalJson(JSON.parse(JSON.stringify(gates)));
+export const sameGates = (a: IcpGate[], b: IcpGate[]) => canonicalGates(a) === canonicalGates(b);
 const canonical = (w: IcpVersionWeights, gates?: IcpGate[]) =>
-  JSON.stringify([w.base, Object.entries(w.industries).sort(), Object.entries(w.countries).sort(), w.employeeBands.map((b) => [b.min, b.max, b.weight]), gates ?? null]);
+  JSON.stringify([w.base, Object.entries(w.industries).sort(), Object.entries(w.countries).sort(), w.employeeBands.map((b) => [b.min, b.max, b.weight]), gates ? canonicalGates(gates) : null]);
 
 /** Before SL4, a workspace's weights were its claimed session's ICP, stored when it was claimed: version 1, on Canon's defaults then. */
 export async function legacyVersion(ctx: QueryCtx, orgId: Id<"organizations">): Promise<IcpVersion | null> {

@@ -15,6 +15,7 @@
 import { fnv1a32 } from "../portable/hash.ts";
 import { project, titleOf, type FoldState, type Lifecycle } from "./fold.ts";
 import { resolveObjectDef, STANDARD_OBJECTS, ASSOCIATION_OBJECT, CUSTOM_FIELD_API_NAME, isMultiValueType, type FieldDef, type FieldId, type FieldType, type FieldValue, type ResolvedObjectDef } from "./registry.ts";
+import { classifyTitle, DEPARTMENT, DEPARTMENT_OPTIONS } from "../kernel/titles.ts";
 import type { FilterOp } from "../kernel/reportLanguage.ts";
 
 export const LIST_LIMIT_MAX = 200;
@@ -657,7 +658,7 @@ export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<s
  * Columns the record service derives, listed beside the registry's fields:
  * for accounts, ICP fit 0-100, revenue in USD, segments, the saved ICPs the
  * account passes, and whether it is a customer (1.75.0, isCustomerOf); for contacts, their account's fit and ICPs, read at query
- * time (service 1.15.0). They are not registry fields, and nothing writes them
+ * time (service 1.15.0), and the department their title names (1.80.0). They are not registry fields, and nothing writes them
  * through the ledger. The ICP options are the workspace's, filled in where the
  * definition is described.
  */
@@ -672,6 +673,7 @@ const REGISTER_DERIVED: Readonly<Record<RegisterObject, readonly FieldDef[]>> = 
   contact: [
     { fieldId: "accountFit" as FieldId, apiName: "accountFit", label: "Account fit", type: "number" },
     { fieldId: "accountIcpIds" as FieldId, apiName: "accountIcpIds", label: "Account ICPs", type: "multipicklist", options: [] },
+    { fieldId: "department" as FieldId, apiName: "department", label: "Department", type: "picklist", options: DEPARTMENT_OPTIONS.map((o) => ({ ...o, active: true })) },
   ],
 };
 export const REGISTER_DERIVED_FIELDS: Readonly<Record<RegisterObject, readonly string[]>> = {
@@ -717,9 +719,16 @@ export const listViewDef = (object: string, def: ResolvedObjectDef): ResolvedObj
 export type RegisterListRow = ListRow & { stream: string | null; accountId?: string; viaAccountId?: string };
 export type RegisterListResponse = Omit<ListResponse, "rows"> & { rows: RegisterListRow[] };
 
-/** The register column a list column reads. The register keeps no creation time: `createdAt` reads as last modified. Custom fields read `custom` (registerCustomKey). */
+/** A person's department is read from their title: `registerListRow` here, classifyTitleSql in the record service. */
+export const isDepartment = (object: RegisterObject, col: Pick<ListColumn, "fieldId">): boolean => object === "contact" && col.fieldId === "department";
+
+/** A title's department as a list value. */
+export const departmentValue = (title: unknown): string | null => typeof title === "string" ? classifyTitle(DEPARTMENT, title)?.toLowerCase() ?? null : null;
+
+/** The register column a list column reads. The register keeps no creation time: `createdAt` reads as last modified. Custom fields read `custom` (registerCustomKey), and a department its title. */
 export function registerColumn(object: RegisterObject, col: ListColumn): string {
   if (registerCustomKey(col)) return "custom";
+  if (isDepartment(object, col)) return "title";
   switch (col.column) {
     case "id": return "id";
     case "title": return object === "account" ? "name" : "fullName";
@@ -765,7 +774,7 @@ export function registerListRow(object: RegisterObject, def: ResolvedObjectDef, 
     const col: ListColumn = { field: f.apiName, kind: "text", column: fieldColumn(f.fieldId), fieldId: f.fieldId };
     // A formula or rollup is computed by the list query into a column of its own (services/record-service/src/computed.ts).
     const key = f.type === "formula" ? null : registerCustomKey(col);
-    values[f.fieldId] = registerCell(f.type === "formula" ? r[col.column] : key ? custom[key] : r[registerColumn(object, col)], f);
+    values[f.fieldId] = isDepartment(object, col) ? departmentValue(r.title) : registerCell(f.type === "formula" ? r[col.column] : key ? custom[key] : r[registerColumn(object, col)], f);
   }
   const stream = typeof r.stream === "string" && r.stream ? r.stream : null;
   return {

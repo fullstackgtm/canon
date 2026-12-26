@@ -12,7 +12,7 @@
 //   build's columns with another build's table.
 import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import {
-  cellOf, compileListRequest, compileSearch, compileWonDeals, encodeCursor, fieldColumn, filterGroups, isRegisterObject, listColumns, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
+  cellOf, compileListRequest, compileSearch, compileWonDeals, encodeCursor, fieldColumn, filterGroups, isDepartment, isRegisterObject, listColumns, ListRequestError, rankSearchHits, registerColumn, registerCustomKey, registerListDef,
   registerListRow, SEARCH_DETAIL, CLOSED_DEAL_STAGES, type CompiledCompany, type CompiledFilter, type CompiledList, type CompiledScope, type ListColumn, type ListRequest, type ListResponse, type ListRow,
   type RegisterListResponse, type RegisterObject, type Scalar, type SearchHit, type SearchRequest, type SearchResponse, type WonDeals,
 } from "./core/objects/listSpec.ts";
@@ -21,6 +21,7 @@ import { ASSOCIATION_OBJECT, resolveObjectDef, STANDARD_OBJECTS, type ResolvedOb
 import { computedColumns } from "./computed.ts";
 import { ACTIVITY_TYPES, activityReportDef } from "./core/objects/reportSpec.ts";
 import { ACTIVITY_OBJECT } from "./core/kernel/reportLanguage.ts";
+import { classifyTitleSql, DEPARTMENT } from "./core/kernel/titles.ts";
 import { all, lit } from "./db.ts";
 import { HttpError } from "./errors.ts";
 import { ident, selectList, viewName, type Column } from "./projection.ts";
@@ -353,6 +354,7 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
     const key = registerCustomKey(col);
     if (key) return customSql(key, col);
     const c = ident(registerColumn(object, col));
+    if (isDepartment(object, col)) return classifyTitleSql(DEPARTMENT, `lower(${c})`);
     if (col.kind === "text") return `nullif(${c}, '')`;
     if (col.kind === "date") return `TRY_CAST(${c} AS DATE)`;
     if (col.kind === "multi") return `(CASE WHEN len(${c}) = 0 THEN NULL ELSE ${c} END)`;

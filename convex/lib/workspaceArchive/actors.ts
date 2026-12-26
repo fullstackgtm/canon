@@ -462,6 +462,7 @@ export const QUIET: Readonly<Record<string, string>> = {
   "internal.orgKeys.backfill": "gives a workspace made before sign-in keys its own key",
   "internal.operatorDashboards.refreshEdits": "Canon's operator dashboard",
   "internal.marketSize.warm": "market sizes shared by every workspace",
+  "internal.fitReconciler.sweep": "compiles this workspace's own ICPs again and rescores when they come out different; nothing leaves Canon",
   "internal.integrations.endStaleSyncs": "ends sync runs that outlived their action",
   "internal.operatorIntakeActions.reconcileAndRecover": "Canon's operator bug intake",
   "internal.operatorTools.purgeExpiredStates": "Canon's operator sign-in states",

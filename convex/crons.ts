@@ -14,6 +14,8 @@ crons.interval("recover stalled event turns", { minutes: 5 }, internal.agentTurn
 // Workspaces made before orgKeys existed get theirs on the first run, at deploy. It stays: a self-hosted install may skip
 // any number of releases, so no release can count on an earlier one having run it.
 crons.interval("give each workspace its key", { hours: 24 }, internal.orgKeys.backfill, {});
+// ICP gates as this release reads them, sent again where that differs. It stays, for the reason above.
+crons.interval("compile ICP gates again", { hours: 24 }, internal.fitReconciler.sweep, {});
 crons.interval("seed default modules", { hours: 1 }, internal.moduleDefaults.sweep, {});
 // Audiences move into a module: copy each workspace's audiences into it wherever it is on (convex/audienceImport.ts).
 crons.interval("copy audiences into their module", { minutes: 15 }, internal.audienceImport.sweep, {});

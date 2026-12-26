@@ -2,13 +2,15 @@
  * Suggested audiences (the Audiences page's "Suggested" list): ready-made
  * contact filters from the workspace's active ICPs. Each ICP offers everyone
  * at its accounts, then one audience per persona title and per department it
- * names. Contacts carry a job title but no level or department field, so a
- * persona reads as "title contains <keyword>". Pure: the query passes in the
+ * names. A department Canon knows filters on the one a person's title names, as
+ * the ICP's buyer is read, so "Operations" has the COO; any other word reads as
+ * "title contains <keyword>". Pure: the query passes in the
  * ICPs and the saved audiences' filters, and gets back what is not saved yet.
  */
 import type { ViewFilter } from "../../../modules/kernel/reportValidators.ts";
 import type { IcpSpec } from "../../../modules/kernel/icpSpec.ts";
 import { canonDepartments } from "../../../modules/kernel/icpVocabulary.ts";
+import { DEPARTMENT_OPTIONS } from "../../../modules/kernel/titles.ts";
 
 export const SUGGESTIONS_MAX = 12;
 export const PER_ICP_MAX = 5;
@@ -21,7 +23,7 @@ export type AudienceSuggestion = { id: string; icpId: string; name: string; why:
 export function filterKey(filter: readonly ViewFilter[]): string {
   // Text matches compare case-insensitively, so "VP" and "vp" are the same filter.
   const value = (f: ViewFilter) => (f.op === "contains" || f.op === "startsWith") && typeof f.value === "string" ? f.value.toLowerCase() : f.value ?? null;
-  return JSON.stringify(filter.map((f) => JSON.stringify([f.field, f.op, value(f)])).sort());
+  return JSON.stringify(filter.map((f) => JSON.stringify([f.field, f.op, value(f), f.anyGroup ?? null, f.orGroup ?? null])).sort());
 }
 
 /** An ICP's name without the provenance suffix it was saved with ("acme.com (signup research)" is "acme.com"). */
@@ -40,15 +42,23 @@ export function suggestAudiences(icps: readonly SuggestableIcp[], saved: Readonl
       { name: `Everyone at ${label}`, why: `Every person at an account in the ${label} ICP.`, filter: [inIcp] },
     ];
     const seen = new Set<string>();
-    const keyword = (raw: string, why: string) => {
+    const keyword = (raw: string, why: string, typed: boolean) => {
       const word = raw.trim();
       const lower = word.toLowerCase();
       if (!lower || seen.has(lower)) return;
       seen.add(lower);
+      const department = DEPARTMENT_OPTIONS.find((d) => d.value === lower);
+      if (department) {
+        const inIt: ViewFilter = { field: "department", op: "eq", value: lower };
+        // Typed as a title it is a topic too, as the ICP's buyer reads it: "operations" also takes a VP of Revenue Operations.
+        const filter: ViewFilter[] = typed ? [{ ...inIt, anyGroup: 1 }, { field: "title", op: "contains", value: lower, anyGroup: 1 }] : [inIt];
+        candidates.push({ name: `${department.label} at ${label}`, why: `People at ${label} accounts who work in ${department.label}, going by their title.`, filter: [inIcp, ...filter] });
+        return;
+      }
       candidates.push({ name: `${capital(word)} at ${label}`, why, filter: [inIcp, { field: "title", op: "contains", value: lower }] });
     };
-    for (const title of icp.spec.persona.titles) keyword(title, `People at ${label} accounts whose title mentions "${title.trim()}", a title the ICP's persona names.`);
-    for (const dept of canonDepartments(icp.spec.persona.departments)) keyword(dept, `People at ${label} accounts whose title mentions ${dept}, a department the ICP's persona buys in.`);
+    for (const title of icp.spec.persona.titles) keyword(title, `People at ${label} accounts whose title mentions "${title.trim()}", a title the ICP's persona names.`, true);
+    for (const dept of canonDepartments(icp.spec.persona.departments)) keyword(dept, `People at ${label} accounts whose title mentions ${dept}, a department the ICP's persona buys in.`, false);
     for (const c of candidates.slice(0, PER_ICP_MAX)) {
       const key = filterKey(c.filter);
       if (taken.has(key)) continue;

@@ -29,6 +29,7 @@ test("the ICP becomes a QuickEnrich query with its exact lookup values", () => {
   assert.deepEqual(icpTitles({ ...icp, persona: { jobLevels: ["vp"], titleKeywords: ["Compensation", "VP Finance"] } }), ["VP Finance", "VP Compensation", "Vice President Compensation"]);
   assert.deepEqual(icpTitles({ ...icp, persona: { jobLevels: ["cxo"], titleKeywords: ["CISO", "CHRO", "CLO"] } }), ["CISO", "CHRO", "CLO"]);
   assert.deepEqual(icpTitles({ ...icp, persona: { jobLevels: ["cxo"], titleKeywords: ["operations"] } }).slice(0, 2), ["Chief Operating Officer", "Chief Operations Officer"]);
+  assert.deepEqual(icpTitles({ ...icp, persona: { jobLevels: ["cxo"], departments: ["Legal"] } }), ["General Counsel", "Chief Legal Officer"]);
 });
 
 test("QuickEnrich rows become people; placeholders and rows without a domain are dropped", () => {
