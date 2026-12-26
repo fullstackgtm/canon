@@ -3,7 +3,7 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "title": "Sequences",
   "description": "Plan a few follow-ups for the people you choose. You send each one, and they stop by themselves when someone answers.",
   "author": {

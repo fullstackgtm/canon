@@ -1,1 +1,7 @@
-{"stage": "prospect"}
+{
+  "stage": "prospect",
+  "news": {
+    "0.5.0": "Share an audience with your team. Until now it was everyone or nobody.",
+    "0.5.1": "The sharing dialogs say whose team can see an audience."
+  }
+}

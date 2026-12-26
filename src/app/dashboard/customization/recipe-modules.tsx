@@ -36,6 +36,22 @@ export function moduleStatus(m: Pick<Installed, "moduleId" | "source"> & { avail
   const fromCanon = m.source.startsWith("canon:");
   return { fromCanon, update: m.availableUpdate ?? (fromCanon && ex?.installed && !ex.installed.current ? { version: ex.version, source: ex.source } : null) };
 }
+/** What a module reads, by the name its manifest gives it. */
+const READS: Record<string, string> = { deals: "Deals", users: "Members", teams: "Teams", companies: "Companies", people: "People", activities: "Activities", observations: "Email, LinkedIn and room touches", audiences: "Audiences", offerings: "Offerings", calls: "Calls and meetings", proposals: "Its own proposals", runs: "Run history", research: "Hosted research fields", records: "Records it reports on", me: "Your own world", "facts.deals": "Deal facts, with their sources and evidence", "facts.companies": "Company facts, with their sources and evidence", "facts.people": "People facts, with their sources and evidence" };
+/** The single fields a name alone doesn't explain, inside a sentence. */
+const READ_FIELDS: Record<string, string> = { "people.suppression": "who asked not to be contacted", "senders.status": "whether each person’s mailbox is linked" };
+/** What an update newly reads (kernel/upgrade.ts newReads) in plain words, one line for each thing read. */
+export function newReadLines(newReads: readonly string[], needs: Preview["needs"]): string[] {
+  const fields = new Map<string, string[]>(), rest: string[] = [];
+  for (const read of newReads) {
+    const at = read.lastIndexOf("."), object = read.slice(0, at), need = needs?.find((n) => read === `needs ${n.name}`);
+    if (READ_FIELDS[read]) rest.push(READ_FIELDS[read]);
+    else if (need) rest.push(`${need.label.toLowerCase()}, from other modules`);
+    else if (READS[object]) fields.set(object, [...(fields.get(object) ?? []), read.slice(at + 1)]);
+    else rest.push(read);
+  }
+  return [...rest, ...[...fields].map(([object, names]) => `${READS[object].toLowerCase()}: ${names.map((n) => n.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()).join(", ")}`)];
+}
 /** What `reads.records` grants: the Canon objects a module reports on, each as the reading person's role shows it. */
 const recordGrants = (names: readonly string[]) =>
   `${names.includes("*") ? "every record type, custom objects too" : names.join(", ")}, with every field and related record each person's role shows them`;
@@ -141,7 +157,7 @@ function ModuleList({ view, onInstall, onBrowse }: InstalledProps & { view: Inst
       {view.modules.map((m) => (
         <ModuleRow key={m.moduleId} m={m} status={moduleStatus(m, catalog?.examples ?? [])} canEdit={view.canEdit} busy={busy} onInstall={onInstall} onToggle={() => toggle(m)}
           grants={grants?.modules.filter((g) => g.moduleId === m.moduleId).map((g) => <GrantsLine key={g.moduleId} moduleId={g.moduleId} operations={g.operations} canManage={grants.canManage} signingReady={grants.signingReady} maxDays={grants.maxDays} />)}
-          onCancelUpgrade={() => void run((client) => client.mutation(api.modules.cancelUpgrade, { moduleId: m.moduleId }), "Upgrade cancelled")}
+          onCancelUpgrade={() => void run((client) => client.mutation(api.modules.cancelUpgrade, { moduleId: m.moduleId }), "Update cancelled")}
           onUninstall={() => void run((client) => client.mutation(api.modules.uninstall, { moduleId: m.moduleId }), `${m.title} uninstalled`)} />
       ))}
     </ul>
@@ -216,7 +232,7 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
           <span className={cn(tag, m.development && "border-warning text-warning")}>{m.development ? "Development install" : m.madeHere ? "Made here" : fromCanon ? "Canon" : "GitHub"}</span>
           <span className="text-xs text-muted-foreground">{navEntries(m)[0]?.section} · {m.pages} {m.pages === 1 ? "page" : "pages"}</span>
           {update && <span className={cn(tag, "border-warning text-warning")}>v{update.version} available</span>}
-          {m.upgrade && !m.upgrade.error && <span className={cn(tag, "border-warning text-warning")}>Upgrading</span>}
+          {m.upgrade && !m.upgrade.error && <span className={cn(tag, "border-warning text-warning")}>Updating</span>}
           {attention && <span className={cn(tag, "border-destructive text-destructive")}>Needs attention</span>}
         </button>
         <span className="flex shrink-0 items-center gap-2">
@@ -247,14 +263,14 @@ function ModuleRow({ m, status: { fromCanon, update }, canEdit, busy, grants, on
           {m.upgrade && (
             <p className={cn("text-xs", m.upgrade.error ? "text-destructive" : "text-muted-foreground")} role="status">
               {upgradeLine(m.version, m.upgrade)}
-              {canEdit && m.upgrade.phase !== "cutover" && <button type="button" className="ml-2 underline" disabled={busy} onClick={onCancelUpgrade}>Cancel upgrade</button>}
+              {canEdit && m.upgrade.phase !== "cutover" && <button type="button" className="ml-2 underline" disabled={busy} onClick={onCancelUpgrade}>Cancel update</button>}
             </p>
           )}
           {canEdit && (
             <div className="flex flex-wrap gap-2 pt-1">
               <button type="button" role="switch" aria-checked={m.enabled} aria-label={`${m.title} on`} className={btn} {...toggle}>{m.enabled ? "Turn off" : "Turn on"}</button>
               {(!m.upgrade || m.upgrade.error) && !m.development && !m.madeHere && (
-                <button type="button" className={btn} disabled={busy} onClick={() => onInstall(update?.source ?? m.source)}><ArrowUpCircle className="h-3.5 w-3.5" />{m.upgrade ? "Upgrade to a fixed version" : "Check for updates"}</button>
+                <button type="button" className={btn} disabled={busy} onClick={() => onInstall(update?.source ?? m.source)}><ArrowUpCircle className="h-3.5 w-3.5" />{m.upgrade ? "Try again" : "Check for updates"}</button>
               )}
               <button type="button" className={btn} disabled={busy || m.enabled} title={m.enabled ? "Turn it off first" : undefined} onClick={onUninstall}><Trash2 className="h-3.5 w-3.5" />Uninstall</button>
             </div>
@@ -445,11 +461,11 @@ type Upgrade = NonNullable<NonNullable<FunctionReturnType<typeof api.modules.ins
 
 /** How far a module's upgrade is, or the doc that stopped it (docs/modules.md, "Upgrades and migrations"). */
 function upgradeLine(serving: string, u: Upgrade): string {
-  if (u.error) return `Upgrade to v${u.version} stopped: ${u.error} v${serving} serves as before.`;
+  if (u.error) return `The update to v${u.version} stopped: ${u.error} v${serving} works as before.`;
   const step = `step ${Math.min(u.step + 1, u.steps)} of ${u.steps}${u.collection ? `, ${u.collection}` : ""}`;
-  if (u.phase === "cutover") return `Upgrading to v${u.version}: putting its migrated data in place (${step}). The module opens again in a moment.`;
-  if (u.phase === "migrate") return `Upgrading to v${u.version}: migrating its data (${u.done} docs, ${step}). v${serving} serves, read only, until it is done.`;
-  return `Upgrading to v${u.version}: rebuilding its data (${u.done} docs, ${step}). v${serving} serves until it is done.`;
+  if (u.phase === "cutover") return `Updating to v${u.version}: putting its migrated data in place (${step}). The module opens again in a moment.`;
+  if (u.phase === "migrate") return `Updating to v${u.version}: migrating its data (${u.done} docs, ${step}). v${serving} serves, read only, until it is done.`;
+  return `Updating to v${u.version}: rebuilding its data (${u.done} docs, ${step}). v${serving} serves until it is done.`;
 }
 
 type Jobs = NonNullable<NonNullable<FunctionReturnType<typeof api.modules.installed>>["modules"][number]["jobs"]>;
@@ -557,9 +573,10 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
       (next) => { setPreview(next); }, (e) => { setError(getErrorMessage(e)); });
     } finally { setBusy(false); }
   }
-  // A draft has nothing to choose, so its sheet opens on what publishing it does.
-  const openDraft = useEffectEvent(() => { if (draft) void onPreview(); });
-  useEffect(() => { openDraft(); }, []);
+  // A draft or one of Canon's own modules leaves nothing to choose, so the sheet opens on what installing it does.
+  const chosen = Boolean(draft) || initial.startsWith("canon:");
+  const openChosen = useEffectEvent(() => { if (chosen) void onPreview(); });
+  useEffect(() => { openChosen(); }, []);
   async function onInstall(p: Preview) {
     if (!session.isActive() || busy || readingFiles || p !== preview) return;
     setBusy(true);
@@ -570,7 +587,7 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
         ? client.action(api.modules.installDevelopment, { manifest: files.manifest ?? "", ...(files.bundle ? { bundle: files.bundle } : {}), manifestHash: p.manifestHash, ...consent })
         : client.action(api.modules.install, { source: p.source, sha: p.pinned.sha, manifestHash: p.manifestHash, ...consent }),
       (out) => {
-        void viewerToast(session).success(!p.upgrade ? `${p.title} installed. Turn it on to add it to the nav.` : out.status === "upgrading" ? `${p.title}: upgrading to v${p.version}. Its data is being rebuilt.` : `${p.title} upgraded to v${p.version}.`);
+        void viewerToast(session).success(!p.upgrade ? `${p.title} installed. Turn it on to add it to the nav.` : out.status === "upgrading" ? `${p.title} is updating to v${p.version}. It keeps working meanwhile.` : `${p.title} updated to v${p.version}.`);
         onClose();
       }, (e) => { void viewerToast(session).error(getErrorMessage(e)); });
     } finally { setBusy(false); }
@@ -585,11 +602,11 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
             ? "A module made in this workspace. Read what it reads, stores and lets agents do before you publish it."
             : development
             ? "module.json and the bundle npx canon-module-kit build wrote. It installs as a development install, not a release; choose new files after each build to upgrade it in place."
-            : canon ? "A module Canon ships. Preview what it adds or changes, then install it."
+            : canon ? (preview?.upgrade ? "What the new version brings, and what it changes." : "A module Canon ships. Read what it adds, then install it.")
             : "A repo, or a directory in one, holding module.json. Pinned to the commit its tag or branch names now."}</SheetDescription>
         </div>
         <div className="flex-1 space-y-6 p-4">
-          {draft ? (busy && !preview && <p className="text-xs text-muted-foreground" role="status">Checking the draft…</p>) : development ? (
+          {chosen ? (busy && !preview && <p className="text-xs text-muted-foreground" role="status">{draft ? "Checking the draft…" : "Checking what it changes…"}</p>) : development ? (
             <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); void onPreview(); }}>
               <label className="block text-xs">module.json <input type="file" accept=".json,application/json" className="mt-1 block text-xs" aria-label="module.json"
                 disabled={busy} onChange={(e) => selectFile("manifest", e.target.files?.[0])} /></label>
@@ -603,7 +620,7 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
               <button type="submit" className={btn} disabled={busy || !source.trim()}>{busy && !preview ? "Reading…" : "Preview"}</button>
             </form>
           )}
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p className="text-xs text-destructive" role="alert">{error}{chosen && <button type="button" className={cn(btn, "ml-2 text-foreground")} disabled={busy} onClick={() => void onPreview()}>Try again</button>}</p>}
           {preview && (
             <div className="space-y-4 text-sm">
               <div>
@@ -611,7 +628,7 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
                 <p className="text-muted-foreground">{preview.description}</p>
                 <p className="break-all font-mono text-[11px] text-muted-foreground">{preview.id} · by {preview.author} · {preview.source} · {preview.pinned.sha.slice(0, 12)}</p>
               </div>
-              {preview.upgrade && <UpgradeSection upgrade={preview.upgrade} drop={drop} setDrop={setDrop} />}
+              {preview.upgrade && <UpgradeSection upgrade={preview.upgrade} news={preview.news} needs={preview.needs} drop={drop} setDrop={setDrop} />}
               <section><h4 className={cn(heading, "mb-1")}>Nav entries</h4>{navEntries(preview).map((n) => <p key={n.href}>{n.section} · {n.label}</p>)}</section>
               <section>
                 <h4 className={cn(heading, "mb-1")}>Its data</h4>
@@ -621,7 +638,7 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
                 <section>
                   <h4 className={cn(heading, "mb-1")}>What it reads of your workspace</h4>
                   <p className="mb-1 text-xs text-muted-foreground">Each person&apos;s use of the module reads only the records they can see. What it computes from them is stored in its data, which its own roles read.</p>
-                  <ul className="space-y-1">{preview.reads.map((r) => <li key={r.object}><span className="font-medium">{({ deals: "Deals", users: "Members", teams: "Teams", companies: "Companies", people: "People", activities: "Activities", observations: "Email, LinkedIn and room touches", audiences: "Audiences", offerings: "Offerings", calls: "Calls and meetings", proposals: "Its own proposals", runs: "Run history", research: "Hosted research fields", records: "Records it reports on", me: "Your own world", "facts.deals": "Deal facts, with their sources and evidence", "facts.companies": "Company facts, with their sources and evidence", "facts.people": "People facts, with their sources and evidence" } as Record<string, string>)[r.object] ?? r.object}</span>: <span className="text-muted-foreground">{r.object === "records" ? recordGrants(r.fields) : r.object === "me" ? "your LinkedIn profile and posts, and metadata about people you interact with in opted-in intake and visible calls" : r.fields.join(", ")}</span></li>)}</ul>
+                  <ul className="space-y-1">{preview.reads.map((r) => <li key={r.object}><span className="font-medium">{READS[r.object] ?? r.object}</span>: <span className="text-muted-foreground">{r.object === "records" ? recordGrants(r.fields) : r.object === "me" ? "your LinkedIn profile and posts, and metadata about people you interact with in opted-in intake and visible calls" : r.fields.join(", ")}</span></li>)}</ul>
                   {/* What was said (shared gap P11) is the most sensitive grant a module takes: its own line. */}
                   {preview.reads.some((r) => r.object === "activities" && r.fields.some((f) => f === "text" || f === "transcript" || f === "insights")) && (
                     <p className="mt-2 border-l-2 border-provenance px-2 text-xs">It reads what was said: notes, and the transcripts of recorded calls and meetings on the deals each person can see.</p>
@@ -708,7 +725,7 @@ export function InstallModuleSheet({ initial, development = false, draft, onClos
           <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-background p-3 text-xs">
             <span className="text-muted-foreground">{installNote(preview, drop)}</span>
             <button type="button" className={primary} disabled={busy || (draft && !draft.publishes) || !(preview.upgrade ? upgradable(preview, drop) : preview.canInstall && preview.installed === null)} onClick={() => void onInstall(preview)}>
-              {preview.upgrade ? `Upgrade to v${preview.version}` : draft ? "Publish" : "Install"}
+              {preview.upgrade ? `Update to v${preview.version}` : draft ? "Publish" : "Install"}
             </button>
           </div>
         )}
@@ -733,20 +750,26 @@ function installNote(p: Preview, drop: readonly string[]): string {
   if (u.sameCommit) return `Already installed at this commit (v${u.from}).`;
   if (u.older) return `v${p.version} is older than the installed v${u.from}.`;
   if (u.problems.length) return "This version can't upgrade the installed one in place.";
-  if (!upgradable(p, drop)) return "Tick each collection it removes to confirm.";
-  return u.kept ? `Installs v${p.version} at ${p.pinned.sha.slice(0, 12)} over the data v${u.from} kept when it was uninstalled.` : `Upgrades v${u.from} to v${p.version} at ${p.pinned.sha.slice(0, 12)}. Its data stays.`;
+  if (!upgradable(p, drop)) return "Tick what it removes to confirm.";
+  return u.kept ? `Installs v${p.version} at ${p.pinned.sha.slice(0, 12)} over the data v${u.from} kept when it was uninstalled.` : p.pinned.kind === "canon" && !u.dropped.length ? "What you have in it stays." : `Updates v${u.from} to v${p.version} at ${p.pinned.sha.slice(0, 12)}. Its data stays.`;
 }
 
 /** What upgrading does: what it newly reads (approved by upgrading), the data it rebuilds, and what it removes. */
-function UpgradeSection({ upgrade: u, drop, setDrop }: { upgrade: NonNullable<Preview["upgrade"]>; drop: string[]; setDrop: (d: string[]) => void }) {
+function UpgradeSection({ upgrade: u, news, needs, drop, setDrop }: { upgrade: NonNullable<Preview["upgrade"]>; news: string[]; needs: Preview["needs"]; drop: string[]; setDrop: (d: string[]) => void }) {
   const rebuilt = [...new Set([...u.reindexed, ...u.rechecked])].filter((c) => !u.migrated.includes(c));
   return (
     <section className="space-y-2 border border-border p-3">
-      <h4 className={heading}>{u.kept ? `Upgrade the data v${u.from} kept` : `Upgrade from v${u.from}`}</h4>
+      <h4 className={heading}>{u.kept ? `Upgrade the data v${u.from} kept` : `What changes from v${u.from}`}</h4>
       {u.problems.length > 0 && <ul className="list-disc pl-4 text-xs text-destructive">{u.problems.map((x) => <li key={x}>{x}</li>)}</ul>}
-      {u.newReads.length > 0 && <p className="text-xs"><span className="font-medium">It reads more of your workspace:</span> {u.newReads.join(", ")}. Upgrading approves it.</p>}
+      {news.length > 0 && <ul className="list-disc space-y-1 pl-4">{news.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {u.newReads.length > 0 && (
+        <div className="text-xs">
+          <p><span className="font-medium">It reads more of your workspace.</span> Updating approves it:</p>
+          <ul className="list-disc pl-4">{newReadLines(u.newReads, needs).map((x) => <li key={x}>{x}</li>)}</ul>
+        </div>
+      )}
       {rebuilt.length > 0 && (
-        <p className="text-xs text-muted-foreground">It rebuilds {rebuilt.join(", ")}: every doc is checked against the new version and indexed for it, in the background. v{u.from} serves until that is done.</p>
+        <p className="text-xs text-muted-foreground">It checks everything in {rebuilt.join(", ")} for the new version, in the background. v{u.from} keeps working until that is done, and stays if anything doesn&apos;t fit.</p>
       )}
       {u.migrated.length > 0 && (
         <p className="text-xs text-muted-foreground">It migrates {u.migrated.join(", ")}: the module&apos;s own migration rewrites each doc, checked against the new version, in the background. v{u.from} serves until that is done, and its data is read only meanwhile. A doc that fails stops the upgrade, named, and v{u.from} keeps serving.</p>

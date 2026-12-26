@@ -3521,7 +3521,7 @@ contact scopes. Canon independently validates the exact scope shape. Map filters
 remain available through the platform operation. Definition dialogs, list
 integrations, default installation and the built-in page cutover belong to later units.
 
-**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.1, beta) plans a few follow-ups for the people a
+**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.2, beta) plans a few follow-ups for the people a
 rep chooses. The rep reads and sends each one: launch never sends a message, and there is no automatic sending.
 
 What a buyer does stops their follow-ups, soon after Canon sees it and whichever member's mailbox saw it:
@@ -3540,7 +3540,9 @@ follow-ups to them. Home then stops asking about that person too.
 
 An admin or manager can find **Sequences** under **Prospect and engage** in **Customization** → **Browse**.
 Choose **Install**, then **Turn on** in **Your workspace**. For an installed Canon copy, choose **Update**
-in **Your workspace** and review the upgrade. Reps can then open **Sequences** under **Work**.
+on Home, on the module's pages or in **Your workspace**, and review what changes. Follow-ups that were already
+running keep their steps, tasks and texts. They stop for a buyer who answers from then on, and for whoever answered
+while the old version ran. Reps can then open **Sequences** under **Work**.
 
 1. On the **Sequences** tab, choose **New follow-up**. Name it, pick the people, and write the first email. Canon adds
    two short emails in the same thread, 3 and then 5 schedule days later. Someone Canon leaves out is named with the reason.
@@ -3630,7 +3632,7 @@ names and titles.
 
 **Forecast 1.7.1** confirms whether a submission saved a deal snapshot. To update a manual install from
 Canon, open **Customization** and select **Your workspace**. Choose **Update** beside Forecast, review
-the changes and select **Upgrade to v1.7.1**. From 1.6.0, this approves the `deals.currency` read added in
+the changes and select **Update to v1.7.1**. From 1.6.0, this approves the `deals.currency` read added in
 1.7.0. From 1.7.0, the upgrade needs no new permissions.
 
 Forecast adds only visible amounts in the workspace currency and shows the number excluded, broken
@@ -3825,9 +3827,9 @@ a branch can be installed at each push; an older version is refused.
   key) fills the new slots and checks every doc against the new schema. The
   installed version serves meanwhile. Unless the upgrade adds an owner, every
   write also fills the new slots and must fit the new schema. The new version
-  serves once the backfill is done. A doc that doesn't fit stops it with the
-  reason; an admin cancels it on the Customization page and the installed version
-  keeps serving.
+  serves once the backfill is done. A doc that doesn't fit stops it with the doc's
+  name and the reason, which only an admin reads, and the installed version keeps serving. An admin changes
+  the doc and tries again, or cancels the update on the Customization page.
 - A version that leaves out a collection with docs needs the admin to confirm
   that its docs go (`drop` on install); the backfill deletes them.
 - Canon fields the new version reads that the installed one didn't need
@@ -3843,10 +3845,22 @@ instead of on a schedule. `key` gives one value or `"*"` per part of the job's k
 every part `"*"` when left out. A first install dirties nothing. Win-loss
 (`modules/examples/win-loss/`) publishes the reviews approved before 0.3.0 this way (`publishAll`).
 
-The Customization page shows an **Upgrade** button on each installed module, which
-opens the install screen on its source; the preview says what the upgrade does
-and the button reads "Upgrade to vX". While a backfill runs the module's row
-shows its progress, and `canon_module list` returns it as `upgrade`.
+When Canon ships a newer version of a module it installed, whoever may install modules reads so on Home and on the
+module's pages, with an **Update** button (`src/components/shell/module-updates.tsx`; `shell.modules` returns it as
+`update`). Hiding a notice lasts until the next version. While an update runs or once it has stopped, the same place
+says so. Everyone else sees nothing. The Customization page has the same button on the module's row.
+
+Both open the install screen; the preview says what the update does and the button reads "Update to vX". While a
+backfill runs the module's row shows its progress, and `canon_module list` returns it as `upgrade`.
+
+A shipped module says what a version brings in its `browse.json`, one plain sentence per version, for the people who
+use it: `"news": { "0.8.0": "Follow-ups stop by themselves when a buyer answers." }`. The screens show the sentences
+of every version since the installed one. Once a module has any, `npm run module:examples` fails until its current
+version has one too. `browse.json` isn't part of the package, so changing a sentence isn't a new version.
+
+An installed module whose new version is its first to read `buyers.events` is told who answered before the update, back
+to when it was installed and at most 90 days (`convex/buyerEvents.ts` `catchUp`). Emails members sent, meetings and
+deals from before are left out.
 
 ## Upgrades and migrations
 

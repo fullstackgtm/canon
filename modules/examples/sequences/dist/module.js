@@ -416,6 +416,7 @@ I'll leave it here. If this is worth a look later, just reply and I'll pick it u
       let stepIndex = Number(e.data.stepIndex ?? 0);
       let lastDay = e.data.lastDay ?? null;
       const startDay = e.data.startDay ?? firstDay(ctx.now, s);
+      const startedAt = Number(e.data.startedAt ?? (e.data.startDay ? Math.max(e.createdAt, Date.parse(startDay) - DAY_MS) : ctx.now));
       const task = tasks.find((t) => t.data.contact === contact && Number(t.data.stepIndex) === stepIndex);
       if (task?.data.state === "open") {
         const today = localDate(ctx.now, s.timeZone);
@@ -426,7 +427,7 @@ I'll leave it here. If this is worth a look later, just reply and I'll pick it u
         stepIndex += 1;
         lastDay = localDate(Number(task.data.doneAt ?? ctx.now), s.timeZone);
         if (stepIndex >= steps.length) {
-          out.push({ op: "patch", collection: "enrollments", key: e.key, data: { stepIndex, lastDay }, expect });
+          out.push({ op: "patch", collection: "enrollments", key: e.key, data: { stepIndex, startedAt, lastDay }, expect });
           out.push({ op: "transition", machine: "enrollment", name: "complete", key: e.key });
           continue;
         }
@@ -440,7 +441,7 @@ I'll leave it here. If this is worth a look later, just reply and I'll pick it u
         collection: "enrollments",
         key: e.key,
         expect,
-        data: { stepIndex, startDay, startedAt: Number(e.data.startedAt ?? ctx.now), ...lastDay ? { lastDay } : {}, ...due ? {} : { nextAt: next.nextAt } },
+        data: { stepIndex, startDay, startedAt, ...lastDay ? { lastDay } : {}, ...due ? {} : { nextAt: next.nextAt } },
         ...due ? { unset: ["nextAt"] } : {}
       });
       if (due && MANUAL_STEPS.includes(step.kind)) {

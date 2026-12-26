@@ -736,7 +736,8 @@ const pendingLinkFill = async (db: Db, orgId: Org, moduleId: string, name: strin
   return db.query("moduleCursors").withIndex("by_orgId_moduleId_watch_shard", (q) => q.eq("orgId", orgId).eq("moduleId", moduleId).gte("watch", prefix).lt("watch", `${prefix}\uffff`)).first();
 };
 
-async function ensureConnectorCursors(ctx: MutationCtx, orgId: Org, moduleId: string, m: ModuleManifest) {
+/** Start each connector feed's cursor where the feed is now: whatever is written after this is read. */
+export async function ensureConnectorCursors(ctx: MutationCtx, orgId: Org, moduleId: string, m: ModuleManifest) {
   for (const [name, f] of Object.entries(m.feeds ?? {})) {
     if (await feedCursor(ctx.db, orgId, moduleId, FEED(name))) continue;
     const now = Date.now();

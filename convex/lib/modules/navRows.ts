@@ -14,12 +14,13 @@ export const navOf = (m: Pick<ModuleManifest, "id" | "nav">) => (m.nav ? {
 /** The places in the nav where the module shows Canon's own page, each with the id workspace.nav hides it by. */
 export const linksOf = (m: Pick<ModuleManifest, "links">) => (m.links ?? []).map((slot) => ({ id: slot as string, ...(NAV_SLOTS[slot] as { section: string; label: string; icon: NavIcon; href: string; badge?: "dueTasks" }) }));
 /** A pending upgrade as the Recipes row and canon_module show it: how far it is, or the doc that stopped it. */
-export const upgradeOf = (pkg: Doc<"modulePackages">) => {
+/** `who` reads it. What stopped one can name a doc, which only an admin may always read. */
+export const upgradeOf = (pkg: Doc<"modulePackages">, who: { role: string }) => {
   const p = pkg.pending;
   if (!p) return null;
   const cutover = p.phase === "cutover";
   return {
-    version: p.version, done: p.done, step: p.step, steps: cutover ? (p.staged ?? []).length : p.work.length, error: p.error ?? null,
+    version: p.version, done: p.done, step: p.step, steps: cutover ? (p.staged ?? []).length : p.work.length, error: !p.error ? null : who.role === "admin" ? p.error : "Something in it doesn't fit the new version. Ask an admin, who sees what to change.",
     phase: cutover ? ("cutover" as const) : migrates(p.work) ? ("migrate" as const) : ("rebuild" as const),
     collection: (cutover ? p.staged?.[p.step] : p.work[p.step]?.collection) ?? null,
   };

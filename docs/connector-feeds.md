@@ -115,6 +115,8 @@ mailbox or LinkedIn saw it, and names no module. There is nothing to connect.
   Canon heard, so a reader can leave out what came before its own work began.
 - Canon writes nothing while no installed module reads the feed, and nothing
   about events more than 90 days old. An import of an old mailbox stops nothing.
+  When an update makes an installed module start reading it, Canon adds the
+  answers that arrived since that module was installed.
 - Planned meetings are activities, which a module watches (`docs/modules.md`,
   "Jobs, watches and schedules").
 

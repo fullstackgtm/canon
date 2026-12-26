@@ -24,7 +24,7 @@ import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { sha256Hex } from "./lib/webCrypto";
 import { statusFromUnipile } from "./lib/linkedin/unipile";
-import { tellBuyerEvents } from "./lib/buyerEvents";
+import { receivedEvent, tellBuyerEvents } from "./lib/buyerEvents";
 import { appendObservations } from "./observations";
 import { markOnboardingStep } from "./onboarding";
 import { dayOrder } from "./lib/region";
@@ -499,8 +499,8 @@ export const logReceived = internalMutation({
     const writer = writerOf(args);
     if (writer?.class === "unsubscribe" && writer.address) await holdAddress(ctx, { orgId: args.orgId, address: writer.address, messageId: args.messageId });
     if ((args.reply ?? "reply") === "reply" && !args.accepted && (!args.colleague || writer)) await tellReply(ctx, args);
-    const did = args.reply === "auto_reply" ? { kind: "auto_reply" as const, ...(args.returnOn ? { returnOn: args.returnOn } : {}) }
-      : args.reply === "bounce" ? (args.hardBounce && !(await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced)) ? { kind: "bounce" as const } : null) : { kind: args.class === "unsubscribe" ? "unsubscribe" as const : "reply" as const };
+    const said = receivedEvent(args);
+    const did = said?.kind === "bounce" && await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced) ? null : said;
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     if (known) return false;

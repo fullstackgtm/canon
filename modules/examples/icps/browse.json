@@ -1,1 +1,6 @@
-{"stage": "plan"}
+{
+  "stage": "plan",
+  "news": {
+    "0.9.0": "Say which of your offerings each ideal customer profile is for, and see everything you sell on the same page."
+  }
+}
