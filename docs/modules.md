@@ -1200,8 +1200,12 @@ reclamation. This change does not add an orphan cleanup sweep.
   rep, customer or unknown and the times the recording kept (Granola's, since G0), and `timed` when every line has its
   times. `insights` adds Canon's insights on the call, each `{ type, text, evidence }`. A plan reads one transcript at
   most, and a transcript past 5,000 lines or 600,000 characters refuses. A call reads when the caller's role sees call
-  records by its owner (their own, their team's, or all), or when it is filed on a deal they see: the rule every call
-  surface asks (`callVisible`). A system call reads every one. The install screen gives `transcript` and `insights`
+  records by its owner (their own, their team's, or all), or when it is filed on a deal they see. One on a
+  meeting also needs that meeting's words: someone whose role hides a person, company, deal or other record the meeting is
+  linked to reads neither its title nor its transcript. That is the rule every call surface asks (`callReader`). A read
+  plan asks its action who the meetings are with, as a write does for its refs, and a page asks for a transcript that way.
+  A `calls.*` read bound to a page has no action, so for a role with something hidden it leaves out every call on a
+  meeting. A system call reads every one. The install screen gives `transcript` and `insights`
   a line of their own: "It reads call transcripts".
 - **Audiences** grant `name`, `size` (its people when the Audiences page last counted them), `shared` and `createdBy`. An audience can hold 25,000 people, more than one
   read returns, so a module reads it in two steps. A call reads `audiences.snapshot`: Canon lists the audience's
@@ -2784,7 +2788,8 @@ recording when the provider sends it, as Granola does) and time, so a module poi
 call. Canon reads the call itself, as the person looking (`convex/lib/modules/transcripts.ts`), and draws it; no module
 doc, view or call holds its text, so a module needs no grant to show one. A call the person can't read, or in
 another workspace, shows `empty`. Which calls a person reads is the rule of the `calls.*` reads (see "Server code"):
-by the call's owner as their role sees call records, or by the deal it is filed on. A transcript longer than 5,000
+by the call's owner as their role sees call records, or by the deal it is filed on, and for a call on a meeting, only
+someone who may read the meeting's own words. A transcript longer than 5,000
 lines says so instead.
 
 ```json

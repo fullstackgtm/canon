@@ -69,7 +69,7 @@ test("a call's words go to no teammate's agent, and only someone who may read a 
   const ctx = { db, scheduler: { runAfter: async () => undefined } };
   const reads = async () => [
     (await forMeeting!.handler(ctx, { meetingId: "m" })).some((c: { id: string }) => c.id === "theirs"),
-    (await saying!.handler({ db: search }, { orgId: "org", userId: me, q: "payroll" })).length > 0,
+    (await saying!.handler({ db: search }, { orgId: "org", userId: me, q: "payroll", admitted: [] })).value.length > 0,
     await mods["callIntelligence.ts"]!.getCall!.handler(ctx, { callId: "theirs" }) !== null,
   ];
 
@@ -81,7 +81,7 @@ test("a call's words go to no teammate's agent, and only someone who may read a 
   agent = null;
   assert.deepEqual(await reads(), [true, true, true], "a teammate who may read the call reads it on the screen");
   /** Whether getting ready for a meeting says this one has a transcript, and whether the questions their AI plan suggests read it. */
-  const ready = async () => Promise.all([false, true].map(async (forPlan) => (await mods["callImports.ts"]!.wordsOn!.handler(ctx, { meetingIds: ["m"], forPlan })).length));
+  const ready = async () => Promise.all([false, true].map(async (forPlan) => (await mods["callImports.ts"]!.wordsOn!.handler(ctx, { meetingIds: ["m"], forPlan, admitted: [] })).value.length));
   assert.deepEqual(await ready(), [1, 0]);
   me = "owner";
   assert.deepEqual(await ready(), [1, 1]);
@@ -91,7 +91,7 @@ test("a call's words go to no teammate's agent, and only someone who may read a 
   assert.deepEqual((await reads()).slice(0, 2), [false, false], "a role that hides what was said in a meeting");
   hidden = ["title"];
   const { before } = mods["callImports.ts"]!;
-  assert.equal((await before!.handler(ctx, { orgId: "org", userId: me, keys: [], meetingId: "m" })).meeting.title, null, "nor is a hidden title shown before a call is brought in to the meeting");
+  assert.equal((await before!.handler(ctx, { orgId: "org", userId: me, keys: [], meetingId: "m", admitted: [] })).value.meeting.title, null, "nor is a hidden title shown before a call is brought in to the meeting");
   hidden = [];
   const insights = async (runId: string) => (await mods["tamSuggestions.ts"]!.context!.handler(ctx, { runId })).callInsights.length;
   assert.deepEqual([await insights("byOwner"), await insights("byMate")], [1, 0]);

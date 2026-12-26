@@ -8,12 +8,13 @@ import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { currentMemberInOrg, getCurrentUser, memberInOrg } from "./lib";
-import { accessFor, dealVisible } from "./permissions";
+import { accessFor, dealVisible, type PendingSight } from "./permissions";
 import { dealOfStream, mayEdit } from "./dealCommittee";
 import { edgeStore } from "./associations";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX } from "./lib/objects/associations";
 import { saveDealEdit } from "./deals";
-import { isRestricted, may, refuseLockedWrite, seesDealCompany } from "./lib/access";
+import { isRestricted, may, refuseLockedWrite, seesDealCompany, type Access } from "./lib/access";
+import { callReader, suggestsTo, type Reader } from "./lib/modules/transcripts";
 import { can } from "./lib/capabilities";
 import type { GapSource } from "./lib/deals/gaps";
 import { readableOnPlanOf } from "./lib/calls/broughtIn";
@@ -81,7 +82,7 @@ export const gapDealsOf = internalQuery({
 });
 
 /** The owner's conversations and the workspace's meetings they were on (or that are on the deal), with the other side's people. */
-export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organizations">; userId: Id<"users">; dealId: Id<"deals">; /** Whose AI plan reads them, when that is not `userId`. */ planOf?: Id<"users"> }) {
+export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organizations">; userId: Id<"users">; dealId: Id<"deals">; /** Whose AI plan reads them, when that is not `userId`. */ planOf?: Id<"users">; /** Who the meetings are read for, when only those whose words they may have count. */ reader?: Reader }) {
   const out: GapSource[] = [];
   let limited = false;
   const email = await ctx.db.query("emailAccounts").withIndex("by_userId", (q) => q.eq("userId", args.userId)).take(11);
@@ -105,6 +106,7 @@ export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organi
   for (const call of [...onDeal.slice(0, 50), ...recent.slice(0, MEETINGS_MAX).filter((c) => c.ownerId === args.userId)]) {
     if (seen.has(call._id) || !readableOnPlanOf(call, args.planOf ?? args.userId)) continue;
     seen.add(call._id);
+    if (args.reader && !await args.reader.callSeen(call)) continue;
     const participants = (Array.isArray(call.participants) ? call.participants : []) as Array<Record<string, unknown>>;
     const people = participants.filter((p) => p.role !== "owner" && p.role !== "ours" && typeof p.email === "string")
       .map((p) => ({ email: (p.email as string).toLowerCase(), ...(typeof p.name === "string" && p.name ? { name: p.name } : {}) }));
@@ -118,7 +120,15 @@ export async function sourceInventoryOf(ctx: QueryCtx, args: { orgId: Id<"organi
 
 const sourceArgs = { orgId: v.id("organizations"), userId: v.id("users"), dealId: v.id("deals"), planOf: v.optional(v.id("users")) };
 export const sourceInventory = internalQuery({ args: sourceArgs, handler: sourceInventoryOf });
-export const sourcesOf = internalQuery({ args: sourceArgs, handler: async (ctx, args): Promise<GapSource[]> => (await sourceInventoryOf(ctx, args)).sources });
+/** What a deal's proposals are made from: a meeting only when `access`, the deal owner's, may read what it says. */
+export const sourcesOf = internalQuery({
+  args: { ...sourceArgs, access: v.any(), admitted: v.array(v.string()) },
+  handler: async (ctx, { access, admitted, ...args }): Promise<{ pending: PendingSight[]; value: GapSource[] }> => {
+    const reader = callReader(ctx, args.orgId, access as Access, new Set(admitted));
+    const { sources } = await sourceInventoryOf(ctx, { ...args, reader });
+    return { pending: [...reader.pending], value: sources };
+  },
+});
 
 /** Record a deal's proposals for its owner. A key proposed for the deal before (pending, accepted or dismissed) is not proposed again. */
 export const record = internalMutation({
@@ -176,28 +186,35 @@ export const forDeal = query({
     const legacy = edges.length ? null : await ctx.db.query("dealContacts").withIndex("by_dealId", (q) => q.eq("dealId", deal._id)).first();
     const hasPeople = edges.some((e) => e.active) || Boolean(legacy);
     // Proposals were read as the owner sees the CRM: shown to them, and to roles that see every record.
+    // One a meeting gave an earlier owner names whom it was with, so it stays theirs for a role that sees part of the CRM.
     // Proposed people say which company a deal is with, and accepting one is refused to a role that can't see it.
     const hidden = !seesDealCompany(access);
     const shows = deal.primaryRepId === access.userId || !isRestricted(access);
     const rows = shows ? await ctx.db.query("callSuggestions").withIndex("by_orgId_and_dealId_and_status", (q) => q.eq("orgId", user.orgId).eq("dealId", args.streamId).eq("status", "pending")).take(SHOWN_MAX) : [];
+    const reader = callReader(ctx, user.orgId, access);
     // A conversation that says the deal is won or lost: shown while the deal is open.
     const staged = deal.isClosed ? undefined : rows.find((s) => s.kind === "stage" && s.values.stage);
-    const stage = staged ? { id: staged._id, label: staged.values.name ?? staged.values.stage!, evidence: staged.evidence ?? null, via: staged.via ?? null, ...(await evidenceLink(ctx, staged)) } : null;
-    const suggestions = await Promise.all(rows.filter((s) => !hidden && (s.kind === "contact" || (s.kind === "account" && !deal.companyId))).map(async (s) => ({
-      id: s._id, kind: s.kind as "account" | "contact", values: s.values, evidence: s.evidence ?? null, via: s.via ?? null, existing: Boolean(s.matchId),
-      ...(await evidenceLink(ctx, s)),
+    const stage = staged ? { id: staged._id, label: staged.values.name ?? staged.values.stage!, via: staged.via ?? null, ...(await evidenceOf(ctx, reader, staged)) } : null;
+    const suggestions = await Promise.all(rows.filter((s) => !hidden && !(s.callId && s.userId !== access.userId && isRestricted(access)) && (s.kind === "contact" || (s.kind === "account" && !deal.companyId))).map(async (s) => ({
+      id: s._id, kind: s.kind as "account" | "contact", values: s.values, via: s.via ?? null, existing: Boolean(s.matchId),
+      ...(await evidenceOf(ctx, reader, s)),
     })));
     return { name: deal.name, hasCompany: hidden ? null : Boolean(deal.companyId), hasPeople, canEdit: shows && mayEdit(user, deal) && may(access, "deal", "edit"), canEditStage: can(user, "deals.write"), suggestions, stage };
   },
 });
 
-/** The thread or meeting a proposal came from, to open: a conversation's page, a meeting's notetaker link, or a search's source. */
-export async function evidenceLink(ctx: QueryCtx, s: Doc<"callSuggestions">): Promise<{ href: string | null; external: boolean }> {
-  if (s.conversationId) return { href: `/dashboard/conversations/${s.conversationId}`, external: false };
+/** Why a proposal is made, and the thread or meeting it came from, to open: a conversation's page, a meeting's notetaker link, or a search's source. A meeting `reader` may not read is not named. */
+export async function evidenceOf(ctx: QueryCtx, reader: Reader, s: Doc<"callSuggestions">): Promise<{ evidence: string | null; href: string | null; external: boolean }> {
   if (s.callId) {
     const call = await ctx.db.get(s.callId);
-    return { href: call?.recordingUrl && /^https:\/\//.test(call.recordingUrl) ? call.recordingUrl : null, external: true };
+    if (!call || !await suggestsTo(reader, call)) return { evidence: "From a meeting", href: null, external: true };
+    return { evidence: s.evidence ?? null, href: call.recordingUrl && /^https:\/\//.test(call.recordingUrl) ? call.recordingUrl : null, external: true };
   }
+  return { evidence: s.evidence ?? null, ...linkOf(s) };
+}
+
+function linkOf(s: Doc<"callSuggestions">): { href: string | null; external: boolean } {
+  if (s.conversationId) return { href: `/dashboard/conversations/${s.conversationId}`, external: false };
   if (s.matchId) return { href: s.kind === "account" ? `/dashboard/accounts/${encodeURIComponent(s.matchId)}` : `/dashboard/records/contact/${encodeURIComponent(s.matchId)}`, external: false };
   if (s.values.linkedinUrl) return { href: s.values.linkedinUrl, external: true };
   if (s.values.domain) return { href: `https://${s.values.domain}`, external: true };

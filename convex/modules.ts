@@ -33,7 +33,7 @@ import type { CanonCallAuthorization } from "./lib/modules/scope";
 import { agentClientOf, isDevAuthBypassEnabled, requireUser, memberInOrg, storedAgentName } from "./lib";
 import { callerOf, mayDecide } from "./lib/recipeCaller";
 import { requireDecider } from "./recipes";
-import { accessFor, roleBasesOf, workspaceMembers } from "./permissions";
+import { accessFor, roleBasesOf, workspaceMembers, type PendingSight } from "./permissions";
 import { baseRole } from "./lib/roles";
 import { openSource, parseSource, resolveSource, sameRepo, sourceText, type Connection, type PinnedSource, type SourceBases } from "./lib/recipeSources";
 import { orgConnections } from "./lib/recipes";
@@ -79,7 +79,7 @@ import { MODULE_IMPORTS, importsOf } from "./lib/modules/imports";
 import { bundleHash } from "../services/recipe-runtime/src/protocol.ts";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { accountNamesFor, type RecordClient } from "./lib/recordClient";
-import { visibleIds } from "./lib/scopedRecordClient";
+import { admitThenRead, meetingWordsSeen, visibleIds } from "./lib/scopedRecordClient";
 import { readRecord, type RecordReadPorts } from "./lib/modules/recordReads";
 import { checkSpec, cleanName, moneyClient, REPORTS_MAX } from "./reports";
 import { joinScopes, type MoneyResponse } from "./lib/reports/oneCurrency";
@@ -212,7 +212,8 @@ export async function admitRecords<T>(ctx: ActionCtx, write: (admit: Admit) => P
   const { client, ws } = await recordReader(ctx, system, person);
   const seen = async (to: RecordRefTo, object: "account" | "contact") =>
     [...await visibleIds(client, ws, object, asked.filter((r) => r.to === to).map((r) => r.id))].map((id) => refKey({ to }, id));
-  return write([...await seen("companies", "account"), ...await seen("people", "contact")]);
+  const meetings = await meetingWordsSeen(client, ws, asked.filter((r) => r.to === "meetings").map((r) => r.id));
+  return write([...await seen("companies", "account"), ...await seen("people", "contact"), ...[...meetings.values()].map((m) => m.key)]);
 }
 /** A member a background AI step runs as (docs/modules.md, "Hosted AI steps"): no session, their own scopes. */
 type Person = { orgId: Id<"organizations">; userId: Id<"users">; agent?: string };
@@ -576,10 +577,45 @@ export const records = action({
   },
 });
 
-/** A call widget's options: the Canon calls the caller reads, by title, the one it holds (`current`) first. */
+const pickCallArgs = { module: v.string(), search: v.optional(v.string()), current: v.optional(v.string()) };
+type CallPicks = { pending: PendingSight[]; value: Array<{ id: string; label: string }> };
+async function pickCallAs(ctx: QueryCtx, { calls }: ModuleScope, a: { search?: string; current?: string }): Promise<CallPicks> {
+  const value = await pickCalls(ctx, calls, (a.search ?? "").slice(0, 100), a.current);
+  return { pending: [...calls.pending], value };
+}
+/** A call widget's options: the Canon calls the caller reads, by title, the one it holds (`current`) first. Null when only an action can say which those are. */
 export const pickCall = query({
-  args: { module: v.string(), search: v.optional(v.string()), current: v.optional(v.string()) },
-  handler: async (ctx, a) => pickCalls(ctx, await scopeOrRefuse(ctx, a.module), (a.search ?? "").slice(0, 100), a.current),
+  args: pickCallArgs,
+  handler: async (ctx, a) => { const read = await pickCallAs(ctx, await scopeOrRefuse(ctx, a.module), a); return read.pending.length ? null : read.value; },
+});
+export const pickCallFor = internalQuery({ args: { ...pickCallArgs, admitted: v.array(v.string()) }, handler: async (ctx, a) => pickCallAs(ctx, await scopeOrRefuse(ctx, a.module, undefined, undefined, undefined, a.admitted), a) });
+/** `pickCall` for a role that sees only part of the workspace. */
+export const pickCallScoped = action({
+  args: pickCallArgs,
+  handler: async (ctx, a): Promise<CallPicks["value"]> => {
+    const caller = await requireCaller(ctx, { read: true });
+    return admitThenRead<CallPicks["value"]>(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.modules.pickCallFor, { ...a, admitted }));
+  },
+});
+
+/** One call's transcript as a page shows it, with what an action admitted. */
+export const transcriptFor = internalQuery({
+  args: { module: v.string(), call: v.string(), admitted: v.array(v.string()) },
+  handler: async (ctx, a): Promise<{ pending: PendingSight[]; value: Transcript }> => {
+    const { calls } = await scopeOrRefuse(ctx, a.module, undefined, undefined, undefined, a.admitted);
+    const value = await transcriptOf(ctx, calls, a.call);
+    return { pending: [...calls.pending], value };
+  },
+});
+/** The transcript a page could only `ask` for: its caller's role sees only part of the workspace. */
+export const transcriptScoped = action({
+  args: { module: v.string(), call: v.string() },
+  handler: async (ctx, a): Promise<Transcript> => {
+    const caller = await requireCaller(ctx, { read: true });
+    const read = await admitThenRead<Transcript>(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.modules.transcriptFor, { ...a, admitted }));
+    // Asked, and not theirs to read.
+    return read.state === "ask" ? { state: "none" } : read;
+  },
 });
 
 /** The values a text field marked `suggest` already holds in the docs the caller reads, most used first: its input's suggestions. */
@@ -720,13 +756,14 @@ export const stageSet = internalMutation({
 });
 
 /** A call's writes, each checked as the caller's own would be, in one transaction: all or none. */
-const readAdmissionV = v.optional(v.object({ args: v.record(v.string(), v.any()), revision: v.string(), webPages: v.any(), canonFence: v.any(), fence: v.optional(v.string()) }));
+const readAdmissionV = v.optional(v.object({ args: v.record(v.string(), v.any()), revision: v.string(), webPages: v.any(), canonFence: v.any(), fence: v.optional(v.string()), /** What the plan was admitted, so it is read here as it was then. */ admit: admitV }));
 export const applyCall = internalMutation({
   args: { module: v.string(), call: v.string(), epoch: v.number(), intents: v.array(v.any()), system: v.optional(v.id("organizations")), as: v.optional(personV), admit: admitV, readAdmission: readAdmissionV, served: v.optional(v.record(v.string(), v.union(v.string(), v.null()))) },
   handler: async (ctx, args) => {
     const scope = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.admit, true);
     if (args.readAdmission) {
-      const fresh = await scope.snapshot(args.call, args.readAdmission.args);
+      const plan = await scopeOrRefuse(ctx, args.module, args.system, args.as, args.epoch, args.readAdmission.admit, true);
+      const fresh = await plan.snapshot(args.call, args.readAdmission.args);
       if ((args.readAdmission.fence !== undefined && actionReadFence(fresh) !== args.readAdmission.fence) || fresh.revision !== args.readAdmission.revision || canonicalJson(fresh.webPages ?? {}) !== canonicalJson(args.readAdmission.webPages) || canonicalJson(fresh.canonFence ?? {}) !== canonicalJson(args.readAdmission.canonFence)) throw superseded();
     }
     // What a call read from one module, or found none to read from, isn't written once that changed while its code ran.
@@ -821,7 +858,7 @@ async function runCall(ctx: ActionCtx, a: CallArgs, system?: Id<"organizations">
   // A background step reads as its member with no session: report reads and team aggregates read as a signed-in person.
   if (who && (Object.keys(snap.reports ?? {}).length || Object.keys(snap.aggregates ?? {}).length)) throw new ConvexError(`${snap.label} reads a report or a team aggregate, which runs only for a signed-in person.`);
   // A report read: an aggregate over every doc the caller reads, from the record service, as any report runs.
-  const readAdmission = Object.keys(snap.meContexts ?? {}).length || Object.keys(snap.socialSearches ?? {}).length || Object.keys(snap.webWatches ?? {}).length || Object.keys(snap.webPages ?? {}).length || Object.keys(snap.webSearches ?? {}).length || Object.keys(snap.marketSamples ?? {}).length || Object.keys(snap.canonFence ?? {}).length || Object.keys(snap.dealCompanies ?? {}).length ? { args: given, revision: snap.revision, webPages: snap.webPages ?? {}, canonFence: snap.canonFence ?? {}, fence: actionReadFence(snap) } : undefined;
+  const readAdmission = Object.keys(snap.meContexts ?? {}).length || Object.keys(snap.socialSearches ?? {}).length || Object.keys(snap.webWatches ?? {}).length || Object.keys(snap.webPages ?? {}).length || Object.keys(snap.webSearches ?? {}).length || Object.keys(snap.marketSamples ?? {}).length || Object.keys(snap.canonFence ?? {}).length || Object.keys(snap.dealCompanies ?? {}).length ? { args: given, revision: snap.revision, webPages: snap.webPages ?? {}, canonFence: snap.canonFence ?? {}, fence: actionReadFence(snap), ...(admitted ? { admit: admitted } : {}) } : undefined;
   const reads = structuredClone(snap.reads);
   for (const [name, spec] of Object.entries(snap.reports ?? {})) {
     const run = await runReport(ctx, { module: a.module, spec });
@@ -1123,15 +1160,15 @@ export const aiQueue = internalQuery({
 
 /** Fresh transactional completion reads as the retained starter, bound to this answer and package. */
 export const aiCompletionPlan = internalQuery({
-  args: { module: v.string(), call: v.string(), key: v.string(), as: personV, epoch: v.number(), revision: v.string(), expect: v.number() },
+  args: { module: v.string(), call: v.string(), key: v.string(), as: personV, epoch: v.number(), revision: v.string(), expect: v.number(), admit: admitV },
   handler: async (ctx, a): Promise<Snapshot> => {
-    const scope = await scopeOrRefuse(ctx, a.module, undefined, a.as, a.epoch);
+    const scope = await scopeOrRefuse(ctx, a.module, undefined, a.as, a.epoch, a.admit);
     if (scope.revision !== a.revision) throw superseded();
     const queued = scope.manifest.calls?.[a.call];
     const queue = queued?.step ?? queued?.ai?.queue;
     const doc = queue ? await scope.peek(scope.manifest.machines![queue.machine].collection, a.key) : null;
     if (!doc || doc.version !== a.expect) throw superseded();
-    return scope.completionSnapshot(a.call, a.key);
+    return written(scope, scope.completionSnapshot(a.call, a.key));
   },
 });
 
@@ -1144,13 +1181,16 @@ export const aiRun = internalAction({
     if (q.migrating) { await ctx.scheduler.runAfter(60_000, internal.modules.aiRun, a); return null; }
     let error: string | undefined;
     let expect = q.version;
-    let completion: { intents: Intent[]; revision: string; fence: string } | undefined;
+    let completion: { intents: Intent[]; revision: string; fence: string; admit?: Admit } | undefined;
     try {
       if (!a.userId) throw new ConvexError(`${q.label} runs as the doc's owner, and it has none.`);
       if (!q.pure) await runCall(ctx, { module: a.module, call: a.call, args: { [q.arg]: a.key } }, undefined, { orgId: a.orgId, userId: a.userId, ...(a.agent ? { agent: a.agent } : {}), credits: a.credits }, q.epoch);
       if (q.next) {
         expect = q.version! + (q.pure ? 0 : 1);
-        const snap: Snapshot = await ctx.runQuery(internal.modules.aiCompletionPlan, { module: a.module, call: a.call, key: a.key, expect: expect!, revision: q.revision, epoch: q.epoch, as: { orgId: a.orgId, userId: a.userId, ...(a.agent ? { agent: a.agent } : {}) } });
+        const as = { orgId: a.orgId, userId: a.userId, ...(a.agent ? { agent: a.agent } : {}) };
+        let admitted: Admit | undefined;
+        const planned = (): Promise<Snapshot> => ctx.runQuery(internal.modules.aiCompletionPlan, { module: a.module, call: a.call, key: a.key, expect: expect!, revision: q.revision, epoch: q.epoch, as, ...(admitted ? { admit: admitted } : {}) });
+        const snap = await admitRecords(ctx, (admit) => { admitted = admit; return planned(); }, undefined, as);
         if (snap.revision !== q.revision) throw superseded();
         if (!snap.bundle) throw new ConvexError("The completion has no server code.");
         if (Object.values({ ...snap.reports, ...snap.aggregates, ...Object.fromEntries(Object.entries(snap.records ?? {}).filter(([key]) => key !== snap.companyAccess?.read)), ...snap.researchAnswers, ...snap.markets, ...snap.trees, ...snap.icpTrees }).length || snap.companyNames.length) throw new ConvexError("A completion requires own views and declared bounded action reads.");
@@ -1158,13 +1198,13 @@ export const aiRun = internalAction({
         const reads = structuredClone(snap.reads);
         await readRecordsOf(ctx, snap, reads, undefined, { orgId: a.orgId, userId: a.userId });
         requireCompanyAccess(snap, reads);
-        await readActionSources(ctx, a.module, snap, reads, () => ctx.runQuery(internal.modules.aiCompletionPlan, { module: a.module, call: a.call, key: a.key, expect: expect!, revision: q.revision, epoch: q.epoch, as: { orgId: a.orgId, userId: a.userId!, ...(a.agent ? { agent: a.agent } : {}) } }));
+        await readActionSources(ctx, a.module, snap, reads, planned);
         const result = await runModuleCall(ctx, snap.bundle, { isolate: snap.isolate, call: q.next, ctx: { now: Date.now(), caller: snap.caller, args: { [q.arg]: a.key }, workspace: snap.workspace }, reads });
         if (!result.ok) throw new ConvexError(`Completion refused: ${result.error.message}`);
         if (outputProblems(result.value).length) throw new ConvexError("Completion returned invalid writes.");
         const out = result.value as CallOutput;
         if (out.byKey || !out.intents?.length || out.intents.some((it) => ["replaceSet", "propose", "dirty", "notify", "send"].includes(it.op))) throw new ConvexError("Completion requires ordinary module writes.");
-        completion = { intents: out.intents, revision: snap.revision, fence };
+        completion = { intents: out.intents, revision: snap.revision, fence, ...(admitted ? { admit: admitted } : {}) };
       }
     } catch (e) { error = moduleErrorMessage(e).slice(0, 500); }
     const finish = (reason?: string) => admitRecords(ctx, (admit) => ctx.runMutation(internal.modules.aiFinish, {
@@ -1186,7 +1226,7 @@ export const aiRun = internalAction({
 
 /** Semantic completion writes run as the starter. Only the terminal machine move runs as Canon. */
 export const aiFinish = internalMutation({
-  args: { orgId: v.id("organizations"), module: v.string(), call: v.string(), key: v.string(), epoch: v.number(), userId: v.optional(v.id("users")), agent: v.optional(v.string()), error: v.optional(v.string()), revision: v.optional(v.string()), expect: v.optional(v.number()), completion: v.optional(v.object({ intents: v.array(v.any()), revision: v.string(), fence: v.string() })), admit: admitV },
+  args: { orgId: v.id("organizations"), module: v.string(), call: v.string(), key: v.string(), epoch: v.number(), userId: v.optional(v.id("users")), agent: v.optional(v.string()), error: v.optional(v.string()), revision: v.optional(v.string()), expect: v.optional(v.number()), completion: v.optional(v.object({ intents: v.array(v.any()), revision: v.string(), fence: v.string(), admit: admitV })), admit: admitV },
   handler: async (ctx, a): Promise<boolean> => {
     const scope = await scopeOrRefuse(ctx, a.module, a.orgId);
     const call = scope.manifest.calls?.[a.call];
@@ -1207,7 +1247,9 @@ export const aiFinish = internalMutation({
     }
     if (!error && retained) {
       if (!person || !a.completion || a.completion.revision !== scope.revision) throw new ConvexError("The initiating member completion is missing or superseded.");
-      const snap = await person.completionSnapshot(a.call, a.key);
+      // Read as it was planned: its own admission, not the one these writes ask for.
+      const plan = await personScope(ctx, a.orgId, a.userId!, a.module, a.completion.admit, a.agent ?? null);
+      const snap = await plan!.completionSnapshot(a.call, a.key);
       if (actionReadFence(snap) !== a.completion.fence) throw superseded();
       const intents = a.completion.intents as Intent[];
       if (!intents.length || intents.some((it) => ["replaceSet", "propose", "dirty", "notify", "send"].includes(it.op))) throw new ConvexError("Invalid completion intents.");
@@ -1538,7 +1580,7 @@ export const page = query({
         const x = n.call;
         const doc = x !== null && typeof x === "object" && "bind" in x ? (data[x.bind] as ModuleDoc | null | undefined) : undefined;
         const id = doc !== undefined ? (doc ? (x as { field: string }).field === "key" ? doc.key : doc.data[(x as { field: string }).field] : null) : value(x as PageExpr);
-        if (typeof id === "string" && id && !Object.hasOwn(transcripts, id)) transcripts[id] = await transcriptOf(ctx, scope, id);
+        if (typeof id === "string" && id && !Object.hasOwn(transcripts, id)) transcripts[id] = await transcriptOf(ctx, scope.calls, id);
       }
       // The bulk moves each bulkStatus doc waits on: moving, or stopped with the docs that refused named.
       const bulks: Record<string, Array<BulkInfo & { machine: string }>> = {};

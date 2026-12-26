@@ -8,12 +8,14 @@
  * when its quote names the person word for word.
  */
 import { ConvexError, v } from "convex/values";
+import type { FunctionReturnType } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, chatgptWebSearch, forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
 import { resolveLlm } from "./lib/llmResolver";
-import { requireCaller } from "./records";
+import { callerClient, requireCaller } from "./records";
+import { admitThenRead } from "./lib/scopedRecordClient";
 import { fetchPage } from "./researchAgentActions";
 import { paidCallsAllowed, tregCall } from "./lib/treg";
 import { serpRows, unreadable } from "./lib/research/webSearch";
@@ -152,11 +154,11 @@ export const identify = action({
     const caller = await requireCaller(ctx);
     const orgId = caller.orgId as Id<"organizations">;
     const userId = caller.userId as Id<"users">;
-    const target = await ctx.runQuery(internal.callSuggestions.forIdentify, { orgId, userId, id: args.id });
+    const target = await admitThenRead<FunctionReturnType<typeof internal.callSuggestions.forIdentify>["value"]>(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.callSuggestions.forIdentify, { orgId, userId, id: args.id, admitted }));
     if (!target) throw new ConvexError("This suggestion is gone or already handled");
     const llm = await resolveLlm(ctx, userId);
     if (!llm) throw new ConvexError("Connect ChatGPT in Integrations, ChatGPT to research people");
-    if ("employer" in target && target.employer) {
+    if ("employer" in target) {
       const company = await employerOf(ctx, llm, caller.orgId, target.employer);
       await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId, id: args.id, company });
       return company ? { found: true, companyName: company.companyName } : { found: false };
@@ -191,7 +193,7 @@ export const backfillEmployers = internalAction({
     const ids: Id<"callSuggestions">[] = await ctx.runQuery(internal.callSuggestions.employerless, { orgId: args.orgId, userId: args.userId, limit: Math.min(args.limit ?? 50, 200) });
     let found = 0;
     for (const id of ids) {
-      const target = await ctx.runQuery(internal.callSuggestions.forIdentify, { orgId: args.orgId, userId: args.userId, id });
+      const { value: target } = await ctx.runQuery(internal.callSuggestions.forIdentify, { orgId: args.orgId, userId: args.userId, id, admitted: [] });
       if (!target || !("employer" in target) || !target.employer) continue;
       const company = await employerOf(ctx, llm, args.orgId, target.employer, false);
       await ctx.runMutation(internal.callSuggestions.setEmployer, { orgId: args.orgId, id, company });

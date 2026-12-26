@@ -113,7 +113,7 @@ export async function workspaceReadiness(ctx: QueryCtx, orgId: Id<"organizations
     has("calls") && (async () => {
       const calls = await readBounded(ctx.db.query("callRecordings").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).order("desc"), SAMPLE, SAMPLE_BYTES);
       const reader = callReader(ctx, orgId, access);
-      const visible = await Promise.all(calls.map(reader.callSeen));
+      const visible = await Promise.all(calls.map(reader.visible));
       data.calls = { count: visible.filter(Boolean).length };
     })(),
     has("conversations") && (async () => {

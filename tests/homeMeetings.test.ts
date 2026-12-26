@@ -76,7 +76,7 @@ const brief = async (rules: ObjectRule[] = [], alsoWith: string[] = []): Promise
     "dealCommittee.dealPeople": { members: [{ contactId: "dana", role: "champion" }] }, "pipelines.list": [{ stages: [{ value: "proposal", label: "Proposal" }] }], "enquiries.read": [], "unanswered.lastOf": null, "dealCommittee.dealsOfContact": [], "deals.forCompanyAdmitted": [],
     "observations.forContactFor": { pending: [], value: null },
   };
-  return plain(await (await load(rules, alsoWith)).brief.handler({ runQuery: async (ref: unknown, args: { meetingIds?: string[] }) => String(ref).endsWith("wordsOn") ? args.meetingIds!.map((meetingId) => ({ meetingId, text: "" })) : answers[String(ref).replace(/^(internal|api)\./, "")] }, { meetingId: "next" }));
+  return plain(await (await load(rules, alsoWith)).brief.handler({ runQuery: async (ref: unknown, args: { meetingIds?: string[] }) => String(ref).endsWith("wordsOn") ? { pending: [], value: args.meetingIds!.map((meetingId) => ({ meetingId, text: "" })) } : answers[String(ref).replace(/^(internal|api)\./, "")] }, { meetingId: "next" }));
 };
 
 test("getting ready shows what the records say, and neither shows nor hints at what a role can't see", async () => {

@@ -1,13 +1,15 @@
 /**
  * Canon's recorded calls and meetings (`callRecordings`) as modules read them (docs/modules.md, "Calls" and
  * "Transcripts"): the one place a module surface reads a call. A page's transcript, a call picker and a read plan's
- * `calls.*` reads all ask `callVisible`, Canon's rule for call records (CP14): a call the caller's role sees by its owner
- * (their own, their team's, or all), or one filed on a deal they see.
+ * `calls.*` reads all ask `callReader`, Canon's rule for call records (CP14): a call the caller's role sees by its owner
+ * (their own, their team's, or all), or one filed on a deal they see. A call on a meeting is that meeting's words: its
+ * title and what was said are read only by someone who may read the meeting's own (lib/meetingWords.ts), whoever's call it is.
  */
 import { ConvexError } from "convex/values";
 import type { QueryCtx } from "../../_generated/server";
 import type { Doc, Id } from "../../_generated/dataModel";
-import { dealVisible } from "../../permissions";
+import { meetingKeyNow } from "../../objects";
+import { dealVisible, sightJudge, type PendingSight } from "../../permissions";
 import { readableOnPlanOf } from "../calls/broughtIn";
 import { canSeeRecord, fieldLevel, permissionOf, type Access } from "../access";
 import { MAX_IN_VALUES, type CanonRead, type ModuleManifest } from "../../../modules/kernel/manifest.ts";
@@ -24,32 +26,65 @@ const CALLS_SCANNED_MAX = 5000;
 const PICK_MAX = 20;
 const PICK_SCAN = 200;
 
-/** Whether `access` sees a call: by its owner, as the role sees call records, or by the deal it is filed on. */
-export function callVisible(access: Access, call: Doc<"callRecordings">, deal: Doc<"deals"> | null): boolean {
+/** The meeting a call is on, by its ledger stream: null for one on no meeting. */
+export const meetingOf = (call: Doc<"callRecordings">): string | null => {
+  const id = call.meetingStreamId ?? (call.sourceMetadata as { meetingStreamId?: unknown } | undefined)?.meetingStreamId;
+  return typeof id === "string" && id ? id : null;
+};
+
+/** Whether `access` sees that there is a call: by its owner, as the role sees call records, or by the deal it is filed on. What it says needs `callReader`. */
+function callVisible(access: Access, call: Doc<"callRecordings">, deal: Doc<"deals"> | null): boolean {
   if (canSeeRecord(access, "call", true, call.ownerId ?? null)) return true;
   return Boolean(deal && deal.orgId === call.orgId && deal.archivedAt === undefined && permissionOf(access, "deal").read && dealVisible(access, deal));
 }
 
 /**
- * Who reads calls: a workspace and a rule over each call (`scope.callSeen`), and, for a read plan's `calls.*`, the
+ * Who reads calls: a workspace and a rule over each call (`callReader`), and, for a read plan's `calls.*`, the
  * call fields the caller's role hides (by the call record's field names), which read as left out.
  */
-export type Reader = { orgId: Id<"organizations">; callSeen: (call: Doc<"callRecordings">) => Promise<boolean>; hidden?: (apiName: string) => boolean; /** Whose AI plan a read may run on. */ userId?: string | null };
+export type Reader = {
+  orgId: Id<"organizations">; callSeen: (call: Doc<"callRecordings">) => Promise<boolean>;
+  /** That there is a call, for a count or a line that says its words are withheld (`callVisible`). */
+  visible: (call: Doc<"callRecordings">) => Promise<boolean>;
+  /** The meetings a query could not judge (permissions.ts sightJudge): their calls read as not seen until an action admits them. */
+  pending: readonly PendingSight[];
+  hidden?: (apiName: string) => boolean; /** Whose AI plan a read may run on. */ userId?: string | null;
+};
 
-/** `callVisible` for one caller, each deal read once. */
-export function callReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Access): Reader {
+/** The one rule for who reads a call, for one caller, each deal and meeting judged once. `admitted`: what an action admitted (lib/scopedRecordClient.ts). */
+export function callReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, admitted: ReadonlySet<string> = new Set()): Reader {
+  const judge = sightJudge(ctx, [access], admitted);
+  const words = new Map<string, Promise<boolean>>();
+  const saysWords = (id: string) => { if (!words.has(id)) words.set(id, judge.words(id, meetingKeyNow(ctx, orgId, id))); return words.get(id)!; };
   const deals = new Map<string, Promise<Doc<"deals"> | null>>();
   const dealOf = (id: Id<"deals">) => { if (!deals.has(id)) deals.set(id, ctx.db.get(id)); return deals.get(id)!; };
+  const visible: Reader["visible"] = async (call) => callVisible(access, call, call.dealId ? await dealOf(call.dealId) : null);
   return {
-    orgId, callSeen: async (call) => callVisible(access, call, call.dealId ? await dealOf(call.dealId) : null),
+    orgId, visible, pending: judge.pending,
+    callSeen: async (call) => {
+      if (!await visible(call)) return false;
+      const meeting = meetingOf(call);
+      return !meeting || saysWords(meeting);
+    },
     hidden: (apiName) => fieldLevel(access, "call", apiName) === "hidden", userId: access.userId,
   };
 }
 
-async function readable(ctx: QueryCtx, reader: Reader, callId: string): Promise<Doc<"callRecordings"> | null> {
+/**
+ * Whether what a call suggested is shown to `reader` with the call's title and words: the suggestions from someone's own
+ * call are their to-dos, and say where they came from. Anyone else's needs the call's words.
+ */
+export const suggestsTo = async (reader: Reader, call: Doc<"callRecordings">): Promise<boolean> => call.ownerId === reader.userId || reader.callSeen(call);
+
+async function callOf(ctx: QueryCtx, reader: Reader, callId: string): Promise<Doc<"callRecordings"> | null> {
   const id = ctx.db.normalizeId("callRecordings", callId);
   const call = id ? await ctx.db.get(id) : null;
-  return call && call.orgId === reader.orgId && (await reader.callSeen(call)) ? call : null;
+  return call?.orgId === reader.orgId ? call : null;
+}
+
+async function readable(ctx: QueryCtx, reader: Reader, callId: string): Promise<Doc<"callRecordings"> | null> {
+  const call = await callOf(ctx, reader, callId);
+  return call && (await reader.callSeen(call)) ? call : null;
 }
 
 export type TranscriptLine = { segment: number; speaker: string | null; side: "rep" | "customer" | "unknown"; startSec: number | null; endSec: number | null; text: string };
@@ -68,12 +103,15 @@ async function linesOf(ctx: QueryCtx, call: Doc<"callRecordings">): Promise<Line
 export type Transcript =
   | { state: "ok"; call: { id: string; title: string; at: string | null; durationSeconds: number | null; timed: boolean }; lines: TranscriptLine[] }
   | { state: "none" }
+  /** A query can't tell whether it is theirs to read: an action can (modules.ts transcriptScoped). */
+  | { state: "ask" }
   | { state: "tooLong"; title: string };
 
 /** A call's transcript as the caller reads it: none when there is no such call, it isn't theirs to read, or it has no lines. */
 export async function transcriptOf(ctx: QueryCtx, reader: Reader, callId: string): Promise<Transcript> {
-  const call = await readable(ctx, reader, callId);
+  const call = await callOf(ctx, reader, callId);
   if (!call) return { state: "none" };
+  if (!(await reader.callSeen(call))) return { state: reader.pending.some((p) => "recordId" in p && p.recordId === meetingOf(call)) ? "ask" : "none" };
   const got = await linesOf(ctx, call);
   if ("over" in got) return { state: "tooLong", title: call.title };
   if (!got.lines.length) return { state: "none" };
@@ -88,7 +126,8 @@ export async function pickCalls(ctx: QueryCtx, reader: Reader, search: string, c
   const out: Array<{ id: string; label: string }> = [];
   for (const c of await ctx.db.query("callRecordings").withIndex("by_orgId_callDate", (x) => x.eq("orgId", reader.orgId)).order("desc").take(PICK_SCAN)) {
     if (out.length === PICK_MAX) break;
-    if ((!q || c.title.toLowerCase().includes(q)) && (await reader.callSeen(c))) out.push({ id: c._id, label: labelOf(c) });
+    // Judged before it is matched: which calls a query must ask about can't depend on what a hidden title says.
+    if ((await reader.callSeen(c)) && (!q || c.title.toLowerCase().includes(q))) out.push({ id: c._id, label: labelOf(c) });
   }
   const own = current ? await readable(ctx, reader, current) : null;
   return own && !out.some((o) => o.id === own._id) ? [{ id: own._id, label: labelOf(own) }, ...out] : out;

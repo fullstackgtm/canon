@@ -43,7 +43,7 @@ import { shardHeads } from "../../ledgerFeed";
 import { historyState, MAX_TIME } from "../../dealHistory";
 import { proposalOutcomes } from "./recordProposals";
 import { dealCustomValues } from "../../objects";
-import { callReader, callsRead } from "./transcripts";
+import { callReader, callsRead, type Reader } from "./transcripts";
 import { researchRecords } from "../research/runVisibility";
 import { isFactualField } from "../research/agentLoop";
 import { estimateRun } from "../research/runPlan";
@@ -136,7 +136,7 @@ export async function memberReportRows(ctx: QueryCtx, orgId: Id<"organizations">
 }
 
 /** One Canon read of a read plan, as `access` sees it: at most `limit` records, or a refusal when there are more. */
-export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, manifest: ModuleManifest, read: CanonRead, args: Record<string, unknown>, limit: number, withCustomFields = false) {
+export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, manifest: ModuleManifest, read: CanonRead, args: Record<string, unknown>, limit: number, withCustomFields = false, calls?: Reader) {
   if (read === "deals.state") {
     if (!access || !permissionOf(access, "deal").read || isRestricted(access)) return [];
     const out: Array<Record<string, unknown>> = [];
@@ -243,7 +243,7 @@ export async function canonRead(ctx: QueryCtx, orgId: Id<"organizations">, acces
   if (read === "research.answers") return refuse("research.answers requires scoped admission in a call's action.");
   if (read === "runs.between" || read === "runs.cli" || read === "runs.artifact" || read === "runs.research") return runsRead(ctx, orgId, access, manifest.reads?.runs ?? [], read, args, limit);
   if (read === "agents.event" || read === "agents.turns" || read === "agents.grants") return agentsRead(ctx, orgId, access, manifest.reads, read, args, limit);
-  if (read === "calls.between" || read === "calls.byIds" || read === "calls.transcript") return callsRead(ctx, callReader(ctx, orgId, access), manifest, read, args, limit);
+  if (read === "calls.between" || read === "calls.byIds" || read === "calls.transcript") return callsRead(ctx, calls ?? callReader(ctx, orgId, access), manifest, read, args, limit);
   if (read === "teams.all") {
     const fields = manifest.reads?.teams ?? [];
     const teams = await ctx.db.query("teamGroups").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(limit + 1);

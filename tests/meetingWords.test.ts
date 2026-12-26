@@ -15,7 +15,7 @@ const ORG = "organizations:org", AVERY = "users:avery", JORDAN = "users:jordan",
 let userId = RILEY;
 let db: ReturnType<typeof memoryDb>;
 const signedIn = async () => db.get(userId);
-const M = loadConvex(["objects.ts", "records.ts", "recordChanges.ts", "activityTargets.ts", "permissions.ts", "ledgerFeed.ts", "callImports.ts", "dealCommittee.ts"], {
+const M = loadConvex(["objects.ts", "records.ts", "recordChanges.ts", "activityTargets.ts", "permissions.ts", "ledgerFeed.ts", "callImports.ts", "dealCommittee.ts", "granola.ts", "dealGaps.ts", "callSuggestions.ts", "moduleActivityContent.ts", "moduleMe.ts", "lib/modules/transcripts.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: signedIn, requireUser: signedIn, agentClientOf: async () => null, currentPairing: async () => null }),
 }, { process: { env: {} } });
 const run = (ref: unknown, args: unknown): Promise<any> => {
@@ -38,7 +38,7 @@ async function workspace(rules = OWN) {
   const person = (id: string, into?: string) => ({ _id: `canonEntities:${id}`, orgId: ORG, entityType: "contact", projectionTable: "recordContacts", projectionId: id, createdAt: 1, ...(into ? { mergedInto: `canonEntities:${into}` } : {}) });
   db = memoryDb({
     organizations: [{ _id: ORG }],
-    users: [{ _id: AVERY, orgId: ORG, role: "rep", isActive: true, name: "Avery" }, { _id: JORDAN, orgId: ORG, role: "rep", isActive: true, name: "Jordan" }, { _id: RILEY, orgId: ORG, role: "admin", isActive: true, name: "Riley" }],
+    users: [{ _id: AVERY, orgId: ORG, role: "rep", isActive: true, name: "Avery", email: "avery@us.example" }, { _id: JORDAN, orgId: ORG, role: "rep", isActive: true, name: "Jordan", email: "jordan@us.example" }, { _id: RILEY, orgId: ORG, role: "admin", isActive: true, name: "Riley", email: "riley@us.example" }],
     rolePermissions: [{ _id: "rolePermissions:rep", orgId: ORG, role: "rep", rules }],
     objectDefs: [{ _id: "objectDefs:meeting", orgId: ORG, apiName: "meeting", registryVersion: 1, customFields: [{ apiName: "custom.champion", fieldId: "fld_champion", label: "Champion", type: "lookup", lookupTo: "contact" }] }],
     canonEntities: [stream("mine", "deals", "opportunity"), stream("theirs", "deals", "opportunity"), person("con_sam"), person("con_dana"), person("con_lost1", "con_sam"), person("con_lost2", "con_dana")],
@@ -160,6 +160,91 @@ test("a meeting linked to someone hidden after it was judged is judged again", a
   await db.insert("associations", { _id: "associations:late", orgId: ORG, association: "activity_target", fromId: mine.id, toId: "con_dana", active: true, createdAt: 2 });
   assert.equal((await read()).withheld, true);
   await assert.rejects(as(AVERY, "objects.writeAdmitted", { object: "meeting", streamId: mine.id, values: { notes: "Over it" }, admitted }), /doesn't show all of this meeting/);
+});
+
+test("a recorded call is read only by someone who may read its meeting's words, whichever way it is asked for", async () => {
+  const meetings = await workspace();
+  const streams = meetings.map((m) => m.id);
+  // Each filed on Avery's own deal, by which her role sees that it is there. Only the first is her own call.
+  for (const [i, m] of meetings.entries()) await db.insert("callRecordings", {
+    _id: `callRecordings:${i}`, orgId: ORG, provider: "granola", externalCallId: `k${i}`, ownerId: JORDAN, dealId: "deals:mine", title: `Call ${m.word}`, transcriptText: `Said ${m.word}`,
+    callDate: new Date(Date.now() - 1000).toISOString(), recordingUrl: `https://notes.example/${m.word}`, participants: [{ email: "avery@us.example" }, { email: `${m.word}@buyer.example` }], meetingStreamId: m.id, sourceMetadata: { broughtIn: true, meetingStreamId: m.id }, createdAt: 1, updatedAt: 1,
+  });
+  const user = db.query.bind(db);
+  // The search index, which the in-memory store has none of: the calls whose text holds the word.
+  db.query = ((table: string) => ({ ...(user(table as never) as object), withSearchIndex: (_: string, build: (x: unknown) => unknown) => { let q = ""; const x = { search: (_f: string, words: string) => { q = words; return x; }, eq: () => x }; build(x); return { take: async () => db.rows("callRecordings").filter((r) => String(r.transcriptText).includes(q)) }; } })) as never;
+  const access = (who: string) => accessOf({ userId: who, role: who === RILEY ? "admin" : "rep", rules: who === RILEY ? [] : OWN });
+  const admittedFor = async (who: string) => { userId = who; const client = (M["records.ts"]!.callerClient as unknown as (...a: unknown[]) => { meetingWords: (ws: string, ids: string[]) => Promise<Map<string, { key: string }>> })(ctx, { orgId: ORG, access: access(who) }); return [...(await client.meetingWords(ORG, streams)).values()].map((k) => k.key); };
+  const reads = async (who: string, i: number, admitted: string[]): Promise<Record<string, unknown>> => {
+    const { id, word } = meetings[i], callId = `callRecordings:${i}`;
+    const recording = { orgId: ORG, access: access(who), admitted };
+    return {
+      page: await as(who, "callImports.forMeetingScoped", { meetingId: id }),
+      status: await as(who, "callImports.statusScoped", { callId }),
+      again: (await as(who, "callImports.before", { orgId: ORG, userId: who, keys: [`k${i}`], admitted })).value.call,
+      search: (await as(who, "callImports.saying", { orgId: ORG, userId: who, q: word, admitted })).value,
+      brief: (await as(who, "callImports.wordsOn", { meetingIds: [id], forPlan: false, admitted })).value.map(() => word),
+      granola: (await as(who, "granola.meetingsScoped", {})).filter((m: { id: string }) => m.id === callId),
+      recordings: (await as(who, "moduleActivityContent.recordingsOf", { ...recording, dealIds: ["deals:mine"], since: null })).value.filter((r: { id: string }) => r.id === callId),
+      gaps: (await as(who, "dealGaps.sourcesOf", { orgId: ORG, userId: who, dealId: "deals:mine", planOf: JORDAN, access: access(who), admitted })).value.filter((s: { id: string }) => s.id === callId),
+      me: (await as(who, "moduleMe.snapshot", { orgId: ORG, userId: who, admitted })).rows.filter((r: { email: string }) => r.email.startsWith(word)),
+    };
+  };
+  const avery = await admittedFor(AVERY);
+  for (const [i, m] of meetings.entries()) {
+    for (const [way, answer] of Object.entries(await reads(AVERY, i, avery))) assert.equal(JSON.stringify(answer).includes(m.word), m.readable, `${way} of ${m.word}`);
+    const { me: _attended, ...admin } = await reads(RILEY, i, []);
+    for (const [way, answer] of Object.entries(admin)) assert.ok(JSON.stringify(answer).includes(m.word), `${way} of ${m.word} by an admin`);
+    // With nothing admitted a query names nothing, and says to ask an action.
+    for (const [way, answer] of Object.entries(await reads(AVERY, i, []))) if (!["page", "status", "granola"].includes(way)) assert.ok(!JSON.stringify(answer).includes(m.word), `${way} of ${m.word}, not admitted`);
+    assert.equal(await as(AVERY, "callImports.forMeetingLive", { meetingId: m.id }), null);
+    // Pages opened before these take a list, not null.
+    for (const old of [await as(AVERY, "callImports.forMeeting", { meetingId: m.id }), await as(AVERY, "granola.meetings", {})]) assert.ok(Array.isArray(old) && !JSON.stringify(old).includes(m.word));
+  }
+  // Whether the picker's query must ask doesn't tell which hidden title a search matched.
+  const { callReader, pickCalls } = M["lib/modules/transcripts.ts"] as unknown as typeof import("../convex/lib/modules/transcripts.ts");
+  const asks = async (q: string) => { const reader = callReader(ctx as never, ORG as never, access(AVERY)); await pickCalls(ctx as never, reader, q); return reader.pending.length; };
+  assert.ok(await asks("nowhere") > 0);
+  assert.equal(await asks("nowhere"), await asks(meetings.find((m) => !m.readable)!.word));
+  // The page says that a call is there and left out, not that nobody added one.
+  const hidden = meetings.findIndex((m) => !m.readable);
+  const [left] = await as(AVERY, "callImports.forMeetingScoped", { meetingId: meetings[hidden].id });
+  assert.deepEqual([left.title, left.text, left.withheld, left.canRemove], ["Meeting", "", true, false]);
+
+  // A meeting that someone hidden joins after it was judged is judged again, by its text as by its listing.
+  const content = async () => as(AVERY, "moduleActivityContent.recordingContent", { orgId: ORG, id: "callRecordings:0", access: { ...access(AVERY), userId: JORDAN }, admitted: avery });
+  assert.match((await content()).transcript, /vendome0x/);
+  await db.insert("associations", { _id: "associations:late", orgId: ORG, association: "activity_target", fromId: meetings[0].id, toId: "con_dana", active: true, createdAt: 2 });
+  assert.equal(await content(), null);
+});
+
+test("what a call suggested names the call only to its owner, or to someone who may read it", async () => {
+  const meetings = await workspace();
+  const hidden = meetings.find((m) => !m.readable)!;
+  const word = hidden.word;
+  await db.insert("callRecordings", { _id: "callRecordings:c", orgId: ORG, provider: "granola", ownerId: JORDAN, dealId: "deals:mine", title: `Call ${word}`, transcriptText: "x", recordingUrl: `https://notes.example/${word}`, meetingStreamId: hidden.id, createdAt: 1, updatedAt: 1 });
+  const suggestion = { orgId: ORG, userId: AVERY, callId: "callRecordings:c", kind: "contact", values: { name: "Bo" }, evidence: `Meeting ${word}`, status: "pending", createdAt: 1 };
+  await db.insert("callSuggestions", { _id: "callSuggestions:deal", ...suggestion, dealId: "canonEntities:mine", via: "call" });
+  await db.insert("callSuggestions", { _id: "callSuggestions:call", ...suggestion });
+  const shown = async (who: string) => { const gaps = await as(who, "dealGaps.forDeal", { streamId: "canonEntities:mine" }); return [JSON.stringify(gaps).includes(word), gaps.suggestions.length]; };
+  const groups = async () => JSON.stringify((await as(AVERY, "callSuggestions.mine", {})).groups);
+  assert.deepEqual([await shown(AVERY), await shown(RILEY)], [[false, 1], [true, 1]]);
+  assert.ok((await groups()).includes("From a meeting") && !(await groups()).includes(word));
+  const lead = async () => JSON.stringify((await as(AVERY, "callSuggestions.forIdentify", { orgId: ORG, userId: AVERY, id: "callSuggestions:call", admitted: [] })).value);
+  assert.ok(!(await lead()).includes(word));
+  // Her own call's suggestions are her to-dos, and say where they came from.
+  await db.patch("callRecordings:c", { ownerId: AVERY });
+  assert.equal((await groups()).split(word).length > 3, true);
+  assert.deepEqual(await shown(AVERY), [true, 1]);
+  // But its words go to no research, nor into new proposals.
+  await db.patch("callSuggestions:call", { values: { name: "Bo", email: "bo@home.example" } });
+  const { value } = await as(AVERY, "callSuggestions.forIdentify", { orgId: ORG, userId: AVERY, id: "callSuggestions:call", admitted: [] });
+  assert.deepEqual([value.meeting.title, value.meeting.transcript], ["Meeting", null]);
+  const sources = await as(AVERY, "dealGaps.sourcesOf", { orgId: ORG, userId: AVERY, dealId: "deals:mine", access: accessOf({ userId: AVERY, role: "rep", rules: OWN }), admitted: [] });
+  assert.deepEqual(sources.value.filter((s: { kind: string }) => s.kind === "call"), []);
+  // One found for whoever had the deal before is not hers to read.
+  for (const id of ["callSuggestions:deal"]) await db.patch(id, { userId: JORDAN });
+  assert.deepEqual([await shown(AVERY), await shown(RILEY)], [[false, 0], [true, 1]]);
 });
 
 test("meetings a role can't read the words of take no other record's place among a search's hits", async () => {

@@ -50,7 +50,7 @@ import { CANON_READS, isRecordServiceRead, pageReadable, clockValue, isClock, MA
 import { canonicalJson, sealOf } from "../../../modules/kernel/integrity.ts";
 import { roomRecordCollections } from "../../../modules/kernel/room.ts";
 import { memberNamed } from "../../../modules/kernel/memberAccess.ts";
-import { callReader } from "./transcripts";
+import { callReader, type Reader } from "./transcripts";
 import { fillPath, moneyDecimals, renderText } from "../../../modules/kernel/text.ts";
 import { notifyMembers, MESSAGE_MAX, NOTIFY_MAX } from "../notifications";
 import { asDoc, renderTemplate, type Rendered } from "../../../modules/kernel/outbound.ts";
@@ -227,8 +227,8 @@ export type ModuleScope = {
   shareDocs(share: ShareDecl, rootKey: string): Promise<Record<string, ModuleDoc[]>>;
   shareEvent(share: ShareDecl, key: string, verb: "share.issued" | "share.revoked" | "share.extended", publicId: string): Promise<void>;
   readonly orgId: Id<"organizations">;
-  /** Whether the caller reads one of Canon's call records, transcript included (lib/modules/transcripts.ts). */
-  readonly callSeen: (call: Doc<"callRecordings">) => Promise<boolean>;
+  /** Which of Canon's call records the caller reads, transcript included (lib/modules/transcripts.ts): a system scope reads every one. */
+  readonly calls: Reader;
   readonly moduleId: string;
   readonly slug: string;
   readonly manifest: ModuleManifest;
@@ -268,7 +268,7 @@ export type ModuleScope = {
   sendPreview(machine: string, name: string, key: string, args?: Record<string, unknown>): Promise<SendPreview[] | null>;
   /** What a ref picker offers, as the caller may read it. A company or person picker reads the record service (api.modules.records). */
   pick(ref: RefValidator, search: string, max?: number, parentKey?: string): Promise<Array<{ id: string; label: string }>>;
-  /** The company and person refs a write asked to admit (Admit "ask") found new: what its action admits before it runs again. */
+  /** The company and person refs a write asked to admit (Admit "ask") found new, and the meetings whose recorded calls a read plan asked for: what its action admits before it runs again. */
   unadmitted(): AdmitAsk["admitRecords"];
   /** The values a `suggest` text field already holds in the docs the caller reads, most used first. */
   suggest(collection: string, field: string, search: string, dealField?: string): Promise<string[]>;
@@ -547,10 +547,13 @@ const upgradeHeldRefs = (schema: ObjectValidator, data: Record<string, unknown>)
  * - "ask": the action's first run, which writes nothing: every new ref passes and is listed (`unadmitted`), and the
  *   run throws them for the action to admit;
  * - the refKeys the action admitted, through the writer's record client (Canon's: any live record of the workspace).
+ *
+ * A read plan is judged the same way for the recorded calls it reads: only an action can tell whom the meeting a call is
+ * on is with (transcripts.ts callReader), so those not judged yet are left out and listed, and admitted by the meeting's key.
  */
 export type Admit = "ask" | string[];
-/** Why a write's run threw, when it was asked to list the company and person refs to admit. */
-export type AdmitAsk = { admitRecords: Array<{ to: RecordRefTo; id: string }> };
+/** Why a run threw, when it was asked to list what to admit: company and person refs, and meetings by their stream. */
+export type AdmitAsk = { admitRecords: Array<{ to: RecordRefTo | "meetings"; id: string }> };
 
 /**
  * A ref's id checked in the workspace: a member, a deal (not archived; one `access` sees, when given), a team, a
@@ -1242,6 +1245,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   /** The company and person refs this write admits (Admit), and those it found new while asking. */
   const admittedRecords = new Set(Array.isArray(admit) ? admit : []);
   const unadmitted = new Map<string, { to: RecordRefTo; id: string }>();
+  const calls = callReader(ctx, orgId, access, admittedRecords);
   const recordAdmits = (ref: RefValidator, id: string) => {
     const k = refKey(ref, id);
     if (admittedRecords.has(k)) return true;
@@ -2630,7 +2634,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       }
       if ("canon" in r) {
         // A read with custom fields reads at most 500 deals (each is a read of its ledger stream).
-        reads[key] = await canonRead(ctx, orgId, access, manifest, r.canon, given, r.custom ? Math.min(limit, 500) : limit, r.custom === true);
+        reads[key] = await canonRead(ctx, orgId, access, manifest, r.canon, given, r.custom ? Math.min(limit, 500) : limit, r.custom === true, calls);
         if (r.canon === "deals.latestClosed") dealCompanies[key] = [...(manifest.reads?.companies ?? [])];
         if (r.canon !== "deals.latestClosed" && CANON_READS[r.canon].object === "deals" && r.canon !== "deals.changesBetween" && manifest.reads?.deals?.includes("companyName")) companyNames.push(key);
         continue;
@@ -3175,7 +3179,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
 
   async function canonRows(read: CanonRead, args: Record<string, unknown>, limit: number): Promise<ModuleDoc[]> {
     if (system || !pageReadable(read, manifest) || !manifest.reads?.[CANON_READS[read].object]) return refuse(`${manifest.title} can't read ${read} on a page.`);
-    const rows = await canonRead(ctx, orgId, access, manifest, read, args, limit);
+    const rows = await canonRead(ctx, orgId, access, manifest, read, args, limit, false, calls);
     return rows.map((row) => {
       const { id, createdAt, ...data }: Record<string, unknown> = row;
       return { key: String(id), version: 0, data: { id, ...data }, owner: null, parentKey: null, createdAt: createdAt as number, updatedAt: createdAt as number };
@@ -3586,11 +3590,10 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
   });
   const scope: ModuleScope = {
     orgId, moduleId, slug: moduleSlug(moduleId), manifest, epoch, revision, userId: system ? null : access.userId, preview: access.preview?.asName ?? null, role, agent, system, migrating, admission, importDocs: captured(importDocs), copyCutover: captured(copyCutover),
-    // Which of Canon's call records the caller reads (lib/modules/transcripts.ts): a system scope reads every one.
-    callSeen: system ? async () => true : callReader(ctx, orgId, access).callSeen,
+    calls,
     sequenceVariables,
     shareDocs, shareEvent, view, op: memberCaptured(op), transition: memberCaptured(transition), events, visited, blocked, sendPreview, opBlocked, peek, doc, page, authorizeCanonCall, canonInput, finishCanonCall: captured(finishCanonCall), snapshot, completionSnapshot, complete: captured(complete), provide, peopleQuery, systemSetValues, stage: captured(stage), apply: memberCaptured(apply), proposeCall, dropGeneration: captured(dropGeneration), bulkStep: captured(bulkStep), bulks, retryBulk, failingRows, timedDue, timedAt, pick, suggest, refLabels,
-    unadmitted: () => [...unadmitted.values()],
+    unadmitted: () => [...unadmitted.values(), ...(admit === "ask" ? calls.pending.flatMap((p) => ("recordId" in p ? [{ to: "meetings" as const, id: p.recordId }] : [])) : [])],
     dirty: dirtyKeyOf, pageRows, canonRows, enrich, exportRows, verify, reportPlan, activityPlan, reportDocs, activityDocs, memberRows, aggregateDocs, projectRows, projectPage, uploadUrl, fileUrl, fileInfo, joinedValues,
   };
   associateModuleSource(scope, source);

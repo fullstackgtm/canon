@@ -32,7 +32,7 @@ export const questions = action({
     const [gathered, seller] = await Promise.all([gatherBrief(ctx, caller, meetingId), ctx.runQuery(internal.icpSuggestions.sellerOf, { userId, orgId })]);
     if (!gathered) throw new ConvexError("Meeting not found");
     const { brief: { meeting, person, company, deals }, entries } = gathered;
-    const spoken = new Map((await wordsOn(ctx, entries, true)).map((w) => [w.meetingId, w.text]));
+    const spoken = new Map((await wordsOn(ctx, caller, entries, true)).map((w) => [w.meetingId, w.text]));
     const facts = [
       ...deals.map((d) => ({ label: `Deal: ${d.name}`, words: [d.stage && `Stage: ${d.stage}.`, d.closeDate && `Expected to close: ${d.closeDate}.`, d.nextStep && `Next step: ${d.nextStep}`].filter(Boolean).join(" ") })),
       ...(company ? [{ label: `Company: ${company.name}`, words: [company.description, company.industry && `Industry: ${company.industry}.`, company.employees !== null && `Employees: ${company.employees}.`].filter(Boolean).join(" ") }] : []),

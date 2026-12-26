@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { principalClient, requireCaller } from "./records";
 import type { RecordClient } from "./lib/recordClient";
+import { admitThenRead } from "./lib/scopedRecordClient";
 import { isRestricted, may, type Access } from "./lib/access";
 import { peopleOfCompany, rowsById } from "./associations";
 import { coreName, GAP_PEOPLE_MAX, namesMatch, planGaps, sourceMatches, type GapProposal } from "./lib/deals/gaps";
@@ -56,7 +57,7 @@ async function checkDeal(ctx: ActionCtx, orgId: Id<"organizations">, streamId: s
   const team = await ctx.runQuery(internal.conversations.emailTeam, { orgId });
   const ourTeam = teamOf(team.memberEmails, team.ourTeam);
   const ourSide = (email: string) => isOurSide(ourTeam, email);
-  const all = await ctx.runQuery(internal.dealGaps.sourcesOf, { orgId, userId: deal.ownerId, dealId: deal.dealId });
+  const all = await admitThenRead(client, orgId, (admitted) => ctx.runQuery(internal.dealGaps.sourcesOf, { orgId, userId: deal.ownerId, dealId: deal.dealId, access: deal.ownerAccess, admitted }));
   const sources = all.filter((s) => sourceMatches({ name: deal.name, contactIds: memberIds, companyDomain }, s)).slice(0, SOURCES_MAX);
   const emails = sources.flatMap((s) => s.people.flatMap((p) => (p.email && !ourSide(p.email) ? [p.email.toLowerCase()] : [])));
   const domains = emails.map((e) => e.slice(e.lastIndexOf("@") + 1));

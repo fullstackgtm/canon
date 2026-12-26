@@ -10,7 +10,7 @@ import type { Id } from "../../_generated/dataModel";
 import type { ActionCtx } from "../../_generated/server";
 import { callerClient, clientFor, requireCaller } from "../../records";
 import { ConvexError } from "convex/values";
-import { inReadOrder, ProjectionBehind, readRecord, withIdsFrom, type AddedSource, type SnapshotSource, type RecordReadSpec } from "./recordReads";
+import { inReadOrder, ProjectionBehind, readRecord, withIdsFrom, type AddedSource, type RecordingMeta, type SnapshotSource, type RecordReadSpec } from "./recordReads";
 import { SNAPSHOT_PAGE } from "../../../modules/kernel/manifest.ts";
 import type { ReadValue } from "../../../modules/kernel/calls.ts";
 import { admitThenRead } from "../scopedRecordClient";
@@ -68,6 +68,9 @@ export async function readRecordsOf(ctx: ActionCtx, snap: Pick<Snapshot, "record
   if (!caller && specs.some(([, spec]) => spec.withSuppression || spec.read === "suppression.check")) throw new ConvexError("Suppression status is read as a caller.");
   const client = caller ? callerClient(ctx, caller) : clientFor(ctx);
   const principal: ModuleActivityPrincipal | undefined = system ? { orgId: system, system: true } : person;
+  // The meetings whose recordings the caller may read, as `recordingsOf` was admitted them.
+  let admittedMeetings: string[] = [];
+  const access = caller?.access ?? null;
   const ports = {
     crmDeals: (companies: import("../outbound/related").CrmCompany[], continuation?: import("../outbound/related").CrmContinuation) => ctx.runQuery(internal.deals.crmDealIdsOfCompanies, { orgId, access: caller?.access ?? null, companies, ...(continuation ? { continuation } : {}) }),
     conversationsOf: (dealIds: string[], domains: Record<string, string>, fields: string[], limit: number) => {
@@ -81,8 +84,11 @@ export async function readRecordsOf(ctx: ActionCtx, snap: Pick<Snapshot, "record
       targets: spec.ids.map((id) => ({ object: spec.read === "activities.forDeals" ? "deal" as const : "account" as const, id })), since: spec.since, limit: spec.limit,
     }, principal),
     // What was said (P11): only for the deals the plan's query found the caller sees.
-    recordingsOf: (dealIds: string[], since: number | null) => ctx.runQuery(internal.moduleActivityContent.recordingsOf, { orgId, dealIds, since }),
-    recordingContent: (id: string) => ctx.runQuery(internal.moduleActivityContent.recordingContent, { orgId, id, userId: caller?.access.userId ?? null }),
+    recordingsOf: (dealIds: string[], since: number | null) => admitThenRead<RecordingMeta[] | { over: true }>(client, orgId, (admitted) => {
+      admittedMeetings = admitted;
+      return ctx.runQuery(internal.moduleActivityContent.recordingsOf, { orgId, dealIds, since, access, admitted });
+    }),
+    recordingContent: (id: string) => ctx.runQuery(internal.moduleActivityContent.recordingContent, { orgId, id, access, admitted: admittedMeetings }),
     observationsOf: (contactIds: string[], since: number | null, until: number | null) => ctx.runQuery(internal.observations.forPeople, { orgId, contactIds, since, until }),
     ...(caller ? { factsOf: (facts: NonNullable<RecordReadSpec["facts"]>, ids: string[], admitted: string[]) => ctx.runQuery(internal.canonGate.factsForRecords, { orgId, accesses: [caller.access], ...facts, ids, admitted }) } : {}),
     countedFields: async (): Promise<{ customFields: string[]; seesEmail: boolean }> => ({
