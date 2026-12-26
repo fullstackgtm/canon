@@ -643,7 +643,7 @@ export const isRegisterObject = (o: string): o is RegisterObject => o === "accou
 export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<string, string>>>> = {
   account: {
     name: "name", domain: "domain", industry: "industry", employees: "employees", country: "country", linkedinUrl: "linkedinUrl",
-    status: "status", ownerId: "ownerId", phone: "phone", city: "city", description: "description", annualRevenue: "annualRevenue", customerStatus: "customerStatus",
+    status: "status", ownerId: "ownerId", phone: "phone", city: "city", description: "description", annualRevenue: "annualRevenue", customerStatus: "customerStatus", renewalDate: "renewalDate",
   },
   contact: {
     fullName: "fullName", title: "title", email: "email", additionalEmails: "additionalEmails", emailStatus: "emailStatus", phone: "phone", additionalPhones: "additionalPhones",

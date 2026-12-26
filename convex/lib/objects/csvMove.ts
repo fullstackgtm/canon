@@ -13,6 +13,7 @@ import { normalizeDomain, normalizeEmail } from "../canon/identity.ts";
 import { htmlToText } from "../emailLog/mime.ts";
 import { stageOutcome, type Pipeline } from "../pipelines.ts";
 import { allValuesOf } from "./registry.ts";
+import { saysProspect } from "../customers.ts";
 import { customerCell, namesCustomers, norm, normalizeDay, plainRecords, unsettledCell, valueChoices, type CoerceError, type ImportMapping, type ReadRow, type RowPerson, type ValueMap } from "./csvImport.ts";
 import { columnFormats, joinedCell, openFormats, unsettled, type ColumnFormat, type FormatColumn } from "./cellFormats.ts";
 import { activityKind, parseDateCell, type Column, type RecordRead } from "./csvRecords.ts";
@@ -134,7 +135,7 @@ const HEADERS: Readonly<Record<MoveObject, ReturnType<typeof headers>>> = {
     industry: "industry", employees: "employees numberofemployees employeecount", annualRevenue: "annualrevenue", country: "country countryofaddress billingcountry addresscountry",
     city: "city billingcity cityofaddress addresscity billingaddresscity", linkedinUrl: "linkedin linkedinprofile linkedinurl", description: "description",
     // Every CRM has its own column that says who is a customer. Its other words say nothing of that (customerCell).
-    customerStatus: "customerstatus lifecyclestage accounttype companytype type leadstatus statuslabel status label labels", owner: `accountowner organizationowner companyowner leadowner ${OWNERS}`,
+    customerStatus: "customerstatus lifecyclestage accounttype companytype type leadstatus statuslabel status label labels", renewalDate: "renewaldate renewal nextrenewaldate nextrenewal renewson contractenddate contractend contractrenewaldate subscriptionenddate", owner: `accountowner organizationowner companyowner leadowner ${OWNERS}`,
   }),
   contact: headers({
     sourceId: "id recordid personid contactid", fullName: "name fullname contactname personname", firstName: "firstname", lastName: "lastname", title: "jobtitle title",
@@ -364,7 +365,9 @@ export function readMove(o: MoveOptions): Moved {
     if (object === "account") {
       set("domain", list(all("domain"))[0]);
       const said = get("customerStatus") ?? "";
-      if (choice("customerStatus", said) === undefined && !customerCell("customerStatus", said)) cell.delete("customerStatus");
+      if (choice("customerStatus", said) === undefined && customerCell("customerStatus", said) === undefined) cell.delete("customerStatus");
+      // The column may be left out of the import because no cell in it names a customer.
+      if (!cell.has("customerStatus") && cells.some(saysProspect)) set("customerStatus", "Prospect");
     }
     if (object === "contact") {
       const parts = [get("firstName"), get("lastName")].filter(Boolean).join(" ");

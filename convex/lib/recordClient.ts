@@ -1098,8 +1098,16 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
   };
   const namesCustomers = (req: Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">) => req.wonDeals !== undefined
     || req.fields?.some((f) => CUSTOMER_FIELDS.includes(f)) || [...req.filter ?? [], ...req.company?.filter ?? []].some((f) => CUSTOMER_FIELDS.includes(f.field));
+  /** A renewal date needs service 1.76.0: an older one's rows come without it, in their usual order, and only a filter on it is refused. */
+  const withoutRenewals = async <T extends Pick<ListRequest, "fields" | "filter" | "company"> & { sort?: unknown }>(req: T): Promise<T> => {
+    const filters = [...req.filter ?? [], ...req.company?.filter ?? []].some((f) => f.field === "renewalDate");
+    const sorts = (req.sort as { field?: string } | undefined)?.field === "renewalDate";
+    if ((!filters && !sorts && !req.fields?.includes("renewalDate")) || atLeastVersion(await contractVersion(), "1.76.0")) return req;
+    if (filters) throw new ConvexError("Listing renewals needs record service 1.76.0 or newer. Ask an admin to update it.");
+    return { ...req, ...(req.fields ? { fields: req.fields.filter((f) => f !== "renewalDate") } : {}), ...(sorts ? { sort: undefined } : {}) };
+  };
   const known = async <T extends Pick<ListRequest, "fields" | "filter" | "company" | "wonDeals">>(req: T): Promise<T> =>
-    (namesCustomers(req) && !await knowsCustomers() ? withoutCustomers(req) : req);
+    withoutRenewals(namesCustomers(req) && !await knowsCustomers() ? withoutCustomers(req) : req);
   const listBody = async (asked: ListRequest) => {
     const req = await known(asked);
     const narrow = req.fields !== undefined || req.skipCount !== undefined;

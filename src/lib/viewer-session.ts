@@ -69,6 +69,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "records:get",
   "records:list",
   "records:listContacts",
+  "renewals:forHome",
   "reportPacing:run",
   "reports:run",
   "reports:runBatch",

@@ -28,12 +28,13 @@ const firstStage = (pipelines: Pipelines | undefined, index: number) => pipeline
 const scalar = (value: CellValue | undefined) => (Array.isArray(value) ? null : value ?? null);
 const text = (value: CellValue | undefined) => (typeof value === "string" ? value : undefined);
 
-/** New deal: its required fields, a pipeline, one of that pipeline's stages, and optionally its company and buyer (`company` and `buyer` prefill them). */
-export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPrefill, onClose, onCreated }: {
+/** New deal: its required fields, a pipeline, one of that pipeline's stages, and optionally its company and buyer (`company` and `buyer` prefill them, and `dealType` its type). */
+export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPrefill, dealType = "new_business", onClose, onCreated }: {
   desc: ObjectDescription;
   open: boolean;
   company?: PickedRecord;
   buyer?: PickedRecord;
+  dealType?: string;
   onClose: () => void;
   onCreated: (created: DealCreated) => void;
 }) {
@@ -62,7 +63,7 @@ export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPre
   const { me, mine } = useViewerSnapshot();
   // The deal starts in the workspace's currency until the person types another.
   const { currency } = useWorkspaceMoney();
-  const [values, setValues] = useState<Record<string, CellValue>>({ dealType: "new_business" });
+  const [values, setValues] = useState<Record<string, CellValue>>({ dealType });
   const [pipeline, setPipeline] = useState(0);
   const [stage, setStage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -110,7 +111,7 @@ export function DealCreateDialog({ desc, open, company: prefill, buyer: buyerPre
     }, ({ created, warning }) => {
       if (warning) void viewerToast(session).warning(warning);
       setBusy(false);
-      setValues({ dealType: "new_business" });
+      setValues({ dealType });
       setStage(null);
       setError(null);
       onCreated(created);

@@ -23,7 +23,7 @@ export { accountIdFor, normDomain, upsertAccounts, upsertContacts } from "./upse
 // ---------- reads ----------
 
 const ACCOUNT_COLS = `id, sfId, domain, name, industry, employees, country, linkedinUrl, fit, status, ownerId, segmentIds, source, updatedAt, version, fieldUpdatedAt,
-  revenue, revenueSource, revenueConfidence, traits, stream, ledgerVersion, phone, city, description, annualRevenue, icpIds, customerStatus`;
+  revenue, revenueSource, revenueConfidence, traits, stream, ledgerVersion, phone, city, description, annualRevenue, icpIds, customerStatus, renewalDate`;
 const CONTACT_COLS = `id, sfId, accountId, IF(accountId = viaTargetId, viaAccountId, NULL) AS viaAccountId, fullName, title, email, emailStatus, linkedinUrl, status, source, updatedAt, version, fieldUpdatedAt,
   stream, ledgerVersion, phone, ownerId, lifecycleStage, leadStatus`;
 

@@ -236,6 +236,8 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   ],
   // 21: whether someone said a company is a customer. Blank, its won deals answer (projectionQuery.ts customerSql).
   [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customerStatus VARCHAR`],
+  // 22: when what a customer bought comes up again, as YYYY-MM-DD.
+  [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS renewalDate VARCHAR`],
 ];
 
 /**

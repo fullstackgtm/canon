@@ -73,6 +73,8 @@ export const AccountRow = z.object({
   icpIds: z.array(z.string()).optional(),
   /** Service 1.75.0+: what someone said, and whether the company is a customer (lib/customers.ts). */
   customerStatus: z.string().optional(),
+  /** Service 1.76.0+: YYYY-MM-DD. */
+  renewalDate: z.string().optional(),
   isCustomer: z.boolean().optional(),
   /** When each field was last set (epoch ms); the fake client leaves it out. */
   fieldUpdatedAt: z.record(z.string(), z.number()).optional(),

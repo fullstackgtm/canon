@@ -79,6 +79,8 @@ test("a normal second day is one order on Home and in canon_home: each buyer onc
     unanswered: { rows: [{ id: "u1", ...wrote("Eli") }, { id: "u2", ...wrote("Dee") }] },
     accounts: { rows: [{ id: "Dee Co", name: "Dee Co", person: { id: "Dan", name: "Dan" } }, { id: "Jo Co", name: "Jo Co", person: null }, { id: "Lu Co", name: "Lu Co", person: null }, { id: "Hal Co", name: "Hal Co", person: null }, { id: "Fay Co", name: "Fay Co", person: null }] },
     calls: { rows: [call("Cara", "due", { id: "Send Cara the answers", subject: "Send Cara the answers", dueDate: "2026-12-25" }), call("Ida", "value"), call("Fay", "value"), call("Jo", "handled"), { ...call("Lu", "handled"), object: "contact" }] },
+    // Cara's company is there for her follow-up; Kim's is there for this alone.
+    renewals: { rows: ["Cara", "Kim"].map((name) => ({ ...who(name), id: `${name} Co`, date: "2027-01-10", from: "contract", bought: { id: null, name: "Pilot", closeDate: "2026-01-10" } })) },
     deals: { rows: [{ id: "Fay deal", name: "Fay deal", reasons: ["past-close-date"] }, { id: "other", name: "other", reasons: ["stale-deal"] }] },
   } as unknown as Parameters<typeof todayItems>[0]);
   assert.deepEqual(items.map((i) => [i.kind, i.what, Object.entries(i.also ?? {}).flatMap(([k, v]) => (v ? k : []))]), [
@@ -86,7 +88,8 @@ test("a normal second day is one order on Home and in canon_home: each buyer onc
     ["meeting", "Meeting with Ben at Ben Co, Fri, Dec 25, 9:00 AM", []],
     ["meeting_over", "Say how the meeting with Ana at Ana Co went (Thu, Dec 24, 9:00 AM)", []],
     ["task", "Investor update (due 2026-12-24)", []],
-    ["task", "Send Cara the answers (due today)", ["calls"]],
+    ["task", "Send Cara the answers (due today)", ["calls", "renewals"]],
+    ["renewal", "Talk to Kim at Kim Co about the next sale: what they bought on 2026-01-10 ends 2027-01-10", []],
     ["no_reply", "Write to Eli at Eli Co again: no reply seen to the last email", []],
     // A company is started by a deal there, not by someone just written to.
     // Dee replied, but it is Dan who is to be started with there.

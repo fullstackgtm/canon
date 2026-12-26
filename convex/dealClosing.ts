@@ -13,6 +13,7 @@ import { systemScope, type ModuleDoc } from "./lib/modules/scope";
 import { DEFAULT_REASONS, lossLabels } from "../modules/kernel/dealReasons";
 import { logAsCaller } from "./activityTargets";
 import { dealOfStream } from "./dealCommittee";
+import { calendarDay } from "./dealReview";
 import { lifecycle, streamVersion, writeAs } from "./objects";
 import { accessFor, dealVisible } from "./permissions";
 
@@ -47,6 +48,8 @@ async function closedDeal(ctx: QueryCtx, user: Doc<"users">, streamId: string) {
     closeDate: seen("closeDate", deal.closeDate), openCloseDate: seen("closeDate", closing.openCloseDate),
     amount: seen("amount", deal.amount), currency: seen("currency", deal.currency), lossReason: seen("lossReason", deal.lossReason),
     companyId: seen("companyId", deal.companyId),
+    // A CRM's deals all say one-time revenue: its sync knows no better.
+    oneTime: seen("dealType", deal.dealType) === "one_time" || (deal.revenueType === "one_time" && !deal.crmProvider), renewal: seen("dealType", deal.dealType) === "renewal", contractLengthMonths: deal.contractLengthMonths ?? null,
     from: each((f) => seen<string | number>(f, closing.from[f])),
     may: each((f) => can(user, "deals.write") && !access.preview && mayWriteField(access, "deal", f)),
   };
@@ -96,6 +99,8 @@ export const finish = mutation({
     values: v.object({ closeDate: v.optional(v.string()), amount: v.optional(nullable.number), lossReason: v.optional(nullable.string) }),
     items: v.array(v.object({ ...itemArg, was: nullable.string })),
     next: v.optional(v.object({ subject: v.string(), dueDate: v.string() })),
+    /** When a won deal's company comes up again (lib/renewals.ts). Reopening the deal takes it back. */
+    comesUpOn: v.optional(v.string()),
   },
   handler: async (ctx, { key, ...args }): Promise<{ saves: Save[]; done: Infer<typeof doneArg> } | null> => {
     const user = await requireUser(ctx);
@@ -114,6 +119,11 @@ export const finish = mutation({
         const out = landed(await writeAs(ctx, { object, streamId: id, values, expectedVersion }, new Set()), "A task or meeting here has changed since. Look at the list again, then save.");
         saves.push(...saveOf(out));
         items.push({ object, id, version: await streamVersion(ctx, user.orgId, id), was });
+      }
+      if (args.comesUpOn !== undefined) {
+        const deal = await dealOfStream(ctx, user.orgId, args.streamId);
+        if (!deal || !now.won || !Object.values(now.may).some(Boolean)) throw new ConvexError("You can't say when this customer comes up again: that takes a won deal you may edit.");
+        await ctx.db.patch(deal._id, { comesUpOn: calendarDay(args.comesUpOn), comesUpSaidAt: Date.now() });
       }
       if (!args.next) return { saves, done: { version, amount: "amount" in args.values, items, task: null } };
       const added = await logAsCaller(ctx, user, { object: "task", values: { ...args.next, status: "not_started", ownerId: user._id }, targets: [{ object: "deal", id: args.streamId }] }, new Set());
@@ -141,6 +151,8 @@ export const undo = mutation({
       ...(done.amount ? { amount } : {}),
     };
     const saves = saveOf(landed(await writeAs(ctx, { object: "deal", streamId, values, expectedVersion: done.version }, new Set()), "The deal has changed since."));
+    const deal = await dealOfStream(ctx, user.orgId, streamId);
+    if (deal?.comesUpOn !== undefined) await ctx.db.patch(deal._id, { comesUpOn: undefined, comesUpSaidAt: undefined });
     const left: string[] = [];
     for (const { object, id, version: expectedVersion, was } of done.items) {
       const out = await writeAs(ctx, { object, streamId: id, values: object === "task" ? { status: was } : { outcome: was }, expectedVersion }, new Set());

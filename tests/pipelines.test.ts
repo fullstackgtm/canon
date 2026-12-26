@@ -285,4 +285,17 @@ test("what a person says of a closed deal is saved whole, never over a newer cha
   const again = await lose(), stale = item();
   await write!.handler(ctx, { object: "task", streamId: task.streamId, values: { subject: "Chase them harder" } });
   await assert.rejects(finish!.handler(ctx, { streamId, key: "k3", seen: again, values: {}, items: [stale] }), /changed since/);
+
+  // The day its customer comes up again is kept with the win, and goes with the undo. It takes someone who may edit the deal.
+  await write!.handler(ctx, { object: "deal", streamId, values: { stage: "proposal" } });
+  await write!.handler(ctx, { object: "deal", streamId, values: { stage: "closed_won" } });
+  const won = await asked!.handler(ctx, { streamId });
+  const back = { streamId, key: "k4", seen: { closing: won.closing, closeDate: won.closeDate, amount: won.amount, lossReason: won.lossReason }, values: {}, items: [], comesUpOn: "2099-06-01" };
+  user.role = "viewer";
+  await assert.rejects(finish!.handler(ctx, back));
+  user.role = "admin";
+  const kept = await finish!.handler(ctx, back);
+  assert.equal(deal.comesUpOn, "2099-06-01");
+  await undo!.handler(ctx, { streamId, closing: won.closing, done: kept.done });
+  assert.deepEqual([deal.isWon, deal.comesUpOn], [false, undefined]);
 });

@@ -1,8 +1,8 @@
 /**
  * The calls in Home's Today: the caller's open deals in the order to call them, with the person, the number and the
  * facts that put each one there (lib/callList.ts). With no open deal they can see and call, it is the caller's people who
- * have a number, so a list of people alone still says who is next: not the customers among them, unless a task or a
- * meeting is about them. It reads only what the workspace recorded, on no AI
+ * have a number, so a list of people alone still says who is next: not the customers among them, nor whoever is at a
+ * company marked Disqualified, unless a task or a meeting is about them. It reads only what the workspace recorded, on no AI
  * plan.
  */
 import { ConvexError, v } from "convex/values";
@@ -272,9 +272,10 @@ export const forHome = action({
         const lost = new Set(quiet.filter((d, i) => (lostAt[i] ?? 0) > (history.last.get(d.id)?.at ?? 0)).map((d) => d.id));
         const customers = new Set(!knowsCustomers ? [] : quiet.filter((d) => atCustomer(byId.get(d.id)!.values, companyFor(d.id)?.values)).map((d) => d.id));
         if (customers.size) leftOut = true;
+        const givenUp = new Set(quiet.filter((d) => companyFor(d.id)?.values.status === "disqualified").map((d) => d.id));
         return first.flatMap((d, i) => {
           // Whoever is to be left alone on every channel is not on a list of people, and is nobody to turn to on a deal.
-          if (lost.has(d.id) || customers.has(d.id) || (people && rules.alone.has(d.id))) return [];
+          if (lost.has(d.id) || customers.has(d.id) || givenUp.has(d.id) || (people && rules.alone.has(d.id))) return [];
           const row = byId.get(d.id)!;
           const company = companyFor(d.id);
           const theirs = [...peopleOf[i], ...(people ? [] : [d.id, company?.id])].filter((id) => id !== undefined);
@@ -337,7 +338,7 @@ export const forHome = action({
       const written = (rows as RegisterListRow[]).filter((r) => text(r.values.email) || publicIdentifierOf(text(r.values.linkedinUrl)));
       const companies = await companiesSeen(caller, client, written.flatMap((r) => text(r.accountId) ?? []));
       const companyFor = (accountId: string | null) => (accountId ? companies.get(accountId) : undefined);
-      const reachable = written.filter((r) => !knowsCustomers || !atCustomer(r.values, companyFor(text(r.accountId))?.values));
+      const reachable = written.filter((r) => { const company = companyFor(text(r.accountId))?.values; return company?.status !== "disqualified" && (!knowsCustomers || !atCustomer(r.values, company)); });
       for (const batch of inBatches(reachable, WRITE_READ).slice(0, WRITE_READS)) {
         const ways = await waysToWrite(ctx, orgId, batch, true);
         const open = batch.flatMap((r, i) => (ways[i] ? [{ id: r.id, name: r.title || r.id, by: ways[i], accountId: text(r.accountId) }] : []));

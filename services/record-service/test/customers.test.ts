@@ -61,6 +61,15 @@ it("counts only the won deals the caller may see, so the mark never tells of a h
   assert.equal((await post("accounts/get", { id: ids.atlas, wonDeals: false })).account.isCustomer, false);
 });
 
+it("lists the customers whose renewal date falls in a window, the first to renew first", async () => {
+  for (const [id, renewalDate] of [[ids.atlas, "2027-02-10"], [ids.delta, "2027-01-20"], [ids.cove, "2027-06-01"]] as const)
+    await post("records/edit", { object: "account", id, patch: { renewalDate }, actorId: "u", idempotencyKey: `r-${id}` });
+  const due = async () => (await post("register/account/list", { filter: [{ field: "renewalDate", op: "gte", value: "2027-01-01" }, { field: "renewalDate", op: "lte", value: "2027-03-01" }], sort: { field: "renewalDate", dir: "asc" } })).rows.map((r: { title: string; values: Record<string, unknown> }) => [r.title, r.values.renewalDate]);
+  assert.deepEqual(await due(), [["delta", "2027-01-20"], ["atlas", "2027-02-10"]]);
+  await post("records/edit", { object: "account", id: ids.delta, patch: { renewalDate: null }, actorId: "u", idempotencyKey: "r-clear" });
+  assert.deepEqual(await due(), [["atlas", "2027-02-10"]]);
+});
+
 it("lists the people at companies still to win", async () => {
   await post("contacts/upsert", { records: [{ accountId: ids.atlas, fullName: "Ana" }, { accountId: ids.cove, fullName: "Cy" }], source: "csv", idempotencyKey: "c1" });
   const { rows } = await post("register/contact/list", { company: { filter: [{ field: "isCustomer", op: "eq", value: false }], fields: ["fit", "icpIds"] } });
