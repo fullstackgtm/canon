@@ -179,7 +179,7 @@ test("hubspot deal mapping derives forecastCategory from stage and passes throug
         },
         {
           id: "lost",
-          properties: { dealname: "Lost", dealstage: "closedlost" },
+          properties: { dealname: "Lost", dealstage: "closedlost", closed_lost_reason: "Budget cut" },
         },
         {
           // Non-ISO (epoch millis) activity timestamp is passed through verbatim.
@@ -199,6 +199,7 @@ test("hubspot deal mapping derives forecastCategory from stage and passes throug
   const byId = Object.fromEntries(snapshot.deals.map((deal) => [deal.id, deal]));
   assert.equal(byId.won.forecastCategory, "closed_won");
   assert.equal(byId.lost.forecastCategory, "closed_lost");
+  assert.equal(byId.lost.lossReason, "Budget cut");
   assert.equal(byId.open.forecastCategory, "pipeline");
   assert.equal(byId.open.lastActivityAt, "1747744200000");
   assert.equal(byId.won.lastActivityAt, undefined);

@@ -1876,6 +1876,7 @@ export function hubspotDeal(deal: any, mappings: FieldMappings | undefined, stag
       readMapped("deals", "probability", "hs_deal_stage_probability"),
     ),
     forecastCategory,
+    lossReason: stringOrUndefined(readMapped("deals", "lossReason", "closed_lost_reason")),
     isClosed,
     isWon,
     // hs_last_sales_activity_timestamp is an ISO timestamp; keep the

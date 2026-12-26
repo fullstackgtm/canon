@@ -53,7 +53,7 @@ test("hosted mutations and actions refuse read-only pairings unless accounted fo
       "companySystems.cachedForAccount", "companyWebFacts.cachedForAccount", "conversationsApi.list",
       "conversationsApi.thread", "csvImports.preview", "dataHealth.read", "dealCommittee.forCompany", "dealCommittee.forDeal", "dealEmails.forDealScoped", "dealEmails.openFile",
       "dealPlays.get", "dealPlays.list", "dealQuarter.outlook", "outreach.answers", "dealReview.list", "dealTwins.list", "duplicates.list", "emailHistory.language", "emailHistory.lastNote", "employmentChecks.forPerson", "employmentChecks.suggestions", "failedEmails.instead", "githubRecipes.repositories", "hygiene.auditWorkspace", "icpTree.counts",
-      "icpWinners.read", "icps.rankingGaps", "icps.stats", "importUndo.preview", "linkedinCadences.previewEnroll", "linkedinCadences.segments",
+      "icpWinners.read", "icps.rankingGaps", "icps.stats", "importUndo.preview", "linkedinCadences.previewEnroll", "linkedinCadences.segments", "lostBuyers.forHome",
       "marketSources.read", "calendarFeedActions.free", "meetingBrief.forMeeting", "meetingInvitations.look", "meetings.about", "meetings.forHome", "modules.pacing", "modules.previewInstall", "modules.readiness", "modules.records",
       "modules.stageHistory", "objects.groups", "objects.historyScoped", "objects.job", "objects.list",
       "objects.read", "objects.readMany", "objects.search", "objects.searchText", "prospectResearch.fitPreview", "recordMerges.preview", "records.get",

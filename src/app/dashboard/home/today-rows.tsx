@@ -13,14 +13,16 @@ import type { FollowUp } from "../../../../convex/followUps";
 import type { WriteBy } from "../../../../convex/lib/contactRules";
 import { companyWords } from "../../../../convex/lib/customers";
 import { personIn, type HomeItem } from "../../../../convex/lib/homeOrder";
+import type { LostBuyer } from "../../../../convex/lostBuyers";
 import type { HomeMeeting } from "../../../../convex/meetings";
 import type { Renewal } from "../../../../convex/renewals";
 import type { HomeUnanswered } from "../../../../convex/unanswered";
 import { IntegrationGate } from "@/components/integration-gate";
-import { WRITE_HASH } from "@/components/crm/write-to";
+import { askToWrite, WRITE_HASH } from "@/components/crm/write-to";
 import { LOG, ReplyRow } from "@/components/crm/buyer-replies";
 import { EnquiryRow } from "@/components/crm/enquiries";
 import { LogActivity } from "@/components/crm/log-activity";
+import { LostActions, LostReason } from "@/components/crm/lost-buyers";
 import { meetingTime } from "@/components/crm/meeting-plan";
 import { RenewalActions, RenewalReason } from "@/components/crm/renewals";
 import { UnansweredRow } from "@/components/crm/unanswered";
@@ -37,7 +39,7 @@ import { cn } from "@/lib/utils";
 import { MeetingBody, type SayHow } from "./meetings";
 import { AccountRow } from "./your-accounts";
 
-export type Item = HomeItem<Enquiry, HomeReply, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow, Renewal>;
+export type Item = HomeItem<Enquiry, HomeReply, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow, Renewal, LostBuyer>;
 /** What every row needs of the page. */
 export type Day = {
   today: string;
@@ -52,6 +54,12 @@ export type Day = {
   say: SayHow;
   /** A customer whose next sale was taken care of here. */
   renewed: (id: string) => void;
+  /** A lost buyer answered for here. */
+  lostDone: (id: string) => void;
+  /** The lost deal to go back to this person about, on whichever row they are. */
+  lostWith: (personId: string) => string | undefined;
+  /** An answer was taken back. */
+  lostBack: () => void;
   reload: { enquiries: () => Promise<void>; replies: () => Promise<void>; accounts: () => Promise<void> };
 };
 
@@ -71,6 +79,7 @@ export function TodayRow({ item, place, day, onBusy }: { item: Item; place: numb
       </Row>;
     }
     case "renewal": return <RenewalRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
+    case "lost": return <LostRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
     case "task": return <TaskRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
     case "call": return <CallRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
   }
@@ -88,6 +97,7 @@ function Row({ place, aside, children }: { place: number; aside: ReactNode; chil
 
 /** Their number, or with none how to write to them. */
 function Reach({ phone, write, person, doNotCall, day }: { day: Day; phone: Call["phone"]; write?: WriteBy; person: { id: string; name: string } | null; doNotCall?: boolean }) {
+  const lost = person && day.lostWith(person.id);
   return <>
     {phone ? (
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -95,7 +105,7 @@ function Reach({ phone, write, person, doNotCall, day }: { day: Day; phone: Call
         {phone.of === "company" && <span className="text-xs text-muted-foreground">company number</span>}
       </span>
     ) : day.seesPhones && <span className="text-xs text-muted-foreground">{doNotCall ? "On your do-not-call list" : "No phone number"}</span>}
-    {write && person && <Link className="view-action" href={recordHref("contact", person.id) + WRITE_HASH[write]} aria-label={`Write to ${person.name}${write === "linkedin" ? " on LinkedIn" : ""}`}>{write === "linkedin" ? "Write on LinkedIn" : "Email"}</Link>}
+    {write && person && <Link className="view-action" href={recordHref("contact", person.id) + WRITE_HASH[write]} onClick={lost ? askToWrite({ contactId: person.id, lost }) : undefined} aria-label={`Write to ${person.name}${write === "linkedin" ? " on LinkedIn" : ""}`}>{write === "linkedin" ? "Write on LinkedIn" : "Email"}</Link>}
   </>;
 }
 
@@ -150,7 +160,7 @@ function Facts({ row, day: { today, stageOf }, settled }: { row: Call; day: Day;
 }
 
 /** The deals a row says itself. */
-const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" ? [row.id] : kind === "renewal" ? (row.bought?.id ? [row.bought.id] : []) : kind === "account" ? [] : row.deal ? [row.deal.id] : []);
+const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" || kind === "lost" ? [row.id] : kind === "renewal" ? (row.bought?.id ? [row.bought.id] : []) : kind === "account" ? [] : row.deal ? [row.deal.id] : []);
 
 /** What else is due about the buyer a row is about. */
 function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: boolean) => void }) {
@@ -160,7 +170,7 @@ function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: bool
   const quotes = item.calls.flatMap(({ id, reason, quote }) => (reason === "asked" && quote ? [{ id, quote }] : []));
   const said = dealsIn(item);
   const more = item.calls.filter((c) => c.object === "deal" && !said.includes(c.id));
-  const lines = item.tasks.length + item.meetings.length + due.length + quotes.length + item.settle.length + more.length + item.renewals.length;
+  const lines = item.tasks.length + item.meetings.length + due.length + quotes.length + item.settle.length + more.length + item.renewals.length + item.lost.length;
   return lines > 0 && <div className="space-y-1">
     {item.meetings.map((m) => <MeetingBody key={m.id} meeting={m} say={day.say} inRow onBusy={onBusy} />)}
     {item.tasks.map((t) => <Due key={t.id} task={t} day={day} />)}
@@ -169,6 +179,9 @@ function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: bool
     {item.renewals.map((r) => <div key={r.id} className="space-y-1">
       {r.person && r.person.id !== personIn(item) && <div className="flex flex-wrap items-center gap-2"><Who person={r.person} company={null} /><Reach day={day} phone={r.phone} write={r.write} person={r.person} doNotCall={r.doNotCall} /></div>}
       <RenewalReason row={r} today={day.today} /><RenewalActions row={r} today={day.today} onDone={() => day.renewed(r.id)} /></div>)}
+    {item.lost.map((r) => <div key={r.id} className="space-y-1">
+      {r.person && r.person.id !== personIn(item) && <div className="flex flex-wrap items-center gap-2"><Who person={r.person} company={null} /><Reach day={day} phone={r.phone} write={r.write} person={r.person} doNotCall={r.doNotCall} /></div>}
+      <LostReason row={r} /><LostActions row={r} today={day.today} onDone={() => day.lostDone(r.id)} onUndone={day.lostBack} /></div>)}
     {item.settle.map((d) => <Settle key={d.id} deal={d} />)}
     {more.map((c) => <Facts key={c.id} row={c} day={day} settled={item.settle.some((d) => d.id === c.id)} />)}
   </div>;
@@ -225,6 +238,21 @@ function RenewalRow({ item: { row }, place, day, also, onBusy }: { item: Extract
       {also}
       <RenewalActions row={row} today={day.today} onDone={() => day.renewed(row.id)} />
       <LogActivity targets={[...(person ? [{ object: "contact", id: person.id }] : []), { object: "account", id: company.id }]} onBusy={onBusy} composer={{ draftKey: `renewal:${row.id}`, controls: LOG, due: tomorrow }} />
+    </Row>
+  );
+}
+
+/** A buyer who was lost, to try again. */
+function LostRow({ item: { row }, place, day, also, onBusy }: { item: Extract<Item, { kind: "lost" }>; place: number; day: Day; also: ReactNode; onBusy: (open: boolean) => void }) {
+  const { person, company } = row;
+  return (
+    <Row place={place} aside={<Reach day={day} phone={row.phone} write={row.write} person={person} doNotCall={row.doNotCall} />}>
+      <Who person={person} company={company} />
+      <LostReason row={row} />
+      {also}
+      <LostActions row={row} today={day.today} onDone={() => day.lostDone(row.id)} onUndone={day.lostBack} />
+      <LogActivity targets={[{ object: "deal", id: row.id }, ...(company ? [{ object: "account", id: company.id }] : [])]} onBusy={onBusy} contacts={person ? [{ id: person.id, fullName: person.name }] : []}
+        composer={{ draftKey: `lost:${row.id}`, controls: LOG, due: tomorrow, contactId: person?.id }} />
     </Row>
   );
 }

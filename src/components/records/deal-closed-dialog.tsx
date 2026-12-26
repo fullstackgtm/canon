@@ -5,6 +5,7 @@ import { useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { waitOf, WAIT_MONTHS } from "../../../convex/lib/lostDeals";
 import { contractEnd, later, saidFrom } from "../../../convex/lib/renewals";
 import { COME_BACK, saveCompany } from "@/components/crm/renewals";
 import { useViewerSession } from "@/components/shell/viewer-session";
@@ -143,6 +144,9 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
   const canPlan = Boolean(mine.objects.task?.create) && !mine.preview;
   const nextStep = deal.won ? `Kick off ${deal.name}` : `Try ${deal.name} again`;
   const picks = deal.won ? [["Tomorrow", { days: 1 }], ["Next week", { days: 7 }]] as const : [["1 month", { months: 1 }], ["3 months", { months: 3 }], ["6 months", { months: 6 }]] as const;
+  // With no day, Home goes by the words of the reason (lib/lostDeals.ts).
+  const wait = deal.won ? null : waitOf((reason === OWN_WORDS ? ownWords.trim() : reason) || null);
+  const comesBack = deal.won ? null : wait ? `With no day, Home brings them back after ${WAIT_MONTHS[wait]} months, unless something is planned or going on with them.` : "With this reason, Home doesn’t bring them back unless you pick a day.";
   const asksRenewal = mayRenew && !deal.oneTime && Object.values(may).some(Boolean);
   const contract = asksRenewal ? contractEnd({ isWon: true, dealType: null, revenueType: null, closeDate: closeDate || null, contractLengthMonths: deal.contractLengthMonths }) : null;
   // A contract that is over already is no day to choose.
@@ -246,7 +250,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
             </fieldset>
           )}
           {canPlan && (
-            <Row label={deal.won ? "Plan the kickoff" : "Try again"} hint={nextOn ? `Adds “${nextStep}” to your tasks for ${showDay(nextOn)}.` : null}>
+            <Row label={deal.won ? "Plan the kickoff" : "Try again"} hint={nextOn ? `Adds “${nextStep}” to your tasks for ${showDay(nextOn)}.` : comesBack}>
               <div className="flex flex-wrap items-center gap-2">
                 <input type="date" aria-label={deal.won ? "Plan the kickoff on" : "Try again on"} min={deal.today} value={nextOn} onChange={(e) => setNextOn(e.target.value)} className={`${input} w-auto`} />
                 {picks.map(([label, by]) => {

@@ -15,6 +15,7 @@ import { hiddenFields, may } from "./lib/access";
 import type { Activity } from "./lib/activities";
 import type { Held } from "./lib/email/draft";
 import { activityEntries, enquiryEntries, languageToWrite, messageEntries, sourceOf, type DraftSource, type HistoryEntry } from "./lib/email/history";
+import { reasonOf, seesLosses } from "./lib/lostDeals";
 import type { ProjectedThrough } from "./lib/objects/listSpec";
 import { lowestThrough } from "./lib/collections";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -73,20 +74,35 @@ export async function saidEntries(ctx: ActionCtx, caller: ActionCaller, client: 
   };
 }
 
-/** The name, stage and next step of the deal, or of the open ones the person is on, or that their calls and meetings were about. Its amount and close date are ours alone, so no draft is given them. */
-async function dealsHeld(ctx: ActionCtx, caller: ActionCaller, { contactId, dealId }: About, named: Promise<{ dealIds: string[] }>): Promise<Held["deals"]> {
+/** The last deal lost with someone whose every deal was: what was said on it is still between us. */
+async function lostWith(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, contactId: string): Promise<string | null> {
+  // Someone the caller can't see: which deals they were on is not said either.
+  if (!seesLosses(caller.access) || !(await client.getContact(caller.orgId, contactId))) return null;
+  const deals = await ctx.runQuery(internal.dealCommittee.dealsOfContact, { orgId: caller.orgId as Id<"organizations">, contactId, access: caller.access });
+  if (deals.some((d) => d.outcome !== "lost")) return null;
+  const dated = await Promise.all((deals.length > 1 ? deals.slice(-DEALS_READ) : deals).map(async ({ streamId }) => ({
+    streamId, on: deals.length > 1 ? text((await ctx.runQuery(api.objects.get, { streamId: streamId as Id<"canonEntities"> }).catch(() => null))?.values.closeDate) ?? "" : "",
+  })));
+  return dated.sort((a, b) => b.on.localeCompare(a.on))[0]?.streamId ?? null;
+}
+
+/** The name, stage and next step of the deal, or of the open ones the person is on, that their calls and meetings were about, or else the last one lost with them. Its amount and an open one's close date are ours alone, so no draft is given them. */
+async function dealsHeld(ctx: ActionCtx, caller: ActionCaller, { contactId, dealId }: About, lost: string | null, named: Promise<{ dealIds: string[] }>): Promise<Held["deals"]> {
   if (!may(caller.access, "deal", "read")) return [];
+  const orgId = caller.orgId as Id<"organizations">;
   const own = dealId ? [dealId] : (await openDealsOf(ctx, caller, contactId, undefined)).deals.map((d) => d.id);
-  const ids = (own.length ? own : (await named).dealIds).slice(0, DEALS_READ);
-  const [deals, pipelines] = await Promise.all([
+  const about = own.length ? own : (await named).dealIds;
+  const ids = (about.length || !lost ? about : [lost]).slice(0, DEALS_READ);
+  const [deals, pipelines, reasons] = await Promise.all([
     // A link can hold an id that is no deal's here.
     Promise.all(ids.map((id) => ctx.runQuery(api.objects.get, { streamId: id as Id<"canonEntities"> }).catch(() => null))),
     ids.length ? ctx.runQuery(api.pipelines.list, {}) : null,
+    ids.length ? ctx.runQuery(internal.lostBuyers.reasonFields, { orgId }) : [],
   ]);
   return deals.flatMap((deal) => {
     if (deal?.object !== "deal") return [];
-    const stage = text(deal.values.stage);
-    return [{ name: deal.title, stage: pipelines?.flatMap((p) => p.stages).find((s) => s.value === stage)?.label ?? stage, nextStep: text(deal.values.nextStep), about: text(deal.values.description)?.slice(0, DEAL_TEXT) ?? null }];
+    const stage = text(deal.values.stage), lostOn = deal.values.isClosed === true && deal.values.isWon === false && text(deal.values.closeDate);
+    return [{ name: deal.title, stage: pipelines?.flatMap((p) => p.stages).find((s) => s.value === stage)?.label ?? stage, nextStep: text(deal.values.nextStep), about: text(deal.values.description)?.slice(0, DEAL_TEXT) ?? null, ...(lostOn && { lost: { on: lostOn, why: reasonOf(deal.values, reasons) } }) }];
   });
 }
 
@@ -121,9 +137,10 @@ export async function buyerHistory(ctx: ActionCtx, caller: ActionCaller, about: 
   const { contactId } = about;
   // A call saved a moment ago is what this is usually about. When it is late, the rest still makes a draft.
   await waitForProjector(ctx, client, caller.orgId, AbortSignal.timeout(SAVED_MS)).catch(() => undefined);
-  const saying = saidEntries(ctx, caller, client, about, now);
+  const lost = about.dealId ? null : await lostWith(ctx, caller, client, contactId);
+  const saying = saidEntries(ctx, caller, client, lost ? { ...about, dealId: lost } : about, now);
   if (about.dealId && !(await onDeal(ctx, caller, client, { contactId, dealId: about.dealId }, saying))) throw new ConvexError("This person isn’t on that deal or at its company. Add them to the deal, or write to them without it.");
-  const [said, written, deals] = await Promise.all([saying, writtenEntries(ctx, caller, client, contactId), dealsHeld(ctx, caller, about, saying)]);
+  const [said, written, deals] = await Promise.all([saying, writtenEntries(ctx, caller, client, contactId), dealsHeld(ctx, caller, about, lost, saying)]);
   return { entries: [...said.entries, ...written], deals };
 }
 
@@ -149,7 +166,8 @@ export const lastNote = action({
     const client = callerClient(ctx, caller);
     // They just saved it on the page they came from.
     if (args.about) await waitForProjector(ctx, client, caller.orgId, AbortSignal.timeout(SAVED_MS)).catch(() => undefined);
-    const { entries, projectedThrough } = await saidEntries(ctx, caller, client, args, Date.now());
+    const lost = args.dealId ? null : await lostWith(ctx, caller, client, args.contactId);
+    const { entries, projectedThrough } = await saidEntries(ctx, caller, client, lost ? { ...args, dealId: lost } : args, Date.now());
     const written = entries.filter((e) => e.words).sort((a, b) => b.at - a.at);
     const note = written.find((e) => args.about && e.id === args.about) ?? written[0];
     return { note: note ? sourceOf(note, LAST_CHARS) : null, projectedThrough };

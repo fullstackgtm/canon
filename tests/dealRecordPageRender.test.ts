@@ -63,6 +63,7 @@ function element(object: string, status = "active", inDialog = false, recipe: re
     "./fields": {}, "@/components/research/ai-cell": {},
     "@/components/crm/signals-ui": { DealFollowUp: () => createElement("section", null, "Follow up sentinel"), DealTimeline: empty, LeadTimeline: empty },
     "@/components/crm/deal-gaps": { DealGaps: empty },
+    "@/components/crm/lost-buyers": { LostDealAgain: empty },
     "@/components/crm/enquiries": { RecordEnquiries: empty },
     "@/components/crm/meeting-brief-part": { MeetingPageBrief: empty },
     // The play draws the record's sections where the page puts them, here a deal building the case.

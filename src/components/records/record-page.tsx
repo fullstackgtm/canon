@@ -30,6 +30,7 @@ import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
 import { DealGaps } from "@/components/crm/deal-gaps";
+import { LostDealAgain } from "@/components/crm/lost-buyers";
 import { RecordEnquiries } from "@/components/crm/enquiries";
 import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from "./record-parts";
 import { RecordMissing, RecordOpening } from "./record-opening";
@@ -280,6 +281,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       const drawn = <>
         {header(sectionActions(section).flatMap((a) => offered([a], "header", [a.runs], { canEdit: writable, canDelete: canArchive, deleted, ...(stage ? { stage } : {}) }, {}, "deal").map((o) =>
           a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
+        {!loading && object === "deal" && active && typeof record.values.closeDate === "string" && <div className="mb-6 empty:hidden"><LostDealAgain id={streamId} name={record.title} /></div>}
         {!loading && followUp(stage)}
         {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
         {!inDialog && !deleted && <div className="mb-6"><DealGaps streamId={streamId} onChanged={refreshRelations} /></div>}

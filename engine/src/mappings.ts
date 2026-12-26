@@ -38,6 +38,7 @@ export const HUBSPOT_DEFAULT_FIELD_MAPPINGS: Record<
     probability: "hs_deal_stage_probability",
     lastActivityAt: "hs_last_sales_activity_timestamp",
     nextStep: "hs_next_step",
+    lossReason: "closed_lost_reason",
   },
 };
 

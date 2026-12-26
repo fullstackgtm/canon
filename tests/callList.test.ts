@@ -4,7 +4,7 @@ import { accessOf, type ObjectRule } from "../convex/lib/access.ts";
 import { asksForCall, rankCalls, type CallFacts } from "../convex/lib/callList.ts";
 import { stageUndo } from "../convex/lib/dealReview.ts";
 import { withStageOutcome } from "../convex/lib/pipelines.ts";
-import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
+import { createFakeRecordClient, createMemoryRecordStore, type RecordClient } from "../convex/lib/recordClient.ts";
 import type { AccountRow, ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
 import { systemNumbers, type Deal } from "../modules/examples/forecast/engine.ts";
@@ -81,24 +81,28 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
     meeting: meetings.map((values, i) => ({ id: `meeting${i}`, title: "", status: "active", createdAt: 1, values })),
   };
   // One link field answers, as the service's filter does.
-  const page = (object: string, filter: ReadonlyArray<{ field: string; op: string; value?: unknown }> = []) => {
+  const page = (object: string, asked: ReadonlyArray<{ field: string; op: string; value?: unknown; orGroup?: number }> = []) => {
+    // "Theirs, or nobody's": every deal here has an owner.
+    const filter = asked.filter((f) => !(f.orGroup && f.op === "empty"));
     const link = filter.find((f) => f.op === "in");
     const start = object === "meeting" && filter.find((f) => f.field === "startAt");
-    const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(r.values[link.field]))
+    const kept = (rows[object] ?? []).filter((r) => (!start || (Number(r.values.startAt) > Number(start.value)) === (start.op === "gt")) && (!link || (link.value as unknown[]).includes(link.field === "id" ? r.id : r.values[link.field]))
       && filter.every((f) => f.field !== "ownerId" || r.values.ownerId === f.value) && (object !== "deal" || filter.every((f) => DEAL_FILTERS[f.field]?.(r.values[f.field] ?? null, f) ?? true)));
     return { rows: kept, total: kept.length, nextCursor: null, projectedThrough: {} };
   };
   const fake = createFakeRecordClient({ store });
   const access = accessOf({ userId: "u", role, rules });
-  const client = scopedRecordClient({
+  const raw: RecordClient = {
     ...fake,
-    listObjects: async (_ws, object, req) => (object === "deal" && req.filter?.some((f) => f.op === "empty") ? page("none") : page(object, req.filter)) as never,
+    listObjects: async (_ws, object, req) => (object === "deal" && req.filter?.some((f) => f.op === "empty" && !f.orGroup) ? page("none") : page(object, req.filter)) as never,
     // As the service does, a row holds only the fields asked for.
     listBatch: async (_ws, queries) => queries.map((q) => { const found = page(q.object, q.body.filter), { fields } = q.body as { fields?: string[] }; return !fields ? found : { ...found, rows: found.rows.map((r) => ({ ...r, values: Object.fromEntries(Object.entries(r.values).filter(([f]) => fields.includes(f))) })) }; }) as never,
-  }, [access], async () => null);
-  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts", "renewals.ts"], {
+  };
+  const client = scopedRecordClient(raw, [access], async () => null);
+  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts", "renewals.ts", "lostBuyers.ts"], {
+    "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async () => ({ activities: [], projectedThrough: {} }) }),
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => (agent ? "claude" : null) }),
-    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client, clientFor: () => fake }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client, clientFor: () => raw }),
   });
   const db = memoryDb({ suppressions: [...unsubscribed.map((value) => ({ kind: "phone", value, source: "unsubscribe" })), ...alone.flatMap((id) => ["person_email", "person_voice", "person_linkedin"].map((kind) => ({ kind, value: id, contactId: id, source: "manual" })))]
     .map((row, i) => ({ _id: `suppressions:${i}`, orgId: "org", state: "active", addedAt: 1, updatedAt: 1, ...row })), dialerDoNotCall: doNotCall.map((number, i) => ({ _id: `dialerDoNotCall:${i}`, orgId: "org", number, addedAt: 1 })), dealReviews: putOff.map((row, i) => ({ _id: `dealReviews:${i}`, orgId: "org", userId: "u", ...row })),
@@ -113,12 +117,16 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
     if (name.endsWith("fromWonDeals")) return M["renewals.ts"].fromWonDeals.handler({ db }, args);
     if (name.endsWith("atCompanies")) return M["renewals.ts"].atCompanies.handler({ db }, args);
+    for (const fn of ["answers", "due", "standing", "lostLast"]) if (name.endsWith(fn)) return M["lostBuyers.ts"][fn].handler({ db }, args);
+    if (name.endsWith("reasonFields")) return [];
+    if (name.endsWith("forContactFor")) return { pending: [], value: { log: [], cadences: {}, texts: {} } };
+    if (name.endsWith("enquiries.read")) return [];
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     if (name.endsWith("forPeople")) return contacted.map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
     return name.endsWith("noteTimes") ? {} : null;
   };
-  return { M, runQuery };
+  return { M, runQuery, db };
 }
 const ownCompanies: ObjectRule[] = [{ object: "account", visibility: "own", unowned: false }];
 
@@ -285,6 +293,55 @@ test("a customer comes back before their contract ends, once, and as their role 
   assert.deepEqual(await renewals({ renews: "2027-06-10" }, [older, gave]), [said], "set on the account before the win");
   assert.deepEqual(await renewals({}, [older, gave, { ...gave, name: "Even more", comesUpOn: "2027-08-01", comesUpSaidAt: Date.UTC(2026, 7, 1) }]), []);
   assert.equal(await renewals({ rules: [{ object: "account", fields: [{ apiName: "customerStatus", level: "hidden" }] }] }), null);
+});
+
+test("a lost buyer comes back when it is time, unless someone said when, bought, is worked, asked to be left alone, or the role hides it", async () => {
+  const deal = { name: "Birch rollout", companyId: "birch", isClosed: true, isWon: false, closeDate: "2026-05-01", amount: 5000, currency: "USD", lossReason: "Budget cut", primaryRepId: "u", createdAt: 1, description: "Two sites" };
+  const world = async (options: Parameters<typeof load>[0] = {}, others: Values[] = [], is: Values = {}) => {
+    const lost: Values = { ...deal, ...is };
+    const made = await load({ people: 2, ...options, deals: [...(options.deals ?? []), { id: "lost1", ...lost } as unknown as Values & { id: string }], dealt: { deals: [lost, ...others], canonEntities: [], lostDealAnswers: [], ...options.dealt } });
+    await made.db.insert("canonEntities", { _id: "lost1", orgId: "org", projectionTable: "deals", projectionId: "deals:0" });
+    await made.db.insert("users", { _id: "u", orgId: "org", isActive: true, role: options.role ?? "rep" });
+    return made;
+  };
+  const list = async (...args: Parameters<typeof world>) => {
+    const { M, runQuery } = await world(...args);
+    const out = JSON.parse(JSON.stringify(await M["lostBuyers.ts"].forHome.handler({ runQuery }, { today: TODAY })));
+    return out && out.rows.map((r: any) => [r.deal.lostOn, r.reason, r.deal.amount, r.person?.id ?? null]);
+  };
+  const row = ["2026-05-01", "Budget cut", 5000, "p29"];
+  assert.deepEqual(await list(), [row]);
+  // The wait goes by the reason on record; none is not guessed.
+  assert.deepEqual(await list({}, [], { lossReason: undefined }), [["2026-05-01", null, 5000, "p29"]]);
+  assert.deepEqual(await list({}, [], { lossReason: "Went with a competitor" }), []);
+  assert.deepEqual(await list({}, [], { closeDate: "2026-11-01" }), []);
+  // Being worked, or having bought since.
+  assert.deepEqual(await list({}, [{ ...deal, isClosed: false }]), []);
+  assert.deepEqual(await list({}, [{ ...deal, isWon: true, closeDate: "2026-08-01" }]), []);
+  assert.deepEqual(await list({ customers: ["birch"] }), []);
+  assert.deepEqual(await list({ tasks: [{ accountId: "birch", subject: "Ask", dueDate: "2027-03-05", status: "not_started" }] }), []);
+  assert.deepEqual(await list({ calls: [{ dealId: "lost1", callAt: Date.now() - 9 * DAY, outcome: "connected" }] }), []);
+  assert.deepEqual(await list({ alone: ["p28", "p29"] }), []);
+  // A role that sees neither the people on the deal nor a colleague's deal is not sent to them either.
+  const noPeople: ObjectRule = { object: "contact", read: false }, onIt = { associations: [{ association: "deal_contact", fromId: "lost1", toId: "p29", label: "champion", active: true }] };
+  assert.deepEqual(await list({ rules: [noPeople], dealt: onIt }), [["2026-05-01", "Budget cut", 5000, null]]);
+  assert.deepEqual(await list({ rules: [noPeople], dealt: onIt, alone: ["p29"] }), []);
+  assert.deepEqual(await list({ rules: [{ object: "deal", visibility: "own", unowned: false }] }, [{ ...deal, isClosed: false, primaryRepId: "peer" }]), []);
+  // Nor told of a customer, or of a call, that their role hides.
+  assert.deepEqual(await list({ customers: ["birch"], rules: [{ object: "account", fields: [{ apiName: "isCustomer", level: "hidden" }] }] }), []);
+  assert.deepEqual(await list({ rules: [{ object: "call", read: false }], calls: [{ dealId: "lost1", callAt: Date.now() - 9 * DAY, outcome: "connected" }] }), []);
+  // However many larger losses are at customers, or at companies someone is speaking with.
+  const spoken = Array.from({ length: 450 }, (_, i) => ({ ...deal, id: `spoken${i}`, companyId: undefined, amount: 9000 + i }));
+  assert.deepEqual(await list({ deals: spoken, calls: spoken.map((d) => ({ dealId: d.id, callAt: Date.now() - 9 * DAY, outcome: "connected" })) }), [row]);
+  assert.deepEqual(await list({ customers: ["talewood"], deals: Array.from({ length: 450 }, (_, i) => ({ ...deal, id: `won${i}`, companyId: "talewood", amount: 9000 + i })) }), [row]);
+  // What a role hides is not said, nor worked out from: a hidden reason waits as long as none.
+  const hides = (apiName: string) => ({ rules: [{ object: "deal" as const, fields: [{ apiName, level: "hidden" as const }] }] });
+  assert.deepEqual(await list(hides("amount")), [["2026-05-01", "Budget cut", null, "p29"]]);
+  assert.deepEqual(await list(hides("lossReason"), [], { lossReason: "Went with a competitor" }), [["2026-05-01", null, 5000, "p29"]]);
+  for (const apiName of ["stage", "isWon", "closeDate"]) assert.equal(await list(hides(apiName)), null, apiName);
+  // A person's answer stands.
+  const said = (on: string | null) => ({ dealt: { lostDealAnswers: [{ dealId: "lost1", on, at: Date.UTC(2026, 4, 2), by: "u" }] } });
+  assert.deepEqual([await list(said(null)), await list(said("2027-02-01")), await list(said("2026-12-20"), [], { closeDate: "2026-05-01", lossReason: "Went with a competitor" })], [[], [], [["2026-05-01", "Went with a competitor", 5000, "p29"]]]);
 });
 
 test("whoever can't see deals gets their people instead, and nothing without a number to see", async () => {

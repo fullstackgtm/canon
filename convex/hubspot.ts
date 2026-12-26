@@ -25,7 +25,7 @@ import { holdWakes } from "./lib/heldWakes";
 import { unseenDeal } from "./lib/hubspotImport";
 import { connectHistory } from "./lib/crmHistory";
 import { crmReadInFull } from "./lib/crmReadInFull";
-import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, savedDealHash, dealSyncValue, dealSyncValues, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
+import { syncAccountRow, syncContactRow, syncDealRow, accountSyncValue, contactSyncValue, dealSyncHash, savedDealHash, dealSyncValue, dealSyncValues, lossReasonGone, accountUnchanged, contactUnchanged, dealUnchanged } from "./lib/hubspotSyncValue";
 import { forget, restored } from "./lib/connectionStops";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 
@@ -977,9 +977,9 @@ export const upsertDeals = internalMutation({
       // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
       const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
       if (row) {
-        await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...starting, ownerId: deal.primaryRepId ?? null }, {
-          // A deal synced before Canon read currencies holds a guess, from a snapshot HubSpot may not have changed since.
-          now, deferMirror: true, reread: ["currency"], ...(existing ? { columns: { ...value, syncHash: savedDealHash(existing, syncHash), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+        await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(lossReasonGone(existing, deal) ? { lossReason: null } : {}), ...starting, ownerId: deal.primaryRepId ?? null }, {
+          // A deal synced before Canon read currencies holds a guess, and one from before it read loss reasons none, from a snapshot HubSpot may not have changed since.
+          now, deferMirror: true, reread: ["currency", "lossReason"], ...(existing ? { columns: { ...value, syncHash: savedDealHash(existing, syncHash), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
         });
         if (moved) await clearCrmCompany(ctx, row, { kind: "hubspot", crmId: deal.crmId });
       }

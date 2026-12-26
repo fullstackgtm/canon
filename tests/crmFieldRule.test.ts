@@ -71,7 +71,7 @@ function world() {
   return { db, ctx, deal, crm, write, owner, pageOwner, claims, facts, take, stream };
 }
 type CrmPath = keyof ReturnType<typeof world>["crm"];
-type CrmValues = Record<string, string | number | boolean>;
+type CrmValues = Record<string, string | number | boolean | object>;
 const PATHS: CrmPath[] = ["hubspot", "salesforceSync", "salesforceImport"];
 /** Each CRM path with what it says about the deal. */
 const send = (w: ReturnType<typeof world>, path: CrmPath, values: CrmValues, owner = "ana") =>
@@ -162,6 +162,20 @@ test("a Salesforce snapshot already seen leaves the owner a person chose since",
   await w.write({ ownerId: "users:ben" });
   await snapshot("users:cy");
   assert.deepEqual([await w.owner(), await w.pageOwner()], ["ben", "ben"]);
+});
+
+test("a lost deal HubSpot has not changed since still gets the reason Canon did not read before", async () => {
+  const w = world(), lost = { stage: "closedlost", isClosed: true, isWon: false, rawData: { updatedAt: "2026-10-01T00:00:00Z" } };
+  await w.crm.hubspot("ana", lost);
+  await w.crm.hubspot("ana", { ...lost, lossReason: "Budget cut" });
+  assert.equal((await w.deal()).lossReason, "Budget cut");
+  // What was said about trying it again goes with that loss.
+  const said = async () => (await w.db.query("lostDealAnswers").collect()).length;
+  await w.db.insert("lostDealAnswers", { orgId: "org", dealId: await w.stream(), on: null, at: 1, by: "users:ana" } as any);
+  await w.crm.hubspot("ana", { ...lost, lossReason: "Price", rawData: { updatedAt: "2026-10-02T00:00:00Z" } });
+  assert.equal(await said(), 1);
+  await w.crm.hubspot("ana", { ...lost, stage: "open", isClosed: false, rawData: { updatedAt: "2026-10-03T00:00:00Z" } });
+  assert.equal(await said(), 0);
 });
 
 test("a person who clears the owner keeps it clear; the CRM's owner is noted", async () => {

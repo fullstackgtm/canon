@@ -48,6 +48,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "icps:rankingGaps",
   "importUndo:preview",
   "leadConversion:preview",
+  "lostBuyers:forHome",
   "meetingInvitations:look",
   "meetings:about",
   "meetings:forHome",

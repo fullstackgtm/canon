@@ -84,6 +84,8 @@ export function mirrorDeal<U extends string, A extends string>(deal: CanonicalDe
     probability: deal.probability,
     isClosed,
     isWon,
+    // A deal that was reopened or won keeps its old reason in HubSpot.
+    ...(isClosed && !isWon && deal.lossReason?.trim() ? { lossReason: deal.lossReason.trim() } : {}),
     closedAt: isClosed && Number.isFinite(closeTime) ? closeTime : undefined,
     rawData: deal.raw,
     createdAt: crmCreatedAt(deal.raw, "hubspot"),
