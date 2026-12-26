@@ -3,7 +3,7 @@
 import type { ViewFilter } from "../../../modules/kernel/reportValidators";
 import { useState } from "react";
 import { Plus, X } from "lucide-react";
-import { typedMoney } from "../../../convex/lib/objects/cellFormats";
+import { typedAmounts, typedMoney } from "../../../convex/lib/objects/cellFormats";
 import { FILTERS_MAX, OPS_OF, type ListColumn } from "../../../convex/lib/objects/listSpec";
 import type { FilterOp } from "../../../modules/kernel/reportLanguage";
 import { DAY_OPS } from "../../../convex/lib/objects/views";
@@ -78,8 +78,8 @@ function ValueInput({ filter, column, field, team, day, onChange }: {
         placeholder="comma separated"
         defaultValue={[...chosen].map((v) => (field?.type === "currency" ? String(Number(v) / 100) : v)).join(", ")}
         onBlur={(e) => {
-          // "12.500,00" is one amount, not two.
-          const parts = (field?.type === "currency" && /^\D*\d{1,3}(?:\.\d{3})+,\d{1,2}\D*$/.test(e.target.value) ? [e.target.value] : e.target.value.split(",")).map((s) => s.trim()).filter(Boolean);
+          // Canon shows a person amounts in their browser's language, so they type them as it does.
+          const parts = field?.type === "currency" ? typedAmounts(e.target.value, (1.5).toLocaleString().includes(",")) : e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
           const scale = field?.type === "currency" ? 100 : 1;
           const toValue = (p: string) => (scale === 100 ? Math.round(Number(typedMoney(p)) * 100) : Number(p));
           onChange(column.kind === "number" ? parts.map(toValue).filter(Number.isFinite) : parts);

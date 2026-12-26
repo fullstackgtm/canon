@@ -40,53 +40,83 @@ export function currencyCell(cell: string): string {
   return named?.length === 1 ? named[0]! : cell;
 }
 
-/** `marks`: what is written before and after the figure. */
-type Amount = { marks: readonly [string, string]; digits: string; scale: "" | "k" | "m" | "b"; currencies: readonly (string | null)[] | null };
+/**
+ * `marks`: what is written before and after the figure. `scale`: the power of ten a k, m, b or exponent (1.2E5)
+ * multiplies it by; null when it has none. `says`: how its marks say it is written.
+ */
+type Amount = { marks: readonly [string, string]; digits: string; scale: number | null; says: NumberStyle | "either" | null; currencies: readonly (string | null)[] | null };
 
-/** A cell's figure apart from its sign, code and short scale: "€ 1.200k" is 1.200, k and EUR. Null when it isn't one figure. */
+/** A cell's figure apart from its sign, code and scale: "€ 1.200k" is 1.200, a thousand and EUR. Null when it isn't one figure. */
 function amountOf(cell: string): Amount | null {
   // "12.000,-" is 12.000,0: its comma can only be the decimal point.
   const text = cell.trim().replace(/\u2212/g, "-").replace(/^([^,]*\d),[-–—]+(?=\D*$)/, "$1,0").replace(/[.,][-–—]+(?=\D*$)/, "");
-  const m = /^([+-]?)((?:[^\d.,+-]|\.(?!\d)|(?<=\b(?:s?fr|kr))\.)*)([+-]?)((?:\d|[.,](?=\d))[\d.,'’\s]*)(\D*)$/i.exec(text);
+  const m = /^([+-]?)((?:[^\d.,+-]|\.(?!\d)|(?<=\b(?:s?fr|kr))\.)*)([+-]?)((?:\d|[.,](?=\d))[\d.,'’\s]*)(?:e([+-]?\d{1,3}))?(\D*)$/i.exec(text);
   if (!m || (m[1] && m[3])) return null;
-  let after = m[5].trim();
+  let after = m[6].trim();
   const short = /^([kmb])(?!\p{L})\s*/iu.exec(after) ?? (after.length === 4 && CODES.has(after.slice(1).toUpperCase()) ? /^([kmb])/i.exec(after) : null);
   if (short) after = after.slice(short[0].length).trim();
   const marks = [m[2].trim(), after].filter(Boolean).map(currenciesOf);
   if (marks.includes(null)) return null;
   const currencies = marks.length < 2 ? marks[0] ?? null : marks[0]!.filter((c) => marks[1]!.includes(c));
   if (currencies?.length === 0) return null;
-  return { marks: [m[2].trim(), after], digits: m[1] + m[3] + m[4].replace(/['’\s]/g, ""), scale: (short?.[1].toLowerCase() ?? "") as Amount["scale"], currencies };
+  const digits = m[1] + m[3] + m[4].replace(/['’\s]/g, "");
+  const said = numberSays(digits, !!short || m[5] !== undefined);
+  return {
+    marks: [m[2].trim(), after], digits, currencies,
+    // 1,234E+05 has a decimal comma: nobody groups the figure before an exponent.
+    says: m[5] !== undefined && said === "either" ? "comma" : said,
+    scale: short || m[5] ? Number(m[5] ?? 0) + (short ? { k: 3, m: 6, b: 9 }[short[1].toLowerCase()]! : 0) : null,
+  };
 }
 
 /** The currencies an amount cell's own sign or code may mean, the usual one first; null when it names none. */
 export const cellCurrencies = (cell: string): readonly (string | null)[] | null => amountOf(unguarded(cell))?.currencies ?? null;
 
-/** A figure's plain number in a style, its short scale written out, or null when its marks don't fit it (1.23.4). */
-function plainNumber({ digits, scale }: Amount, style: NumberStyle): string | null {
-  const s = plainDigits(digits, style);
-  // Rounded past float noise: 7.5k is 7500, not 7499.999….
-  return s && scale ? String(Math.round(Number(s) * { k: 1e3, m: 1e6, b: 1e9 }[scale] * 1e6) / 1e6) : s;
+/** A figure's plain number, in a style where its marks don't say which, its scale written out, or null when its marks don't fit it (1.23.4). */
+function plainNumber({ digits, scale, says }: Amount, style: NumberStyle): string | null {
+  const s = plainDigits(digits, says === "dot" || says === "comma" ? says : style);
+  if (s === null || !scale) return s;
+  // Read as an exponent, not multiplied: 1.005k is 1005, not 1004.999….
+  const n = Number(`${s}e${scale}`);
+  return Number.isFinite(n) ? String(n) : null;
 }
 
 /**
- * A number cell as plain digits with a decimal point: signs, codes and grouping off, "7.5k" written out. A figure that
+ * A number cell as plain digits with a decimal point: signs, codes and grouping off, "7.5k" and "1.2E5" written out. A figure that
  * can only be one style is read as that one, whatever its column is. Text that is no figure stays, to be refused.
  */
 export function readNumber(cell: string, style: NumberStyle = "dot"): string {
   const amount = amountOf(cell);
-  // Not one plain figure (1e5): off with the marks Canon has always ignored, and Number decides.
+  // Not one plain figure (1.): off with the marks Canon has always ignored, and Number decides.
   // Two signs that disagree ($12 €) are left whole.
   if (!amount) return new Set(cell.match(/[$€£]/g)).size > 1 ? cell : cell.replace(/[$€£,\s]/g, "");
-  const says = numberSays(amount.digits, !!amount.scale);
-  return plainNumber(amount, says === "dot" || says === "comma" ? says : style) ?? cell;
+  return plainNumber(amount, style) ?? cell;
 }
 
 /** An amount a person typed, as plain digits: "12.500,00", "€12.500" and "12,500" alike. Money has no third decimal, so what could be one groups thousands. */
 export const typedMoney = (text: string): string => readNumber(text, typedStyle(text));
 
+/**
+ * Several amounts typed in one box. A semicolon or a comma parts them, but the comma of 12,50 is a decimal point where
+ * the person's own language writes one so (`comma`), and that of 12.500,00 is one everywhere.
+ */
+export function typedAmounts(text: string, comma: boolean): string[] {
+  const parts = /^\D*\d{1,3}(?:\.\d{3})+,\d{1,2}\D*$/.test(text) ? [text]
+    // 10,20,30 is three amounts.
+    : comma ? text.split(/;|,(?!\d{1,2}(?!\d))/).flatMap((p) => (p.split(",").length > 2 ? p.split(",") : [p])) : text.split(/[;,]/);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * What a workbook's own number ends with when its text alone could be thousands (12.345). It reads with a decimal
+ * point, whatever typed text is beside it, and a text field keeps it as the sheet showed it: every reader trims this
+ * blank off, as it does any other.
+ */
+const FROM_NUMBER = "\ufeff";
+export const numberFromSheet = (shown: string): string => (says("number", shown) === "either" ? shown + FROM_NUMBER : shown);
+
 /** A figure of three decimals without the chance of being thousands: 12.500 is 12.5, 12.345 is 12.3450. */
-export const plainDecimals = (text: string): string => text.replace(/(?<![\d.,])([1-9]\d{0,2})\.(\d{3})(?![\d.,])/, (_, whole: string, part: string) => {
+const plainDecimals = (text: string): string => text.replace(/(?<![\d.,])([1-9]\d{0,2}|0\d{1,2})\.(\d{3})(?![\d.,])/, (_, whole: string, part: string) => {
   const kept = part.replace(/0+$/, "");
   return kept ? `${whole}.${kept.length === 3 ? `${part}0` : kept}` : whole;
 });
@@ -102,13 +132,15 @@ function daySays(cell: string): DateOrder | "either" | null {
   return a > 12 ? "dayFirst" : b > 12 ? "monthFirst" : a === b ? null : "either";
 }
 
-/** A number cell without the brackets of an accountant's minus or a percent sign: neither says how it is written. */
-export const bareFigure = (cell: string): string => cell.trim().replace(/^\((.*)\)$/, "$1").replace(PERCENT, "");
+/** Whether brackets say minus, as accountants write it: (200), (15.5%) or (15.5)%. */
+export const inBrackets = (cell: string): boolean => /^\(.*\)$/.test(cell.replace(PERCENT, "").trim());
+/** A number cell without those brackets or a percent sign: neither says how it is written. */
+export const bareFigure = (cell: string): string => cell.replace(PERCENT, "").trim().replace(/^\((.*)\)$/, "$1").replace(PERCENT, "");
 
 const says = (kind: FormatKind, cell: string): CellStyle | "either" | null => {
   if (kind === "date") return daySays(cell);
-  const amount = amountOf(bareFigure(cell));
-  return amount && numberSays(amount.digits, !!amount.scale);
+  // A workbook's own number says nothing of how the text beside it was typed.
+  return cell.endsWith(FROM_NUMBER) ? null : amountOf(bareFigure(cell))?.says ?? null;
 };
 
 /** `money`: the column holds amounts, which have no third decimal: Canon never reads one into them without asking. */
@@ -144,8 +176,8 @@ export function columnFormats(columns: readonly FormatColumn[], records: readonl
   const heard = columns.map((c) => {
     const first = new Map<string, string>();
     for (let i = 1; i < records.length; i++) {
-      const cell = unguarded(records[i][c.column] ?? "").trim();
-      const said = cell ? says(c.kind, cell) : null;
+      const raw = unguarded(records[i][c.column] ?? ""), cell = raw.trim();
+      const said = cell ? says(c.kind, raw) : null;
       if (said === "either") {
         const key = c.kind === "date" ? NUMERIC_DAY.exec(cell)![2] === "." ? "dotted" : "slashed" : cell.includes(",") ? "eitherComma" : "eitherDot";
         if (!first.has(key)) first.set(key, cell);
@@ -190,18 +222,19 @@ export const unsettled = (format: ColumnFormat | undefined, cell: string): boole
 
 /**
  * A number cell of a decided column as a figure that reads the same in every style: "12.000,50 €" is "12000.50 €". Its
- * signs, codes, brackets and percent stay. `cents`: the figure is in cents. One nothing settles, and text that is no
- * figure, stay as they are, to be asked about or refused.
+ * signs, codes, brackets and percent stay. `cents`: the figure is in cents. A currency sign alone is a blank cell. One
+ * nothing settles, and text that is no figure, stay as they are, to be asked about or refused.
  */
 export function plainNumberCell(raw: string, format: ColumnFormat, cents = false): string {
   if (unsettled(format, raw)) return raw;
   const cell = unguarded(raw).trim();
+  if (/^[$€£,\s]*$/.test(cell)) return "";
   const amount = amountOf(bareFigure(cell));
-  const says = amount && numberSays(amount.digits, !!amount.scale);
-  const plain = amount ? plainNumber(amount, says === "dot" || says === "comma" ? says : format.as === "comma" ? "comma" : "dot") : cents && Number.isFinite(Number(cell || NaN)) ? cell : null;
+  const style = format.as === "comma" && !raw.endsWith(FROM_NUMBER) ? "comma" : "dot";
+  const plain = amount ? plainNumber(amount, style) : cents && Number.isFinite(Number(readNumber(cell) || NaN)) ? readNumber(cell) : null;
   if (plain === null) return raw;
   const figure = [amount?.marks[0], plainDecimals(cents ? String(Number(plain) / 100) : plain), amount?.marks[1]].filter(Boolean).join(" ");
-  return `${/^\(.*\)$/.test(cell) ? `(${figure})` : figure}${PERCENT.test(cell) ? "%" : ""}`;
+  return `${inBrackets(cell) ? `(${figure})` : figure}${PERCENT.test(cell) ? "%" : ""}`;
 }
 
 /** How each field's cells still read once its columns are decided and rewritten: a column with cells nothing settled speaks for its field. */

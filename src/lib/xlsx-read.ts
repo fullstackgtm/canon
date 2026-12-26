@@ -4,7 +4,7 @@
  * are counted as they are read, and formulas, macros and links are never run or followed (a formula's saved result is
  * its value). Written by hand, as the writer is (modules/kernel/xlsx.ts): a zip of a few XML parts needs no dependency.
  */
-import { plainDecimals } from "../../convex/lib/objects/cellFormats.ts";
+import { numberFromSheet } from "../../convex/lib/objects/cellFormats.ts";
 import { crc32 } from "../../modules/kernel/xlsx.ts";
 
 export const XLSX_LIMITS = {
@@ -339,8 +339,8 @@ function tabOf(xml: string, strings: readonly string[], styles: Styles, since190
   const errors: XlsxCell[] = [], unsaved: XlsxCell[] = [];
   let row = -1, column = -1, hiddenRow = false;
   let type = "n", style = 0, value = "", inline = "", formula = false, inValue = false, inText = false, phonetic = false;
-  // A number is a number whatever typed text is beside it: 12 shown as 12.000 comes as 12.
-  const shown = (n: number) => { const s = styles[style]; return plainDecimals(!s || s.code === "General" ? plain(n) : shownNumber(n, s.code, since1904, s.sections)); };
+  // A number is a number whatever typed text is beside it: 12 shown as 12.000 is 12, and is 12.000 in a text field.
+  const shown = (n: number) => { const s = styles[style]; return numberFromSheet(!s || s.code === "General" ? plain(n) : shownNumber(n, s.code, since1904, s.sections)); };
   const put = (at: XlsxRow, i: number, text: string) => {
     if (--budget.cells < 0 || (budget.text -= text.length) < 0 || (budget.blanks -= Math.max(0, i - at.cells.length)) < 0) throw large();
     while (at.cells.length < i) at.cells.push("");

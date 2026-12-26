@@ -4,7 +4,7 @@ import { runtimeAuthMode } from "./lib/authMode.ts";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { visitHeaders, visitFileHeaders } from "./lib/visitHeaders.ts";
-import { localSignInPath } from "./lib/cliPairing.ts";
+import { localSignInPath } from "./lib/localSignIn.ts";
 import { landOn } from "./lib/landOn.ts";
 import { isClerkContextOnlyPath, isPublicPath } from "./publicPaths.ts";
 

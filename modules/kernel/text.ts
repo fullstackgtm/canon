@@ -191,7 +191,8 @@ export function numberSays(digits: string, short = false): NumberStyle | "either
   if (commas > 1) return "dot";
   const [whole, part] = s.split(/[.,]/);
   if (!part) return null;
-  if (part.length === 3 && /^[1-9]\d{0,2}$/.test(whole) && !(dots && short)) return "either";
+  // 0.125 is a decimal. 001,200 is padded, and groups or not as 1,200 does.
+  if (part.length === 3 && /^(?:[1-9]\d{0,2}|0\d{1,2})$/.test(whole) && !(dots && short)) return "either";
   return dots ? "dot" : "comma";
 }
 

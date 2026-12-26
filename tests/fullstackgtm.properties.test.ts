@@ -51,8 +51,9 @@ import { matchingIcps, type Condition } from "../modules/kernel/automation.ts";
 import { partsOf } from "../src/lib/moduleAuthoring.ts";
 import { resolveProvider } from "../modules/kernel/interfaces.ts";
 
-import { cleanCell, normalizeDay, parseCsv, plainRecords } from "../convex/lib/objects/csvImport.ts";
-import { columnFormats, typedMoney, unsettled } from "../convex/lib/objects/cellFormats.ts";
+import { resolvePipelines } from "../convex/lib/pipelines.ts";
+import { classifyDeals, cleanCell, normalizeDay, parseCsv, plainRecords, readRows } from "../convex/lib/objects/csvImport.ts";
+import { cellCurrencies, columnFormats, numberFromSheet, typedMoney, unsettled } from "../convex/lib/objects/cellFormats.ts";
 import { listCsv } from "../src/lib/list-csv.ts";
 import { crmSays, joinFields, splitFields } from "../convex/lib/canon/dealJoin.ts";
 import { groupFields, groupOf, isPersonFact, winningFact, type FieldClaim } from "../convex/lib/canon/personHold.ts";
@@ -1573,23 +1574,57 @@ test("a file's amounts, whoever typed each row, and dates read as they were writ
     const dayFirst = tc.draw(gs.booleans()), oneHand = tc.draw(gs.booleans()), first = tc.draw(gs.booleans());
     const sign = tc.draw(gs.sampledFrom(["", "€", " €", "CHF ", "$"]));
     const between = tc.draw(gs.sampledFrom(["/", ".", "-"]));
-    const rows = tc.draw(gs.arrays(gs.record({ cents: gs.integers({ minValue: -2_000_000_000, maxValue: 2_000_000_000 }), whole: gs.booleans(), comma: gs.booleans(), group: gs.sampledFrom(["", "mark", " ", "\u00a0", "'"]), day }), { minSize: 1, maxSize: 6 }))
+    const rows = tc.draw(gs.arrays(gs.record({ cents: gs.integers({ minValue: -2_000_000_000, maxValue: 2_000_000_000 }), whole: gs.booleans(), comma: gs.booleans(), group: gs.sampledFrom(["", "mark", " ", "\u00a0", "'"]), as: gs.sampledFrom(["figure", "figure", "padded", "power", "sheet"]), day }), { minSize: 1, maxSize: 6 }))
       .map((r) => (r.whole ? { ...r, cents: Math.trunc(r.cents / 100) * 100 + 0 } : r));
     const records = [["Amount", "Close date"], ...rows.map((r) => {
-      const comma = oneHand ? first : r.comma, group = r.group === "mark" ? (comma ? "." : ",") : r.group;
-      const units = Math.abs(r.cents), whole = String(Math.floor(units / 100)).replace(/\B(?=(\d{3})+$)/g, group);
-      const figure = `${r.cents < 0 ? "-" : ""}${whole}${r.whole ? "" : (comma ? "," : ".") + String(units % 100).padStart(2, "0")}`;
+      const comma = r.as === "sheet" ? false : oneHand ? first : r.comma, group = r.as === "sheet" ? "" : r.group === "mark" ? (comma ? "." : ",") : r.group;
+      const units = Math.abs(r.cents), bare = String(Math.floor(units / 100));
+      const whole = (r.as === "padded" && group ? bare.padStart(Math.ceil(bare.length / 3) * 3, "0") : bare).replace(/\B(?=(\d{3})+$)/g, group);
+      const [mantissa, power] = (units / 100).toExponential().split("e");
+      const figure = (r.cents < 0 ? "-" : "") + (r.as === "power" ? `${mantissa.replace(".", comma ? "," : ".")}E${power}`
+        // A workbook shows a number with as many decimals as its format has.
+        : r.as === "sheet" ? (units / 100).toFixed(3) : `${whole}${r.whole ? "" : (comma ? "," : ".") + String(units % 100).padStart(2, "0")}`);
       const [y, m, d] = dayText(r.day).split("-");
-      return [sign.startsWith(" ") ? figure + sign : sign + figure, (dayFirst ? [d, m, y] : [m, d, y]).join(between)];
+      const cell = sign.startsWith(" ") ? figure + sign : sign + figure;
+      return [r.as === "sheet" ? numberFromSheet(cell) : cell, (dayFirst ? [d, m, y] : [m, d, y]).join(between)];
     })];
     const [money, date] = columnFormats([{ column: 0, field: "amount", kind: "number", money: true }, { column: 1, field: "closeDate", kind: "date" }], records, { american: tc.draw(gs.booleans()), semicolons: oneHand && first && tc.draw(gs.booleans()) });
-    const plain = plainRecords(records, [money, date]);
+    const inCents = tc.draw(gs.booleans());
+    const plain = plainRecords(records, [money, date], inCents ? [0] : []);
     assert.deepEqual(plainRecords(plain, [money, date]), plain);
     rows.forEach((r, i) => {
       const [amountCell, dayCell] = records[i + 1];
       if (unsettled(money, amountCell)) assert.ok(money.tell);
-      else assert.equal(Number(cleanCell("deal", moneyField, plain[i + 1][0])), r.cents, amountCell);
+      else {
+        const cents = Number(cleanCell("deal", moneyField, plain[i + 1][0]));
+        assert.ok(inCents ? Math.abs(cents - r.cents / 100) < 0.501 : cents === r.cents, amountCell);
+        assert.deepEqual(cellCurrencies(plain[i + 1][0]), cellCurrencies(sign + "1"));
+      }
       if (!unsettled(date, dayCell) && normalizeDay(plain[i + 1][1]) !== dayText(r.day)) assert.ok(date.tell, dayCell);
+    });
+  }, settings);
+});
+
+test("a deal's amount is in the currency its row wrote, and a row that wrote another is refused or says so", () => {
+  const def = resolveObjectDef(STANDARD_OBJECTS.deal), stage = def.byApiName.get("stage")!;
+  const pipelines = resolvePipelines("options" in stage ? stage.options : [], []);
+  hegel.test((tc) => {
+    const currency = tc.draw(gs.sampledFrom(["USD", "EUR", "CAD"]));
+    const amount = gs.sampledFrom(["100", "$100", "100 EUR", "€200", "100 CAD", "£100", "$1.2E2", "", "$", "€"]);
+    const written = tc.draw(gs.arrays(gs.tuples(amount, gs.sampledFrom(["", "", "$", "€"])), { minSize: 1, maxSize: 3 }));
+    const file = [["Deal name", "Close date", "Stage", "Amount", "Amount 2"], ...written.map((cells) => ["A", "2027-01-15", pipelines[0].stages[0].label, ...cells])];
+    const [deal, ...repeats] = classifyDeals(readRows("deal", def, ["name", "closeDate", "stage", "amount", "amount"], file, pipelines), new Map(), new Map(), pipelines, false, def, {}, { currency });
+    assert.equal(deal.kind, "create");
+    if (deal.kind !== "create") return;
+    const figures = written.map(([cell]) => (/\d/.test(cell) ? cellCurrencies(cell) ?? [] : null));
+    const own = figures.find((codes) => codes !== null);
+    const held = deal.values.currency ?? currency;
+    if (!own) assert.equal(deal.values.amount, undefined);
+    else if (own.length) assert.ok(own.includes(held as string), String(held));
+    else assert.equal(held, currency);
+    repeats.forEach((r, i) => {
+      const codes = figures[i + 1];
+      if (codes?.length && !codes.includes(held as string)) assert.ok(r.kind === "error" || (r.kind === "skip" && codes.some((c) => c && r.reason.includes(`Currency (${c})`))), JSON.stringify(r));
     });
   }, settings);
 });

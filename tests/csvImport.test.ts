@@ -226,7 +226,7 @@ test("an amount reads whatever its sign, code, spaces and decimal mark; what isn
   const comma = ["€12.000,00", "12.000", "12 000,50", "12\u00a0000,50 €", "CHF 12'000", "1.234.567,8", "-1.200,00", "1,5k", "12.000,- €", "1.23.4", "12 apples", "Fr.12000", "SFr.12'000", "kr.500", "12 000,00 Kč", "$12,50 €"];
   assert.deepEqual(comma.map((c) => readNumber(c, "comma")), ["12000.00", "12000", "12000.50", "12000.50", "12000", "1234567.8", "-1200.00", "1500", "12000.0", "1.23.4", "12apples", "12000", "12000", "500", "12000.00", "$12,50 €"]);
   const dot = ["$12,000.50", "12,000", "7.5k", "$1.2M", "USD 900", "12,50 €", "1e5", "1,23,456"];
-  assert.deepEqual(dot.map((c) => readNumber(c)), ["12000.50", "12000", "7500", "1200000", "900", "12.50", "1e5", "123456"]);
+  assert.deepEqual(dot.map((c) => readNumber(c)), ["12000.50", "12000", "7500", "1200000", "900", "12.50", "100000", "123456"]);
 });
 
 test("a deals file from Berlin comes in with its amounts, dates and currency, and what reads two ways waits for an answer", () => {

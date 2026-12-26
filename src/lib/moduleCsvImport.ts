@@ -3,7 +3,7 @@
  * read each row as the call's values, with the rows it can't read and why. Nothing is written here: the page sends
  * the rows to the import's call, a batch at a time, and the call's own checks and writes decide.
  */
-import { columnFormats, PERCENT, readNumber, unsettled, type ColumnFormat, type FileFormat } from "../../convex/lib/objects/cellFormats.ts";
+import { bareFigure, columnFormats, inBrackets, readNumber, unsettled, type ColumnFormat, type FileFormat } from "../../convex/lib/objects/cellFormats.ts";
 import { delimiterOf, norm, normalizeDay, parseCsv, plainRecords, unsettledCell } from "../../convex/lib/objects/csvImport.ts";
 import { CSV_IMPORT_ROWS_MAX, type CsvCell, type CsvImportShape } from "../../modules/kernel/csvImport.ts";
 
@@ -36,8 +36,8 @@ export function matchCsvColumns(shape: CsvImportShape, header: readonly string[]
 
 /** A number as a CSV writes it: $1,234.50, 1.234,50 €, 7.5k, 15.5%, (200) for a negative. Null when it isn't one. */
 function numberOf(cell: string): number | null {
-  const negative = /^\(.*\)$/.test(cell);
-  const text = readNumber((negative ? cell.slice(1, -1) : cell).replace(PERCENT, ""));
+  const negative = inBrackets(cell);
+  const text = readNumber(bareFigure(cell));
   if (!/^-?\d*\.?\d+$/.test(text)) return null;
   return negative ? -Number(text) : Number(text);
 }
