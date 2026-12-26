@@ -56,6 +56,24 @@ export const INTERFACES = {
       startedAt: { type: "number", required: false, label: "When they started (ms): an answer since then is an answer to them" },
     },
   },
+  /**
+   * What the caller has to do in a module, each about one person and due on a day of `from` to `to`, the longest overdue
+   * first. Read by Canon itself, from every module that is on, for Home and My work (convex/moduleTasks.ts),
+   * which list only docs the caller owns. A transition named `done` on the docs' machine, one that asks for and sends
+   * nothing, is what ticks one off there.
+   */
+  "dueTasks.v1": {
+    label: "Tasks that are due",
+    kind: "list",
+    args: { from: "string", to: "string" },
+    fields: {
+      contact: { type: "string", required: true, label: "Canon's id of the person it is about" },
+      dueDay: { type: "string", required: true, label: "The day it is due, YYYY-MM-DD" },
+      kind: { type: "string", required: true, label: "manual_email, linkedin_task or call for a message or a call. Anything else shows its note" },
+      note: { type: "string", required: false, label: "What to do, in a person's words" },
+      sequence: { type: "string", required: false, label: "The provider's own reference to the plan the task belongs to" },
+    },
+  },
 } as const satisfies Record<string, SharedInterface>;
 export type InterfaceName = keyof typeof INTERFACES;
 export const isInterface = (name: string): name is InterfaceName => Object.hasOwn(INTERFACES, name);

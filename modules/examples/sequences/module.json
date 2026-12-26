@@ -3,7 +3,7 @@
   "catalog": "beta",
   "visibility": "open",
   "id": "@canon/sequences",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "title": "Sequences",
   "description": "Plan a few follow-ups for the people you choose. You send each one, and they stop by themselves when someone answers.",
   "author": {
@@ -1310,6 +1310,11 @@
           "kind",
           "state",
           "callAt"
+        ],
+        "byRepStateDue": [
+          "rep",
+          "state",
+          "dueDay"
         ]
       },
       "access": {
@@ -1810,6 +1815,50 @@
         "manual_email",
         "open"
       ],
+      "limit": 500
+    },
+    "tasks.due": {
+      "kind": "list",
+      "collection": "tasks",
+      "args": {
+        "from": "string",
+        "to": "string"
+      },
+      "index": "byRepStateDue",
+      "eq": [
+        {
+          "caller": "userId"
+        },
+        "open"
+      ],
+      "range": {
+        "gte": {
+          "arg": "from"
+        },
+        "lte": {
+          "arg": "to"
+        }
+      },
+      "where": {
+        "all": [
+          {
+            "field": "away",
+            "in": [
+              null
+            ]
+          },
+          {
+            "ref": "sequence",
+            "where": {
+              "field": "status",
+              "in": [
+                "active"
+              ]
+            }
+          }
+        ]
+      },
+      "order": "asc",
       "limit": 500
     }
   },
@@ -5633,6 +5682,16 @@
         "rep",
         "finishReason",
         "startedAt"
+      ]
+    },
+    "dueTasks.v1": {
+      "view": "tasks.due",
+      "fields": [
+        "contact",
+        "dueDay",
+        "kind",
+        "note",
+        "sequence"
       ]
     }
   },
