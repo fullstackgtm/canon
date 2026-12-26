@@ -284,7 +284,7 @@ test("joining emails an address its research link once, says the same for a know
   const join = async (id: string, email: string) => ({ ...(await joinWaitlist.handler(ctx, { token: `token-${id}`, email, role: "Free money at evil.example" })) });
   try {
     const first = await join("a", "Robin@made-up.example");
-    assert.deepEqual(scheduled, [{ to: "robin@made-up.example", token: "token-a", attempt: 1 }]);
+    assert.deepEqual(scheduled, [{ to: "robin@made-up.example", token: "token-a" }]);
     assert.deepEqual(await join("b", "robin+again@made-up.example"), first);
     assert.equal(scheduled.length, 1);
     // Nothing is promised, or used up, where Canon can't send or the email is switched off.

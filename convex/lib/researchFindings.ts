@@ -9,6 +9,8 @@ import { companyDomain } from "./workspaceDomain.ts";
 
 export const FINDINGS_MAX = 20_000;
 const LABELS = { name: "Company", website: "Website", summary: "What it sells", icp: "Ideal customer" } as const;
+/** Any space within a line, so a label is looked for once per line. */
+const SPACE = "[^\\S\\r\\n\\u2028\\u2029]";
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const isEmpty = (spec: IcpSpec) => ![spec.market, spec.persona].some((part) => Object.values(part).some((values) => values?.length));
 
@@ -53,7 +55,7 @@ function readSpec(json: string): IcpSpec | null {
 export type Findings = { name: string; website: string | null; summary: string; spec: IcpSpec };
 
 export function readFindings(text: string): Findings | { problem: string } {
-  const line = (label: string) => text.slice(0, FINDINGS_MAX).match(new RegExp(`^[\\s>*-]*${label}:[ \\t]*(\\S.*)$`, "im"))?.[1].trim() ?? "";
+  const line = (label: string) => text.slice(0, FINDINGS_MAX).match(new RegExp(`^(?:${SPACE}|[>*-])*${label}:${SPACE}*(\\S.*)$`, "im"))?.[1].trim() ?? "";
   const written = line(LABELS.icp);
   if (!written) return { problem: `This has no “${LABELS.icp}” line. Copy all of the research from its page and paste it again.` };
   const spec = readSpec(written);

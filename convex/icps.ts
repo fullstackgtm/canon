@@ -272,8 +272,8 @@ export const importFromResearch = mutation({
 
 /**
  * Start from signup research done on another Canon, pasted as text (lib/researchFindings.ts): the ICP, and where this
- * workspace has none yet, its website (one guessed from an email address gives way) and its first offering. Pasting the
- * same research twice saves it once.
+ * workspace has none yet, its website (one guessed from an email address gives way) and its first offering. A second
+ * paste for the same company is refused, never dropped.
  */
 export const createFromFindings = mutation({
   args: { text: v.string() },
@@ -283,13 +283,15 @@ export const createFromFindings = mutation({
     const found = readFindings(text);
     if ("problem" in found) throw new ConvexError(found.problem);
     const { name, website, summary } = found;
-    const saved = website && (await forOrg(ctx, user.orgId)).find((i) => i.source === "research" && i.sourceDomain === website);
-    if (saved) return saved._id;
+    const title = cleanName(`${website ?? name} (signup research)`);
+    // Refused whether or not it is the same text, so nothing that differs is dropped without a word.
+    if ((await forOrg(ctx, user.orgId)).some((i) => i.source === "research" && (website ? i.sourceDomain === website : i.name === title)))
+      throw new ConvexError(`This workspace already has the ideal customer from research on ${website ?? name}. Edit it, or delete it and paste this again.`);
+    const spec = await cleanSpec(ctx, user.orgId, found.spec);
     const org = await ctx.db.get(user.orgId);
     if (website && (!org?.domain || org.domainSource === "email") && can(user, "workspace.edit")) await ctx.db.patch(user.orgId, { domain: website, domainSource: "research" });
-    const spec = await cleanSpec(ctx, user.orgId, found.spec);
     const icpId = await insertIcp(ctx, {
-      orgId: user.orgId, name: `${website ?? name} (signup research)`, spec, source: "research", createdBy: user._id,
+      orgId: user.orgId, name: title, spec, source: "research", createdBy: user._id,
       ...(website ? { sourceDomain: website } : {}), ...(summary ? { description: summary } : {}),
     });
     let nodes: ResearchTreeNode[] = [];
