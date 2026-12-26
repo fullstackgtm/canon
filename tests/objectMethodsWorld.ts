@@ -96,6 +96,7 @@ const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommitt
   "records.ts": (real) => ({
     ...real,
     callerClient: (_ctx: unknown, caller: { access: Access }) => withListBatch({
+      hidesField: async (object: string, field: string) => hiddenFields(caller.access, object).includes(field),
       listRegister: async (_ws: string, object: string, req: { filter: Array<{ value: string | string[] }>; deleted?: boolean }) => read("listRegister", {
         rows: req.deleted ? [] : [req.filter[0]!.value].flat().filter((id) => id.startsWith(object === "account" ? "acc_" : "con_") && sees(caller.access, id)).map(registerRow),
       }),

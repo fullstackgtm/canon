@@ -325,6 +325,7 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     meetingWords,
     ...(withholds && meetings ? { wordless: scopedRecordClient(base, accesses, dealScope, definitions) } : {}),
     async checkReadFields(object, fields) { await loadHidden(); refuse(object, fields); },
+    async hidesField(object, field) { await loadHidden(); return hidden(object).has(field); },
     async list(ws, req) {
       await loadHidden();
       refuse("account", [...legacyFields(req.filter), req.sort?.field === "employees" ? "employees" : req.sort?.field === "name" ? "name" : undefined]);

@@ -99,6 +99,8 @@ export type RecordClient = {
   /** Which of these normalized LinkedIn profiles someone has: how many people, and one of them. A service older than 1.78.0 says only that someone does. */
   profileHolders(ws: string, keys: string[]): Promise<ProfileHolder[]>;
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
+  /** Whether a field is hidden from the caller. Absent on a client that hides none. */
+  hidesField?(object: string, field: string): Promise<boolean>;
   /** Which of these meetings the caller may have the words of, each with the key that admits them and what it says (lib/meetingWords.ts). Only a caller's client can say (scopedRecordClient.ts). */
   meetingWords?(ws: string, ids: readonly string[]): Promise<ReadonlyMap<string, ReadableMeeting>>;
   /** This client for a read that uses no meeting's words: none is judged, and each comes without them. Absent when this client withholds none. */
