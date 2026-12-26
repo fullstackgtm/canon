@@ -1,6 +1,6 @@
 /**
  * Mailboxes users link, and the emails they send from them (docs/gmail-sending.md):
- * Gmail and Outlook through Unipile's hosted login, or on a self-hosted install
+ * Gmail, Outlook and others through Unipile's hosted login, or on a self-hosted install
  * their own, with an app password or by signing in with Google or Microsoft (convex/ownMailbox.ts). A user may link several;
  * only the owner sends from an account. The calls are in convex/emailActions.ts.
  */
@@ -59,7 +59,7 @@ async function signInOf(ctx: QueryCtx, accountId: Id<"emailAccounts">) {
   return credentials && signedInWith(credentials);
 }
 
-/** The caller's linked Gmail and Outlook accounts in this org. Never the Unipile id. */
+/** The caller's linked mailboxes in this org. Never the Unipile id. */
 export const mine = query({
   args: {},
   handler: async (ctx) => {
@@ -145,7 +145,7 @@ export const connected = internalMutation({
     userId: v.id("users"),
     orgId: v.id("organizations"),
     unipileAccountId: v.string(),
-    provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"))),
+    provider: v.optional(v.union(v.literal("google"), v.literal("microsoft"), v.literal("imap"))),
     address: v.string(),
     displayName: v.union(v.string(), v.null()),
     status: v.string(),
@@ -230,8 +230,8 @@ export const applyStatus = internalMutation({
     if (!row) return;
     const status = statusFromUnipile(args.message, row.status);
     if (status === row.status) return;
-    const reason =
-      status === "credentials" ? `${row.provider === "microsoft" ? "Microsoft" : "Google"} needs you to sign in again.` : status === "paused" ? `${row.provider === "microsoft" ? "Outlook" : "Gmail"} connection stopped (${args.message.toUpperCase()}).` : undefined;
+    const [host, name] = ({ google: ["Google", "Gmail"], microsoft: ["Microsoft", "Outlook"], imap: ["Your mail host", "Mailbox"] } as const)[row.provider];
+    const reason = status === "credentials" ? `${host} needs you to sign in again.` : status === "paused" ? `${name} connection stopped (${args.message.toUpperCase()}).` : undefined;
     await setStatus(ctx, row._id, status, reason);
   },
 });

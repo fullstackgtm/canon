@@ -24,7 +24,7 @@ export function GmailControls({ why }: { why: string | null }) {
   const { busy: signingIn, signIn } = useMailboxSignIn();
   const busy = working || linking || signingIn;
   /** The mailbox of their own being linked again with an app password, or by a sign-in that isn't set up any more. */
-  const [again, setAgain] = useState<{ address: string; provider: MailboxProvider | "imap"; signIn: SignInProvider | null }>();
+  const [again, setAgain] = useState<{ address: string; provider: MailboxProvider; signIn: SignInProvider | null }>();
   const apps = { google: useQuery(api.mailboxSignIn.setup, { provider: "google" }), microsoft: useQuery(api.mailboxSignIn.setup, { provider: "microsoft" }) };
   const [adding, setAdding] = useState(false);
   const [changed, setChanging] = useState<SignInProvider | null>();
@@ -47,7 +47,7 @@ export function GmailControls({ why }: { why: string | null }) {
   return (
     <div data-testid="gmail-card">
       {!mine.configured ? (
-        <p className="text-sm text-muted-foreground">Linking Gmail and Outlook isn&apos;t set up on this deployment yet.</p>
+        <p className="text-sm text-muted-foreground">Linking a mailbox isn&apos;t set up on this deployment yet.</p>
       ) : (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">Canon caps each account at {mine.dailyCap} emails a day. For people already in Canon, it notes the subject and time of each email you send them or get from them in these mailboxes. It keeps the text only of what you send from Canon, unless you turn on Read my messages.</p>
@@ -57,9 +57,10 @@ export function GmailControls({ why }: { why: string | null }) {
               <div className="text-sm">
                 <div className="font-medium">{account.address}</div>
                 <div className="text-xs text-muted-foreground">
-                  {account.provider === "imap" ? "Your own mail server" : mailProgram(account.provider)} · {account.fix ? "Stopped" : STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
+                  {account.provider === "imap" ? (account.own ? "Your own mail server" : "Another mail host") : mailProgram(account.provider)} · {account.fix ? "Stopped" : STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
                 </div>
                 {account.own && account.address === reminders && <div className="text-xs text-muted-foreground">Canon also sends you your own reminders through it, such as tasks due that day. Turn them off in My work.</div>}
+                {!account.own && account.provider === "imap" && <div className="text-xs text-muted-foreground">Sends what you write yourself. Sequences need Gmail or Outlook.</div>}
                 {account.statusReason && <div className="text-xs text-amber-600 dark:text-amber-400">{account.statusReason}</div>}
               </div>
               <div className="flex gap-2">
@@ -67,7 +68,7 @@ export function GmailControls({ why }: { why: string | null }) {
                 {/* One an administrator blocked may be let in by now. */}
                 {account.status !== "ok" && account.fix !== "app" && account.fix !== "admin" && (
                   <button type="button" disabled={busy} onClick={() => {
-                    if (mine.link !== "own" && !account.own && account.provider !== "imap") link(account.provider);
+                    if (mine.link !== "own" && !account.own) link(account.provider);
                     else if (account.signIn && apps[account.signIn]?.ready) signIn(account.signIn, account.address);
                     else { setChanging(null); setAgain(account); }
                   }} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">

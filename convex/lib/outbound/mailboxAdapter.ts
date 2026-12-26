@@ -1,6 +1,6 @@
 import type { Doc, Id } from "../../_generated/dataModel";
 import { BODY_MAX, SUBJECT_MAX, validAddress } from "../email/compose";
-import { isOwnMailbox } from "../email/ownMailbox";
+import { byHandOnly } from "../email/ownMailbox";
 import { createUnipileClient, UnipileError } from "../linkedin/unipile";
 import { deliveryMode, type Delivery } from "./adapters";
 import { twinFetch, twinsE2eMode } from "../twins";
@@ -9,7 +9,7 @@ import { unsubscribeTokenShape } from "./unsubscribe";
 
 export type P4MailboxDelivery = {
   prepared: P4PreparedEmail | P4PreparedManifestEmail | P4PreparedOwnerEmail;
-  account: Pick<Doc<"emailAccounts">, "_id" | "orgId" | "userId" | "address" | "status" | "unipileAccountId">;
+  account: Pick<Doc<"emailAccounts">, "_id" | "orgId" | "userId" | "address" | "status" | "unipileAccountId" | "provider">;
   emailSendId: Id<"emailSends">;
 };
 const failed = (error: string): Delivery => ({ ok: false, error, retry: false });
@@ -25,12 +25,12 @@ function providerEnv() {
   catch { return null; }
 }
 
-/** A mailbox linked directly sends what a person writes to one person; it has no unsubscribe handling. */
-const OWN_MAILBOX_BY_HAND = "This mailbox is linked directly, which sends one email at a time from a person's page. Sequences need Gmail or Outlook linked through Unipile.";
+/** Such a mailbox sends what a person writes to one person; it has no unsubscribe handling. */
+const BY_HAND = "This mailbox sends one email at a time from a person's page. Sequences need Gmail or Outlook linked through Unipile.";
 
 export function mailboxTransportProblem(account: P4MailboxDelivery["account"]): string | null {
   if (!headerSafe(account.unipileAccountId, 250)) return "A live mailbox linkage is required.";
-  if (isOwnMailbox(account.unipileAccountId)) return OWN_MAILBOX_BY_HAND;
+  if (byHandOnly(account)) return BY_HAND;
   const standIn = account.unipileAccountId.startsWith("local-");
   if (deliveryMode() === "sink" && !twinsE2eMode()) return standIn ? null : "A sink cannot deliver through a real mailbox.";
   if (standIn) return deliveryMode() === "sink" ? null : "A stand-in mailbox cannot deliver from a live deployment.";

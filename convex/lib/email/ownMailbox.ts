@@ -12,6 +12,13 @@ import { validAddress } from "./compose.ts";
 /** An `emailAccounts.unipileAccountId` that is Canon's own link and not an account at Unipile. */
 const OWN_PREFIX = "own-";
 export const isOwnMailbox = (accountId: string) => accountId.startsWith(OWN_PREFIX);
+/**
+ * A mailbox that sends only what its owner writes to one person, not a module's or a sequence's emails: one linked
+ * directly, and one at another host through Unipile, which doesn't say whether the unsubscribe headers reach the buyer there.
+ */
+export const byHandOnly = (account: { unipileAccountId: string; provider: "google" | "microsoft" | "imap" }) => isOwnMailbox(account.unipileAccountId) || account.provider === "imap";
+/** The `why` in the page address after a hosted sign-in to a mailbox that is not Gmail or Outlook linked nothing. */
+export const OTHER_MAILBOX = "mailbox";
 export const ownMailboxId = (random: string) => `${OWN_PREFIX}${random}`;
 
 /** Who a person can sign in with to link their mailbox (lib/email/signIn.ts), and their names, given as a failure's `host` as a mail server's is. */

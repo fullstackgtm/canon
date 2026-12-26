@@ -116,7 +116,7 @@ export function createDriver() {
     },
 
     email: {
-      startConnect: (provider: "google" | "microsoft" = "google", contactId?: string) =>
+      startConnect: (provider: "google" | "microsoft" | "imap" = "google", contactId?: string) =>
         client.action(api.emailActions.startConnect, { provider, ...(contactId ? { contactId } : {}) }) as Promise<{ url: string | null }>,
       accounts: () => client.query(api.emailAccounts.mine, {}),
       sendToContact: (args: { accountId: string; contactId: string; subject: string; body: string; cc?: string[] }) =>

@@ -46,7 +46,7 @@ export function StoppedConnections() {
     // Someone else has to act, as the words say.
     if (stop.fix === "admin" || stop.fix === "blocked") return null;
     if (stop.ownMailbox) return <Link className="view-action view-action-primary shrink-0" href="/dashboard/integrations/gmail">{stop.fix === "app" ? "Enter a new secret" : "Link again"}</Link>;
-    if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider === "microsoft" ? "microsoft" : "google")}>Sign in again</button>;
+    if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider ?? "google")}>Sign in again</button>;
     return <Link className="view-action view-action-primary shrink-0" href={`/dashboard/integrations/${stop.kind}`}>{stop.kind === "calendar" ? "Paste a new link" : "Sign in again"}</Link>;
   };
   return (

@@ -14,12 +14,12 @@ import { Label } from "@/components/ui/label";
 import { viewerToast } from "@/lib/viewer-toast";
 import { LinkSignIn } from "./link-sign-in";
 
-export type MailboxProvider = "google" | "microsoft";
+export type MailboxProvider = "google" | "microsoft" | "imap";
 
 /** The program a person opens to see a linked mailbox. */
-export const mailProgram = (provider: MailboxProvider | "imap") => ({ google: "Gmail", microsoft: "Outlook", imap: "your mail program" })[provider];
+export const mailProgram = (provider: MailboxProvider) => ({ google: "Gmail", microsoft: "Outlook", imap: "your mail program" })[provider];
 
-/** Open the hosted Google or Microsoft sign-in. With `contactId` or `dealId`, it returns to that person's or deal's page, else to the Gmail and Outlook page. */
+/** Open the hosted sign-in. With `contactId` or `dealId`, it returns to that person's or deal's page, else to the mailboxes' own. */
 export function useLinkMailbox(contactId?: string, dealId?: string) {
   const { busy, run } = useViewerTask();
   const link = (provider: MailboxProvider) => void run(
@@ -29,7 +29,7 @@ export function useLinkMailbox(contactId?: string, dealId?: string) {
   return { busy, link };
 }
 
-/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect); one on a person's own install with `why` as well (mailboxSignInActions.finishLink). */
+/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect), with `why` for a mailbox that is not Gmail or Outlook; one on a person's own install with `why` as well (mailboxSignInActions.finishLink). */
 const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
 
 /** Whether a sign-in just came back to this page, whoever reads its answer. */
@@ -51,8 +51,8 @@ export function useMailboxReturn(): { returned: string | null; why: string | nul
   return { returned, why };
 }
 
-/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or on the person's own install its own, or an app password. */
-export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox of their own to link again, the way it was. */ again?: { address: string; provider: MailboxProvider | "imap"; signIn: SignInProvider | null }; /** After an app password was accepted. */ onLinked?: () => void }) {
+/** How to link a mailbox here: the hosted sign-ins, or on the person's own install its own, or an app password. */
+export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox of their own to link again, the way it was. */ again?: { address: string; provider: MailboxProvider; signIn: SignInProvider | null }; /** After an app password was accepted. */ onLinked?: () => void }) {
   const link = useQuery(api.emailAccounts.mine)?.link;
   if (!link) return null;
   // A mailbox linked directly is linked again that way, also after the install added Unipile.
@@ -77,7 +77,7 @@ const OWN_WORKS = MAIL_PRESETS.map((p) => p.name).join(", ");
 const intoView = (at: HTMLElement | null) => at?.scrollIntoView({ block: "nearest" });
 
 /** Link the person's own mailbox with an app password (convex/ownMailboxActions.ts link). What went wrong shows beside its field. */
-function LinkOwnMailbox({ again, contactId, dealId, onLinked }: { again?: { address: string; provider: MailboxProvider | "imap" }; contactId?: string; dealId?: string; onLinked?: () => void }) {
+function LinkOwnMailbox({ again, contactId, dealId, onLinked }: { again?: { address: string; provider: MailboxProvider }; contactId?: string; dealId?: string; onLinked?: () => void }) {
   const { busy, run, session } = useViewerTask();
   const [address, setAddress] = useState(again?.address ?? "");
   const [password, setPassword] = useState("");
@@ -156,16 +156,31 @@ function LinkOwnMailbox({ again, contactId, dealId, onLinked }: { again?: { addr
   );
 }
 
+const HOSTED_LABEL = { google: "Link Gmail", microsoft: "Link Outlook", imap: "Link another mailbox" } as const;
+const OTHER_HOSTS = MAIL_PRESETS.filter((p) => p.id !== "google");
+
 function LinkMailboxButtons({ contactId, dealId, disabled }: { contactId?: string; dealId?: string; disabled?: boolean }) {
   const { busy, link } = useLinkMailbox(contactId, dealId);
   return (
-    <div className="flex flex-wrap gap-2">
-      {(["google", "microsoft"] as const).map((provider) => (
+    <div className="space-y-3 text-foreground">
+      <div className="flex flex-wrap gap-2">
+      {(["google", "microsoft", "imap"] as const).map((provider) => (
         <button key={provider} type="button" disabled={busy || disabled} onClick={() => link(provider)} data-testid={`link-${provider}`}
           className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />} {provider === "google" ? "Link Gmail" : "Link Outlook"}
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />} {HOSTED_LABEL[provider]}
         </button>
       ))}
+      </div>
+      <details className="max-w-xl text-sm text-muted-foreground" data-testid="other-mailbox-help">
+        <summary className="cursor-pointer">Mail at {OTHER_HOSTS.map((p) => p.name).join(", ")} or your own domain’s host?</summary>
+        <div className="mt-2 space-y-2">
+          <p>Choose Link another mailbox. Sign in with your whole email address and an app password, which your email provider makes for one program. You type it on the page of Unipile, the service that reaches your mailbox for Canon. Canon never sees it.</p>
+          <dl className="space-y-2 [&_dt]:font-medium [&_dt]:text-foreground">
+            {OTHER_HOSTS.map((p) => <div key={p.id}><dt>{p.name}</dt><dd>{p.how} If it asks for servers: {p.imapHost} (IMAP) and {p.smtpHost} (SMTP).</dd></div>)}
+            <div><dt>Any other host</dt><dd>It has to offer IMAP and SMTP. Its help pages name both servers.</dd></div>
+          </dl>
+        </div>
+      </details>
     </div>
   );
 }

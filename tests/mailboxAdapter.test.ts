@@ -24,7 +24,7 @@ function fixture(local = false): P4MailboxDelivery {
   const orgId = "org" as Id<"organizations">, ownerId = "owner" as Id<"users">, senderId = "mail" as Id<"emailAccounts">;
   return {
     emailSendId: "send" as Id<"emailSends">,
-    account: { _id: senderId, orgId, userId: ownerId, address: "Owner@Example.test", status: "ok", unipileAccountId: local ? "local-gmail" : "provider-account" },
+    account: { _id: senderId, orgId, userId: ownerId, address: "Owner@Example.test", status: "ok", provider: "google", unipileAccountId: local ? "local-gmail" : "provider-account" },
     prepared: { version: 1, kind: "manifest.automated-email.v1", purpose: "automated_outreach", orgId, moduleId: "fixture", preparedBy: ownerId, preparedAt: 100,
       recipient: { contactId: "con_person", streamId: "stream" as Id<"canonEntities">, address: "person@example.test" },
       sender: { id: senderId, ownerId, address: "owner@example.test", name: "Owner", mailboxLinkHash: hash },
@@ -101,6 +101,9 @@ test("sink mail never reaches the network and stand-ins cannot deliver live", as
   failed(await adapter.sendMailboxEmail(live, never), false);
   // A person's own mailbox (lib/email/ownMailbox.ts) sends only what they write by hand.
   live.account.unipileAccountId = "own-1";
+  failed(await adapter.sendMailboxEmail(live, never), false);
+  // So does one at another mail host, where nobody knows whether the unsubscribe headers arrive.
+  live.account.unipileAccountId = "provider-account"; live.account.provider = "imap";
   failed(await adapter.sendMailboxEmail(live, never), false);
   assert.equal(calls, 0);
 });

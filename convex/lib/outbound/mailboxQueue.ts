@@ -275,7 +275,7 @@ export async function claimMailboxEmail(ctx: MutationCtx, row: Doc<"outboundMess
   const expected = await readP4EmailAttempt(ctx, row._id);
   if (!expected) throw new Error("Mailbox claim did not persist its exact attempt pair");
   return { state: "claimed", job: { channel: "mailbox", expected, delivery: { prepared: p, emailSendId,
-    account: { _id: account._id, orgId: account.orgId, userId: account.userId, address: account.address, status: account.status, unipileAccountId: account.unipileAccountId } } } };
+    account: { _id: account._id, orgId: account.orgId, userId: account.userId, address: account.address, provider: account.provider, status: account.status, unipileAccountId: account.unipileAccountId } } } };
 }
 
 export async function settleMailboxEmail(ctx: MutationCtx, expected: P4EmailAttemptRef, result: Delivery) {

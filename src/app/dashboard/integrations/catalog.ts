@@ -104,7 +104,7 @@ export const INTEGRATION_GROUPS: { title: string; items: IntegrationDef[] }[] = 
     items: [
       {
         key: "gmail",
-        name: "Gmail and Outlook",
+        name: "Gmail, Outlook and others",
         logo: "/integrations/gmail.svg",
         mark: "GM",
         summary: "Send email to contacts from your own address",

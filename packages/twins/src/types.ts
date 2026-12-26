@@ -139,7 +139,7 @@ export type SlackSeed = {
 
 export type UnipileAccountSeed = {
   id: string;
-  type: "GOOGLE_OAUTH" | "OUTLOOK" | "LINKEDIN";
+  type: "GOOGLE_OAUTH" | "OUTLOOK" | "MAIL" | "LINKEDIN";
   status?: string;
   name?: string;
   email?: string;

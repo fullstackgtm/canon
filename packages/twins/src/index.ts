@@ -7,7 +7,7 @@
 //   /salesforce/*  -> Salesforce OAuth 2.0 + PKCE + Client Credentials + full sf-sim REST/SOQL/Bulk/CDC
 //   /stripe/*      -> Stripe Revenue + Billing SDK + Idempotency-Key + rotating OAuth + signed webhooks
 //   /slack/*       -> Slack Web API + Incoming Webhooks sharing one stateful channel/message store
-//   /unipile/*     -> Gmail, Outlook, LinkedIn + Hosted Auth links + callback & inbound webhook delivery
+//   /unipile/*     -> Gmail, Outlook, IMAP mailboxes, LinkedIn + Hosted Auth links + callback & inbound webhook delivery
 //   /granola/*     -> Granola notes, folders, transcripts, incremental updated_after polling
 //   /avoma/*       -> Avoma meetings, transcriptions, recordings
 //   /chorus/*, /fathom/*, /call-provider/* -> Call provider transcripts

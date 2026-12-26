@@ -124,27 +124,27 @@ export type Profile = {
   invitePending: boolean;
 };
 
-/** A linked mailbox: Unipile's id, whose it is (Google or Microsoft), its status and the address it sends from. */
-export type UnipileMailAccount = { id: string; provider: "google" | "microsoft"; status: string; address: string; name: string | null };
+/** A linked mailbox: Unipile's id, whose it is (Google, Microsoft, or another host over IMAP), its status and the address it sends from, null when nothing on it reads as one. */
+export type UnipileMailAccount = { id: string; provider: "google" | "microsoft" | "imap"; status: string; address: string | null; name: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * A Google (Unipile type GOOGLE_OAUTH) or Microsoft (OUTLOOK) mail account with a readable address, or null for any
- * other account. Both keep the address in `connection_params.mail` (developer.unipile.com/reference/accountscontroller_getaccountbyid).
+ * A Google (Unipile type GOOGLE_OAUTH), Microsoft (OUTLOOK) or other (MAIL, over IMAP and SMTP) mail account, or null for
+ * any other account. Google and Microsoft keep the address in `connection_params.mail.username`, MAIL has only the two
+ * logins there (developer.unipile.com/reference/accountscontroller_getaccountbyid). iCloud's incoming one is not an address.
  */
 export function mailAccountOf(raw: unknown): UnipileMailAccount | null {
-  const a = raw as { id?: unknown; type?: unknown; name?: unknown; sources?: unknown; connection_params?: { mail?: { id?: unknown; username?: unknown } } };
+  const a = raw as { id?: unknown; type?: unknown; name?: unknown; sources?: unknown; connection_params?: { mail?: { id?: unknown; username?: unknown; smtp_user?: unknown; imap_user?: unknown } } };
   const id = str(a?.id);
   const type = typeof a?.type === "string" ? a.type.toUpperCase() : "";
-  const provider = type.startsWith("GOOGLE") ? "google" : type === "OUTLOOK" ? "microsoft" : null;
+  const provider = type.startsWith("GOOGLE") ? "google" : type === "OUTLOOK" ? "microsoft" : type === "MAIL" ? "imap" : null;
   if (!id || !provider) return null;
   const mail = a.connection_params?.mail;
-  const address = [str(mail?.username), str(mail?.id), str(a.name)].find((x) => x && EMAIL.test(x));
-  if (!address) return null;
+  const address = [str(mail?.username), str(mail?.id), str(mail?.smtp_user), str(mail?.imap_user), str(a.name)].find((x) => x && EMAIL.test(x)) ?? null;
   const sources = Array.isArray(a.sources) ? (a.sources as { status?: unknown }[]) : [];
   const name = str(a.name);
-  return { id, provider, status: str(sources[0]?.status) ?? "OK", address: address.toLowerCase(), name: name && name !== address ? name : null };
+  return { id, provider, status: str(sources[0]?.status) ?? "OK", address: address?.toLowerCase() ?? null, name: name && name !== address ? name : null };
 }
 
 export function profileOf(raw: unknown): Profile | null {
@@ -268,7 +268,7 @@ export function createUnipileClient(config: UnipileConfig) {
       expiresAt: Date;
       reconnectAccountId?: string;
       /** Which login the page offers: LinkedIn unless told otherwise. */
-      provider?: "LINKEDIN" | "GOOGLE" | "OUTLOOK";
+      provider?: "LINKEDIN" | "GOOGLE" | "OUTLOOK" | "MAIL";
     }): Promise<string> {
       const out = await call<{ url?: unknown }>("POST", "/hosted/accounts/link", {
         type: opts.reconnectAccountId ? "reconnect" : "create",
