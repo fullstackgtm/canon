@@ -12,6 +12,8 @@
 
 /** Why a deal is where it is. */
 export type CallReason = "due" | "asked" | "value" | "none" | "handled" | "blocked";
+/** Someone just dealt with, with something planned, or on the do-not-call list is nothing to do. */
+export const waits = (row: { reason: string }) => row.reason !== "handled" && row.reason !== "blocked";
 const ORDER: Record<CallReason, number> = { due: 0, asked: 1, value: 2, none: 3, handled: 4, blocked: 5 };
 
 export type CallFacts = {

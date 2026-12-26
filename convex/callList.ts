@@ -1,6 +1,6 @@
 /**
  * The calls in Home's Today: the caller's open deals in the order to call them, with the person, the number and the
- * facts that put each one there (lib/callList.ts). With no open deal they can see and call, it is the caller's people who
+ * facts that put each one there (lib/callList.ts). With no open deal they can see and call now, it is the caller's people who
  * have a number, so a list of people alone still says who is next: not the customers among them, nor whoever is at a
  * company marked Disqualified, unless a task or a meeting is about them. It reads only what the workspace recorded, on no AI
  * plan.
@@ -13,7 +13,7 @@ import { asListError, readStore } from "./objects";
 import { companiesSeen, contactedOutside, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
 import { companyRef } from "./buyerReplies";
 import { callerClient, requireCaller } from "./records";
-import { asksForCall, HANDLED_MS, overdueFrom, rankCalls, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
+import { asksForCall, HANDLED_MS, overdueFrom, rankCalls, waits, type CallFacts, type CallReason, type RankedCall } from "./lib/callList";
 import { currentContact } from "./dealCommittee";
 import { hiddenFields, may } from "./lib/access";
 import { SILENT_DAYS } from "./lib/email/silence";
@@ -71,17 +71,17 @@ export type CallRow = {
 };
 export type CallList = {
   rows: CallRow[];
-  /** Only with nobody to list, what the caller can go on from: people without a number, companies with no people yet, or customers and nobody left to win. */
+  /** Only with nobody waiting, what the caller can go on from: people without a number, companies with no people yet, or customers and nobody left to win. */
   startFrom?: "people" | "companies" | "customers";
   /** Under `people`: the first of them to write to, whom nobody was in touch with yet. */
   writeTo?: { id: string; name: string; by: WriteBy };
-  /** What is listed: open deals, or people with a number when no open deal the caller sees has one. */
+  /** What is listed: open deals, or people with a number when no open deal the caller sees is one to call now. */
   of: "deals" | "people";
   /** Whose they are: the caller's and unowned ones, or everyone's the caller sees when none are theirs. */
   whose: "mine" | "everyone";
   /** Rows ranked, and whether there are more than that. */
   ranked: number; partial: boolean;
-  /** Under `people`: the open deals looked at first, none with a number to call. */
+  /** Under `people`: the open deals looked at first, none of them one to call now. Those dealt with, and those whose buyer can be written to, are still among the rows. */
   deals: number;
   projectedThrough: ProjectedThrough;
 };
@@ -204,7 +204,7 @@ export const forHome = action({
       // Few enough to read them all in full: their people are read with their tasks, not after them.
       const all = found.rows.length <= READ_AT_ONCE ? found.rows : [];
       const [tasks, people] = await Promise.all([tasksOn("dealId", found.rows.map((r) => r.id)), all.length ? peopleOnDeals(ctx, caller, client, all.map((r) => ({ id: r.id, companyId: text(r.values.companyId) }))) : undefined]);
-      return { ...found, tasks, people: people && { ...people, of: new Map(all.map((r, i) => [r.id, people.of[i]!])) } };
+      return { ...found, tasks, people: people && { ...people, of: new Map(all.map((r, i) => [r.id, people.of[i]!])), named: new Map(all.map((r, i) => [r.id, people.named[i]!])) } };
     }
     const [dealt, deals] = await Promise.all([dealtWith(), seesDeals ? openDeals() : null]);
     // The register keeps people current itself: only projected rows have something to catch up.
@@ -244,9 +244,9 @@ export const forHome = action({
 
       /** These rows with their people, numbers and last contact. */
       async function readInFull(first: typeof unread) {
-        const { companies, contacts, of: peopleOf } = people
-          ? { companies: await companiesSeen(caller, client, first.flatMap((d) => companyOf(d.id) ?? [])), contacts: new Map(first.map((d) => [d.id, byId.get(d.id)!] as const)), of: first.map((d) => [d.id]) }
-          : found.people ? { ...found.people, of: first.map((d) => found.people!.of.get(d.id) ?? []) }
+        const { companies, contacts, of: peopleOf, named } = people
+          ? { companies: await companiesSeen(caller, client, first.flatMap((d) => companyOf(d.id) ?? [])), contacts: new Map(first.map((d) => [d.id, byId.get(d.id)!] as const)), of: first.map((d) => [d.id]), named: [] }
+          : found.people ? { ...found.people, of: first.map((d) => found.people!.of.get(d.id) ?? []), named: first.map((d) => found.people!.named.get(d.id) ?? false) }
           : await peopleOnDeals(ctx, caller, client, first.map((d) => ({ id: d.id, companyId: companyOf(d.id) })));
         const companyFor = (id: string) => { const c = companyOf(id); return c ? companies.get(c) : undefined; };
         const asking = people ? [] : first.map((d) => d.id).filter((id) => asks(byId.get(id)!));
@@ -292,10 +292,12 @@ export const forHome = action({
           const { personId, phone, personMayCall, doNotCall } = toCall[i]!;
           const person = personId ? contacts.get(personId)! : null;
           const facts = factsOf(row, noteTimes[d.id]);
+          // Dealing with a deal deals with those it names. Where it names nobody that is the one it shows, unless it was a colleague of theirs, who is known by their own history.
+          const inTouch = (id: string) => dealt.at.has(id) || Boolean(history.ahead.get(id)?.length) || now - (history.last.get(id)?.at ?? 0) < HANDLED_MS;
           const lastContactAt = Math.max(last?.at ?? 0, ...theirs.map((id) => dealt.at.get(id) ?? 0)) || null;
           return [{
             ...facts, task: d.task, lastContactAt, lastContactDay: last?.channel === null && last.at === lastContactAt, meetingAt: next?.at ?? null, triedAt: tried?.at ?? null, noNumber: !phone,
-            doNotCall,
+            doNotCall, buyers: named[i] ? peopleOf[i]! : personId && !peopleOf[i]!.some((id) => id !== personId && inTouch(id)) ? [personId] : [],
             row: {
               id: d.id, object: people ? "contact" as const : "deal" as const, title: row.title, amount: facts.amount, currency: facts.currency,
               stage: people ? null : text(row.values.stage), closeDate: people ? null : text(row.values.closeDate),
@@ -318,6 +320,8 @@ export const forHome = action({
         if (top.every((r) => r.row)) break;
       }
       const settled = top.every((r) => r.row);
+      // Whoever is on a deal in hand is no stranger to start with.
+      if (!people) for (const deal of rankCalls(read, today, now)) if (deal.reason === "handled") for (const id of deal.buyers) dealt.at.set(id, now);
       const rows = (settled ? top : rankCalls(read, today, now).slice(0, LISTED)).map(({ row, reason, quote }): CallRow => ({ ...row!, reason, quote }));
       return {
         ...base, deals: 0, ranked: settled ? found.rows.length : read.length, partial: !settled || found.total > found.rows.length,
@@ -347,7 +351,8 @@ export const forHome = action({
         const open = batch.flatMap((r, i) => (ways[i]!.write ? [{ id: r.id, name: r.title || r.id, by: ways[i]!.write!, accountId: text(r.accountId) }] : []));
         if (!open.length) continue;
         const history = await contactHistory(ctx, caller, client, { dealIds: [], contactIds: open.map((p) => p.id), companyIds: [], rows: batch }, now);
-        const fresh = open.filter((p) => !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
+        const planned = new Set((await tasksOn("contactId", open.map((p) => p.id))).flatMap((page) => page.rows).flatMap((t) => (text(t.values.dueDate) && text(t.values.contactId)) || []));
+        const fresh = open.filter((p) => !dealt.at.has(p.id) && !planned.has(p.id) && !history.last.has(p.id) && !history.ahead.get(p.id)?.length);
         const lostAt = fresh.length ? await ctx.runQuery(internal.dealCommittee.lostAtOf, {
           orgId, access: caller.access, people: fresh.map((p) => { const company = companyFor(p.accountId); return { contactId: p.id, ...(company ? { company: companyRef(company) } : {}) }; }),
         }) : [];
@@ -359,8 +364,9 @@ export const forHome = action({
 
     const ofDeals = deals && await listOf(deals, false);
     const canCall = (list: CallList | null) => list?.rows.some((r) => r.phone || r.personMayCall);
-    // Deals nobody can call are not who to call, while there are people with a number.
-    if (canCall(ofDeals) || !seesNumbers) return ofDeals;
+    const callNow = (list: CallList | null) => list?.rows.some((r) => waits(r) && (r.phone || r.personMayCall));
+    // Deals nobody can call, or already dealt with, are not who to call, while there are people with a number.
+    if (callNow(ofDeals) || !seesNumbers) return ofDeals;
     const peopleOf = async (everyone: boolean) => listOf(await asListError(() => theirsFirst((filter) => peoplePage([{ field: "phone", op: "notEmpty" }, ...filter]), memberId, everyone)), true);
     let ofPeople = await peopleOf(hiddenOnPeople.has("ownerId"));
     // Their own people first, unless none of those can be called.
@@ -368,21 +374,26 @@ export const forHome = action({
       const everyones = await peopleOf(true);
       if (canCall(everyones)) ofPeople = everyones;
     }
-    if (!ofDeals?.rows.length) {
-      if (ofPeople.rows.length || !may(caller.access, "account", "read")) return ofPeople;
-      const [people, companies, toWin] = await Promise.all([
-        client.listContacts(orgId, { filter: {}, limit: 1 }), client.list(orgId, { limit: 1 }),
-        knowsCustomers ? client.list(orgId, { filter: { customer: false }, limit: 1 }) : null,
-      ]);
-      if (companies.total && toWin?.total === 0) return { ...ofPeople, startFrom: "customers" };
-      const writeTo = people.total ? await firstToWrite() : undefined;
-      if (writeTo) return { ...ofPeople, startFrom: "people", writeTo };
-      // Those with a number were left out for being customers, so the next step is the companies still to win.
-      if (leftOut) return { ...ofPeople, startFrom: "companies" };
-      return { ...ofPeople, ...(people.total ? { startFrom: "people" as const } : companies.total ? { startFrom: "companies" as const } : {}) };
-    }
     // The answer rests on both reads.
-    const projectedThrough = lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]);
-    return canCall(ofPeople) ? { ...ofPeople, deals: ofDeals.ranked, projectedThrough } : { ...ofDeals, projectedThrough };
+    const projectedThrough = ofDeals ? lowestThrough([ofDeals.projectedThrough, ofPeople.projectedThrough]) : ofPeople.projectedThrough;
+    const list = !ofDeals?.rows.length ? ofPeople
+      : callNow(ofPeople) ? { ...ofPeople, rows: [...ofDeals.rows.filter((r) => !waits(r) || r.write), ...ofPeople.rows], deals: ofDeals.ranked, projectedThrough }
+      : { ...ofDeals, projectedThrough };
+    if (list.rows.some(waits) || !may(caller.access, "account", "read")) return list;
+    // Everyone listed is dealt with: only someone to write to is left to say.
+    if (list.rows.length) {
+      const writeTo = await firstToWrite();
+      return writeTo ? { ...list, startFrom: "people", writeTo } : list;
+    }
+    const [people, companies, toWin] = await Promise.all([
+      client.listContacts(orgId, { filter: {}, limit: 1 }), client.list(orgId, { limit: 1 }),
+      knowsCustomers ? client.list(orgId, { filter: { customer: false }, limit: 1 }) : null,
+    ]);
+    if (companies.total && toWin?.total === 0) return { ...list, startFrom: "customers" };
+    const writeTo = people.total ? await firstToWrite() : undefined;
+    if (writeTo) return { ...list, startFrom: "people", writeTo };
+    // Those with a number were left out for being customers, so the next step is the companies still to win.
+    if (leftOut) return { ...list, startFrom: "companies" };
+    return { ...list, ...(people.total ? { startFrom: "people" as const } : companies.total ? { startFrom: "companies" as const } : {}) };
   },
 });

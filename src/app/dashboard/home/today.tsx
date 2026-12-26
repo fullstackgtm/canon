@@ -165,8 +165,8 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   // Their companies all buy already, so what comes next is more like them.
   const customers = list?.startFrom === "customers" || Boolean(accounts.list?.customers);
   const offersSetup = quiet && !list?.writeTo && !customers && Boolean(setup);
-  // Nobody and no company to go on from. The call list can't say so to a role that sees no phone numbers or no accounts.
-  const empty = offersSetup && Boolean(list) && !list?.startFrom && reads("contact", "phone") && !!mine.objects.account?.read;
+  // Nobody and no company to go on from, nor anyone ranked and already dealt with. The call list can't say so to a role that sees no phone numbers or no accounts.
+  const empty = offersSetup && Boolean(list) && !list?.startFrom && !list?.ranked && reads("contact", "phone") && !!mine.objects.account?.read;
   const is = stage < 3 || (!shown.length && !settled(lost)) || (nothing && !quiet) ? undefined : empty ? "start" : offersSetup ? "setup" : "other";
   useEffect(() => { if (is) onSettled(is); }, [is, onSettled]);
 
@@ -181,7 +181,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const has = (kind: Item["kind"]) => shown.some((i) => i.kind === kind);
   const notes = [
     shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then customers whose next sale comes up, people who haven’t answered, the other calls, and last the buyers to try again. Each person is here once.",
-    has("call") && list?.of === "people" && seesDeals && (list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so the calls are to people with one.` : `No open ${plural}, so the calls are to people with a phone number.`),
+    has("call") && list?.of === "people" && seesDeals && (list.deals ? `No call to make now on the ${list.deals === 1 ? `open ${deals.label.toLowerCase()}` : `${list.deals} open ${plural}`} checked, so the calls are to people with a phone number.` : `No open ${plural}, so the calls are to people with a phone number.`),
     has("call") && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
     has("call") && list?.whose === "everyone" && "They are everyone’s you can see.",
     has("call") && list?.partial && `Ranked from ${list.ranked} of them.`,
