@@ -107,6 +107,8 @@ export function permissionOf(access: Access, object: string): ObjectPermission {
   if (!rule) return FULL_PERMISSION;
   const fields: Record<string, FieldLevel> = Object.fromEntries((rule.fields ?? []).map((f) => [f.apiName, f.level]));
   if (object === "account" && CUSTOMER_FIELDS.some((f) => fields[f] === "hidden")) for (const f of [...CUSTOMER_FIELDS, "renewalDate"]) fields[f] = "hidden";
+  // A person's department is read from their title, so it would tell a hidden one.
+  if (object === "contact" && fields.title === "hidden") fields.department = "hidden";
   return {
     visibility: rule.visibility ?? "all",
     unowned: rule.unowned ?? true,
