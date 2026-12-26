@@ -706,6 +706,7 @@ import type * as lib_segments_marketSegments from "../lib/segments/marketSegment
 import type * as lib_segments_validator from "../lib/segments/validator.js";
 import type * as lib_sequences_bindings from "../lib/sequences/bindings.js";
 import type * as lib_sequences_emailAuthority from "../lib/sequences/emailAuthority.js";
+import type * as lib_sequences_leftAlone from "../lib/sequences/leftAlone.js";
 import type * as lib_sequences_lifecycle from "../lib/sequences/lifecycle.js";
 import type * as lib_sequences_preflight from "../lib/sequences/preflight.js";
 import type * as lib_sequences_recipientValues from "../lib/sequences/recipientValues.js";
@@ -1641,6 +1642,7 @@ declare const fullApi: ApiFromModules<{
   "lib/segments/validator": typeof lib_segments_validator;
   "lib/sequences/bindings": typeof lib_sequences_bindings;
   "lib/sequences/emailAuthority": typeof lib_sequences_emailAuthority;
+  "lib/sequences/leftAlone": typeof lib_sequences_leftAlone;
   "lib/sequences/lifecycle": typeof lib_sequences_lifecycle;
   "lib/sequences/preflight": typeof lib_sequences_preflight;
   "lib/sequences/recipientValues": typeof lib_sequences_recipientValues;

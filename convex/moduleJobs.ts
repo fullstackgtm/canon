@@ -51,6 +51,8 @@ import { contactNames } from "./dealCommittee";
 import { ACTIVITY_OBJECTS } from "./lib/activities";
 import { currentFeedGrants } from "./lib/connectors/grants";
 import { feedOf } from "./lib/connectors/registry";
+import { identifiersV } from "./suppressions";
+import { onFileFor, withoutLeftAlone, type OnFile } from "./lib/sequences/leftAlone";
 import type { ModuleManifest, WatchDecl } from "../modules/kernel/manifest.ts";
 
 /** How long one `run` or `feed` keeps going before it hands the rest to a fresh action. */
@@ -74,8 +76,9 @@ class JobControl extends Error {
   constructor(readonly result: Waiting | { status: "stale" }) { super("The job must recompute from current state."); }
 }
 type JobRun = { orgId: Id<"organizations">; moduleId: string; job: string; key: string; seq: number; source: JobSource; lease: JobLease };
-async function applyJob(ctx: ActionCtx, run: JobRun, call: string, epoch: number, intents: AppliedIntent[], admit: Admit) {
-  const result = await ctx.runMutation(internal.moduleJobs.applyKey, { ...run, call, epoch, intents, admit });
+async function applyJob(ctx: ActionCtx, run: JobRun, manifest: ModuleManifest, call: string, epoch: number, intents: AppliedIntent[], admit: Admit) {
+  const onFile = await onFileFor(ctx, run.orgId, manifest, intents);
+  const result = await ctx.runMutation(internal.moduleJobs.applyKey, { ...run, call, epoch, intents, onFile, admit });
   if (result.status !== "applied") throw new JobControl(result.status === "waiting" ? result : { status: "stale" });
   return { writes: result.writes, proposed: [], retired: result.retired };
 }
@@ -138,7 +141,7 @@ export const claimRun = internalMutation({
  * module at the version it was computed under. "stale": it changed since; it runs again.
  */
 export const applyKey = internalMutation({
-  args: { orgId: org, moduleId: v.string(), job: v.string(), key: v.string(), seq: v.number(), epoch: v.number(), source: jobSourceV, lease: jobLeaseV, call: v.string(), intents: v.array(v.any()), admit: admitV },
+  args: { orgId: org, moduleId: v.string(), job: v.string(), key: v.string(), seq: v.number(), epoch: v.number(), source: jobSourceV, lease: jobLeaseV, call: v.string(), intents: v.array(v.any()), onFile: v.optional(v.array(identifiersV)), admit: admitV },
   handler: async (ctx, a): Promise<Waiting | { status: "applied" | "stale"; writes: number; retired: Array<{ collection: string; parentKey: string; gen: number }> }> => {
     const scope = await scopeIn(ctx, a.orgId, a.moduleId, a.admit);
     if (!scope || scope.epoch !== a.epoch || a.source.epoch !== a.epoch || scope.migrating || a.seq !== a.lease.dirtySeq) return { status: "stale", writes: 0, retired: [] };
@@ -149,7 +152,7 @@ export const applyKey = internalMutation({
     const wait = await waitForJobPublication(ctx, owned);
     if (wait) return { status: "waiting", wait };
     await leaveToRun(ctx, a.orgId, scope.moduleId);
-    const out = await written(scope, scope.apply(a.call, a.intents as AppliedIntent[]));
+    const out = await written(scope, scope.apply(a.call, await withoutLeftAlone(ctx, scope, a.intents as AppliedIntent[], (a.onFile ?? []) as OnFile[])));
     await finishOwnedJob(ctx, owned);
     return { status: "applied", writes: out.writes, retired: out.retired };
   },
@@ -452,7 +455,7 @@ async function runBatch(ctx: ActionCtx, orgId: Id<"organizations">, moduleId: st
       try {
         const run: JobRun = { orgId, moduleId, job, key: b.key, seq: b.seq, source: revision.source, lease: b.lease! };
         const applied = await stageAndApply(ctx, { module: moduleId, call, label: snap.label, epoch: snap.epoch }, orgId, await withProposedRows(ctx, moduleId, snap.label, orgId, out.byKey![b.key]),
-          (intents, admit) => applyJob(ctx, run, call, revision.epoch, intents, admit), undefined,
+          (intents, admit) => applyJob(ctx, run, revision.manifest, call, revision.epoch, intents, admit), undefined,
           (chunk, admit) => stageJob(ctx, run, call, revision.epoch, chunk, admit));
         st.keys++;
         st.writes += applied?.writes ?? 0;
@@ -830,7 +833,7 @@ async function scheduledCall(ctx: ActionCtx, a: { orgId: Id<"organizations">; mo
   if (problems.length) throw new ConvexError(`${snap.label} returned writes Canon can't apply: ${problems.slice(0, 5).join("; ")}.`);
   const out = result.value as CallOutput;
   const applied = await stageAndApply(ctx, { module: a.moduleId, call, label: snap.label, epoch: snap.epoch }, a.orgId, await withProposedRows(ctx, a.moduleId, snap.label, a.orgId, out.intents ?? []),
-    (intents, admit) => run ? applyJob(ctx, run, call, snap.epoch, intents, admit) : ctx.runMutation(internal.modules.applyCall, { module: a.moduleId, call, epoch: snap.epoch, intents, system: a.orgId, admit }), undefined,
+    (intents, admit) => run ? applyJob(ctx, run, pkg!.manifest, call, snap.epoch, intents, admit) : ctx.runMutation(internal.modules.applyCall, { module: a.moduleId, call, epoch: snap.epoch, intents, system: a.orgId, admit }), undefined,
     run ? (chunk, admit) => stageJob(ctx, run, call, snap.epoch, chunk, admit) : undefined);
   if (!applied) throw superseded();
   return { writes: applied.writes };
