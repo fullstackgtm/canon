@@ -21,7 +21,7 @@ import { ID } from "./lib/canon/identity";
 import { asEntry, convexObjectStore, registerIdOf } from "./objects";
 import { mergedAway, mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { callerClient, requireCaller, waitForProjector, type ActionCaller } from "./records";
-import { may, seesDealCompany } from "./lib/access";
+import { may, mayWriteField, refuseLockedWrite, seesDealCompany } from "./lib/access";
 import { chunk } from "./lib/collections";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
 import { allValuesOf, type AssociationName, type DealRole } from "./lib/objects/registry";
@@ -388,6 +388,8 @@ export async function changeAs(
   const client = callerClient(ctx, caller);
   const isParent = cmd.op === "setParent";
   if (!may(caller.access, isParent ? "account" : "contact", "edit")) throw new ConvexError(`Your role cannot edit ${isParent ? "companies" : "people"}`);
+  // Where a person works is their accountId: a role that can't write the field can't change it through a link.
+  if (!isParent) refuseLockedWrite(caller.access, "contact", ["accountId"]);
   const contactId = isParent ? null : cmd.fromId;
   // Both ends must be live records of the caller's workspace that they see, a company being removed included: a
   // company they cannot see answers as one that does not exist, never by whether the person is linked to it. A link to
@@ -538,8 +540,11 @@ export type CrmParent = { provider: "salesforce" | "hubspot"; ref: string; paren
 /** What a CRM record says about a person's company, where it differs from what a person chose in Canon: that they are at it, or (`primary`) that it is their primary company. */
 export type CrmCompany = { id: string; provider: "salesforce" | "hubspot"; company: RelatedCompany; primary: boolean };
 export type RelatedPerson = { id: string; name: string; title: string | null; email: string | null; /** `invalid`: it doesn't work. */ emailStatus?: string | null; phone: string | null; linkedinUrl: string | null; primary: boolean };
-/** `companyHidden`: the caller's role hides which company a person works at, so none is named on either side. */
-export type Related = { companyHidden?: true } & (
+/**
+ * `companyHidden`: the caller's role hides which company a person works at, so none is named on either side.
+ * `companyLocked`: their role can't change it, hidden or not, so changeAs refuses every link between a person and a company.
+ */
+export type Related = { companyHidden?: true; companyLocked?: true } & (
   | { object: "contact"; companies: RelatedCompany[]; deals: ContactDeal[]; crmCompanies: CrmCompany[] }
   | { object: "account"; people: RelatedPerson[]; parent: RelatedCompany | null; children: RelatedCompany[]; crmParents: CrmParent[] });
 
@@ -639,7 +644,10 @@ export const related = action({
     const client = callerClient(ctx, caller);
     const orgId = caller.orgId as Id<"organizations">;
     const companyHidden = await hidesPersonCompany(client);
-    const hidden = companyHidden ? { companyHidden: true as const } : {};
+    const flags = {
+      ...(companyHidden ? { companyHidden: true as const } : {}),
+      ...(mayWriteField(caller.access, "contact", "accountId") ? {} : { companyLocked: true as const }),
+    };
 
     if (args.object === "contact") {
       const [contacts, deals, kept] = await Promise.all([
@@ -649,13 +657,14 @@ export const related = action({
       ]);
       const contact = contacts.get(args.id);
       if (!contact) return null;
-      if (companyHidden) return { object: "contact", ...hidden, companies: [], deals, crmCompanies: [] };
+      if (companyHidden) return { object: "contact", ...flags, companies: [], deals, crmCompanies: [] };
       const links = await ctx.runQuery(internal.associations.contactCompanies, { orgId, contactId: args.id, linked: registerCompanyId(contact) });
       // A CRM's company shows while Canon still differs: the person is not at it, or (primary) it is not their primary.
       const claims = kept.filter((d) => d.association === "contact_account" && d.toId && !links.some((l) => l.id === d.toId && (l.primary || !d.primary)));
       const accounts = await rowsById(client, caller.orgId, "account", [...links.map((l) => l.id), ...claims.map((d) => d.toId!)]);
       return {
         object: "contact",
+        ...flags,
         companies: links.flatMap((l) => (accounts.has(l.id) ? [companyOf(accounts.get(l.id)!, l.primary)] : [])),
         deals,
         crmCompanies: claims.flatMap((d) => (accounts.has(d.toId!) ? [{ id: d.id, provider: d.provider, company: companyOf(accounts.get(d.toId!)!, false), primary: d.primary === true }] : [])),
@@ -673,7 +682,7 @@ export const related = action({
     const parent = parentIds.map((id) => companies.get(id)).find((r) => r !== undefined);
     return {
       object: "account",
-      ...hidden,
+      ...flags,
       people,
       parent: parent ? companyOf(parent, false) : null,
       children: childIds.flatMap((id) => (companies.has(id) ? [companyOf(companies.get(id)!, false)] : [])),

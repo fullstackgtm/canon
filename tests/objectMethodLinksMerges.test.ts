@@ -35,6 +35,7 @@ const MEMBERS: Member[] = [
   { id: "users:noEdit", role: "role_noedit", capabilities: ["cleanup.run"], rules: [{ object: "contact", edit: false }, { object: "account", edit: false }] },
   { id: "users:noDelete", role: "role_nodelete", capabilities: ["cleanup.run"], rules: [{ object: "contact", delete: false }, { object: "account", delete: false }] },
   { id: "users:locked", role: "role_locked", capabilities: ["cleanup.run"], rules: [{ object: "account", fields: [{ apiName: "industry", level: "readOnly" }] }, { object: "contact", fields: [{ apiName: "title", level: "hidden" }] }] },
+  { id: "users:noCompanyWrite", role: "role_nocompanywrite", capabilities: ["cleanup.run"], rules: [{ object: "contact", fields: [{ apiName: "accountId", level: "readOnly" }] }] },
   { id: "users:noReadEdit", role: "role_noreadedit", capabilities: ["cleanup.run"], rules: [{ object: "contact", read: false, edit: true }, { object: "account", read: false, edit: true }] },
   // An admin whose scoped client hides the record a call runs on, or the one it names.
   { id: "users:hidesTarget", role: "admin", hides: ["acc_1", "con_1"] },

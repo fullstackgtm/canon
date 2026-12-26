@@ -393,6 +393,35 @@ test("a role that can't see where a person works is told by no link, from either
   assert.deepEqual(await reads("users:nocompany"), { people: [], companies: [], crm: 0, hidden: [true, true], batch: [[], []] });
 });
 
+test("a role that can't change where a person works changes no link, the CRM's included, and the page is told so on both sides", async () => {
+  const levels = ["readOnly", "hidden"] as const;
+  const w = await world({ members: levels.map((level) => ({ id: `users:${level}`, role: level, rules: [{ object: "contact", fields: [{ apiName: "accountId", level }] }] })) });
+  for (const id of ["acc_atlas", "acc_other", "acc_crm"]) w.company(id);
+  w.person("con_grace", { accountId: "acc_other" });
+  await w.link({ contactId: "con_grace", accountId: "acc_atlas" });
+  // Nobody has changed Ada's company yet: a link that read no first company would replace it.
+  w.person("con_ada", { accountId: "acc_other" });
+  const claim = await w.db.insert("parentDisagreements", { orgId: ORG, accountId: "con_grace", association: "contact_account", provider: "hubspot", crmRef: "hs", crmParentId: "acc_crm", seenAt: 1 });
+  const locked = async () => plain([(await w.related({ object: "account", id: "acc_atlas" })).companyLocked ?? false, (await w.related({ object: "contact", id: "con_grace" })).companyLocked ?? false]);
+  assert.deepEqual(await locked(), [false, false]);
+  const links = JSON.stringify(w.db.rows("associations"));
+  for (const level of levels) {
+    await w.as(`users:${level}`);
+    assert.deepEqual(await locked(), [true, true], level);
+    for (const [label, run] of [
+      ["link", () => w.link({ contactId: "con_ada", accountId: "acc_atlas" })],
+      ["unlink", () => w.unlink({ contactId: "con_grace", accountId: "acc_atlas" })],
+      ["make primary", () => w.makePrimary({ contactId: "con_grace", accountId: "acc_atlas" })],
+      ["use the CRM's", () => M["associations.ts"]!.useCrmCompany!.handler(w.ctx, { id: claim })],
+    ] as const) assert.match(await answerOf(run), /^accountId is (read-only|hidden) for your role$/, `${label} as ${level}`);
+    // A company's parent is not where a person works.
+    assert.match(await answerOf(() => w.setParent({ accountId: "acc_atlas", parentId: "acc_other" })), /^answered/);
+    await w.as(ADMIN);
+    await w.setParent({ accountId: "acc_atlas", parentId: null });
+  }
+  assert.equal(JSON.stringify(w.db.rows("associations").filter((e) => e.association === "contact_account")), links);
+});
+
 // B1: a merge answers at commit, so its loser stays listed until the projector hides it. Its identities name its
 // survivor (survivorOf): acting on the loser must be refused, never redirected onto the survivor.
 test("a record merged a moment ago, still listed, cannot be merged again: not into another record, not as a survivor, while its survivor merges on", async () => {
