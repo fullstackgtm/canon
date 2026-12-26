@@ -44,7 +44,7 @@ export async function sentByCanon(ctx: MutationCtx, account: Pick<Doc<"emailAcco
     .filter((s) => s.state !== "failed");
   if (sends.some((s) => s.messageId === id)) return true;
   const answered = m.inReplyTo ? await repliedAt(ctx, account, bareMessageId(m.inReplyTo)) : null;
-  const send = sends.find((s) => s.providerId && m.providerIds?.includes(s.providerId))
+  const send = sends.find((s) => (s.providerId && m.providerIds?.includes(s.providerId)) || (s.draftId && m.providerIds?.includes(s.draftId)))
     ?? sends.find((s) => !s.messageId && s.at >= m.at - CLAIMED_MS && sameSet(m.to, [s.to.toLowerCase(), ...(s.cc ?? [])]) && line(s.subject) === line(m.subject)
       && (answered === null || answered <= s.at));
   if (!send) return false;

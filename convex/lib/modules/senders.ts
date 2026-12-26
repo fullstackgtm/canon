@@ -14,7 +14,7 @@ const SCAN_MAX = 2000;
 export const senderFields = (sender: Sender, fields: readonly string[]) => Object.fromEntries(
   fields.filter((f) => ["ownerId", "name", "address", "status"].includes(f)).map((f) => [f, sender[f as keyof Sender]]),
 );
-/** A mailbox a module may send from by itself; one linked with an app password sends only what a person writes. */
+/** A mailbox a module may send from by itself; one linked directly on a person's own install sends only what a person writes. */
 const usableSender = (row: Doc<"emailAccounts">) => row.status === "ok" && row.unipileAccountId.trim().length > 0 && !isOwnMailbox(row.unipileAccountId);
 
 export function senderReader(ctx: QueryCtx, orgId: Id<"organizations">, access: Access | null) {

@@ -59,6 +59,7 @@ const CREDENTIAL_TABLES: Record<string, string> = {
   connectorLinks: "a connector webhook's signing secret; a member's link feeds only while they are active (lib/connectors/grants.ts)",
   oauthStates: "a one-time state of the signed-in member who started a CRM connection (hubspotActions, salesforceActions)",
   signalBoards: "a public job board's id, not a credential",
+  mailboxCredentials: "signs Canon in to a member's own mailbox; it signs nobody in to Canon",
 };
 
 /** Lookups that are not a credential reaching a member: Clerk's sync, the demo sign-in, outside visitors, operators. */
@@ -195,6 +196,7 @@ const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "chatgptAuth.accessToken": "sealed",
   "chatgptAuth.refreshToken": "sealed",
   "chatgptAuth.idToken": "sealed",
+  "microsoftApps.clientSecret": "sealed",
   "agentWebhooks.secret": "sealed",
   "automationWebhookSecrets.secret": "sealed",
   "recordWebhookEndpoints.secret": "sealed",

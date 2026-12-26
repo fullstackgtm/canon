@@ -5,9 +5,9 @@ export const INTEGRATIONS_AVAILABLE = {
   openrouter: { label: "OpenRouter AI", keys: ["OPENROUTER_API_KEY"] },
   treg: { label: "treg data", keys: ["TREG_TOKEN"] },
   unipile: { label: "Gmail, Outlook and LinkedIn", keys: ["UNIPILE_API_KEY", "UNIPILE_DSN"] },
-  // A person's own mailbox over SMTP and IMAP (convex/ownMailbox.ts), on a self-hosted install only. Linking one refuses
+  // A person's own mailbox, linked directly (convex/ownMailbox.ts), on a self-hosted install only. Linking one refuses
   // without TOKEN_ENCRYPTION_KEY; the page stays, so a mailbox linked before the key was lost can still be unlinked.
-  ownMailbox: { label: "Mailbox with an app password", keys: [], flag: "APP_ENVIRONMENT", value: "selfhost" },
+  ownMailbox: { label: "Your own mailbox", keys: [], flag: "APP_ENVIRONMENT", value: "selfhost" },
   dialer: { label: "Telnyx dialer", keys: ["TELNYX_API_KEY", "TELNYX_CONNECTION_ID"] },
   // Only the CRMs' OAuth buttons: a workspace can always connect with a key it makes in HubSpot or Salesforce.
   hubspot: { label: "HubSpot sign-in", keys: ["HUBSPOT_CLIENT_ID", "HUBSPOT_CLIENT_SECRET"] },

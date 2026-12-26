@@ -1751,6 +1751,8 @@ export default defineSchema({
     codeVerifier: v.optional(v.string()),
     cliAuthRequestId: v.optional(v.id("cliAuthRequests")),
     cliAuthDeviceCodeHash: v.optional(v.string()),
+    // Signing in to a mailbox (convex/microsoftMailbox.ts): the page it began on, and the address when one is linked again.
+    mailbox: v.optional(v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()) })),
     createdAt: v.number(),
     expiresAt: v.optional(v.number()),
   })
@@ -6308,7 +6310,7 @@ export default defineSchema({
     .index("by_conversationId_and_contactId", ["conversationId", "contactId"]),
 
   // A mailbox a user linked (docs/gmail-sending.md): Gmail or Outlook through Unipile's hosted login, where Canon
-  // stores only Unipile's account id, or on a self-hosted install their own with an app password, where
+  // stores only Unipile's account id, or on a self-hosted install their own, with an app password or by Microsoft, where
   // `unipileAccountId` is Canon's own id (lib/email/ownMailbox.ts isOwnMailbox) and `mailboxCredentials` holds the
   // rest. Only the owner sends from it.
   emailAccounts: defineTable({
@@ -6343,14 +6345,18 @@ export default defineSchema({
 
   // How Canon signs in to a person's own mailbox (convex/ownMailbox.ts), and how far it has read the inbox: every
   // email up to `lastUid`. `nextAt` is when it reads again, moved past the longest read while one runs. Deleted when
-  // the mailbox is unlinked. No function returns the password, encrypted or not, to a browser.
+  // the mailbox is unlinked. No function returns the password, encrypted or not, to a browser. One signed in to with
+  // Microsoft has no servers: `password` is its refresh token, `access` the token in use, and a place is a time
+  // (lib/email/microsoft.ts GRAPH_PLACE).
   mailboxCredentials: defineTable({
     orgId: v.id("organizations"),
     accountId: v.id("emailAccounts"),
-    imapHost: v.string(),
-    smtpHost: v.string(),
-    smtpPort: v.union(v.literal(465), v.literal(587)),
+    imapHost: v.optional(v.string()),
+    smtpHost: v.optional(v.string()),
+    smtpPort: v.optional(v.union(v.literal(465), v.literal(587))),
     password: sealedV,
+    // Good only while the workspace's app is the one it was given to.
+    access: v.optional(v.object({ token: sealedV, until: v.number(), clientId: v.string() })),
     uidValidity: v.string(),
     lastUid: v.number(),
     // The same for its Sent folder, where it has one.
@@ -6365,6 +6371,19 @@ export default defineSchema({
     .index("by_accountId", ["accountId"])
     .index("by_orgId", ["orgId"])
     .index("by_nextAt", ["nextAt"]),
+
+  // The app a self-hosted install's workspace registered at Microsoft, which its members sign in to their mailboxes
+  // with (convex/microsoftMailbox.ts). No function returns the secret.
+  microsoftApps: defineTable({
+    orgId: v.id("organizations"),
+    tenantId: v.string(),
+    clientId: v.string(),
+    clientSecret: sealedV,
+    // Registered to let personal accounts sign in too.
+    personal: v.boolean(),
+    savedBy: v.id("users"),
+    savedAt: v.number(),
+  }).index("by_orgId", ["orgId"]),
 
   // The one record that a connection needs a person (lib/connectionStops.ts): a member's mailbox or ChatGPT plan, or the
   // workspace's HubSpot or Salesforce. One row per connection, kept once it works again: `toldAt` limits how often the
@@ -6440,6 +6459,8 @@ export default defineSchema({
     providerId: v.optional(v.string()),
     /** The Message-ID of the email this send became, once the mailbox tells Canon of it (lib/email/canonSends.ts). */
     messageId: v.optional(v.string()),
+    /** From a mailbox signed in to with Microsoft: its id for the email, a draft first and then in Sent. */
+    draftId: v.optional(v.string()),
     /** From a person's own mailbox: a hash of the email, so one that may have gone isn't sent twice (emailAccounts.claimSend). */
     textKey: v.optional(v.string()),
     at: v.number(),

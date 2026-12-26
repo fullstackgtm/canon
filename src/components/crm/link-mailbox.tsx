@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { viewerToast } from "@/lib/viewer-toast";
+import { LinkMicrosoft } from "./link-microsoft";
 
 export type MailboxProvider = "google" | "microsoft";
 
@@ -27,32 +28,44 @@ export function useLinkMailbox(contactId?: string, dealId?: string) {
   return { busy, link };
 }
 
-/** The hosted sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect). */
+/** A sign-in returns to the page it started from with `?gmail=connected` or `failed` (emailActions.startConnect); Microsoft's on a person's own install with `why` as well (microsoftMailboxActions.finishLink). */
 const returnedFromLink = () => new URLSearchParams(window.location.search).get("gmail");
 
 /** Whether a sign-in just came back to this page, whoever reads its answer. */
 export const cameBackFromLink = () => typeof window !== "undefined" && returnedFromLink() !== null;
 
-/** How the sign-in the person just came back from ended, or null. Use it only in what is drawn after hydration. */
-export function useMailboxReturn(): string | null {
+/** How the sign-in the person just came back from ended, or null, and why it linked nothing where that is known. Use it only in what is drawn after hydration. */
+export function useMailboxReturn(): { returned: string | null; why: string | null } {
   const session = useViewerSession();
   const [returned] = useState(returnedFromLink);
+  const [why] = useState(() => (returnedFromLink() === "failed" ? new URLSearchParams(window.location.search).get("why") : null));
   useEffect(() => {
     if (!returnedFromLink()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("gmail");
+    url.searchParams.delete("why");
     window.history.replaceState(null, "", url);
-    if (returned === "failed") void viewerToast(session).error("The mailbox wasn't linked. Try again.");
-  }, [returned, session]);
-  return returned;
+    if (returned === "failed" && !why) void viewerToast(session).error("The mailbox wasn't linked. Try again.");
+  }, [returned, session, why]);
+  return { returned, why };
 }
 
-/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or an app password on the person's own install. */
-export function LinkMailbox({ contactId, dealId, disabled, address, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox to link again, with an app password. */ address?: string; /** After an app password was accepted. */ onLinked?: () => void }) {
+/** How to link a mailbox here: the hosted Google and Microsoft sign-ins, or on the person's own install Microsoft's, or an app password. */
+export function LinkMailbox({ contactId, dealId, disabled, again, onLinked }: { contactId?: string; dealId?: string; disabled?: boolean; /** The mailbox of their own to link again, the way it was. */ again?: { address: string; provider: MailboxProvider | "imap" }; /** After an app password was accepted. */ onLinked?: () => void }) {
   const link = useQuery(api.emailAccounts.mine)?.link;
   if (!link) return null;
-  // A mailbox linked with an app password is linked again with one, also after the install added Unipile.
-  return link === "hosted" && !address ? <LinkMailboxButtons contactId={contactId} dealId={dealId} disabled={disabled} /> : <LinkOwnMailbox key={address} address={address} onLinked={onLinked} />;
+  // A mailbox linked directly is linked again that way, also after the install added Unipile.
+  if (again) return again.provider === "microsoft" ? <LinkMicrosoft contactId={contactId} dealId={dealId} address={again.address} /> : <LinkOwnMailbox key={again.address} address={again.address} onLinked={onLinked} />;
+  if (link === "hosted") return <LinkMailboxButtons contactId={contactId} dealId={dealId} disabled={disabled} />;
+  return (
+    <div className="space-y-6">
+      <LinkMicrosoft contactId={contactId} dealId={dealId} />
+      <section aria-label="Gmail and others" className="space-y-3">
+        <h3 className="text-sm font-medium text-foreground">Gmail and others</h3>
+        <LinkOwnMailbox onLinked={onLinked} />
+      </section>
+    </div>
+  );
 }
 
 const OWN_WORKS = MAIL_PRESETS.map((p) => p.name).join(", ");
@@ -87,7 +100,7 @@ function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLink
   return (
     <form className="max-w-md space-y-3 text-foreground" data-testid="link-own-mailbox" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <p className="text-sm text-muted-foreground">
-        Works with {OWN_WORKS}, and other mailboxes that offer IMAP and SMTP. Outlook and Microsoft 365 don&apos;t work: Microsoft no longer allows it.
+        Works with {OWN_WORKS}, and other mailboxes that offer IMAP and SMTP.
       </p>
       <div className="space-y-1.5">
         <Label htmlFor="own-mailbox-address">Email address</Label>
@@ -99,7 +112,7 @@ function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLink
         <Input id="own-mailbox-password" type="password" autoComplete="off" required value={password} onChange={(e) => setPassword(e.target.value)} {...described("password")} />
         {error("password")}
         <p className="text-xs text-muted-foreground">
-          {found.kind === "preset" ? found.preset.how : "A password your email provider makes for one program. It isn't the one you sign in with."}
+          {found.kind === "microsoft" ? "Microsoft takes no app password here. Use sign-in with Microsoft above." : found.kind === "preset" ? found.preset.how : "A password your email provider makes for one program. It isn't the one you sign in with."}
         </p>
       </div>
       {servers ? (

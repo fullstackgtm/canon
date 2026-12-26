@@ -73,6 +73,8 @@ export function loadConvex(files: readonly string[], overrides: Record<string, (
       if (id === "@convex-dev/auth/providers/Password") return { Password };
       if (id === "@auth/core/providers/google") return { default: Google };
       if (id === "@auth/core/providers/resend") return { default: Resend };
+      // CommonJS with one export, which Convex's own build gives as the default.
+      if (id.startsWith("nodemailer/")) return { default: nodeRequire(id) };
       if (!id.startsWith(".")) return nodeRequire(id);
       const base = resolve(dirname(path), id);
       if (id.endsWith(".json")) return { default: nodeRequire(base) };

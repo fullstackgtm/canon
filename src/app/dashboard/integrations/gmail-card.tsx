@@ -4,22 +4,26 @@ import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { Mail, RefreshCw, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
-import { LinkMailbox, mailProgram, useLinkMailbox } from "@/components/crm/link-mailbox";
+import { LinkMailbox, mailProgram, useLinkMailbox, type MailboxProvider } from "@/components/crm/link-mailbox";
+import { ChangeMicrosoftApp, NotLinked, useMicrosoftSignIn } from "@/components/crm/link-microsoft";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 
 const STATUS_LABEL = { ok: "Linked", credentials: "Needs sign-in", paused: "Paused", disconnected: "Unlinked" } as const;
 
-/** The user's own mailboxes, to send email to contacts from: linked through Unipile's hosted login, or on a self-hosted install with an app password. */
-export function GmailControls() {
+/** The user's own mailboxes, to send email to contacts from: linked through Unipile's hosted login, or directly on a self-hosted install. `why`: what kept the sign-in they just came back from from linking one. */
+export function GmailControls({ why }: { why: string | null }) {
   const mine = useQuery(api.emailAccounts.mine);
   const disconnect = useMutation(api.emailAccounts.disconnect);
   const [working, setBusy] = useState(false);
   const { busy: linking, link } = useLinkMailbox();
-  const busy = working || linking;
-  /** The mailbox whose app password is being entered again. */
-  const [again, setAgain] = useState<string>();
+  const { busy: signingIn, signIn } = useMicrosoftSignIn();
+  const busy = working || linking || signingIn;
+  /** The mailbox of their own being linked again with an app password, or with an app at Microsoft that isn't set up. */
+  const [again, setAgain] = useState<{ address: string; provider: MailboxProvider | "imap" }>();
+  const microsoft = useQuery(api.microsoftMailbox.setup);
   const [adding, setAdding] = useState(false);
+  const [changing, setChanging] = useState(false);
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -41,6 +45,7 @@ export function GmailControls() {
       ) : (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">Canon caps each account at {mine.dailyCap} emails a day. For people already in Canon, it notes the subject and time of each email you send them or get from them in these mailboxes. It keeps the text only of what you send from Canon, unless you turn on Read my messages.</p>
+          <NotLinked why={why} />
           {mine.accounts.map((account) => (
             <div key={account._id} className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3" data-testid="gmail-account">
               <div className="text-sm">
@@ -52,8 +57,12 @@ export function GmailControls() {
               </div>
               <div className="flex gap-2">
                 {account.status !== "ok" && (
-                  <button type="button" disabled={busy} onClick={() => (mine.link === "password" || account.own || account.provider === "imap" ? setAgain(account.address) : link(account.provider))} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
-                    <RefreshCw className="h-4 w-4" /> {mine.link === "password" || account.own ? "Link again" : "Sign in again"}
+                  <button type="button" disabled={busy} onClick={() => {
+                    if (mine.link !== "own" && !account.own && account.provider !== "imap") link(account.provider);
+                    else if (account.provider === "microsoft" && microsoft?.ready) signIn(account.address);
+                    else setAgain(account);
+                  }} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
+                    <RefreshCw className="h-4 w-4" /> {mine.link === "own" || account.own ? "Link again" : "Sign in again"}
                   </button>
                 )}
                 <button
@@ -67,9 +76,12 @@ export function GmailControls() {
               </div>
             </div>
           ))}
-          {mine.link === "password" && mine.accounts.length > 0 && !again && !adding ? (
-            <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted"><Mail className="h-4 w-4" /> Link another mailbox</button>
-          ) : <LinkMailbox disabled={busy} address={again} onLinked={() => { setAgain(undefined); setAdding(false); }} />}
+          {changing ? <ChangeMicrosoftApp onDone={() => setChanging(false)} /> : mine.link === "own" && mine.accounts.length > 0 && !again && !adding ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted"><Mail className="h-4 w-4" /> Link another mailbox</button>
+              {microsoft?.ready && microsoft.app && <button type="button" onClick={() => setChanging(true)} className="text-sm underline underline-offset-2">Change this install&apos;s Microsoft app</button>}
+            </div>
+          ) : <LinkMailbox disabled={busy} again={again} onLinked={() => { setAgain(undefined); setAdding(false); }} />}
         </div>
       )}
     </div>

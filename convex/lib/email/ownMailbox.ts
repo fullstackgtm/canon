@@ -1,7 +1,7 @@
 /**
- * A person's own mailbox on a self-hosted install, linked with an app password over SMTP and IMAP
- * (docs/gmail-sending.md, "On your own install"): where each provider's servers are, which providers can't work this
- * way, what a failure means in words, and one email read over IMAP in the shape Canon's other mail code reads.
+ * A person's own mailbox on a self-hosted install, linked with an app password over SMTP and IMAP, or by signing in with
+ * Microsoft (docs/gmail-sending.md, "On your own install"): where each provider's servers are, which way each is linked,
+ * what a failure means in words, and one email as its source in the shape Canon's other mail code reads.
  *
  * Pure: no database access, no Node-only imports.
  */
@@ -32,15 +32,18 @@ export const MAIL_PRESETS: readonly MailPreset[] = [
 ];
 
 const MICROSOFT_DOMAINS = /^(outlook|hotmail|live|msn)\.[a-z.]+$/;
-const MICROSOFT_MX = ["outlook.com", "office365.us", "partner.outlook.cn"];
+const MICROSOFT_MX = ["outlook.com"];
+/** Microsoft's clouds for the US government and for China, which have sign-in pages of their own. */
+const MICROSOFT_APART_MX = ["office365.us", "partner.outlook.cn"];
 const ends = (host: string, suffix: string) => host === suffix || host.endsWith(`.${suffix}`);
 
-export type FoundServers = { kind: "preset"; preset: MailPreset } | { kind: "microsoft" } | { kind: "icloud_domain" } | { kind: "unknown" };
+export type FoundServers = { kind: "preset"; preset: MailPreset } | { kind: "microsoft" } | { kind: "microsoft_apart" } | { kind: "icloud_domain" } | { kind: "unknown" };
 
 /** Who runs an address's mail: by its domain, else by the hosts the domain gets mail at. */
 export function serversFor(address: string, mxHosts: readonly string[]): FoundServers {
   const domain = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   const hosts = mxHosts.map((h) => h.toLowerCase().replace(/\.$/, ""));
+  if (hosts.some((h) => MICROSOFT_APART_MX.some((s) => ends(h, s)))) return { kind: "microsoft_apart" };
   if (MICROSOFT_DOMAINS.test(domain) || hosts.some((h) => MICROSOFT_MX.some((s) => ends(h, s)))) return { kind: "microsoft" };
   const preset = MAIL_PRESETS.find((p) => p.domains.includes(domain)) ?? MAIL_PRESETS.find((p) => hosts.some((h) => p.mx.some((s) => ends(h, s))));
   // iCloud signs in with the person's Apple address, which an address at their own domain doesn't tell.
@@ -62,16 +65,23 @@ export const hostOf = (typed: string) => { const host = typed.trim().toLowerCase
 export const allowedPrivateHosts = (setting: string | undefined) => new Set((setting ?? "").split(",").flatMap((h) => hostOf(h) ?? []));
 
 /** What stopped a mailbox. `unconfirmed` alone may have sent the email. */
-export type MailProblem = "auth" | "locked" | "unreachable" | "secure" | "private_host" | "recipient" | "limit" | "too_large" | "refused" | "inbox" | "no_folder" | "no_file" | "unconfirmed";
+export type MailProblem = "auth" | "locked" | "unreachable" | "secure" | "private_host" | "recipient" | "limit" | "too_large" | "refused" | "inbox" | "no_folder" | "no_file" | "unconfirmed"
+  // Only a mailbox signed in to with Microsoft (lib/email/microsoft.ts).
+  | "signin" | "app" | "blocked" | "no_mailbox" | "busy";
 const STATUS: Record<MailProblem, number> = {
   auth: 401, locked: 401, unreachable: 503, secure: 503, private_host: 400, recipient: 422, limit: 429, too_large: 413, refused: 422, inbox: 503, no_folder: 404, no_file: 404, unconfirmed: 504,
+  signin: 401, app: 401, blocked: 403, no_mailbox: 403, busy: 503,
 };
+
+/** Problems that last until a person does something: the mailbox says so at once, and is asked about seldom. */
+const NEEDS_PERSON: ReadonlySet<MailProblem> = new Set(["auth", "locked", "signin", "app", "blocked", "no_mailbox"]);
+export const needsPerson = (problem: MailProblem) => NEEDS_PERSON.has(problem);
 
 /** A failure in words that say what to do. A mail server's own text is never shown or kept. */
 export function problemText(problem: MailProblem, host: string): string {
   switch (problem) {
     case "auth": return `${host} refused the password. Make a new app password and use that, not the one you sign in with.`;
-    case "locked": return "Canon can't read the password it kept for this mailbox. Link the mailbox again.";
+    case "locked": return "Canon can't read the sign-in it kept for this mailbox. Link the mailbox again.";
     case "unreachable": return `Canon couldn't reach ${host}. Check the server name. Many hosting companies block outgoing mail ports: ask yours to open 465 or 587, and 993.`;
     case "secure": return `${host} didn't offer a connection Canon can trust. Its certificate must be valid for that name.`;
     case "private_host": return `${host} is on this install's private network. Whoever runs the install can allow it by adding it to CANON_MAIL_HOSTS.`;
@@ -83,6 +93,11 @@ export function problemText(problem: MailProblem, host: string): string {
     case "no_folder": return "This mailbox has no Drafts folder Canon can find. Nothing was saved.";
     case "no_file": return "A file on this email is no longer stored. Attach it again. Nothing was sent.";
     case "unconfirmed": return "Your mail server didn't confirm this email, so it may have gone out. Look in your Sent folder before you write again.";
+    case "signin": return "Microsoft no longer lets Canon in to this mailbox. Link it again by signing in with Microsoft.";
+    case "app": return "Microsoft no longer accepts this install's app, often because its client secret ran out. An admin enters a new one in Canon, under Integrations, Your mailbox. Nobody has to link again.";
+    case "blocked": return "Your organisation's Microsoft 365 settings block Canon from this mailbox. Ask your Microsoft 365 administrator to allow the app.";
+    case "no_mailbox": return "This Microsoft account has no Outlook mailbox Canon can use. Sign in with the account your mail is in.";
+    case "busy": return "Microsoft didn't answer Canon, or asked it to wait.";
   }
 }
 
@@ -134,7 +149,7 @@ export type MailRole = "inbox" | "sent" | "drafts" | "trash" | "spam";
 const attendee = (a: MailAddress) => ({ identifier: a.email, ...(a.name ? { display_name: a.name } : {}) });
 
 /**
- * One email read over IMAP, as Unipile's API gives one, so replies (lib/linkedin/inbound.ts emailReplyOf) and
+ * One email from its source, as Unipile's API gives one, so replies (lib/linkedin/inbound.ts emailReplyOf) and
  * conversation intake (lib/conversations/email.ts intakeMailOf) read it as they read the hosted app's. `at` is when
  * the server took it in. A bounce notice keeps its address and status in a part the text leaves out: `source` adds them.
  */

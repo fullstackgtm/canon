@@ -1,6 +1,6 @@
 /**
- * The one place that decides how mail reaches a linked mailbox: Unipile's API, or SMTP and IMAP for a person's own
- * (lib/email/ownMailbox.ts). Both take the same calls and fail with a UnipileError, so sending, drafts and reading
+ * The one place that decides how mail reaches a linked mailbox: Unipile's API, or for a person's own SMTP and IMAP or
+ * Microsoft Graph (lib/email/ownMailbox.ts). Both take the same calls and fail with a UnipileError, so sending, drafts and reading
  * past mail (emailActions, conversationActions) are written once.
  */
 import type { ActionCtx } from "../../_generated/server";

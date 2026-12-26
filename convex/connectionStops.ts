@@ -19,16 +19,24 @@ import { accessFor, orgRolesOf, workspaceMembers } from "./permissions";
 type Stop = Doc<"connectionStops">;
 const PAGE = { mailbox: "gmail", calendar: "calendar", chatgpt: "chatgpt", hubspot: "hubspot", salesforce: "salesforce" } as const;
 
-/** Everyone who can connect a CRM, with the workspace's own roles read. */
-async function integrationManagers(ctx: QueryCtx, orgId: Id<"organizations">) {
+/** Everyone who can connect a CRM, or set up the workspace's app at Microsoft, with the workspace's own roles read. */
+export async function integrationManagers(ctx: QueryCtx, orgId: Id<"organizations">) {
   const own = new Map((await orgRolesOf(ctx, orgId)).map((r) => [r.key as string, r.capabilities]));
   return (await workspaceMembers(ctx, orgId)).filter((u) => can({ ...u, capabilities: own.get(u.role) }, "integrations.manage"));
+}
+
+/** What a stopped mailbox of a person's own says is wrong, where it is linked directly; the hosted sign-in has one answer for all. */
+async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null } | null> {
+  const id = row.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", row.ref) : null;
+  const account = id && await ctx.db.get(id);
+  return account && isOwnMailbox(account.unipileAccountId) ? { reason: account.statusReason ?? null } : null;
 }
 
 const mailName = (row: Stop) => ({ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" })[row.provider ?? "google"];
 
 /** What stopped, since when and what is missing because of it. */
-function words(row: Stop, day: string): { subject: string; message: string } {
+function words(row: Stop, day: string, reason?: string | null): { subject: string; message: string } {
+  if (row.kind === "mailbox" && reason) return { subject: `${mailName(row)} stopped`, message: `${reason} Canon has not read ${row.address} since ${day}. Replies that arrived since then are not here.` };
   if (row.kind === "mailbox") return row.passing
     ? { subject: `${mailName(row)} stopped`, message: `Canon has not read ${row.address} since ${day}, and it has not come back by itself. Replies that arrived since then are not here. Sign in again.` }
     : { subject: `${mailName(row)} needs you to sign in again`, message: `Canon has not read ${row.address} since ${day}. Replies that arrived since then are not here, and it can't send from it.` };
@@ -54,11 +62,12 @@ export const tell = internalMutation({
     }
     const org = await ctx.db.get(row.orgId);
     const day = new Intl.DateTimeFormat("en-US", { timeZone: zoneOf(org), weekday: "short", month: "short", day: "numeric" }).format(row.since);
+    const said = words(row, day, (await ownReason(ctx, row))?.reason);
     const to = row.userId ? [row.userId] : (await integrationManagers(ctx, row.orgId)).slice(0, NOTIFY_MAX).map((u) => u.id);
     const noticeIds: Id<"notifications">[] = [];
     for (const userId of to) {
       if (!(await noticeRecipient(ctx, row.orgId, userId))) continue;
-      noticeIds.push(await writeNotice(ctx, row.orgId, userId, { source: { kind: "module", moduleId: CONNECTION_SOURCE }, badge: "Connection", ...words(row, day), link: `/dashboard/integrations/${PAGE[row.kind]}` }));
+      noticeIds.push(await writeNotice(ctx, row.orgId, userId, { source: { kind: "module", moduleId: CONNECTION_SOURCE }, badge: "Connection", ...said, link: `/dashboard/integrations/${PAGE[row.kind]}` }));
     }
     await ctx.db.patch(id, { toldAt: now, noticeIds });
   },
@@ -85,13 +94,10 @@ export const open = query({
     // An admin previewing a member sees what that member would.
     const manages = managers.some((u) => u.id === userId);
     const fixers = manages ? [] : managers.slice(0, PEOPLE_NAMED).map((u) => u.name || u.email);
-    // Linked with an app password, so it is linked again on its page (convex/ownMailbox.ts).
-    const passwords = new Set((await Promise.all(own.map(async (r) => {
-      const id = r.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", r.ref) : null;
-      return id && isOwnMailbox((await ctx.db.get(id))?.unipileAccountId ?? "") ? [r.ref] : [];
-    }))).flat());
+    // Linked directly, so it is linked again on its page (convex/ownMailbox.ts), which says why it stopped too.
+    const direct = new Map(await Promise.all(own.map(async (r) => [r.ref, await ownReason(ctx, r)] as const)));
     return rows.flatMap((r) => {
-      const said = { ownMailbox: passwords.has(r.ref), id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
+      const said = { ownMailbox: Boolean(direct.get(r.ref)), reason: direct.get(r.ref)?.reason ?? null, id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
       return [
         ...(r.endedAt === undefined ? [{ ...said, shown: r.shownAt !== undefined, missed: null }] : []),
         ...(r.lost ?? []).filter((days) => !days.seen).map(({ from, to }) => ({ ...said, shown: true, missed: { from, to } })),

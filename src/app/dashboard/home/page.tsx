@@ -119,7 +119,7 @@ export default function HomePage() {
           {destinations.length > 0 && <h2 className="text-sm font-medium">What would you like to do?</h2>}
           {!home ? <LoadingRows count={3} /> : <div className="divide-y divide-border">
             {mailbox && <Link href={mailbox} className="flex items-center gap-3 py-3 text-sm hover:underline">
-              <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">{hostedMail ? "Gmail or Outlook" : "With an app password"}</span>
+              <Mail className="size-4" />Start from your mailbox<span className="ml-auto text-xs text-muted-foreground">{hostedMail ? "Gmail or Outlook" : "Gmail, Microsoft 365 and others"}</span>
             </Link>}
             {calendar?.calendar === null && !mine.preview && mine.objects.meeting?.read && <Link href="/dashboard/integrations/calendar" className="flex items-center gap-3 py-3 text-sm hover:underline">
               <CalendarDays className="size-4" />See your buyer meetings<span className="ml-auto text-xs text-muted-foreground">Google Calendar or Outlook</span>
