@@ -230,6 +230,7 @@ export const canonJobTools: CanonTool[] = [
       remove: dangerous(m(api.icps.remove, "{ icpId }")),
       derive_from_website: a(api.icpActions.deriveFromWebsite, "{ domain } (saved off unless it is the first ICP)", ran),
       import_research: m(api.icps.importFromResearch, "{} (saves the claimed signup research's ICP)"),
+      import_findings: m(api.icps.createFromFindings, "{ text: the research someone copied from canoncrm.com, whole } -> icpId (saves its ICP, and the website and first offering where the workspace has none; a website guessed from an email address is replaced)"),
       suggestion: q(api.icpSuggestions.current, "{} -> { suggestion: { _id, domain, status: running|ready|failed|accepted|dismissed, name?, summary?, spec?, error? } | null, domain: { domain, source, stored } | null, hasIcps, canEdit, needsChatgpt (connect a ChatGPT plan before suggest) }"),
       suggest: m(api.icpSuggestions.request, "{ retry?: boolean, domain?: the company's website, saved when the workspace has none } -> suggestionId | null (starts a background ICP suggestion from the workspace domain when it has no ICP; poll suggestion)", orNothing("no suggestion started: an ICP already exists, signup research has one to save (import_research), the workspace has no website domain, no AI plan is connected, or your role cannot edit ICPs")),
       accept_suggestion: m(api.icpSuggestions.accept, "{ suggestionId, name? } -> icpId (saves a ready suggestion; refused once the workspace has an ICP)"),

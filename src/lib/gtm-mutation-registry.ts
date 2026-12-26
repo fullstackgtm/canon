@@ -64,6 +64,7 @@ export const gtmMutationRegistry = {
   "api.icps.setDefault": api.icps.setDefault,
   "api.icps.remove": api.icps.remove,
   "api.icps.importFromResearch": api.icps.importFromResearch,
+  "api.icps.createFromFindings": api.icps.createFromFindings,
   "api.icpSuggestions.request": api.icpSuggestions.request,
   "api.icpSuggestions.accept": api.icpSuggestions.accept,
   "api.icpSuggestions.dismiss": api.icpSuggestions.dismiss,

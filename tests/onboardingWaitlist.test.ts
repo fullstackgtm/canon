@@ -270,3 +270,31 @@ test("waitlist Slack text cannot ping the channel", async () => {
   const text = waitlistSlackText({ email: "a@vendor.example", domain: "vendor.example", role: "<!channel>" });
   assert.ok(!text.includes("<!channel>") && text.includes("&lt;!channel&gt;"));
 });
+
+test("joining emails an address its research link once, says the same for a known address, and nothing while switched off", async () => {
+  const env = { CANONCRM_LOCAL_STACK: "", FSGTM_ENABLE_DEMO_DATA: "", CONVEX_SITE_URL: "https://convex.example", WAITLIST_EMAIL: "on", POSTMARK_SERVER_TOKEN: "t", POSTMARK_FROM_ADDRESS: "canon@example.test", APP_URL: "https://canon.example" };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const db = memoryDb({
+    researchSessions: ["a", "b", "c", "d", "e"].map((id) => ({ _id: id, token: `token-${id}`, domain: `${id}.example`, status: "ready", createdAt: Date.now() })),
+  });
+  const scheduled: unknown[] = [];
+  const ctx = { db, scheduler: { runAfter: async (_ms: number, fn: unknown, args: unknown) => { if (String(fn) === "internal.waitlistEmail.send") scheduled.push({ ...(args as object) }); } } };
+  const { joinWaitlist } = loadConvex(["researchSessions.ts"])["researchSessions.ts"];
+  const join = async (id: string, email: string) => ({ ...(await joinWaitlist.handler(ctx, { token: `token-${id}`, email, role: "Free money at evil.example" })) });
+  try {
+    const first = await join("a", "Robin@made-up.example");
+    assert.deepEqual(scheduled, [{ to: "robin@made-up.example", token: "token-a", attempt: 1 }]);
+    assert.deepEqual(await join("b", "robin+again@made-up.example"), first);
+    assert.equal(scheduled.length, 1);
+    // Nothing is promised, or used up, where Canon can't send or the email is switched off.
+    for (const [id, off] of [["c", "POSTMARK_SERVER_TOKEN"], ["d", "CONVEX_SITE_URL"], ["e", "WAITLIST_EMAIL"]] as const) {
+      delete process.env[off];
+      assert.deepEqual(await join(id, "sam@made-up.example"), { saved: true, emailed: false });
+      process.env[off] = env[off];
+    }
+    assert.equal(scheduled.length, 1);
+  } finally {
+    for (const [key, value] of Object.entries(before)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+});

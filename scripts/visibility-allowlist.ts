@@ -80,7 +80,10 @@ export const ALLOWLIST: Record<string, string[]> = {
   "A website's domain (the user's own company, a homepage visitor's), not a record in the register": [
     "icpActions.deriveFromWebsite", "icpActions.suggestWithClaude", "icpSuggestions.request",
   ],
-  "Anonymous waitlist opt-in: an opaque research-session token permits a rate-limited submission and returns only a saved flag, never workspace records": [
+  "Signup research the caller pasted, saved as the workspace's own ICP under strategy.edit: it returns that ICP's id, never a record": [
+    "icps.createFromFindings",
+  ],
+  "Anonymous waitlist opt-in: an opaque research-session token permits a rate-limited submission and returns only whether it was saved and whether this Canon emails new signups, never workspace records or whether an address is known": [
     "researchSessions.joinWaitlist",
   ],
   "Workspace import: importCaller admits only an import key a human admin created for their own workspace, on a deployment with import switched on; writes that one empty workspace from the uploaded archive and returns counts and refusals, never an existing record": [

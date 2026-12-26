@@ -20,7 +20,7 @@ const PROCESSORS: Array<[string, string]> = [
   ["ScrapingBee", "Fetching public web pages for research"],
   ["Licensed data providers", "Company and business contact data, and email verification"],
   ["Telnyx", "Voice calling, phone numbers and call recording when you use the dialer"],
-  ["Postmark", "Inbound email processing for email logging"],
+  ["Postmark", "Sending email from Canon, and inbound email processing for email logging"],
   ["Unipile", "LinkedIn actions you choose to automate, and email in a Gmail or Outlook account you link"],
   ["Granola", "Meeting notes and transcripts you choose to import"],
   ["Avoma", "Call recordings and transcripts you choose to import"],

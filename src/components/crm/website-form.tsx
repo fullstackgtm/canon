@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Inbox } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
+import { INSTALL_GUIDE } from "../../../convex/lib/installGuide";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { turnOnInbound } from "@/lib/module-operations";
 import { useOrigin } from "@/hooks/use-origin";
@@ -11,7 +12,7 @@ import { opensOnlyHere } from "@/lib/localLinks";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 
 const FORMS_HREF = "/dashboard/m/inbound/forms";
-const GUIDE_HREF = "https://github.com/fullstackgtm/canon/blob/main/docs/self-hosting.md#website-forms";
+const GUIDE_HREF = `${INSTALL_GUIDE}#website-forms`;
 
 /** What keeps this deployment from taking an answer from a stranger (convex/enquiries.ts setup), said to the admin who makes a form. */
 export function FormsNotOpen() {

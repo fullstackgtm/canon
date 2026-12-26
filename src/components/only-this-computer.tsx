@@ -1,5 +1,6 @@
 "use client";
 
+import { INSTALL_GUIDE } from "../../convex/lib/installGuide";
 import { opensOnlyHere } from "@/lib/localLinks";
 import { useOrigin } from "@/hooks/use-origin";
 
@@ -14,7 +15,7 @@ export function OnlyThisComputer() {
       <p><strong className="font-medium">This link opens only on this computer.</strong> Canon’s address here is {origin}, which no other device can reach.</p>
       <p>To let people in from their own devices, give Canon a domain you own. Run this in the folder Canon was installed in, then make the link again:</p>
       <code className="block break-all bg-background px-2 py-1 font-mono text-xs">sh scripts/selfhost/address.sh crm.example.com</code>
-      <p><a className="underline" href="https://github.com/fullstackgtm/canon/blob/main/docs/self-hosting.md#open-canon-to-a-teammate-or-your-phone" target="_blank" rel="noreferrer">What you need, and what to do on a laptop</a></p>
+      <p><a className="underline" href={`${INSTALL_GUIDE}#open-canon-to-a-teammate-or-your-phone`} target="_blank" rel="noreferrer">What you need, and what to do on a laptop</a></p>
     </div>
   );
 }

@@ -23,11 +23,12 @@ export async function POST(request: Request) {
         { error: "Enter a valid work email and research session." },
         { status: 400 },
       );
-    await plainConvexClient().mutation(
-      api.researchSessions.joinWaitlist,
-      parsed.data,
+    return Response.json(
+      await plainConvexClient().mutation(
+        api.researchSessions.joinWaitlist,
+        parsed.data,
+      ),
     );
-    return Response.json({ saved: true });
   } catch (error) {
     const message =
       error instanceof ConvexError

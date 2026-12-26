@@ -329,7 +329,7 @@ function SessionProgress({ token }: { token: string }) {
                               message={message}
                               onMessage={setMessage}
                             />
-                            <Recap session={session} />
+                            {!session.waitlisted && <Recap session={session} />}
                           </>
                         )}
                       </>
