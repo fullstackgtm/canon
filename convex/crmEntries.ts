@@ -9,7 +9,7 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { crmConnection, crmProvider, type CrmProvider } from "./lib/crmHistory";
-import { entryTarget, FINAL, grantable, GRANT_KINDS, grantKind, reasonText, roleKeeping, type GrantKind } from "./lib/crmEntries";
+import { CRM_NAME, entryTarget, FINAL, GRANT_KINDS, grantKind, reasonText, roleKeeping, type GrantKind } from "./lib/crmEntries";
 import { dealField, mappedDealFields } from "./lib/crmDeals";
 import { grantStop, latestGrant, roleRulesOf } from "./lib/crmEntryGrants";
 import { accessFor, requireUnrestricted, sightJudge } from "./permissions";
@@ -40,7 +40,6 @@ async function kindsOn(ctx: QueryCtx, orgId: Id<"organizations">, crm: CrmProvid
 const nullableString = v.union(v.string(), v.null());
 
 const otherCrm = (crm: CrmProvider): CrmProvider => (crm === "hubspot" ? "salesforce" : "hubspot");
-const NAME: Record<CrmProvider, string> = { hubspot: "HubSpot", salesforce: "Salesforce" };
 /** HubSpot when absent, as pages opened before Salesforce had a switch ask. */
 const whichCrm = v.optional(crmProvider);
 
@@ -53,7 +52,7 @@ export const writing = query({
     stopped: nullableString,
     /** The role that keeps all of a kind here. */
     keptBy: v.object({ call: nullableString, note: nullableString, meeting: nullableString, deal: nullableString }),
-    /** The deal fields this workspace reads from another HubSpot property, which stay here. */
+    /** The deal fields this workspace reads from another property of the CRM, which stay here. */
     mapped: v.array(dealField),
     /** Whether the other CRM is connected too, which keeps this off. */
     bothConnected: v.boolean(), mayChange: v.boolean(), viewer: v.string(),
@@ -68,7 +67,7 @@ export const writing = query({
     const [call, note, meeting, deal] = GRANT_KINDS.map((kind) => roleKeeping(roles, kind));
     return {
       kinds: grant?.kinds ?? [], by: grant ? (await ctx.db.get(grant.createdBy))?.name ?? null : null, at: grant?.createdAt ?? null,
-      stopped: stop ? reasonText(stop, provider) : null, keptBy: { call, note, meeting, deal }, mapped: mappedDealFields(connection.fieldMappings),
+      stopped: stop ? reasonText(stop, provider) : null, keptBy: { call, note, meeting, deal }, mapped: mappedDealFields(connection.fieldMappings, provider),
       bothConnected: Boolean((await crmConnection(ctx, user.orgId, otherCrm(provider)))?.isActive), mayChange: user.role === "admin", viewer: user.name,
     };
   },
@@ -86,13 +85,12 @@ export const approver = internalQuery({
   args: { provider: crmProvider, kinds: v.array(grantKind) },
   returns: v.object({ orgId: v.id("organizations"), userId: v.id("users") }),
   handler: async (ctx, { provider, kinds }) => {
-    const crm = NAME[provider];
+    const crm = CRM_NAME[provider];
     const user = await requireApprover(ctx, crm);
     if ((await crmConnection(ctx, user.orgId, otherCrm(provider)))?.isActive) throw new ConvexError("HubSpot and Salesforce are both connected, and HubSpot can copy activities from one to the other. Canon would then bring them in a second time, so this stays off while both are connected.");
     const roles = await roleRulesOf(ctx, user.orgId);
     for (const kind of kinds) {
       const role = roleKeeping(roles, kind);
-      if (!grantable(provider).includes(kind)) throw new ConvexError(`Canon doesn’t change deals in ${crm}. They stay here.`);
       if (role) throw new ConvexError(`The role ${role} can’t see ${kind === "deal" ? "every deal with its stage, amount and close date" : `every ${kind}`} here, and ${crm} shows them to its own users. Change that in Settings, Permissions, or leave this off.`);
     }
     return { orgId: user.orgId, userId: user._id };
@@ -105,7 +103,7 @@ export const turnOff = mutation({
   returns: v.null(),
   handler: async (ctx, { provider = "hubspot" }) => {
     await requireUser(ctx); // Refuses while they view as another member.
-    const user = await requireApprover(ctx, NAME[provider]);
+    const user = await requireApprover(ctx, CRM_NAME[provider]);
     const grant = await latestGrant(ctx, user.orgId, provider);
     if (grant) await ctx.db.patch(grant._id, { revokedAt: Date.now(), revokedBy: user._id });
     return null;

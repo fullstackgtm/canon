@@ -21,7 +21,7 @@ test("a closed-lost opportunity becomes a deal in its record type's stage, in ce
   const defaults = new Map<string, SfStage>([["Renewal Lost", { name: "Renewal Lost", probability: 0, forecastCategory: "closed_lost" }]]);
   assert.deepEqual(mapOpportunity(row, ctx, defaults), {
     ok: {
-      sfId: "006Sm0000000007IAA", name: "Acme renewal", closeDate: "2026-03-31", stage: "Renewal Lost", currency: "EUR", amount: 123450,
+      sfId: "006Sm0000000007IAA", name: "Acme renewal", closeDate: "2026-03-31", stage: "Renewal Lost", stageName: "Renewal Lost", currency: "EUR", amount: 123450,
       forecastCategory: "closed_lost", probability: 0, isClosed: true, isWon: false, dealType: "renewal", revenueType: "recurring",
       ownerSfId: "005Sm0000000001IAA", memberId: "user_avery", accountSfId: "001Sm0000000003IAA",
       createdAt: Date.parse("2025-01-02T03:04:05.000Z"), modifiedAt: Date.parse("2025-02-01T00:00:00.000Z"),

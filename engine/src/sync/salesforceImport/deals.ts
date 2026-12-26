@@ -34,6 +34,8 @@ export type DealImport = {
   currency: string;
   closeDate: string;
   stage: string;
+  /** The stage as Salesforce names it. */
+  stageName: string;
   forecastCategory: ForecastCategory;
   probability: number;
   isClosed: boolean;
@@ -196,7 +198,7 @@ export function mapOpportunity(row: Record<string, string>, ctx: OpportunityCont
   const dealType = dealTypeOf(row.Type);
   return {
     ok: {
-      sfId, name, closeDate, stage, currency,
+      sfId, name, closeDate, stage, stageName, currency,
       ...(amount !== undefined && Number.isFinite(amount) ? { amount: Math.round(amount * 100) } : {}),
       forecastCategory: forecastCategoryOf(row.ForecastCategoryName, closed, won),
       probability: Number.isFinite(probability) ? Math.max(0, Math.min(100, probability!)) / 100 : closed ? (won ? 1 : 0) : 0,

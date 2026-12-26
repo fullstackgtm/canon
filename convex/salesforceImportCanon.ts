@@ -12,6 +12,7 @@
  * parents `account_parent` edges (the sync sends parent changes here too).
  */
 import { holdWakes } from "./lib/heldWakes";
+import { providerModifiedAt } from "./lib/canon/ledger";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -49,6 +50,7 @@ export const dealImport = v.object({
   currency: v.string(),
   closeDate: v.string(),
   stage: v.string(),
+  stageName: v.optional(v.string()),
   forecastCategory,
   probability: v.number(),
   isClosed: v.boolean(),
@@ -243,6 +245,7 @@ export const upsertDeals = internalMutation({
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
     const now = Date.now();
+    const connectedAt = (await crmConnection(ctx, args.orgId, "salesforce"))?.connectedAt ?? 0;
     const out = { created: 0, updated: 0, rejected: [] as Array<{ index: number; reason: string }> };
     for (const [index, d] of args.deals.entries()) {
       const memberId = d.memberId ? ctx.db.normalizeId("users", d.memberId) : null;
@@ -266,6 +269,13 @@ export const upsertDeals = internalMutation({
       const source = { kind: "salesforce" as const, crmId: d.sfId, ...(d.modifiedAt ? { rawData: { SystemModstamp: d.modifiedAt } } : {}) };
       const existing = await ctx.db.query("deals").withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", d.sfId)).first();
       let deal: Doc<"deals"> | null;
+      // The row keeps the newest record read of it (salesforce.ts upsertDeal), with what a write to Salesforce compares (lib/crmDeals.ts saidIn).
+      const old = existing !== null && existing.lastSyncAt !== NOT_WRITTEN && (existing.lastSyncAt ?? 0) >= connectedAt && (d.modifiedAt ?? -Infinity) < (providerModifiedAt(existing.rawData) ?? -Infinity);
+      const raw = {
+        ...(d.createdAt ? { CreatedDate: d.createdAt } : {}),
+        ...(old || !d.stageName ? {} : { StageName: d.stageName, Amount: d.amount === undefined ? null : d.amount / 100, CloseDate: d.closeDate, ...(d.modifiedAt ? { SystemModstamp: d.modifiedAt } : {}) }),
+      };
+      const { closedAt, ...rest } = columns;
       // An existing deal's columns ride along with its values' write (lib/canon/dealLedger.ts writeDeal `columns`), so a
       // closed date follows the closed state a person may hold. A deal a sync prepared and never wrote is archived until
       // written (lib/syncUnchanged.ts NOT_WRITTEN): this write makes it live.
@@ -276,7 +286,7 @@ export const upsertDeals = internalMutation({
         const dealId = await ctx.db.insert("deals", {
           orgId: args.orgId, crmId: d.sfId, name: d.name, amount: d.amount, currency: d.currency, closeDate: d.closeDate, dealType: d.dealType,
           stage: d.stage, forecastCategory: d.forecastCategory, probability: d.probability, isClosed: d.isClosed, isWon: d.isWon,
-          crmOwnerId: d.ownerSfId, ...columns, rawData: d.createdAt ? { CreatedDate: d.createdAt } : {}, createdAt: d.createdAt ?? now, updatedAt: now,
+          crmOwnerId: d.ownerSfId, ...columns, rawData: raw, createdAt: d.createdAt ?? now, updatedAt: now,
         });
         deal = await ctx.db.get(dealId);
       }
@@ -292,7 +302,7 @@ export const upsertDeals = internalMutation({
       };
       if (!existing) await history(true);
       const saved = await saveDealValues(ctx, deal, source, values, {
-        now, deferMirror: args.hold || undefined, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...columns, ...(d.createdAt ? { rawData: { ...existing.rawData, CreatedDate: d.createdAt } } : {}), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+        now, deferMirror: args.hold || undefined, ...(existing || d.history?.length ? {} : { creates: true as const }), ...(existing ? { columns: { ...rest, ...(old ? {} : { closedAt }), ...(Object.keys(raw).length ? { rawData: { ...existing.rawData, ...raw } } : {}), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
       });
       if (existing) await history(false);
       if (saved.result.status === "invalid") {

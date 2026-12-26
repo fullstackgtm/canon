@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
+import { SALES_PROCESSES } from "../../packages/sf-sim/src/schema.ts";
 import { createDriver } from "./driver.ts";
 import { api, runId } from "./harness.ts";
 
@@ -357,6 +358,57 @@ test("A call, a note and a meeting logged in Canon are in Salesforce once when a
   await log("note", { body: "After it was turned off" });
   assert.equal((await there()).length, 4);
   await canon.salesforce.disconnect();
+});
+
+test("A deal moved in Canon is moved in Salesforce once an admin allowed it, and a stage its process lacks isn't", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const cred = { domainUrl: "https://twin.my.salesforce.com", clientId: "twin_sf_key", clientSecret: "twin_sf_secret" };
+  await canon.twins.reset({ salesforce: { seed: 17, accounts: 1, contacts: 1, leads: 0, opportunities: 2, users: 1, domain: cred.domainUrl, clientId: cred.clientId, clientSecret: cred.clientSecret } });
+  if ((await canon.hubspot.connection())?.isActive) await canon.hubspot.disconnect();
+  const [{ Id }, other] = (await canon.twins.state("salesforce")).opportunities as { Id: string }[];
+  const name = `Moving Opportunity ${id}`;
+  await canon.twins.salesforceEdit("Opportunity", Id, { Name: name, RecordTypeId: SALES_PROCESSES[0].recordTypeId, StageName: "Prospecting", Amount: 1000, CurrencyIsoCode: "USD", CloseDate: "2027-03-01" });
+  await canon.twins.salesforceEdit("Opportunity", other.Id, { Name: `Other ${id}`, RecordTypeId: SALES_PROCESSES[1].recordTypeId, StageName: "Renewal Review" });
+  const connectedAt = Date.now();
+  assert.equal((await canon.salesforce.connectWithCredentials(cred)).ok, true);
+  await canon.syncsSettled("salesforce", connectedAt);
+  const streamId = (await canon.eventually("the deal", async () => (await canon.crm.dealWithPeople(name))?.id, 90_000)) as string;
+  const edit = async (values: Record<string, unknown>) => assert.equal((await canon.client.action(api.objects.writeScoped, { object: "deal", streamId, values })).status, "applied");
+  const settled = (state: string) => canon.eventually(`the deal ${state}`, async () => { const s = await canon.client.query(api.crmDeals.status, { streamId }); return s?.state === state && s; }, 150_000);
+  const there = async () => ((await canon.twins.state("salesforce")).opportunities as Record<string, unknown>[]).find((o) => o.Id === Id)!;
+  const writes = async () => (await canon.twins.calls("salesforce")).filter((c) => c.method === "PATCH").length;
+
+  assert.equal((await canon.client.query(api.crmDeals.staysHere, { streamId }))?.crm, "salesforce");
+  await canon.client.action(api.crmEntryActions.save, { provider: "salesforce", kinds: ["deal"] });
+  try {
+    await edit({ stage: "negotiation", amount: 250_050 });
+    await settled("in");
+    assert.deepEqual([(await there()).StageName, (await there()).Amount, await writes()], ["Negotiation", 2500.5, 1]);
+    await canon.salesforce.syncAll();
+    assert.deepEqual([(await canon.client.query(api.crmDeals.status, { streamId }))?.state, await writes()], ["in", 1], "a sync brings nothing back and sends nothing");
+
+    // Both at once: nothing is overwritten until someone chooses.
+    await canon.twins.salesforceEdit("Opportunity", Id, { Amount: 3000 });
+    await edit({ amount: 400_000 });
+    const out = await settled("out");
+    assert.deepEqual([(await there()).Amount, out.apart], [3000, [{ field: "amount", value: 300_000 }]]);
+    await canon.client.mutation(api.crmDeals.send, { streamId, over: [{ field: "amount", seen: 300_000 }] });
+    await settled("in");
+    assert.equal((await there()).Amount, 4000);
+
+    const renewal = (await canon.crm.dealWithPeople(`Other ${id}`))!.id as string;
+    await edit({ stage: (await canon.client.query(api.objects.get, { streamId: renewal })).values.stage });
+    assert.match((await settled("out")).reason ?? "", /can’t take the stage/);
+    assert.equal((await there()).StageName, "Negotiation");
+    await edit({ stage: "closed_lost" });
+    await settled("in");
+    const { StageName, CloseDate, IsClosed } = await there();
+    assert.deepEqual([StageName, CloseDate, IsClosed], ["Closed Lost", (await canon.client.query(api.objects.get, { streamId })).values.closeDate, true]);
+  } finally {
+    await canon.client.mutation(api.crmEntries.turnOff, { provider: "salesforce" });
+    await canon.salesforce.disconnect();
+  }
 });
 
 test("Salesforce OAuth 2.0 + PKCE connect flow exchanges code against twin", { timeout: 90_000 }, async () => {

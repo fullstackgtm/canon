@@ -55,7 +55,7 @@ export const save = action({
     if (provider === "salesforce") {
       const session = await salesforceSession(ctx, orgId);
       if (!session) throw new ConvexError("Salesforce didn’t say which organization this connection is for, so nothing was turned on. Try again in a minute.");
-      const missing = await salesforceMissing(session, kinds.filter(isEntryKind));
+      const missing = await salesforceMissing(session, kinds);
       if (missing) throw new ConvexError(missing);
       await ctx.runMutation(internal.crmEntryWrites.approve, { provider, kinds, portal: session.portal, ...(session.connectedAt === undefined ? {} : { connectedAt: session.connectedAt }) });
       return null;

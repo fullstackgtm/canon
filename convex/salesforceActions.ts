@@ -949,7 +949,7 @@ function mirrorContact(contact: CanonicalContact, ownerMap: Record<string, Id<"u
   };
 }
 
-function mirrorDeal(deal: CanonicalDeal, ownerMap: Record<string, Id<"users">>, today: string) {
+export function mirrorDeal(deal: CanonicalDeal, ownerMap: Record<string, Id<"users">>, today: string) {
   // Ownerless and amountless deals both sync into the mirror: the audit flags them and patch plans propose the fixes.
   const closeDate = deal.closeDate ?? today;
   const closeTime = Date.parse(closeDate);
@@ -966,7 +966,8 @@ function mirrorDeal(deal: CanonicalDeal, ownerMap: Record<string, Id<"users">>, 
     crmOwnerId: deal.ownerId,
     accountCrmId: deal.accountId,
     stage: deal.stage,
-    forecastCategory: mapForecastCategory(deal.stage),
+    // A won or lost stage can have any name.
+    forecastCategory: deal.isWon ? "closed_won" as const : isClosed ? "closed_lost" as const : mapForecastCategory(deal.stage),
     probability: deal.probability,
     isClosed,
     isWon: deal.isWon ?? false,

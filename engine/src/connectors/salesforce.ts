@@ -48,6 +48,8 @@ export const SALESFORCE_SYNC_PAGE_SIZE = 2000;
 
 export type SalesforceWritableConnector = GtmConnector & Required<Pick<GtmConnector, "applyOperation" | "readField">> & {
   readPage<O extends SalesforceSyncObject>(object: O, after: string | null, window?: SalesforceSyncWindow): Promise<SalesforceSyncPage<O>>;
+  /** One opportunity as readPage reads it, so a sync finds the same record unchanged; null when the org doesn't show it. */
+  readDeal(id: string): Promise<CanonicalDeal | null>;
   countRecords(object: SalesforceSyncObject, window?: SalesforceSyncWindow): Promise<number | undefined>;
   deletedOpportunityIds(ids: readonly string[]): Promise<string[]>;
   readAccountsByIds(ids: readonly string[]): Promise<CanonicalAccount[]>;
@@ -504,21 +506,26 @@ export function createSalesforceConnector(
    */
   async function readPage<O extends SalesforceSyncObject>(object: O, after: string | null, window?: SalesforceSyncWindow): Promise<SalesforceSyncPage<O>> {
     if (after !== null && !/^[A-Za-z0-9]{15,18}$/.test(after)) throw new Error(`Invalid Salesforce Id cursor: ${after}`);
+    const { rows, last } = await readRows(object, [...(after !== null ? [`Id > '${after}'`] : []), ...windowConditions(window)]);
+    return { rows, next: rows.length >= SALESFORCE_SYNC_PAGE_SIZE && last ? String(last) : null };
+  }
+
+  async function readDeal(id: string): Promise<CanonicalDeal | null> {
+    if (!/^[A-Za-z0-9]{15,18}$/.test(id)) throw new Error(`Invalid Salesforce Id: ${id}`);
+    return (await readRows("deals", [`Id = '${id}'`])).rows[0] ?? null;
+  }
+
+  async function readRows<O extends SalesforceSyncObject>(object: O, where: string[]) {
     const currency = object === "deals" ? await readDealCurrency() : undefined;
     const fields = object === "accounts" ? await accountFields() : selectFields(object).split(", ");
     if (currency?.multi && !fields.includes("CurrencyIsoCode")) fields.push("CurrencyIsoCode");
     if (!fields.includes("Id")) fields.unshift("Id");
-    const where = [...(after !== null ? [`Id > '${after}'`] : []), ...windowConditions(window)];
     const records = await query(
       `SELECT ${fields.join(", ")} FROM ${SYNC_SOBJECT[object]}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY Id LIMIT ${SALESFORCE_SYNC_PAGE_SIZE}`,
     );
     const map: (row: any) => CanonicalAccount | CanonicalContact | CanonicalDeal =
       object === "accounts" ? mapAccount : object === "contacts" ? mapContact : (row) => ({ ...mapDeal(row), ...(!currency?.multi ? { currency: currency?.defaultCurrency } : {}) });
-    const last = records.at(-1)?.Id;
-    return {
-      rows: records.map((row) => map(row)) as SalesforceSyncPage<O>["rows"],
-      next: records.length >= SALESFORCE_SYNC_PAGE_SIZE && last ? String(last) : null,
-    };
+    return { rows: records.map((row) => map(row)) as SalesforceSyncPage<O>["rows"], last: records.at(-1)?.Id };
   }
 
   /** Missing rows can be hidden or purged. Only a matching recycle-bin record proves deletion. */
@@ -1193,6 +1200,7 @@ export function createSalesforceConnector(
     fetchSnapshot,
     fetchChanges,
     readPage,
+    readDeal,
     countRecords,
     readAccountsByIds,
     deletedOpportunityIds,

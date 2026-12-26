@@ -48,7 +48,10 @@ import { mirrorAppended, type MirrorJob } from "./lib/canon/streamLedger";
 import { groupOf, isPersonFact, winningFact, type HeldObject } from "./lib/canon/personHold";
 import { compareDeal, crmGroupValues, ensureDealStream, isHistoricalSource, mirrorDecisions, mirrorProposal, writeDeal, writeDealLifecycle, type DealMismatch, type DealSource, type DealStores, type DealValues, type DealWriteResult } from "./lib/canon/dealLedger";
 import type { OwnershipOverride } from "./lib/canon/gate";
-import { trackDeal } from "./lib/crmDealQueue";
+import { dealCrm, trackDeal } from "./lib/crmDealQueue";
+import { knownStage } from "./lib/crmDeals";
+import { stageOf } from "./lib/pipelines";
+import { orgPipelines } from "./pipelines";
 import { fieldClaimsOf, fieldClaimStore } from "./lib/fieldClaimStore";
 import { resolveAttribute, type FactValue, type Resolution } from "./lib/canon/policy";
 import { project } from "./lib/objects/fold";
@@ -300,6 +303,12 @@ function stageOptions(def: ResolvedObjectDef) {
  */
 const saysStageId = (source: DealSource) => source.kind === "hubspot" || (source.kind === "csv" && source.actorId === "hubspot");
 
+/** The stages of the pipeline a deal is in, where Salesforce's name for two stages means this one's (lib/crmDeals.ts StageWords). */
+export async function stagesNear(ctx: QueryCtx, deal: Pick<Doc<"deals">, "orgId" | "stage" | "crmProvider">): Promise<string[]> {
+  if (deal.crmProvider !== "salesforce" || !deal.stage) return [];
+  return stageOf(await orgPipelines(ctx, deal.orgId), deal.stage)?.pipeline.stages.map((s) => s.value) ?? [];
+}
+
 /** Write explicit values of a deal through its ledger stream (see lib/canon/dealLedger.ts writeDeal). */
 export async function saveDealValues(
   ctx: MutationCtx,
@@ -312,14 +321,17 @@ export async function saveDealValues(
   // A stage a CRM names in its own words ("Closed Won") is the stage Canon already has ("closed_won"), not a second column.
   if (typeof values.stage === "string") {
     const options = stageOptions(resolveObjectDef(STANDARD_OBJECTS.deal, (await readDealDef(ctx, deal.orgId)).ext));
-    const known = matchPicklistOption(saysStageId(source) ? options.map((o) => ({ ...o, label: o.value })) : options, values.stage);
+    const shared = source.kind === "salesforce" && !isHistoricalSource(source) && options.filter((o) => matchPicklistOption([o], values.stage as string)).length > 1;
+    const near = shared ? await stagesNear(ctx, deal) : [];
+    const known = knownStage({ crm: saysStageId(source) ? "hubspot" : "salesforce", options, near }, values.stage);
     if (known) values = { ...values, stage: known };
   }
   const before = "stage" in values ? await projectedStage(ctx, deal.orgId, entityId) : null;
   // A CRM's own write (not a person taking its value) always wins the fields an admin set to follow it.
   const follows = (source.kind === "salesforce" || source.kind === "hubspot") && !source.takenBy ? await transactionFollows(ctx, deal.orgId, source.kind) : null;
-  // What waits to be written to HubSpot follows from any write but HubSpot's own (lib/crmDealQueue.ts).
-  const tracked = deal.crmProvider === "hubspot" && !opts.sent && !(source.kind === "hubspot" && !source.takenBy);
+  // What waits to be written to the deal's CRM follows from any write but that CRM's own (lib/crmDealQueue.ts).
+  const crm = dealCrm(deal);
+  const tracked = crm !== null && !opts.sent && !(source.kind === crm && !source.takenBy);
   const claims = tracked && source.kind === "user" && source.byHand ? await fieldClaimsOf(ctx, deal.orgId, entityId) : [];
   const out = await writeDeal(dealStores(ctx), {
     orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage, isHistoricalSource(source)), dealId: deal._id, streamId: entityId,
@@ -333,7 +345,7 @@ export async function saveDealValues(
     const followed = await transactionFollows(ctx, deal.orgId, deal.crmProvider);
     if (Object.keys(values).some((f) => followed.has(groupOf("deal", f)))) await ctx.db.patch(deal._id, { syncHash: undefined });
   }
-  if (tracked) await trackDeal(ctx, deal, entityId, source, claims, await transactionFollows(ctx, deal.orgId, "hubspot"));
+  if (tracked) await trackDeal(ctx, deal, entityId, source, claims, await transactionFollows(ctx, deal.orgId, crm));
   // A CRM or a file reopened a deal closed in Canon: what that close kept to put back (lib/dealClosing.ts) is over.
   if (deal.closing && source.kind !== "user" && !(await ctx.db.get(deal._id))?.isClosed) await ctx.db.patch(deal._id, { closing: undefined });
   // A stage change wakes event agents listening for it (lib/agents/crmEvents.ts). A dated past value from an import is

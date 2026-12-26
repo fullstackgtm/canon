@@ -16,14 +16,10 @@ export const entryKind = v.union(v.literal("call"), v.literal("note"), v.literal
 export const isEntryKind = (object: string): object is EntryKind => (ENTRY_KINDS as readonly string[]).includes(object);
 export const KIND_PLURAL: Record<EntryKind, string> = { call: "calls", note: "notes", meeting: "meetings" };
 
-
 /** What an admin can allow: those, and the stage, amount and close date of deals (docs/crm-deal-writeback.md). */
 export const GRANT_KINDS = [...ENTRY_KINDS, "deal"] as const;
 export type GrantKind = (typeof GRANT_KINDS)[number];
 export const grantKind = v.union(entryKind, v.literal("deal"));
-/** What each CRM can be allowed. Opportunities are not changed in Salesforce. */
-export const grantable = (crm: CrmProvider): readonly GrantKind[] => (crm === "hubspot" ? GRANT_KINDS : ENTRY_KINDS);
-
 /** Raise a CRM's whenever `entryRequest`, `dealRequest` or `salesforceRequest` writes something else than before: an admin then sees the new example and approves again. */
 export const WORDING: Record<CrmProvider, number> = { hubspot: 1, salesforce: 1 };
 
@@ -56,12 +52,14 @@ export const entryReason = v.union(
   v.literal("required"), v.literal("rule"), v.literal("no_access"), v.literal("owner"),
   // A deal's.
   v.literal("changed_there"), v.literal("gone"), v.literal("no_stage"), v.literal("currency"), v.literal("mapped"), v.literal("needs"),
+  v.literal("products"), v.literal("locked"), v.literal("stages"),
 );
 export type EntryReason = Infer<typeof entryReason>;
 
+export const CRM_NAME: Record<CrmProvider, string> = { hubspot: "HubSpot", salesforce: "Salesforce" };
 /** The end of "Not in Salesforce: …" on the entry's row. `said` are the CRM's own words. */
 export function reasonText(reason: EntryReason, provider: CrmProvider, said?: string): string {
-  const crm = provider === "hubspot" ? "HubSpot" : "Salesforce";
+  const crm = CRM_NAME[provider];
   const quoted = said ? `: “${said.replace(/\.$/, "")}”` : "";
   const texts: Record<EntryReason, string> = {
     off: "an admin turned this off before it was sent",
@@ -76,19 +74,23 @@ export function reasonText(reason: EntryReason, provider: CrmProvider, said?: st
     only_canon: "it is about something that is only in Canon",
     no_match: provider === "hubspot" ? "the company, person or deal it is about isn’t in HubSpot" : "what it is about isn’t an account, contact or opportunity in Salesforce",
     too_long: `it is too long for ${crm}`,
-    not_allowed: `${crm} doesn’t let this connection write it. An admin can check its permissions on the ${crm} page`,
+    not_allowed: `${crm} doesn’t let this connection write ${said ? `the ${said.toLowerCase()}` : "it"}. An admin can check its permissions on the ${crm} page`,
     refused: `${crm} refused it${quoted}`,
     unreachable: `${crm} couldn’t be reached`,
     required: `${crm} wants ${said || "another field"} filled in, which Canon doesn’t send. An admin there can make it optional for the user Canon connects as`,
-    rule: `a rule in ${crm} refused it${quoted}. Change the entry here if that settles it, or ask an admin there to let the user Canon connects as past the rule`,
-    no_access: `the ${crm} user Canon connects as may not add to this record. An admin there can give them access`,
+    rule: `a rule in ${crm} refused it${quoted}. Change it here if that settles it, or ask an admin there to let the user Canon connects as past the rule`,
+    no_access: `the ${crm} user Canon connects as may not add to or change this record. An admin there can give them access`,
     owner: `its owner’s ${crm} user is inactive, or may not see what it is about there. Give the entry another owner here, or have an admin there change that`,
     changed_there: `someone changed it in ${crm} too`,
     gone: `${crm} has no such deal any more`,
-    no_stage: `${crm} doesn’t have this stage. Pick one of its stages, or add it there`,
+    no_stage: provider === "hubspot" ? "HubSpot doesn’t have this stage. Pick one of its stages, or add it there"
+      : `this opportunity can’t take the stage${said ? ` ${said}` : ""} in Salesforce. Pick a stage its sales process there has, or add this one there`,
     currency: `the deal is in another currency in ${crm}. Change the amount there`,
-    mapped: `a field is read from another ${crm} property here, and Canon doesn’t write to that one`,
-    needs: `${crm} wants more filled in first`,
+    mapped: `a field is read from another ${crm} ${provider === "hubspot" ? "property" : "field"} here, and Canon doesn’t write to that one`,
+    needs: `${crm} wants ${said || "more"} filled in first. Fill it in there, then try again`,
+    products: `${crm} adds this amount up from the opportunity’s products. Change them there`,
+    locked: `the record is locked in ${crm}, for an approval for example. Have someone there approve or unlock it, then try again`,
+    stages: `${crm} doesn’t tell this connection which stages this opportunity can take. An admin there can give the user Canon connects as its record type`,
   };
   return texts[reason];
 }
