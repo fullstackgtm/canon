@@ -17,6 +17,8 @@ import { PEOPLE_FILTER_DEAL_BATCH } from "./lib/peopleFilterClient";
 import { asListError } from "./objects";
 import type { ActionCaller } from "./records";
 
+/** The hour a day with no time counts from: it is that day wherever people live. */
+const DAY_AT = 10 * 3_600_000;
 /** People considered at a company whose deal names nobody, those with a number first. */
 const PEOPLE_PER_COMPANY = 10;
 /** Most records one read by id, or numbers one do-not-call check, takes. */
@@ -64,7 +66,7 @@ export async function peopleOnDeals(ctx: ActionCtx, caller: ActionCaller, client
   const atCompany = new Map(await Promise.all(alone.map(async (companyId) => {
     const { rows } = await client.listContacts(orgId, { filter: { accountIds: [companyId] }, limit: LIST_LIMIT_MAX });
     const picked = [...rows.filter((c) => dialable(text(c.phone))), ...rows.filter((c) => !dialable(text(c.phone)))].slice(0, PEOPLE_PER_COMPANY);
-    for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null, email: c.email ?? null, linkedinUrl: c.linkedinUrl ?? null } });
+    for (const c of picked) contacts.set(c.id, { id: c.id, title: c.fullName, values: { phone: c.phone ?? null, title: c.title ?? null, email: c.email ?? null, linkedinUrl: c.linkedinUrl ?? null, lastContactedOn: c.lastContactedOn ?? null } });
     return [companyId, picked.map((c) => c.id)] as const;
   })));
   return { companies, contacts, named: onDeal.map((ids) => ids.length > 0), of: deals.map((d, i) => (onDeal[i].length ? onDeal[i] : atCompany.get(companyFor(d) ?? "") ?? [])) };
@@ -84,7 +86,17 @@ export function whoToCall(people: readonly string[], phoneOf: (id: string) => st
   };
 }
 
-export type Contacted = { at: number; channel: Touch["channel"] };
+/** `channel` is null for a day a spreadsheet or a person gave (`lastContactedOn`): it says when, not how. */
+export type Contacted = { at: number; channel: Touch["channel"] | null };
+
+/** The day on the record itself they were last contacted outside Canon, as a time. One still to come is a typo. */
+export function contactedOutside(values: Readonly<Record<string, unknown>>, now: number): number | null {
+  const at = Date.parse(`${text(values.lastContactedOn)?.slice(0, 10)}T00:00:00Z`) + DAY_AT;
+  // The furthest ahead a calendar gets is 14 hours.
+  return at - DAY_AT <= now + 14 * 3_600_000 ? Math.min(at, now) : null;
+}
+/** A day alone comes before anything Canon knows the time of on that day. */
+const orderOf = (c: Contacted) => (c.channel === null ? Math.floor(c.at / DAY) * DAY : c.at);
 export type ContactHistory = {
   /** By deal, person or company: the latest call, meeting or message with them, and the latest call that reached nobody. */
   last: Map<string, Contacted>; tried: Map<string, Contacted>;
@@ -93,14 +105,14 @@ export type ContactHistory = {
   through: ProjectedThrough[];
 };
 
-type Linked = { dealIds: readonly string[]; contactIds: readonly string[]; companyIds: readonly string[] };
+type Linked = { dealIds: readonly string[]; contactIds: readonly string[]; companyIds: readonly string[]; /** Those deals and people as read: each may say itself when they were last contacted. */ rows: Iterable<Pick<ListRow, "id" | "values">> };
 const linksOf = (on: Linked) => ([["dealId", on.dealIds], ["contactId", on.contactIds], ["accountId", on.companyIds]] as const).filter(([, ids]) => ids.length);
 
 /** Whether the caller's role shows every field a call's or meeting's place in these histories rests on. */
 export const readsHistory = (caller: ActionCaller, object: "call" | "meeting", links: readonly string[]) =>
   may(caller.access, object, "read") && !hiddenFields(caller.access, object).some((f) => f === (object === "call" ? "callAt" : "startAt") || f === "outcome" || links.includes(f));
 
-/** When anyone last spoke with them: calls and meetings on the deals, their people or their companies, then messages. */
+/** When anyone last spoke with them: calls and meetings on the deals, their people or their companies, messages, and the day the records say themselves. */
 export async function contactHistory(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, on: Linked, now: number): Promise<ContactHistory> {
   const orgId = caller.orgId as Id<"organizations">;
   const links = linksOf(on);
@@ -108,7 +120,7 @@ export async function contactHistory(ctx: ActionCtx, caller: ActionCaller, clien
   const names = new Set(hiddenFields(caller.access, "meeting"));
   const last = new Map<string, Contacted>(), tried = new Map<string, Contacted>(), ahead: ContactHistory["ahead"] = new Map();
   const through: ProjectedThrough[] = [];
-  const met = (by: Map<string, Contacted>, id: string | null, at: number | null, channel: Touch["channel"]) => {
+  const met = (by: Map<string, Contacted>, id: string | null, at: number | null, channel: Contacted["channel"]) => {
     if (id && at !== null && at > (by.get(id)?.at ?? 0)) by.set(id, { at, channel });
   };
   type Read = { object: "call" | "meeting"; at: string; field: string; on: readonly string[]; ahead: boolean; from: number };
@@ -152,9 +164,15 @@ export async function contactHistory(ctx: ActionCtx, caller: ActionCaller, clien
     for (const o of logs.flat()) for (const t of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) met(last, t.contactId, t.at, t.channel);
   };
   await Promise.all([history(), messages()]);
+  for (const row of on.rows) {
+    const at = contactedOutside(row.values, now);
+    const said = at === null ? null : { at, channel: null };
+    const known = last.get(row.id);
+    if (said && (!known || orderOf(said) > orderOf(known))) last.set(row.id, said);
+  }
   return { last, tried, ahead, through };
 }
 
 /** The latest of these records' contacts, and whose it was. */
 export const latestOf = (by: ReadonlyMap<string, Contacted>, ids: readonly string[]): (Contacted & { id: string }) | null =>
-  ids.flatMap((id) => { const met = by.get(id); return met ? [{ ...met, id }] : []; }).sort((a, b) => b.at - a.at)[0] ?? null;
+  ids.flatMap((id) => { const met = by.get(id); return met ? [{ ...met, id }] : []; }).sort((a, b) => orderOf(b) - orderOf(a))[0] ?? null;

@@ -194,8 +194,8 @@ export type RegisterRead = { stream?: string; ownerId?: string; snapshot?: Recor
 /** The fields of an account or contact a person edits that are registry fields; others stay the record service's own. */
 const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
   account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "renewalDate", "ownerId"],
-  // The owner, lifecycle stage and lead status are the ledger's alone: the record service takes them from the projector's write-back.
-  contact: ["fullName", "title", "email", "additionalEmails", "emailStatus", "linkedinUrl", "phone", "additionalPhones", "ownerId", "lifecycleStage", "leadStatus"],
+  // The owner, lifecycle stage, lead status and last contact are the ledger's alone: the record service takes them from the projector's write-back.
+  contact: ["fullName", "title", "email", "additionalEmails", "emailStatus", "linkedinUrl", "phone", "additionalPhones", "ownerId", "lifecycleStage", "leadStatus", "lastContactedOn"],
 };
 
 export { isRegisterKept };

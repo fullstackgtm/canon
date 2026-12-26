@@ -49,13 +49,14 @@ const registerRow = (id: string) => {
 };
 
 /**
- * Activities the record service holds, found by their lookups: a note about Atlas and Ada, and one about the deal and
- * Ada. None names a record a merge takes, so a merge moves none. Each row is the caller's: a role that cannot read
+ * Activities the record service holds, found by their lookups: a note about Atlas and Ada, one about the deal and Ada,
+ * and one about Grace alone. None names a record a merge takes, so a merge moves none. Each row is the caller's: a role that cannot read
  * notes sees none, and a field its role hides comes back without its value, as the scoped client returns them.
  */
 const ACTIVITIES = [
   { object: "note", id: "note_1", title: "Kickoff", createdAt: 3, updatedAt: "2026-12-01T00:00:00Z", values: { body: "Kickoff with Ada", accountId: "acc_1", contactId: "con_1", ownerId: OWNER } },
   { object: "note", id: "note_2", title: "Pricing", createdAt: 2, updatedAt: "2026-12-01T00:00:00Z", values: { body: "Pricing call", dealId: DEAL, contactId: "con_1", ownerId: OWNER } },
+  { object: "note", id: "note_3", title: "Call", createdAt: 1, updatedAt: "2026-12-01T00:00:00Z", values: { body: "Call with Grace", contactId: "con_3", ownerId: OWNER } },
 ];
 /** The workspace a world() made last, for the record service's deal list. */
 let worldDb: ReturnType<typeof memoryDb> | null = null;

@@ -143,7 +143,7 @@ const CHANNEL: Record<string, string> = { call: "call", meeting: "meeting", emai
 /** The deal a call is about and where it stands. */
 function Facts({ row, day: { today, stageOf }, settled }: { row: Call; day: Day; /** Another line says its close date passed. */ settled: boolean }) {
   const { lastContact: last, tried } = row;
-  const how = last && [CHANNEL[last.channel], last.with ? `with ${last.with}` : last.onDeal && "on this deal"].filter(Boolean).join(" ");
+  const how = last && [last.channel && CHANNEL[last.channel], last.with ? `with ${last.with}` : last.onDeal && "on this deal"].filter(Boolean).join(" ");
   const facts = [
     formatDealAmount({ amount: row.amount ?? undefined, currency: row.currency ?? undefined }), row.stage && stageOf(row.stage),
     last && `Last contact ${ago(last.at, today)}${how ? ` (${how})` : ""}`,

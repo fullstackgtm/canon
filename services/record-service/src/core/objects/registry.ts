@@ -28,6 +28,12 @@ export type FieldType =
   | "splits"
   | "formula";
 
+/**
+ * When someone was last contacted before or outside Canon, as a spreadsheet or a person says: Canon logs no call for it.
+ * It counts beside the calls, meetings and messages Canon knows of (convex/contactHistory.ts).
+ */
+const LAST_CONTACTED = { apiName: "lastContactedOn", label: "Last contacted outside Canon", type: "date" } as const;
+
 /** Field types that hold several values, the first one primary: a person's emails, phones and links (CP7a). */
 export const MULTI_VALUE_TYPES = ["emails", "phones", "links"] as const;
 export type MultiValueType = (typeof MULTI_VALUE_TYPES)[number];
@@ -263,6 +269,7 @@ export const STANDARD_OBJECTS = {
       },
       // The same picklist as a lead's `status`, so a conversion carries it across (lib/objects/leadConversion.ts).
       { apiName: "leadStatus", label: "Lead status", type: "picklist", options: LEAD_STATUSES },
+      LAST_CONTACTED,
       ...TIMESTAMPS,
     ],
   },
@@ -297,6 +304,7 @@ export const STANDARD_OBJECTS = {
       { apiName: "lossReason", label: "Loss reason", type: "text" },
       { apiName: "splitAllocations", label: "Credit splits", type: "splits" },
       { apiName: "description", label: "Description", type: "text" },
+      LAST_CONTACTED,
       ...TIMESTAMPS,
     ],
   },

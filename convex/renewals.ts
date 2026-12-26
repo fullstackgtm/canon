@@ -198,7 +198,7 @@ export const forHome = action({
       const ids = { dealId: askable.flatMap((d) => d.bought?.stream ?? []), contactId: [...new Set(askable.flatMap((d) => d.everyone))], accountId: askable.map((d) => d.company.id) };
       const links = (["dealId", "contactId", "accountId"] as const).filter((f) => ids[f].length && !taskHidden.has(f));
       const [history, pages] = await Promise.all([
-        contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId }, now),
+        contactHistory(ctx, caller, client, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId, rows: contacts.values() }, now),
         seesTasks && links.length ? asListError(() => client.listBatch(orgId, links.map((field) => ({ kind: "projection" as const, object: "task", body: {
           filter: [{ field, op: "in" as const, value: ids[field] }, { field: "status", op: "neq" as const, value: "completed" }, { field: "dueDate", op: "gt" as const, value: today }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true,
         } })))) : [],

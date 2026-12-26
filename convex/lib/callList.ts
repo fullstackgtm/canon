@@ -26,6 +26,8 @@ export type CallFacts = {
   task: { id: string; subject: string; dueDate: string | null } | null;
   /** The latest call, meeting, email or message with the buyer, or when the caller dealt with them on Home. */
   lastContactAt: number | null;
+  /** Only the day of it is known, not whether a note of that day came after. */
+  lastContactDay?: boolean;
   /** The next meeting planned with the buyer. */
   meetingAt: number | null;
   /** The latest call that reached nobody. */
@@ -74,7 +76,8 @@ function reasonOf(c: CallFacts, today: string, now: number): { reason: CallReaso
   if (c.doNotCall) return { reason: "blocked", quote: newest };
   if (c.task?.dueDate && c.task.dueDate <= today) return { reason: "due", quote: newest };
   // A note asks until someone has been in touch since it was written; one written after the last contact still asks.
-  const asking = c.notes.find((n) => !(c.lastContactAt !== null && n.at !== null && c.lastContactAt >= n.at) && asksForCall(n.text) !== null);
+  const since = c.lastContactAt !== null && c.lastContactDay ? Math.floor(c.lastContactAt / DAY) * DAY : c.lastContactAt;
+  const asking = c.notes.find((n) => !(since !== null && n.at !== null && since >= n.at) && asksForCall(n.text) !== null);
   const asked = asking ? asksForCall(asking.text) : null;
   const recent = c.lastContactAt !== null && now - c.lastContactAt < HANDLED_MS;
   if (c.task?.dueDate || c.meetingAt !== null || (recent && !(asking && asking.at !== null))) return { reason: "handled", quote: asked ?? newest };

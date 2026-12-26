@@ -184,7 +184,7 @@ export function parseCsv(text: string, separator?: string): string[][] {
  * the Company column; Notes fill the deal's description. No column maps to a CRM id: an import never links a deal to
  * a CRM record (M16).
  */
-const DEAL_FIELDS = new Set(["name", "amount", "currency", "closeDate", "stage", "dealType", "nextStep", "lossReason", "description"]);
+const DEAL_FIELDS = new Set(["name", "amount", "currency", "closeDate", "stage", "dealType", "nextStep", "lossReason", "description", "lastContactedOn"]);
 /** A field's name in the wizard where it differs from the record's: a deal's description takes a file's notes. */
 const IMPORT_LABELS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>> = { account: { renewalDate: "Renewal date (marks them a customer)" }, contact: {}, deal: { description: "Notes (description)" } };
 
@@ -231,6 +231,10 @@ export const importColumns = (object: ImportObject, def: ResolvedObjectDef): Arr
 
 export const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+/** When a row's person was last contacted, on them and on their deal. A column of any activity ("Last activity") is not one, nor one that may say how or with whom ("Last touchpoint"). */
+const LAST_CONTACTED = Object.fromEntries(["lastcontacted", "lastcontact", "lastcontactdate", "lastcontacteddate", "lastcontactedon", "lastcontactedat", "datelastcontacted", "dateoflastcontact", "contactedon", "datecontacted",
+  "lasttouch", "lasttouched", "lasttouchdate", "lastspoke", "lastreachedout", "lastoutreachdate"].map((h) => [h, "lastContactedOn"]));
+
 /** Headers other tools export, by normalized header. */
 const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>> = {
   account: {
@@ -249,6 +253,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     companyname: "company", account: "company", accountname: "company", organization: "company", employer: "company", companydomain: "company", companywebsite: "company",
     associatedcompanies: "companies", othercompanies: "companies",
     [norm("Companies (separated by ;, the first is primary)")]: "companies",
+    ...LAST_CONTACTED,
   },
   deal: {
     deal: "name", dealname: "name", opportunity: "name", opportunityname: "name", value: "amount", dealvalue: "amount", dealamount: "amount", dealstage: "stage",
@@ -262,6 +267,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     revenue: "revenueType", contractlength: "contractLength", contractmonths: "contractLength", term: "contractLength", termmonths: "contractLength",
     lostreason: "lossReason", closedlostreason: "lossReason", deallostreason: "lossReason", reasonlost: "lossReason", reasonforloss: "lossReason", whylost: "lossReason",
     product: "products", productname: "products", notes: "description", note: "description", dealnotes: "description", comments: "description",
+    ...LAST_CONTACTED,
   },
 };
 
@@ -561,6 +567,9 @@ const TYPE_NOUNS: Readonly<Partial<Record<FieldDef["type"], string>>> = {
   number: "a number", currency: "an amount", date: "a date", datetime: "a date and time", checkbox: "yes or no", emails: "an email", phones: "a phone number", links: "a link",
 };
 
+/** How a sheet says someone was never contacted: nothing to import. */
+const NEVER = /^(?:never|none|no|not yet|not contacted|n\/?a|tbd|[-–—?.]+)$/i;
+
 /** Whether a cell reads as the field's type, as an import cleans and parses it. How its column is written changes what it is, never whether it reads. */
 export const cellFits = (object: string, field: FieldDef, cell: string) => readsAs(field, cleanCell(object, field, cell));
 
@@ -654,6 +663,8 @@ export function readRows(
         const chosen = chooseOptions(apiName, field, cell, choice);
         unmapped.push(...chosen.errors);
         if (chosen.errors.length || !chosen.cell) return;
+        const lastContacted = field.apiName === "lastContactedOn";
+        if (lastContacted && NEVER.test(unguarded(chosen.cell).trim())) return;
         const format = formatOf.get(col);
         if (unsettled(format, chosen.cell)) {
           unmapped.push(unsettledCell(apiName, field.label, format!.kind, chosen.cell));
@@ -663,8 +674,8 @@ export function readRows(
         const clean = object === "deal" && field.apiName === "currency" ? currencyCell(chosen.cell) : cleanCell(object, field, chosen.cell);
         // A lone currency sign, comma or semicolon is an empty cell too, and clears nothing.
         if (!clean || (isMultiValueType(field.type) && !/[^;,\s]/.test(clean))) return;
-        // A picklist cell that is no option was caught above. The review step can leave any other custom value that does not fit blank.
-        if (isCustomField(field) && field.type !== "picklist" && field.type !== "multipicklist" && !cellFits(object, field, chosen.cell)) {
+        // A picklist cell that is no option was caught above. The review step can leave any other custom value that does not fit blank, and a last contact in words ("two weeks ago").
+        if ((isCustomField(field) || lastContacted) && field.type !== "picklist" && field.type !== "multipicklist" && !cellFits(object, field, chosen.cell)) {
           if (choice(apiName, cell) !== "") unmapped.push({ field: apiName, message: `${field.label}: ${JSON.stringify(cell)} is not ${TYPE_NOUNS[field.type] ?? "a value it takes"}`, unmapped: cell });
           return;
         }
@@ -674,8 +685,8 @@ export function readRows(
     if (customer && input.customerStatus === undefined) input.customerStatus = customer;
     // Only a customer has something to renew. IMPORT_LABELS says so where the column is mapped.
     if (object === "account" && input.renewalDate && input.customerStatus === undefined && !notYet) input.customerStatus = "customer";
-    // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes.
-    const joins = object === "deal" && !named && !Object.keys(input).length && !unmapped.length && !!extra.company;
+    // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes. When they were last contacted is about them, and makes no deal.
+    const joins = object === "deal" && !named && Object.keys(input).every((k) => k === "lastContactedOn") && !unmapped.length && !!extra.company;
     if (!Object.keys(input).length && !unmapped.length && !joins) return { kind: "skip", row, reason: "Empty row" };
     // A list of prospects has no deal names: each deal is named after its company.
     if (object === "deal" && !named && extra.company) input.name = extra.company.includes("/") ? cellDomain(extra.company) ?? extra.company : extra.company;
@@ -924,17 +935,24 @@ export function classify(
     const held = holder.get(name);
     if (!held || (r.key && !held.key)) holder.set(name, r);
   }
-  return rows.map((r): RowOutcome => {
+  /** The latest day the repeats of a row say its person was last contacted, by that row. */
+  const contacted = new Map<number, string>();
+  const repeats = (r: Read, of: number, reason: string): RowOutcome => {
+    const day = r.values.lastContactedOn;
+    if (typeof day === "string" && day > (contacted.get(of) ?? "")) contacted.set(of, day);
+    return { kind: "skip", row: r.row, reason };
+  };
+  const outcomes = rows.map((r): RowOutcome => {
     if (r.kind !== "read") return r;
     // An id says more than an address, so a repeated one is judged first and holds no address.
     const repeat = r.oldId ? seen.get(`id:${r.oldId}`) : undefined;
-    if (repeat !== undefined) return { kind: "skip", row: r.row, reason: `Same record as row ${repeat}` };
+    if (repeat !== undefined) return repeats(r, repeat, `Same record as row ${repeat}`);
     if (r.oldId) seen.set(`id:${r.oldId}`, r.row);
-    if (r.key && seen.has(r.key)) return { kind: "skip", row: r.row, reason: `Same ${keyName} as row ${seen.get(r.key)}` };
+    if (r.key && seen.has(r.key)) return repeats(r, seen.get(r.key)!, `Same ${keyName} as row ${seen.get(r.key)}`);
     if (r.key) seen.set(r.key, r.row);
     if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
     const held = r.key || r.oldId ? undefined : holder.get(nameOf(r) ?? "");
-    if (held && held !== r) return { kind: "skip", row: r.row, reason: `Same ${object === "account" ? "company" : "person"} as row ${held.row}` };
+    if (held && held !== r) return repeats(r, held.row, `Same ${object === "account" ? "company" : "person"} as row ${held.row}`);
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
     const links = {
@@ -947,6 +965,10 @@ export function classify(
     if (missing.length) return { kind: "error", row: r.row, errors: missing };
     if (object === "contact" && r.values.fullName == null && !r.key) return { kind: "error", row: r.row, errors: [{ field: "fullName", message: "A person needs a name or an email" }] };
     return { kind: "create", row: r.row, key: r.key, values: r.values, company: null, ...links, ...(again.has(r.row) ? { again: true as const } : {}) };
+  });
+  return outcomes.map((o) => {
+    const day = contacted.get(o.row);
+    return (o.kind === "create" || o.kind === "update") && day && day > String(o.values.lastContactedOn ?? "") ? { ...o, values: { ...o.values, lastContactedOn: day } } : o;
   });
 }
 
@@ -1019,8 +1041,10 @@ export function classifyDeals(
     if (same && r.oldId) return { kind: "skip", row: r.row, reason: `Same record as row ${same.row}` };
     if (same) {
       const before = said.get(same)!;
-      const lost = Object.keys(r.values).filter((k) => JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
-      const together = { values: { ...r.values, ...before.values }, signed: before.values.amount === undefined ? r.signed : before.signed };
+      // Whichever of its people was contacted last says when the deal was.
+      const met = [before.values.lastContactedOn, r.values.lastContactedOn].filter((d) => typeof d === "string").sort().at(-1);
+      const lost = Object.keys(r.values).filter((k) => k !== "lastContactedOn" && JSON.stringify(before.values[k] ?? r.values[k]) !== JSON.stringify(r.values[k])).map(labelOf);
+      const together = { values: { ...r.values, ...before.values, ...(met ? { lastContactedOn: met } : {}) }, signed: before.values.amount === undefined ? r.signed : before.signed };
       const settled = signedValues(together.values, together.signed, same.kind === "update" ? same.match.currency : undefined, currency);
       if ("error" in settled) return { kind: "error", row: r.row, errors: [{ field: "currency", message: settled.error }] };
       const fits = same.kind === "update" ? null : planDealCreate(pipelines, dealCreateInput(withDefaults(same.row, settled.values), same.columns), currency);

@@ -163,6 +163,8 @@ test("activities show a non-empty timeline as forRecord does: each activity name
     { id: "users:noBody", role: "role_nobody", rules: [{ object: "note", fields: [{ apiName: "body", level: "hidden" }] }] },
     { id: "users:noNotes", role: "role_nonotes", rules: [{ object: "note", read: false }] },
     { id: "users:ownDeals", role: "role_owndeals", rules: [{ object: "deal", visibility: "own", unowned: false }] },
+    { id: "users:hidesGrace", role: "admin", hides: ["con_3"] },
+    { id: "users:noCompany", role: "role_nocompany", rules: [{ object: "contact", fields: [{ apiName: "accountId", level: "hidden" }] }] },
   ]);
   w.as(ADMIN);
   await w.db.patch("deals:d", { companyId: "acc_1" });
@@ -182,6 +184,14 @@ test("activities show a non-empty timeline as forRecord does: each activity name
   // A hidden field comes back without its value: the note reads as its title.
   assert.deepEqual(await timeline("users:noBody", "account", "acc_1"), ["note_1 Kickoff [Atlas, Ada Lovelace]", "note_2 Pricing [Ada Lovelace, Atlas renewal]"]);
   assert.deepEqual(await timeline("users:noNotes", "account", "acc_1"), []);
+  // Grace works at another company and is linked to Atlas by an edge alone. A note about her is on Atlas's timeline
+  // only for a role that sees her and which company a person is at, also when the address asks for that note (#2219).
+  await w.db.insert("associations", { orgId: ORG, association: "contact_account", fromId: "con_3", toId: "acc_1", active: true, primary: false, createdAt: 1 });
+  assert.ok((await timeline(ADMIN, "account", "acc_1")).includes("note_3 Call with Grace [Grace Hopper]"));
+  for (const member of ["users:hidesGrace", "users:noCompany"]) {
+    assert.ok(!(await timeline(member, "account", "acc_1")).some((a: string) => a.startsWith("note_3")), member);
+    assert.ok(!(await w.fn("activityTargets.forRecord", { object: "account", id: "acc_1", entry: "note_3" })).activities.some((a: { id: string }) => a.id === "note_3"), member);
+  }
   // A deal the caller does not see reads as a deal that does not exist.
   w.as("users:hidesAda");
   const missing = await answer(w.callScoped({ object: "deal", id: "canonEntities:nothing", method: "activities" }));

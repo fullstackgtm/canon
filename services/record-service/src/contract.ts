@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.76.0"; // accounts carry `renewalDate` (YYYY-MM-DD), listed, filtered and sorted as a date.
+export const CONTRACT_VERSION = "1.77.0"; // contacts carry `lastContactedOn` (YYYY-MM-DD), listed, filtered and sorted as a date.
+// 1.76.0: accounts carry `renewalDate` (YYYY-MM-DD), listed, filtered and sorted as a date.
 // 1.75.0: accounts carry `customerStatus` and the derived `isCustomer`; accounts/list, facets and segments/count filter by `customer`; reads take `wonDeals`, the won deals the caller may see.
 // 1.74.0: accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
 // 1.73.0: p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
@@ -716,6 +717,8 @@ export type ContactRow = {
   ownerId?: string;
   lifecycleStage?: string;
   leadStatus?: string;
+  /** 1.77.0: when they were last contacted outside Canon, YYYY-MM-DD. */
+  lastContactedOn?: string;
 };
 
 export type CustomRecordRow = {

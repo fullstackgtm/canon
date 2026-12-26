@@ -11,9 +11,9 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
-import { settleAfterCommit } from "./associations";
+import { rowsById, settleAfterCommit } from "./associations";
 import { companyRef } from "./buyerReplies";
-import { companiesSeen, contactHistory, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
+import { companiesSeen, contactHistory, IDS_PER_READ, inBatches, latestOf, peopleOnDeals, whoToCall } from "./contactHistory";
 import { dealOfStream, mayEdit, membersOf } from "./dealCommittee";
 import { calendarDay } from "./dealReview";
 import { dealsOfCompany } from "./deals";
@@ -231,8 +231,10 @@ export const forHome = action({
       const links = (["dealId", "contactId", "accountId"] as const).filter((f) => ids[f].length);
       // Someone on no company's deal may have another one going, or have bought since.
       const onNone = askable.flatMap((d) => (d.companyId ? [] : [...new Set([...d.everyone, ...d.members])]));
+      // The day each says they were last contacted counts whether or not the caller may read it.
+      const people = (await Promise.all(inBatches(ids.contactId, IDS_PER_READ).map((some) => rowsById(everything, orgId, "contact", some)))).flatMap((by) => [...by.values()]);
       const [history, pages, lostAt] = await Promise.all([
-        contactHistory(ctx, anyone, everything, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId }, now),
+        contactHistory(ctx, anyone, everything, { dealIds: ids.dealId, contactIds: ids.contactId, companyIds: ids.accountId, rows: [...last.map((d) => d.row), ...people] }, now),
         asListError(() => everything.listBatch(orgId, links.map((field) => ({ kind: "projection" as const, object: "task", body: {
           filter: [{ field, op: "in" as const, value: ids[field] }, { field: "status", op: "neq" as const, value: "completed" }, { field: "dueDate", op: "gte" as const, value: overdueFrom(Date.parse(today)) }], sort: { field: "dueDate", dir: "asc" as const }, limit: LIST_LIMIT_MAX, skipCount: true,
         } })))),

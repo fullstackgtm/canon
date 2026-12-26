@@ -646,7 +646,7 @@ export const REGISTER_COLUMNS: Readonly<Record<RegisterObject, Readonly<Record<s
   },
   contact: {
     fullName: "fullName", title: "title", email: "email", additionalEmails: "additionalEmails", emailStatus: "emailStatus", phone: "phone", additionalPhones: "additionalPhones",
-    linkedinUrl: "linkedinUrl", ownerId: "ownerId", lifecycleStage: "lifecycleStage", leadStatus: "leadStatus",
+    linkedinUrl: "linkedinUrl", ownerId: "ownerId", lifecycleStage: "lifecycleStage", leadStatus: "leadStatus", lastContactedOn: "lastContactedOn",
   },
 };
 
@@ -681,7 +681,7 @@ export const ICP_FIELDS: readonly string[] = ["icpIds", "accountIcpIds"];
 /** Field order on the register pages: the fields people triage by first. */
 const REGISTER_ORDER: Readonly<Record<RegisterObject, readonly string[]>> = {
   account: ["name", "domain", "industry", "employees", "country", "status", "isCustomer", "ownerId", "fit", "revenue", "segmentIds"],
-  contact: ["fullName", "title", "email", "emailStatus", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus"],
+  contact: ["fullName", "title", "email", "emailStatus", "additionalEmails", "phone", "additionalPhones", "linkedinUrl", "ownerId", "lifecycleStage", "leadStatus", "lastContactedOn"],
 };
 
 /** A custom field (`custom.<slug>`): the register keeps its value in the row's `custom` JSON, keyed by apiName. */

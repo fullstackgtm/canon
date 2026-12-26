@@ -142,6 +142,7 @@ const HEADERS: Readonly<Record<MoveObject, ReturnType<typeof headers>>> = {
     companyId: COMPANY_IDS, company: COMPANY_NAMES, owner: `contactowner personowner ${OWNERS}`, linkedinUrl: "linkedin linkedinprofile linkedinurl",
     email: "email emailwork primaryemail emailaddresses emailaddress", additionalEmails: "emailhome emailother secondaryemail otheremail",
     phone: "phone phonework primaryphone phonenumbers phonenumber mobile phonemobile", additionalPhones: "phonehome homephone phoneother otherphone",
+    lastContactedOn: "lastcontacted lastcontactedon lastcontacteddate lastcontactdate lastcontact",
   }),
   deal: headers({
     sourceId: "id recordid dealid opportunityid", name: "title dealname opportunityname name dealtitle", amount: "value dealvalue amount", currency: "currencyofvalue currency valuecurrency",
@@ -149,6 +150,7 @@ const HEADERS: Readonly<Record<MoveObject, ReturnType<typeof headers>>> = {
     wonOn: "wontime datewon wondate", lostOn: "losttime datelost lostdate", closedOn: "dealclosedon closedon closedtime", createdOn: `dealcreated ${CREATED_ON}`,
     companyId: COMPANY_IDS, company: COMPANY_NAMES, personId: PERSON_IDS, contactName: "contactname contactperson associatedpeople", contactEmail: "contactemail",
     owner: `dealowner opportunityowner ${OWNERS}`, dealType: "type dealtype", nextStep: "nextstep", lossReason: "lostreason lossreason reasonforloss closedlostreason", description: "description note notes",
+    lastContactedOn: "lastcontacted lastcontactedon lastcontacteddate lastcontactdate lastcontact",
   }),
   activity: headers({
     sourceId: "id recordid activityid noteid taskid callid meetingid eventid", type: "type activitytype", subject: "subject title notetitle callsubject", body: "note content notecontent description body text",

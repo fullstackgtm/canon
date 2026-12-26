@@ -103,6 +103,8 @@ export const ContactRow = z.object({
   ownerId: z.string().optional(),
   lifecycleStage: z.string().optional(),
   leadStatus: z.string().optional(),
+  /** Service 1.77.0+: YYYY-MM-DD. */
+  lastContactedOn: z.string().optional(),
 });
 export type ContactRow = z.infer<typeof ContactRow>;
 
