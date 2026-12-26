@@ -7,6 +7,7 @@ import { cells, DOMAIN_RE, type NamedAccount } from "./addRecords.ts";
 import { autoMap, parseCsv } from "./objects/csvImport.ts";
 import { domainFamily, nameKey } from "./objects/duplicates.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "./objects/registry.ts";
+import { nameFromEmail, personName, slugWords, titled as title } from "./personName.ts";
 import { normDomain } from "./peopleSources.ts";
 import { FREE_MAIL } from "./workspaceDomain.ts";
 
@@ -44,24 +45,12 @@ function numbered(part: string): { words: string; phone?: string } {
   if (!phone || phone.replace(/\D/g, "").length < 7 || DATE.test(phone)) return { words: part };
   return { words: words.replace(CALL_LABEL, "").replace(/[\s:–-]+$/, ""), phone: phone.trim() };
 }
-/** Mailboxes that name a team, not a person. */
-const SHARED_MAILBOX = new Set(["info", "sales", "support", "hello", "contact", "admin", "team", "office", "help", "billing", "marketing"]);
-
-const title = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
-const slugWords = (slug: string) => slug.split(/[._\-+]+/).filter(Boolean);
-/** A person's name from an address: a part with a digit in it ("jane.doe2", "jane-doe-8a1b") is no part of the name. */
-const personName = (slug: string) => slugWords(slug).filter((w) => !/\d/.test(w)).map(title).join(" ");
 const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 /** The company an email's address names: none for a personal mailbox, or an address still being typed. */
 export function emailCompany(email: string): string | undefined {
   const domain = normDomain(email.slice(email.lastIndexOf("@") + 1));
   return EMAIL.test(email) && DOMAIN_RE.test(domain) && !FREE_MAIL.has(domain) ? domain : undefined;
-}
-
-export function nameFromEmail(email: string): string | undefined {
-  const box = email.slice(0, email.indexOf("@")).toLowerCase();
-  return SHARED_MAILBOX.has(box) ? undefined : personName(box) || undefined;
 }
 
 const IDENTITY = new Set(["name", "domain", "fullName", "email", "company", "linkedinUrl"]);

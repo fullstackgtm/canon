@@ -15,6 +15,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { BackfillStep, EmailIntakeAccount, IntakeAccount } from "./conversations";
 import { linkedinClient, unipileEnv } from "./lib/providers/linkedin";
+import { peopleByEmail } from "./associations";
 import { principalClient } from "./records";
 import { isOurSide, teamOf, type Team } from "./lib/calls/suggestions";
 import { intakeMailOf, mailVerdict, type IntakeMail, type MailPerson } from "./lib/conversations/email";
@@ -162,15 +163,8 @@ export async function contactsByEmail(ctx: ActionCtx, account: Pick<EmailIntakeA
   if (!emails.length) return out;
   const owner = await ctx.runQuery(internal.dealPlays.principalCaller, { orgId: account.orgId, userId: account.userId });
   if (!owner) return out;
-  const { rows } = await principalClient(ctx, account.orgId, [owner.access]).listRegister(account.orgId, "contact", {
-    filter: [{ field: "email", op: "in", value: emails.slice(0, MATCH_MAX) }], limit: MATCH_MAX,
-  });
-  const hits = new Map<string, string[]>();
-  for (const r of rows) {
-    const email = typeof r.values.email === "string" ? r.values.email.trim().toLowerCase() : null;
-    if (email) hits.set(email, [...(hits.get(email) ?? []), r.id]);
-  }
-  for (const [email, ids] of hits) if (ids.length === 1) out.set(email, ids[0]);
+  const people = await peopleByEmail(principalClient(ctx, account.orgId, [owner.access]), account.orgId, emails.slice(0, MATCH_MAX));
+  for (const [email, rows] of people) if (rows.length === 1) out.set(email, rows[0].id);
   return out;
 }
 

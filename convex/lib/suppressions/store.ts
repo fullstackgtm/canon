@@ -117,9 +117,9 @@ type SuppressionChange = {
   orgId: Id<"organizations">; kind: "email"; value: string; source: "unsubscribe"; state: "active";
   actor: { kind: "recipient"; proof: RecipientUnsubscribeProof }; reason?: never; contactId?: never;
 } | {
-  /** Canon read a stop in this message of theirs. */
+  /** Canon read a stop in this message of theirs. An address with no `contactId` is someone's who is not in Canon. */
   orgId: Id<"organizations">; kind: SuppressionKind; value: string; source: "reply"; state: "active";
-  actor: { kind: "canon"; messageId: string }; reason?: never; contactId: string;
+  actor: { kind: "canon"; messageId: string }; reason?: never; contactId?: string;
 } | {
   /** A mailbox's own bounce notice (convex/failedEmails.ts), which no person said. It names no contact: the address failed, not whoever has it. */
   orgId: Id<"organizations">; kind: "email"; value: string; source: "bounce"; state: "active";
@@ -151,7 +151,7 @@ export async function setSuppression(ctx: MutationCtx, a: SuppressionChange) {
   const proof = typeof a.actor === "object" && a.actor?.kind === "recipient" ? a.actor.proof : undefined;
   const bounced = typeof a.actor === "object" && a.actor?.kind === "bounce" && a.kind === "email" && a.source === "bounce" && a.state === "active";
   const messageId = typeof a.actor === "object" && a.actor?.kind === "canon" ? bareMessageId(a.actor.messageId) : undefined;
-  if (messageId !== undefined ? a.source !== "reply" || a.state !== "active" || !a.contactId : !actorId && !bounced && (!proof || proof.kind !== "rfc8058" || !/^[a-f0-9]{64}$/.test(proof.tokenDigest)
+  if (messageId !== undefined ? a.source !== "reply" || a.state !== "active" || (!a.contactId && a.kind !== "email") : !actorId && !bounced && (!proof || proof.kind !== "rfc8058" || !/^[a-f0-9]{64}$/.test(proof.tokenDigest)
     || !Number.isSafeInteger(proof.issuedAt) || !Number.isSafeInteger(proof.expiresAt)
     || a.kind !== "email" || a.source !== "unsubscribe" || a.state !== "active" || a.reason !== undefined || a.contactId !== undefined)) {
     throw new ConvexError("Invalid recipient suppression change.");
@@ -229,12 +229,20 @@ export async function holdPerson(ctx: MutationCtx, a: { orgId: Id<"organizations
   if (normalizeSuppression("email", a.from)) await setSuppression(ctx, { orgId: a.orgId, kind: "email", value: a.from, source: "reply", state: "active", actor, contactId: a.contactId });
 }
 
-/** The unconfirmed stops on this person, on these channels. */
-export const heldRows = async (ctx: ReadCtx, a: { orgId: Id<"organizations">; contactId: string; channels: readonly SuppressionChannel[] }) =>
-  (await rowsNaming(ctx, a.orgId, await namesOf(ctx, a.orgId, a.contactId) ?? [a.contactId])).filter((r) => r.source === "reply" && r.kind !== "domain" && a.channels.includes(channelOf(r.kind)));
+/** Canon read a stop from someone who is not in Canon: their address is held, and they are too once someone adds them (colleagues.ts). It says nothing of the person whose email they answered. */
+export async function holdAddress(ctx: MutationCtx, a: { orgId: Id<"organizations">; address: string; messageId: string }): Promise<void> {
+  const value = normalizeSuppression("email", a.address);
+  if (!value || (await suppressionRow(ctx, a.orgId, "email", value, "reply"))?.messages?.includes(bareMessageId(a.messageId))) return;
+  await setSuppression(ctx, { orgId: a.orgId, kind: "email", value, source: "reply", state: "active", actor: { kind: "canon", messageId: a.messageId } });
+}
+
+/** The unconfirmed stops on this person, on these channels, and on the address `onFile` where it was held before they were in Canon (holdAddress). */
+export const heldRows = async (ctx: ReadCtx, a: { orgId: Id<"organizations">; contactId: string; onFile: SuppressionIdentifiers; channels: readonly SuppressionChannel[] }) =>
+  [...await rowsNaming(ctx, a.orgId, await namesOf(ctx, a.orgId, a.contactId) ?? [a.contactId]), ...(await identifierRows(ctx, a.orgId, a.onFile)).rows.filter((r) => r.state === "active" && !r.contactId)]
+    .filter((r) => r.source === "reply" && r.kind !== "domain" && a.channels.includes(channelOf(r.kind)));
 
 /** End an unconfirmed stop on these channels. What somebody recorded, an unsubscribe and a failed address stay. */
-export async function liftHold(ctx: MutationCtx, a: { orgId: Id<"organizations">; actor: Id<"users">; contactId: string; channels: readonly SuppressionChannel[] }): Promise<number> {
+export async function liftHold(ctx: MutationCtx, a: { orgId: Id<"organizations">; actor: Id<"users">; contactId: string; onFile: SuppressionIdentifiers; channels: readonly SuppressionChannel[] }): Promise<number> {
   const held = await heldRows(ctx, a);
   const now = Date.now();
   for (const row of held) await liftRow(ctx, row, a.actor, now);

@@ -24,7 +24,7 @@ import { callerClient, requireCaller, waitForProjector, type ActionCaller } from
 import { may } from "./lib/access";
 import { chunk } from "./lib/collections";
 import { applyEdgeCommand, EDGES_PER_RECORD_MAX, type DisagreementStore, type EdgeCommand, type EdgeResult, type EdgeRow, type EdgeStore, type StoredDisagreement } from "./lib/objects/associations";
-import type { AssociationName, DealRole } from "./lib/objects/registry";
+import { allValuesOf, type AssociationName, type DealRole } from "./lib/objects/registry";
 import type { RecordClient } from "./lib/recordClient";
 import type { RegisterListRow } from "./lib/objects/listSpec";
 import type { ContactDeal } from "./dealCommittee";
@@ -317,6 +317,18 @@ export async function rowsById(client: RecordClient, orgId: string, object: "acc
   if (!unique.length) return new Map();
   const page = await client.listRegister(orgId, object, { filter: [{ field: "id", op: "in", value: unique }], limit: unique.length });
   return new Map(page.rows.map((r) => [r.id, r]));
+}
+
+/** Who has each of these addresses, first or further ones of theirs, by the address in lower case, as the client sees them. */
+export async function peopleByEmail(client: RecordClient, orgId: string, emails: readonly string[]): Promise<Map<string, RegisterListRow[]>> {
+  const asked = new Set(emails.map((e) => e.trim().toLowerCase()).filter(Boolean).slice(0, EDGES_PER_RECORD_MAX));
+  const out = new Map<string, RegisterListRow[]>();
+  if (!asked.size) return out;
+  const { rows } = await client.listRegister(orgId, "contact", { filter: [{ field: "email", op: "in", value: [...asked] }], limit: EDGES_PER_RECORD_MAX });
+  for (const row of rows) for (const email of new Set(allValuesOf(row.values.email, row.values.additionalEmails).map((e) => e.trim().toLowerCase()))) {
+    if (asked.has(email)) out.set(email, [...out.get(email) ?? [], row]);
+  }
+  return out;
 }
 
 /** A company and its family's live rows, in one list. The family is capped as rowsById caps it, apart from the company itself. */

@@ -27,7 +27,8 @@ import { SelectField } from "@/components/ui/select";
 import { useEmailDraft } from "./draft-email";
 import { EmailSignature } from "./email-signature";
 import { Words } from "./enquiries";
-import { FailedAddressBox, useFailedAddress } from "./failed-address";
+import { BuyersAtAccounts } from "./buyers-at-accounts";
+import { FailedAddressBox, TypeAddress, useFailedAddress, useSaveAddress } from "./failed-address";
 import { FindContactInfo } from "./find-contact-info";
 import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
@@ -126,16 +127,19 @@ const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc
 /** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn, in the box above. */
 function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
   const canLookUp = useCapability("email.find") === true;
+  const { busy, save } = useSaveAddress(contactId, onFound);
   return (
     <section {...(written ? {} : { ref: arrive, id: ANSWER_HASH.slice(1) })} className="border border-border bg-card p-4 text-sm" data-testid="compose-email-no-address">
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       <p className="text-muted-foreground">
         {written ? "No email address yet." : <>{name} has no email address yet, so you can&apos;t write to them.</>} {!mayFillEmail ? "Ask someone who can edit this person to add one."
-          : !canLookUp ? "Type it in Details if you know it."
-            : accountId ? "Look it up, or type it in Details if you know it."
-              : "Type it in Details, or add their company under Companies so Canon can look it up."}
+          : canLookUp && !accountId ? "Add their company under Companies so Canon can look it up." : null}
       </p>
-      {mayFillEmail && canLookUp && accountId && <div className="mt-3"><FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} /></div>}
+      {mayFillEmail && <div className="mt-3 space-y-3">
+        {canLookUp && accountId && <FindContactInfo kind="email" accountId={accountId} contactId={contactId} name={name} className="py-1.5" onFound={onFound} />}
+        <TypeAddress contactId={contactId} busy={busy} save={save} />
+      </div>}
+      {accountId && <div className="mt-3"><BuyersAtAccounts ids={[accountId]} label="Find buyers at their company" /></div>}
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { colleaguesIn } from "../convex/lib/email/colleagues.ts";
 import { comeBackOn, readReceived } from "../convex/lib/email/replies.ts";
 import { emailReplyOf } from "../convex/lib/linkedin/inbound.ts";
 
@@ -47,5 +48,25 @@ test("a notice is hard only where the address itself is dead", () => {
 test("the webhook's mail carries the plain body and the Message-ID it answers", () => {
   const mail = { event: "mail_received", account_id: "acc1", message_id: "<m2@x>", from_attendee: { identifier: "C04@Northwind.test" }, subject: "Re: Q4",
     body: "<p>Let&#39;s talk</p>", in_reply_to: { message_id: "<m1@x>", id: "e1" }, folders: ["INBOX"] };
-  assert.deepEqual(emailReplyOf(mail), { accountId: "acc1", from: "c04@northwind.test", subject: "Re: Q4", body: "Let's talk\n", inReplyTo: "m1@x", messageId: "m2@x", at: null });
+  assert.deepEqual(emailReplyOf(mail), { accountId: "acc1", from: "c04@northwind.test", fromName: null, subject: "Re: Q4", body: "Let's talk\n", inReplyTo: "m1@x", messageId: "m2@x", at: null, emailId: null, recipients: [], headers: null });
+});
+
+test("a reply leads to whom it copies in and whom its words name, and to nobody it does not", () => {
+  const from = { email: "tom@buyer.test", name: "Tom Lee" }, us = (a: string) => a.endsWith("@us.test");
+  const to = (body: string, recipients: Array<{ email: string; name?: string }> = [], named: { name: string; address: string } | null = null, stop = false) =>
+    colleaguesIn({ from, recipients, body }, us, named, stop).map((c) => [c.how, c.address, c.name]);
+  assert.deepEqual(to("Adding Jane.", [{ email: "me@us.test" }, { email: "jane@buyer.test", name: "Doe, Jane" }]), [["copied", "jane@buyer.test", "Jane Doe"]]);
+  assert.deepEqual(to("Write to Jane Doe, jane.doe@buyer.test", [], { name: "Jane Doe", address: "" }), [["named", "jane.doe@buyer.test", "Jane Doe"]]);
+  assert.deepEqual(to("Priya Shah runs this, talk to her", [], { name: "Priya Shah", address: "" }), [["named", undefined, "Priya Shah"]]);
+  // A name the text does not say, the writer's own name and address, and a shared mailbox are nobody.
+  assert.deepEqual(to("Talk to our CFO", [], { name: "Mark Ruiz", address: "" }), []);
+  assert.deepEqual(to("Thanks, Tom Lee, tom.lee@other.test, info@buyer.test", [], { name: "Tom Lee", address: "" }), []);
+  // A colleague who shares the writer's surname is no signature of the writer's.
+  assert.deepEqual(to("Ask Jane Lee, jane.lee@buyer.test", [], { name: "Jane Lee", address: "" }), [["named", "jane.lee@buyer.test", "Jane Lee"]]);
+  // Someone at another company is no colleague, whether copied in or named.
+  assert.deepEqual(to("Bo Ek (bo@agency.test) handles it", [{ email: "bo@agency.test", name: "Bo Ek" }], { name: "Bo Ek", address: "bo@agency.test" }), []);
+  assert.deepEqual(to("Adding Jane", [{ email: "jane@mail.buyer.co.uk" }]).length, 1);
+  // A mailing's recipients are no introduction, and a stop that points to nobody offers nobody.
+  assert.deepEqual(to("Hi all", Array.from({ length: 11 }, (_, i) => ({ email: `p${i}@buyer.test` }))), []);
+  assert.deepEqual(to("Remove me from your list", [{ email: "jane@buyer.test" }], null, true), []);
 });

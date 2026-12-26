@@ -884,6 +884,9 @@ export default defineSchema({
       class: v.optional(observations.replyClassValidator),
       // The day (YYYY-MM-DD) they asked to be written to again, when their words named one.
       backOn: v.optional(v.string()),
+      // The colleagues it leads to (convex/lib/email/colleagues.ts). One who `wrote` sent it in place of `contactId`,
+      // the person the member emailed, so `class` above stays empty.
+      colleagues: v.optional(v.array(observations.colleagueValidator)),
       // When it was done with: the buyer's call leaves Home with it (convex/callList.ts).
       doneAt: v.optional(v.number()),
     })),
@@ -5389,6 +5392,7 @@ export default defineSchema({
     .index("by_orgId_subjectDomain_observedAt", ["orgId", "subject.domain", "observedAt"])
     .index("by_orgId_subjectDomain_bodyKey", ["orgId", "subject.domain", "body.key"])
     .index("by_orgId_subjectContactId_bodyKey", ["orgId", "subject.contactId", "body.key"])
+    .index("by_orgId_bodyKey", ["orgId", "body.key"])
     // A person's log by time: a module's touch read (observations.forPeople) keeps the newest when one is long.
     .index("by_orgId_subjectContactId_observedAt", ["orgId", "subject.contactId", "observedAt"])
     // The emails sent on a deal, by its stream (convex/dealEmails.ts).
@@ -6427,6 +6431,7 @@ export default defineSchema({
   })
     .index("by_orgId_invitation_meetingId", ["orgId", "invitation.meetingId"])
     .index("by_accountId_and_at", ["accountId", "at"])
+    .index("by_orgId_and_userId_and_messageId", ["orgId", "userId", "messageId"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"])
     .index("by_accountId_textKey_state", ["accountId", "textKey", "state"])
     .index("by_orgId_onDeal_dealId_state", ["orgId", "onDeal.dealId", "state"]),

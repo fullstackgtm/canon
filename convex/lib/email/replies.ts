@@ -6,6 +6,7 @@
  *
  * Pure: no database access, no Node-only imports.
  */
+import { refersOn } from "./colleagues.ts";
 import { SUBJECT_MAX } from "./compose.ts";
 
 export type ReplyClass = "interested" | "not_now" | "not_interested" | "unsubscribe";
@@ -189,20 +190,32 @@ export function classifyByRules(body: string): ReplyClass | null {
   return null;
 }
 
-/** What the model is asked when the rules can't place a reply: one class, from the reply's own words. */
+const AUTOMATED_LOCAL = /^(no-?reply|do-?not-?reply|donotreply|notifications?|mailer-daemon|postmaster|newsletters?|bounces?)([+._-]|$)/i;
+
+/** Whether headers or the sender's address say a machine or a mailing list sent it. */
+export function isAutomated(headers: ReadonlyMap<string, string>, from: string): boolean {
+  if (headers.has("list-unsubscribe") || headers.has("list-id")) return true;
+  if (/^(bulk|list|junk)$/i.test(headers.get("precedence") ?? "")) return true;
+  const auto = headers.get("auto-submitted");
+  if (auto && !/^no$/i.test(auto)) return true;
+  return AUTOMATED_LOCAL.test(from.slice(0, from.lastIndexOf("@")));
+}
+
+/** What the model is asked when the rules can't place a reply, or it points to someone else: one class and that person, from the reply's own words. */
 export function classifyPrompt(subject: string, body: string): string {
   return [
     "A prospect replied to a sales email. Classify the reply by what the prospect means.",
     "interested: wants to talk, learn more or meet. not_now: open to it later. not_interested: declines.",
     "unsubscribe: asks not to be contacted again.",
+    "If the writer points to someone else at their company to talk to, give that person's name and email address exactly as the reply writes them; leave both empty otherwise. Never the writer, and never whoever the reply is addressed to.",
     `Subject: ${subject.slice(0, 300)}`,
     `Reply:\n${body.slice(0, 4000)}`,
   ].join("\n");
 }
 export const CLASSIFY_SCHEMA = {
   type: "object",
-  properties: { class: { type: "string", enum: [...REPLY_CLASSES] } },
-  required: ["class"],
+  properties: { class: { type: "string", enum: [...REPLY_CLASSES] }, colleague_name: { type: "string" }, colleague_email: { type: "string" } },
+  required: ["class", "colleague_name", "colleague_email"],
   additionalProperties: false,
 } as const;
 
@@ -219,5 +232,5 @@ export function readReceived(m: { from: string; subject: string; body: string; i
   const auto = autoReplyOf(m.subject, body, m.now);
   if (auto) return { kind: "auto_reply", auto, body };
   const cls = classifyByRules(body);
-  return { kind: "reply", body, class: cls, askModel: cls === null && body.length >= MODEL_MIN_CHARS };
+  return { kind: "reply", body, class: cls, askModel: (cls === null || refersOn(body)) && body.length >= MODEL_MIN_CHARS };
 }

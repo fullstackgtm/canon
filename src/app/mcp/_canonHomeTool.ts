@@ -218,9 +218,11 @@ function said(item: HomeRow, day: string, zone: string): string {
   switch (item.kind) {
     case "enquiry": { const r = item.row; return r.review ? `Say who ${whoIs(r.person, r.company)} is, who filled in your website form: more than one record matches (on Home)` : `Answer ${whoIs(r.person, r.company)}, who filled in your website form`; }
     case "reply": {
-      const r = item.row, who = whoIs(r.person, r.company);
+      const r = item.row, who = whoIs(r.person, r.company), writer = r.wrote ? undefined : r.colleagues.find((c) => c.how === "wrote");
+      if (writer) return writer.barred ? `${short(writer.name)} answered your email to ${who} and may not be written to: decide what is next there` : `Write to ${short(writer.name)}, who answered your email to ${who}`;
+      const other = r.colleagues.find((c) => !c.barred), to = other ? `, and write to ${short(other.name)}, whom they ${other.how === "copied" ? "copied in" : "pointed to"}` : "";
       return r.class === "unsubscribe" ? `Say whether ${who} asked to be left alone, as Canon read their reply (on Home): nobody contacts them until then`
-        : r.class === "not_now" ? `Pick a day to get back to ${who}, who said not now${r.backOn ? ` (they named ${r.backOn})` : ""}` : `Answer ${who}, who replied`;
+        : r.class === "not_now" ? `Pick a day to get back to ${who}, who said not now${r.backOn ? ` (they named ${r.backOn})` : ""}${to}` : `Answer ${who}, who replied${to}`;
     }
     case "meeting": return `Meeting with ${whoIs(item.row.person, item.row.company)}, ${at(item.row.startAt, zone)}`;
     case "meeting_over": return `Say how the meeting with ${whoIs(item.row.person, item.row.company)} went (${at(item.row.startAt, zone)})`;

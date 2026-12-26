@@ -7,7 +7,7 @@ import { finishConnect } from "../../linkedinActions";
 import { unipileEnv } from "../providers/linkedin";
 import { mailEventOf, sentMailOf } from "../conversations/email";
 import { EMAIL_NOTIFY_PATH } from "../email/state";
-import { emailReplyOf, linkedinMessageOf, linkedinReplyOf } from "./inbound";
+import { emailReplyOf, linkedinMessageOf, linkedinReplyOf, receivedArgs } from "./inbound";
 import { NOTIFY_PATH, WEBHOOK_PATH_PREFIX, webhookTokenMatches } from "./state";
 import { accountStatusEvent, notifyEvent } from "./unipile";
 
@@ -98,12 +98,7 @@ export function registerLinkedinRoutes(http: HttpRouter) {
         await ctx.scheduler.runAfter(0, internal.conversationActions.ingestEmail, { unipileAccountId: mailEvent.accountId, emailId: mailEvent.emailId });
       }
       const mail = emailReplyOf(body);
-      if (mail) {
-        await ctx.scheduler.runAfter(0, internal.emailActions.receive, {
-          unipileAccountId: mail.accountId, from: mail.from, subject: mail.subject, body: mail.body, messageId: mail.messageId,
-          ...(mail.inReplyTo ? { inReplyTo: mail.inReplyTo } : {}), ...(mail.at ? { at: mail.at } : {}),
-        });
-      }
+      if (mail) await ctx.scheduler.runAfter(0, internal.emailActions.receive, receivedArgs(mail));
       const sent = sentMailOf(body);
       if (sent) await ctx.scheduler.runAfter(0, internal.emailActions.sent, sent);
       if (event) {

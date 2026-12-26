@@ -162,13 +162,12 @@ export const release = action({
   args: { contactId: v.string(), seen: v.number() },
   handler: async (ctx, { contactId, seen }): Promise<null> => {
     if (await agentClientOf(ctx)) throw new ConvexError("Only a person can say someone didn't ask to be left alone.");
-    const { orgId, actor } = await workingOn(ctx, contactId);
-    await ctx.runMutation(internal.suppressions.saveRelease, { orgId, actor, contactId, seen });
+    await ctx.runMutation(internal.suppressions.saveRelease, { ...await workingOn(ctx, contactId), contactId, seen });
     return null;
   },
 });
 export const saveRelease = internalMutation({
-  args: { orgId: v.id("organizations"), actor: v.id("users"), contactId: v.string(), seen: v.number() },
+  args: { ...personArgs, seen: v.number() },
   handler: async (ctx, a): Promise<void> => {
     const held = await heldRows(ctx, { ...a, channels: SUPPRESSION_CHANNELS });
     if (held.some((r) => r.updatedAt > a.seen)) throw new ConvexError("They have asked again since. Open their page to read what holds them back now.");

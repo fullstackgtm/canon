@@ -17,7 +17,7 @@ import type { Id } from "./_generated/dataModel";
 import type { Claimed } from "./calendarFeeds";
 import { FAR_DAYS } from "./calendarFeeds";
 import { keepEvents, matchEvents, suggestUnknown } from "./calendarEvents";
-import { nameFromEmail } from "./lib/addEntry";
+import { nameFromEmail } from "./lib/personName";
 import { domainOfEmail } from "./lib/calls/granola";
 import { isOurSide, teamOf } from "./lib/calls/suggestions";
 import { bounded } from "./lib/calendar/bounded";

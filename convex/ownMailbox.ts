@@ -10,12 +10,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { ingestRaw } from "./conversationActions";
 import { bindAccount, dropConnection, endSend, setStatus } from "./emailAccounts";
-import { receiveMail } from "./emailActions";
+import { receiveMail, sentMail } from "./emailActions";
 import { agentClientOf, requireUser, userBelongsToOrg } from "./lib";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { sentMailOf } from "./lib/conversations/email";
 import { isOwnMailbox, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
-import { emailReplyOf } from "./lib/linkedin/inbound";
+import { emailReplyOf, receivedArgs } from "./lib/linkedin/inbound";
 import { sealedV } from "./lib/sealed";
 
 const MINUTE_MS = 60_000;
@@ -156,20 +156,39 @@ export const settle = internalMutation({
   },
 });
 
+/** The latest a batch of a folder's mail was filed, by the mail server's clock: the folder is known up to then. */
+const knownUntil = (folder: { mails: Array<{ at: number }>; more: boolean }) => (folder.more ? Math.max(...folder.mails.map((m) => m.at)) : Infinity);
+
 /** Read an inbox's new mail and give each email to what reads Unipile's webhook deliveries. */
 export const check = internalAction({
   args: { accountId: v.string(), linkedAt: v.number() },
   handler: async (ctx, { accountId, linkedAt }): Promise<void> => {
     const read = await ctx.runAction(internal.ownMailboxActions.fresh, { accountId });
     if (!read.ok) return void await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, problem: read.problem, host: read.host });
-    const { inbox: { mails, more }, sent, tries } = read.value;
-    let place = read.value.inbox.place;
-    for (const [i, { uid, mail }] of mails.entries()) {
+    const { inbox, sent, tries } = read.value;
+    // Both folders are read as one timeline, only as far as both are known: the rest waits for the next read, which
+    // follows at once. So the email an answer answers has always been read before it, however much mail there is.
+    const until = Math.min(knownUntil(inbox), sent ? knownUntil(sent) : Infinity);
+    const known = <M extends { at: number }>(list: M[]) => { const beyond = list.findIndex((m) => m.at > until); return beyond < 0 ? list : list.slice(0, beyond); };
+    const mails = known(inbox.mails), sentMails = known(sent?.mails ?? []);
+    const more = inbox.more || Boolean(sent?.more);
+    let place = inbox.place;
+    const outgoing = sentMails.flatMap(({ at, mail }) => (mail ? [{ at, mail, out: sentMailOf({ event: "mail_sent", ...mail }) }] : []));
+    /** Log what was sent by `until`, before an answer to it is read: who an answer is about is known by the email it answers. */
+    const logSent = async (until: number) => {
+      while (outgoing.length && outgoing[0].at <= until) {
+        const { mail, out } = outgoing.shift()!;
+        if (mail.origin === "unipile") await ctx.runMutation(internal.ownMailbox.settle, { accountId, messageId: mail.message_id, body: mail.body_plain });
+        // One that fails can't hold up the rest.
+        if (out) await sentMail(ctx, out).catch((cause: unknown) => console.warn(`An email sent from a person's own mailbox couldn't be logged: ${cause instanceof Error ? cause.name : "unknown error"}`));
+      }
+    };
+    for (const [i, { uid, at, mail }] of mails.entries()) {
       const reply = mail && emailReplyOf({ event: "mail_received", ...mail });
+      if (reply) await logSent(at);
       if (reply && !(i === 0 && tries >= TRIES_MAX)) {
-        const { accountId: _, inReplyTo, at, ...rest } = reply;
         try {
-          await receiveMail(ctx, { unipileAccountId: accountId, ...rest, ...(inReplyTo ? { inReplyTo } : {}), ...(at ? { at } : {}) });
+          await receiveMail(ctx, { ...receivedArgs(reply), unipileAccountId: accountId });
         } catch (cause) {
           console.warn(`An email couldn't be logged from a person's own mailbox; it is tried again: ${cause instanceof Error ? cause.name : "unknown error"}`);
           return void await ctx.runMutation(internal.ownMailbox.checked, { accountId, linkedAt, place, stuck: true });
@@ -177,15 +196,10 @@ export const check = internalAction({
       }
       place = { ...place, lastUid: uid };
     }
-    // Each on its own, as the hosted app's webhook does it, so one that fails can't hold up the rest.
-    for (const { mail } of sent?.mails ?? []) {
-      if (mail?.origin === "unipile") await ctx.runMutation(internal.ownMailbox.settle, { accountId, messageId: mail.message_id, body: mail.body_plain });
-      const out = mail && sentMailOf({ event: "mail_sent", ...mail });
-      if (out) await ctx.scheduler.runAfter(0, internal.emailActions.sent, out);
-    }
-    await ingestRaw(ctx, accountId, [...mails, ...(sent?.mails ?? [])].flatMap((m) => m.mail ?? []));
+    await logSent(Infinity);
+    await ingestRaw(ctx, accountId, [...mails, ...sentMails].flatMap((m) => m.mail ?? []));
     await ctx.runMutation(internal.ownMailbox.checked, {
-      accountId, linkedAt, place, more: more || Boolean(sent?.more), ...(sent ? { sent: { ...sent.place, lastUid: sent.mails.at(-1)?.uid ?? sent.place.lastUid } } : {}),
+      accountId, linkedAt, place, more, ...(sent ? { sent: { ...sent.place, lastUid: sentMails.at(-1)?.uid ?? sent.place.lastUid } } : {}),
     });
   },
 });

@@ -10,12 +10,12 @@
 import { FREE_EMAIL_DOMAINS } from "../../../engine/src/freeEmailDomains.ts";
 import { domainOfEmail } from "../calls/granola.ts";
 import { isOurSide, type Team } from "../calls/suggestions.ts";
-import { autoReplyOf, stripQuoted } from "../email/replies.ts";
+import { autoReplyOf, isAutomated, stripQuoted } from "../email/replies.ts";
 import { bareMessageId, headerIds } from "../email/messageIds.ts";
-import { plainOf } from "../linkedin/inbound.ts";
+import { mailHeadersOf, mailPersonOf as personOf, plainOf, type MailPerson } from "../linkedin/inbound.ts";
 import { timeOf } from "../linkedin/unipile.ts";
 
-export type MailPerson = { email: string; name?: string };
+export type { MailPerson };
 
 export type IntakeMail = {
   /** Unipile's id, to read the email again. */
@@ -51,18 +51,9 @@ export const BULK_RECIPIENTS = 10;
 export const PARTICIPANTS_MAX = 20;
 
 const SKIPPED_ROLES = new Set(["drafts", "trash", "spam"]);
-const AUTOMATED_LOCAL = /^(no-?reply|do-?not-?reply|donotreply|notifications?|mailer-daemon|postmaster|newsletters?|bounces?)([+._-]|$)/i;
 
 const str = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 const rec = (x: unknown): Record<string, unknown> => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : {});
-
-function personOf(raw: unknown): MailPerson | null {
-  const r = rec(raw);
-  const email = str(r.identifier)?.toLowerCase();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
-  const name = str(r.display_name);
-  return name && name.toLowerCase() !== email ? { email, name: name.slice(0, 200) } : { email };
-}
 
 /** The addresses on a To or Cc, once each. */
 const emailsOf = (list: unknown) => [...new Set((Array.isArray(list) ? list : []).flatMap((p) => personOf(p)?.email ?? []))];
@@ -73,15 +64,6 @@ const providerIdsOf = (r: Record<string, unknown>) => [r.provider_id, r.tracking
 const isSetAside = (r: Record<string, unknown>) => SKIPPED_ROLES.has(str(r.role)?.toLowerCase() ?? "") ||
   (Array.isArray(r.folders) ? r.folders : []).some((f) => /DRAFT|TRASH|SPAM|DELETED|JUNK/i.test(String(f)));
 
-/** Whether headers or the sender's address say a machine or a mailing list sent it. */
-export function isAutomated(headers: ReadonlyMap<string, string>, from: string): boolean {
-  if (headers.has("list-unsubscribe") || headers.has("list-id")) return true;
-  if (/^(bulk|list|junk)$/i.test(headers.get("precedence") ?? "")) return true;
-  const auto = headers.get("auto-submitted");
-  if (auto && !/^no$/i.test(auto)) return true;
-  return AUTOMATED_LOCAL.test(from.slice(0, from.lastIndexOf("@")));
-}
-
 /** One Unipile email as intake reads it, seen from the inbox `inbox`; null for a draft, trash, spam or one without an id or sender. */
 export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   const r = rec(raw);
@@ -91,12 +73,7 @@ export function intakeMailOf(raw: unknown, inbox: string): IntakeMail | null {
   const role = str(r.role)?.toLowerCase() ?? "";
   const folders = Array.isArray(r.folders) ? r.folders.map((f) => String(f).toUpperCase()) : [];
   if (!emailId || !from || !at || isSetAside(r)) return null;
-  const headers = new Map<string, string>();
-  for (const h of Array.isArray(r.headers) ? r.headers : []) {
-    const name = str(rec(h).name)?.toLowerCase();
-    const value = str(rec(h).value);
-    if (name && value && !headers.has(name)) headers.set(name, value);
-  }
+  const headers = mailHeadersOf(r);
   const recipients = new Map<string, MailPerson>();
   for (const p of [...(Array.isArray(r.to_attendees) ? r.to_attendees : []), ...(Array.isArray(r.cc_attendees) ? r.cc_attendees : [])].map(personOf)) {
     if (p && !recipients.has(p.email)) recipients.set(p.email, p);

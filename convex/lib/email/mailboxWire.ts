@@ -160,7 +160,7 @@ async function lastUidOf(imap: ImapFlow, folder: { uidNext?: number; exists: num
   return last ? last.uid : 0;
 }
 
-export type NewMail = { place: InboxPlace; mails: Array<{ uid: number; mail: RawMail | null }>; more: boolean };
+export type NewMail = { place: InboxPlace; mails: Array<{ uid: number; at: number; mail: RawMail | null }>; more: boolean };
 
 /** The emails that match. A server that refuses to look is a failure, never an empty folder. */
 async function search(imap: ImapFlow, box: Mailbox, query: Parameters<ImapFlow["search"]>[0]): Promise<number[]> {

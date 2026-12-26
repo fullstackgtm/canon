@@ -8,14 +8,15 @@ import { invitationV } from "./lib/calendar/invitations";
 import { keepOffer, offerV, settleOffer } from "./lib/calendar/offerRows";
 import { integrationEnabled, mailboxEnabled } from "./lib/integrationsAvailable.ts";
 
-import { callerOutreachPurpose, holdPerson, suppressionFor } from "./lib/suppressions/store";
+import { callerOutreachPurpose, holdAddress, holdPerson, suppressionFor } from "./lib/suppressions/store";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentAttribution, getCurrentUser, requireUser, userBelongsToOrg } from "./lib";
-import { sentByCanon } from "./lib/email/canonSends";
+import { sentByCanon, writtenTo, type Written } from "./lib/email/canonSends";
+import { writerOf } from "./lib/email/colleagues";
 import { DAILY_SEND_CAP, SIGNATURE_MAX } from "./lib/email/compose";
 import { dealPart, giveBackFiles, readFiles, takeFiles, writableDeal } from "./lib/email/dealMail";
 import { isOwnMailbox } from "./lib/email/ownMailbox";
@@ -29,10 +30,10 @@ import { markOnboardingStep } from "./onboarding";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { intakeView } from "./lib/conversations/intakeJob";
 import { messageIdForms } from "./lib/email/messageIds";
-import { answerReplies, answersMember, tellReply, waitingReplies } from "./lib/buyerReplies";
+import { answerColleagues, answerReplies, answersMember, tellReply, waitingReplies } from "./lib/buyerReplies";
 import { forget, restored, stopped } from "./lib/connectionStops";
 import { awaitAnswer, notDelivered, threadOf, wroteElsewhere } from "./lib/unanswered";
-import { replyClassValidator } from "./lib/signals/observations";
+import { colleagueValidator, replyClassValidator } from "./lib/signals/observations";
 
 const ACCOUNTS_MAX = 50;
 const SWEEP_MAX = 500;
@@ -400,6 +401,7 @@ async function wentOut(ctx: MutationCtx, send: Doc<"emailSends">, args: { provid
   await ctx.db.patch(send._id, { state: "sent", error: undefined, onDeal: undefined, ...told(send), ...(args.providerId ? { providerId: args.providerId } : {}) });
   await markOnboardingStep(ctx, send.orgId, "send_email");
   await answerReplies(ctx, send);
+  await answerColleagues(ctx, { ...send, to: [send.to, ...send.cc ?? []] });
   const key = `email:${send._id}`;
   // An invitation is answered in the calendar, and a cancellation not at all.
   if (!send.invitation) await awaitAnswer(ctx, { orgId: send.orgId, userId: send.userId, contactId: send.contactId, key, at: send.at });
@@ -435,6 +437,18 @@ export const byUnipileId = internalQuery({
   },
 });
 
+/** The addresses of the mailboxes linked in a workspace: a member may link one that is not the address they sign in with. */
+export const addressesOf = internalQuery({
+  args: { orgId: v.id("organizations") },
+  handler: async (ctx, { orgId }): Promise<string[]> => (await ctx.db.query("emailAccounts").withIndex("by_orgId", (q) => q.eq("orgId", orgId)).take(500)).map((a) => a.address.toLowerCase()),
+});
+
+/** Whom in Canon the owner's email that this one answers went to (lib/email/canonSends.ts writtenTo). */
+export const answered = internalQuery({
+  args: { orgId: v.id("organizations"), userId: v.id("users"), messageIds: v.array(v.string()) },
+  handler: (ctx, { messageIds, ...owner }): Promise<Written | null> => writtenTo(ctx, owner, messageIds),
+});
+
 /** This inbox already had this email read, so nothing asks its owner's plan about it again. */
 export const alreadyReceived = internalQuery({
   args: { orgId: v.id("organizations"), userId: v.id("users"), contactId: v.string(), messageId: v.string() },
@@ -465,6 +479,10 @@ export const logReceived = internalMutation({
     backOn: v.optional(v.string()), returnOn: v.optional(v.string()), bounceStatus: v.optional(v.string()), hardBounce: v.optional(v.boolean()), bounced: v.optional(v.string()), inReplyTo: v.optional(v.string()),
     /** Their calendar says they accepted an invitation: nothing for the inbox's owner to answer. */
     accepted: v.optional(v.boolean()),
+    /** A colleague (`from`) answered the owner's email to this person. With `colleagues` naming them, the owner is told; without, they are in Canon and have this reply of their own. */
+    colleague: v.optional(v.literal(true)),
+    /** Whom the reply leads to (lib/email/colleagues.ts). */
+    colleagues: v.optional(v.array(colleagueValidator)),
   },
   handler: async (ctx, args) => {
     const logged = (key: string) => ctx.db.query("observations")
@@ -475,13 +493,15 @@ export const logReceived = internalMutation({
     const unread = !before || (before.body.type === "email" && before.body.event.kind === "received" && !before.body.event.class);
     // A stop holds at once, whoever read it: someone here then confirms it, or says they never asked (suppressions.release). Before the notice, which shows it.
     if (unread && (args.reply ?? "reply") === "reply" && args.class === "unsubscribe" && await answersMember(ctx, args)) await holdPerson(ctx, args);
-    if ((args.reply ?? "reply") === "reply" && !args.accepted) await tellReply(ctx, args);
+    const writer = writerOf(args);
+    if (writer?.class === "unsubscribe" && writer.address) await holdAddress(ctx, { orgId: args.orgId, address: writer.address, messageId: args.messageId });
+    if ((args.reply ?? "reply") === "reply" && !args.accepted && (!args.colleague || writer)) await tellReply(ctx, args);
     const did = args.reply === "auto_reply" ? { kind: "auto_reply" as const, ...(args.returnOn ? { returnOn: args.returnOn } : {}) }
       : args.reply === "bounce" ? (args.hardBounce && !(await wroteElsewhere(ctx, args.orgId, args.userId, args.contactId, args.bounced)) ? { kind: "bounce" as const } : null) : { kind: args.class === "unsubscribe" ? "unsubscribe" as const : "reply" as const };
     // Before the checks below: conversation intake may have logged this email first, and without its class.
     if (did) await tellBuyerEvents(ctx, args.orgId, args.contactId, [{ ...did, ref: args.messageId, at: args.at }]);
     if (known) return false;
-    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, ...detail } = args;
+    const { orgId, userId, contactId, from, to, subject, body: _b, messageId: _m, at, backOn: _back, accepted: _accepted, colleagues: _colleagues, ...detail } = args;
     const occurredAt = Math.min(at, Date.now());
     if (!(await logged(emailMessageKey(args.messageId)))) {
       if (args.hardBounce || args.bounceStatus?.startsWith("5")) await notDelivered(ctx, orgId, userId, contactId, args.bounced);
@@ -506,6 +526,8 @@ export const logSent = internalMutation({
     accountId: v.id("emailAccounts"), subject: v.string(), messageId: v.string(), inReplyTo: v.optional(v.string()), at: v.number(),
     to: v.array(v.string()), providerIds: v.array(v.string()),
     people: v.array(v.object({ contactId: v.string(), address: v.string(), addressed: v.boolean() })), awaits: v.boolean(),
+    /** Someone outside the team was on it who is not in Canon, or whom the owner can't see. */
+    others: v.optional(v.literal(true)),
   },
   handler: async (ctx, args): Promise<void> => {
     const account = await ctx.db.get(args.accountId);
@@ -513,13 +535,14 @@ export const logSent = internalMutation({
     const { orgId, userId } = account;
     const now = Date.now();
     const at = Math.min(args.at, now);
+    await answerColleagues(ctx, { orgId, userId, at, to: args.to });
     for (const { contactId, address, addressed } of args.people) {
       const lines = await Promise.all(messageIdForms(args.messageId).map((id) => ctx.db.query("observations")
         .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", orgId).eq("subject.contactId", contactId).eq("body.key", emailMessageKey(id))).first()));
       const key = lines.find((l) => l)?.body.key ?? emailMessageKey(args.messageId);
       if (!lines.some((l) => l)) {
         await appendObservations(ctx, orgId, { object: "contact", contactId }, { kind: "pipeline", ref: "email" }, [
-          { observedAt: now, occurredAt: at, body: { type: "email", key, event: { kind: "message", direction: "out", userId, from: account.address, to: address, subject: args.subject, ...(addressed ? { addressed } : {}) } } },
+          { observedAt: now, occurredAt: at, body: { type: "email", key, event: { kind: "message", direction: "out", userId, from: account.address, to: address, subject: args.subject, ...(addressed ? { addressed } : {}), ...(args.others ? { others: args.others } : {}) } } },
         ]);
       }
       if (!addressed) continue;

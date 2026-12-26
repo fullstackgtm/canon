@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { accessOf } from "../convex/lib/access.ts";
+import { answeredFor } from "../convex/lib/email/colleagues.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { ContactRow } from "../convex/lib/recordContract.ts";
 import { scopedRecordClient } from "../convex/lib/scopedRecordClient.ts";
@@ -8,7 +9,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const DAY = 86_400_000;
 const as = (real: Record<string, unknown>) => ({ ...real, requireUser: async (ctx: { user: unknown }) => ctx.user, getCurrentUser: async (ctx: { user: unknown }) => ctx.user });
-const M = loadConvex(["unanswered.ts", "lib/unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts", "buyerEvents.ts", "suppressions.ts", "buyerReplies.ts"], { "lib.ts": as });
+const M = loadConvex(["unanswered.ts", "lib/unanswered.ts", "emailAccounts.ts", "observations.ts", "failedEmails.ts", "buyerEvents.ts", "suppressions.ts", "buyerReplies.ts", "colleagues.ts"], { "lib.ts": as });
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 /** One member who emailed four days ago, a teammate, and what Home would bring up for each. */
@@ -314,7 +315,7 @@ async function people() {
   };
   const actor = (name = "ada") => ({ orgId, actor: `users:${name}` });
   const record = (contactId: string, channels: string[], file = onFile(contactId)) => S.saveRecord.handler(ctx("bob"), { ...actor("bob"), contactId, onFile: file, others: { emails: [`alt.${contactId}@home.example`], phones: [] }, channels });
-  const release = (contactId: string, seen = Date.now()) => S.saveRelease.handler(ctx(), { ...actor(), contactId, seen });
+  const release = (contactId: string, seen = Date.now()) => S.saveRelease.handler(ctx(), { ...actor(), onFile: {}, contactId, seen });
   const lift = (contactId: string, name = "ada") => S.saveLift.handler(ctx(name), { ...actor(name), contactId, onFile: onFile(contactId) });
   const waiting = async () => (plain(await M["buyerReplies.ts"].waitingInFull.handler(ctx(), {})) as Array<{ contactId: string; class: string | null; backOn: string | null }>);
   const ruled = async (contactId: string) => plain(await S.readFor.handler(ctx(), { orgId, contactId, onFile: onFile(contactId) }));
@@ -416,4 +417,76 @@ test("a not now keeps the day the buyer named, and a stop holds whichever copy o
   await w.receive("dana", "<both@buyer.example>");
   await w.receive("dana", "<both@buyer.example>", { class: "unsubscribe" });
   assert.deepEqual(await w.barred({ contactId: "dana" }), ALL);
+});
+
+test("a colleague's answer is tied to the member's own email, ends the silence, and says nothing else of the person emailed", async () => {
+  const w = await workspace(), A = M["emailAccounts.ts"];
+  const answered = async (messageIds: string[], from: string, userId = "users:ada") => {
+    const email = plain(await A.answered.handler(w.ctx(), { orgId: w.orgId, userId, messageIds })) as { contactIds: string[]; on: string[]; others: boolean } | null;
+    return email && (answeredFor(email.contactIds.map((id) => ({ id, addresses: [`${id}@${{ ann: "one", ben: "two" }[id] ?? "buyer"}.example`] })), email, (a) => a.endsWith("@acme.example"), from)?.id ?? null);
+  };
+  const jane = "jane@buyer.example";
+  await w.db.patch(await w.send("tom"), { messageId: "first@acme" });
+  await w.send("other");
+  // The forwarded email's own id is unknown; the first one's stands in References.
+  assert.deepEqual([await answered(["forward@buyer", "first@acme"], jane), await answered(["nobody-knows@buyer"], jane), await answered(["first@acme"], jane, "users:bob")], ["tom", null, null]);
+  // One sent from the mailbox itself to two companies is about the one the writer is at, whichever way its line lists them, else nobody.
+  const line = (contactId: string, key: string, from: string, to: string) => w.db.insert("observations", { orgId: w.orgId, subject: { object: "contact", contactId }, observedAt: 1, body: { type: "email", key: `email:msg:${key}`, event: { kind: "message", direction: "out", userId: "users:ada", from, to, subject: "Hi" } } });
+  for (const contactId of ["ann", "ben"]) await line(contactId, "both@acme", "ada@acme.example", "ann@one.example, ben@two.example");
+  assert.deepEqual([await answered(["both@acme"], "x@two.example"), await answered(["both@acme"], "x@three.example")], ["ben", null]);
+  // Only one of them is in Canon, and the answer is from the other's company.
+  await line("ann", "half@acme", "ada@acme.example", "ann@one.example, zed@two.example");
+  await w.db.patch(await w.send("cy"), { messageId: "copied@acme", cc: ["ben@two.example"] });
+  assert.deepEqual([await answered(["half@acme"], "x@two.example"), await answered(["copied@acme"], "x@two.example"), await answered(["copied@acme"], jane)], [null, null, "cy"]);
+  // Logged from Sent, where the address of someone not in Canon is not kept: another company's answer is about nobody.
+  const sent = (messageId: string, others?: true) => A.logSent.handler(w.ctx(), { accountId: w.db.rows("emailAccounts").find((a) => a.userId === "users:ada")!._id, messageId, subject: "Hi", at: Date.now(), to: [], providerIds: [],
+    people: [{ contactId: "ann", address: "ann@one.example", addressed: true }], awaits: false, ...(others ? { others } : {}) });
+  await sent("mixed@acme", true);
+  await sent("alone@acme");
+  assert.deepEqual([await answered(["mixed@acme"], "x@two.example"), await answered(["mixed@acme"], "x@one.example"), await answered(["alone@acme"], "x@two.example")], [null, "ann", "ann"]);
+  // A teammate's email that the member's inbox was copied on is not the member's.
+  await line("ann", "bobs@acme", "bob@acme.example", "ann@one.example");
+  assert.equal(await answered(["bobs@acme"], "x@one.example"), null);
+
+  assert.ok((await w.who()).includes("tom"));
+  const wrote = { how: "wrote", address: jane, name: "Jane Doe", class: "unsubscribe" };
+  await w.receive("tom", "jane-1", { from: jane, colleague: true, colleagues: [wrote] });
+  await w.receive("tom", "jane-1", { from: jane, colleague: true, colleagues: [wrote] });
+  assert.deepEqual(await w.who(), ["cy", "other"]);
+  const waiting = async () => plain(await M["buyerReplies.ts"].waitingInFull.handler(w.ctx(), {})) as Array<{ contactId: string; wrote: boolean; class: string | null; colleagues: Array<{ id: string; name: string }> }>;
+  const [row, ...more] = await waiting();
+  assert.deepEqual([more.length, row.contactId, row.wrote, row.class, row.colleagues.map((c) => c.name)], [0, "tom", false, null, ["Jane Doe"]]);
+  // The stop is Jane's alone.
+  assert.deepEqual(w.db.rows("suppressions").map((r) => [r.kind, r.value, r.contactId]), [["email", "jane@buyer.example", undefined]]);
+  // Whoever adds Jane, by whatever way, can say it was misread, and the same email read again holds nobody.
+  const onFile = { email: jane };
+  await M["suppressions.ts"].saveRelease.handler(w.ctx(), { orgId: w.orgId, actor: "users:ada", contactId: "jane", onFile, seen: Date.now() });
+  await w.receive("tom", "jane-1", { from: jane, colleague: true, colleagues: [wrote] });
+  assert.deepEqual(w.db.rows("suppressions").map((r) => r.state), ["lifted"]);
+});
+
+test("adding a colleague settles whoever led there, and a colleague's own answer waits as theirs", async () => {
+  const w = await workspace();
+  await w.send("tom");
+  // The only mutation it runs logs the reply on the colleague's own record.
+  const runMutation = (_ref: unknown, args: unknown) => M["emailAccounts.ts"].logReceived.handler(w.ctx(), args);
+  const settle = (args: Record<string, unknown>) => M["colleagues.ts"].settle.handler({ ...w.ctx(), runMutation }, { firstId: "tom", ...args });
+  const waiting = async () => (plain(await M["buyerReplies.ts"].waitingInFull.handler(w.ctx(), {})) as Array<{ contactId: string; wrote: boolean; class: string | null; colleagues: Array<{ id: string; name: string }> }>)
+    .map((r) => [r.contactId, r.wrote, r.class, r.colleagues.map((c) => c.name)]);
+  await w.receive("tom", "tom-1", { at: Date.now() - DAY - 1000 });
+  await w.receive("tom", "tom-2", { colleagues: [{ how: "copied", address: "alex@buyer.example", name: "Alex Kim" }, { how: "named", name: "Priya Shah" }] });
+  const id = w.db.rows("notifications").at(-1)!._id;
+  await settle({ id, address: "alex@buyer.example", contactId: "alex" });
+  assert.deepEqual(await waiting(), [["tom", true, null, ["Priya Shah"]]]);
+  await settle({ id, name: "Priya Shah", contactId: "priya" });
+  assert.deepEqual(await waiting(), []);
+  await w.receive("tom", "jane-1", { from: "jane@buyer.example", colleague: true, colleagues: [{ how: "wrote", address: "jane@buyer.example", name: "Jane Doe", class: "interested" }] });
+  await settle({ id: w.db.rows("notifications").at(-1)!._id, address: "jane@buyer.example", contactId: "jane" });
+  assert.deepEqual(await waiting(), [["jane", true, "interested", []]]);
+  // A stop asks about them from the moment they are held, so the answer to it is not taken for an old one.
+  await w.receive("tom", "lee-1", { from: "lee@buyer.example", colleague: true, colleagues: [{ how: "wrote", address: "lee@buyer.example", class: "unsubscribe" }] });
+  const lee = w.db.rows("notifications").at(-1)!;
+  await w.db.patch(lee._id, { at: Date.now() - 1000 });
+  await settle({ id: lee._id, address: "lee@buyer.example", contactId: "lee" });
+  await M["suppressions.ts"].saveRelease.handler(w.ctx(), { orgId: w.orgId, actor: "users:ada", contactId: "lee", onFile: {}, seen: (await w.db.get(lee._id))!.at });
 });
