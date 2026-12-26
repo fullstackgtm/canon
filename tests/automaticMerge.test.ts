@@ -30,6 +30,7 @@ test("every contact reference has an automatic merge check or an explicit exclus
     "companyPeopleRuns", // Automated fill output.
     "enquiries", // Read under its person's survivor (lib/enquiries.ts, enquiries.ts).
     "emailFiles", // The email they went on is checked (emailSends), and they open under its person's survivor (dealEmails.ts fileFor). One on no email is deleted after a day.
+    "contactLooks", // One look for ways to reach a person; what it found is on the person, and it can be looked again.
     "unansweredEmails", // Read under its person's survivor (lib/unanswered.ts sentEmail).
     "meetingOffers", // Read under its person's survivor (meetingOffers.ts).
     "oauthStates", // The page a sign-in returns to, for fifteen minutes.

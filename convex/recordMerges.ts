@@ -29,7 +29,7 @@ import { ensureDealStream } from "./lib/canon/dealLedger";
 import { isPersonFact, winningFact } from "./lib/canon/personHold";
 import { materialize, save, StreamTooLongError, WRITE_FOLD_CAP } from "./lib/objects/write";
 import { resolveObjectDef, STANDARD_OBJECTS, type OrgObjectExtension } from "./lib/objects/registry";
-import { fromStored } from "./lib/objects/validators";
+import { accountSnapshot, contactSnapshot, fromStored } from "./lib/objects/validators";
 import { moveEnrollment } from "./lib/sequences/lifecycle";
 import { fieldClaimStore } from "./lib/fieldClaimStore";
 import { linkedActivities } from "./lib/activities";
@@ -51,15 +51,6 @@ type PartyObject = "account" | "contact";
 /** People checked for visibility per losing company. */
 const PEOPLE_PER_COMPANY = 200;
 
-const accountSnapshot = v.object({
-  id: v.string(), domain: v.string(), name: v.string(), updatedAt: v.number(),
-  industry: v.optional(v.string()), employees: v.optional(v.number()), country: v.optional(v.string()),
-  linkedinUrl: v.optional(v.string()), status: v.optional(v.string()), ownerId: v.optional(v.string()),
-});
-const contactSnapshot = v.object({
-  id: v.string(), fullName: v.string(), updatedAt: v.number(),
-  email: v.optional(v.string()), title: v.optional(v.string()), linkedinUrl: v.optional(v.string()), emailStatus: v.optional(v.string()),
-});
 const party = v.object({ recordId: v.string(), streamId: v.optional(v.string()), snapshot: v.optional(v.union(accountSnapshot, contactSnapshot)) });
 
 function boundedFacts(facts: MergeStores["facts"]): MergeStores["facts"] {

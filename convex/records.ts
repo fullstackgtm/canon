@@ -872,14 +872,14 @@ const defined = (fields: Record<string, unknown>) => Object.fromEntries(Object.e
 
 /** The fields of a record-service account a ledger stream starts from. */
 export function recordSnapshotOf(row: AccountRow): RecordAccountSnapshot {
-  const { id, domain, name, updatedAt, industry, employees, country, linkedinUrl, status, ownerId } = row;
-  return { id, domain, name, updatedAt, ...defined({ industry, employees, country, linkedinUrl, status, ownerId }) };
+  const { id, domain, name, updatedAt, industry, employees, country, linkedinUrl, status, ownerId, phone } = row;
+  return { id, domain, name, updatedAt, ...defined({ industry, employees, country, linkedinUrl, status, ownerId, phone }) };
 }
 
 /** The fields of a record-service contact a ledger stream starts from. */
 export function contactSnapshotOf(row: ContactRow): RecordContactSnapshot {
-  const { id, fullName, updatedAt, email, title, linkedinUrl, emailStatus } = row;
-  return { id, fullName, updatedAt, ...defined({ email, title, linkedinUrl, emailStatus }) };
+  const { id, fullName, updatedAt, email, title, linkedinUrl, emailStatus, phone } = row;
+  return { id, fullName, updatedAt, ...defined({ email, title, linkedinUrl, emailStatus, phone }) };
 }
 
 /** A register row as a write about it reads it (objects.writeParty `row`): the stream it links, its owner, and the row a stream starts from when it has none. */

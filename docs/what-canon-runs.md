@@ -231,7 +231,17 @@ search. Convex then:
 - stops at about 10 companies. One search runs at most 32 web searches and
   opens at most 180 pages.
 
-The results, each with its page and sentence, wait in Convex for your review for
+**Looking for a way to reach someone** without an email address runs on the same
+plan, also only on a press, for up to 10 people at a time. Convex sends
+`chatgpt.com` web searches with the person's name, their company's name and its
+website: at most 3 searches a person. It opens at most 13 pages a person,
+the company's own and those the searches find, directly from your install, and
+sends none of their text anywhere. It saves an address, a LinkedIn profile or a
+number only when a page or a search result shows it for that person at that
+company. What was found and looked for is kept in Convex until the next look at
+them. Guessing an address from colleagues' addresses happens in Convex alone.
+
+The results of a search for companies and buyers, each with its page and sentence, wait in Convex for your review for
 up to 14 days. The companies and people you leave out are remembered for 90
 days, so the next search doesn't offer them again.
 

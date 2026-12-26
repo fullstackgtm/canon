@@ -32,8 +32,10 @@ const COMPANY_MS = 4 * 60_000;
 
 type WebTask = Extract<PopulateTask, { kind: "web" }>;
 class SignedOut extends Error {}
-class Stopped extends Error {}
+export class Stopped extends Error {}
 const signedOut = (error: unknown) => error instanceof SignedOut || /session expired or was revoked/.test(String(error));
+/** Why a look on the plan broke off, in the word its page explains. */
+export const planProblem = (cause: unknown) => (isUsageLimit(cause) ? "plan_limit" : signedOut(cause) ? "plan_signed_out" : /Timed out|aborted/i.test(String(cause)) ? "web_slow" : "web_search");
 
 export const run = internalAction({
   args: { jobId: v.id("backgroundJobs"), task: v.any(), fillAttempt: v.number(), taskId: v.string() },
@@ -51,7 +53,7 @@ export const run = internalAction({
       children = webRest(task);
       try {
         await withDeadline(task.leads ? COMPANY_MS : DISCOVERY_MS, async (signal) => {
-          const deps = await planDeps(ctx, a, job.fillStarter, signal, web);
+          const deps = planDeps(ctx, job.fillStarter, async () => await mayCall(ctx, { jobId: a.jobId, fillAttempt: a.fillAttempt }) === "ok", signal, web);
           if (task.leads) await lookInto(ctx, { ...a, orgId: job.orgId }, task, task.leads[0], deps, web, found);
           else {
             const leads = await findLeads(task.ask, { ...deps, partly: () => (error = "web_search") });
@@ -60,7 +62,7 @@ export const run = internalAction({
         });
       } catch (cause) {
         if (!(cause instanceof Stopped)) {
-          error = isUsageLimit(cause) ? "plan_limit" : signedOut(cause) ? "plan_signed_out" : /Timed out|aborted/i.test(String(cause)) ? "web_slow" : "web_search";
+          error = planProblem(cause);
           console.warn(`web prospects: ${error}: ${cause instanceof Error ? cause.message.slice(0, 200) : cause}`);
         }
       }
@@ -75,8 +77,8 @@ export const run = internalAction({
 
 type Attempt = { jobId: Id<"backgroundJobs">; fillAttempt: number };
 
-/** Searches, pages and model calls for one task: on the starter's plan, counted, and none after someone stops the search. */
-async function planDeps(ctx: ActionCtx, a: Attempt, starter: Id<"users"> | undefined, signal: AbortSignal, web: { searches: number; pages: number; unread: number }): Promise<WebDeps> {
+/** Searches, pages and model calls for one task: on the starter's plan, counted, and none once it may not go on (`mayGoOn`), as when someone stops the search. */
+export function planDeps(ctx: ActionCtx, starter: Id<"users"> | undefined, mayGoOn: () => Promise<boolean>, signal: AbortSignal, web: { searches: number; pages: number; unread: number }): WebDeps {
   const connect = async () => {
     const llm = await resolveLlm(ctx, starter);
     if (llm?.provider !== "chatgpt") throw new SignedOut();
@@ -93,7 +95,7 @@ async function planDeps(ctx: ActionCtx, a: Attempt, starter: Id<"users"> | undef
   const gate = callGate({ provider: "chatgpt" }, 1, { signal });
   const fetchImpl: typeof fetch = (input, init) => twinFetch(input, { ...init, signal });
   const onPlan = <T>(work: (options: LlmCallOptions, model: string) => Promise<T>) => gate(async () => {
-    if (await mayCall(ctx, { jobId: a.jobId, fillAttempt: a.fillAttempt }) !== "ok") throw new Stopped();
+    if (!await mayGoOn()) throw new Stopped();
     const mine = llm;
     const once = async (options: LlmCallOptions) => work({ ...options, fetchImpl }, options.model ?? DEFAULT_MODELS.chatgpt);
     try {
@@ -160,15 +162,17 @@ async function lookInto(ctx: ActionCtx, a: Attempt & { orgId: Id<"organizations"
   if (!named.length) return;
   const { people: leftOut } = await screen(domain, named);
   const erased = await Promise.all(named.map(({ fullName }) => ctx.runQuery(internal.companyPeople.suppressed, { domain: companyRootDomain(domain) ?? domain, name: fullName })));
-  const refused = await blocked(ctx, a.orgId, named.map(({ email }) => email ?? `canon-asks-about-the-domain@${domain}`));
+  const refused = await listed(ctx, a.orgId, named.map(({ email, linkedinUrl }) => ({ email: email ?? `canon-asks-about-the-domain@${domain}`, ...(linkedinUrl ? { linkedinUrl } : {}) })));
   const offered = named.filter((_, i) => !leftOut[i] && !erased[i] && !refused[i]);
   if (!offered.length) return;
   await stage(offered);
   found.people = offered.length;
 }
 
-const blocked = async (ctx: ActionCtx, orgId: Id<"organizations">, emails: string[]) =>
-  (await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId, purpose: "manual_action", identifiers: emails.map((email) => ({ email })) })).map((verdict) => verdict.email.blocked);
+const blocked = (ctx: ActionCtx, orgId: Id<"organizations">, emails: string[]) => listed(ctx, orgId, emails.map((email) => ({ email })));
+/** Which of these nobody here may write to, by address or by profile. */
+const listed = async (ctx: ActionCtx, orgId: Id<"organizations">, identifiers: Array<{ email: string; linkedinUrl?: string }>) =>
+  (await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId, purpose: "manual_action", identifiers })).map((verdict) => verdict.email.blocked || verdict.linkedin.blocked);
 
 /** Whether the CRM has this company: by its website, or by its name when the CRM's has no website to tell them apart. */
 async function inCrm(ctx: ActionCtx, orgId: string, { name, domain }: { name?: string; domain?: string }): Promise<boolean> {

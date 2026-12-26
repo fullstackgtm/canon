@@ -14,8 +14,10 @@ import { SENIORITY, classifyTitle } from "../../../modules/kernel/titles.ts";
 import { fitChecker } from "../stagedFit.ts";
 import { rootDomain } from "../tam/dedupe.ts";
 import { NOT_A_SITE } from "../tam/websiteFinder.ts";
+import { publicIdentifierOf } from "../linkedin/cadence.ts";
+import { slugWords } from "../personName.ts";
 import { SHARED_SITES } from "../workspaceDomain.ts";
-import { brandName, extractLinks, locateQuote, normalizeForQuote, pageFromHtml, squashForQuote, trimPages, type FetchedPage, type PageLink, type ToolCaller } from "./agentLoop.ts";
+import { brandName, extractLinks, htmlText, locateQuote, normalizeForQuote, pageFromHtml, squashForQuote, trimPages, type FetchedPage, type PageLink, type ToolCaller } from "./agentLoop.ts";
 import { countriesNamed, readCompanyBasics, type Basic, type BasicFact } from "./companyBasics.ts";
 import { unreadable, type SearchHit } from "./webSearch.ts";
 
@@ -33,9 +35,29 @@ const NEAR_MAX = 2;
 // So one press runs at most 4 + 2 × 14 = 32 searches and opens 12 + 14 × (3 websites + 3 for its facts + 3 for its
 // people + 3 found for them) = 180 pages. docs/what-canon-runs.md states both.
 
-/** A page with its links to other sites: a directory's link to a company is where its website is found. */
-export type WebPage = FetchedPage & { offSite?: PageLink[] };
-export const webPageFromHtml = (html: string, url: string): WebPage => ({ ...pageFromHtml(html, url), offSite: extractLinks(html, url, true) });
+/**
+ * A page with its links to other sites: a directory's link to a company is where its website is found. `contacts`: its
+ * text with the addresses and numbers its links hold written out ("Email me", "Call us"), where it has any.
+ */
+export type WebPage = FetchedPage & { offSite?: PageLink[]; contacts?: string };
+export function webPageFromHtml(html: string, url: string): WebPage {
+  const contacts = contactsOf(html);
+  return { ...pageFromHtml(html, url), offSite: extractLinks(html, url, true), ...(contacts ? { contacts } : {}) };
+}
+function contactsOf(html: string): string | null {
+  let any = false;
+  const written = html.replace(/<a\b[^>]*?href\s*=\s*(?:"\s*(mailto|tel):([^">]+)"|'\s*(mailto|tel):([^'>]+)'|(mailto|tel):([^"'>\s]+))[^>]*>([\s\S]*?)<\/a>/gi, (link: string, a?: string, inDouble?: string, b?: string, inSingle?: string, c?: string, bare?: string, shown = "", at = 0) => {
+    const kind = (a ?? b ?? c)!, raw = (inDouble ?? inSingle ?? bare)!.split("?")[0]!;
+    let value: string;
+    try { value = decodeURIComponent(raw).replace(/[<>&]/g, "").trim(); } catch { return link; }
+    any = true;
+    // A fax is linked like a phone, and says so only in the words before it or in the link.
+    if (kind.toLowerCase() === "tel" && /fax/i.test(`${html.slice(Math.max(0, at - 80), at).replace(/<[^>]*>/g, " ").slice(-24)} ${shown}`)) return ` Fax ${value} `;
+    // Shown as it is dialled or written to: the link's own number may add the country the page leaves out.
+    return kind.toLowerCase() === "mailto" ? ` ${shown.includes("@") ? "" : shown} ${value} ` : ` ${shown.replace(/[+(]?\d[\d\s()./-]*/g, " ")} Tel. ${value} `;
+  });
+  return any ? htmlText(written) : null;
+}
 export type WebAsk = { market: Market; persona: Persona; exclude?: IcpExclude };
 export type Source = { kind: string; url: string; quote: string };
 /** A company still to look into: `found` is the page and sentence that name it. Without one a person named the company themselves. */
@@ -49,12 +71,12 @@ export type WebDeps = {
   partly?: () => void;
 };
 
-const escaped = (words: string) => words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const holds = (text: string, words: string) => {
+export const escaped = (words: string) => words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export const holds = (text: string, words: string) => {
   const wanted = normalizeForQuote(words);
   return wanted.length > 1 && new RegExp(`(?<![\\p{L}\\p{N}])${escaped(wanted)}(?![\\p{L}\\p{N}])`, "u").test(normalizeForQuote(text));
 };
-const squeezed = (words: string) => words.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+export const squeezed = (words: string) => words.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const MORE_OF_A_NAME = /^(?:group|holding|hq|global|international|online|web|official|company|co|inc|corp|gmbh|ag|ltd|llc|uk|us|usa|eu)$/;
 /** How a domain reads like the name: "whole" as acme-foods.de for Acme Foods GmbH, "start" as acme.io for it, "longer" as acmehorizons.com for Acme. */
 function domainReadsLike(domain: string, name: string): "whole" | "start" | "longer" | null {
@@ -132,12 +154,12 @@ export function ownWebsite(page: FetchedPage | null, name: string, linked = fals
   return (like || linked) && holds(opening, brand) ? domain : null;
 }
 
-export type FoundPerson = { fullName: string; title: string; email?: string; discoverySources: Source[] };
+export type FoundPerson = { fullName: string; title: string; email?: string; linkedinUrl?: string; discoverySources: Source[] };
 
-const NO_LONGER = /\b(?:former(?:ly)?|ex|previous(?:ly)?|retired|late|until (?:19|20)\d\d)\b/i;
+export const NO_LONGER = /\b(?:former(?:ly)?|ex|previous(?:ly)?|retired|late|until (?:19|20)\d\d)\b/i;
 
 /** All that may stand between a person's name and their title: words that join the two, and other words of a title. */
-const JOINS = /^(?:[\s,:;()|/&"'-]|(?:is|as|our|the|its|their|a|an|and|currently|now|new|serves|serving|company|ist|unser|unsere|co|founder|founding|owner|president|chief|executive|operating|financial|technology|officer|vice|senior|managing|general|director|manager|head|partner|chair|chairman|chairwoman|board|member|global|group|regional|of|operations|sales|marketing|finance|product|engineering|logistics|ceo|coo|cfo|cto|cmo|cro|vp|svp|evp)(?![\p{L}\p{N}]))*$/iu;
+export const JOINS = /^(?:[\s,:;()|/&"'-]|(?:is|as|our|the|its|their|a|an|and|currently|now|new|serves|serving|company|ist|unser|unsere|co|founder|founding|owner|president|chief|executive|operating|financial|technology|officer|vice|senior|managing|general|director|manager|head|partner|chair|chairman|chairwoman|board|member|global|group|regional|of|operations|sales|marketing|finance|product|engineering|logistics|ceo|coo|cfo|cto|cmo|cro|vp|svp|evp)(?![\p{L}\p{N}]))*$/iu;
 const TITLE_BEFORE = /(?:officer|president|director|manager|head|founder|owner|partner|chairman|chairwoman|ceo|coo|cfo|cto|cmo|cro|vp|svp|evp)[\s,:-]*$/i;
 const NAME_AFTER = /^\s+\p{Lu}[\p{L}'-]+\s+\p{Lu}[\p{L}'-]+/u, NAME_BEFORE = /\p{Lu}[\p{L}'-]+\s+\p{Lu}[\p{L}'-]+\s*[,:|-]\s*$/u;
 
@@ -218,15 +240,60 @@ export function personFrom(raw: Record<string, unknown>, pages: readonly WebPage
 }
 
 /** An address a page read shows at the company's domain that is written like this person's name. Never one worked out. */
-export function emailOf(fullName: string, pages: readonly FetchedPage[], domain: string): { url: string; quote: string } | null {
+export function emailOf(fullName: string, pages: readonly WebPage[], domain: string): { url: string; quote: string } | null {
   const parts = fullName.split(" ").map(squeezed).filter(Boolean);
   const first = parts[0], last = parts[parts.length - 1];
-  const theirs = new Set([`${first}${last}`, `${last}${first}`, `${first[0]}${last}`, `${first}${last[0]}`, `${last}${first[0]}`]);
-  for (const page of pages) for (const [address] of page.text.matchAll(/[\p{L}\p{N}._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/giu)) {
+  if (!first || !last || parts.length < 2) return null;
+  const whole = new Set([`${first}${last}`, `${last}${first}`]), short = new Set([`${first[0]}${last}`, `${first}${last[0]}`, `${last}${first[0]}`]);
+  for (const page of pages) for (const { 0: address, index } of textOf(page).matchAll(ADDRESS)) {
     const [local, host] = address.toLowerCase().split("@");
-    if (rootDomain(host) === domain && theirs.has(squeezed(local))) return { url: page.url, quote: address.toLowerCase() };
+    if (rootDomain(host) !== domain) continue;
+    // "jsmith@" may be anyone's: it is theirs only right after their name, with no other address between, where no page names anyone else it fits.
+    const beside = () => { const near = textOf(page).slice(Math.max(0, index - 160), index); return holds(near.slice(near.lastIndexOf("@") + 1), fullName); };
+    if (whole.has(squeezed(local)) || short.has(squeezed(local)) && beside() && !shared(first, last, pages)) return { url: page.url, quote: address.toLowerCase() };
   }
   return null;
+}
+export const ADDRESS = /[\p{L}\p{N}._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/giu;
+/** A page's text with what its links hold. */
+export const textOf = (page: WebPage) => page.contacts ?? page.text;
+/** Whether the pages name someone else whom the short form of this person's address would fit too. */
+function shared(first: string, last: string, pages: readonly WebPage[]): boolean {
+  return pages.some((page) => wordPairs(textOf(page)).some(([a, b]) => {
+    const [other, family] = [squeezed(a), squeezed(b)];
+    return other !== first && other[0] === first[0] && family === last || other === first && family !== last && family[0] === last[0];
+  }));
+}
+/** Every two capitalised words that stand side by side: names, among other things. */
+export function wordPairs(text: string): Array<[string, string]> {
+  return [...text.matchAll(/(?<![\p{L}\p{N}@.])(\p{Lu}[\p{L}'’-]+)(?=\s+(\p{Lu}[\p{L}'’-]+))/gu)].map((m) => [m[1]!, m[2]!]);
+}
+
+/** The company as a search result's title names it: "Jane Doe - CEO at Acme | LinkedIn". */
+const titleParts = (title: string) => title.split(/\s+[-–—|·•]\s+|\s*[|,]\s*|\s+(?:at|@|bei|chez)\s+/i).map((part) => part.trim()).filter(Boolean);
+
+/**
+ * This person's own LinkedIn profile, where something shows it is theirs: a link on the company's own site to a profile
+ * with their name in its address, or a search result for one whose title gives their name and this company. Two that fit
+ * are two people, and then it is neither's.
+ */
+export function profileOf(fullName: string, brand: string, own: readonly WebPage[], hits: readonly SearchHit[]): { url: string; source: string; quote: string } | null {
+  const names = fullName.split(" ").map(squeezed).filter(Boolean), [first, last] = [names[0], names[names.length - 1]];
+  if (names.length < 2) return null;
+  const found = new Map<string, { url: string; source: string; quote: string }>();
+  const add = (href: string, source: string, quote: string) => {
+    const slug = publicIdentifierOf(href);
+    if (slug && !found.has(slug.toLowerCase())) found.set(slug.toLowerCase(), { url: `https://www.linkedin.com/in/${encodeURIComponent(slug)}`, source, quote });
+  };
+  for (const page of own) for (const link of page.offSite ?? []) {
+    const slug = publicIdentifierOf(link.href), words = slug ? slugWords(slug).map(squeezed) : [];
+    if (words.includes(first!) && words.includes(last!) || words[0] === `${first}${last}`) add(link.href, page.url, link.text);
+  }
+  if (!found.size) for (const { url, title } of hits) {
+    const [name, ...rest] = titleParts(title);
+    if (name && squeezed(name) === squeezed(fullName) && !NO_LONGER.test(title) && rest.some((part) => squeezed(brandName(part)) === squeezed(brandName(brand)))) add(url, url, title);
+  }
+  return found.size === 1 ? [...found.values()][0]! : null;
 }
 
 /** The companies a person named, as leads: a name they left out is guessed from the website, and shown as a guess. */
@@ -327,7 +394,7 @@ export function outsideMarket(facts: readonly BasicFact[], { market, persona, ex
     || (country !== null && icpGeosToCountries(exclude?.countries ?? []).includes(country));
 }
 
-const PEOPLE_LINKS = /team|leadership|management|people|staff|founder|about|who-we-are|impressum|imprint|contact/i;
+export const PEOPLE_LINKS = /team|leadership|management|people|staff|founder|about|who-we-are|impressum|imprint|contact/i;
 
 /** The buyers at a company: from its own pages, and only when those name none, from one search. Failing both, who runs it. */
 export async function findPeople(company: { name: string; domain: string }, ask: WebAsk, deps: WebDeps): Promise<FoundPerson[]> {
@@ -336,6 +403,11 @@ export async function findPeople(company: { name: string; domain: string }, ask:
   const barred = (title: string) => exclude?.titles.some((word) => word.trim() && title.toLowerCase().includes(word.trim().toLowerCase()));
   const senior = [...(persona.levels.length ? persona.levels : ["cxo", "vp", "head", "director"]), "founder", "owner"];
   const near: FoundPerson[] = [];
+  /** With the profile the company's own pages or the search already showed, so nobody has to look for it later. */
+  const withProfile = (person: FoundPerson, own: readonly WebPage[], hits: readonly SearchHit[]): FoundPerson => {
+    const profile = profileOf(person.fullName, company.name, own, hits);
+    return profile ? { ...person, linkedinUrl: profile.url, discoverySources: [...person.discoverySources, { kind: "linkedin", url: profile.source, quote: profile.quote || profile.url }] } : person;
+  };
   const read = async (pages: readonly WebPage[]): Promise<FoundPerson[]> => {
     if (!pages.length) return [];
     deps.signal.throwIfAborted();
@@ -361,12 +433,12 @@ export async function findPeople(company: { name: string; domain: string }, ask:
     .sort((a, b) => rankLink(a) - rankLink(b)).map((l) => l.href))].slice(0, PEOPLE_PAGES);
   const own = [home, ...await Promise.all(links.map((href) => deps.fetchPage(href).catch(() => null)))].filter((page): page is WebPage => Boolean(page?.text));
   const there = await read(own);
-  if (there.length) return there;
+  if (there.length) return there.map((person) => withProfile(person, own, []));
   deps.signal.throwIfAborted();
   const hits = await deps.search(`"${brandName(company.name)}" ${company.domain} ${rolesWords(persona)}`);
   const urls = [...new Set(hits.map((hit) => hit.url))].filter((url) => !unreadable(url) && !own.some((page) => page.url === url)).slice(0, PAGES_PER_SEARCH);
   const elsewhere = await read((await Promise.all(urls.map((url) => deps.fetchPage(url).catch(() => null)))).filter((page): page is WebPage => Boolean(page?.text)));
-  return elsewhere.length ? elsewhere : near.slice(0, NEAR_MAX);
+  return (elsewhere.length ? elsewhere : near.slice(0, NEAR_MAX)).map((person) => withProfile(person, own, hits));
 }
 /** A page named for its people before one that may name them. */
-const rankLink = (link: PageLink) => (/team|leadership|management|people|founder/i.test(`${link.href} ${link.text}`) ? 0 : /about|who-we-are/i.test(`${link.href} ${link.text}`) ? 1 : 2);
+export const rankLink = (link: PageLink) => (/team|leadership|management|people|founder/i.test(`${link.href} ${link.text}`) ? 0 : /about|who-we-are/i.test(`${link.href} ${link.text}`) ? 1 : 2);

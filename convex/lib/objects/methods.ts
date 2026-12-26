@@ -12,7 +12,7 @@ import { REFRESH_FIELDS } from "../offerings.ts";
 import { ACTIVITY_OBJECTS } from "../activities.ts";
 import { DEAL_ROLES } from "./registry.ts";
 import { BUCKET_MAX, GROUP_IDS_MAX } from "./duplicates.ts";
-import { DEPARTMENTS, LEVELS, MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../addRecords.ts";
+import { DEPARTMENTS, LEVELS, LOOK_MAX, MAX_CHOSEN_ACCOUNTS, MAX_PLAN_COMPANIES } from "../addRecords.ts";
 import { LINE_EDIT_FIELDS, MAX_DEAL_LINES } from "./lineItems.ts";
 import { isCustomObjectName } from "../../../modules/kernel/reportLanguage.ts";
 import { jsonSchema, type FieldSpec, type ObjectValidator, type ValidatorJSON } from "../../../modules/kernel/schema.ts";
@@ -275,6 +275,19 @@ const findBuyers: MethodDecl = {
   } },
 };
 
+/** Reaching a person with no address (reach.ts). */
+const reach: MethodDecl = {
+  ...readOne, since: "2026-12-26",
+  label: "Read how to reach a person",
+  description: "How to reach someone, above all without an email address: next is what comes first (email, linkedin, phone, text, lookup: use findEmail, office: call their company and ask for them, look: use findWays; null: no way, or alone: they are to be left alone), with the profile and numbers you may use. personMayCall means only your person may call. guess is an address worked out from how others at the company write theirs, with why: nobody checked it, so tell your person it is a guess and never save it or write to it yourself; they take it on this person's page. last is the latest findWays: what was found with the page that shows it, and what was looked for and missed.",
+};
+const findWays: MethodDecl = {
+  ...writeOne, since: "2026-12-26", target: "records", ids: { min: 1, max: LOOK_MAX }, risk: "write", access: { may: "edit", row: "visible" },
+  label: "Find ways to reach people",
+  description: `Look on the web for a work address, a LinkedIn profile and a phone number of the 1 to ${LOOK_MAX} people named in ids, and their company's main number. Only what a page or a search result shows for that person at that company is saved, with its source. For workspaces with no email lookup; the others use findEmail. Ask your person first: it runs on their ChatGPT plan, at most three searches a person. Answers value: started, skipped with why, and problem when nothing could start. Then read each with reach, whose last says how it went; a person takes up to three minutes, one after another.`,
+  cost: "Free: spends no credits. Runs on the caller's connected ChatGPT plan.",
+};
+
 const regenerateState = {
   ...job, access: { may: "edit", row: "owner", unrestricted: "rules" }, capability: "deals.write",
   label: "Regenerate deal state",
@@ -313,6 +326,7 @@ export const CORE_METHODS = {
     logActivity, related, duplicates: { ...duplicates, description: duplicates.description + " Admins also see automaticMerges." }, previewMerge, dismissDuplicates, linkAccount, unlinkAccount, makePrimaryAccount, merge: mergeInto("contact", people), undoMerge, activities,
     findEmail: contactFind("email", "work email", ["email", "emailStatus"], "Billed only on a hit, within the workspace's daily and monthly lookup limits. For lookups a person starts, workspaces with a connected Deepline account use Deepline first. A person who already has an email answers it without a lookup, unless an email to it failed: then it is looked up again and a hit replaces it."),
     findPhone: contactFind("phone", "phone number", ["phone"], "Billed only on a hit, within the workspace's daily and monthly phone lookup limits. A person who already has a phone answers it without a lookup."),
+    reach, findWays,
   },
   deal: { setRole, removeRole, logActivity, regenerateState, roles, replaceLineItems, applyLineItemsAmount, activities, duplicates: dealDuplicates, dismissDuplicates: dismissDealTwins, merge: mergeCrmDeal, undoMerge: { ...undoMerge, since: "2026-12-25", access: mergeCrmDeal.access } },
   offering: { fillFromResearch, refreshFromWebsite },

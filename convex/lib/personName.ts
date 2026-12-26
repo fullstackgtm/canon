@@ -11,7 +11,10 @@ export const slugWords = (slug: string) => slug.split(/[._\-+]+/).filter(Boolean
 /** A part with a digit in it ("jane.doe2", "jane-doe-8a1b") is no part of the name. */
 export const personName = (slug: string) => slugWords(slug).filter((w) => !/\d/.test(w)).map(titled).join(" ");
 
+/** Whether an address is a team's, by what stands before its @. */
+export const isSharedMailbox = (local: string) => SHARED_MAILBOX.has(local.trim().toLowerCase());
+
 export function nameFromEmail(email: string): string | undefined {
   const box = email.slice(0, email.indexOf("@")).toLowerCase();
-  return SHARED_MAILBOX.has(box) ? undefined : personName(box) || undefined;
+  return isSharedMailbox(box) ? undefined : personName(box) || undefined;
 }

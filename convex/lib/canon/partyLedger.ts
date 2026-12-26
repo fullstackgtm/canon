@@ -169,12 +169,12 @@ export function recordContactValues(row: { fullName: string; title?: string; ema
   };
 }
 
-/** The fields of a record-service row a stream starts from. */
+/** The fields of a record-service row a stream starts from, and its phone, which an edit's `expect` is held against. */
 export type RecordAccountSnapshot = {
   id: string; domain: string; name: string; updatedAt: number;
-  industry?: string; employees?: number; country?: string; linkedinUrl?: string; status?: string; ownerId?: string;
+  industry?: string; employees?: number; country?: string; linkedinUrl?: string; status?: string; ownerId?: string; phone?: string;
 };
-export type RecordContactSnapshot = { id: string; fullName: string; updatedAt: number; email?: string; title?: string; linkedinUrl?: string; emailStatus?: string };
+export type RecordContactSnapshot = { id: string; fullName: string; updatedAt: number; email?: string; title?: string; linkedinUrl?: string; emailStatus?: string; phone?: string };
 
 /** A record-service row as the snapshot a stream starts from when it is promoted. */
 export function recordSeed(object: PartyObject, row: RecordAccountSnapshot | RecordContactSnapshot): PartySeed {
@@ -193,8 +193,8 @@ export type RegisterRead = { stream?: string; ownerId?: string; snapshot?: Recor
 
 /** The fields of an account or contact a person edits that are registry fields; others stay the record service's own. */
 const EDIT_FIELDS: Readonly<Record<PartyObject, readonly string[]>> = {
-  account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "renewalDate", "ownerId"],
-  // The owner, lifecycle stage, lead status and last contact are the ledger's alone: the record service takes them from the projector's write-back.
+  // A company's phone, and a person's owner, lifecycle stage, lead status and last contact, are the ledger's alone: the record service takes them from the projector's write-back.
+  account: ["name", "industry", "employees", "country", "linkedinUrl", "phone", "status", "customerStatus", "renewalDate", "ownerId"],
   contact: ["fullName", "title", "email", "additionalEmails", "emailStatus", "linkedinUrl", "phone", "additionalPhones", "ownerId", "lifecycleStage", "leadStatus", "lastContactedOn"],
 };
 

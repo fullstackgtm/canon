@@ -379,6 +379,7 @@ export const ARCHIVE_TABLES = {
   lostDealAnswers: data("by_orgId_and_dealId"),
   dealReviews: local("which deals a member said are still fine, for a week at most"),
   unansweredEmails: local("whom a member may write to again; the emails themselves move as observations"),
+  contactLooks: local("what one look for ways to reach a person read; what it found is on the person"),
   sequenceRecipientChecks: local(),
   sequenceLaunches: data("by_orgId_and_moduleId_and_moduleSequenceKey"),
   sequenceEnrollments: data("by_orgId_and_moduleId_and_moduleEnrollmentKey"),

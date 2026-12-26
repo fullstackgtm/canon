@@ -22,6 +22,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 });
 const stubs: Record<string, unknown> = {
+  "@/components/crm/reach-person": { useLookForMany: () => ({ button: () => null, panel: null }) },
     "@/components/crm/employment-check": { JobChanges: empty },
     ...SAFE_STUBS,
   "@/components/integration-gate": { CapabilityGate: ({ children }: { children: ReactNode }) => children },

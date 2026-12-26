@@ -48,6 +48,8 @@ export const METHOD_COVERS: Record<MethodKey, FunctionReference<"action" | "muta
   "deal.regenerateState": api.dealStateActions.regenerate,
   "contact.findEmail": api.records.findEmail,
   "contact.findPhone": api.records.findPhone,
+  "contact.reach": api.reach.forPerson,
+  "contact.findWays": api.reach.look,
   "contact.linkAccount": api.associations.link,
   "contact.unlinkAccount": api.associations.unlink,
   "contact.makePrimaryAccount": api.associations.makePrimary,

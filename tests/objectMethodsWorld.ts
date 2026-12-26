@@ -91,7 +91,7 @@ function withListBatch<C extends SingleLists>(client: C) {
   return { ...client, listBatch: (ws: string, queries: ListBatchQuery[]) => Promise.all(queries.map((q) => q.kind === "register" ? client.listRegister(ws, q.object, q.body) : client.listObjects(ws, q.object, q.body))) };
 }
 
-const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "addRecords.ts", "suppressions.ts", "populateActions.ts"], {
+const M = loadConvex(["objects.ts", "automations.ts", "records.ts", "dealCommittee.ts", "activityTargets.ts", "companyPeople.ts", "dealState.ts", "dealStateActions.ts", "marketActions.ts", "offerings.ts", "dealPlays.ts", "canon.ts", "dealLineItems.ts", "associations.ts", "duplicates.ts", "nightlyMerges.ts", "recordMerges.ts", "dealTwins.ts", "moduleActivities.ts", "addRecords.ts", "suppressions.ts", "populateActions.ts", "reach.ts", "failedEmails.ts", "chatgptAuth.ts"], {
   "lib.ts": (real) => ({ ...real, getCurrentUser: async () => signedIn.user, requireUser: async () => signedIn.user, currentMemberInOrg: async (_ctx: unknown, orgId: string) => signedIn.user?.orgId === orgId ? signedIn.user : null, agentClientOf: async () => signedIn.agent }),
   "records.ts": (real) => ({
     ...real,

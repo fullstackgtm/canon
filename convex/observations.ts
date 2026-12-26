@@ -192,6 +192,8 @@ export const eraseContact = internalMutation({
     // One row per member who wrote to them.
     const unanswered = await ctx.db.query("unansweredEmails").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
     for (const row of unanswered) await ctx.db.delete(row._id);
+    const looks = await ctx.db.query("contactLooks").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
+    for (const row of looks) await ctx.db.delete(row._id);
     const offers = await ctx.db.query("meetingOffers").withIndex("by_orgId_and_contactId_and_userId", (q) => q.eq("orgId", args.orgId).eq("contactId", args.contactId)).take(ERASE_BATCH);
     for (const row of offers) await ctx.db.delete(row._id);
     // What they wrote in a website form, and that they did.

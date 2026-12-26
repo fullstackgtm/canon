@@ -11,7 +11,7 @@ import type { LostBuyers } from "../../../../convex/lostBuyers";
 import type { Renewals } from "../../../../convex/renewals";
 import { homeOrder, personIn } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
-import { WRITE_HASH } from "@/components/crm/write-to";
+import { nextWayLabel, WRITE_HASH } from "@/components/crm/write-to";
 import { useReplies } from "@/components/crm/buyer-replies";
 import { BuyersAtAccounts } from "@/components/crm/buyers-at-accounts";
 import { useKeptCall } from "@/components/crm/call-form";
@@ -258,7 +258,11 @@ function Nothing({ list, customers, setup, pages, companies }: { list: Calls | n
   const search = useBuyerSearch();
   const icp = useOptionalQuery(api.addRecords.context)?.icps.find((i) => i.active);
   const buyers = list?.startFrom === "companies" && (search.mayRun || (!search.on && search.mayAdd));
-  const step = list?.writeTo ? {
+  const ask = list?.writeTo && (list.writeTo.by === "office" || list.writeTo.by === "lookup" || list.writeTo.by === "look") ? { ...list.writeTo, by: list.writeTo.by } : null;
+  const step = ask ? {
+    words: `Start with ${ask.name}, whom nobody here has been in touch with yet. There is no address for them${ask.by === "office" ? `, but you can call ${ask.company ?? "their company"} and ask for them` : ". Canon can look for one"}.`,
+    href: recordHref("contact", ask.id) + WRITE_HASH[ask.by], label: nextWayLabel(ask.by, ask.name, ask.company),
+  } : list?.writeTo ? {
     words: `Start with ${list.writeTo.name}, whom nobody here has written to yet${list.writeTo.by === "linkedin" ? ". Their LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : list.writeTo.by === "text" ? ". Their number is on record: text them from your own phone, and Canon follows up with you" : ""}.`,
     href: recordHref("contact", list.writeTo.id) + WRITE_HASH[list.writeTo.by], label: `${list.writeTo.by === "text" ? "Text" : "Write to"} ${list.writeTo.name}${list.writeTo.by === "linkedin" ? " on LinkedIn" : ""}`,
   } : customers ? {

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useEffectEvent, useState, type MouseEvent } from "react";
 import { Mail, MessageSquare } from "lucide-react";
+import type { NextWay } from "../../../convex/reach";
 import { recordHref } from "@/components/records/record-target";
 
 /** Where Answer, and Email on Home, land on the person's page: the message box, open, on the reply if one waits (compose-email.tsx). */
@@ -11,8 +12,13 @@ export const ANSWER_HASH = "#answer";
 export const LINKEDIN_HASH = "#linkedin";
 /** Where a list sends someone to write a text or a WhatsApp message: that box, open. */
 export const TEXT_HASH = "#text";
-/** The box for how a list says someone can be written to. */
-export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH, text: TEXT_HASH } as const;
+/** The box for how a list says someone can be written to. Someone who can't be has whom to call, and the look for a way, where the email box is. */
+export const WRITE_HASH = { email: ANSWER_HASH, linkedin: LINKEDIN_HASH, text: TEXT_HASH, office: ANSWER_HASH, lookup: ANSWER_HASH, look: ANSWER_HASH } as const;
+
+/** The step a button or a row names for a person, the same on the import, their page and Home. `email` is said by each in its own words. */
+export function nextWayLabel(next: Exclude<NextWay, null>, name: string, company = "their company"): string {
+  return { email: `Write to ${name}`, linkedin: `Write to ${name} on LinkedIn`, phone: `Call ${name}`, text: `Text ${name}`, lookup: `Find ${name}’s email`, office: `Call ${company} and ask for ${name}`, look: `Find a way to reach ${name}` }[next];
+}
 
 /** To the text box on the person's page, from a list that shows their number. `lost`: as in Asked. */
 export const TextThem = ({ person, lost }: { person: { id: string; name: string }; lost?: string }) =>

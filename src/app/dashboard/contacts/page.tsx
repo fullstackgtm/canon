@@ -17,6 +17,7 @@ import { useSearchParams } from "next/navigation";
 import { useDebouncedFilter, useListFilters, useVisitFilters } from "@/lib/list-filters";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { EmailOnFile } from "@/components/crm/find-contact-info";
+import { useLookForMany } from "@/components/crm/reach-person";
 import { useLookupLimitToast } from "@/components/crm/lookup-limit";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { viewerToast } from "@/lib/viewer-toast";
@@ -174,7 +175,7 @@ function ContactsView() {
     ...controls, sort: sort ? "" : controls.sort, field: field ? "" : controls.field,
   });
   const selectedRows = visibleRows.filter((row) => selected.has(row.id));
-  const noEmail = visibleRows.filter((row) => !row.email && !lookedUp(row));
+  const noAddress = visibleRows.filter((row) => !row.email), noEmail = noAddress.filter((row) => !lookedUp(row));
   const selectionKey = JSON.stringify([searchKey, controls.field, controls.query, controls.missing]);
   const [selectedFor, setSelectedFor] = useState(selectionKey);
   if (selectedFor !== selectionKey) {
@@ -237,6 +238,8 @@ function ContactsView() {
     return shown;
   }
 
+  // What a look saves goes through the ledger, so the list is read again as each person's ends.
+  const ways = useLookForMany(() => void load(true, true));
   const refreshList = useEffectEvent((inPlace: boolean) => {
     if (!inPlace) {
       loadedFor.current = null;
@@ -359,7 +362,8 @@ function ContactsView() {
         </>,
       })
     )}>
-      {importJob ? <LandedBanner jobId={importJob} object="contact" people={visibleRows} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
+      {importJob ? <LandedBanner jobId={importJob} object="contact" people={visibleRows} ways={noAddress.length > 1 && ways.button(noAddress, "view-action")} emails={{ missing: noEmail.length, find: () => { setSelected(new Set(noEmail.map((row) => row.id))); setBulkOpen(true); } }} onFinished={() => setAdded((n) => n + 1)} /> : <><JobChanges /><CallSuggestions kind="contact" className="mb-4" /></>}
+      {ways.panel}
       {fieldOpen && <AiFieldDialog open={fieldOpen} onOpenChange={setFieldOpen} defaultEntityType="contact" />}
       {read.kind === "loading" && <p role="status" className="mb-2 text-xs text-muted-foreground">{rows ? "Updating people…" : "Loading people…"}</p>}
       {read.kind === "failed" && <ReadFailure message={read.message} retry={() => void load(true)} retained={rows !== null} />}
@@ -386,6 +390,7 @@ function ContactsView() {
                 Find emails ({selectedRows.length})
               </button></CapabilityGate>
             )}
+            {ways.button(selectedRows, "border border-border px-2 py-0.5 text-foreground hover:bg-muted disabled:opacity-50")}
             {visibleRows.length > 0 && <ContactResearchMenu selectedIds={contactQuickTestIds(visibleRows)} quickTest />}
             <ContactResearchMenu selectedIds={selectedRows.map((row) => row.id)} />
             <ArchiveSelected object="contact" ids={selectedRows.map((row) => row.id)} onDone={() => { setSelected(new Set()); void load(false); }} />

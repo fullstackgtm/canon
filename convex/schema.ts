@@ -27,7 +27,7 @@ import * as objectValidators from "./lib/objects/validators";
 import { listFilter, reportSpec } from "../modules/kernel/reportValidators";
 import { deciderValidator } from "./lib/canon/decider";
 import { filterValidator, runScopeValidator } from "./lib/scopeValidators";
-import { outcomeFields, traceValidator } from "./lib/research/validators";
+import { outcomeFields, traceValidator, wayKind } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
@@ -6565,6 +6565,29 @@ export default defineSchema({
     .index("by_orgId_and_userId_and_contactId", ["orgId", "userId", "contactId"])
     .index("by_orgId_and_userId_and_state_and_showAt", ["orgId", "userId", "state", "showAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]),
+
+  // The latest look on a member's ChatGPT plan for ways to reach a person (convex/reach.ts): what is asked for, what it
+  // came to, and the page each thing found stands on. `pattern` is how the pages read write addresses at that company:
+  // this workspace's own, and never put where another workspace reads it (emailDomainPatterns).
+  contactLooks: defineTable({
+    orgId: v.id("organizations"),
+    contactId: v.string(),
+    byUserId: v.id("users"),
+    state: v.union(v.literal("waiting"), v.literal("looking"), v.literal("done")),
+    /** When its state last changed. */
+    at: v.number(),
+    /** The company they were looked for at: its number and its way of writing addresses are no other's. */
+    accountId: v.optional(v.string()),
+    wanted: v.array(wayKind),
+    searches: v.number(),
+    pages: v.number(),
+    /** `unsaved`: why it is not on the record. */
+    found: v.array(v.object({ kind: wayKind, value: v.string(), url: v.string(), unsaved: v.optional(v.string()) })),
+    pattern: v.optional(v.object({ pattern: v.string(), host: v.string(), count: v.number(), url: v.string() })),
+    error: v.optional(v.string()),
+  })
+    .index("by_orgId_and_contactId", ["orgId", "contactId"])
+    .index("by_orgId_and_byUserId_and_state", ["orgId", "byUserId", "state"]),
 
   // What a person said about trying a lost deal again (convex/lostBuyers.ts): the deal, by its stream, comes back to Home
   // on `on`, or never with null. It is about one loss: a write that reopens or wins the deal removes it (canon.ts dealStores).
