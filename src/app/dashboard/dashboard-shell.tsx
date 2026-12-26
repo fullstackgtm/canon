@@ -36,6 +36,7 @@ import { useDueTaskCount } from "@/components/tasks/due-count";
 import { BringCallProvider } from "@/components/crm/bring-call";
 import { DealClosed } from "@/components/records/deal-closed";
 import { RecordInspection } from "@/components/records/record-inspection";
+import { warmRecordLink } from "@/components/records/record-part";
 import { WorkspaceTheme } from "@/components/shell/workspace-theme";
 import { DevUserButton } from "@/components/shell/dev-member-switcher";
 import { useOnboardingSteps } from "@/hooks/use-onboarding-steps";
@@ -257,6 +258,9 @@ function Shell({ children }: { children: React.ReactNode }) {
         className={cn("flex h-dvh overflow-hidden print:block print:h-auto print:overflow-visible", gate.locked && "pointer-events-none select-none opacity-40 grayscale")}
         inert={gate.locked}
         aria-hidden={gate.locked || undefined}
+        onPointerOverCapture={warmRecordLink}
+        onFocusCapture={warmRecordLink}
+        onClickCapture={warmRecordLink}
       >
         {/* The first stop for a keyboard: straight to the page, past the navigation. */}
         <a href="#main" className="sr-only z-50 bg-background px-3 py-2 text-sm focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:border focus:border-border">

@@ -236,8 +236,6 @@ function toLocalInput(ms: number): string {
 
 const inputClass = "w-full border border-border bg-background px-2 py-1 text-sm";
 
-export const FIELD_EDITOR = "[data-field-editor]";
-
 function SplitInput({ value, team, disabled, onChange, onCommit, onCancel }: {
   value: CellValue | undefined; team?: readonly TeamMember[]; disabled?: boolean;
   onChange: (next: CellValue) => void; onCommit?: () => void; onCancel?: () => void;

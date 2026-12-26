@@ -61,7 +61,7 @@ const empty = () => null;
 const context = load("../src/components/records/record-context.tsx", {
   "./opened-record": openedRecord, "@/components/shell/viewer-session": { useViewerSession }, "@/lib/action-cache": actionCache,
   "next/link": { default: empty }, "lucide-react": { Eye: empty }, "@/lib/utils": { cn: (...a: unknown[]) => a.join(" ") },
-  "./record-target": { recordHref: () => "" }, "./pending-edits": pendingEdits,
+  "./record-target": { recordHref: () => "" }, "./record-part": {}, "./pending-edits": pendingEdits,
 }) as { announceRecordsSaved: (...a: unknown[]) => void };
 
 /** A company's industry: a filter on it narrows the register. */
