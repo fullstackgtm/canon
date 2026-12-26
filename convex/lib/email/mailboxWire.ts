@@ -27,7 +27,7 @@ export const testEmail = (address: string, reminders: boolean): Outgoing => ({
   html: bodyHtml(`Canon sent this from your mailbox to check that it can. You can delete it.\n\nCanon now sends the emails you write in it from here, and reads this inbox to tell you who answered.${reminders ? " It also sends you your own reminders from here, such as tasks due that day. You can turn those off in My work." : ""} To stop, unlink the mailbox under Integrations.`),
 });
 
-/** What Canon does with a linked mailbox, however it reaches it: these servers, or Microsoft (lib/email/graphWire.ts). */
+/** What Canon does with a linked mailbox, however it reaches it: these servers, Google (lib/email/gmailWire.ts) or Microsoft (lib/email/graphWire.ts). */
 export type MailWire = {
   /** Sends once. `kept` hears, before the email can go, by which id the mailbox will know it. Answers its Message-ID. */
   send(mail: Outgoing, kept?: (draftId: string, messageId: string) => Promise<void>): Promise<string>;
@@ -74,7 +74,7 @@ async function addressOf(host: string): Promise<string> {
 }
 
 /** The email as it goes over the wire. */
-export const compose = (box: Pick<Mailbox, "address" | "name">, mail: Outgoing): Promise<Buffer> => new MailComposer({
+export const compose = (box: Pick<Mailbox, "address" | "name">, mail: Outgoing, headers: Record<string, string> = {}): Promise<Buffer> => new MailComposer({
   from: { name: box.name ?? "", address: box.address },
   to: [{ name: mail.to.name ?? "", address: mail.to.address }],
   ...(mail.cc?.length ? { cc: [...mail.cc] } : {}),
@@ -83,7 +83,7 @@ export const compose = (box: Pick<Mailbox, "address" | "name">, mail: Outgoing):
   text: parseMime(`Content-Type: text/html; charset=utf-8\r\n\r\n${mail.html}`).text,
   messageId: `<${mail.messageId}>`,
   // Marked as a machine's, so no out-of-office note answers it.
-  ...(mail.notice ? { headers: { [NOTICE_HEADER]: "1", "auto-submitted": "auto-generated" } } : {}),
+  headers: { ...headers, ...(mail.notice ? { [NOTICE_HEADER]: "1", "auto-submitted": "auto-generated" } : {}) },
   // A calendar part beside the text, which mail programs show as an invitation, and the same as a file.
   ...(mail.calendar ? { icalEvent: { method: mail.calendar.method, content: mail.calendar.text, filename: "invite.ics" } } : {}),
   attachments: (mail.files ?? []).map((f) => ({ filename: f.name, content: f.content, contentType: "application/pdf" })),

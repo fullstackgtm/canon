@@ -1,6 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../../../convex/_generated/api.js";
-import { refusalOf } from "../../../../../../convex/lib/email/microsoft.ts";
+import type { SignInProvider } from "../../../../../../convex/lib/email/ownMailbox.ts";
+import { SIGN_IN, whyParam } from "../../../../../../convex/lib/email/signIn.ts";
 import { publicOrigin } from "../../../../../lib/httpOrigin.ts";
 import { serverSession } from "../../../../../lib/serverSession.ts";
 
@@ -15,14 +16,14 @@ const redirect = (url: URL) => new Response(null, {
   headers: { Location: url.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
 });
 
-/** Back from Microsoft with a mailbox to link, or its refusal, to the page the person started on (convex/microsoftMailboxActions.ts finishLink). */
-async function microsoftReturn(request: Request) {
+/** Back from Google or Microsoft with a mailbox to link, or a refusal, to the page the person started on (convex/mailboxSignInActions.ts finishLink). */
+async function mailboxReturn(request: Request, provider: SignInProvider) {
   const base = publicOrigin(request);
   const given = new URL(request.url).searchParams;
   const back = (page: string, why: string | null) => {
     const url = new URL(page, base);
     url.searchParams.set("gmail", why ? "failed" : "connected");
-    if (why) url.searchParams.set("why", why);
+    if (why) url.searchParams.set("why", whyParam(provider, why));
     return redirect(url);
   };
   const state = given.get("state"), code = given.get("code"), error = given.get("error");
@@ -33,9 +34,9 @@ async function microsoftReturn(request: Request) {
     if (!session?.token) return back(home, "ended");
     const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
     client.setAuth(session.token);
-    const { page, why } = await client.action(api.microsoftMailboxActions.finishLink, {
-      // Microsoft's own words go no further than this.
-      state, ...(error ? { refused: refusalOf(error, given.get("error_description") ?? "") } : code ? { code } : {}),
+    const { page, why } = await client.action(api.mailboxSignInActions.finishLink, {
+      // The provider's own words go no further than this.
+      provider, state, ...(error ? { refused: SIGN_IN[provider].refusalOf(error, given.get("error_description") ?? "") } : code ? { code } : {}),
     });
     return back(page, why);
   } catch {
@@ -45,7 +46,7 @@ async function microsoftReturn(request: Request) {
 
 export async function GET(request: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider: name } = await params;
-  if (name === "microsoft") return microsoftReturn(request);
+  if (name === "google" || name === "microsoft") return mailboxReturn(request, name);
   if (name !== "hubspot" && name !== "salesforce" && name !== "stripe") return new Response(null, { status: 404 });
   const base = publicOrigin(request);
   const back = new URL("/dashboard/integrations", base);

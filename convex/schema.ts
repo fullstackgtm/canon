@@ -1753,7 +1753,7 @@ export default defineSchema({
     codeVerifier: v.optional(v.string()),
     cliAuthRequestId: v.optional(v.id("cliAuthRequests")),
     cliAuthDeviceCodeHash: v.optional(v.string()),
-    // Signing in to a mailbox (convex/microsoftMailbox.ts): the page it began on, and the address when one is linked again.
+    // Signing in to a mailbox (convex/mailboxSignIn.ts): the page it began on, and the address when one is linked again.
     mailbox: v.optional(v.object({ contactId: v.optional(v.string()), dealId: v.optional(v.string()), address: v.optional(v.string()) })),
     createdAt: v.number(),
     expiresAt: v.optional(v.number()),
@@ -6346,7 +6346,7 @@ export default defineSchema({
     .index("by_conversationId_and_contactId", ["conversationId", "contactId"]),
 
   // A mailbox a user linked (docs/gmail-sending.md): Gmail or Outlook through Unipile's hosted login, where Canon
-  // stores only Unipile's account id, or on a self-hosted install their own, with an app password or by Microsoft, where
+  // stores only Unipile's account id, or on a self-hosted install their own, with an app password or a sign-in, where
   // `unipileAccountId` is Canon's own id (lib/email/ownMailbox.ts isOwnMailbox) and `mailboxCredentials` holds the
   // rest. Only the owner sends from it.
   emailAccounts: defineTable({
@@ -6358,7 +6358,7 @@ export default defineSchema({
     displayName: v.optional(v.string()),
     status: v.union(v.literal("ok"), v.literal("credentials"), v.literal("paused"), v.literal("disconnected")),
     statusReason: v.optional(v.string()),
-    // Set while only an admin can end the stop, of Canon or of Microsoft 365 (lib/email/ownMailbox.ts adminFixOf).
+    // Set while only an admin can end the stop, of Canon, Google Workspace or Microsoft 365 (lib/email/ownMailbox.ts adminFixOf).
     adminFix: v.optional(v.union(v.literal("app"), v.literal("blocked"))),
     connectedAt: v.number(),
     updatedAt: v.number(),
@@ -6384,11 +6384,13 @@ export default defineSchema({
   // How Canon signs in to a person's own mailbox (convex/ownMailbox.ts), and how far it has read the inbox: every
   // email up to `lastUid`. `nextAt` is when it reads again, moved past the longest read while one runs. Deleted when
   // the mailbox is unlinked. No function returns the password, encrypted or not, to a browser. One signed in to with
-  // Microsoft has no servers: `password` is its refresh token, `access` the token in use, and a place is a time
-  // (lib/email/microsoft.ts GRAPH_PLACE).
+  // Google or Microsoft has no servers: `password` is its refresh token, `access` the token in use, and a place is what
+  // its wire says (lib/email/gmailWire.ts, graphWire.ts).
   mailboxCredentials: defineTable({
     orgId: v.id("organizations"),
     accountId: v.id("emailAccounts"),
+    // Who it was signed in to with; read it with lib/email/ownMailbox.ts signedInWith, since the first rows don't say.
+    signIn: v.optional(v.union(v.literal("google"), v.literal("microsoft"))),
     imapHost: v.optional(v.string()),
     smtpHost: v.optional(v.string()),
     smtpPort: v.optional(v.union(v.literal(465), v.literal(587))),
@@ -6402,6 +6404,8 @@ export default defineSchema({
     nextAt: v.number(),
     // When it was last linked. A read that began before that, with the old password, changes nothing here.
     linkedAt: v.number(),
+    // When it was first linked, kept while its places are: how far back it may be read. Else `linkedAt`.
+    since: v.optional(v.number()),
     // Reads that failed in a row, and tries at the first email after `lastUid`.
     failures: v.number(),
     tries: v.number(),
@@ -6411,7 +6415,7 @@ export default defineSchema({
     .index("by_nextAt", ["nextAt"]),
 
   // The app a self-hosted install's workspace registered at Microsoft, which its members sign in to their mailboxes
-  // with (convex/microsoftMailbox.ts). No function returns the secret.
+  // with (convex/mailboxSignIn.ts), and below it the one at Google. No function returns the secret.
   microsoftApps: defineTable({
     orgId: v.id("organizations"),
     tenantId: v.string(),
@@ -6419,6 +6423,13 @@ export default defineSchema({
     clientSecret: sealedV,
     // Registered to let personal accounts sign in too.
     personal: v.boolean(),
+    savedBy: v.id("users"),
+    savedAt: v.number(),
+  }).index("by_orgId", ["orgId"]),
+  googleMailApps: defineTable({
+    orgId: v.id("organizations"),
+    clientId: v.string(),
+    clientSecret: sealedV,
     savedBy: v.id("users"),
     savedAt: v.number(),
   }).index("by_orgId", ["orgId"]),

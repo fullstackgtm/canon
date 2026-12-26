@@ -1,6 +1,6 @@
 /**
  * A person's own mailbox on a self-hosted install, linked with an app password over SMTP and IMAP, or by signing in with
- * Microsoft (docs/gmail-sending.md, "On your own install"): where each provider's servers are, which way each is linked,
+ * Google or Microsoft (docs/gmail-sending.md, "On your own install"): where each provider's servers are, which way each is linked,
  * what a failure means in words, and one email as its source in the shape Canon's other mail code reads.
  *
  * Pure: no database access, no Node-only imports.
@@ -13,6 +13,13 @@ import { validAddress } from "./compose.ts";
 const OWN_PREFIX = "own-";
 export const isOwnMailbox = (accountId: string) => accountId.startsWith(OWN_PREFIX);
 export const ownMailboxId = (random: string) => `${OWN_PREFIX}${random}`;
+
+/** Who a person can sign in with to link their mailbox (lib/email/signIn.ts), and their names, given as a failure's `host` as a mail server's is. */
+export type SignInProvider = "google" | "microsoft";
+export const GOOGLE = "Google", MICROSOFT = "Microsoft";
+
+/** Who a linked mailbox was signed in to with, or null for one with an app password. Rows from before Google could be one don't say: those without a server are Microsoft's. */
+export const signedInWith = (row: { signIn?: SignInProvider; imapHost?: string }): SignInProvider | null => row.signIn ?? (row.imapHost ? null : "microsoft");
 
 export type MailServers = { imapHost: string; smtpHost: string };
 export type MailPreset = MailServers & { id: string; name: string; domains: readonly string[]; mx: readonly string[]; how: string };
@@ -51,11 +58,16 @@ export function serversFor(address: string, mxHosts: readonly string[]): FoundSe
   return preset ? { kind: "preset", preset } : { kind: "unknown" };
 }
 
+const GMAIL_HOST = "imap.gmail.com";
+export const isGmailHost = (imapHost: string) => imapHost === GMAIL_HOST;
+/** A Google mailbox at a company's own domain, which can sign in with an app of that company. A personal one can't (lib/email/google.ts). */
+export const isGoogleWorkspace = (address: string, imapHost = GMAIL_HOST) => isGmailHost(imapHost) && !MAIL_PRESETS[0].domains.includes(address.slice(address.lastIndexOf("@") + 1).toLowerCase());
+
 /** The user names each server wants: iCloud reads with the part before the @ and sends with the whole address. */
 export const imapUserOf = (address: string, imapHost: string) => (imapHost === "imap.mail.me.com" ? address.slice(0, address.lastIndexOf("@")) : address);
 
 /** An app password as its server takes it: Google shows its 16 letters in four groups. */
-export const passwordAs = (password: string, imapHost: string) => (imapHost === "imap.gmail.com" ? password.replace(/\s+/g, "") : password.trim());
+export const passwordAs = (password: string, imapHost: string) => (isGmailHost(imapHost) ? password.replace(/\s+/g, "") : password.trim());
 
 const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 /** A server's name as typed, or null when it isn't a host name (a URL, a port, a space). */
@@ -66,20 +78,20 @@ export const allowedPrivateHosts = (setting: string | undefined) => new Set((set
 
 /** What stopped a mailbox. `unconfirmed` alone may have sent the email. */
 export type MailProblem = "auth" | "locked" | "unreachable" | "secure" | "private_host" | "recipient" | "limit" | "too_large" | "refused" | "inbox" | "no_folder" | "no_file" | "unconfirmed"
-  // Only a mailbox signed in to with Microsoft (lib/email/microsoft.ts).
-  | "signin" | "app" | "blocked" | "no_mailbox" | "busy";
+  // Only a mailbox signed in to with Google or Microsoft (lib/email/signIn.ts).
+  | "signin" | "app" | "api_off" | "blocked" | "no_mailbox" | "busy";
 const STATUS: Record<MailProblem, number> = {
   auth: 401, locked: 401, unreachable: 503, secure: 503, private_host: 400, recipient: 422, limit: 429, too_large: 413, refused: 422, inbox: 503, no_folder: 404, no_file: 404, unconfirmed: 504,
-  signin: 401, app: 401, blocked: 403, no_mailbox: 403, busy: 503,
+  signin: 401, app: 401, api_off: 403, blocked: 403, no_mailbox: 403, busy: 503,
 };
 
 /** Problems that last until a person does something: the mailbox says so at once, and is asked about seldom. */
-const NEEDS_PERSON: ReadonlySet<MailProblem> = new Set(["auth", "locked", "signin", "app", "blocked", "no_mailbox"]);
+const NEEDS_PERSON: ReadonlySet<MailProblem> = new Set(["auth", "locked", "signin", "app", "api_off", "blocked", "no_mailbox"]);
 export const needsPerson = (problem: MailProblem) => NEEDS_PERSON.has(problem);
 
 export type AdminFix = "app" | "blocked";
-/** What linking again can't mend, because it goes through the same app: whoever manages integrations enters that anew, or an administrator of Microsoft 365 lets it in. */
-export const adminFixOf = (problem: MailProblem): AdminFix | undefined => (problem === "app" || problem === "blocked" ? problem : undefined);
+/** What linking again can't mend, because it goes through the same app: whoever manages integrations enters that anew, or someone changes a setting at Google or Microsoft. */
+export const adminFixOf = (problem: MailProblem): AdminFix | undefined => (problem === "app" ? "app" : problem === "blocked" || problem === "api_off" ? "blocked" : undefined);
 /** The same for one reader: `app` is theirs to enter, `admin` is for someone else to. Null: linking again may help. */
 export const fixFor = (account: { adminFix?: AdminFix }, manages: boolean): AdminFix | "admin" | null => (account.adminFix === "app" && !manages ? "admin" : account.adminFix ?? null);
 
@@ -99,11 +111,13 @@ export function problemText(problem: MailProblem, host: string): string {
     case "no_folder": return "This mailbox has no Drafts folder Canon can find. Nothing was saved.";
     case "no_file": return "A file on this email is no longer stored. Attach it again. Nothing was sent.";
     case "unconfirmed": return "Your mail server didn't confirm this email, so it may have gone out. Look in your Sent folder before you write again.";
-    case "signin": return "Microsoft no longer lets Canon in to this mailbox. Link it again by signing in with Microsoft.";
-    case "app": return "Microsoft no longer accepts this install's app, often because its client secret ran out. An admin enters a new one in Canon, under Integrations, Your mailbox. Nobody has to link again.";
-    case "blocked": return "Your organisation's Microsoft 365 settings block Canon from this mailbox. Ask your Microsoft 365 administrator to allow the app.";
-    case "no_mailbox": return "This Microsoft account has no Outlook mailbox Canon can use. Sign in with the account your mail is in.";
-    case "busy": return "Microsoft didn't answer Canon, or asked it to wait.";
+    case "signin": return `${host} no longer lets Canon in to this mailbox. Link it again by signing in with ${host}.`;
+    case "app": return `${host} no longer accepts this install's app${host === GOOGLE ? ": it was deleted, or its client secret was replaced" : ", often because its client secret ran out"}. An admin enters a new one in Canon, under Integrations, Your mailbox. ${host === GOOGLE ? "With a new secret for the same app, nobody" : "Nobody"} has to link again.`;
+    case "api_off": return "The Gmail API is turned off for this install's app at Google. Whoever set the app up opens its project in Google Cloud and turns on the Gmail API.";
+    case "blocked": return host === GOOGLE ? "Your organisation's Google Workspace settings block Canon from this mailbox. Ask your Google Workspace administrator to trust the app, in the Admin console under Security, API controls."
+      : "Your organisation's Microsoft 365 settings block Canon from this mailbox. Ask your Microsoft 365 administrator to allow the app.";
+    case "no_mailbox": return host === GOOGLE ? "Gmail isn't turned on for this Google account. Sign in with the account your mail is in." : "This Microsoft account has no Outlook mailbox Canon can use. Sign in with the account your mail is in.";
+    case "busy": return `${host} didn't answer Canon, or asked it to wait.`;
   }
 }
 
@@ -143,6 +157,14 @@ export function problemOf(cause: unknown, step: "smtp" | "imap", handed = false)
 /** The Message-ID Canon gives an email it sends, which is also how it knows the email again. */
 export const canonMessageId = (key: string, address: string) => `canon-${key}@${address.slice(address.lastIndexOf("@") + 1)}`;
 
+/** The key of the send an id of Canon's names. A thread that was gone starts a new one under the same key (emailActions). */
+export const sendKeyOf = (canonId: string) => /^canon-([^@]+?)(?::new)?@/.exec(canonId)?.[1] ?? "";
+
+/** The header that repeats the id Canon gave an email, for Google, which may give it a Message-ID of its own as it goes (lib/email/gmailWire.ts). */
+export const CANON_ID_HEADER = "x-canon-id";
+/** The id Canon gave an email it sent: its Message-ID, unless the mailbox gave it another. Null for an email Canon didn't send. */
+export const canonIdOf = (mail: ParsedMail) => [mail.messageId, mail.headers.get(CANON_ID_HEADER)?.trim()].find((id) => id && /^canon-/.test(id)) ?? null;
+
 /** Why the link form can't be tried yet, and beside which field to say it. */
 export function linkProblem(form: { address: string; password: string }): { field: "address" | "password"; message: string } | null {
   if (!validAddress(form.address)) return { field: "address", message: "Enter the mailbox's full email address." };
@@ -155,7 +177,7 @@ export function linkProblem(form: { address: string; password: string }): { fiel
 export const NOTICE_HEADER = "x-canon-notice";
 
 /** Canon's own notice to the mailbox's owner: no email of theirs, so nothing that reads the mailbox sees it. A server may drop the header, so its Message-ID counts too. Anyone can write either, so only the mailbox's own mail counts. */
-export const isCanonNotice = (mail: ParsedMail, inbox: string) => (mail.headers.has(NOTICE_HEADER) || /^canon-notice-/.test(mail.messageId ?? "")) && mail.from?.email === inbox.toLowerCase();
+export const isCanonNotice = (mail: ParsedMail, inbox: string) => (mail.headers.has(NOTICE_HEADER) || /^canon-notice-/.test(canonIdOf(mail) ?? "")) && mail.from?.email === inbox.toLowerCase();
 
 export type MailRole = "inbox" | "sent" | "drafts" | "trash" | "spam";
 const attendee = (a: MailAddress) => ({ identifier: a.email, ...(a.name ? { display_name: a.name } : {}) });
@@ -167,6 +189,8 @@ const attendee = (a: MailAddress) => ({ identifier: a.email, ...(a.name ? { disp
  */
 export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: string; id: string; at: number; role: MailRole; source: string; attachments?: Array<{ name: string; mime: string; cid?: string; inline?: boolean }> }) {
   const messageId = mail.messageId ?? read.id;
+  const canonId = canonIdOf(mail);
+  const byCanon = canonId !== null && !canonId.startsWith("canon-draft-") && mail.from?.email === read.inbox.toLowerCase();
   const report = /^multipart\/report/i.test(mail.headers.get("content-type") ?? "")
     ? [...read.source.matchAll(/^(?:Final-Recipient|Original-Recipient|Status|Diagnostic-Code):[^\r\n]*/gim)].slice(0, 6).map((m) => m[0]).join("\n") : "";
   return {
@@ -188,6 +212,7 @@ export function rawMailOf(mail: ParsedMail, read: { accountId: string; inbox: st
     in_reply_to: mail.inReplyTo ? { message_id: mail.inReplyTo } : null,
     // Sent from Canon, so already on the timeline. Anyone can write such an id, so only the mailbox's own mail counts.
     // A draft Canon saved is the person's to send.
-    origin: /^canon-(?!draft-)/.test(messageId) && mail.from?.email === read.inbox.toLowerCase() ? "unipile" : "external",
+    origin: byCanon ? "unipile" : "external",
+    canon_id: byCanon ? canonId : null,
   };
 }

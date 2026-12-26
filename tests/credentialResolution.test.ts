@@ -202,6 +202,7 @@ const STORED_CREDENTIALS: Record<string, "sealed" | string> = {
   "chatgptAuth.refreshToken": "sealed",
   "chatgptAuth.idToken": "sealed",
   "microsoftApps.clientSecret": "sealed",
+  "googleMailApps.clientSecret": "sealed",
   "agentWebhooks.secret": "sealed",
   "automationWebhookSecrets.secret": "sealed",
   "recordWebhookEndpoints.secret": "sealed",

@@ -155,10 +155,12 @@ with members who still have that access.
 ### A mailbox you link
 
 Nothing here runs until someone [links a mailbox](selfhost-integrations.md#link-your-own-mailbox)
-with an app password or by signing in with Microsoft.
+with an app password or by signing in with Google or Microsoft.
 
 - **Contacts:** the IMAP and SMTP servers of that mailbox, over verified TLS,
-  and DNS for the address's domain. For Outlook and Microsoft 365 instead
+  and DNS for the address's domain. For one signed in to with Google instead
+  `accounts.google.com` in your browser, and `oauth2.googleapis.com` and
+  `gmail.googleapis.com`. For Outlook and Microsoft 365
   `login.microsoftonline.com` and `graph.microsoft.com`, and for a file over
   3 MB the upload address Microsoft gives. No other company is involved.
 - **Sends:** a test email to yourself when you link, then each email you press
@@ -173,7 +175,7 @@ with an app password or by signing in with Microsoft.
   of the inbox and Sent, then what is new in both once a day. In Gmail that
   read covers All Mail, archived mail included.
 - **Stores:** the address, the server names, and the app password, or
-  Microsoft's tokens and your app's client secret, encrypted with
+  Google's or Microsoft's tokens and your app's client secret, encrypted with
   `token_encryption_key`. Emails you send go on the person's timeline
   with their text. A reply, bounce or out-of-office from someone in Canon goes
   there as its sender, subject, time and kind, and so does an email you send

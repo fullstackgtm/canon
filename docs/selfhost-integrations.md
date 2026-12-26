@@ -113,7 +113,8 @@ mailbox**, a person's page, or **Start from your mailbox** in setup.
 | --- | --- | --- |
 | Microsoft 365, work or school | Sign in with Microsoft | An app at Microsoft, [set up once](#outlook-and-microsoft-365) for everyone |
 | Outlook.com, Hotmail, Live | Sign in with Microsoft | The same app, registered to let personal accounts in |
-| Gmail and Google Workspace | App password | [2-Step Verification](https://support.google.com/accounts/answer/185833), then an app password. A Workspace admin can turn these off. |
+| Google Workspace | Sign in with Google | An app at Google, [set up once](#google-workspace) for everyone |
+| Gmail, and Google Workspace without that app | App password | [2-Step Verification](https://support.google.com/accounts/answer/185833), then an app password. A Workspace admin can turn these off. |
 | iCloud Mail | App password | Your icloud.com, me.com or mac.com address and an [app-specific password](https://support.apple.com/102654) |
 | Fastmail | App password | A paid plan |
 | Yahoo Mail, Zoho Mail | App password | In Zoho, also turn on IMAP. |
@@ -126,8 +127,72 @@ password usually won't work.
 Before it saves anything, Canon signs in, opens the inbox and sends a test
 email to your own address. If one of these fails, nothing is linked and the
 screen says why. For an app password Canon needs outgoing TCP 993, and 465 or
-587. Many hosting companies block the last two until you ask. Microsoft
-mailboxes need only 443.
+587. Many hosting companies block the last two until you ask. Mailboxes you
+sign in to with Google or Microsoft need only 443.
+
+### Google Workspace
+
+An app password is quicker for one person. Set this up when your administrator
+turned app passwords off, your host blocks the mail ports, or you want everyone
+to link with one button. It is free and takes about ten minutes. You need:
+
+- an admin of your Canon workspace, or anyone whose role manages integrations;
+- a Google Workspace account that may make projects in Google Cloud;
+- Canon at an `https` address with a public name, or at `http://localhost` on
+  your own computer.
+
+It works for your company's own addresses. A personal gmail.com address links
+with an app password: Google would end such a sign-in every seven days.
+
+In Canon, open **Integrations → Your mailbox** and press **Set up sign-in with
+Google**. It shows these steps and the address for step 4:
+
+1. [Make a project](https://console.cloud.google.com/projectcreate) in Google
+   Cloud with your work account. Name it Canon, and choose your company as its
+   organization.
+2. In that project, open the
+   [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com)
+   and press **Enable**.
+3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+   and press **Get started**. Under **Audience**, choose **Internal**.
+4. Under **Clients**, press **Create client** and choose **Web application**.
+   Under **Authorized redirect URIs**, add the address Canon shows. It is your
+   install's address followed by `/api/integrations/oauth/google`.
+5. Copy the **Client ID** and the **Client secret** into Canon and press
+   **Check and save**. Google shows the secret once.
+6. If your company limits which apps may use Gmail, an administrator opens the
+   Admin console, **Security → Access and data control → API controls**, and
+   sets this Client ID to **Trusted**.
+
+Everyone else now presses **Sign in with Google**, ticks both permissions and
+is done. Canon asks to read mail, and to keep drafts and send. With these it
+can't delete mail or change a setting.
+
+This is a different app from the one in `AUTH_GOOGLE_ID`, which people sign in
+to Canon with. Leave that one as it is.
+
+| Google says | What to do |
+| --- | --- |
+| Error 400: redirect_uri_mismatch | The address in step 4 isn't exactly the one Canon shows. A change can take Google a few minutes |
+| Error 403: org_internal | The account is outside the company the app is for |
+| Error 400: admin_policy_enforced | An administrator does step 6 |
+| Error 401: invalid_client, deleted_client | The Client ID is wrong, or the app was deleted. Google deletes one nobody used for six months |
+
+#### Check it with a real Google Workspace account
+
+Canon's sign-in and mail were built from Google's documentation and tested
+against a stand-in. These need a real account:
+
+1. Link a Google Workspace mailbox. The test email arrives, and Canon shows it
+   as linked.
+2. From a person's page, write to another address of yours. Answer from there.
+   Within about five minutes Home shows the answer.
+3. Answer from Home. In both mailboxes it sits in the same thread.
+4. From a deal, send a PDF of more than 3 MB. It arrives whole.
+5. Plan a meeting and send its invitation. The other mailbox offers to accept.
+6. Eight days later the mailbox still says **Linked**.
+7. In your Google Account, under **Security**, remove Canon's access. Within a
+   few minutes Canon asks you to sign in again, and that works.
 
 ### Outlook and Microsoft 365
 

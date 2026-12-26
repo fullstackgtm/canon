@@ -25,7 +25,7 @@ function install() {
   const scheduled: string[] = [];
   const ctx = { db, user, auth: { getUserIdentity: async () => null }, scheduler: { runAfter: async (_ms: number, fn: unknown) => void scheduled.push(String(fn)) } };
   const link = (over = {}) => own.save.handler(ctx, {
-    orgId: user.orgId, userId: user._id, address: "riley@acme.example", name: "Riley", google: false, imapHost: "imap.acme.example", smtpHost: "smtp.acme.example", smtpPort: 465,
+    orgId: user.orgId, userId: user._id, address: "riley@acme.example", name: "Riley", imapHost: "imap.acme.example", smtpHost: "smtp.acme.example", smtpPort: 465,
     password: "sealed-password", place: { uidValidity: "7", lastUid: 40 }, startedAt: Date.now(), ...over,
   });
   return { ctx, db, scheduled, link };
