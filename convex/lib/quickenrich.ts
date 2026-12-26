@@ -54,6 +54,16 @@ const DEPT_WORDS: Array<[RegExp, string]> = [
   [/business development|partnership/, "Business Development"], [/engineer/, "Engineering"], [/product/, "Product"],
   [/\bhr\b|people|talent/, "People"], [/\bit\b|information technology/, "IT"],
 ];
+/**
+ * What a topic's chief is called, the usual title first; the others go last, so a source that takes only the first
+ * few titles still gets every level. Written out, because "CTO" is inside "Director".
+ */
+const CHIEF_TITLES: Record<string, readonly [string, ...string[]]> = {
+  operations: ["Chief Operating Officer", "Chief Operations Officer"], finance: ["Chief Financial Officer", "Chief Finance Officer"],
+  engineering: ["Chief Technology Officer", "Chief Technical Officer", "Chief Engineering Officer"],
+  it: ["Chief Information Officer", "Chief IT Officer"], people: ["Chief People Officer", "Chief Human Resources Officer"],
+};
+const chiefTitles = (topic: string) => CHIEF_TITLES[topic.toLowerCase()] ?? [`Chief ${topic} Officer`] as const;
 
 /** Titles as the people search reads them: one that names a level ("VP Sales", "CRO") stands as it is, any other is a topic the levels are paired with. */
 export function splitTitles(titles: readonly string[]): { named: string[]; topics: string[] } {
@@ -81,8 +91,9 @@ export function icpTitles(icp: Icp): string[] {
   const bare = !topics.size && !out.size;
   for (const level of levels) {
     if (bare) out.add(level === "Chief" ? "Chief Executive Officer" : level);
-    for (const topic of topics) out.add(level === "Head of" ? `Head of ${topic}` : level === "Chief" ? `Chief ${topic} Officer` : `${level} ${topic}`);
+    for (const topic of topics) out.add(level === "Head of" ? `Head of ${topic}` : level === "Chief" ? chiefTitles(topic)[0] : `${level} ${topic}`);
   }
+  if (levels.includes("Chief")) for (const topic of topics) for (const other of chiefTitles(topic).slice(1)) out.add(other);
   return [...out].slice(0, 40);
 }
 

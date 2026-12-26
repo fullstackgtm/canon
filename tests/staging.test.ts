@@ -6,8 +6,10 @@ import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/r
 import { accountDims, cellFromKey, cellKey, contactDims, departmentOf, facetOf, keywordsPass, NONE, seniorityOf, totalsOf, type Cell } from "../convex/lib/staging.ts";
 
 test("titles map to a level and a department", () => {
-  assert.deepEqual(["VP Sales", "Vice President of Sales", "Director of RevOps", "Founder & CEO", "Account Executive"].map((t) => [seniorityOf(t), departmentOf(t)]), [
+  assert.deepEqual(["VP Sales", "Vice President of Sales", "Director of RevOps", "Founder & CEO", "Account Executive",
+    "President & Chief Operating Officer", "Chief Technical Officer", "Chief Information Officer", "Chief Human Resource Officer", "Chief of Staff", "Chief Information Officer & General Counsel"].map((t) => [seniorityOf(t), departmentOf(t)]), [
     ["vp", "Sales"], ["vp", "Sales"], ["director", "Revenue operations"], ["founder", NONE], [NONE, "Sales"],
+    ["cxo", "Operations"], ["cxo", "Engineering"], ["cxo", "IT"], ["cxo", "HR"], ["cxo", NONE], ["cxo", "Legal"],
   ]);
 });
 

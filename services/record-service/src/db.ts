@@ -240,6 +240,9 @@ export const MIGRATIONS: Array<Array<string | (() => string)>> = [
   [`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS renewalDate VARCHAR`],
   // 23: when a person was last contacted outside Canon, as YYYY-MM-DD.
   [`ALTER TABLE contacts ADD COLUMN IF NOT EXISTS lastContactedOn VARCHAR`],
+  // 24: chief titles written out ("Chief Operating Officer") name a department, so the accounts where one works can
+  // pass an ICP they failed. A rescore with the same ICPs does nothing, so refit once here.
+  [() => refitSql()],
 ];
 
 /**
