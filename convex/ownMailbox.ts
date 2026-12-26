@@ -17,7 +17,7 @@ import { integrationEnabled } from "./lib/integrationsAvailable";
 import { sentMailOf } from "./lib/conversations/email";
 import { DAILY_SEND_CAP } from "./lib/email/compose";
 import { GRAPH_PLACE, MICROSOFT, type MicrosoftApp } from "./lib/email/microsoft";
-import { isOwnMailbox, needsPerson, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
+import { adminFixOf, isOwnMailbox, needsPerson, ownMailboxId, problemText, type MailProblem } from "./lib/email/ownMailbox";
 import { emailReplyOf, receivedArgs } from "./lib/linkedin/inbound";
 import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { sealedV, type Sealed } from "./lib/sealed";
@@ -177,7 +177,7 @@ export const checked = internalMutation({
       const status = refused ? "credentials" as const : failures >= FAILURES_SHOWN ? "paused" as const : account.status;
       const reason = `${problemText(problem, args.host ?? credentials.imapHost ?? MICROSOFT)}${refused ? "" : " Canon tries again within an hour."}`;
       // One that waited for an admin may now wait for its owner: what to do is said anew.
-      if (status !== account.status || (refused && reason !== account.statusReason)) await setStatus(ctx, account._id, status, reason);
+      if (status !== account.status || (refused && (reason !== account.statusReason || adminFixOf(problem) !== account.adminFix))) await setStatus(ctx, account._id, status, reason, adminFixOf(problem));
       return;
     }
     const place = args.place ?? { uidValidity: credentials.uidValidity, lastUid: credentials.lastUid };

@@ -43,7 +43,9 @@ export function StoppedConnections() {
     if (!stop.canFix || mine.preview) return null;
     if (missed) return <button type="button" className="view-action shrink-0 bg-background" disabled={busy}
       onClick={() => void run((client) => client.mutation(api.connectionStops.dismissMissed, { id: stop.id, to: missed.to }), () => undefined, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); })}>Got it</button>;
-    if (stop.ownMailbox) return <Link className="view-action view-action-primary shrink-0" href="/dashboard/integrations/gmail">Link again</Link>;
+    // Someone else has to act, as the words say.
+    if (stop.fix === "admin" || stop.fix === "blocked") return null;
+    if (stop.ownMailbox) return <Link className="view-action view-action-primary shrink-0" href="/dashboard/integrations/gmail">{stop.fix === "app" ? "Enter a new secret" : "Link again"}</Link>;
     if (stop.kind === "mailbox") return <button type="button" className="view-action view-action-primary shrink-0" disabled={linking} onClick={() => link(stop.provider === "microsoft" ? "microsoft" : "google")}>Sign in again</button>;
     return <Link className="view-action view-action-primary shrink-0" href={`/dashboard/integrations/${stop.kind}`}>{stop.kind === "calendar" ? "Paste a new link" : "Sign in again"}</Link>;
   };

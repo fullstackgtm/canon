@@ -2,6 +2,7 @@
 
 import { IntegrationGate, useCapability, useHydrated } from "@/components/integration-gate";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { Check, Copy, ExternalLink, FileText, Loader2, Mail, MessageSquare, Send } from "lucide-react";
@@ -236,7 +237,7 @@ function ComposeEmailEnabled(props: {
   const held = files.held ?? deal?.held ?? theirs.held ?? copies.held ?? blanks(start, subject, body);
   const offers = offered(actions, "composeEmail", ["kernel.saveGmailDraft", "kernel.sendEmail"], { ...ctx, "gmail.linked": Boolean(sender) }, {}, "contact");
   if (!offers.length) return null;
-  // A mailbox that needs a new sign-in, or that stopped, can't send until it is linked again.
+  // A mailbox that stopped can't send until it is linked again, or until an admin acts (`fix`).
   const stopped = accounts.length ? undefined : mine.accounts[0];
   const sendOffer = offers.find((o) => o.action.runs === "kernel.sendEmail");
 
@@ -286,10 +287,11 @@ function ComposeEmailEnabled(props: {
           <NotLinked why={why} />
           <p aria-live="polite">
             {returned === "connected" ? <>Waiting for your mailbox to be confirmed. The message box opens here by itself, usually within a minute. If it doesn&apos;t, link it again.</>
-              : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason} Link it again to write to {email}.</>
+              : stopped ? <>{stopped.address} can&apos;t send right now. {stopped.statusReason}{!stopped.fix && ` Link it again to write to ${email}.`}</>
                 : <>To write to {email}, link the mailbox you send from. {mine.link === "hosted" ? "You come back here after signing in, and nothing" : "Nothing"} is sent{mine.link === "hosted" ? "" : ` to ${name}`} until you press Send.</>}
           </p>
-          <LinkMailbox contactId={contactId} dealId={deal?.id} again={stopped?.own ? stopped : undefined} />
+          {!stopped?.fix ? <LinkMailbox contactId={contactId} dealId={deal?.id} again={stopped?.own ? stopped : undefined} />
+            : stopped.fix === "app" && <Link href="/dashboard/integrations/gmail" className="block underline underline-offset-2">Enter a new secret</Link>}
           {returned !== "connected" && <button type="button" className={btn} onClick={() => setOwnMail(true)} data-testid="compose-email-own"><Mail className="h-3.5 w-3.5" /> Use my own mail program instead</button>}
         </div>
       ) : (

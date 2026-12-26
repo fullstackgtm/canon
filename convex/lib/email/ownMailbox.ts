@@ -77,6 +77,12 @@ const STATUS: Record<MailProblem, number> = {
 const NEEDS_PERSON: ReadonlySet<MailProblem> = new Set(["auth", "locked", "signin", "app", "blocked", "no_mailbox"]);
 export const needsPerson = (problem: MailProblem) => NEEDS_PERSON.has(problem);
 
+export type AdminFix = "app" | "blocked";
+/** What linking again can't mend, because it goes through the same app: whoever manages integrations enters that anew, or an administrator of Microsoft 365 lets it in. */
+export const adminFixOf = (problem: MailProblem): AdminFix | undefined => (problem === "app" || problem === "blocked" ? problem : undefined);
+/** The same for one reader: `app` is theirs to enter, `admin` is for someone else to. Null: linking again may help. */
+export const fixFor = (account: { adminFix?: AdminFix }, manages: boolean): AdminFix | "admin" | null => (account.adminFix === "app" && !manages ? "admin" : account.adminFix ?? null);
+
 /** A failure in words that say what to do. A mail server's own text is never shown or kept. */
 export function problemText(problem: MailProblem, host: string): string {
   switch (problem) {

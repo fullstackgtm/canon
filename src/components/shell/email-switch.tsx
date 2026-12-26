@@ -22,6 +22,13 @@ export function NoEmailYet({ about, className }: { /** What would come, as in "C
   const { mine } = useViewerSnapshot();
   if (!email || email.through !== null || mine.preview) return null;
   const link = (words: string) => <Link className="underline" href="/dashboard/integrations/gmail">{words}</Link>;
+  const { fix } = email;
+  // An admin has to act: the reason says which, and what they do.
+  if (fix === "app" || fix === "admin" || fix === "blocked") return (
+    <p className={cn("text-xs text-muted-foreground", className)}>
+      At the moment, Canon can&apos;t email you {about}. {email.reason}{fix === "app" && <> {link("Enter a new secret")}.</>}
+    </p>
+  );
   return (
     <p className={cn("text-xs text-muted-foreground", className)}>
       Canon can&apos;t email you {about} {email.fix === "link" ? <>yet. {link("Link your mailbox")} and it sends them to you from there.</>

@@ -25,7 +25,9 @@ export function GmailControls({ why }: { why: string | null }) {
   const [again, setAgain] = useState<{ address: string; provider: MailboxProvider | "imap" }>();
   const microsoft = useQuery(api.microsoftMailbox.setup);
   const [adding, setAdding] = useState(false);
-  const [changing, setChanging] = useState(false);
+  const [changed, setChanging] = useState<boolean>();
+  // The app at Microsoft stopped working and the reader can enter it anew: that is what they came for.
+  const changing = changed ?? mine?.accounts.some((account) => account.fix === "app");
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -53,17 +55,19 @@ export function GmailControls({ why }: { why: string | null }) {
               <div className="text-sm">
                 <div className="font-medium">{account.address}</div>
                 <div className="text-xs text-muted-foreground">
-                  {account.provider === "imap" ? "Your own mail server" : mailProgram(account.provider)} · {STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
+                  {account.provider === "imap" ? "Your own mail server" : mailProgram(account.provider)} · {account.fix ? "Stopped" : STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
                 </div>
                 {account.own && account.address === reminders && <div className="text-xs text-muted-foreground">Canon also sends you your own reminders through it, such as tasks due that day. Turn them off in My work.</div>}
                 {account.statusReason && <div className="text-xs text-amber-600 dark:text-amber-400">{account.statusReason}</div>}
               </div>
               <div className="flex gap-2">
-                {account.status !== "ok" && (
+                {account.fix === "app" && !changing && <button type="button" onClick={() => setChanging(true)} className="rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted">Enter a new secret</button>}
+                {/* One Microsoft 365 blocked may be let in by now. */}
+                {account.status !== "ok" && account.fix !== "app" && account.fix !== "admin" && (
                   <button type="button" disabled={busy} onClick={() => {
                     if (mine.link !== "own" && !account.own && account.provider !== "imap") link(account.provider);
                     else if (account.provider === "microsoft" && microsoft?.ready) signIn(account.address);
-                    else setAgain(account);
+                    else { setChanging(false); setAgain(account); }
                   }} className="inline-flex items-center gap-2 rounded-lg border border-input px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50">
                     <RefreshCw className="h-4 w-4" /> {mine.link === "own" || account.own ? "Link again" : "Sign in again"}
                   </button>

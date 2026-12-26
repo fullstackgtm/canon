@@ -12,8 +12,8 @@ import { providerReady } from "./adapters";
 export type NoticeRoute =
   | { by: "canon" }
   | { by: "mailbox"; account: Doc<"emailAccounts"> }
-  /** `stopped`: they linked one, and it needs them to link it again. `may`: whether they can link one here. */
-  | { by: null; stopped: string | null; may: boolean };
+  /** `stopped`: they linked one, and it needs a person. `may`: whether they can link one here. */
+  | { by: null; stopped: Doc<"emailAccounts"> | null; may: boolean };
 
 const ACCOUNTS_READ = 50;
 
@@ -28,5 +28,5 @@ export async function noticeRoute(ctx: QueryCtx | MutationCtx, orgId: Id<"organi
   // A paused one is tried: its server may answer again by now, and a send that can't reach it is tried again.
   const account = own.find((a) => a.status !== "credentials");
   if (account) return { by: "mailbox", account };
-  return { by: null, stopped: own[0]?.address ?? null, may: own.length > 0 || !integrationEnabled("unipile") };
+  return { by: null, stopped: own[0] ?? null, may: own.length > 0 || !integrationEnabled("unipile") };
 }
