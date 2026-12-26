@@ -5,6 +5,8 @@ import { useQuery } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { contractEnd, later, saidFrom } from "../../../convex/lib/renewals";
+import { COME_BACK, saveCompany } from "@/components/crm/renewals";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
 import { TASKS_CHANGED } from "@/components/tasks/due-count";
@@ -16,10 +18,9 @@ import { isDone } from "@/lib/my-tasks";
 import { viewerToast } from "@/lib/viewer-toast";
 import type { ViewerClient, ViewerSession } from "@/lib/viewer-session";
 import { getErrorMessage } from "@/lib/utils";
-import { saveProblem, type Save } from "./board-move";
+import type { Save } from "./board-move";
 import { FieldInput, type CellValue, type FieldDescription } from "./fields";
 import { readRegisterRow } from "./list-operations";
-import { editParty } from "./party-edit";
 import { announceRecordsSaved, dispatchSaveEvent } from "./record-context";
 
 export type ClosedDeal = NonNullable<FunctionReturnType<typeof api.dealClosing.asked>>;
@@ -32,18 +33,6 @@ const input = "h-9 w-full border border-border bg-background px-2 text-sm";
 const AMOUNT = { apiName: "amount", fieldId: "amount", label: "Amount", type: "currency" } as FieldDescription;
 
 const showDay = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" });
-/** `day` moved by days or months; a month too short for the day ends on its last. */
-function later(day: string, by: { days?: number; months?: number }): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  if (by.days) d.setUTCDate(d.getUTCDate() + by.days);
-  if (by.months) {
-    const date = d.getUTCDate();
-    d.setUTCMonth(d.getUTCMonth() + by.months);
-    if (d.getUTCDate() !== date) d.setUTCDate(0);
-  }
-  return d.toISOString().slice(0, 10);
-}
-
 /** What is still planned on the deal: its unfinished tasks and the meetings yet to come. */
 async function openItems(client: ViewerClient, streamId: string): Promise<OpenItem[]> {
   const { activities } = await client.action(api.activityTargets.forRecord, { object: "deal", id: streamId });
@@ -86,22 +75,28 @@ function Row({ label, hint, children }: { label: string; hint?: string | null; c
   );
 }
 
-/** A won deal makes its company a customer, unless someone said it is not one: that stands until a person changes it, so ask. */
-function StillNotCustomer({ companyId }: { companyId: string }) {
+/** The company of a won deal, for whoever may see and change what is said of it as a customer. */
+type Company = { id: string; name: string; status: string | null; renewalDate: string | null; ownerId: string | null };
+function useWonCompany(companyId: string | null) {
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
-  const [name, setName] = useState<string | null>(null);
-  const may = Boolean(mine.objects.account?.edit) && !mine.objects.account?.fields.customerStatus && !mine.preview;
+  const [company, setCompany] = useState<Company | null>(null);
+  const rules = mine.objects.account, may = Boolean(companyId && rules && rules.fields.customerStatus !== "hidden" && !mine.preview);
   useEffect(() => {
-    if (may) void session.run((client) => readRegisterRow(client, "account", companyId), ({ row, binned }) => { setName(row && !binned && row.values.customerStatus === "not_customer" ? row.title || "The company" : null); }, () => undefined);
+    const text = (x: unknown) => (typeof x === "string" && x ? x : null);
+    if (may) void session.run((client) => readRegisterRow(client, "account", companyId!), ({ row, binned }) => {
+      setCompany(row && !binned ? { id: companyId!, name: row.title || "The company", status: text(row.values.customerStatus), renewalDate: text(row.values.renewalDate), ownerId: text(row.values.ownerId) } : null);
+    }, () => undefined);
   }, [session, companyId, may]);
-  if (!name) return null;
-  const mark = () => void session.run(async (client) => {
-    const out = await editParty({ write: (args) => client.action(api.objects.writeScoped, args) }, { object: "account", id: companyId, values: { customerStatus: "customer" }, idempotencyKey: crypto.randomUUID() });
-    if (out.status === "invalid" || out.status === "conflict") throw new Error(saveProblem(out) ?? out.status);
-    return out;
-  }, ({ saves }) => {
-    setName(null);
+  return { company, setCompany, mayMark: Boolean(rules?.edit && !rules.fields.customerStatus), mayRenew: company !== null && !rules?.fields.renewalDate };
+}
+
+/** A won deal makes its company a customer, unless someone said it is not one: that stands until a person changes it, so ask. */
+function StillNotCustomer({ company, onMarked }: { company: Company; onMarked: () => void }) {
+  const session = useViewerSession();
+  const { name } = company;
+  const mark = () => void session.run((client) => saveCompany(client, company.id, { customerStatus: "customer" }), ({ saves }) => {
+    onMarked();
     announceRecordsSaved(session, saves, ["account"]);
     void viewerToast(session).success(`${name} is a customer`);
   }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
@@ -125,6 +120,9 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
   const [reason, setReason] = useState(listed ? deal.lossReason ?? "" : OWN_WORDS);
   const [ownWords, setOwnWords] = useState(listed ? "" : deal.lossReason ?? "");
   const [nextOn, setNextOn] = useState("");
+  // When to come back to them. Until the person says, it is the day they had, else their contract's end.
+  const { company, setCompany, mayMark, mayRenew } = useWonCompany(deal.won ? deal.companyId : null);
+  const [renewOn, setRenewOn] = useState<string | null>(null);
   const [items, setItems] = useState<OpenItem[]>([]);
   const [finish, setFinish] = useState<ReadonlySet<string>>(new Set());
   const [saving, setSaving] = useState(false);
@@ -145,13 +143,22 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
   const canPlan = Boolean(mine.objects.task?.create) && !mine.preview;
   const nextStep = deal.won ? `Kick off ${deal.name}` : `Try ${deal.name} again`;
   const picks = deal.won ? [["Tomorrow", { days: 1 }], ["Next week", { days: 7 }]] as const : [["1 month", { months: 1 }], ["3 months", { months: 3 }], ["6 months", { months: 6 }]] as const;
+  const asksRenewal = mayRenew && !deal.oneTime && Object.values(may).some(Boolean);
+  const contract = asksRenewal ? contractEnd({ isWon: true, dealType: null, revenueType: null, closeDate: closeDate || null, contractLengthMonths: deal.contractLengthMonths }) : null;
+  // A contract that is over already is no day to choose.
+  const ends = contract && contract >= deal.today ? contract : null;
+  // A day that was said stands until it is near, or this deal is the renewal it was for (lib/renewals.ts).
+  const had = company?.renewalDate && !deal.renewal && saidFrom(company.renewalDate) > deal.today ? company.renewalDate : null;
+  const renews = renewOn ?? had ?? ends ?? "";
+  // Kept on the deal with the rest of the step, so undoing or reopening the win takes it back. The others need no saving.
+  const comesUpOn = asksRenewal && renewOn ? renewOn : null;
   const owner = (id: string | null) => (id && id !== me._id ? team?.find((u) => u._id === id)?.name ?? null : null);
 
   function close(done: Done) {
     onClose();
     const money = deal.won ? formatExactDealAmount({ amount: done.amount ? amount : deal.amount, currency: deal.currency }, "symbol") : null;
     void viewerToast(session).success(`${deal.name} is ${deal.won ? "won" : "lost"}${money ? `: ${money}` : ""}`, {
-      ...(done.task ? { description: `${nextStep} is on your tasks for ${showDay(nextOn)}.` } : {}),
+      ...(done.task || comesUpOn ? { description: [done.task && `${nextStep} is on your tasks for ${showDay(nextOn)}.`, comesUpOn && `${company!.name} comes up again ${showDay(comesUpOn)}.`].filter(Boolean).join(" ") } : {}),
       duration: 12_000,
       ...(mayUndo(deal) ? { action: { label: "Undo", onClick: () => undo(session, streamId, deal, done, nameOf) } } : {}),
     });
@@ -175,6 +182,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
       },
       items: items.filter((i) => finish.has(i.id)).map(({ object, id, version, was }) => ({ object, id, version, was })),
       ...(nextOn ? { next: { subject: nextStep, dueDate: nextOn } } : {}),
+      ...(comesUpOn ? { comesUpOn } : {}),
     };
     const body = JSON.stringify(args);
     if (sent.current.body !== body) sent.current = { body, key: crypto.randomUUID() };
@@ -216,7 +224,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
               {deal.won && may.amount && <Row label={deal.currency ? `Amount (${deal.currency})` : "Amount"}><FieldInput field={AMOUNT} value={amount} onChange={setAmount} /></Row>}
             </div>
           )}
-          {deal.won && deal.companyId && <StillNotCustomer companyId={deal.companyId} />}
+          {mayMark && company?.status === "not_customer" && <StillNotCustomer company={company} onMarked={() => setCompany({ ...company, status: "customer" })} />}
           {items.length > 0 && (
             <fieldset className="grid gap-1">
               <legend className="mb-1 text-sm font-medium">Still open on this deal</legend>
@@ -244,6 +252,19 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
                 {picks.map(([label, by]) => {
                   const day = later(deal.today, by);
                   return <Button key={label} type="button" size="sm" variant={nextOn === day ? "secondary" : "outline"} aria-pressed={nextOn === day} onClick={() => setNextOn(nextOn === day ? "" : day)}>{label}</Button>;
+                })}
+              </div>
+            </Row>
+          )}
+          {asksRenewal && (
+            <Row label="Comes up again" hint={!renews && ends ? `The contract ends ${showDay(ends)}, so Home still shows them a month before.` : !renews ? "To renew or sell them more. Home brings them back a month before." : company!.status === "not_customer" ? "Home shows only customers: mark them as one first."
+              : `${renews === ends ? `The contract ends ${showDay(renews)}. ` : ""}Home shows them ${owner(company!.ownerId) ? `to ${owner(company!.ownerId)} ` : ""}${saidFrom(renews) > deal.today ? `from ${showDay(saidFrom(renews))}` : "right away"}.`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="date" aria-label="Comes up again on" min={deal.today} value={renews} onChange={(e) => setRenewOn(e.target.value)} className={`${input} w-auto`} />
+                {ends && <Button type="button" size="sm" variant={renews === ends ? "secondary" : "outline"} aria-pressed={renews === ends} onClick={() => setRenewOn(ends)}>Contract end</Button>}
+                {COME_BACK.map(([label, months]) => {
+                  const day = later(deal.today, { months });
+                  return day === ends ? null : <Button key={label} type="button" size="sm" variant={renews === day ? "secondary" : "outline"} aria-pressed={renews === day} onClick={() => setRenewOn(renews === day ? null : day)}>{label}</Button>;
                 })}
               </div>
             </Row>

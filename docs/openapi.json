@@ -11560,6 +11560,14 @@
             ],
             "title": "Customer status"
           },
+          "renewalDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Renewal date"
+          },
           "phone": {
             "type": [
               "string",
@@ -11768,6 +11776,14 @@
               null
             ],
             "title": "Customer status"
+          },
+          "renewalDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "title": "Renewal date"
           }
         },
         "additionalProperties": false

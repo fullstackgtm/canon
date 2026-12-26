@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls } from "../../../../convex/callList";
 import type { FollowUp, FollowUps } from "../../../../convex/followUps";
+import type { Renewals } from "../../../../convex/renewals";
 import { homeOrder, personIn } from "../../../../convex/lib/homeOrder";
 import { LoadingRows } from "@/components/dashboard";
 import { WRITE_HASH } from "@/components/crm/write-to";
@@ -76,8 +77,14 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const review = kept(useDealReview({ on: asks.deals }), sees.deals);
   const tasks = kept(useProjectedRead<FollowUps>(useCallback(async (client: ViewerClient) => (asks.tasks ? client.action(api.followUps.forHome, { today }) : null), [asks.tasks, today])), sees.tasks);
   const calls = kept(useProjectedRead<Calls>(useCallback(async (client: ViewerClient) => (asks.calls ? client.action(api.callList.forHome, { today }) : null), [asks.calls, today])), sees.calls);
-  const { load: loadTasks } = tasks, { load: loadCalls } = calls;
+  const renewals = useProjectedRead<Renewals>(useMemo(() => {
+    // Read again, it waits for the save that asked for it.
+    let settle = false;
+    return async (client: ViewerClient) => { const again = settle; settle = true; return client.action(api.renewals.forHome, { today, settle: again }); };
+  }, [today]));
+  const { load: loadTasks } = tasks, { load: loadCalls } = calls, { load: loadRenewals } = renewals;
   useTasksChanged(loadTasks);
+  useTasksChanged(loadRenewals);
   useTasksChanged(loadCalls);
 
   // What a CRM brings in changes who comes first.
@@ -108,16 +115,20 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const dealt = new Set([...gone, ...(finished.calls === calls.value ? finished.ids : [])]);
   const toCall = calls.value?.rows.filter((r) => !dealt.has(r.id) && !(r.person && dealt.has(r.person.id)));
 
+  // So does a customer whose next deal is open, or who has a later date.
+  const [renewed, setRenewed] = useState<{ of: unknown; ids: readonly string[] }>({ of: null, ids: [] });
+  const toRenew = renewals.value?.rows.filter((r) => renewed.of !== renewals.value || !renewed.ids.includes(r.id));
+
   // Rows come in from the top, so nothing moves down under the reader's finger.
   const settled = (read: { value: unknown; failed: boolean }) => read.value !== undefined || read.failed;
-  const reached = !(enquiries.ready && replies.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls)) ? 1
+  const reached = !(enquiries.ready && replies.ready && meetings.ready) ? 0 : !(loaded && settled(tasks) && settled(calls) && settled(renewals)) ? 1
     : !(unanswered.ready && (accounts.list !== undefined || accounts.failed) && settled(review)) ? 2 : 3;
   const [stage, setStage] = useState(reached);
   if (reached > stage) setStage(reached);
 
   const { items, deals: left } = homeOrder({
     ...(stage > 0 ? { enquiries: enquiries.rows, replies: replies.rows, meetings: meetings.lists } : {}),
-    ...(stage > 1 ? { tasks: dueTasks, calls: stage > 2 ? toCall : toCall?.filter((c) => c.reason === "due" || c.reason === "asked") } : {}),
+    ...(stage > 1 ? { renewals: toRenew, tasks: dueTasks, calls: stage > 2 ? toCall : toCall?.filter((c) => c.reason === "due" || c.reason === "asked") } : {}),
     ...(stage > 2 ? { unanswered: unanswered.rows, accounts: accounts.list?.rows, deals: review.value?.rows } : {}),
   });
 
@@ -131,7 +142,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const failures = [
     { what: "your website enquiries", failed: enquiries.failed, reload: enquiries.reload }, { what: "who replied", failed: replies.failed, reload: replies.reload }, { what: "your meetings", failed: meetings.failed, reload: meetings.reload },
     { what: "your follow-ups", failed: tasks.failed, reload: () => loadTasks() }, { what: "who to call", failed: calls.failed, reload: () => loadCalls() }, { what: "who hasn’t answered", failed: unanswered.failed, reload: unanswered.reload },
-    { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
+    { what: "which customers to renew", failed: renewals.failed, reload: () => loadRenewals() }, { what: "your accounts", failed: accounts.failed, reload: accounts.reload }, { what: "which deals need a decision", failed: review.failed, reload: () => review.load() },
   ];
   const nothing = stage === 3 && !shown.length && !unsettled.length && !failures.some((f) => f.failed);
   const quiet = nothing && setup !== undefined;
@@ -145,15 +156,18 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   useEffect(() => { if (is) onSettled(is); }, [is, onSettled]);
 
   const { labelOf: stageOf } = useDealStages(null);
-  const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say, reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
+  const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say,
+    renewed: (id: string) => { setRenewed((was) => ({ of: renewals.value, ids: [...(was.of === renewals.value ? was.ids : []), id] })); void loadRenewals(); },
+    reload: { enquiries: enquiries.reload, replies: replies.reload, accounts: accounts.reload } };
   const deals = labels("deal")!, plural = deals.pluralLabel.toLowerCase(), companies = labels("account")!.pluralLabel.toLowerCase();
   const has = (kind: Item["kind"]) => shown.some((i) => i.kind === kind);
   const notes = [
-    shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then people who haven’t answered, then the other calls. Each person is here once.",
+    shown.length > 1 && "Whoever wrote to you comes first, then today’s meetings and what is due, then customers whose next sale comes up, people who haven’t answered and the other calls. Each person is here once.",
     has("call") && list?.of === "people" && seesDeals && (list.deals ? `None of the ${list.deals} open ${plural} checked has a number to call, so the calls are to people with one.` : `No open ${plural}, so the calls are to people with a phone number.`),
     has("call") && list?.of === "deals" && `Calls go by the largest amount for its stage.`,
     has("call") && list?.whose === "everyone" && "They are everyone’s you can see.",
     has("call") && list?.partial && `Ranked from ${list.ranked} of them.`,
+    renewals.value?.more && "More customers come up soon: they take the place of the ones you finish.",
     has("account") && `${labels("account")!.pluralLabel} to start are the best fit first. Mark one working to take it off.`,
   ].filter(Boolean).join(" ");
   const nobodyAt = shown.flatMap((i) => (i.kind === "account" && !i.row.person ? [i.row.id] : []));
@@ -216,7 +230,7 @@ function Nothing({ list, customers, setup, pages, companies }: { list: Calls | n
     words: `Start with ${list.writeTo.name}, whom nobody here has written to yet${list.writeTo.by === "linkedin" ? ". Their LinkedIn profile is on record: write to them there yourself, and Canon follows up with you" : ""}.`,
     href: recordHref("contact", list.writeTo.id) + WRITE_HASH[list.writeTo.by], label: `Write to ${list.writeTo.name}${list.writeTo.by === "linkedin" ? " on LinkedIn" : ""}`,
   } : customers ? {
-    words: `Your ${companies} are customers already. ${icp ? "Look for more like the ones who buy from you." : "Say which are like the ones who buy from you, to look for more of them."}`,
+    words: `Your ${companies} are customers already. ${icp ? "Look for more like the ones who buy from you." : "Say which are like the ones who buy from you, to look for more of them."} Give one a renewal date on its page, and it comes back here a month before.`,
     href: icp && search.mayRun ? buyerSearchHref(icp.key) : "/dashboard/icps", label: "Find more like them",
   } : setup ? { words: setup.hint, href: setup.href, label: setup.label }
     : buyers ? {

@@ -65,12 +65,12 @@ const byDay = (day: unknown, f: { op: string; value?: unknown }) => (f.op === "e
   : day !== null && { gte: day! >= f.value!, lte: day! <= f.value!, lt: day! < f.value!, gt: day! > f.value! }[f.op]!);
 const equals = (value: unknown, f: { value?: unknown }) => value === f.value;
 const DEAL_FILTERS: Record<string, (value: unknown, f: { op: string; value?: unknown }) => boolean> = { closeDate: byDay, isWon: equals, isClosed: equals };
-async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [] }: {
-  rules?: ObjectRule[]; doNotCall?: string[]; /** Who is not to be contacted at all. */ alone?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[];
+async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [], agent = false, calls = [], meetings = [], tasks = [], putOff = [], plans = [], org = {}, role = "rep", deals = [{ id: "small", companyId: "birch", amount: 100 }, { id: "big", companyId: "talewood", amount: 900 }], phone = "+1 415 555 0129", people = 30, onLost = [], contacted = [], profiles = {}, dealt = {}, office = "+1 415 555 0100", customers = [], renews }: {
+  rules?: ObjectRule[]; doNotCall?: string[]; /** Who is not to be contacted at all. */ alone?: string[]; unsubscribed?: string[]; agent?: boolean; calls?: Values[]; meetings?: Values[]; tasks?: Values[]; putOff?: Values[]; plans?: Values[]; org?: Values; role?: "rep" | "manager"; deals?: Array<Values & { id: string }>; phone?: string; people?: number; onLost?: string[]; contacted?: string[]; /** What some people have besides a name. */ profiles?: Record<string, Values>; /** What members did in Home's other rows. */ dealt?: Record<string, Values[]>; office?: string; customers?: string[]; /** The day birch renews. */ renews?: string;
 } = {}) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [["birch", "u"], ["talewood", "peer"]].map(([id, ownerId]) =>
-    ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1, ...(customers.includes(id!) ? { customerStatus: "customer" } : {}) }) as AccountRow));
+    ({ id, name: `${id} inc`, domain: `${id}.example`, phone: id === "birch" ? office : "+1 415 555 0200", ownerId, fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1, ...(customers.includes(id!) ? { customerStatus: "customer" } : {}), ...(id === "birch" && renews ? { renewalDate: renews } : {}) }) as AccountRow));
   // Many colleagues with no number don't hide the one who has one.
   await store.putContacts("org", Array.from({ length: 30 }, (_, i) =>
     ({ id: `p${String(i).padStart(2, "0")}`, accountId: "birch", fullName: `Person ${i}`, ownerId: "u", status: "new", updatedAt: 100 - i, ...(i === 29 ? { phone } : {}) }) as ContactRow).slice(30 - people).map((row) => ({ ...row, ...profiles[row.id] })));
@@ -96,7 +96,7 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
     // As the service does, a row holds only the fields asked for.
     listBatch: async (_ws, queries) => queries.map((q) => { const found = page(q.object, q.body.filter), { fields } = q.body as { fields?: string[] }; return !fields ? found : { ...found, rows: found.rows.map((r) => ({ ...r, values: Object.fromEntries(Object.entries(r.values).filter(([f]) => fields.includes(f))) })) }; }) as never,
   }, [access], async () => null);
-  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts"], {
+  const M = loadConvex(["callList.ts", "suppressions.ts", "accountHandovers.ts", "dealReview.ts", "dealQuarter.ts", "renewals.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => (agent ? "claude" : null) }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", role, access }), callerClient: () => client, clientFor: () => fake }),
   });
@@ -111,6 +111,8 @@ async function load({ rules = [], doNotCall = [], alone = [], unsubscribed = [],
     if (name.endsWith("dealtWith")) return M["callList.ts"].dealtWith.handler({ db }, args);
     if (name.endsWith("lostAtOf")) return (args as { people: Array<{ contactId: string }> }).people.map((p) => (onLost.includes(p.contactId) ? Date.now() - DAY : null));
     if (name.endsWith("putOffBy")) return M["dealReview.ts"].putOffBy.handler({ db }, args);
+    if (name.endsWith("fromWonDeals")) return M["renewals.ts"].fromWonDeals.handler({ db }, args);
+    if (name.endsWith("atCompanies")) return M["renewals.ts"].atCompanies.handler({ db }, args);
     if (name.endsWith("workspacePlan")) return M["dealQuarter.ts"].workspacePlan.handler({ db }, args);
     if (name.endsWith("modelFor")) return { policy: {}, disabledRules: [] };
     if (name.endsWith("forPeople")) return contacted.map((contactId) => ({ contactId, at: Date.now() - DAY, body: { type: "linkedin", event: { kind: "sent" } } }));
@@ -245,6 +247,44 @@ test("a customer is nobody to start or call as a stranger, and comes back marked
   for (const apiName of ["isCustomer", "customerStatus"]) assert.deepEqual((await home({ ...theirs, rules: [{ object: "account", fields: [{ apiName, level: "hidden" }] }], profiles: { p29: { lifecycleStage: "customer" } } })).rows.map((r) => [r.id, r.company]), [["p29", { id: "birch", name: "birch inc" }]]);
   const { M, runQuery } = await load(theirs);
   assert.deepEqual(JSON.parse(JSON.stringify(await M["accountHandovers.ts"].toStart.handler({ runQuery }, {}))), { rows: [], total: 0, customers: 1 });
+});
+
+test("a customer comes back before their contract ends, once, and as their role and what is planned allow", async () => {
+  // A year from 2026-01-10: it ends seventeen days from TODAY.
+  const won = { name: "Birch pilot", companyId: "birch", isClosed: true, isWon: true, dealType: "new_business", revenueType: "recurring", closeDate: "2026-01-10", contractLengthMonths: 12, amount: 5000, currency: "USD", primaryRepId: "u", createdAt: Date.UTC(2026, 0, 2) };
+  const renewals = async (options: Parameters<typeof load>[0] = {}, deals: Values[] = [won]) => {
+    const { M, runQuery } = await load({ customers: ["birch"], people: 2, dealt: { deals }, ...options });
+    const out = JSON.parse(JSON.stringify(await M["renewals.ts"].forHome.handler({ runQuery }, { today: TODAY })));
+    return out && out.rows.map((r: any) => [r.id, r.date, r.from, r.bought?.name ?? null, r.bought?.amount ?? null, r.person?.id ?? null]);
+  };
+  const row = ["birch", "2027-01-10", "contract", "Birch pilot", 5000, "p29"];
+  assert.deepEqual(await renewals(), [row]);
+  assert.deepEqual(await renewals({}, []), [], "no date and no contract");
+  assert.deepEqual(await renewals({ customers: [] }), [], "an undone win is no customer");
+  // A day someone said stands when it is the later one, and works with no deal at all.
+  assert.deepEqual(await renewals({ renews: "2027-06-10" }), []);
+  assert.deepEqual(await renewals({ renews: "2027-01-20" }, []), [["birch", "2027-01-20", "said", null, null, "p29"]]);
+  // The next deal answers it. An old expansion does not.
+  const next = { ...won, name: "Next", isClosed: false, isWon: false, closeDate: "2027-02-01", contractLengthMonths: undefined, createdAt: Date.UTC(2026, 11, 23) };
+  assert.deepEqual(await renewals({}, [won, next]), []);
+  assert.deepEqual(await renewals({}, [won, { ...next, dealType: "expansion", createdAt: Date.UTC(2026, 5, 1) }]), [row]);
+  assert.deepEqual(await renewals({}, [won, { ...won, dealType: "renewal", closeDate: "2026-11-20" }]), []);
+  // Planned within the month, or everyone there asked to be left alone.
+  assert.deepEqual(await renewals({ tasks: [{ accountId: "birch", subject: "Ask", dueDate: "2027-01-05", status: "not_started" }] }), []);
+  assert.deepEqual(await renewals({ alone: ["p28", "p29"] }), []);
+  assert.deepEqual((await renewals({ alone: ["p29"] }))[0].at(-1), "p28");
+  // What a role hides is not said, nor worked out from.
+  assert.deepEqual(await renewals({ rules: [{ object: "deal", fields: [{ apiName: "amount", level: "hidden" }] }] }), [["birch", "2027-01-10", "contract", "Birch pilot", null, "p29"]]);
+  assert.deepEqual(await renewals({ rules: [{ object: "deal", visibility: "own", unowned: false }] }, [{ ...won, primaryRepId: "peer" }]), []);
+  for (const apiName of ["stage", "forecastCategory", "isWon"]) assert.deepEqual(await renewals({ rules: [{ object: "deal", fields: [{ apiName, level: "hidden" }] }] }), [], apiName);
+  // A day given with a win counts while that deal is won, though an older win keeps them a customer. The last word on the day stands.
+  const older = { ...won, closeDate: "2025-01-10", contractLengthMonths: undefined }, gave = { ...older, name: "More seats", dealType: "expansion", closeDate: "2026-07-01", createdAt: Date.UTC(2026, 5, 1), comesUpOn: "2027-01-20", comesUpSaidAt: Date.UTC(2026, 6, 1) };
+  const said = ["birch", "2027-01-20", "said", "More seats", 5000, "p29"];
+  assert.deepEqual(await renewals({}, [older, gave]), [said]);
+  assert.deepEqual(await renewals({}, [older, { ...gave, isClosed: false, isWon: false }]), []);
+  assert.deepEqual(await renewals({ renews: "2027-06-10" }, [older, gave]), [said], "set on the account before the win");
+  assert.deepEqual(await renewals({}, [older, gave, { ...gave, name: "Even more", comesUpOn: "2027-08-01", comesUpSaidAt: Date.UTC(2026, 7, 1) }]), []);
+  assert.equal(await renewals({ rules: [{ object: "account", fields: [{ apiName: "customerStatus", level: "hidden" }] }] }), null);
 });
 
 test("whoever can't see deals gets their people instead, and nothing without a number to see", async () => {

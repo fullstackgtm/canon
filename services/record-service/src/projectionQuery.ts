@@ -354,6 +354,7 @@ function registerSource(object: RegisterObject, def: ResolvedObjectDef, defs: (o
     if (key) return customSql(key, col);
     const c = ident(registerColumn(object, col));
     if (col.kind === "text") return `nullif(${c}, '')`;
+    if (col.kind === "date") return `TRY_CAST(${c} AS DATE)`;
     if (col.kind === "multi") return `(CASE WHEN len(${c}) = 0 THEN NULL ELSE ${c} END)`;
     return c;
   };

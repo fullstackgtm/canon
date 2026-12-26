@@ -27,7 +27,7 @@ import {
 } from "../canon/partyLedger.ts";
 import { planDealCreate, type DealCreateInput, type Pipeline } from "../pipelines.ts";
 import { isCheckVerdict } from "../canon/policy.ts";
-import { customerWord, saysNoCustomer, type CustomerStatus } from "../customers.ts";
+import { customerWord, saysNoCustomer, saysProspect, type CustomerStatus } from "../customers.ts";
 import {
   bareFigure, cellCurrencies, columnFormats, currencyCell, NUMERIC_DAY, PERCENT, plainNumberCell, readNumber, unguarded, unsettled,
   type CellStyle, type ColumnFormat, type FileFormat, type FormatColumn, type FormatKind,
@@ -186,7 +186,7 @@ export function parseCsv(text: string, separator?: string): string[][] {
  */
 const DEAL_FIELDS = new Set(["name", "amount", "currency", "closeDate", "stage", "dealType", "nextStep", "lossReason", "description"]);
 /** A field's name in the wizard where it differs from the record's: a deal's description takes a file's notes. */
-const IMPORT_LABELS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>> = { account: {}, contact: {}, deal: { description: "Notes (description)" } };
+const IMPORT_LABELS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>> = { account: { renewalDate: "Renewal date (marks them a customer)" }, contact: {}, deal: { description: "Notes (description)" } };
 
 /**
  * The fields a CSV may fill: the register's columns (a deal's own) and the
@@ -239,6 +239,9 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
     companyphone: "phone", companylinkedin: "linkedinUrl",
     customer: "customerStatus", iscustomer: "customerStatus", existingcustomer: "customerStatus", client: "customerStatus", isclient: "customerStatus",
     lifecyclestage: "customerStatus", lifecycle: "customerStatus", accounttype: "customerStatus", companytype: "customerStatus", customertype: "customerStatus", type: "customerStatus", relationship: "customerStatus",
+    renewal: "renewalDate", renews: "renewalDate", renewson: "renewalDate", renewalon: "renewalDate", nextrenewal: "renewalDate", nextrenewaldate: "renewalDate", contractrenewal: "renewalDate", contractrenewaldate: "renewalDate", subscriptionrenewal: "renewalDate", subscriptionrenewaldate: "renewalDate",
+    contractend: "renewalDate", contractends: "renewalDate", contractenddate: "renewalDate", contractexpiry: "renewalDate", contractexpirydate: "renewalDate", contractexpiration: "renewalDate", contractexpirationdate: "renewalDate", contractexpires: "renewalDate",
+    subscriptionend: "renewalDate", subscriptionends: "renewalDate", subscriptionenddate: "renewalDate",
   },
   contact: {
     name: "fullName", firstname: "fullName", lastname: "fullName", contact: "fullName", contactname: "fullName", contactperson: "fullName", primarycontact: "fullName", contactemail: "email", emailaddress: "email", workemail: "email", jobtitle: "title", position: "title",
@@ -618,6 +621,8 @@ export function readRows(
     const extra: Record<string, string> = {};
     const unmapped: CoerceError[] = [];
     let customer: string | undefined;
+    /** The row names a stage before customer. */
+    let notYet = object === "account" && cells.some(saysProspect);
     let amountCurrencies: ReturnType<typeof cellCurrencies> = null;
     mapping.forEach((apiName, col) => {
       const field = apiName ? def.byApiName.get(apiName) : undefined;
@@ -627,6 +632,7 @@ export function readRows(
       else if (object === "deal" && apiName === "stage") input.stage = cell;
       else if (object === "account" && (apiName === "status" || apiName === "customerStatus") && choice(apiName, cell) === undefined && customerCell(apiName, unguarded(cell).trim()) !== undefined) {
         const said = customerCell(apiName, unguarded(cell).trim())!;
+        notYet ||= said === "";
         // A column of its own is asked before the Status column.
         if (apiName === "customerStatus") customer = said || customer;
         else customer ??= said;
@@ -652,6 +658,8 @@ export function readRows(
       }
     });
     if (customer && input.customerStatus === undefined) input.customerStatus = customer;
+    // Only a customer has something to renew. IMPORT_LABELS says so where the column is mapped.
+    if (object === "account" && input.renewalDate && input.customerStatus === undefined && !notYet) input.customerStatus = "customer";
     // Another contact's row may leave the deal's own cells blank: it can only join the deal another row makes.
     const joins = object === "deal" && !named && !Object.keys(input).length && !unmapped.length && !!extra.company;
     if (!Object.keys(input).length && !unmapped.length && !joins) return { kind: "skip", row, reason: "Empty row" };

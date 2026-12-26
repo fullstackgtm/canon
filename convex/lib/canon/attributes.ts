@@ -58,7 +58,7 @@ const LABELS: Readonly<Record<EntityType, Readonly<Record<string, string>>>> = {
   account: {
     name: "company name", domain: "website domain", industry: "industry", employees: "employee count",
     annualRevenue: "annual revenue", country: "headquarters country", linkedinUrl: "LinkedIn URL", ownerId: "account owner",
-    customerStatus: "whether they are a customer",
+    customerStatus: "whether they are a customer", renewalDate: "renewal date",
   },
   contact: {
     fullName: "full name", title: "job title", email: "email address", phone: "phone number",

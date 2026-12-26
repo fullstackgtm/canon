@@ -2156,6 +2156,9 @@ export default defineSchema({
         amount: v.optional(v.number()), closeDate: v.optional(v.string()), lossReason: v.optional(v.string()),
       }),
     })),
+    // When its company comes up again, as said in the step after this win, and when that was said. It counts only while the deal is won (lib/renewals.ts).
+    comesUpOn: v.optional(v.string()),
+    comesUpSaidAt: v.optional(v.number()),
     isClosed: v.boolean(),
     isWon: v.boolean(),
     closedAt: v.optional(v.number()),
@@ -2189,6 +2192,9 @@ export default defineSchema({
     .index("by_orgId_crmId", ["orgId", "crmId"])
     .index("by_accountId", ["accountId"])
     .index("by_orgId_companyId", ["orgId", "companyId"])
+    // Won deals by the day their company comes up again, and by the length of their contract, then when they closed: whose contract ends soon (renewals.ts).
+    .index("by_orgId_and_isWon_and_comesUpOn", ["orgId", "isWon", "comesUpOn"])
+    .index("by_orgId_and_isWon_and_contractLengthMonths_and_closeDate", ["orgId", "isWon", "contractLengthMonths", "closeDate"])
     .index("by_orgId_name", ["orgId", "name"])
     .searchIndex("search_name", { searchField: "name", filterFields: ["orgId"] }),
 

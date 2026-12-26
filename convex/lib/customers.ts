@@ -53,6 +53,9 @@ export function crmCustomerStatus(provider: string, raw: unknown): CustomerStatu
 export const saysNoCustomer = (word: string) => NOT_YET.test(word.toLowerCase())
   || /^(?:subscriber|mql|sql|marketing qualified|sales qualified|other|partner|reseller|vendor|supplier|competitor|analyst|investor|press|integrator|working|qualified|unqualified|new|nurture|installation partner|technology partner|channel partner)\b/i.test(word.trim());
 
+/** Whether a cell calls a company a prospect or a lead and nothing else, in whatever column of a file it stands. */
+export const saysProspect = (cell: string) => /^(?:(?:new|hot|warm|cold|open|sales|marketing|qualified|unqualified|target) )*(?:prospect|lead|suspect|opportunity|mql|sql)s?$/.test(cell.toLowerCase().replace(/[^\p{L}]+/gu, " ").trim());
+
 /** A row as it is shown: what someone just said of it stands before the next read has it as `isCustomer`. */
 export const isCustomerRow = (row: { customerStatus?: unknown; isCustomer?: unknown }) => (row.customerStatus ? row.customerStatus === "customer" : row.isCustomer === true);
 

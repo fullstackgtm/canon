@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.75.0"; // accounts carry `customerStatus` and the derived `isCustomer`; accounts/list, facets and segments/count filter by `customer`; reads take `wonDeals`, the won deals the caller may see.
+export const CONTRACT_VERSION = "1.76.0"; // accounts carry `renewalDate` (YYYY-MM-DD), listed, filtered and sorted as a date.
+// 1.75.0: accounts carry `customerStatus` and the derived `isCustomer`; accounts/list, facets and segments/count filter by `customer`; reads take `wonDeals`, the won deals the caller may see.
 // 1.74.0: accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
 // 1.73.0: p/search-text finds the words of deals' notes and of logged notes, calls, meetings and tasks.
 // 1.72.0: A value Canon filled from a free dataset goes to the outbox as op `fill`, which the Salesforce sync never pushes. accounts/list takes `blank` and sorts by id.
@@ -289,7 +290,7 @@ export type GetContactBody = z.infer<typeof GetContactBody>;
 
 /** Editable fields per object. Other keys are rejected with 400. */
 export const EDITABLE_FIELDS = {
-  account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "ownerId"],
+  account: ["name", "industry", "employees", "country", "linkedinUrl", "status", "customerStatus", "renewalDate", "ownerId"],
   contact: ["fullName", "title", "email", "emailStatus", "linkedinUrl", "phone", "status"],
 } as const;
 
@@ -322,6 +323,8 @@ export const EditBody = z
       ctx.addIssue({ code: "custom", message: "invalid status", path: ["patch", "status"] });
     if (b.patch.customerStatus != null && !["customer", "not_customer"].includes(String(b.patch.customerStatus)))
       ctx.addIssue({ code: "custom", message: "customerStatus must be customer, not_customer or null", path: ["patch", "customerStatus"] });
+    if (b.patch.renewalDate != null && !z.iso.date().safeParse(b.patch.renewalDate).success)
+      ctx.addIssue({ code: "custom", message: "renewalDate must be a date (YYYY-MM-DD) or null", path: ["patch", "renewalDate"] });
     if ("employees" in b.patch && b.patch.employees !== null && (typeof b.patch.employees !== "number" || !Number.isInteger(b.patch.employees)))
       ctx.addIssue({ code: "custom", message: "employees must be an integer or null", path: ["patch", "employees"] });
     for (const req of ["name", "fullName"]) if (req in b.patch && (b.patch[req] === null || b.patch[req] === ""))
@@ -686,6 +689,8 @@ export type AccountRow = {
   annualRevenue?: number;
   /** 1.75.0: what someone said, and whether the company is a customer (listSpec.ts isCustomerOf). */
   customerStatus?: string;
+  /** 1.76.0: when what they bought ends or comes up again, YYYY-MM-DD. */
+  renewalDate?: string;
   isCustomer: boolean;
 };
 

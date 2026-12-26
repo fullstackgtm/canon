@@ -12,8 +12,9 @@ import type { Enquiry } from "../../../../convex/enquiries";
 import type { FollowUp } from "../../../../convex/followUps";
 import type { WriteBy } from "../../../../convex/lib/contactRules";
 import { companyWords } from "../../../../convex/lib/customers";
-import type { HomeItem } from "../../../../convex/lib/homeOrder";
+import { personIn, type HomeItem } from "../../../../convex/lib/homeOrder";
 import type { HomeMeeting } from "../../../../convex/meetings";
+import type { Renewal } from "../../../../convex/renewals";
 import type { HomeUnanswered } from "../../../../convex/unanswered";
 import { IntegrationGate } from "@/components/integration-gate";
 import { WRITE_HASH } from "@/components/crm/write-to";
@@ -21,6 +22,7 @@ import { LOG, ReplyRow } from "@/components/crm/buyer-replies";
 import { EnquiryRow } from "@/components/crm/enquiries";
 import { LogActivity } from "@/components/crm/log-activity";
 import { meetingTime } from "@/components/crm/meeting-plan";
+import { RenewalActions, RenewalReason } from "@/components/crm/renewals";
 import { UnansweredRow } from "@/components/crm/unanswered";
 import { PhoneLink } from "@/components/records/fields";
 import { RecordLink } from "@/components/records/record-context";
@@ -35,7 +37,7 @@ import { cn } from "@/lib/utils";
 import { MeetingBody, type SayHow } from "./meetings";
 import { AccountRow } from "./your-accounts";
 
-export type Item = HomeItem<Enquiry, HomeReply, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow>;
+export type Item = HomeItem<Enquiry, HomeReply, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow, Renewal>;
 /** What every row needs of the page. */
 export type Day = {
   today: string;
@@ -48,6 +50,8 @@ export type Day = {
   /** Finishes a follow-up; null when the viewer may not. */
   finish: ((task: FollowUp) => Promise<void>) | null;
   say: SayHow;
+  /** A customer whose next sale was taken care of here. */
+  renewed: (id: string) => void;
   reload: { enquiries: () => Promise<void>; replies: () => Promise<void>; accounts: () => Promise<void> };
 };
 
@@ -66,6 +70,7 @@ export function TodayRow({ item, place, day, onBusy }: { item: Item; place: numb
         {also}
       </Row>;
     }
+    case "renewal": return <RenewalRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
     case "task": return <TaskRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
     case "call": return <CallRow item={item} place={place} day={day} also={also} onBusy={onBusy} />;
   }
@@ -145,7 +150,7 @@ function Facts({ row, day: { today, stageOf }, settled }: { row: Call; day: Day;
 }
 
 /** The deals a row says itself. */
-const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" ? [row.id] : kind === "account" ? [] : row.deal ? [row.deal.id] : []);
+const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" ? [row.id] : kind === "renewal" ? (row.bought?.id ? [row.bought.id] : []) : kind === "account" ? [] : row.deal ? [row.deal.id] : []);
 
 /** What else is due about the buyer a row is about. */
 function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: boolean) => void }) {
@@ -155,12 +160,15 @@ function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: bool
   const quotes = item.calls.flatMap(({ id, reason, quote }) => (reason === "asked" && quote ? [{ id, quote }] : []));
   const said = dealsIn(item);
   const more = item.calls.filter((c) => c.object === "deal" && !said.includes(c.id));
-  const lines = item.tasks.length + item.meetings.length + due.length + quotes.length + item.settle.length + more.length;
+  const lines = item.tasks.length + item.meetings.length + due.length + quotes.length + item.settle.length + more.length + item.renewals.length;
   return lines > 0 && <div className="space-y-1">
     {item.meetings.map((m) => <MeetingBody key={m.id} meeting={m} say={day.say} inRow onBusy={onBusy} />)}
     {item.tasks.map((t) => <Due key={t.id} task={t} day={day} />)}
     {due.map((t) => <p key={t.id} className={cn("break-words", t.on < day.today && "text-destructive")}>{dueWords(t.on, day.today)}{t.subject}</p>)}
     {quotes.map(({ id, quote }) => <p key={id} className="line-clamp-2 break-words">Note: “{quote}”</p>)}
+    {item.renewals.map((r) => <div key={r.id} className="space-y-1">
+      {r.person && r.person.id !== personIn(item) && <div className="flex flex-wrap items-center gap-2"><Who person={r.person} company={null} /><Reach day={day} phone={r.phone} write={r.write} person={r.person} doNotCall={r.doNotCall} /></div>}
+      <RenewalReason row={r} today={day.today} /><RenewalActions row={r} today={day.today} onDone={() => day.renewed(r.id)} /></div>)}
     {item.settle.map((d) => <Settle key={d.id} deal={d} />)}
     {more.map((c) => <Facts key={c.id} row={c} day={day} settled={item.settle.some((d) => d.id === c.id)} />)}
   </div>;
@@ -203,6 +211,20 @@ function TaskRow({ item, place, day, also, onBusy }: { item: Extract<Item, { kin
       {also}
       {call ? <Facts row={call} day={day} settled={settle.some((d) => d.id === call.id)} /> : deal && <p className="text-xs text-muted-foreground"><RecordLink object="deal" id={deal.id} recordName={deal.name} className="underline hover:text-foreground">{deal.name}</RecordLink></p>}
       <LogActivity targets={targets} onBusy={onBusy} composer={{ draftKey: `follow-up:${row.id}`, controls: LOG, due: tomorrow }} />
+    </Row>
+  );
+}
+
+/** A customer to talk to about the next sale. */
+function RenewalRow({ item: { row }, place, day, also, onBusy }: { item: Extract<Item, { kind: "renewal" }>; place: number; day: Day; also: ReactNode; onBusy: (open: boolean) => void }) {
+  const { person, company } = row;
+  return (
+    <Row place={place} aside={<Reach day={day} phone={row.phone} write={row.write} person={person} doNotCall={row.doNotCall} />}>
+      <Who person={person} company={company} />
+      <RenewalReason row={row} today={day.today} />
+      {also}
+      <RenewalActions row={row} today={day.today} onDone={() => day.renewed(row.id)} />
+      <LogActivity targets={[...(person ? [{ object: "contact", id: person.id }] : []), { object: "account", id: company.id }]} onBusy={onBusy} composer={{ draftKey: `renewal:${row.id}`, controls: LOG, due: tomorrow }} />
     </Row>
   );
 }

@@ -4,7 +4,7 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 import { accessOf, withoutHidden, type ObjectRule } from "../convex/lib/access.ts";
 import { crmCustomerStatus, customerWord } from "../convex/lib/customers.ts";
 import { autoMap, readRows } from "../convex/lib/objects/csvImport.ts";
-import { autoMapMove, MOVE_COLUMNS } from "../convex/lib/objects/csvMove.ts";
+import { autoMapMove, MOVE_COLUMNS, readMove } from "../convex/lib/objects/csvMove.ts";
 import { importColumns } from "../convex/lib/objects/csvImport.ts";
 import { resolveObjectDef, STANDARD_OBJECTS } from "../convex/lib/objects/registry.ts";
 import { fromStored } from "../convex/lib/objects/validators.ts";
@@ -105,6 +105,18 @@ test("a file's customers come in from its Status or its own column, and other wo
   assert.deepEqual(read(file("Type", "Customer - Direct", "Prospect", "")), [["customer", null], [null, null], [null, null]]);
   // A Type that names no customer is not about this: it stays free for a field of its own.
   assert.equal(autoMap("account", def, ["Company", "Type"], undefined, [["Company", "Type"], ["A", "Public"], ["B", "1"]])[1], null);
+  // Only a customer has something to renew, unless the row says it is none yet.
+  const renewing = [["Company", "Website", "Contract end date", "Type"], ["A", "a.example", "2027-01-10", ""], ["B", "b.example", "2027-01-10", "Prospect"], ["C", "c.example", "", "Customer"]];
+  assert.deepEqual(readRows("account", def, autoMap("account", def, renewing[0]!, undefined, renewing), renewing).map((r) => (r.kind === "read" ? [r.values.renewalDate ?? null, r.values.customerStatus ?? null] : r.kind)), [["2027-01-10", "customer"], ["2027-01-10", null], [null, "customer"]]);
+  // Also where no row names a customer, so the column is not imported, and in another CRM's file.
+  const none = [["Company", "Website", "Contract end date", "Type"], ["B", "b.example", "2027-01-10", "Prospect"]];
+  assert.deepEqual(readRows("account", def, autoMap("account", def, none[0]!, undefined, none), none).map((r) => r.kind === "read" && (r.values.customerStatus ?? null)), [null]);
+  for (const file of [none, renewing, [["Company", "Website", "Contract end date", "Status"], ["B", "b.example", "2027-01-10", "Prospect"]]]) {
+    const mapping = autoMapMove("account", [...importColumns("account", def), ...MOVE_COLUMNS.account], file[0]!, file);
+    const moved = readMove({ object: "account", mapping, records: file, refs: { company: { of: new Map(), archived: new Set(), any: false }, person: { of: new Map(), archived: new Set(), any: false }, deal: { of: new Map(), archived: new Set(), any: false } }, pipelines: [], valueMap: [], now: 0 } as never);
+    const prospect = readRows("account", def, moved.mapping, moved.records).find((r) => r.kind === "read" && r.values.domain === "b.example");
+    assert.deepEqual(prospect?.kind === "read" && [prospect.values.renewalDate, prospect.values.customerStatus ?? null], ["2027-01-10", null]);
+  }
   // Beside people, a lifecycle stage is the person's.
   const people = [["Company", "Contact name", "Lifecycle stage"], ["A", "Ana", "customer"]];
   assert.equal(autoMap("account", def, people[0]!, undefined, people)[2], null);
