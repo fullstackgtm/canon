@@ -17,6 +17,7 @@ import { calendarFile } from "./lib/calendar/file";
 import { accepts, guestOf, invitationDue, invitationText, type Due, type SentInvitation } from "./lib/calendar/invitations";
 import { timeLine, zoneOfNumbers } from "./lib/calendar/offers";
 import { composeProblem, signed } from "./lib/email/compose";
+import { mayWithholdWords, UNNAMED_MEETING } from "./lib/meetingWords";
 import { meetingEnd, meetingStands } from "./lib/meetings";
 import { admitThenRead } from "./lib/scopedRecordClient";
 import { validTimezone } from "./lib/timeZone";
@@ -101,6 +102,10 @@ async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof require
   // One made in their calendar is that calendar's to invite to, unless Canon already invited to it.
   const { held, off, unsettled, due } = invitationDue(meeting, guestOf(contactId, person && { id: person.id, email }, Boolean(fromCalendar) && !sent.length), sent, now);
 
+  // An email holds what the meeting said when it went, of links it may no longer have (lib/meetingWords.ts). Whoever sent it wrote those words.
+  const unread = (s: SentInvitation) => s.userId !== userId && mayWithholdWords(access);
+  const toldAs = (s: SentInvitation) => ({ ...s.invitation, location: s.invitation.location ?? null, ...(unread(s) ? { title: UNNAMED_MEETING, location: null } : {}) });
+  const subjectOf = (s: SentInvitation) => (unread(s) ? invitationText(s.invitation.method === "CANCEL" ? "cancel" : "invite", toldAs(s), "").subject : s.subject);
   const usable = accounts.filter((a) => a.ok);
   const nameOf = (id: string, address: string) => people.get(id)?.title || address;
   const theirs = await ctx.runQuery(internal.meetingOffers.theirZone, { contactId: contactId ?? "" });
@@ -108,7 +113,7 @@ async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof require
     const phones = people.get(d.contactId)?.values;
     const theirZone = (d.contactId === contactId ? theirs : null) ?? zoneOfNumbers([phones?.phone, ...(Array.isArray(phones?.additionalPhones) ? phones.additionalPhones : [])].filter((p): p is string => typeof p === "string"));
     // What a cancellation calls off is the event they have, whatever the meeting says now.
-    const about = d.kind === "cancel" ? { ...d.last!.invitation, location: d.last!.invitation.location ?? null } : meeting;
+    const about = d.kind === "cancel" ? toldAs(d.last!) : meeting;
     const account = d.last ? usable.find((a) => a.address === d.last!.from) : usable.find((a) => a.id === accountId) ?? (accountId ? undefined : usable[0]);
     const when = timeLine(about.startAt, Math.round((about.endAt - about.startAt) / 60_000), zone, theirZone ?? undefined);
     const mail = invitationText(d.kind, about, when);
@@ -121,7 +126,7 @@ async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof require
   const look: InvitationLook = {
     held: held.map((s) => ({ to: s.to, name: nameOf(s.contactId, s.to), at: s.at, accepted: s.invitation.accepted === true })),
     off: off.map((s) => ({ to: s.to, name: nameOf(s.contactId, s.to), at: s.at })),
-    unsettled: unsettled && { sendId: unsettled.sendId as Id<"emailSends">, to: unsettled.to, subject: unsettled.subject, at: unsettled.at, sending: unsettled.state === "sending", mine: unsettled.userId === userId },
+    unsettled: unsettled && { sendId: unsettled.sendId as Id<"emailSends">, to: unsettled.to, subject: subjectOf(unsettled), at: unsettled.at, sending: unsettled.state === "sending", mine: unsettled.userId === userId },
     // With no mailbox linked there is nothing to press: the calendar links do it.
     steps: steps.flatMap(({ step }) => (step.from || step.problem ? [step] : [])), accounts: usable.map(({ id, address }) => ({ id, address })),
   };

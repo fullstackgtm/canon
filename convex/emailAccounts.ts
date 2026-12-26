@@ -318,7 +318,7 @@ export const claimSend = internalMutation({
     }
     if (invitation) for (const s of await invitationsOf(ctx, args.orgId, invitation.meetingId)) {
       if (s.state === "sending") throw new ConvexError("An email about this meeting is still going out. Wait until it has.");
-      if (s.state === "unknown") throw new ConvexError(`Your mailbox never confirmed "${s.subject}". Say whether it went, then go on. Nothing was sent now.`);
+      if (s.state === "unknown") throw new ConvexError(`${s.userId === args.userId ? `Your mailbox never confirmed "${s.subject}". Say` : "A teammate's mailbox never confirmed an email about this meeting. Ask them to say"} whether it went, then go on. Nothing was sent now.`);
       if (s.state === "sent" && s.to === args.to && s.invitation!.sequence >= invitation.sequence) throw new ConvexError(`${s.to} has already been told. Look at the meeting again.`);
     }
     const now = Date.now();
