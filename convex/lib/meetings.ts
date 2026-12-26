@@ -38,11 +38,11 @@ export function meetingStands(row: Pick<ListRow, "createdAt" | "values">, now: n
 }
 
 /** The next meeting planned with each of these people, as the caller sees them. `projectedThrough` is null when no meeting was read. */
-export async function nextMeetings(client: Pick<RecordClient, "listObjects">, access: Access, orgId: string, contactIds: readonly string[], now: number): Promise<{ next: Map<string, number>; projectedThrough: ProjectedThrough | null }> {
+export async function nextMeetings(client: Pick<RecordClient, "listObjects" | "wordless">, access: Access, orgId: string, contactIds: readonly string[], now: number): Promise<{ next: Map<string, number>; projectedThrough: ProjectedThrough | null }> {
   const next = new Map<string, number>();
   const hidden = hiddenFields(access, "meeting");
   if (!contactIds.length || !may(access, "meeting", "read") || ["contactId", "startAt", "outcome"].some((f) => hidden.includes(f))) return { next, projectedThrough: null };
-  const { rows, projectedThrough } = await client.listObjects(orgId, "meeting", {
+  const { rows, projectedThrough } = await (client.wordless ?? client).listObjects(orgId, "meeting", {
     fields: ["contactId", "startAt", "outcome"], skipCount: true, sort: { field: "startAt", dir: "asc" }, limit: 100,
     filter: [{ field: "contactId", op: "in", value: [...contactIds] }, { field: "startAt", op: "gt", value: now }],
   });

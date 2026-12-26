@@ -12,8 +12,9 @@ import { accepts, invitationDue, saysOnlyAccepted, type Guest, type InvitedMeeti
 import { loadConvex } from "./convexHandlers.ts";
 
 const HOUR = 3_600_000;
+const saysOf = (row: { title: string; values: { title: string; notes: string } }) => ({ title: row.title, values: { title: row.values.title, notes: row.values.notes, location: null } });
 
-async function load(rules: ObjectRule[]) {
+async function load(rules: ObjectRule[], /** Who else its meetings are with. */ alsoWith: string[] = []) {
   const store = createMemoryRecordStore();
   await store.putAccounts("org", [{ id: "birch", name: "Birch", domain: "birch.example", ownerId: "peer", fit: 0, status: "new", segmentIds: [], source: "csv", updatedAt: 1, version: 1 } as AccountRow]);
   await store.putContacts("org", [{ id: "dana", accountId: "birch", fullName: "Dana Reyes", email: "dana@birch.example", ownerId: "peer", status: "new", updatedAt: 1 } as ContactRow]);
@@ -31,7 +32,7 @@ async function load(rules: ObjectRule[]) {
     ...fake,
     listObjects: async (_ws, object, { filter }) => page(object === "deal" ? [{ id: "deal", version: 1, title: "Birch pilot", values: { stage: "proposal", amount: 90_000, nextStep: "Send the contract", companyId: "birch" } }] : rows.filter((r) => filter?.some((f) => "value" in f && [f.value].flat().includes(r.id)))) as never,
     listBatch: async (_ws, queries) => queries.map((q) => page(rows.filter((r) => (r.values.startAt > now) === (q.body.sort?.dir === "asc")))) as never,
-  }, [access], async () => null);
+  }, [access], async () => null, undefined, { parties: async (ids) => ids.map((id) => ({ id, key: id, accounts: ["birch"], contacts: ["dana", ...alsoWith], unseen: rules.some((r) => r.object === "deal" && r.read === false), says: saysOf(rows.find((r) => r.id === id)!) })), survivors: async () => [] });
   const M = loadConvex(["meetings.ts", "meetingInvitations.ts", "meetingBrief.ts"], {
     "activityTargets.ts": (real) => ({ ...real, activitiesForRecord: async () => ({ activities: [
       { id: "task", ownerId: "u", kind: "task", at: 2, subject: "Send the price list", status: "open", dueDate: null, targets: [] },
@@ -72,10 +73,10 @@ test("a role that can't see the person, or meetings, doesn't learn of them from 
 /** What "Get ready" shows for the meeting with Dana. */
 const brief = async (rules: ObjectRule[] = [], alsoWith: string[] = []): Promise<MeetingBrief | null> => {
   const answers: Record<string, unknown> = {
-    "dealCommittee.dealPeople": { members: [{ contactId: "dana", role: "champion" }] }, "pipelines.list": [{ stages: [{ value: "proposal", label: "Proposal" }] }], "activityTargets.targetsOf": { next: ["dana", ...alsoWith], over: ["dana", ...alsoWith] }, "enquiries.read": [], "unanswered.lastOf": null, "dealCommittee.dealsOfContact": [], "deals.forCompanyAdmitted": [],
+    "dealCommittee.dealPeople": { members: [{ contactId: "dana", role: "champion" }] }, "pipelines.list": [{ stages: [{ value: "proposal", label: "Proposal" }] }], "enquiries.read": [], "unanswered.lastOf": null, "dealCommittee.dealsOfContact": [], "deals.forCompanyAdmitted": [],
     "observations.forContactFor": { pending: [], value: null },
   };
-  return plain(await (await load(rules)).brief.handler({ runQuery: async (ref: unknown, args: { meetingIds?: string[] }) => String(ref).endsWith("wordsOn") ? args.meetingIds!.map((meetingId) => ({ meetingId, text: "" })) : answers[String(ref).replace(/^(internal|api)\./, "")] }, { meetingId: "next" }));
+  return plain(await (await load(rules, alsoWith)).brief.handler({ runQuery: async (ref: unknown, args: { meetingIds?: string[] }) => String(ref).endsWith("wordsOn") ? args.meetingIds!.map((meetingId) => ({ meetingId, text: "" })) : answers[String(ref).replace(/^(internal|api)\./, "")] }, { meetingId: "next" }));
 };
 
 test("getting ready shows what the records say, and neither shows nor hints at what a role can't see", async () => {
@@ -88,7 +89,7 @@ test("getting ready shows what the records say, and neither shows nor hints at w
   const unseen = (await brief([{ object: "contact", visibility: "own", unowned: false }]))!;
   assert.deepEqual([unseen.person, unseen.meeting.title, unseen.meeting.notes, unseen.mayNote, unseen.maySayWho, unseen.others], [null, "Meeting", null, false, false, []]);
   // So does someone else on it they can't see: its notes, and a past one's recording, can name them.
-  const also = (await brief([], ["con_hidden"]))!;
+  const also = (await brief([{ object: "lead", visibility: "own", unowned: false }], ["con_hidden"]))!;
   assert.deepEqual([also.person?.name, also.meeting.title, also.meeting.notes, also.said[0].label, also.said[0].words, also.said[0].transcript], ["Dana Reyes", "Meeting", null, "Meeting", "", undefined]);
   for (const [rule, gone] of [[{ object: "deal", read: false }, /Birch pilot|90000|contract/], [{ object: "deal", fields: [{ apiName: "amount", level: "hidden" }] }, /90000/], [{ object: "account", visibility: "own", unowned: false }, /"name":"Birch"/]] as Array<[ObjectRule, RegExp]>)
     assert.doesNotMatch(JSON.stringify(await brief([rule])), gone, rule.object);
@@ -157,7 +158,7 @@ test("an invitation, its change and its cancellation are one event to a calendar
 test("who a meeting's invitation goes to is shown only to someone who sees that person and their address", async () => {
   const row = { object: "meeting", version: 1, createdAt: 1, values: { title: "Dana Reyes and Ada", startAt: Date.now() + HOUR, outcome: "scheduled", contactId: "dana" } };
   const look = async (rules: ObjectRule[] = [], sent: SentInvitation[] = [], inCalendar: string[] = []) => plain(await (await load(rules)).look.handler({
-    runQuery: async (ref: unknown) => String(ref).endsWith("told") ? { sent: [sent], accounts: [{ id: "mail", address: "ada@example.com", ok: true, name: "Ada", signature: null }], me: "Ada" } : String(ref).endsWith("inCalendar") ? inCalendar : String(ref).endsWith("theirZone") ? null : row,
+    runQuery: async (ref: unknown) => String(ref).endsWith("told") ? { sent: [sent], accounts: [{ id: "mail", address: "ada@example.com", ok: true, name: "Ada", signature: null }], me: "Ada" } : String(ref).endsWith("inCalendar") ? inCalendar : String(ref).endsWith("theirZone") ? null : { value: [{ record: row }], pending: [] },
   }, { meetingId: "next", zone: "UTC" }));
   assert.deepEqual((await look()).steps.map((s: { kind: string; to: string; from: { address: string } }) => [s.kind, s.to, s.from.address]), [["invite", "dana@birch.example", "ada@example.com"]]);
   for (const rule of [{ object: "contact", visibility: "own" as const, unowned: false }, { object: "contact", fields: [{ apiName: "email", level: "hidden" as const }] }]) await assert.rejects(look([rule]), /doesn't show you everyone/);

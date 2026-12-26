@@ -123,6 +123,8 @@ export type ListRow = {
   deletedAt: number | null;
   values: Record<string, FieldValue>;
   related?: Partial<Record<"company" | "deal", ListRow[]>>;
+  /** A meeting whose own words the caller may not have (lib/meetingWords.ts): `title` and `values` leave them out. */
+  withheld?: true;
 };
 
 /** Per shard, the last ledger `seq` the rows reflect. A client re-queries until it passes its own save's (shard, seq). */

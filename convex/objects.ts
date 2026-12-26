@@ -14,9 +14,10 @@ import { action, internalMutation, internalQuery, mutation, query, type ActionCt
 import type { Doc, Id } from "./_generated/dataModel";
 import { api, internal } from "./_generated/api";
 import { agentAttribution, agentClientOf, pairedAttribution, currentMemberInOrg, getCurrentUser, memberInOrg, requireUser, userBelongsToOrg } from "./lib";
-import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, requireWriteAccess, roleIn, sightJudge, workspaceMembers } from "./permissions";
+import { accessFor, dealVisible, entitySight, principalAccess, recordVisible, requireWriteAccess, roleIn, sightJudge, wordsAdmitted, workspaceMembers } from "./permissions";
 import { metadataFields } from "./lib/metadataFields";
-import { admitThenRead, visibleIds } from "./lib/scopedRecordClient";
+import { admitThenRead, meetingWordsSeen, visibleIds } from "./lib/scopedRecordClient";
+import { linkFields, MEETING_WORDS, mayWithholdWords, meetingKey, touchesWords, withoutWords, type MeetingSays } from "./lib/meetingWords";
 import { mayWriteField, canReadDealMoney, canSeeRecord, hiddenFields, may, ownerScope, refuseLockedWrite, requireRowAccess, withoutHidden, type Access, type RecordOp } from "./lib/access";
 import { orgObjectDefs, scheduleNudge, shardHeads } from "./ledgerFeed";
 import { scheduleDealHistory } from "./dealHistory";
@@ -32,7 +33,7 @@ import { commitNightlyEmail, nightlyTarget } from "./nightlyEmails";
 import { automationRefPrefix, MAX_METHOD_CREDITS, validMethodCredits, type AutomationMark } from "./lib/automations";
 import { admitCaller, callerClient, callerOf, clientFor, EMAIL_LOOKUP_CREDIT_CAP, PHONE_LOOKUP_CREDIT_CAP, findEmailAs, findPhoneAs, handedOverFor, principalClient, registerRowOf, requireCaller, rowRefusal, writeDeferred, type ActionCaller } from "./records";
 import { peopleColumnRows } from "./lib/peopleFilterClient";
-import { normalizeDomain } from "./lib/recordClient";
+import { normalizeDomain, type RecordClient } from "./lib/recordClient";
 import { compileTextSearch, mergeTextHits, type TextHit } from "./lib/objects/textSearch";
 import { saidInCalls } from "./lib/calls/transcriptSearch";
 import { isCustomField, isRegisterObject, ListRequestError, listRowOf, REGISTER_COLUMNS, type ListResponse, type ListRow, type ProjectedThrough, type SearchResponse } from "./lib/objects/listSpec";
@@ -196,6 +197,8 @@ const recordView = v.object({
   hot: v.boolean(),
   /** False when the stream was longer than the read's fold cap: the values are as of `version`, not current. */
   complete: v.boolean(),
+  /** A meeting without its words (lib/meetingWords.ts). From a query, `objects.read` may still have them. */
+  withheld: v.optional(v.literal(true)),
 });
 
 /** An object's definition for the org: a standard object with its custom fields, or one of the org's own objects. */
@@ -837,7 +840,9 @@ export async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: Reado
   requireEditable(args.object);
   if (args.streamId && args.idempotencyKey !== undefined) throw new ConvexError("idempotencyKey applies to creates");
   refuseConversionFields(args.object, args.values);
-  await requireWritable(ctx, user, await requireWriteAccess(ctx, user), args.object, args.streamId ? "edit" : "create", args.streamId, args.values);
+  const access = await requireWriteAccess(ctx, user);
+  await requireWritable(ctx, user, access, args.object, args.streamId ? "edit" : "create", args.streamId, args.values);
+  if (args.streamId) await refuseUnreadWords(ctx, user.orgId, access, args.object, args.streamId, args.values, admitted);
   if (args.object === "deal") {
     if (!args.streamId) throw new ConvexError("Create deals with deals.create");
     if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("Agents propose deal values through the fact gate");
@@ -1060,7 +1065,8 @@ async function writeAsCaller(ctx: ActionCtx, caller: ActionCaller, args: WriteAr
     const handover = handoverRefusal(object, fields, handedOver);
     if (handover) throw new ConvexError(handover);
   }
-  const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values);
+  const client = callerClient(ctx, caller);
+  const admitted = [...await admitRegisterIds(client, caller.orgId, args.values), ...await admitWords(client, caller.orgId, args.object, args.streamId ? [args.streamId] : [], fields)];
   // Read whole: the mutation judges the caller by it.
   const row = target?.rowId ? await registerRowOf(clientFor(ctx), caller.orgId, args.object as Party, target.rowId) : undefined;
   const id = args.id ?? args.streamId;
@@ -1811,7 +1817,8 @@ export const bulkScoped = action({
   returns: bulkResult,
   handler: async (ctx, args): Promise<BulkResult> => {
     const caller = await requireCaller(ctx);
-    const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, args.values ?? {});
+    const client = callerClient(ctx, caller);
+    const admitted = [...await admitRegisterIds(client, caller.orgId, args.values ?? {}), ...await admitWords(client, caller.orgId, args.object, args.streamIds, Object.keys(args.values ?? {}))];
     return ctx.runMutation(internal.objects.bulkAdmitted, { ...args, admitted });
   },
 });
@@ -1830,7 +1837,10 @@ async function bulkAs(
     const access = await requireWriteAccess(ctx, user);
     const op = args.op === "update" ? "edit" : "delete";
     // Every record must be one the caller may change: the whole batch is refused otherwise, as a hidden record must not be touched.
-    for (const streamId of new Set(args.streamIds)) await requireWritable(ctx, user, access, args.object, op, streamId, args.values);
+    for (const streamId of new Set(args.streamIds)) {
+      await requireWritable(ctx, user, access, args.object, op, streamId, args.values);
+      if (args.op === "update") await refuseUnreadWords(ctx, user.orgId, access, args.object, streamId, args.values!, admitted);
+    }
     if (args.object === "deal") {
       const results = [];
       const unprocessed = [];
@@ -1881,7 +1891,9 @@ export const updateRowsScoped = action({
     if (!isParty(object)) {
       // One lookup for the companies and people every row names: only ids matter, so the keys are the rows' own.
       const named = Object.fromEntries(rows.flatMap((r, i) => Object.entries(r.values).map(([field, value]) => [`${i}.${field}`, value])));
-      const admitted = await admitRegisterIds(callerClient(ctx, caller), caller.orgId, named);
+      const client = callerClient(ctx, caller);
+      const admitted = [...await admitRegisterIds(client, caller.orgId, named),
+        ...await admitWords(client, caller.orgId, object, rows.map((r) => r.id), rows.flatMap((r) => Object.keys(r.values)))];
       return ctx.runMutation(internal.objects.updateRowsAdmitted, { ...args, admitted });
     }
     const { needs } = await ctx.runQuery(internal.objects.rowsNeeded, { orgId: caller.orgId as Id<"organizations">, userId: caller.userId as Id<"users">, object, ids: rows.map((r) => r.id) });
@@ -1934,6 +1946,11 @@ export const updateRowsAdmitted = internalMutation({
       }
       const streamId = ctx.db.normalizeId("canonEntities", id);
       if (!streamId || !await sees(streamId)) return { status: "invalid", errors: [{ field: "id", message: "Record not found" }] };
+      try {
+        await refuseUnreadWords(ctx, user.orgId, access, object, streamId, values, references);
+      } catch (cause) {
+        return rowRefusal(cause);
+      }
       if (object === "deal") {
         if (expectedVersion === undefined && Object.hasOwn(values, "splitAllocations")) return { status: "invalid", errors: [{ field: "expectedVersion", message: "A credit split edit needs its expectedVersion" }] };
         return answerOf(await saveDealAsCaller(ctx, user, streamId, values, expectedVersion, undefined, references, access));
@@ -2087,6 +2104,41 @@ export async function requireWritable(
   if (record && !(await recordVisible(ctx, access, record))) throw new ConvexError("Record not found");
 }
 
+/** The meetings a write must read the words of, admitted through the caller's scoped client for refuseUnreadWords. */
+const admitWords = async (client: RecordClient, orgId: string, object: string, ids: readonly string[], fields: readonly string[]) =>
+  object === "meeting" && fields.length ? [...(await meetingWordsSeen(client, orgId, ids)).values()].map((m) => m.key) : [];
+
+/** The edges of one meeting that are judged. With more, whom it is about can't be told, so its words are withheld. */
+const MEETING_LINKS_READ = 200;
+
+/** What a meeting is linked to now, by its own fields and its edges, and what it says. Null for one that isn't there, or can't be read whole. */
+export async function linkedMeeting(ctx: QueryCtx, orgId: Id<"organizations">, id: string, defs: Map<string, ResolvedObjectDef> = new Map()): Promise<{ links: string[]; says: MeetingSays } | null> {
+  const streamId = ctx.db.normalizeId("canonEntities", id);
+  const [meeting, edges] = await Promise.all([
+    streamId && view(ctx, orgId, streamId, GET_FOLD_CAP, defs),
+    ctx.db.query("associations").withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", orgId).eq("association", "activity_target").eq("fromId", id)).take(MEETING_LINKS_READ + 1),
+  ]);
+  if (meeting?.object !== "meeting" || !meeting.complete || edges.length > MEETING_LINKS_READ) return null;
+  const def = defs.get("meeting")!;
+  const linked = linkFields(def).flatMap((f) => { const to = meeting.values[def.byApiName.get(f)!.fieldId]; return typeof to === "string" && to ? [to] : []; });
+  return {
+    links: [...new Set([...linked, ...edges.flatMap((e) => (e.active ? [e.toId] : []))])],
+    says: { title: meeting.title, values: Object.fromEntries(MEETING_WORDS.map((f) => { const said = meeting.values[f]; return [f, typeof said === "string" ? said : null]; })) },
+  };
+}
+
+/** The key a meeting's words are admitted by now (lib/meetingWords.ts meetingKey). */
+export const meetingKeyNow = (ctx: QueryCtx, orgId: Id<"organizations">, id: string) => async (): Promise<string | null> => {
+  const meeting = await linkedMeeting(ctx, orgId, id);
+  return meeting && meetingKey(id, meeting.links);
+};
+
+/** Refuse to change what a meeting says, or who that is judged by, for a caller who may not have its words: they would write over them, or uncover them. */
+async function refuseUnreadWords(ctx: QueryCtx, orgId: Id<"organizations">, access: Access, object: string, streamId: string, values: Record<string, unknown>, admitted: ReadonlySet<string>) {
+  if (object !== "meeting" || !mayWithholdWords(access) || !touchesWords(Object.keys(values), linkFields(await loadDef(ctx, orgId, "meeting"))) || await wordsAdmitted(admitted, streamId, meetingKeyNow(ctx, orgId, streamId))) return;
+  throw new ConvexError("Your role doesn't show all of this meeting, so its title, notes, location and who it is with can't be changed");
+}
+
 /**
  * Whether `access` sees a record by its stream (an automation rule's principal, convex/automations.ts): missing reads as
  * not seen. A worked company or person is judged by its owner on the ledger, which is theirs alone and which the record
@@ -2111,6 +2163,12 @@ export async function recordVisibleTo(ctx: QueryCtx, access: Access, orgId: Id<"
 /** A viewed record without the fields hidden from the caller's role (CP14): values and meta are keyed by fieldId, which is the apiName. */
 function forCaller<R extends { object: string; values: Record<string, unknown>; meta: Record<string, unknown> }>(access: Access, record: R): R {
   return { ...record, ...(record.object === "lineItem" && hiddenFields(access, "lineItem").includes("name") ? { title: "" } : {}), values: withoutHidden(access, record.object, record.values), meta: withoutHidden(access, record.object, record.meta) };
+}
+
+/** forCaller for a query, which can't tell whether a role some records are hidden from may have a meeting's words (`withheld`): `objects.read` can. */
+function forQuery(access: Access, record: Viewed) {
+  const shown = forCaller(access, record);
+  return record.object === "meeting" && mayWithholdWords(access) ? withoutWords(shown) : shown;
 }
 
 /** The slugs of the org's AI fields, whose `custom.<slug>` answers come from runs, not edits. */
@@ -2163,13 +2221,13 @@ export const describe = query({
 export const get = query({
   args: { streamId: v.id("canonEntities") },
   returns: v.union(recordView, v.null()),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Infer<typeof recordView> | null> => {
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const record = await view(ctx, user.orgId, args.streamId, GET_FOLD_CAP, new Map());
     // A record the caller's role does not see reads as missing (CP14).
     const access = await accessFor(ctx, user);
-    return record && (await recordVisible(ctx, access, record)) ? forCaller(access, record) : null;
+    return record && (await recordVisible(ctx, access, record)) ? forQuery(access, record) : null;
   },
 });
 
@@ -2266,7 +2324,7 @@ export const hotRows = query({
     for (const id of args.streamIds) {
       const record = await view(ctx, user.orgId, id, HOT_ROWS_FOLD_CAP, defs, true);
       if (record?.object === "account" || record?.object === "contact") out.push(record.complete ? partyForCaller(access, defs.get(record.object)!, record, false) : null);
-      else out.push(record && (await recordVisible(ctx, access, record)) ? forCaller(access, record) : null);
+      else out.push(record && (await recordVisible(ctx, access, record)) ? forQuery(access, record) : null);
     }
     return out;
   },
@@ -2557,12 +2615,14 @@ async function historyAs(ctx: QueryCtx, user: Doc<"users">, args: { streamId: Id
   if (!(await judge.entity(entity))) return { pending: judge.pending, value: EMPTY_HISTORY };
   // A hidden field's past values leave the history too (CP14), whatever kind of entry holds them, with an entry about it alone and every quote.
   const hidden = new Set(hiddenFields(access, entity.entityType === "opportunity" ? "deal" : entity.entityType));
+  // What a meeting used to say was said of links it may no longer have.
+  if (entity.entityType === "meeting" && mayWithholdWords(access)) for (const f of MEETING_WORDS) hidden.add(f);
   const page = await ctx.db.query("ledgerEntries")
     .withIndex("by_streamId_version", (q) => q.eq("streamId", args.streamId))
     .order("desc")
     .paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, MAX_HISTORY_PAGE) });
   return {
-    pending: [],
+    pending: judge.pending,
     value: {
       ...page,
       page: page.page.flatMap((e) => {
@@ -2805,7 +2865,7 @@ export const fakeObjectRows = internalQuery({
 });
 
 type StreamRead = {
-  record: Awaited<ReturnType<typeof view>>;
+  record: (Viewed & { withheld?: true }) | null;
   /** A person's register id, and whether a job check is saved for them. */
   person?: { contactId: string | null; checked: boolean };
 };
@@ -2834,7 +2894,11 @@ export const readStreams = internalQuery({
       if (record && !record.hot) folded += Math.min(record.version, GET_FOLD_CAP);
       const visible = record && (isRegisterObject(record.object) ? await judge.entity(entity) : await recordVisible(ctx, access, record));
       if (!visible) { value.push({ record: null }); continue; }
-      if (record!.object !== "contact") { value.push({ record: forCaller(access, record!) }); continue; }
+      if (record!.object !== "contact") {
+        const shown = forCaller(access, record!);
+        value.push({ record: record!.object === "meeting" && !await judge.words(record!.streamId, meetingKeyNow(ctx, user.orgId, record!.streamId)) ? withoutWords(shown) : shown });
+        continue;
+      }
       const contactId = await registerIdOf(ctx, entity!, "contact");
       value.push({ record: forCaller(access, record!), person: { contactId, checked: contactId !== null && await hasCheck(ctx, user.orgId, contactId) } });
     }

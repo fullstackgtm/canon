@@ -26,6 +26,8 @@ import { PageSections, type Inner } from "./page-sections";
 import { ConvertLeadDialog } from "./convert-lead";
 import { saveOf, saveProblem } from "./board-move";
 import { landed, useEditedRow } from "./record-edits";
+import { useRecord } from "./use-record";
+import { linkFields, MEETING_WORDS, touchesWords } from "../../../convex/lib/meetingWords";
 import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
@@ -100,7 +102,7 @@ function useComputedValues(object: string, id: string, desc: ObjectDescription |
 function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id: string; inDialog?: InDialog; layout?: PreviewLayout }) {
   const desc = useQuery(api.objects.describe, { object });
   const streamId = id as Id<"canonEntities">;
-  const record = useQuery(api.objects.get, { streamId });
+  const record = useRecord(id);
   // `record` is what is saved, so everything read by it waits for the save; `shown` has the edits still saving too.
   const { shown: edited, save } = useEditedRow(object, id, record, desc?.titleFieldId);
   const pipelines = useQuery(api.pipelines.list, object === "deal" ? {} : "skip");
@@ -143,7 +145,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const splitField = object === "deal" ? fields.find((f) => f.apiName === "splitAllocations" && !f.hidden) : undefined;
   // Why a deal was lost is a question only for a lost one.
   const noLoss = object === "deal" && !shown.values.lossReason && !(shown.values.isClosed === true && shown.values.isWon !== true);
-  const shownFields = fields.filter((f) => !f.hidden && f !== splitField && !(noLoss && f.apiName === "lossReason"));
+  const shownFields = fields.filter((f) => !f.hidden && f !== splitField && !(noLoss && f.apiName === "lossReason") && !(record.withheld && MEETING_WORDS.includes(f.apiName)));
   // A deal's money is in its own currency; any other record's in the workspace's.
   const money = typeof shown.values.currency === "string" && shown.values.currency && object === "deal" ? { ...workspaceMoney, currency: shown.values.currency } : workspaceMoney;
 
@@ -205,6 +207,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const stageSteps = pipelines ? dealStagePath(pipelines, typeof stage === "string" ? stage : undefined).steps : undefined;
   const stageChoices = stageSteps?.filter((step) => step.active);
   const stageNote = stageSteps?.find((step) => step.selected)?.note;
+  const lockedField = (f: FieldDescription) => !writable || desc.readOnlyFields.includes(f.apiName) || Boolean(record.withheld && touchesWords([f.apiName], linkFields(desc)));
   const renderField = (f: FieldDescription) => {
     const isDealStage = object === "deal" && f.apiName === "stage" && f.type === "picklist";
     const meta = record.meta[f.fieldId];
@@ -226,9 +229,9 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
           {f.apiName === "createdAt" || f.apiName === "updatedAt" ? (
             <span className="block px-2 py-1 record-value">{new Date(f.apiName === "createdAt" ? record.createdAt : record.updatedAt).toLocaleString()}</span>
           ) : f.type === "lookup" ? (
-            <LookupField field={f} value={shown.values[f.fieldId] as CellValue | undefined} version={shown.version} readOnly={!writable || desc.readOnlyFields.includes(f.apiName)} onSave={(next, expected) => saveField(f, next, expected)} />
+            <LookupField field={f} value={shown.values[f.fieldId] as CellValue | undefined} version={shown.version} readOnly={lockedField(f)} onSave={(next, expected) => saveField(f, next, expected)} />
           ) : (
-            <InlineField field={f} picklistChoices={isDealStage ? stageChoices : undefined} value={(f.type === "formula" ? computed[f.fieldId] : shown.values[f.fieldId]) as CellValue | undefined} version={shown.version} team={f.type === "splits" ? splitTeam : team} money={money} readOnly={!writable || desc.readOnlyFields.includes(f.apiName) || (isDealStage && !stageChoices)} onSave={(next, expected) => saveField(f, next, expected)} />
+            <InlineField field={f} picklistChoices={isDealStage ? stageChoices : undefined} value={(f.type === "formula" ? computed[f.fieldId] : shown.values[f.fieldId]) as CellValue | undefined} version={shown.version} team={f.type === "splits" ? splitTeam : team} money={money} readOnly={lockedField(f) || (isDealStage && !stageChoices)} onSave={(next, expected) => saveField(f, next, expected)} />
           )}
           {isDealStage && stageNote && <span className="block px-2 record-meta">{stageNote}</span>}
           {crmClaims?.filter((c) => c.field === f.fieldId).map((c) => <CrmFieldNote key={c.id} claim={c} canTake={writable && !desc.readOnlyFields.includes(f.apiName)} fields={fields} team={team} money={money} />)}

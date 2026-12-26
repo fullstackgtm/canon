@@ -464,6 +464,7 @@ import type * as lib_mailGap from "../lib/mailGap.js";
 import type * as lib_marketSize from "../lib/marketSize.js";
 import type * as lib_mcpApproval from "../lib/mcpApproval.js";
 import type * as lib_meetingQuestions from "../lib/meetingQuestions.js";
+import type * as lib_meetingWords from "../lib/meetingWords.js";
 import type * as lib_meetings from "../lib/meetings.js";
 import type * as lib_membership from "../lib/membership.js";
 import type * as lib_mergedAway from "../lib/mergedAway.js";
@@ -1402,6 +1403,7 @@ declare const fullApi: ApiFromModules<{
   "lib/marketSize": typeof lib_marketSize;
   "lib/mcpApproval": typeof lib_mcpApproval;
   "lib/meetingQuestions": typeof lib_meetingQuestions;
+  "lib/meetingWords": typeof lib_meetingWords;
   "lib/meetings": typeof lib_meetings;
   "lib/membership": typeof lib_membership;
   "lib/mergedAway": typeof lib_mergedAway;

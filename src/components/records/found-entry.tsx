@@ -2,9 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
-import { useQuery } from "convex/react";
-import { api } from "../../../convex/_generated/api";
-import type { Id } from "../../../convex/_generated/dataModel";
+import { useRecord } from "./use-record";
 import type { ActivityObject } from "../../../convex/lib/activities";
 import { CrmEntryStatus } from "@/components/crm/crm-entry-status";
 import { markWords, TEXT_FIELDS } from "../../../convex/lib/objects/textSearch";
@@ -53,7 +51,7 @@ export function FoundActivity({ id, kind, children }: { id: string; kind: Activi
 }
 
 function FoundText({ id, kind, words }: { id: string; kind: ActivityObject; words: string }) {
-  const record = useQuery(api.objects.get, { streamId: id as Id<"canonEntities"> });
+  const record = useRecord(id);
   // The line's own title is a call's subject, a meeting's title or a task's subject, already shown.
   const text = record?.values[TEXT_FIELDS[kind][0]];
   return typeof text === "string" && text ? <blockquote className="mt-1 whitespace-pre-wrap break-words text-sm"><Marked text={text} q={words} /></blockquote> : null;

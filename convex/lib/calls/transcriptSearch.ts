@@ -8,12 +8,16 @@ import { hiddenFields, may } from "../access";
 import type { RegisterListRow } from "../objects/listSpec";
 import { compileTextSearch, TARGET_TITLE, textHits, type TextEntry, type TextHit, type TextRecord } from "../objects/textSearch";
 import type { RecordClient } from "../recordClient";
+import { meetingWordsSeen } from "../scopedRecordClient";
 
 export async function saidInCalls(ctx: ActionCtx, client: RecordClient, caller: ActionCaller, req: { q: string; limit?: number; objects?: string[] }): Promise<TextHit[]> {
   const s = compileTextSearch(req);
   if (!s.words.length) return [];
   const orgId = caller.orgId as Id<"organizations">;
-  const calls = await ctx.runQuery(internal.callImports.saying, { orgId, userId: caller.userId as Id<"users">, q: req.q });
+  const saying = await ctx.runQuery(internal.callImports.saying, { orgId, userId: caller.userId as Id<"users">, q: req.q });
+  // Found by its recorded words only by someone who may have the meeting's own.
+  const readable = await meetingWordsSeen(client, orgId, saying.map((c) => c.meetingId));
+  const calls = saying.flatMap((c) => { const meeting = readable.get(c.meetingId); return meeting ? [{ ...c, title: (meeting.says ?? c).title }] : []; });
   if (!calls.length) return [];
   // A record is named only to someone who sees it and may read its name.
   const named = async (object: "contact" | "account", ids: string[]) => {

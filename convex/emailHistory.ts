@@ -37,24 +37,13 @@ type Task = Extract<Activity, { kind: "task" }>;
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 type About = { contactId: string; dealId?: string; /** The call or meeting they write about, read whatever its age. */ about?: string };
 
-/** The records a meeting's own fields name. */
-const LINKS = ["contactId", "accountId", "dealId"];
-
-/** The notes of these meetings ("" without any), less those about a person, company or deal the caller can't see: a meeting's words can name them. */
-async function meetingNotes(ctx: ActionCtx, caller: ActionCaller, client: RecordClient, activities: readonly Activity[], about?: string): Promise<Map<string, string>> {
+/** The notes of these meetings ("" without any), less those whose words the caller may not have (lib/meetingWords.ts). */
+async function meetingNotes(caller: ActionCaller, client: RecordClient, activities: readonly Activity[], about?: string): Promise<Map<string, string>> {
   const met = activities.filter((a) => a.kind === "meeting").filter((a, i) => i < MEETINGS_READ || a.id === about);
-  const hidden = hiddenFields(caller.access, "meeting");
-  if (!met.length || LINKS.some((f) => hidden.includes(f))) return new Map();
+  if (!met.length) return new Map();
   const ids = met.map((m) => m.id);
-  const [page, edges] = await Promise.all([
-    client.listObjects(caller.orgId, "meeting", { fields: [...LINKS, ...(hidden.includes("notes") ? [] : ["notes"])], skipCount: true, filter: [{ field: "id", op: "in", value: ids }], limit: ids.length }),
-    ctx.runQuery(internal.activityTargets.targetsOf, { orgId: caller.orgId as Id<"organizations">, activityIds: ids }),
-  ]);
-  const seen = new Map(met.map((m) => [m.id, new Set((m.targets ?? []).map((t) => t.id))]));
-  return new Map(page.rows.flatMap((row): Array<[string, string]> => {
-    const about = [...LINKS.flatMap((f) => text(row.values[f]) ?? []), ...(edges[row.id] ?? [])];
-    return about.every((id) => seen.get(row.id)?.has(id)) ? [[row.id, text(row.values.notes) ?? ""]] : [];
-  }));
+  const page = await client.listObjects(caller.orgId, "meeting", { fields: hiddenFields(caller.access, "meeting").includes("notes") ? [] : ["notes"], skipCount: true, filter: [{ field: "id", op: "in", value: ids }], limit: ids.length });
+  return new Map(page.rows.flatMap((row): Array<[string, string]> => (row.withheld ? [] : [[row.id, text(row.values.notes) ?? ""]])));
 }
 
 /** The calls, meetings and notes about the person, and those about the deal; with no person, those about the deal or else the company, each naming who was in it. */
@@ -67,7 +56,7 @@ export async function saidEntries(ctx: ActionCtx, caller: ActionCaller, client: 
   const activities = [...new Map(reads.flatMap((r) => r.activities).map((a) => [a.id, a])).values()].sort((a, b) => b.at - a.at);
   const theirs = contactId ? own.activities : activities.filter((a) => !a.targets?.some((t) => t.object === "contact"));
   return {
-    entries: activityEntries(activities, new Set(theirs.map((a) => a.id)), await meetingNotes(ctx, caller, client, activities, about), now),
+    entries: activityEntries(activities, new Set(theirs.map((a) => a.id)), await meetingNotes(caller, client, activities, about), now),
     tasks: activities.filter((a) => a.kind === "task"),
     dealIds: [...new Set(own.activities.flatMap((a) => (a.targets ?? []).filter((t) => t.object === "deal").map((t) => t.id)))],
     projectedThrough: lowestThrough(reads.map((r) => r.projectedThrough).filter((p) => Object.keys(p).length > 0)),

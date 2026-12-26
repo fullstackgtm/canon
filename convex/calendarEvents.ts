@@ -246,7 +246,8 @@ export const ingest = internalAction({
 async function meetingsAround(ctx: ActionCtx, who: Who, from: number, to: number): Promise<Array<{ id: string; startAt: number; contactId: string }>> {
   const owner = await ctx.runQuery(internal.dealPlays.principalCaller, who);
   if (!owner) return [];
-  const { rows } = await principalClient(ctx, who.orgId, [owner.access]).listObjects(who.orgId, "meeting", {
+  const client = principalClient(ctx, who.orgId, [owner.access]);
+  const { rows } = await (client.wordless ?? client).listObjects(who.orgId, "meeting", {
     fields: ["startAt", "contactId"], skipCount: true, sort: { field: "startAt", dir: "asc" }, limit: LIST_LIMIT_MAX,
     filter: [{ field: "ownerId", op: "eq", value: who.userId }, { field: "startAt", op: "gte", value: from - MERGE_WINDOW_MS }, { field: "startAt", op: "lte", value: to + MERGE_WINDOW_MS }],
   });

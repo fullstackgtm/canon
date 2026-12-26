@@ -49,7 +49,6 @@ function element(object: string, status = "active", inDialog = false, recipe: re
       useAction: () => empty, useMutation: () => empty,
       usePaginatedQuery: () => ({ results: [], status: "Exhausted" }),
       useQuery: (q: string) => q in reads ? reads[q as keyof typeof reads] : q === "describe" ? { label: object, fields: [], readOnlyFields: [] }
-        : q === "get" ? { object, title: "Example record", complete: true, lifecycle: { status }, values: {}, version: 1 }
         : q === "dealPage" ? dealPage : [],
     },
     "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, dealPlays: {}, recipeViews: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
@@ -71,6 +70,8 @@ function element(object: string, status = "active", inDialog = false, recipe: re
       createElement(Fragment, null, record.header(page.find((s) => s.component === "header"), { loading: true }), createElement("section", null, "Deal play sentinel"), createElement(pageSections.PageSections!, { object: "deal", page, stage: "case", renderers: { ...NO_PLAY, ...record } })) },
     "./data-section": { dataRenderers: () => ({ table: () => null, list: () => null, metric: () => null, chart: () => null }) },
     "./page-sections": pageSections,
+    "./use-record": { useRecord: () => "get" in reads ? reads.get : ({ object, title: "Example record", complete: true, lifecycle: { status }, values: {}, version: 1 }) },
+    "../../../convex/lib/meetingWords": { MEETING_WORDS: [] },
     "./found-entry": NO_ENTRY,
     "./shape/shape-mode": NO_SHAPE,
     "@/components/customize/customize-mode": { useCustomizeEngaged: () => false },

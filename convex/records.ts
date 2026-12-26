@@ -537,6 +537,9 @@ export function principalClient(ctx: ActionCtx, orgId: string, accesses: readonl
       const snapshot = await ctx.runQuery(internal.ledgerFeed.heads, { org: orgId });
       if (!snapshot) throw new ConvexError("Workspace definitions unavailable");
       return snapshot.defs;
+    }, {
+      parties: (ids) => ctx.runQuery(internal.activityTargets.partiesOfMeetings, { orgId: orgId as Id<"organizations">, accesses: [...accesses], ids }),
+      survivors: (object, ids) => ctx.runQuery(internal.dealCommittee.survivors, { orgId: orgId as Id<"organizations">, object, ids }),
     });
   return peopleFilterClient(scoped, accesses, (streams) =>
     ctx.runQuery(internal.dealCommittee.filterMemberIds, { orgId: orgId as Id<"organizations">, streams, accesses: [...accesses] }));

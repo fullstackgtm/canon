@@ -10,10 +10,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { companiesSeen, contactHistory, IDS_PER_READ, inBatches, readsHistory } from "./contactHistory";
-import { currentContact, currentMembers, dealOfStream } from "./dealCommittee";
+import { currentMembers, dealOfStream } from "./dealCommittee";
 import { workspaceMembers } from "./permissions";
 import { hiddenFields, may, ownerScope } from "./lib/access";
 import { lowestThrough } from "./lib/collections";
+import { UNNAMED_MEETING } from "./lib/meetingWords";
+import { withWords } from "./lib/scopedRecordClient";
 import { mailGaps, type Unread } from "./lib/connectionStops";
 import { waysToWrite } from "./lib/contactRules";
 import { atCustomer, seesCustomers } from "./lib/customers";
@@ -155,13 +157,6 @@ export const lines = internalQuery({
   },
 });
 
-/** The person each of these ids is now, for those merged into someone else. */
-export const survivors = internalQuery({
-  args: { orgId: v.id("organizations"), contactIds: v.array(v.string()) },
-  handler: async (ctx, args): Promise<Array<[string, string]>> =>
-    (await Promise.all(args.contactIds.map(async (id): Promise<[string, string]> => [id, await currentContact(ctx, args.orgId, id) ?? id]))).filter(([id, now]) => id !== now),
-});
-
 const toldOf = async (ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) => (await ctx.db.query("notifications")
   .withIndex("by_orgId_and_replyContactId", (q) => q.eq("orgId", orgId).eq("reply.contactId", contactId)).order("desc").take(REPLIES_READ))
   .flatMap(({ userId, reply }): Told[] => (reply?.class ? [{ at: reply.receivedAt, class: reply.class, by: userId }] : []));
@@ -251,7 +246,7 @@ async function readActivities(ctx: ActionCtx, caller: ActionCaller, client: Reco
     const rows: ListRow[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < PAGES; page++) {
-      const [found] = await asListError(() => client.listBatch(orgId, [{ kind: "projection", object, body: {
+      const [found] = await asListError(() => (client.wordless ?? client).listBatch(orgId, [{ kind: "projection", object, body: {
         fields, skipCount: true, limit: LIST_LIMIT_MAX, sort: { field: at, dir: "desc" }, ...(cursor ? { cursor } : {}),
         filter: [...(when === "past" ? [{ field: at, op: "gte" as const, value: from }, { field: at, op: "lte" as const, value: now }] : [{ field: at, op: "gt" as const, value: now }]), ...(owners ? [{ field: "ownerId", op: "in" as const, value: [...owners] }] : [])],
       } }]));
@@ -273,7 +268,7 @@ async function peopleNow(ctx: ActionCtx, client: RecordClient, orgId: Id<"organi
   const read = (some: readonly string[]) => perItem(some, LIST_LIMIT_MAX, async (batch) => [...await rowsById(client, orgId, "contact", batch)]);
   const rows = new Map(await read(ids));
   const missing = ids.filter((id) => !rows.has(id));
-  const moved = new Map(await perItem(missing, IDS_PER_READ, (contactIds) => ctx.runQuery(internal.outreach.survivors, { orgId, contactIds })));
+  const moved = new Map(await perItem(missing, IDS_PER_READ, (some) => ctx.runQuery(internal.dealCommittee.survivors, { orgId, object: "contact", ids: [...some] })));
   for (const [id, row] of await read([...new Set(moved.values())].filter((id) => !rows.has(id)))) rows.set(id, row);
   return { rows, now: (id: string) => moved.get(id) ?? id };
 }
@@ -387,6 +382,7 @@ export const answers = action({
 
     const past = activities.filter((a) => a.object === "meeting" && number(a.row.values.startAt)! <= now);
     const held = past.filter((a) => stateOf(a) === "settled");
+    const shown = held.slice(0, LISTED), titled = await withWords(client, orgId, shown.map((a) => a.row), []);
     const named = (ids: readonly string[]) => ids.map((id) => ({ id, name: nameOf(id) }));
 
     const placed = rows.filter((r) => r.status === "answered" || r.status === "silent").map((r) => ({
@@ -408,7 +404,7 @@ export const answers = action({
       rows: listed,
       meetings: acts.seen.includes("meeting") ? {
         held: held.length, unsaid: past.filter((a) => stateOf(a) === "ask").length,
-        rows: held.slice(0, LISTED).map((a) => ({ id: a.row.id, name: a.row.title || "Meeting", at: number(a.row.values.startAt)!, people: named(who(a)) })),
+        rows: shown.map((a, i) => ({ id: a.row.id, name: titled[i].title || UNNAMED_MEETING, at: number(a.row.values.startAt)!, people: named(who(a)) })),
       } : null,
       deals: deals && { count: deals.found.length, more: deals.more, rows: deals.found.slice(0, LISTED).map(({ row, on }) => ({ id: row.id, name: row.title, at: row.createdAt, people: named(on) })) },
       callsHidden: !acts.seen.includes("call"),
