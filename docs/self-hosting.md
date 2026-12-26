@@ -110,6 +110,9 @@ certificate by itself. `sh install.sh --domain crm.example.com` sets up the same
 thing on a new install. If your install has no `scripts/selfhost/address.sh`,
 [update it](updating.md#update-with-one-command) first.
 
+[Website forms](#website-forms) open with the domain, so a form you publish works
+for anyone who has its link.
+
 What stays: records, files, logins, and the tokens of paired agents. Later updates
 and restores keep the address too. What changes:
 
@@ -675,6 +678,45 @@ Reconnect the client, then paste this prompt into your agent:
 > Data-model changes require an admin member. Use canon_automations to propose
 > rules for a person to approve. If a tool is unavailable, report it. Confirm
 > the resulting setup. Do not invent records or request credentials.
+
+## Website forms
+
+A form's link is open to strangers, so forms stay closed until Canon can tell one
+visitor from another. An install that Canon put on a domain itself, with
+`install.sh --domain` or [`address.sh`](#open-canon-to-a-teammate-or-your-phone), has them open: its own Caddy
+says who each visitor is. If you set the domain up with an older release,
+[update Canon](updating.md#update-with-one-command), then run `sh scripts/selfhost/address.sh` with the
+same domain once more in the install directory. It turns forms on and restarts Canon.
+An install at localhost keeps them closed, since nobody else can open it.
+
+In Canon, choose **Get enquiries from your website** on Home, publish a form and
+put its link on your site. The form's page says what is missing if the link can't
+work yet. If Canon can [send email](selfhost-integrations.md), whoever should answer gets one within a
+minute or two. Each member can turn that off under **Email me** in the bell, or on
+Home after opening such an email.
+
+### Behind a reverse proxy of your own
+
+Add two lines to `.env.integrations` next to `docker-compose.yml`:
+
+```sh
+INBOUND_FORMS=on
+CANON_CLIENT_IP_HEADER=x-forwarded-for
+```
+
+Run `docker compose up -d`. `INBOUND_FORMS=off` there closes forms on any install.
+
+`CANON_CLIENT_IP_HEADER` names the header your proxy puts the visitor's address
+in. Canon limits how often one address can send a form, so the proxy must set
+that header itself and people must not be able to reach Canon around it.
+
+- Caddy's `reverse_proxy` sets `X-Forwarded-For` for you.
+- In nginx, add `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+  Canon reads the last address in the list, which is the one nginx added.
+- Behind Cloudflare, use `cf-connecting-ip`, and let only Cloudflare reach Canon.
+
+Without a proxy there is no such header. Don't set one that nothing overwrites:
+a script could send a new address each time and get past the limit.
 
 ## Automated outbound email
 

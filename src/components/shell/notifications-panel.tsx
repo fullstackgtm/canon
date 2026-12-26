@@ -102,13 +102,16 @@ export function NotificationsPanel({ feed, onClose }: { feed: FunctionReturnType
 function EmailChoices() {
   const available = useOutboundAvailable();
   const choices = useOptionalQuery(api.outbound.emailChoices, available ? {} : "skip");
+  // Website enquiries are Canon's own email, on or off: when several come, one email tells of them all.
+  const enquiries = useOptionalQuery(api.enquiryEmail.emailChoice, available ? {} : "skip");
   const session = useViewerSession();
   const { mine } = useViewerSnapshot();
-  if (!choices?.length) return null;
+  const all = [...(enquiries ? [{ moduleId: enquiries.moduleId, title: "Website enquiries", mode: enquiries.on ? "instant" as const : "off" as const, own: true }] : []), ...(choices ?? []).map((c) => ({ ...c, own: false }))];
+  if (!all.length) return null;
   return (
     <div className="space-y-1 border-t border-border px-3 py-2">
       <p className="text-xs font-medium">Email me</p>
-      {choices.map((c) => (
+      {all.map((c) => (
         <label key={c.moduleId} className="flex items-center justify-between gap-2 text-xs">
           <span className="truncate">{c.title}</span>
           <select className="border border-border bg-background px-1 py-0.5 text-xs" value={c.mode} aria-label={`Email ${c.title} notices`}
@@ -121,8 +124,8 @@ function EmailChoices() {
                 (cause) => { void viewerToast(session).error(getErrorMessage(cause)); },
               );
             }}>
-            <option value="instant">Each one</option>
-            <option value="digest">Daily digest</option>
+            <option value="instant">{c.own ? "On" : "Each one"}</option>
+            {!c.own && <option value="digest">Daily digest</option>}
             <option value="off">Off</option>
           </select>
         </label>

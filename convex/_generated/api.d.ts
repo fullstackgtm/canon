@@ -158,6 +158,7 @@ import type * as emailPatterns from "../emailPatterns.js";
 import type * as emailReplyActions from "../emailReplyActions.js";
 import type * as employmentChecks from "../employmentChecks.js";
 import type * as enquiries from "../enquiries.js";
+import type * as enquiryEmail from "../enquiryEmail.js";
 import type * as enrichFreeFill from "../enrichFreeFill.js";
 import type * as enrichFreeFillRuns from "../enrichFreeFillRuns.js";
 import type * as enrichmentMatches from "../enrichmentMatches.js";
@@ -1083,6 +1084,7 @@ declare const fullApi: ApiFromModules<{
   emailReplyActions: typeof emailReplyActions;
   employmentChecks: typeof employmentChecks;
   enquiries: typeof enquiries;
+  enquiryEmail: typeof enquiryEmail;
   enrichFreeFill: typeof enrichFreeFill;
   enrichFreeFillRuns: typeof enrichFreeFillRuns;
   enrichmentMatches: typeof enrichmentMatches;

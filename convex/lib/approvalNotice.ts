@@ -7,5 +7,7 @@ export const IMPORT_SOURCE = "core:daily-import";
 export const TASK_SOURCE = "core:tasks";
 /** A mailbox, CRM or ChatGPT plan that needs a new sign-in (convex/lib/connectionStops.ts). */
 export const CONNECTION_SOURCE = "core:connections";
+/** Someone filled in the workspace's website form (convex/enquiryEmail.ts). */
+export const ENQUIRY_SOURCE = "core:enquiries";
 // Maximum calls to close per page when a pairing ends.
 export const COUNT_LIMIT = 10;

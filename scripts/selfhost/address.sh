@@ -7,6 +7,8 @@
 # Records, files, logins and paired agents stay. Everyone signs in once more at the new address.
 # docs/self-hosting.md, "Open Canon to a teammate or your phone", says what the domain and the server need.
 #
+# With the domain Canon already has, it turns website forms on in an install from before Canon did that by itself.
+#
 # To a domain, in order. Canon keeps running at its old address until step 4:
 #  1. Checks Docker, and that Canon is running.
 #  2. Checks that the domain has a public address, and that ports 80 and 443 are free here.
@@ -31,6 +33,9 @@ section='"Open Canon to a teammate or your phone" in docs/self-hosting.md'
 
 usage() { warn "Usage: sh scripts/selfhost/address.sh <your domain, such as crm.example.com> | localhost"; exit 2; }
 https_setup() { sh scripts/selfhost/install.sh --print-https-setup "$1"; }
+# The line that lets website forms open, and the Caddy file without what differs between releases: that line, and the image.
+forms_mark=CANON_OWN_CADDY
+comparable() { grep -v -e ' image: ' -e "$forms_mark"; }
 
 # ---- Putting the old address back ----
 
@@ -199,6 +204,22 @@ to_localhost() {
   start_healthy || fail "Canon did not become healthy at the new address."
 }
 
+open_forms() { # for a Caddy file from a release before the line above
+  step "Turning website forms on, and restarting Canon. This takes a minute or two."
+  trap '' HUP
+  remember
+  critical=yes
+  line=$(https_setup "$domain" | grep "$forms_mark")
+  while IFS= read -r each; do
+    printf '%s\n' "$each"
+    [ "$each" != services: ] || printf '%s\n' "$line"
+  done < "$kept_caddy_file" > "$caddy_file.new" && mv "$caddy_file.new" "$caddy_file"
+  start_healthy || fail "Canon did not become healthy with website forms on."
+  critical=''
+  rm -f "$address_state" "$kept_caddy_file"
+  say "" "Canon is at $to, and website forms are open: publish one in Canon and its link works."
+}
+
 change_address() {
   [ $# -eq 1 ] || usage
   # What people paste: https://CRM.example.com/
@@ -225,9 +246,11 @@ change_address() {
   from=$(field SITE_URL .env)
   from=${from:-$here_only}
   if [ "$domain" = localhost ]; then to=$here_only; else to=https://$domain; fi
-  [ "$to" != "$(printf '%s' "$from" | tr '[:upper:]' '[:lower:]')" ] || { say "Canon is already at $to."; return; }
-  # The image line is left out: another release may have named another version of Caddy.
-  if [ -f "$caddy_file" ] && [ "$(https_setup "${from#https://}" | grep -v ' image: ')" != "$(grep -v ' image: ' "$caddy_file")" ]; then
+  same=no
+  [ "$to" != "$(printf '%s' "$from" | tr '[:upper:]' '[:lower:]')" ] || same=yes
+  if [ "$same" = yes ] && { [ ! -f "$caddy_file" ] || grep -q "$forms_mark" "$caddy_file"; }; then say "Canon is already at $to."; return; fi
+  if [ -f "$caddy_file" ] && [ "$(https_setup "${from#https://}" | comparable)" != "$(comparable < "$caddy_file")" ]; then
+    [ "$same" = no ] || { say "Canon is already at $to. $caddy_file has changes of your own, so it was left as it is. \"Website forms\" in docs/self-hosting.md says how to open forms."; return; }
     fail "$caddy_file has changes of your own, and this would replace it. Nothing was changed. Move them out of that file first."
   fi
   id=$(container)
@@ -236,6 +259,7 @@ change_address() {
   image=$(docker inspect --format '{{.Config.Image}}' "$id")
   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$id")
 
+  if [ "$same" = yes ]; then open_forms; return; fi
   if [ "$domain" = localhost ]; then to_localhost; else to_domain; fi
   critical=''
   rm -f "$address_state" "$kept_caddy_file" "$caddy_log"

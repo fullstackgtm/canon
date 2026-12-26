@@ -694,6 +694,8 @@ export default defineSchema({
     assignee: v.optional(v.id("users")),
     closedAt: v.optional(v.number()),
     closedBy: v.optional(v.id("users")),
+    // Whom Canon emailed about it, and in which email (convex/enquiryEmail.ts): its owner, or the admins and managers.
+    emailed: v.optional(v.array(v.object({ to: v.id("users"), email: v.id("outboundMessages") }))),
   }).index("by_orgId_and_state", ["orgId", "state"]).index("by_orgId_and_assignee_and_state", ["orgId", "assignee", "state"])
     .index("by_orgId_and_closedBy_and_closedAt", ["orgId", "closedBy", "closedAt"])
     .index("by_orgId_and_contactId", ["orgId", "contactId"]).index("by_orgId_and_leadId", ["orgId", "leadId"])

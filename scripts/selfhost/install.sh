@@ -37,6 +37,7 @@ https_setup() {
   cat <<EOF
 # Written by scripts/selfhost/install.sh: Caddy serves https://$1 and renews its certificate.
 services:
+  canoncrm: {environment: {CANON_OWN_CADDY: "yes"}} # only this Caddy brings visitors, so website forms can open
   caddy:
     image: caddy:2.10@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
     command: caddy reverse-proxy --from $1 --to canoncrm:3000

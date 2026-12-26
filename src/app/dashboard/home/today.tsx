@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { CallList as Calls } from "../../../../convex/callList";
@@ -17,7 +18,7 @@ import { useKeptCall } from "@/components/crm/call-form";
 import { MissingHistory, useMissingHistory } from "@/components/crm/crm-history";
 import { useDealReview } from "@/components/crm/deal-review";
 import { useDealStages } from "@/components/crm/deal-stages";
-import { useEnquiries } from "@/components/crm/enquiries";
+import { AskedEnquiry, EnquiryEmailSwitch, useEnquiries } from "@/components/crm/enquiries";
 import { useUnanswered } from "@/components/crm/unanswered";
 import { useHeld, WaitingFailed } from "@/components/crm/waiting-rows";
 import { buyerSearchHref, FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
@@ -70,6 +71,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const { deals: seesDeals, calls: seesCalls } = sees;
   const kept = <R extends { value: unknown; failed: boolean }>(read: R, on: boolean): R => (on ? read : { ...read, value: null, failed: false });
 
+  const linked = useSearchParams().get("enquiry");
   const enquiries = useEnquiries();
   const replies = useReplies();
   const meetings = useMeetings();
@@ -160,7 +162,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   useEffect(() => { if (is) onSettled(is); }, [is, onSettled]);
 
   const { labelOf: stageOf } = useDealStages(null);
-  const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say,
+  const day = { today, stageOf, seesPhones: reads("contact", "phone"), noHistory: Boolean(notIn), finish, say: meetings.say, asked: linked,
     renewed: (id: string) => { setRenewed((was) => ({ of: renewals.value, ids: [...(was.of === renewals.value ? was.ids : []), id] })); void loadRenewals(); },
     lostDone: (id: string) => { setAnswered((was) => ({ of: lost.value, ids: [...(was.of === lost.value ? was.ids : []), id] })); void loadLost(); },
     lostWith: (id: string) => toTryAgain?.find((r) => r.person?.id === id)?.id,
@@ -187,6 +189,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
     <section aria-label="Today" className="min-w-0">
       <h2 className="mb-2 text-sm font-medium">{empty ? "Start here" : "Today"}</h2>
       {handover && <p className="mb-2 border-l-2 border-primary pl-2 text-sm">{handover.from} <Link className="underline" href="/dashboard/accounts?owner=me" onClick={handover.read}>See them</Link></p>}
+      {linked && <AskedEnquiry key={linked} id={linked} enquiries={enquiries} />}
       {failures.map(({ what, ...waiting }) => <WaitingFailed key={what} waiting={waiting} what={what} />)}
       {shown.length > 0 && <ol className="divide-y divide-border border border-border">
         {shown.map((item, i) => <TodayRow key={item.id} item={item} place={i + 1} day={day} onBusy={held.hold(item, i)} />)}
@@ -207,6 +210,7 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
         {pages.accounts && accounts.list && (accounts.list.total > 0 || Boolean(accounts.list.customers)) && <Link className={link} href="/dashboard/accounts?owner=me">{moreAccounts > 0 ? `${moreAccounts.toLocaleString()} more ${companies} to start` : `All your ${companies}`} <ArrowRight className="size-3.5" /></Link>}
       </div>}
       {quiet && pages.tasks && moreTasks > 0 && <Link className={`mt-2 ${link}`} href={pages.tasks}>{moreTasks} older {moreTasks === 1 ? "follow-up is" : "follow-ups are"} still open <ArrowRight className="size-3.5" /></Link>}
+      {linked && <EnquiryEmailSwitch />}
     </section>
     <NextMeetings meetings={stage > 0 ? meetings.lists.later : []} untold={stage > 0 ? meetings.untold : []} say={meetings.say} />
   </>;

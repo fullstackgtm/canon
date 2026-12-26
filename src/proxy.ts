@@ -4,6 +4,7 @@ import { runtimeAuthMode } from "./lib/authMode.ts";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { visitHeaders, visitFileHeaders } from "./lib/visitHeaders.ts";
+import { localSignInPath } from "./lib/cliPairing.ts";
 import { landOn } from "./lib/landOn.ts";
 import { isClerkContextOnlyPath, isPublicPath } from "./publicPaths.ts";
 
@@ -53,7 +54,7 @@ export async function proxy(request: NextRequest) {
       if (isPublicPath(path) || isClerkContextOnlyPath(path)) return NextResponse.next();
       if (await convexAuth.isAuthenticated()) answer = await landOn(req, () => convexAuth.getToken());
       else if (path.startsWith("/api/")) answer = NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-      else answer = nextjsMiddlewareRedirect(req, "/sign-in");
+      else answer = nextjsMiddlewareRedirect(req, req.method === "GET" ? localSignInPath(req.nextUrl) : "/sign-in");
       return NextResponse.next();
     }, { shouldHandleCode: (req) => req.nextUrl.pathname.startsWith("/sign-in") || req.nextUrl.pathname.startsWith("/sign-up") });
     const response = await handler(request, {} as any);
