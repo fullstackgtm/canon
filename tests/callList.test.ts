@@ -390,6 +390,30 @@ test("deals nobody can call neither fill the list nor hide the people who can be
   assert.deepEqual([none.of, none.rows.map((r) => r.id)], ["people", ["p29"]]);
 });
 
+test("once every deal is dealt with, whoever nobody has contacted still comes up, but not the people on those deals", async () => {
+  const now = Date.now(), called = (values: Values) => ({ callAt: now, outcome: "connected", ...values });
+  const big = [{ id: "big", companyId: "talewood", amount: 900 }], small = [{ id: "small", companyId: "birch", amount: 100 }];
+  const waiting = async (options: Parameters<typeof load>[0]) => { const out = await home(options); return [out.rows.filter((r) => r.reason !== "handled").map((r) => r.id), (out.writeTo as { id: string } | undefined)?.id]; };
+  const email = { p29: { email: "grace@buyer.example" } };
+  assert.deepEqual(await waiting({ deals: big, calls: [called({ dealId: "big" })] }), [["p29"], undefined]);
+  assert.deepEqual(await waiting({ deals: big, calls: [called({ dealId: "big" })], phone: "", profiles: email }), [[], "p29"]);
+  // Everyone with a number was called today: someone with an address is next.
+  assert.deepEqual(await waiting({ deals: [], calls: [called({ contactId: "p29" })], profiles: { p28: { email: "alan@buyer.example" } } }), [[], "p28"]);
+  // Someone put off, ticked off or with a follow-up planned is not suggested again.
+  const grace = { deals: [], people: 2, profiles: { p29: { email: "grace@buyer.example" }, p28: { email: "alan@buyer.example" } } };
+  assert.deepEqual(await waiting({ ...grace, dealt: { enquiries: [{ contactId: "p29", state: "answered", closedBy: "u", closedAt: now }] } }), [[], "p28"]);
+  assert.deepEqual(await waiting({ ...grace, profiles: { p28: { email: "alan@buyer.example" }, p29: { email: "grace@buyer.example" } }, tasks: ["p28", "p29"].map((contactId) => ({ contactId, ownerId: "u", status: "open", dueDate: "2099-01-01" })) }), [[], undefined]);
+  // Their own deal is in hand, whoever there was spoken with.
+  assert.deepEqual(await waiting({ deals: small, calls: [called({ dealId: "small" })] }), [[], undefined]);
+  assert.deepEqual(await waiting({ deals: small, calls: [called({ dealId: "small" })], people: 1, phone: "", profiles: email }), [[], undefined]);
+  // A colleague nobody contacted, at a company whose deal names nobody, still comes up.
+  assert.deepEqual(await waiting({ deals: small, calls: [called({ dealId: "small" })], profiles: { p28: { phone: "+1 415 555 0177" } } }), [["p29"], undefined]);
+  assert.deepEqual(await waiting({ deals: small, calls: [called({ contactId: "p28" })], people: 5 }), [["p29"], undefined]);
+  // A deal whose buyer can only be written to stays, before the people to call.
+  const written = [...big, { id: "small", companyId: "birch", amount: 100 }];
+  assert.deepEqual(await waiting({ deals: written, calls: [called({ dealId: "big" })], office: "", phone: "", people: 5, profiles: { p25: { email: "ann@buyer.example" }, p28: { phone: "+1 415 555 0177", accountId: undefined } } }), [["small", "p28"], undefined]);
+});
+
 test("with nobody to call, a companies-only workspace is led to its companies' people, and one with people to them", async () => {
   const from = async (options: Parameters<typeof load>[0]) => (await home({ deals: [], ...options })).startFrom;
   assert.deepEqual([await from({ people: 0 }), await from({ people: 5, phone: "" }), await from({})], ["companies", "people", undefined]);
@@ -405,8 +429,8 @@ test("someone with only a LinkedIn profile is who to write to, unless they were 
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, contacted: ["p26"] }), next);
   assert.deepEqual(await first({ profiles: { p26: { linkedinUrl }, ...alan }, onLost: ["p26"] }), next);
   assert.equal(await first({ profiles: { p26: { linkedinUrl } }, customers: ["birch"] }), undefined);
-  // On the do-not-call list under a number: LinkedIn is no way round it.
-  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, phone: "+1 415 555 0177" }, ...alan }, doNotCall: ["+14155550177"] }), undefined);
+  // On the do-not-call list under a number: LinkedIn is no way round it, and the next person comes up.
+  assert.deepEqual(await first({ profiles: { p26: { linkedinUrl, phone: "+1 415 555 0177" }, ...alan }, doNotCall: ["+14155550177"] }), next);
   assert.equal(await first({ profiles: { p26: { linkedinUrl: "https://www.linkedin.com/company/acme" } } }), undefined);
   // A deal whose person has no number says how else to reach them.
   const deal = { deals: [{ id: "small", companyId: "birch", amount: 100 }], people: 1, phone: "", office: "" };

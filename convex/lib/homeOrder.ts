@@ -7,6 +7,8 @@
  * A buyer who is there for more than one reason has one row, at the first of them, which carries the follow-ups,
  * meetings and decisions that are about them too.
  */
+import { waits } from "./callList.ts";
+
 type Named = { id: string } | null;
 /** `named`: the task names the person itself. Otherwise they were found on its deal or at its company. */
 type Task = { id: string; dueDate: string; named: boolean; person: Named; company: Named; deal: Named };
@@ -59,8 +61,7 @@ export function homeOrder<E extends Enquiry, R extends Reply, M extends Meeting,
   const call = (row: C): Entry => ({ id: `call:${row.id}`, kind: "call", row, about: { person: row.person?.id, named: row.object === "contact", deal: row.object === "deal" ? row.id : undefined, company: row.company?.id } });
   const task = (row: T): Entry => ({ id: `task:${row.id}`, kind: "task", row, about: { person: row.person?.id, named: row.named, deal: row.deal?.id, company: row.company?.id } });
 
-  // Someone just dealt with, with something planned, or on the do-not-call list is nothing to do.
-  const toCall = calls.filter((c) => c.reason !== "handled" && c.reason !== "blocked");
+  const toCall = calls.filter(waits);
   const due = toCall.filter((c) => c.reason === "due"), asked = toCall.filter((c) => c.reason === "asked");
   const others = toCall.filter((c) => c.reason !== "due" && c.reason !== "asked");
   const past = new Set(deals.filter((d) => d.reasons.includes("past-close-date")).map((d) => d.id));
