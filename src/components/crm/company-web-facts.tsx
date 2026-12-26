@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import type { ViewerClient } from "@/lib/viewer-session";
+import { TITLE_EVIDENCE } from "../../../convex/lib/tam/investigation";
 import { api } from "../../../convex/_generated/api";
 import { ResearchControls, useCompanyResearch } from "./company-research";
 import { CompanyPeople } from "./company-people";
@@ -28,7 +29,7 @@ export function CompanyWebFacts({ accountId, onPeopleAdded, onPeopleAccess }: { 
         If configured, a model through OpenRouter may receive public team or homepage text to find staff. Model charges may apply.
       </ResearchControls>
       <CompanyPeople accountId={accountId} websiteReading={lookup.status === "loading" || lookup.busy} onAdded={onPeopleAdded} onAccess={onPeopleAccess} />
-      {state?.discoverySources?.length ? <div className="mb-4 text-sm"><h3 className="font-medium">Where we found this company</h3>{state.discoverySources.map((source, i) => <blockquote key={i} className="mt-2 border-l-2 border-border pl-3 text-muted-foreground"><Source url={source.url}>Source page</Source><p className="mt-1">{source.quote}</p></blockquote>)}</div> : null}
+      {state?.discoverySources?.length ? <div className="mb-4 text-sm"><h3 className="font-medium">Where we found this company</h3>{state.discoverySources.map((source, i) => <blockquote key={i} className="mt-2 border-l-2 border-border pl-3 text-muted-foreground">{source.kind === "people_phrase" ? TITLE_EVIDENCE : <Source url={source.url}>Source page</Source>}<p className="mt-1">{source.quote}</p></blockquote>)}</div> : null}
       {!facts ? null
         : facts.status === "unreadable" ? <p className="text-sm text-muted-foreground">The last request could not read this website.</p>
         : facts.status === "error" ? <p className="text-sm text-muted-foreground">The last website read failed.</p>

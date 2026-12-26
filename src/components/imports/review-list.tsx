@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQueries, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { Check, Loader2 } from "lucide-react";
+import { TITLE_EVIDENCE } from "../../../convex/lib/tam/investigation";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { Choice, Selection, StagedKind } from "../../../convex/lib/staging";
@@ -100,7 +101,7 @@ export function Sources({ of }: { of: ReadonlyArray<{ kind: string; url: string;
     <div className="mt-2 grid max-w-2xl gap-2 text-xs text-muted-foreground md:col-span-full">
       {of.map((source, i) => (
         <blockquote key={i} className="min-w-0 border-l-2 border-primary/30 pl-2 break-words">
-          {SOURCE_KINDS[source.kind] ?? "Source:"} <SafeExternalLink href={source.url} className="underline">{hostOf(source.url)}</SafeExternalLink><p className="mt-0.5">{source.quote}</p>
+          {source.kind === "people_phrase" ? TITLE_EVIDENCE : <>{SOURCE_KINDS[source.kind] ?? "Source:"} <SafeExternalLink href={source.url} className="underline">{hostOf(source.url)}</SafeExternalLink></>}<p className="mt-0.5">{source.quote}</p>
         </blockquote>
       ))}
     </div>

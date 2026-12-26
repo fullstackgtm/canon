@@ -1,3 +1,4 @@
+import { TITLE_EVIDENCE } from "../convex/lib/tam/investigation.ts";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -55,6 +56,7 @@ test("account panels use only cache actions on mount, after a failed load and wh
       if (id === "@/components/shell/viewer-session") return { useViewerSession: () => session };
       if (id === "@/lib/use-deadline") return deadline;
       if (id === "../../../convex/_generated/api") return { api: anyApi };
+      if (id === "../../../convex/lib/tam/investigation") return { TITLE_EVIDENCE };
       if (id === "./company-people") return { CompanyPeople: () => null };
       if (id.startsWith("./")) return load(id + (existsSync(new URL(id + ".ts", path)) ? ".ts" : ".tsx"));
       return assert.fail(`Unexpected import ${id}`);

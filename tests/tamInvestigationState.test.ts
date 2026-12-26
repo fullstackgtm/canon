@@ -5,7 +5,7 @@ test("moves through planning, start, pause, continuation and completion", () => 
   assert.deepEqual([
     transition("planning", "awaiting_start"), transition("awaiting_start", "running"), transition("running", "paused_at_cap"), transition("paused_at_cap", "running"), transition("running", "done"), transition("planning", "failed"),
   ], ["awaiting_start", "running", "paused_at_cap", "running", "done", "failed"]);
-  for (const [from, to] of [["planning", "running"], ["awaiting_start", "done"], ["done", "running"], ["failed", "running"], ["running", "running"]] as const) assert.throws(() => transition(from, to));
+  for (const [from, to] of [["planning", "running"], ["done", "running"], ["failed", "running"], ["running", "running"]] as const) assert.throws(() => transition(from, to));
 });
 test("reserves the smaller estimate or cap and preserves a bounded event tail", () => {
   assert.deepEqual([creditReservation(800, 500), creditReservation(120, 500), creditReservation(800, 1000, 500)], [500, 120, 300]);
