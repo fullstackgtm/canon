@@ -48,7 +48,7 @@ export async function trackDeal(ctx: MutationCtx, before: Deal, streamId: string
   // Anything but a person's edit, using HubSpot's value included, takes back the whole edit the field came from: the date of a loss goes with the loss.
   const taken = byHand ? null : new Set(waiting.filter((i) => changed.includes(i.field)).map((i) => i.save));
   const rest = waiting.filter((i) => !changed.includes(i.field) && !taken?.has(i.save));
-  const grant = byHand ? await latestGrant(ctx, before.orgId) : null;
+  const grant = byHand ? await latestGrant(ctx, before.orgId, "hubspot") : null;
   const on = grant?.kinds.includes("deal") && !(await grantStop(ctx, grant)) ? grant : null;
   if (!on) {
     if (row && line && rest.length !== waiting.length) await drop(ctx, row, rest);

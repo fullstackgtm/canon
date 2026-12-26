@@ -295,6 +295,70 @@ test("Connecting Salesforce brings in who was already spoken to, once, and each 
   await canon.salesforce.disconnect();
 });
 
+test("A call, a note and a meeting logged in Canon are in Salesforce once when an admin allowed it, also after a lost answer and a sync", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const cred = { domainUrl: `https://twin-${id}.my.salesforce.com`, clientId: "twin_sf_key", clientSecret: "twin_sf_secret" };
+  await canon.twins.reset({ salesforce: {
+    seed: 19, accounts: 1, contacts: 1, leads: 0, opportunities: 0, users: 2, userEmails: [`api-${id}@example.com`, "founder@fullstackgtm.demo"], organizationId: `00D${id.slice(-12).padStart(12, "0")}AAA`,
+    domain: cred.domainUrl, clientId: cred.clientId, clientSecret: cred.clientSecret,
+  } });
+  const seeded = await canon.twins.state("salesforce");
+  const [account, person] = [seeded.accounts[0], seeded.contacts[0]] as { Id: string }[];
+  await canon.twins.salesforceEdit("Account", account.Id, { Name: `SF Entry Co ${id}`, Website: `https://sf-entry-${id}.example` });
+  await canon.twins.salesforceEdit("Contact", person.Id, { FirstName: "Erin", LastName: `SfEntry${id}`, Name: `Erin SfEntry${id}`, Email: `erin@sf-entry-${id}.example`, AccountId: account.Id });
+  if ((await canon.hubspot.connection())?.isActive) await canon.hubspot.disconnect();
+  const connectedAt = Date.now();
+  await canon.salesforce.connectWithCredentials(cred);
+  await canon.historyIn("salesforce", connectedAt);
+  const erin = await canon.eventually("Erin", async () => (await canon.crm.findContacts(`SfEntry${id}`))[0], 90_000);
+  const company = await canon.eventually("her company", async () => (await canon.crm.findAccounts(`SF Entry Co ${id}`))[0], 90_000);
+  const log = async (object: string, values: Record<string, unknown>) => (await canon.client.action(api.activityTargets.logScoped, { object, values, targets: [{ object: "contact", id: erin.id }, { object: "account", id: company.id }] })).streamId as string;
+  const status = async (entry: string) => (await canon.client.query(api.crmEntries.statuses, { ids: [entry] }))[0];
+  const written = (entry: string) => canon.eventually("the entry in Salesforce", async () => (await status(entry))?.state === "written", 150_000);
+  const there = async () => {
+    const { tasks, events } = await canon.twins.state("salesforce");
+    return ([...tasks, ...events] as Record<string, unknown>[]).filter((x) => /Logged in Canon/.test(String(x.Description)));
+  };
+
+  const before = await log("note", { body: "Logged before" });
+  await canon.client.action(api.crmEntryActions.save, { provider: "salesforce", kinds: ["call", "note", "meeting"] });
+  try {
+    const call = await log("call", { subject: "Pricing", direction: "outbound", outcome: "connected", durationSeconds: 540, callAt: Date.now() });
+    const meeting = await log("meeting", { title: "Demo", startAt: Date.now() - 3_600_000 });
+    await written(call);
+    await written(meeting);
+    await canon.twins.injectFault({ service: "salesforce", method: "POST", path: "/services/data/v60.0/sobjects/Task", status: 502, after: true, remaining: 1 });
+    const lost = await log("note", { body: "Its answer is lost" });
+    await written(lost);
+    const owner = (seeded.users as { Id: string }[])[1].Id;
+    // Signing in again to the same organization keeps the approval, also when the identity service says nothing.
+    await canon.twins.injectFault({ service: "salesforce", path: "/services/oauth2/userinfo", status: 403 });
+    await canon.salesforce.connectWithCredentials(cred);
+    const again = await log("note", { body: "Signed in again" });
+    await written(again);
+    assert.deepEqual((await there()).map((x) => [x.Subject, x.WhoId, x.WhatId, x.OwnerId]).sort(), [["Demo"], ["Note: Its answer is lost"], ["Note: Signed in again"], ["Pricing"]].map((x) => [...x, person.Id, account.Id, owner]));
+
+    // The stand-in gives the people of every run the same ids, so hers may be a timeline an earlier test wrote on.
+    const timeline = async () => (await canon.crm.timeline("contact", erin.id)).map((a) => a.id).sort();
+    const had = await timeline();
+    for (const entry of [before, call, meeting, lost, again]) assert.ok(had.includes(entry));
+    for (const _ of [1, 2]) {
+      const since = Date.now();
+      await canon.salesforce.syncAll();
+      assert.equal((await canon.historyIn("salesforce", since)).error, undefined);
+      assert.deepEqual(await timeline(), had, "reading them back adds nothing");
+    }
+    assert.equal(await status(before), undefined);
+  } finally {
+    await canon.twins.clearFaults();
+    await canon.client.mutation(api.crmEntries.turnOff, { provider: "salesforce" });
+  }
+  await log("note", { body: "After it was turned off" });
+  assert.equal((await there()).length, 4);
+  await canon.salesforce.disconnect();
+});
+
 test("Salesforce OAuth 2.0 + PKCE connect flow exchanges code against twin", { timeout: 90_000 }, async () => {
   const canon = createDriver();
   const id = runId();

@@ -308,6 +308,9 @@ test("A deal moved in Canon is moved in HubSpot once an admin allowed it, and fo
     assert.deepEqual(await canon.client.query(api.fieldClaims.forRecord, { streamId }), []);
   } finally {
     await canon.client.mutation(api.crmEntries.turnOff, {});
+    // Nobody owns these. Left open, they are what Home lists for this person in the tests that follow, before other people's deals.
+    await canon.twins.hubspotUpsert("deals", [saleId, wonId].map((deal) => ({ id: deal, properties: { dealstage: "closedlost" } })));
+    await canon.hubspot.syncAll();
   }
 });
 

@@ -31,7 +31,7 @@ import { outcomeFields, traceValidator } from "./lib/research/validators";
 import * as observations from "./lib/signals/observations";
 import { invitationV } from "./lib/calendar/invitations";
 import { sealedV } from "./lib/sealed";
-import { historyRead } from "./lib/crmHistory";
+import { crmProvider, historyRead } from "./lib/crmHistory";
 import { dealLine } from "./lib/crmDeals";
 import { entryReason, entryTarget, grantKind } from "./lib/crmEntries";
 import { icpGateValidator, icpVersionWeightsValidator } from "./lib/scoreHistory";
@@ -5101,10 +5101,11 @@ export default defineSchema({
   }).index("by_agentId", ["agentId"]),
 
   // An admin's standing approval to write the calls, notes and meetings people log here, and what they change on deals
-  // (docs/crm-deal-writeback.md), to one HubSpot account (docs/crm-activity-writeback.md). `signature` is HMAC-SHA256 over the exact terms. Revoked ones are kept for the record.
+  // (docs/crm-deal-writeback.md, HubSpot only), to one HubSpot account or Salesforce organization (docs/crm-activity-writeback.md).
+  // `signature` is HMAC-SHA256 over the exact terms. Revoked ones are kept for the record.
   crmEntryGrants: defineTable({
     orgId: v.id("organizations"),
-    provider: v.literal("hubspot"),
+    provider: crmProvider,
     portal: v.string(),
     kinds: v.array(grantKind),
     wording: v.number(),
@@ -5115,22 +5116,26 @@ export default defineSchema({
     createdAt: v.number(),
     revokedAt: v.optional(v.number()),
     revokedBy: v.optional(v.id("users")),
-  }).index("by_orgId", ["orgId"]),
+  }).index("by_orgId_and_provider", ["orgId", "provider"]),
 
-  // One entry a person logged while such an approval was on, and whether it is in HubSpot. It never holds the entry's text.
+  // One entry a person logged while such an approval was on, and whether it is in that CRM. It never holds the entry's text.
   // Or one deal whose stage, amount or close date a person changed: `deal` says what waits.
   crmEntryWrites: defineTable({
     orgId: v.id("organizations"),
     streamId: v.id("canonEntities"),
     kind: grantKind,
     deal: v.optional(dealLine),
-    // What the entry carries into HubSpot, to be found there again.
+    // The CRM it goes to. HubSpot when absent.
+    provider: v.optional(crmProvider),
+    // What the entry carries there, to be found again.
     ref: v.string(),
     by: v.id("users"),
     // Changed since by something other than a person's own edit, under their name.
     notAllTheirs: v.optional(v.boolean()),
     state: v.union(v.literal("waiting"), v.literal("sending"), v.literal("checking"), v.literal("unsure"), v.literal("written"), v.literal("refused")),
     reason: v.optional(entryReason),
+    // The CRM's own words for a refusal: a rule's message, or the fields it wants.
+    said: v.optional(v.string()),
     // Not sent before this.
     dueAt: v.number(),
     // Tries that sent nothing, and looks for an answer that never came.
@@ -5144,8 +5149,11 @@ export default defineSchema({
     portal: v.optional(v.string()),
     digest: v.optional(v.string()),
     hubspotId: v.optional(v.string()),
-    // What it is about that HubSpot does not have.
+    salesforceId: v.optional(v.string()),
+    // What it is about that the CRM does not have.
     leftOff: v.optional(v.array(entryTarget)),
+    // What it is about that Salesforce has, but does not show it on: it takes one person and one other record.
+    notOn: v.optional(v.array(entryTarget)),
     createdAt: v.number(),
   })
     .index("by_streamId", ["streamId"])

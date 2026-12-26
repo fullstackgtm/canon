@@ -49,7 +49,7 @@ export const toRead = internalQuery({
   handler: async (ctx, { id, tick }) => {
     const row = await ctx.db.get(id);
     if (row?.state !== "waiting" || row.tick !== tick || !row.deal) return null;
-    const grant = await latestGrant(ctx, row.orgId);
+    const grant = await latestGrant(ctx, row.orgId, "hubspot");
     const portal = !(await stopOf(ctx, row.orgId, grant)) ? grant!.portal : sentSome(row) ? row.portal : undefined;
     return portal ? { orgId: row.orgId, portal, crmId: row.deal.crmId } : null;
   },
@@ -108,7 +108,7 @@ export const claim = internalMutation({
     if (row?.state !== "waiting" || row.tick !== a.tick || !row.deal) return null;
     const line = row.deal;
     const out = async (reason: EntryReason) => { await settle(ctx, row, reason); return null; };
-    const grant = await latestGrant(ctx, row.orgId);
+    const grant = await latestGrant(ctx, row.orgId, "hubspot");
     // Nothing goes any more, but what was sent already and is there is still settled.
     const stop = await stopOf(ctx, row.orgId, grant);
     if (stop && !sentSome(row)) return out(stop);

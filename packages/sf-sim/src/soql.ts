@@ -172,11 +172,11 @@ function test(rec: Record<string, unknown>, c: Cond, fieldOk: (f: string) => str
  * Run a parsed query over records. `canonical(f)` maps a (case-insensitive)
  * field name to its canonical name or throws INVALID_FIELD.
  */
-export function runQuery(q: Query, records: Iterable<Record<string, unknown>>, canonical: (f: string) => string) {
+export function runQuery(q: Query, records: Iterable<Record<string, unknown>>, canonical: (f: string) => string, filterable = canonical) {
   const fields = q.fields.map(canonical);
   if (q.orderBy) q.orderBy.field = canonical(q.orderBy.field);
   let rows: Record<string, unknown>[] = [];
-  for (const r of records) if (!q.where || test(r, q.where, canonical)) rows.push(r);
+  for (const r of records) if (!q.where || test(r, q.where, filterable)) rows.push(r);
   if (q.orderBy) {
     const { field, dir } = q.orderBy;
     const sgn = dir === "DESC" ? -1 : 1;

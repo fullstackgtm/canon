@@ -131,7 +131,7 @@ export const spotCheck = action({
       };
       const records = [];
       for (const a of activities) records.push(a.found ? { ...a, targetSfIds: await Promise.all(a.targets.map(sfIdOf)) } : a);
-      return { records, unmappedOwners, reportedFailures };
+      return { records, unmappedOwners, reportedFailures: [...reportedFailures, ...activities.flatMap((a) => ("own" in a ? [a.sfId] : []))] };
     }
     const records = [];
     for (const sfId of sfIds) {

@@ -1,11 +1,12 @@
 /**
- * Entries written to HubSpot (docs/crm-activity-writeback.md), from the mutation that saves an entry to a stand-in
- * portal over HTTP (packages/twins). The clock and the scheduler are the test's own.
+ * Entries written to HubSpot and Salesforce (docs/crm-activity-writeback.md), from the mutation that saves an entry to a
+ * stand-in over HTTP (packages/twins). The clock and the scheduler are the test's own.
  */
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createHubspotConnector } from "../engine/src/index.ts";
 import { startTwins } from "../packages/twins/src/index.ts";
+import { mapEvent, mapTask } from "../engine/src/sync/salesforceImport/activities.ts";
 import { mirrorDeal } from "../convex/lib/hubspotMirror.ts";
 import type { HubspotSyncPage } from "../engine/src/connectors/hubspot.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
@@ -18,33 +19,43 @@ const kim = { _id: "users:kim", orgId, role: "rep", name: "Kim", email: "kim@acm
 type Kind = "call" | "note" | "meeting";
 const plain = (x: unknown) => JSON.parse(JSON.stringify(x));
 
-async function world(t: TestContext) {
+const SALESFORCE_ORG = "00DSm0000000042AAA";
+async function world(t: TestContext, crm: "hubspot" | "salesforce" = "hubspot") {
   const portal = await startTwins({
     seed: { hubspot: {
       portalId: 42, companies: [{ id: "201", properties: { name: "Acme", domain: "acme.example" } }],
       contacts: [{ id: "301", properties: { firstname: "Ada", lastname: "Lovelace", email: "ada@acme.example" } }], deals: [{ id: "401", properties: { dealname: "Acme renewal" } }],
-    } },
+    }, salesforce: { accounts: 2, contacts: 2, leads: 0, opportunities: 1, users: 3, userEmails: ["api@acme.example", riley.email, kim.email], organizationId: SALESFORCE_ORG } },
   });
   t.after(() => portal.stop());
   const twin = portal.twins.hubspot;
+  const org = await portal.twins.salesforce.ensureSim();
+  const [[acme, other], [ada, grace], [deal]] = ["Account", "Contact", "Opportunity"].map((o) => org.records(o).map((x) => String(x.Id)));
+  org.edit("Contact", ada, { AccountId: acme });
+  org.edit("Contact", grace, { AccountId: acme });
+  org.edit("Opportunity", deal, { AccountId: acme });
+  const there = crm === "hubspot" ? { acme: "201", ada: "301", deal: "401" } : { acme, ada, deal };
   // Behind the portal's clock, which is the real one.
   let now = Date.now() - 24 * 60 * MINUTE;
   class Clock extends Date {
     constructor(...a: unknown[]) { super(...((a.length ? a : [now]) as [number])); }
     static now() { return now; }
   }
+  portal.twins.salesforce.now = Clock.now;
   const party = (id: string, entityType: string, projectionId = "") => ({ _id: `canonEntities:${id}`, orgId, entityType, projectionId });
   const ext = (entity: string, provider: string, externalId: string) => ({ _id: `canonExternalIds:${provider}:${externalId}`, orgId, entityId: `canonEntities:${entity}`, provider, externalId });
   const rows = memoryDb({
     organizations: [{ _id: orgId }], users: [riley, kim],
-    integrations: [{ _id: "integrations:h", orgId, provider: "hubspot", isActive: true, externalOrgId: "42", connectedAt: 0 }],
-    canonEntities: [party("acme", "account"), party("ada", "contact"), party("deal", "opportunity", "deals:1"), party("local", "account")],
-    deals: [{ _id: "deals:1", orgId, name: "Acme renewal", crmProvider: "hubspot", crmId: "401" }],
-    canonExternalIds: [ext("acme", "hubspot:account", "201"), ext("ada", "record:contact", "con_s_ada"), ext("ada", "hubspot:contact", "301"), ext("local", "record:account", "acc_s_local")],
+    integrations: [crm === "hubspot" ? { _id: "integrations:h", orgId, provider: crm, isActive: true, externalOrgId: "42", connectedAt: 0 }
+      : { _id: "integrations:s", orgId, provider: crm, isActive: true, connectedAt: 0 }], // Which organization it is, nobody asked yet.
+    canonEntities: [party("acme", "account"), party("ada", "contact"), party("deal", "opportunity", "deals:1"), party("local", "account"), party("grace", "contact"), party("other", "account")],
+    deals: [{ _id: "deals:1", orgId, name: "Acme renewal", crmProvider: crm, crmId: there.deal }],
+    canonExternalIds: [ext("acme", `${crm}:account`, there.acme), ext("ada", "record:contact", "con_s_ada"), ext("ada", `${crm}:contact`, there.ada), ext("local", "record:account", "acc_s_local"),
+      ext("grace", "record:contact", "con_s_grace"), ext("grace", "salesforce:contact", grace), ext("other", "record:account", "acc_s_other"), ext("other", "salesforce:account", other)],
   });
   // As Convex's: a row read before a write still says what it said.
   const db = { ...rows, patch: async (id: string, patch: Record<string, unknown>) => rows.replace(id, { ...await rows.get(id), ...patch }) };
-  const who = { user: riley as typeof riley | typeof kim, agent: null as string | null };
+  const who = { user: riley as typeof riley | typeof kim, agent: null as string | null, expired: false };
   const current = async () => who.user;
   /** What happens once between a request reaching HubSpot, a change unless `on` says which, and Canon hearing back. */
   const meanwhile: { act?: () => Promise<unknown>; on?: RegExp } = {};
@@ -55,10 +66,13 @@ async function world(t: TestContext) {
     return answer;
   };
   const connector = createHubspotConnector({ getAccessToken: () => "t", fetchImpl: toTwin as typeof fetch, maxRetries: 0 });
-  const files = ["activityTargets.ts", "crmDealActions.ts", "crmDealWrites.ts", "crmDeals.ts", "crmEntries.ts", "crmEntryActions.ts", "crmEntryWrites.ts", "fieldClaims.ts", "hubspot.ts", "hubspotImport.ts", "objects.ts"];
+  const files = ["activityTargets.ts", "crmDealActions.ts", "crmDealWrites.ts", "crmDeals.ts", "crmEntries.ts", "crmEntryActions.ts", "crmEntryWrites.ts", "fieldClaims.ts", "hubspot.ts", "hubspotImport.ts", "objects.ts", "salesforceActions.ts", "salesforceImportCanon.ts"];
+  const signedIn = () => ({ accessToken: org.token, instanceUrl: "https://twin.my.salesforce.com", key: true, connectedAt: db.rows("integrations").find((i) => i.provider === "salesforce")?.connectedAt });
   const modules = loadConvex(files, {
     "lib.ts": (real) => ({ ...real, getCurrentUser: current, requireUser: current, agentClientOf: async () => who.agent }),
     "hubspotActions.ts": (real) => ({ ...real, accessTokenForOrg: async () => ({ accessToken: "t" }), connectorForOrg: async () => connector }),
+    "salesforceActions.ts": (real) => ({ ...real, credentialsForOrg: async () => ({ ...signedIn(), ...(who.expired ? { accessToken: "expired" } : {}) }), refreshAccessToken: { handler: async () => { who.expired = false; return signedIn(); } } }),
+    "lib/twins.ts": (real) => ({ ...real, twinFetch: (url: string, init?: RequestInit) => fetch(String(url).replace("https://twin.my.salesforce.com", `${portal.baseUrl}/salesforce`), init) }),
     // Only the register knows which stream a company has that a sync made and nobody edited.
     "records.ts": (real) => ({ ...real, clientFor: () => ({ listRegister: async (_org: string, _object: string, q: { filter: Array<{ value: string[] }> }) => ({ rows: q.filter[0].value.filter((id) => id === "acc_s_acme").map((id) => ({ id, stream: "canonEntities:acme" })) }) }) }),
     "lib/hubspotFixture.ts": (real) => ({ ...real, fixtureFetch: () => toTwin }),
@@ -81,7 +95,7 @@ async function world(t: TestContext) {
     return isMutation ? (last = last.then(run, run)) : run();
   };
   const ctx = {
-    db, auth: { getUserIdentity: async () => null },
+    db, auth: { getUserIdentity: async () => null }, runAction: (ref: unknown, args: unknown) => call(ref, args),
     scheduler: {
       runAt: async (at: number, ref: unknown, args: unknown) => { jobs.push({ at, ref: String(ref), args }); },
       runAfter: async (ms: number, ref: unknown, args: unknown) => { jobs.push({ at: now + ms, ref: String(ref), args }); },
@@ -89,10 +103,10 @@ async function world(t: TestContext) {
     runQuery: (ref: unknown, args: unknown) => call(ref, args), runMutation: (ref: unknown, args: unknown) => call(ref, args, true),
   };
   return {
-    db, twin, who, call, ctx, modules, meanwhile,
+    db, twin, org, there: { ...there, other, grace }, who, call, ctx, modules, meanwhile, now: () => now,
     fault: (status: number, more: { after?: boolean; path?: string; remaining?: number } = {}) => portal.twins.addFault({ service: "hubspot", method: "POST", path: "/crm/v3/objects/notes", status, remaining: 1, ...more }),
     faultOn: (fault: { method: string; path: string; status: number; after?: boolean; body?: unknown }) => portal.twins.addFault({ service: "hubspot", remaining: 1, ...fault }),
-    allow: (kinds: Array<Kind | "deal">) => call("internal.crmEntryActions.save", { kinds }),
+    allow: (kinds: Array<Kind | "deal">) => call("internal.crmEntryActions.save", { ...(crm === "salesforce" ? { provider: crm } : {}), kinds }),
     log: async (object: Kind, values: Record<string, unknown>, targets: Array<{ object: string; id: string }> = [{ object: "account", id: "acc_s_acme" }]): Promise<string> =>
       (await call("internal.activityTargets.logAdmitted", { object, values, targets, admitted: targets.map((x) => x.id) }, true)).streamId,
     /** Let time pass, with everything that comes due in it. */
@@ -107,6 +121,19 @@ async function world(t: TestContext) {
       }
       now = until;
     },
+    /** The next request to make a task or event in Salesforce is answered like this. */
+    answer: (status: number, more: { after?: boolean; body?: unknown; method?: string; path?: string } = {}) => portal.twins.addFault({ service: "salesforce", method: "POST", path: "/services/data/v60.0/sobjects/*", status, remaining: 1, ...more }),
+    posts: () => portal.twins.calls.filter((c) => c.service === "salesforce" && c.method !== "GET").length,
+    /** What Canon wrote there, and the import of it. */
+    written: () => [...org.records("Task"), ...org.records("Event")].filter((x) => /Logged in Canon/.test(String(x.Description))),
+    readSalesforce: () => call("internal.salesforceImportCanon.upsertActivities", {
+      orgId, rows: (["Task", "Event"] as const).flatMap((o) => org.records(o).filter((x) => /Logged in Canon/.test(String(x.Description))).map((x) => {
+        const row = Object.fromEntries(Object.entries(x).map(([k, value]) => [k, value === null ? "" : String(value)]));
+        const mapped = o === "Task" ? mapTask(row, new Map()) : mapEvent(row, new Map());
+        assert.ok("ok" in mapped);
+        return mapped.ok;
+      })),
+    }, true),
     /** Both on one clock, which moves on with each change over there. */
     oneClock: () => Object.assign(portal.twins.clock, { now: () => ++now }),
     calls: (method: string) => portal.twins.calls.filter((c) => c.service === "hubspot" && c.method === method),
@@ -288,6 +315,117 @@ test("an entry stays in Canon when someone here may not see it, HubSpot lacks it
   assert.equal((await w.readBack("note")).created, 1);
   assert.equal(w.entries("note"), before + 1);
   assert.equal(JSON.stringify(w.db.rows("ledgerEntries").filter((e) => e.streamId === last())), mine);
+});
+
+const EVERYWHERE = [{ object: "account", id: "acc_s_acme" }, { object: "contact", id: "con_s_ada" }, { object: "deal", id: "canonEntities:deal" }];
+
+test("a call, a note and a meeting are in Salesforce once an admin allowed it there, and reading them back adds nothing", async (t) => {
+  const w = await world(t, "salesforce");
+  // HubSpot's approval, from before the workspace moved to Salesforce, says nothing about this one.
+  await w.db.insert("integrations", { _id: "integrations:h", orgId, provider: "hubspot", isActive: true, externalOrgId: "42", connectedAt: 0 });
+  await assert.rejects(w.allow(["note"]), /both connected/);
+  await w.db.patch("integrations:s", { isActive: false });
+  await w.call("internal.crmEntryActions.save", { kinds: ["call", "note"] });
+  await w.db.patch("integrations:s", { isActive: true });
+  await w.db.patch("integrations:h", { isActive: false });
+  await w.log("note", { body: "Only HubSpot was allowed" });
+  await w.pass(60);
+  assert.deepEqual([w.posts(), w.creates()], [0, 0]);
+
+  // Salesforce leaves out of its description what the user may not set.
+  const hidden = [{ name: "Subject", label: "Subject", createable: true }, { name: "Description", label: "Comments", createable: false }];
+  w.answer(200, { method: "GET", path: "/services/data/v60.0/sobjects/Task/describe", body: { createable: true, fields: hidden } });
+  await assert.rejects(w.allow(["note"]), /“Run As” user[^]*may not set Comments, Status, Due Date/);
+  await assert.rejects(w.allow(["note", "deal"]), /doesn’t change deals in Salesforce/);
+  await w.allow(["call", "note", "meeting"]);
+  assert.equal(w.db.rows("integrations").find((i) => i.provider === "salesforce")!.externalOrgId, SALESFORCE_ORG);
+
+  const user = (email: string) => w.org.records("User").find((u) => u.Email === email)!.Id;
+  const call = await w.log("call", { subject: "Pricing", outcome: "connected", direction: "outbound", durationSeconds: 540, callAt: w.now(), notes: "Wants a quote" }, EVERYWHERE);
+  w.who.expired = true;
+  await w.pass(10);
+  const [task] = w.written();
+  assert.deepEqual([task.TaskSubtype, task.IsClosed, task.Subject, task.CallType, task.CallDurationInSeconds, task.CallDisposition, task.IsVisibleInSelfService], ["Call", true, "Pricing", "Outbound", 540, "Connected", false]);
+  assert.deepEqual([task.WhoId, task.WhatId, task.OwnerId], [w.there.ada, w.there.deal, user(riley.email)]);
+  const status = await w.status(call);
+  assert.deepEqual([status.crm, status.state, [...status.leftOff], [...status.notOn]], ["salesforce", "written", [], []], "the account shows it through the opportunity");
+
+  const more = await w.log("note", { body: "Two people, and another company" }, [...EVERYWHERE, { object: "contact", id: "con_s_grace" }, { object: "account", id: "acc_s_other" }, { object: "account", id: "acc_s_local" }]);
+  await w.log("meeting", { title: "Demo", startAt: w.now() + 60 * MINUTE, outcome: "completed" }, [{ object: "account", id: "acc_s_acme" }]);
+  await w.pass(30);
+  assert.equal(w.written().length, 2, "a planned meeting waits until it has begun");
+  // What tasks need says nothing about a meeting.
+  for (const s of w.org.records("TaskStatus")) w.org.edit("TaskStatus", String(s.Id), { IsClosed: false });
+  await w.pass(60);
+  const event = w.org.records("Event").at(-1)!;
+  assert.deepEqual([event.WhatId, event.EndDateTime, String(event.Description).split("\n")[0]], [w.there.acme, event.StartDateTime, "Outcome: Completed"]);
+  assert.deepEqual([[...(await w.status(more)).leftOff], [...(await w.status(more)).notOn].sort()], [["account"], ["account", "contact"]]);
+
+  const before = [w.db.rows("canonEntities").length, w.db.rows("ledgerEntries").length, w.posts()];
+  assert.deepEqual([(await w.readSalesforce()).created, w.db.rows("canonEntities").length, w.db.rows("ledgerEntries").length, w.posts()], [0, ...before]);
+  await w.call("internal.objects.remove", { object: "call", streamId: call }, true);
+  assert.equal((await w.readSalesforce()).created, 0, "one deleted here does not come back");
+  await w.db.patch("integrations:s", { externalOrgId: undefined });
+  assert.equal((await w.readSalesforce()).created, 0, "nor any while Salesforce doesn't say which organization it is");
+  // The same id in another organization is somebody else's.
+  await w.db.patch("integrations:s", { externalOrgId: "00DSm0000000043AAA" });
+  assert.equal((await w.readSalesforce()).created, 2, "the call and the note; no company here has the meeting's id");
+});
+
+test("an entry is in Salesforce once at most, whatever its answer was, and a refusal says what to do", async (t) => {
+  const w = await world(t, "salesforce");
+  await w.allow(["note"]);
+  const row = () => w.db.rows("crmEntryWrites").at(-1)!;
+  const error = (errorCode: string, message = "", fields: string[] = []) => ({ body: [{ errorCode, message, fields }] });
+  /** Logs a note, lets `minutes` pass, and says how it stands: its state, the requests made for it, and what is there of it. */
+  const after = async (body: string, minutes: number) => {
+    const posts = w.posts();
+    const id = await w.log("note", { body });
+    await w.pass(minutes);
+    return { id, now: () => [row().state, w.posts() - posts, w.written().filter((x) => String(x.Description).startsWith(body)).length] };
+  };
+
+  assert.deepEqual((await after("Plain", 10)).now(), ["written", 1, 1]);
+  w.answer(403, error("REQUEST_LIMIT_EXCEEDED"));
+  assert.deepEqual((await after("Limit", 60)).now(), ["written", 2, 1], "nothing was made, so it is sent again");
+
+  w.answer(502, { after: true });
+  const readBack = await after("Read back", 5);
+  assert.deepEqual(readBack.now(), ["checking", 1, 1]);
+  await w.readSalesforce();
+  assert.deepEqual(readBack.now(), ["written", 1, 1]);
+  w.answer(500, { after: true, ...error("UNKNOWN_EXCEPTION") });
+  assert.deepEqual((await after("Looked for", 60)).now(), ["written", 1, 1]);
+  w.answer(403, { body: "<html>A proxy says no</html>" });
+  const lost = await after("Never there", 24 * 60);
+  assert.deepEqual(lost.now(), ["unsure", 1, 0]);
+  await w.call("internal.crmEntries.tryAgain", { id: lost.id }, true);
+  await w.pass(24 * 60);
+  assert.deepEqual(lost.now(), ["unsure", 1, 0], "trying again only looks");
+
+  const refused = async (body: string, answer: ReturnType<typeof error>, says: RegExp) => {
+    w.answer(400, answer);
+    const it = await after(body, 60);
+    assert.deepEqual(it.now(), ["refused", 1, 0], body);
+    assert.match((await w.status(it.id)).reason, says);
+    await w.call("internal.crmEntries.tryAgain", { id: it.id }, true);
+    await w.pass(10);
+    assert.deepEqual(it.now(), ["written", 2, 1], body);
+    assert.equal((await w.status(it.id)).reason, undefined);
+  };
+  await refused("A required field", error("REQUIRED_FIELD_MISSING", "Required fields are missing: [CallDisposition]", ["CallDisposition"]), /wants Call Disposition filled in/);
+  await refused("A rule", error("FIELD_CUSTOM_VALIDATION_EXCEPTION", "Say what was agreed."), /a rule in Salesforce refused it: “Say what was agreed”\. Change the entry here/);
+  await refused("No access", error("INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY"), /may not add to this record/);
+
+  const owner = String(w.org.records("User").find((u) => u.Email === riley.email)!.Id);
+  await w.log("note", { body: "Given to somebody else meanwhile" });
+  const seen = { id: row()._id, portal: SALESFORCE_ORG, ownerId: owner, owner: { id: "somebody else", email: riley.email }, streams: { acc_s_acme: "canonEntities:acme" }, found: [{ object: "account", id: w.there.acme, now: w.there.acme }], takes: { status: "Completed", callFields: [], portal: false, timeZone: "UTC" } };
+  assert.equal(await w.call("internal.crmEntryWrites.claim", seen, true), null);
+  await w.pass(30);
+  assert.equal(row().state, "written", "it is read again, for the owner it has now");
+  w.org.edit("User", owner, { IsActive: false });
+  const inactive = await after("Inactive owner", 10);
+  assert.deepEqual([inactive.now(), row().reason], [["refused", 0, 0], "owner"]);
 });
 
 /** A deal of the portal, brought in by a sync, and what happens to it on both sides. */
