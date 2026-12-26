@@ -6,8 +6,10 @@ import { IDS_PER_READ, inBatches } from "../contactHistory";
 import { rowsById } from "../associations";
 import { agentClientOf } from "../lib";
 import { clientFor } from "../records";
-import { splitExtension } from "./dialer/telnyx";
+import type { RegisterListRow } from "./objects/listSpec";
+import { samePhone, splitExtension, toE164 } from "./dialer/telnyx";
 import { publicIdentifierOf } from "./linkedin/cadence";
+import { countryCalled, textNumber } from "./textNumbers";
 import { SUPPRESSION_CHANNELS, type ChannelSuppressions, type SuppressionChannel, type SuppressionIdentifiers } from "./suppressions/domain";
 
 /**
@@ -34,8 +36,8 @@ export async function contactRules(ctx: ActionCtx, orgId: Id<"organizations">, c
   return rules;
 }
 
-/** How someone can be written to from their page: an email first, else by the caller's own hand on LinkedIn. */
-export type WriteBy = "email" | "linkedin";
+/** How someone can be written to from their page: an email first, else by the caller's own hand on LinkedIn, or from their own phone. */
+export type WriteBy = "email" | "linkedin" | "text";
 const text = (x: unknown) => (typeof x === "string" ? x.trim() : "");
 
 /** Everything on file to check a person under, also what the caller's role hides: it only decides, and is never returned. */
@@ -73,27 +75,56 @@ export async function callRules(ctx: ActionCtx, orgId: Id<"organizations">, peop
   return { person: new Map(ids.map((id, i) => [id, rules[i]!])), office: new Map(numbers.map((n, i) => [n, rules[ids.length + i]!])), alone };
 }
 
+/** `write`: the way to offer first, null for none. `text`: their number may be texted, whatever comes first. */
+export type Ways = { write: WriteBy | null; text: boolean };
 /**
- * How a list may offer to write to each of these people, null when it may not: someone to be
- * left alone is offered no way. `unasked`: outreach nobody
- * asked for, where an unsubscribe and any list count.
+ * How a list may offer to write to each of these people: someone to be left alone is offered no way. `unasked`: outreach
+ * nobody asked for, where an unsubscribe and any list count.
  */
-export async function waysToWrite(ctx: ActionCtx, orgId: Id<"organizations">, people: ReadonlyArray<{ id: string; values: Readonly<Record<string, unknown>> }>, unasked: boolean): Promise<Array<WriteBy | null>> {
+export async function waysToWrite(ctx: ActionCtx, orgId: Id<"organizations">, people: ReadonlyArray<{ id: string; values: Readonly<Record<string, unknown>> }>, unasked: boolean): Promise<Ways[]> {
   const automated = unasked || await agentClientOf(ctx) !== null;
-  const out: Array<WriteBy | null> = [];
+  const out: Ways[] = [];
   for (const batch of inBatches(people, IDS_PER_READ)) {
     const onFile = await rowsById(clientFor(ctx), orgId, "contact", batch.map((p) => p.id));
-    const held = await ctx.runQuery(internal.suppressions.checkIdentifiers, {
-      orgId, purpose: automated ? "automated_outreach" : "manual_action",
-      identifiers: batch.map((p) => ({ contactId: p.id, ...identifiersOf(onFile.get(p.id)?.values ?? p.values) })),
-    });
-    out.push(...batch.map(({ values }, i): WriteBy | null => {
+    const employers = batch.flatMap(({ id, values }) => (text(values.phone) && onFile.get(id)?.accountId) || []);
+    const [held, companies] = await Promise.all([
+      ctx.runQuery(internal.suppressions.checkIdentifiers, {
+        orgId, purpose: automated ? "automated_outreach" : "manual_action",
+        identifiers: batch.map((p) => ({ contactId: p.id, ...identifiersOf(onFile.get(p.id)?.values ?? p.values) })),
+      }),
+      employers.length ? rowsById(clientFor(ctx), orgId, "account", employers) : new Map<string, RegisterListRow>(),
+    ]);
+    // A do-not-call list may hold a number in full that their record doesn't.
+    const full = batch.map(({ id, values }) => inFull(text(values.phone), countryCalled(text(companies.get(onFile.get(id)?.accountId ?? "")?.values.country))));
+    const listed = full.some(Boolean) ? await ctx.runQuery(internal.suppressions.checkIdentifiers, { orgId, purpose: automated ? "automated_outreach" : "manual_action", identifiers: full.map((phone) => (phone ? { phone } : {})) }) : null;
+    out.push(...batch.map(({ id, values }, i): Ways => {
       const rules = held[i]!;
-      // Someone who only asked not to be called may still be emailed, but LinkedIn is no way round it (suppressions.mayContact).
+      // Someone who only asked not to be called may still be emailed, but neither LinkedIn nor a text is a way round it (suppressions.mayContact).
       const { voice: _calls, ...written } = rules;
-      if (leftAlone(unasked ? rules : written)) return null;
-      return text(values.email) && !rules.email.blocked ? "email" : publicIdentifierOf(text(values.linkedinUrl)) && !leftAlone(rules) ? "linkedin" : null;
+      if (leftAlone(unasked ? rules : written)) return { write: null, text: false };
+      const free = !leftAlone(rules), phone = text(values.phone);
+      const texts = free && phone !== "" && !(listed && leftAlone(listed[i]!)) && !desk(phone, text(companies.get(onFile.get(id)?.accountId ?? "")?.values.phone));
+      return { text: texts, write: text(values.email) && !rules.email.blocked ? "email" : free && publicIdentifierOf(text(values.linkedinUrl)) ? "linkedin" : texts ? "text" : null };
     }));
   }
   return out;
 }
+
+/** The number a text to this one goes to, where the lists would not know it for the same as written: "+44 (0)7700 900123". */
+export function inFull(phone: string, country: string | null): string | null {
+  const number = textNumber(phone, country);
+  return "to" in number && number.to !== toE164(phone) ? number.to : null;
+}
+
+/** Why a person's number is not one to text, wherever it is: it rings at a desk or takes calls only, or it is their company's. */
+export function desk(phone: string, company: string): "line" | "company" | null {
+  const number = textNumber(phone, null);
+  return "problem" in number && number.problem === "line" ? "line" : company && samePhone(phone, company) ? "company" : null;
+}
+
+/** Whom a list says to call, with how they can be written to: by a text to that number, or some other way where there is none. */
+export function reachOf(phone: { number: string; of: "person" | "company" } | null, ways: Ways | null | undefined): { phone: Reachable | null; write?: WriteBy } {
+  return phone ? { phone: { ...phone, ...(phone.of === "person" && ways?.text && { text: true as const }) } } : { phone, ...(ways?.write && { write: ways.write }) };
+}
+/** A number to call. `text`: it may be texted too. */
+export type Reachable = { number: string; of: "person" | "company"; text?: true };

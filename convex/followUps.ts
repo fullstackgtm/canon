@@ -11,7 +11,7 @@ import { calendarDay } from "./dealReview";
 import { hiddenFields, may } from "./lib/access";
 import { overdueFrom } from "./lib/callList";
 import { lowestThrough } from "./lib/collections";
-import { callRules, waysToWrite, type WriteBy } from "./lib/contactRules";
+import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import type { ListFilter, ListRow, ProjectedThrough } from "./lib/objects/listSpec";
 import type { ListBatchItem } from "./lib/recordClient";
 import { asListError } from "./objects";
@@ -28,7 +28,7 @@ export type FollowUp = {
   person: { id: string; name: string; title: string | null } | null;
   company: { id: string; name: string } | null;
   deal: { id: string; name: string } | null;
-  phone: { number: string; of: "person" | "company" } | null;
+  phone: Reachable | null;
   /** The caller is an agent and only its person may call. */
   personMayCall?: true;
   /** Their number is on the do-not-call list. */
@@ -93,19 +93,19 @@ export const forHome = action({
       // One that names somebody stays about them, also when they are to be left alone.
       return a.person ? { ...found, personId: a.person.id, doNotCall: found.doNotCall || rules.alone.has(a.person.id) } : found;
     });
-    const toWrite = [...new Set(reach.flatMap((r) => (r.personId && !r.phone ? [r.personId] : [])))];
+    const toWrite = [...new Set(reach.flatMap((r) => r.personId ?? []))];
     const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
 
     return {
       more: page!.total - rows.length, old: older!.total, projectedThrough: lowestThrough([page!.projectedThrough, older!.projectedThrough]),
       rows: about.map(({ row, deal, contactId, companyId }, i): FollowUp => {
         const { personId, phone, personMayCall, doNotCall } = reach[i]!;
-        const person = personId ? contacts.get(personId)! : null, company = companies.get(companyId ?? ""), write = personId && ways.get(personId);
+        const person = personId ? contacts.get(personId)! : null, company = companies.get(companyId ?? "");
         return {
           id: row.id, version: row.version, subject: text(row.values.subject) ?? row.title, dueDate: text(row.values.dueDate)!, status: text(row.values.status), named: contactId !== null,
           person: person && { id: person.id, name: person.title || person.id, title: text(person.values.title) },
           company: company ? { id: company.id, name: company.title || company.id } : null, deal: deal ? { id: deal.id, name: deal.title } : null,
-          phone: personMayCall ? null : phone, ...(personMayCall && { personMayCall }), ...(doNotCall && { doNotCall }), ...(write && { write }),
+          ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), ...(doNotCall && { doNotCall }),
         };
       }),
     };

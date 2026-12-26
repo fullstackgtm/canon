@@ -22,6 +22,7 @@ import { useDealStages } from "./deal-stages";
 import { DoNotContact } from "./do-not-contact";
 import { NewDeal } from "./new-deal";
 import { NotedChanges } from "./noted-changes";
+import { useTextWay } from "./use-may-write";
 import { WriteTo } from "./write-to";
 
 type Named = { id: string; name: string };
@@ -116,6 +117,9 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
   const { person, company, deal } = about;
   const missed = REACHED_NOBODY.has(outcome ?? "");
   const wrong = outcome === "wrong_number";
+  // Nobody picked up: a text may reach them, if that number takes one.
+  const [text] = useTextWay(person?.id ?? "", missed && person && !mine.preview ? undefined : null);
+  const texts = text !== null && text !== "failed" && (text.may === "open" || text.may === "person") && (!text.problem || text.problem === "country");
   const task = mine.objects.task;
   const may = (field: string) => !mine.preview && task?.fields[field] === undefined;
   const failed = (cause: unknown): undefined => { setBusy(false); void viewerToast(session).error(getErrorMessage(cause)); };
@@ -181,7 +185,7 @@ export function AfterCall({ outcome, about, targets, noted, callId, children, on
         );
       })}
       {!missed && !wrong && (person || company || deal) && <DealNext {...about} />}
-      {person && !wrong && !mine.preview && <div><WriteTo person={person} dealId={deal?.id} about={callId} /></div>}
+      {person && !wrong && !mine.preview && <div className="flex flex-wrap gap-2">{texts && <WriteTo text person={person} about={callId} />}<WriteTo person={person} dealId={deal?.id} about={callId} /></div>}
       {!missed && children}
       {noted && <NotedChanges {...noted} />}
       {!missed && !wrong && person && <DoNotContact person={person} label="They don’t want to be contacted" className="justify-self-start" onDone={onDone} />}

@@ -1,10 +1,10 @@
 "use node";
 /**
- * Draft an email or a LinkedIn note to a person, on the ChatGPT or Claude plan of whoever asks. What happened with them
+ * Draft an email, a LinkedIn note or a text to a person, on the ChatGPT or Claude plan of whoever asks. What happened with them
  * decides which one (lib/email/history.ts): a first one, a recap of the call or meeting, a second one after silence, the
  * answer to their website enquiry, or the next one. `answer` writes the answer to a reply that waits. Each is written
  * from what Canon holds of them that the person asking may see, and says which entries it used. Nothing is saved or
- * sent: the text goes back to the page to edit, copy, send, open in the person's own mail program or paste on LinkedIn.
+ * sent: the text goes back to the page to edit, copy, send, open in the person's own mail program, paste on LinkedIn or open in their messages app.
  */
 import { ConvexError, v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
@@ -21,6 +21,7 @@ import { capHistory, draftKindOf, languageToWrite, sourceOf, sourcesOf, type Dra
 import { answerSubject, threadSubject } from "./lib/email/replies";
 import { claudeProblem, planName, requireClickLlm } from "./lib/llmResolver";
 import { locateQuote } from "./lib/research/agentLoop";
+import type { WriteBy } from "./lib/contactRules";
 import { cleanDraft } from "./lib/plays/drafts";
 import { normalizeDomain } from "./lib/recordClient";
 import { twinFetch } from "./lib/twins";
@@ -42,14 +43,14 @@ const asked = (language: string | undefined) => {
 };
 
 /** Who writes to whom, and the caller's plan to write it on. */
-async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }, channel: "email" | "linkedin" = "email") {
+async function draftFor(ctx: ActionCtx, { contactId, useClaude }: { contactId: string; useClaude?: true }, channel: WriteBy = "email") {
   await requireWritableAgent(ctx);
   const caller = await requireCaller(ctx);
   const userId = caller.userId as Id<"users">;
   const client = callerClient(ctx, caller);
   const contact = await client.getContact(caller.orgId, contactId);
   if (!contact) throw new ConvexError("Contact not found");
-  const llm = await requireClickLlm(ctx, userId, useClaude, channel === "linkedin" ? "draft a LinkedIn note" : "draft an email");
+  const llm = await requireClickLlm(ctx, userId, useClaude, { email: "draft an email", linkedin: "draft a LinkedIn note", text: "draft a text" }[channel]);
   const [account, seller] = await Promise.all([
     contact.accountId ? client.get(caller.orgId, contact.accountId).then((r) => r?.account ?? null) : null,
     ctx.runQuery(internal.icpSuggestions.sellerOf, { userId, orgId: caller.orgId as Id<"organizations"> }),
@@ -79,7 +80,7 @@ type Drafted = { subject: string; body: string; kind: DraftKind; language: strin
 /** The message that fits now. It is named for the first one, which it began with; `kind` says which it wrote. */
 export const firstEmail = action({
   /** `about`: the call or meeting to follow up on. Without it the message is about what happened last. */
-  args: { ...args, channel: v.optional(v.literal("linkedin")), about: v.optional(v.string()) },
+  args: { ...args, channel: v.optional(v.union(v.literal("linkedin"), v.literal("text"))), about: v.optional(v.string()) },
   handler: async (ctx, { channel, about: written, dealId, timeZone, language: chosen, ...args }): Promise<Drafted & { read: string | null; quote: string | null }> => {
     const want = asked(chosen);
     const { caller, account, about, write } = await draftFor(ctx, args, channel);

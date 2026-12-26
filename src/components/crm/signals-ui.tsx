@@ -19,7 +19,7 @@ import type { DealEmails } from "../../../convex/dealEmails";
 import type { Activity, ActivityObject } from "../../../convex/lib/activities";
 import { projectedPast } from "../../../convex/lib/objects/views";
 import { REPLY_CLASS_LABEL, type ReplyClass } from "../../../convex/lib/email/replies";
-import type { LinkedinEvent } from "../../../convex/lib/signals/observations";
+import type { LinkedinEvent, TextEvent } from "../../../convex/lib/signals/observations";
 import type { MessageText } from "../../../convex/lib/conversations/store";
 import { GROWTH_KINDS, GROWTH_LABEL } from "../../../convex/lib/signals/growth";
 import { recordTimeline, type CreatedDeal, type FieldChange, type TimelineItem } from "../../../convex/lib/timeline";
@@ -142,6 +142,18 @@ function LinkedinLine({ itemKey, event, cadences, userName }: { itemKey: string;
   );
 }
 
+/** A text or a WhatsApp message, as a member told Canon of it. */
+function TextLine({ itemKey, event, userName }: { itemKey: string; event: TextEvent; userName: (id: string) => string }) {
+  const out = event.kind === "sent";
+  return (
+    <>
+      <span className="font-medium">{event.app === "whatsapp" ? "WhatsApp message" : "Text"} {out ? "sent" : "from them"}</span>
+      <span className="ml-2 text-xs text-muted-foreground">{out ? "sent by" : "as told by"} {userName(event.userId)}{event.via && ` through ${event.via.name}`}{out && ", from their own phone"}</span>
+      <LineText itemKey={itemKey} text={event.body} userName={userName} />
+    </>
+  );
+}
+
 /** The message box downloads when someone first opens it. */
 const DealEmail = dynamic(() => import("./deal-email").then((m) => m.DealEmail), { ssr: false });
 
@@ -181,6 +193,8 @@ function TimelineEntry({ item, userName, cadences }: { item: TimelineItem; userN
       );
     case "linkedin":
       return <LinkedinLine itemKey={item.key} event={item.event} cadences={cadences} userName={userName} />;
+    case "text":
+      return <TextLine itemKey={item.key} event={item.event} userName={userName} />;
     case "hot_lead":
       return (
         <>
@@ -414,7 +428,8 @@ export function DealFollowUp({ dealId, companyId, sections, page, context, stage
   const writingTo = useRef<string | null>(null);
   const onWriting = useCallback((contactId: string | null) => { writingTo.current = contactId; }, []);
   useAskedToWrite((asked) => {
-    if (asked.dealId !== dealId || !writes || permissions?.preview) return false;
+    // A text is written on the person's page.
+    if (asked.text || asked.dealId !== dealId || !writes || permissions?.preview) return false;
     // Someone else gets a box of their own: never the text, copies and files meant for the person before.
     const same = writingTo.current === asked.contactId;
     setEmail((was) => (was && same ? { ...was, open: true, asked } : { open: true, n: (was?.n ?? 0) + 1, asked }));

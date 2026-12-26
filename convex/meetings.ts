@@ -40,7 +40,7 @@ export type HomeMeeting = {
   company: { id: string; name: string } | null;
   deal: { id: string; name: string } | null;
   /** The person's number, unless the workspace may not call it, and with none how they can be written to. */
-  phone: string | null; write?: WriteBy;
+  phone: string | null; /** Their number may be texted. */ mayText?: true; write?: WriteBy;
   /** The caller is an agent and only its person may call. */
   personMayCall?: true;
   /** The latest email or message with the person. */
@@ -154,7 +154,7 @@ export const forHome = action({
     ]);
     const reach = new Map(known.map((row, i) => {
       const phone = phoneOf(row);
-      return [row.id, phone && rules[i] === "open" ? { phone } : { phone: null, ...(phone && rules[i] === "person" ? { personMayCall: true as const } : ways[i] ? { write: ways[i] } : {}) }] as const;
+      return [row.id, phone && rules[i] === "open" ? { phone, ...(ways[i]!.text && { mayText: true as const }) } : { phone: null, ...(phone && rules[i] === "person" ? { personMayCall: true as const } : ways[i]!.write ? { write: ways[i]!.write! } : {}) }] as const;
     }));
     const said = new Map<string, { at: number; summary: string }>();
     for (const o of log) for (const { at, summary } of touchesFromLog(o.contactId, [{ observedAt: o.at, body: o.body }])) {

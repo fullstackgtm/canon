@@ -22,7 +22,7 @@ import { addressesIn, ANSWERS, crmOf, groupsOf, outcomeOf, STATUSES, titleLabel,
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type ProjectedThrough, type RegisterListRow } from "./lib/objects/listSpec";
 import { didNotHappen } from "./lib/plays/model";
 import type { RecordClient } from "./lib/recordClient";
-import { emailEventValidator, linkedinEventValidator, type Observation } from "./lib/signals/observations";
+import { emailEventValidator, linkedinEventValidator, textEventValidator, type Observation } from "./lib/signals/observations";
 import { loggedAway } from "./lib/email/silence";
 import { dayOrder } from "./lib/region";
 import { moduleFollowUps, writtenByPlan } from "./lib/unanswered";
@@ -57,8 +57,8 @@ const ALIKE = 10;
 const ALIKE_READ = 60;
 const TITLES = 100;
 
-/** Every kind of line an email or LinkedIn leaves in a person's log. */
-const LINE_KINDS = [...new Set([...emailEventValidator.members, ...linkedinEventValidator.members].map((m) => m.fields.kind.value))];
+/** Every kind of line an email, LinkedIn or a text leaves in a person's log. */
+const LINE_KINDS = [...new Set([...emailEventValidator.members, ...linkedinEventValidator.members, ...textEventValidator.members].map((m) => m.fields.kind.value))];
 
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
 const number = (x: unknown) => (typeof x === "number" ? x : null);
@@ -101,6 +101,7 @@ export type Outreach = {
 function withoutText(body: Observation): Observation {
   if (body.type === "email" && body.event.kind !== "message") return { ...body, event: { ...body.event, body: "" } };
   if (body.type === "linkedin" && (body.event.kind === "message_sent" || body.event.kind === "sent")) return { ...body, event: { ...body.event, body: "" } };
+  if (body.type === "text") return { ...body, event: { ...body.event, body: "" } };
   if (body.type === "linkedin" && body.event.kind === "invite_sent") return { ...body, event: { ...body.event, note: undefined } };
   return body;
 }
@@ -123,14 +124,14 @@ async function lineReader(ctx: QueryCtx, orgId: Id<"organizations">) {
     const cadence = await ctx.db.get(id);
     return (cadence && await ctx.db.get(cadence.senderAccountId))?.userId ?? null;
   };
-  const byOf = async ({ event }: Extract<Observation, { type: "email" | "linkedin" }>): Promise<string | null> => {
+  const byOf = async ({ event }: Extract<Observation, { type: "email" | "linkedin" | "text" }>): Promise<string | null> => {
     if ("userId" in event) return event.userId ?? null;
     if (!("cadenceId" in event)) return null;
     if (!senders.has(event.cadenceId)) senders.set(event.cadenceId, senderOf(event.cadenceId));
     return senders.get(event.cadenceId)!;
   };
   return async (found: ReadonlyArray<Doc<"observations">>): Promise<LoggedLine[]> => (await Promise.all(found.map(async (o) => (
-    o.subject.object === "contact" && (o.body.type === "email" || o.body.type === "linkedin")
+    o.subject.object === "contact" && (o.body.type === "email" || o.body.type === "linkedin" || o.body.type === "text")
       ? [{ contactId: o.subject.contactId, at: o.occurredAt ?? o.observedAt, loggedAt: o.observedAt, by: await byOf(o.body), body: withoutText(o.body), away: loggedAway(o.body, o.occurredAt ?? o.observedAt, order) }] : [])))).flat();
 }
 
@@ -173,7 +174,7 @@ export const told = internalQuery({
 
 /** Whether a sequence, a cadence, a deal's plan or a module's follow-ups write to each of these people next. */
 export const planned = internalQuery({
-  args: { orgId: v.id("organizations"), people: v.array(v.object({ id: v.string(), at: v.number(), channel: v.union(v.literal("email"), v.literal("linkedin"), v.literal("call")) })) },
+  args: { orgId: v.id("organizations"), people: v.array(v.object({ id: v.string(), at: v.number(), channel: v.union(v.literal("email"), v.literal("linkedin"), v.literal("text"), v.literal("call")) })) },
   handler: async (ctx, { orgId, people }): Promise<boolean[]> => {
     const followUps = moduleFollowUps(ctx, orgId);
     return Promise.all(people.map(({ id, ...sent }) => writtenByPlan(ctx, orgId, id, sent, followUps)));
@@ -303,7 +304,7 @@ async function alike(ctx: ActionCtx, caller: ActionCaller, client: RecordClient,
     waysToWrite(ctx, orgId, fresh, true),
   ]);
   return {
-    people: fresh.filter((r, i) => ways[i] === "email" && !history.last.has(r.id) && !history.tried.has(r.id) && !history.ahead.has(r.id)).slice(0, ALIKE),
+    people: fresh.filter((r, i) => ways[i]!.write === "email" && !history.last.has(r.id) && !history.tried.has(r.id) && !history.ahead.has(r.id)).slice(0, ALIKE),
     through: [found.projectedThrough, ...history.through],
   };
 }

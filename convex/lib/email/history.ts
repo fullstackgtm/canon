@@ -1,6 +1,6 @@
 /**
  * What Canon holds about a buyer and a deal, newest first and cut to a fixed size, for the message drafted to them
- * (draft.ts) and the last note shown beside the box: calls, meetings, notes, emails, LinkedIn messages and website
+ * (draft.ts) and the last note shown beside the box: calls, meetings, notes, emails, LinkedIn messages, texts and website
  * enquiries. And from it, which message fits now. Pure: emailHistory.ts reads it as the person asking.
  */
 import type { Activity } from "../activities.ts";
@@ -13,9 +13,9 @@ import { MODEL_MIN_CHARS, ownWords } from "./replies.ts";
 export type HistoryEntry = {
   /** A call's, meeting's or note's record. */
   id?: string;
-  /** An email's or LinkedIn message's place on the person's timeline. */
+  /** An email's, LinkedIn message's or text's place on the person's timeline. */
   key?: string;
-  kind: "call" | "meeting" | "note" | "email" | "linkedin" | "enquiry";
+  kind: "call" | "meeting" | "note" | "email" | "linkedin" | "text" | "enquiry";
   at: number;
   /** What it was, as the box names it: "Call: pricing", "Email sent: Seats". */
   label: string;
@@ -85,12 +85,12 @@ export function activityEntries(activities: readonly Activity[], theirs: Readonl
 
 export type LoggedLine = { observedAt: number; occurredAt?: number; body: Observation };
 
-/** The emails and LinkedIn messages. `texts` holds what intake read of them, where the person asking may see it. */
+/** The emails, LinkedIn messages and texts. `texts` holds what intake read of them, where the person asking may see it. */
 export function messageEntries(log: readonly LoggedLine[], texts: Readonly<Record<string, { text: string } | { hidden: unknown }>>, userId: string): HistoryEntry[] {
   const echoes = linkedinEchoes(log);
   const entries = log.flatMap((line): HistoryEntry[] => {
     const { body } = line;
-    if (echoes.has(line) || (body.type !== "email" && body.type !== "linkedin")) return [];
+    if (echoes.has(line) || (body.type !== "email" && body.type !== "linkedin" && body.type !== "text")) return [];
     const { event } = body;
     // A bounce or an out-of-office note is nothing the person said.
     if ("reply" in event && event.reply && event.reply !== "reply") return [];
@@ -144,7 +144,7 @@ export function draftKindOf(entries: readonly HistoryEntry[], now: number, about
  * message of theirs that isn't among the entries.
  */
 export function languageToWrite(entries: readonly HistoryEntry[], latest: { words: string } | null = null): string | null {
-  const written = entries.filter((e) => !e.others && (e.kind === "email" || e.kind === "linkedin" || e.kind === "enquiry")).sort((a, b) => b.at - a.at);
+  const written = entries.filter((e) => !e.others && (e.kind === "email" || e.kind === "linkedin" || e.kind === "text" || e.kind === "enquiry")).sort((a, b) => b.at - a.at);
   const read = (e: { words: string; language?: string }) => e.language ?? languageOf(ownWords(e.words));
   const theirs = [...(latest ? [latest] : []), ...written.filter((e) => e.direction === "in")];
   for (const e of theirs) {

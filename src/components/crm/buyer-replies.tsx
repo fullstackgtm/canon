@@ -27,7 +27,7 @@ import { meetingTime } from "./meeting-plan";
 import { NewDeal } from "./new-deal";
 import { OfferedTimes } from "./offer-times";
 import { useWaitingRows, WaitingFailed, type WaitingRows } from "./waiting-rows";
-import { ANSWER_HASH } from "./write-to";
+import { ANSWER_HASH, TextThem } from "./write-to";
 
 /** What a listed buyer's row logs. */
 export const LOG = [{ kind: "meeting", label: "Plan meeting", disabled: false }, { kind: "call", label: "Log call", disabled: false }, { kind: "task", label: "Follow up", disabled: false }] as const;
@@ -213,6 +213,7 @@ function OwnReplyRow({ row, reload, place, also, onBusy, askedAbove }: { row: Ho
         {row.phone && !optedOut && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <Phone aria-hidden className="size-3.5" /><PhoneLink number={row.phone} className="font-medium tabular-nums" />
         </span>}
+        {row.mayText && !optedOut && <TextThem person={{ id: row.contactId, name: person.name }} />}
         {!mine.preview && !optedOut && <button type="button" className="view-action shrink-0" disabled={busy} aria-label={`Done with ${person.name}'s reply`}
           onClick={finish}>
           <Check className="size-3" /> Done

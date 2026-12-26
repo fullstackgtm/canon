@@ -54,6 +54,7 @@ export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservatio
   const said = (kind: BuyerEventKind, more: Partial<BuyerEvent> = {}): BuyerEvent => ({ kind, ref: body.key, at, ...more });
   if (body.type === "hot_lead") return body.provider === "explee" ? said("reply") : null;
   if (body.type === "linkedin") return body.event.kind === "reply_received" || body.event.kind === "answered" || (body.event.kind === "message" && body.event.direction === "in") ? said("reply") : null;
+  if (body.type === "text") return body.event.kind === "received" ? said("reply") : null;
   if (body.type !== "email") return null;
   const e = body.event;
   switch (e.kind) {

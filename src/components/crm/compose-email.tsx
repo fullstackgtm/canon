@@ -4,7 +4,7 @@ import { IntegrationGate, useCapability, useHydrated } from "@/components/integr
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
-import { Check, Copy, ExternalLink, FileText, Loader2, Mail, Send } from "lucide-react";
+import { Check, Copy, ExternalLink, FileText, Loader2, Mail, MessageSquare, Send } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { HomeReply } from "../../../convex/buyerReplies";
@@ -15,6 +15,8 @@ import { answerSubject } from "../../../convex/lib/email/replies";
 import { SILENT_DAYS } from "../../../convex/lib/email/silence";
 import { publicIdentifierOf } from "../../../convex/lib/linkedin/cadence";
 import { noteLimit } from "../../../convex/lib/linkedin/limits";
+import { TEXT_APP_LABEL, TEXT_APPS, TEXT_COUNTRIES, textHref, type TextApp } from "../../../convex/lib/textNumbers";
+import type { TextWay } from "../../../convex/suppressions";
 import type { LastEmail } from "../../../convex/unanswered";
 import { copyText } from "@/lib/clipboard";
 import { contactHref } from "@/lib/contact-href";
@@ -34,8 +36,8 @@ import { LastNote } from "./last-note";
 import { LinkMailbox, mailProgram, useMailboxReturn } from "./link-mailbox";
 import { useOfferTimes } from "./offer-times";
 import { notRead, sentOn } from "./unanswered";
-import { useMayWrite } from "./use-may-write";
-import { ANSWER_HASH, LINKEDIN_HASH, useAskedToWrite } from "./write-to";
+import { useMayWrite, useTextWay } from "./use-may-write";
+import { ANSWER_HASH, LINKEDIN_HASH, TEXT_HASH, useAskedToWrite, WRITE_HASH } from "./write-to";
 import type { Context } from "../../../recipes";
 import { offered, type PageAction } from "../../../recipes/actions";
 
@@ -48,7 +50,7 @@ function arrive(box: HTMLElement | null) {
   if (box && arrived()) box.scrollIntoView({ block: "center" });
 }
 
-/** The viewer's latest email, or LinkedIn message, to this person, while it has no answer (convex/unanswered.ts). */
+/** The viewer's latest email, LinkedIn message or text to this person, while it has no answer (convex/unanswered.ts). */
 function useLastEmail(contactId: string, channel: LastEmail["channel"] = "email"): [LastEmail | null, () => void] {
   const session = useViewerSession();
   const [answer, setLast] = useState<{ contactId: string; last: LastEmail | null } | null>(null);
@@ -83,7 +85,7 @@ function EarlierEmail({ last, email, children, onUse, onCameBack }: { last: Last
     <div className="space-y-2 border border-border bg-muted/30 p-3 text-sm" data-testid="compose-email-earlier">
       <p>{last.failed ? <span className="text-destructive">Your email of {sentOn(last.sentAt)} was not delivered{last.to && ` to ${last.to}`}: the address failed.</span>
         : last.returned ? <><span className="text-destructive">Your email of {sentOn(last.sentAt)} was not delivered: their mail system turned it away.</span> Their mailbox may be full, a rule there may have stopped it, or the address may be wrong.</>
-        : last.channel === "linkedin" ? <>You wrote on LinkedIn on {sentOn(last.sentAt)}. No answer seen.</>
+        : last.channel === "linkedin" || last.channel === "text" ? <>{last.channel === "linkedin" ? "You wrote on LinkedIn" : last.app === "whatsapp" ? "You wrote on WhatsApp" : "You texted them"} on {sentOn(last.sentAt)}. No answer seen.</>
         : <>You wrote on {sentOn(last.sentAt)}. {last.unread ? notRead(last.unread) : <>No reply seen{last.own ? ", and Canon can’t see your mail program" : ""}.</>}</>}</p>
       <blockquote className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-xs text-muted-foreground">
         {last.channel === "email" && <span className="font-medium">{last.subject || "(No subject)"}{last.body && "\n"}</span>}{last.body}
@@ -124,7 +126,7 @@ const subjectOf = (start: Start | undefined) => (start && !start.thread ? start.
 const blanks = (start: Start | undefined, subject: string, body: string) => (start && /\{\{|\{\$/.test(subject + body) ? "Fill in what is still in braces." : null);
 const dealArgs = (deal: OnDeal | undefined) => (deal ? { deal: { id: deal.id, cc: deal.cc, files: deal.fileIds } } : {});
 
-/** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn, in the box above. */
+/** Someone with no address: what to do about it. `written`: they can be written to on LinkedIn or by text, in the box above. */
 function NoAddress({ contactId, name, accountId, mayFillEmail, onFound, title = "Email", written = false }: Pick<React.ComponentProps<typeof ComposeEmailEnabled>, "contactId" | "name" | "accountId" | "mayFillEmail" | "onFound" | "title"> & { written?: boolean }) {
   const canLookUp = useCapability("email.find") === true;
   const { busy, save } = useSaveAddress(contactId, onFound);
@@ -313,39 +315,47 @@ function ComposeEmailEnabled(props: {
 /**
  * Where the deployment can't link a mailbox, or the member would rather not: write the email here, by hand or drafted on the member's own AI plan, then
  * copy it or open it in their own mail program. Canon doesn't send it or see it go, so they say themselves that they did
- * (convex/unanswered.ts recordSent). With `profile` it is a LinkedIn message or an invitation's note instead, which they
- * paste there themselves.
+ * (convex/unanswered.ts recordSent). `hand`: it is no email but a LinkedIn message or an invitation's note, which they
+ * paste there themselves, or a text or WhatsApp message, which goes from their own phone.
  */
-function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, lost, onSent, onLink, profile, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
+type Hand = { way: "linkedin"; profile: string } | { way: "text"; /** The number on their record. */ phone: string; /** It in full, null while nothing says its country. */ to: string | null; /** The country someone chose for it here, "" for none. */ country: string; /** With that country it is on the do-not-contact list. */ listed: boolean; onCountry: (country: string) => void; /** Whether the viewer may write it on the record. */ mayFill: boolean };
+const HAND = {
+  linkedin: { where: "LinkedIn", under: "What you write now goes under it in the same LinkedIn conversation." },
+  text: { where: "your phone", under: "What you write now goes under it in the same conversation on your phone." },
+} as const;
+function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, actions, ctx, title = "Email", reply: waiting, enquiry: asked, deal, start, about, lost, onSent, onLink, hand, barred, onClose }: React.ComponentProps<typeof ComposeEmailEnabled> & {
   /** Back to linking a mailbox, where one can be linked. */ onLink?: () => void;
-  profile?: string; onClose?: () => void;
+  hand?: Hand; onClose?: () => void;
 }) {
   const { busy, run, session } = useViewerTask();
-  const reply = profile || waiting?.class === "unsubscribe" ? undefined : waiting;
-  const enquiry = profile ? undefined : asked;
-  const [unanswered, readLast] = useLastEmail(contactId, profile ? "linkedin" : "email");
+  const reply = hand || waiting?.class === "unsubscribe" ? undefined : waiting;
+  const enquiry = hand ? undefined : asked;
+  const [unanswered, readLast] = useLastEmail(contactId, hand?.way ?? "email");
   const last = reply || enquiry ? null : unanswered;
   const [typed, setSubject] = useState<string | null>(subjectOf(start));
-  const subject = profile ? "" : typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
+  const subject = hand ? "" : typed ?? (firstSubject(reply, enquiry, last) || start?.subject || "");
   const [typedBody, setBody] = useState<string | null>(start?.body ?? null);
   const again = last && movedOn(last, email) ? last.body : "";
   const body = typedBody ?? again;
   const why = deal?.held ?? blanks(start, subject, body);
-  const [failedAddress, readAddress] = useFailedAddress(contactId, profile ? null : email);
+  const [failedAddress, readAddress] = useFailedAddress(contactId, hand ? null : email);
+  const number = hand?.way === "text" ? hand.to : null;
+  // The page follows the save by itself. Its own reload would take the message being written.
+  const { busy: keeping, save: keepNumber } = useSaveAddress(contactId, () => viewerToast(session).success("Saved"), "phone");
   /** The message as it last left this page, so it may have been sent. */
   const [handed, setHanded] = useState<{ contactId: string; to?: string; subject: string; body: string; cc: string[]; times: ReturnType<typeof useOfferTimes>["offer"] } | null>(null);
   const written = Boolean(body.trim());
   // A send from Canon refuses these; one from their own mail program goes past it.
-  const inCopy = useQuery(api.suppressions.barredCopies, !profile && deal?.cc.length ? { addresses: deal.cc } : "skip");
+  const inCopy = useQuery(api.suppressions.barredCopies, !hand && deal?.cc.length ? { addresses: deal.cc } : "skip");
   const times = useOfferTimes({ contactId, name, body, edit: (change) => setBody((was) => change(was ?? again)), className: btn, disabled: busy });
-  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, ...(profile && { channel: "linkedin" as const }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
+  const drafted = useEmailDraft({ contactId, dealId: deal?.id ?? lost, about, ...(hand && { channel: hand.way }), answers: reply?.receivedAt ?? null, written, className: btn, disabled: busy, onDraft: (made) => { setSubject(made.subject); setBody(times.redrafted(made.body)); } });
   if (drafted.stale) { drafted.clear(); times.clear(); setSubject(null); setBody(""); }
 
   if (ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail")) return null;
   if (failedAddress) return <FailedAddressBox ref={arrive} id={ANSWER_HASH.slice(1)} title={title} contactId={contactId} name={name} failed={failedAddress} onDeal={Boolean(deal)} onFixed={onFound} onWorks={() => { readAddress(); readLast(); }} />;
-  const mailto = email && !profile ? contactHref("emails", email) : null;
-  const held = Boolean(why) || barred || Boolean(!profile && deal?.cc.length && inCopy?.length !== 0);
-  const done = () => { setHanded({ contactId, ...(email && !profile ? { to: email } : {}), subject, body, cc: deal?.cc ?? [], times: times.offer }); if (!profile) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
+  const mailto = email && !hand ? contactHref("emails", email) : null;
+  const held = Boolean(why) || barred || Boolean(!hand && deal?.cc.length && inCopy?.length !== 0);
+  const done = () => { setHanded({ contactId, ...(email && !hand ? { to: email } : {}), subject, body, cc: deal?.cc ?? [], times: times.offer }); if (!hand) void session.run((client) => client.mutation(api.onboarding.emailHandedOff, {}), () => undefined, () => undefined); };
 
   function copy() {
     const heads = [subject.trim() && `Subject: ${subject.trim()}`, deal?.cc.length && `Cc: ${deal.cc.join(", ")}`].filter(Boolean).join("\n");
@@ -357,10 +367,10 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
     });
   }
 
-  function sent(message: NonNullable<typeof handed>) {
-    void run((client) => client.action(api.unanswered.recordSent, profile ? { contactId, channel: "linkedin", body: message.body, ...message.times }
+  function sent(message: NonNullable<typeof handed>, app?: TextApp) {
+    void run((client) => client.action(api.unanswered.recordSent, hand ? { contactId, channel: hand.way, ...(app && { app }), body: message.body, ...message.times }
       : { contactId, ...(message.to ? { to: message.to } : {}), subject: message.subject, body: message.body, ...dealArgs(deal && { ...deal, cc: message.cc }), ...message.times }), () => {
-      void viewerToast(session).success(profile ? `On ${name}’s timeline. Home asks you in ${SILENT_DAYS} days whether they answered.` : `On ${name}’s timeline. Canon can’t see a reply to it, ${start && !deal ? "so choose They answered when they do, and their follow-ups stop" : `so Home asks you in ${SILENT_DAYS} days`}.`);
+      void viewerToast(session).success(hand ? `On ${name}’s timeline. Home asks you in ${SILENT_DAYS} days whether they answered.` : `On ${name}’s timeline. Canon can’t see a reply to it, ${start && !deal ? "so choose They answered when they do, and their follow-ups stop" : `so Home asks you in ${SILENT_DAYS} days`}.`);
       setHanded(null);
       setSubject(null);
       setBody("");
@@ -373,24 +383,31 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
   }
 
   return (
-    <section ref={profile ? arriveOnLinkedin(!email) : arrive} id={(profile ? LINKEDIN_HASH : ANSWER_HASH).slice(1)} className="border border-border bg-card p-4" data-testid={profile ? "write-linkedin" : "compose-email-handoff"}>
+    <section ref={hand ? arriveOn(WRITE_HASH[hand.way], !onClose) : arrive} id={WRITE_HASH[hand?.way ?? "email"].slice(1)} className="scroll-mt-20 border border-border bg-card p-4" data-testid={hand ? `write-${hand.way}` : "compose-email-handoff"}>
       <h2 className="mb-2 text-xs font-medium text-muted-foreground">{title}</h2>
       <div className="space-y-2">
         <p className="text-sm text-muted-foreground">
-          {profile ? <>Write to {name} here, then paste it on LinkedIn and send it yourself. Canon sends nothing there.</>
+          {hand?.way === "linkedin" ? <>Write to {name} here, then paste it on LinkedIn and send it yourself. Canon sends nothing there.</>
+            : hand ? <>Write to {name} on <span className="whitespace-nowrap tabular-nums">{number ?? hand.phone}</span> here, then send it from your own phone, as a text or on WhatsApp. Canon sends nothing. No messages app on this device? Copy it.</>
             : mailto ? <>Write to {email} here, then send it from your own mail program.</>
             : <>{name} has no email address yet. {mayFillEmail ? "Type it in Details if you know it." : "Ask someone who can edit this person to add one."} You can still write the message and copy it.</>}
         </p>
+        {hand?.way === "text" && (!hand.to || hand.country) && <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="text-country">
+          <span className="basis-full">Which country is {hand.phone} in? It isn’t written with one, and the wrong one would open someone else’s chat.</span>
+          <SelectField aria-label={`Country of ${hand.phone}`} placeholder="Choose the country" value={hand.country} onValueChange={hand.onCountry} options={TEXT_COUNTRIES.map((c) => ({ value: c.code, label: `${c.name} (+${c.dial})` }))} />
+          {number && hand.mayFill && <button type="button" className={btn} disabled={keeping} onClick={() => keepNumber(number)}>Save {number} on their record</button>}
+          <span className="basis-full text-xs text-muted-foreground">{hand.listed ? `That number is on your workspace’s do-not-contact list, so don’t text ${name} there.` : hand.country && !number && !barred ? "That doesn’t read as a mobile number there. Check it in Details." : !number && "Not in the list? Write the number with + and its country code in Details. You can copy the message either way."}</span>
+        </div>}
         {drafted.connect}
         {deal && <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 text-sm">{deal.copy}</div>}
         {!deal && <CustomerNote accountId={accountId} />}
         {!reply && enquiry && <div className="py-1 text-sm"><Words said={enquiry} /></div>}
-        {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{profile ? "What you write now goes under it in the same LinkedIn conversation." : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
+        {last && <EarlierEmail last={last} email={email} onCameBack={() => { readAddress(); readLast(); }}>{hand ? HAND[hand.way].under : last.failed && email ? `This one goes to ${email}.` : "To keep one thread, answer your own email in your mail program and paste this message there."}</EarlierEmail>}
         <LastNote contactId={contactId} dealId={deal?.id ?? lost} about={about} />
-        {!profile && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
-        <textarea className={`${input} min-h-40`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
+        {!hand && <input className={input} placeholder="Subject" value={subject} maxLength={SUBJECT_MAX} readOnly={drafted.drafting} onChange={(e) => setSubject(e.target.value)} aria-label="Subject" />}
+        <textarea className={`${input} ${hand?.way === "text" ? "min-h-24" : "min-h-40"}`} placeholder="Message" value={body} maxLength={BODY_MAX} readOnly={drafted.drafting} onChange={(e) => setBody(e.target.value)} aria-label="Message" />
         {times.panel}
-        {profile && <p className="text-xs text-muted-foreground" data-testid="linkedin-length">
+        {hand?.way === "linkedin" && <p className="text-xs text-muted-foreground" data-testid="linkedin-length">
           {body.trim().length} characters. A note with an invitation holds {noteLimit("premium")}, or {noteLimit("free")} on a free LinkedIn account. A message to someone you are connected with can be longer.
         </p>}
         {deal?.files(true)}
@@ -405,9 +422,14 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
           <button type="button" className={btn} disabled={!written || busy || held} onClick={copy}>
             <Copy className="h-3.5 w-3.5" /> Copy
           </button>
-          {profile && !barred && <a className={btn} href={profile} target="_blank" rel="noopener noreferrer" onClick={() => { if (written) done(); }}>
+          {hand?.way === "linkedin" && !barred && <a className={btn} href={hand.profile} target="_blank" rel="noopener noreferrer" onClick={() => { if (written) done(); }}>
             <ExternalLink className="h-3.5 w-3.5" /> Open their profile
           </a>}
+          {number && written && !drafted.drafting && !held && TEXT_APPS.map((app) => (
+            <a key={app} className={btn} href={textHref(app, number, body.trim())} {...(app === "whatsapp" && { target: "_blank", rel: "noopener noreferrer" })} onClick={done} data-testid={`text-open-${app}`}>
+              <MessageSquare className="h-3.5 w-3.5" /> {app === "whatsapp" ? "Open in WhatsApp" : "Open in your messages app"}
+            </a>
+          ))}
           {mailto && written && !drafted.drafting && !held && (
             <a className={btn} href={`${mailto}?${deal?.cc.length ? `cc=${deal.cc.map(encodeURIComponent).join(",")}&` : ""}subject=${encodeURIComponent(subject.trim())}&body=${encodeURIComponent(body.trim().replace(/\n/g, "\r\n"))}`} onClick={done}>
               <Mail className="h-3.5 w-3.5" /> Open in your mail program
@@ -416,17 +438,44 @@ function HandOff({ contactId, name, accountId, email, mayFillEmail, onFound, act
         </div>
         {/* Written to someone else since: the question comes back with them. */}
         {handed?.contactId === contactId && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-sm">
-          <p>Did you send it? Canon can’t see {profile ? "LinkedIn" : "your mail program"}.{(handed.subject !== subject || handed.body !== body) && " It keeps the message as you last copied or opened it."}</p>
-          <button type="button" className={btn} disabled={busy || held} onClick={() => sent(handed)} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>
+          <p>Did you send it? Canon can’t see {hand ? HAND[hand.way].where : "your mail program"}.{(handed.subject !== subject || handed.body !== body) && " It keeps the message as you last copied or opened it."}</p>
+          {hand?.way === "text" ? <WhichApp words={{ sms: "I sent it as a text", whatsapp: "I sent it on WhatsApp" }} disabled={busy || held} onPick={(app) => sent(handed, app)} />
+            : <button type="button" className={btn} disabled={busy || held} onClick={() => sent(handed)} data-testid="compose-email-own-sent"><Check className="h-3.5 w-3.5" /> I sent it</button>}
         </div>}
+        {hand?.way === "text" && <TheyTexted contactId={contactId} name={name} onSaved={readLast} />}
       </div>
     </section>
   );
 }
 
-/** As `arrive`, for the LinkedIn box: Answer lands there too when it is the only one. */
-const arriveOnLinkedin = (alone: boolean) => (box: HTMLElement | null) => {
-  if (box && (window.location.hash === LINKEDIN_HASH || (alone && arrived()))) box.scrollIntoView({ block: "center" });
+function WhichApp({ words, disabled, onPick }: { words: Record<TextApp, string>; disabled: boolean; onPick: (app: TextApp) => void }) {
+  return <div className="flex flex-wrap gap-2">{TEXT_APPS.map((app) => <button key={app} type="button" className={btn} disabled={disabled} onClick={() => onPick(app)} data-testid={`text-by-${app}`}><Check className="h-3.5 w-3.5" /> {words[app]}</button>)}</div>;
+}
+
+/** They wrote from their phone, first or in answer: the caller writes down what they said (convex/unanswered.ts recordReceived). */
+function TheyTexted({ contactId, name, onSaved }: { contactId: string; name: string; onSaved: () => void }) {
+  const { busy, run, session } = useViewerTask();
+  const [said, setSaid] = useState<string | null>(null);
+  if (said === null) return <div className="border-t border-border pt-2"><button type="button" className="text-xs text-muted-foreground underline underline-offset-2" onClick={() => setSaid("")}>They wrote to you? Write down what they said</button></div>;
+  const save = (app: TextApp) => void run((client) => client.action(api.unanswered.recordReceived, { contactId, app, body: said }), () => {
+    void viewerToast(session).success(`On ${name}’s timeline, as told by you.`);
+    setSaid(null);
+    onSaved();
+  }, (cause) => { void viewerToast(session).error(getErrorMessage(cause)); });
+  return (
+    <div className="space-y-2 border-t border-border pt-2" data-testid="they-texted">
+      <textarea className={`${input} min-h-20`} aria-label={`What ${name} wrote`} placeholder={`What ${name} wrote`} value={said} maxLength={BODY_MAX} onChange={(e) => setSaid(e.target.value)} />
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className={btn} disabled={busy} onClick={() => setSaid(null)}>Cancel</button>
+        <WhichApp words={{ sms: `They wrote a ${TEXT_APP_LABEL.sms.toLowerCase()}`, whatsapp: `They wrote on ${TEXT_APP_LABEL.whatsapp}` }} disabled={busy || !said.trim()} onPick={save} />
+      </div>
+    </div>
+  );
+}
+
+/** As `arrive`, for the box of another way: Answer lands there too when it is the first one. */
+const arriveOn = (hash: string, alone: boolean) => (box: HTMLElement | null) => {
+  if (box && (window.location.hash === hash || (alone && arrived()))) box.scrollIntoView({ block: "center" });
 };
 
 /**
@@ -455,25 +504,70 @@ function WriteOnLinkedin(props: React.ComponentProps<typeof ComposeEmailEnabled>
     {may === "failed" && <div role="alert" className="flex flex-wrap items-center gap-2 border border-border p-4 text-sm">
       Couldn’t check whether {name} may be written to. <button type="button" className={btn} onClick={check}>Try again</button>
     </div>}
-    <HandOff {...props} start={undefined} title="LinkedIn" barred={may !== "open"} onClose={email ? () => setOpen(false) : undefined} />
+    <HandOff {...props} start={undefined} title="LinkedIn" hand={{ way: "linkedin", profile }} barred={may !== "open"} onClose={email ? () => setOpen(false) : undefined} />
   </>;
 }
 
-/** The profile the page's message section offers to write to, null where it doesn't. */
+/** Whether the text box has something to offer. */
+const texts = (way: TextWay | "failed" | null) => way !== null && way !== "failed" && (way.may === "open" || way.may === "person") && (!way.problem || way.problem === "country");
+const NOT_TO_TEXT = {
+  line: "That number takes calls only, or rings at a desk, so there is nothing to text. Add their mobile number in Details.",
+  company: "The number on their record is their company’s own, so a text there would not reach them. Add their mobile number in Details.",
+} as const;
+
+/**
+ * Write a text or a WhatsApp message to the person, which goes from the member's own phone. As on LinkedIn, `first`: they
+ * can't be written to another way, so the box is open. A number that is nobody's to text is mentioned only to someone who came here to do it.
+ */
+function WriteText({ way: now, check, first, phone, mayFillPhone, country, onCountry, ...props }: React.ComponentProps<typeof ComposeEmailEnabled> & { way: TextWay | "failed" | null; check: () => void; first: boolean; phone: string; mayFillPhone: boolean; country: string; onCountry: (country: string) => void }) {
+  const { name, asked = 0 } = props;
+  // Asked again after an edit: the message being written stays, and waits for the answer.
+  const [known, setKnown] = useState(now);
+  if (now !== null && now !== known) setKnown(now);
+  const way = now ?? known;
+  const [opened, setOpen] = useState<boolean | null>(null);
+  const [seen, setSeen] = useState(asked);
+  if (asked !== seen) { setSeen(asked); setOpen(true); }
+  const hydrated = useHydrated();
+  if (!hydrated || way === null) return null;
+  const sentHere = opened ?? window.location.hash === TEXT_HASH;
+  const say = (words: ReactNode) => sentHere ? <section ref={arriveOn(TEXT_HASH, false)} id={TEXT_HASH.slice(1)} className="border border-border bg-card p-4 text-sm" data-testid="write-text-not">
+    <h2 className="mb-2 text-xs font-medium text-muted-foreground">Text or WhatsApp</h2>
+    {words}
+  </section> : null;
+  if (way === "failed") return say(<div role="alert" className="flex flex-wrap items-center gap-2">Couldn’t check whether {name} may be texted. <button type="button" className={btn} onClick={check}>Try again</button></div>);
+  // Barred for the country chosen here, which may be the wrong one: the box stays, with the message and the choice.
+  const listed = way.may === "barred" && country !== "";
+  if (way.may === "barred" && !listed) return say(<p>{name} is on your workspace’s do-not-contact list, so don’t text them.</p>);
+  if (!listed && !texts(way)) return way.problem === "line" || way.problem === "company" ? say(<p>{NOT_TO_TEXT[way.problem]}</p>) : null;
+  if (!first && !sentHere) return (
+    <section className="border border-border bg-card p-4">
+      <button type="button" className={btn} onClick={() => setOpen(true)} data-testid="write-text-open"><MessageSquare className="h-3.5 w-3.5" /> Text or WhatsApp</button>
+    </section>
+  );
+  return <HandOff {...props} start={undefined} title="Text or WhatsApp" hand={{ way: "text", phone, to: way.to, country, onCountry, listed, mayFill: mayFillPhone }} barred={now === null || listed} onClose={first ? undefined : () => setOpen(false)} />;
+}
+
+/** Whether the page's message section offers to write to them. */
+const writable = (actions: readonly PageAction[], ctx: Context) => !ctx.deleted && actions.some((a) => a.runs === "kernel.sendEmail");
+/** The profile it offers to write to, null where it doesn't. */
 function writableProfile(linkedinUrl: string | null | undefined, actions: readonly PageAction[], ctx: Context): string | null {
-  const slug = ctx.deleted || !actions.some((a) => a.runs === "kernel.sendEmail") ? null : publicIdentifierOf(linkedinUrl);
+  const slug = writable(actions, ctx) ? publicIdentifierOf(linkedinUrl) : null;
   return slug && `https://www.linkedin.com/in/${encodeURIComponent(slug)}`;
 }
 
-/** At the top of the page of someone with only a profile: the box itself is under the details, far down on a phone. */
-export function LinkedinLead({ contactId, name, linkedinUrl, version, actions, ctx }: { contactId: string; name: string; linkedinUrl: string | null; version: number; actions: readonly PageAction[]; ctx: Context }) {
+/** At the top of the page of someone with only a profile or a number: the box itself is under the details, far down on a phone. */
+export function WriteLead({ contactId, name, linkedinUrl, phone, version, actions, ctx }: { contactId: string; name: string; linkedinUrl: string | null; phone: string | null; version: number; actions: readonly PageAction[]; ctx: Context }) {
   const profile = writableProfile(linkedinUrl, actions, ctx);
   const [may] = useMayWrite(contactId, profile, version);
-  if (!profile || may === null || may === "barred") return null;
+  const [text] = useTextWay(contactId, writable(actions, ctx) ? phone : null, version);
+  const onLinkedin = profile !== null && may !== null && may !== "barred", byText = texts(text);
+  if (!onLinkedin && !byText) return null;
   return (
     <div className="mb-6 flex flex-wrap items-center gap-3 border border-border bg-card p-4 text-sm">
-      <p className="min-w-0 flex-1 basis-64">No email address for {name} yet, but you can write to them on LinkedIn.</p>
-      <a className="view-action view-action-primary" href={LINKEDIN_HASH}>Write on LinkedIn</a>
+      <p className="min-w-0 flex-1 basis-64">No email address for {name} yet, but you can {[onLinkedin && "write to them on LinkedIn", byText && "text them from your own phone"].filter(Boolean).join(" or ")}.</p>
+      {onLinkedin && <a className="view-action view-action-primary" href={LINKEDIN_HASH}>Write on LinkedIn</a>}
+      {byText && <a className={`view-action ${onLinkedin ? "" : "view-action-primary"}`} href={TEXT_HASH}>Text or WhatsApp</a>}
     </div>
   );
 }
@@ -500,15 +594,22 @@ function EmailBox(props: React.ComponentProps<typeof ComposeEmailEnabled> & { ve
   </>;
 }
 
-/** Everything a person can be written to with from their page: by email, and on LinkedIn by hand when their profile is on record. */
-export function ComposeEmail({ linkedinUrl, version = 0, noEmail, ...given }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
+/** Everything a person can be written to with from their page: by email, and by hand on LinkedIn or from the member's phone, when their profile or number is on record. */
+export function ComposeEmail({ linkedinUrl, phone = null, mayFillPhone = false, version = 0, noEmail, ...given }: React.ComponentProps<typeof ComposeEmailEnabled> & { linkedinUrl?: string | null; phone?: string | null; mayFillPhone?: boolean; version?: number; /** Their role hides addresses, so nothing is said about one. */ noEmail?: boolean }) {
   const { contactId, deal, onSent } = given;
-  const [asked, on, wrote] = useAskedToWrite((to) => !deal && to.contactId === contactId, { contactId });
+  const [asked, on, wrote] = useAskedToWrite((to) => !deal && !to.text && to.contactId === contactId, { contactId });
+  const [askedText, onText, texted] = useAskedToWrite((to) => !deal && Boolean(to.text) && to.contactId === contactId, { contactId, box: () => document.getElementById(TEXT_HASH.slice(1)) });
   const props = { ...given, asked, about: deal ? given.about : on.about, lost: on.lost, onSent: () => { wrote(); onSent?.(); } };
   const profile = writableProfile(linkedinUrl, props.actions, props.ctx);
   const linkedin = profile && <WriteOnLinkedin {...props} onSent={wrote} profile={profile} version={version} />;
-  if (noEmail) return linkedin;
-  const email = <EmailBox {...props} version={version} />;
-  if (!linkedin) return email;
-  return <div className="space-y-3">{props.email ? <>{email}{linkedin}</> : <>{linkedin}<NoAddress {...props} written /></>}</div>;
+  // Said of this number only: another one written in Details may be anywhere.
+  const [chosen, setChosen] = useState({ phone, country: "" });
+  const country = chosen.phone === phone ? chosen.country : "";
+  const [way, check] = useTextWay(contactId, writable(props.actions, props.ctx) ? phone : null, version, country);
+  // Until it is known, nothing says that they can't be written to.
+  const maybe = phone !== null && way === null && writable(props.actions, props.ctx);
+  const text = phone !== null && <WriteText {...props} asked={askedText} about={deal ? given.about : onText.about} lost={onText.lost} onSent={texted} way={way} check={check} first={!props.email && !linkedin} phone={phone} mayFillPhone={mayFillPhone} country={country} onCountry={(country) => setChosen({ phone, country })} />;
+  if (noEmail) return <div className="space-y-3">{linkedin}{text}</div>;
+  if (props.email) return <div className="space-y-3"><EmailBox {...props} version={version} />{linkedin}{text}</div>;
+  return <div className="space-y-3">{linkedin}{text}{linkedin || maybe || country || texts(way) ? <NoAddress {...props} written /> : <EmailBox {...props} version={version} />}</div>;
 }

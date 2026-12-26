@@ -6,7 +6,7 @@ import { useAction, useQuery } from "convex/react";
 import { Crosshair } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { PlayRow } from "../../../../convex/dealPlays";
-import { CHANNEL_LABEL, HEALTH_LABEL, type Health } from "../../../../convex/lib/plays/model";
+import { HEALTH_LABEL, touchLabel, type Health } from "../../../../convex/lib/plays/model";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { SelectField } from "@/components/ui/select";
 import { formatRelativeTime } from "@/lib/background-activity";
@@ -161,7 +161,7 @@ export default function PlaysPage() {
                       <td className="px-3 py-2 text-xs"><div className="w-40 truncate" title={state?.topObjection ?? undefined}>{state?.topObjection ?? "—"}</div></td>
                       <td className="px-3 py-2 text-xs"><div className="w-40 truncate" title={state?.topRisk ?? undefined}>{state?.topRisk ?? "—"}</div></td>
                       <td className="px-3 py-2 text-xs"><div className="w-64 truncate" title={state?.mainIssue}>{state?.mainIssue || "—"}</div></td>
-                      <td className="whitespace-nowrap px-3 py-2 text-xs tabular-nums">{r.lastTouch ? <><div>{new Date(r.lastTouch.at).toLocaleDateString()}</div><div className="text-muted-foreground">{CHANNEL_LABEL[r.lastTouch.channel]}</div></> : "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-xs tabular-nums">{r.lastTouch ? <><div>{new Date(r.lastTouch.at).toLocaleDateString()}</div><div className="text-muted-foreground">{touchLabel(r.lastTouch.channel)}</div></> : "—"}</td>
                       <td className="px-3 py-2">
                         {r.health ? (
                           <span className={cn("whitespace-nowrap border px-1.5 py-0.5 text-xs font-medium", TONE[r.health])} title={r.checkedAt ? `Checked ${formatRelativeTime(r.checkedAt)}` : undefined}>{HEALTH_LABEL[r.health]}</span>

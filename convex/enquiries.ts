@@ -54,7 +54,7 @@ export type EnquiryRead = Said & {
   /** Canon found more than one record it could be from. */
   review: Review | null;
 };
-export type Enquiry = Pick<HomeReply, "person" | "phone" | "personMayCall" | "deals" | "meetingAt"> & {
+export type Enquiry = Pick<HomeReply, "person" | "phone" | "mayText" | "personMayCall" | "deals" | "meetingAt"> & {
   /** Every enquiry of theirs that waits, for `close`. Not one held for review: whoever says who sent it settles that. */
   ids: Id<"enquiries">[];
   /** Every enquiry listed. */
@@ -201,6 +201,7 @@ export const forHome = action({
         person: p ? p.person : { name: r.given.name ?? r.given.email ?? "Someone", title: r.given.title },
         email, company: p ? p.company : r.given.company ? { id: null, name: r.given.company } : null,
         phone: p ? p.phone : rules[i] === "open" ? r.given.phone : null,
+        ...(p?.mayText && { mayText: true as const }),
         ...(p?.personMayCall || (!p && r.given.phone && rules[i] === "person") ? { personMayCall: true as const } : {}),
         deals: p?.deals ?? [], meetingAt: r.contactId ? meetings.next.get(r.contactId) ?? null : null,
         domain: domainOfEmail(email), mayAdd,

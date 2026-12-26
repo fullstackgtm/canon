@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accessOf } from "../convex/lib/access.ts";
+import { accessOf, type Access } from "../convex/lib/access.ts";
 import { answeredFor } from "../convex/lib/email/colleagues.ts";
 import { createFakeRecordClient, createMemoryRecordStore } from "../convex/lib/recordClient.ts";
 import type { ContactRow } from "../convex/lib/recordContract.ts";
@@ -140,7 +140,7 @@ test("putting someone off or being done holds, is the member's alone, and lasts 
 test("a LinkedIn message the member sent themselves waits like an email, and is one message when their linked account reads it too", async () => {
   const w = await workspace();
   const linkedin = async (contactId: string, daysAgo = 4) => {
-    await M["unanswered.ts"].saveSentOnLinkedin.handler(w.ctx(), { contactId, body: "Hi, is routing still by hand?" });
+    await M["unanswered.ts"].saveSentByHand.handler(w.ctx(), { contactId, body: "Hi, is routing still by hand?" });
     // Sent then, not when this test runs.
     const at = Date.now() - daysAgo * DAY, line = w.db.rows("observations").at(-1)!, row = w.db.rows("unansweredEmails").find((r) => r.contactId === contactId)!;
     await w.db.patch(line._id, { observedAt: at, body: { ...(line.body as object), key: `linkedin:own:${contactId}` } });
@@ -181,16 +181,41 @@ test("a LinkedIn message the member sent themselves waits like an email, and is 
   assert.equal(w.db.rows("unansweredEmails").find((r) => r.contactId === "silent")!.state, "waiting");
   await w.send("email");
   const email = (await w.listed()).find((r) => r.contactId === "email")! as unknown as { id: string; sentAt: number };
-  await assert.rejects(M["unanswered.ts"].saveAnswered.handler(w.ctx(), { id: email.id, sentAt: email.sentAt }), /LinkedIn/);
+  await assert.rejects(M["unanswered.ts"].saveAnswered.handler(w.ctx(), { id: email.id, sentAt: email.sentAt }), /was an email/);
   // Pressed twice: one message.
   const own = () => w.db.rows("observations").filter((o) => (o.subject as { contactId: string }).contactId === "pressed").length;
-  for (const body of ["Hi", "Hi", "Hello again"]) await M["unanswered.ts"].saveSentOnLinkedin.handler(w.ctx(), { contactId: "pressed", body });
+  for (const body of ["Hi", "Hi", "Hello again"]) await M["unanswered.ts"].saveSentByHand.handler(w.ctx(), { contactId: "pressed", body });
   assert.equal(own(), 2);
   // The deal play's step this message did is behind them; one still to come keeps Home quiet.
   const step = (contactId: string, createdAt: number) => w.db.insert("dealPlaySteps", { orgId: w.orgId, contactId, channel: "linkedin", state: "planned", createdAt });
   await step("copied", Date.now() - 9 * DAY);
   await step("bounced", Date.now());
   assert.deepEqual((await w.who()).filter((c) => c !== "email"), ["copied"]);
+});
+
+test("a text the member sent from their own phone waits for an answer, which goes on the timeline in the buyer's words", async () => {
+  const w = await workspace();
+  const lines = (contactId: string) => w.db.rows("observations").filter((o) => (o.subject as { contactId: string }).contactId === contactId).map((o) => (o.body as { event: { kind: string; app: string; body: string } }).event).map((e) => [e.kind, e.app, e.body]);
+  const text = async (contactId: string, app = "sms") => {
+    await M["unanswered.ts"].saveSentByHand.handler(w.ctx(), { contactId, body: "Hi, is routing still by hand?", app });
+    const row = w.db.rows("unansweredEmails").find((r) => r.contactId === contactId)!, line = w.db.rows("observations").at(-1)!;
+    // Sent then, not when this test runs.
+    const at = Date.now() - 4 * DAY, key = `text:own:${contactId}`;
+    await w.db.patch(line._id, { observedAt: at, body: { ...(line.body as object), key } });
+    await w.db.patch(row._id, { key, at, showAt: at + 3 * DAY });
+  };
+  for (const c of ["silent", "said", "first"]) await text(c, c === "said" ? "whatsapp" : "sms");
+  await w.receive("silent", "m1", { reply: "bounce", hardBounce: true });
+  const rows = await w.listed() as unknown as Array<{ id: string; contactId: string; sentAt: number; channel: string; app: string; failed: boolean }>;
+  assert.deepEqual(rows.map((r) => [r.contactId, r.channel, r.app, r.failed]).sort(), [["first", "text", "sms", false], ["said", "text", "whatsapp", false], ["silent", "text", "sms", false]]);
+  // Told twice: one answer, in the app the question went out in.
+  const said = rows.find((r) => r.contactId === "said")!;
+  for (let i = 0; i < 2; i++) await M["unanswered.ts"].saveAnswered.handler(w.ctx(), { id: said.id, sentAt: said.sentAt, body: "Yes, call me Tuesday" });
+  assert.deepEqual(lines("said").slice(1), [["received", "whatsapp", "Yes, call me Tuesday"]]);
+  // Written down as it came, from their page: nothing is left to ask.
+  for (let i = 0; i < 2; i++) await M["unanswered.ts"].saveReceived.handler(w.ctx(), { contactId: "first", app: "sms", body: "Who is this?" });
+  assert.deepEqual(lines("first").slice(1), [["received", "sms", "Who is this?"]]);
+  assert.deepEqual(await w.who(), ["silent"]);
 });
 
 test("follow-ups that ended unanswered bring back someone who answered an older email, not someone whose answer is read late", async () => {
@@ -280,12 +305,12 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   await db.insert("suppressions", { orgId: "org", kind: "email", value: "barred@buyer.example", source: "dnc", state: "active", updatedAt: 1 });
   const mayContact = async (contactId: string) => plain(await H["suppressions.ts"].mayContact.handler({ runQuery }, { contactId }));
   // Their role hides phone numbers.
-  const phone = { to: null, may: "none" };
+  const phone = { to: null, may: "none" }, text = phone;
   const linkedin = async (contactId: string) => { const { to, may } = (await mayContact(contactId)).linkedin; return [to !== null, may]; };
   const without = ({ linkedin: _, ...ways }: Record<string, unknown>) => ways;
   // LinkedIn is no way round a list they are on under an address or number.
   assert.deepEqual([await linkedin("free"), await linkedin("barred")], [[true, "open"], [false, "barred"]]);
-  assert.deepEqual([without(await mayContact("free")), without(await mayContact("barred"))], [{ email: { to: "free@buyer.example", may: "open" }, phone }, { email: { to: null, may: "barred", why: ["dnc"] }, phone }]);
+  assert.deepEqual([without(await mayContact("free")), without(await mayContact("barred"))], [{ email: { to: "free@buyer.example", may: "open" }, phone, text }, { email: { to: null, may: "barred", why: ["dnc"] }, phone, text }]);
   await db.insert("suppressions", { orgId: "org", kind: "email", value: "free@buyer.example", source: "unsubscribe", state: "active", updatedAt: 1 });
   assert.deepEqual((await mayContact("free")).email, { to: "free@buyer.example", may: "person", why: ["unsubscribe"] });
   assert.deepEqual(await linkedin("free"), [true, "person"]);
@@ -294,6 +319,42 @@ test("a do-not-contact number leaves a person out even when the member's role hi
   assert.deepEqual(await linkedin("free"), [false, "barred"]);
   due = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   assert.deepEqual(plain(await H["unanswered.ts"].forHome.handler({ runQuery }, {})).rows, []);
+});
+
+test("who may be texted: a stop on calls stops texts, and a number opens no chat until its country is known", async () => {
+  const store = createMemoryRecordStore();
+  const contact = (id: string, phone: string, extra: object = {}) => ({ id, fullName: id, phone, ownerId: "u", status: "new", updatedAt: 1, ...extra }) as ContactRow;
+  await store.putAccounts("org", [{ id: "berlin", name: "Berlin", country: "Germany", phone: "+49 30 901820", updatedAt: 1 }] as never);
+  await store.putContacts("org", [contact("open", "+44 7700 900123"), contact("stopped", "+44 7700 900124"), contact("home", "0151 23456789", { accountId: "berlin" }), contact("nowhere", "07700 900125"), contact("office", "030 901820", { accountId: "berlin" }), contact("desk", "+44 7700 900126 ext 4"), contact("trunk", "+44 (0)7700 900124"), contact("listed", "07700 900127")]);
+  const all = createFakeRecordClient({ store });
+  let rules: object[] = [];
+  const H = loadConvex(["suppressions.ts"], {
+    "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
+    "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: "org", userId: "u", access: accessOf({ userId: "u", role: "rep", rules } as never) }), clientFor: () => all, callerClient: (_: unknown, caller: { access: Access }) => scopedRecordClient(all, [caller.access], async () => null) }),
+  });
+  const db = memoryDb({ dialerDoNotCall: [{ _id: "dialerDoNotCall:1", orgId: "org", number: "+447700900124", addedAt: 1 }, { _id: "dialerDoNotCall:2", orgId: "org", number: "+447700900127", addedAt: 1 }] });
+  const runQuery = async (ref: unknown, args: unknown) => (String(ref).endsWith("checkIdentifiers") ? H["suppressions.ts"].checkIdentifiers.handler({ db }, args) : null);
+  const text = async (contactId: string, country?: string) => { const { to, may, problem } = plain(await H["suppressions.ts"].mayContact.handler({ runQuery }, { contactId, country })).text; return [to, may, problem ?? null]; };
+  assert.deepEqual(await text("open"), ["+447700900123", "open", null]);
+  assert.deepEqual(await text("stopped"), [null, "barred", null]);
+  assert.deepEqual(await text("home"), ["+4915123456789", "open", null]);
+  assert.deepEqual(await text("nowhere"), [null, "open", "country"]);
+  assert.deepEqual(await text("office"), [null, "open", "company"]);
+  assert.deepEqual(await text("desk"), [null, "open", "line"]);
+  // A role that can't see the company's number isn't told that this is it.
+  rules = [{ object: "account", fields: [{ apiName: "phone", level: "hidden" }] }];
+  assert.deepEqual(await text("office"), [null, "open", "line"]);
+  // Nor is one that can't see the company, or whose it is.
+  for (const hidden of [{ object: "account", visibility: "own", unowned: false }, { object: "contact", fields: [{ apiName: "accountId", level: "hidden" }] }]) {
+    rules = [hidden];
+    assert.deepEqual(await text("office"), [null, "open", "line"]);
+    assert.deepEqual(await text("home"), [null, "open", "country"]);
+  }
+  rules = [];
+  // However it is written, and whoever says which country it is in, the list holds the number in full.
+  assert.deepEqual(await text("trunk"), [null, "barred", null]);
+  assert.deepEqual(await text("nowhere", "GB"), ["+447700900125", "open", null]);
+  assert.deepEqual(await text("listed", "GB"), [null, "barred", null]);
 });
 
 /** A workspace where two records of one person, a colleague who shares their number, and nobody on any list. */

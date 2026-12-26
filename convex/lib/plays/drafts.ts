@@ -8,7 +8,7 @@
 import type { Infer } from "convex/values";
 import type { draftReviewValidator } from "./validators.ts";
 import type { DealTerm } from "../../../recipes/terms.ts";
-import type { Channel } from "./model.ts";
+import type { Channel, TouchChannel } from "./model.ts";
 
 /** LinkedIn invite notes are capped at 300 characters; messages stay short. */
 export const LINKEDIN_MAX = 300;
@@ -80,7 +80,7 @@ export function emailParagraphs(body: string): string {
 }
 
 /** The model's draft trimmed to the channel's limits. Null when there is no body. */
-export function cleanDraft(channel: Channel, raw: unknown): { subject?: string; body: string } | null {
+export function cleanDraft(channel: TouchChannel, raw: unknown): { subject?: string; body: string } | null {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const text = typeof r.body === "string" ? r.body.replace(/\r\n?/g, "\n").trim() : "";
   const body = channel === "email" ? emailParagraphs(text) : text;

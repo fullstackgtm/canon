@@ -1,6 +1,6 @@
 /**
  * The buyers who never answered (docs/gmail-sending.md, "No reply"): a member's latest email to each person, sent by
- * hand from Canon or their linked mailbox, recorded as sent from their own mail program or on LinkedIn, or logged by their CRM. One `unansweredEmails` row per member and person
+ * hand from Canon or their linked mailbox, recorded as sent from their own mail program, phone or on LinkedIn, or logged by their CRM. One `unansweredEmails` row per member and person
  * says which message, when Home may bring it up, and whether the member is done with them. Someone whose planned
  * follow-ups ended unanswered waits here too (`handBack`), also when Canon saw none of the emails.
  *
@@ -9,6 +9,8 @@
  */
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { WriteBy } from "./contactRules";
+import type { TextApp } from "./textNumbers";
 import { contactNames, currentContact } from "../dealCommittee";
 import { roleIn } from "../permissions";
 import { emailReceivedKey } from "./conversations/intake";
@@ -79,9 +81,11 @@ export async function heardBack(ctx: MutationCtx, orgId: Id<"organizations">, re
     if (row?.state === "waiting") await ctx.db.patch(row._id, { state: "done" });
   }
 }
-/** The key of a LinkedIn message the member says they sent themselves (unanswered.ts saveSent). */
-export const ownLinkedinKey = (at: number) => `linkedin:own:${at}`;
-const onLinkedin = (row: Pick<Doc<"unansweredEmails">, "key">) => row.key.startsWith("linkedin:");
+/** The ways the member writes with their own hands, where Canon sees nothing come back. */
+export type ByHand = Exclude<WriteBy, "email">;
+/** The key of a LinkedIn message or a text the member says they sent themselves (unanswered.ts recordSent). */
+export const ownKey = (channel: ByHand, at: number) => `${channel}:own:${at}`;
+const byHand = (row: Pick<Doc<"unansweredEmails">, "key">) => /^(?:linkedin|text):/.test(row.key);
 
 /** Whether a notice about `address` is late: the member has written to this person at another one since. */
 export async function wroteElsewhere(ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, contactId: string, address: string | undefined): Promise<boolean> {
@@ -95,24 +99,25 @@ export async function notDelivered(ctx: MutationCtx, orgId: Id<"organizations">,
   if (await wroteElsewhere(ctx, orgId, userId, contactId, address)) return;
   const row = await rowOf(ctx, orgId, userId, contactId);
   const now = Date.now();
-  if (row?.state === "waiting" && row.showAt > now && !onLinkedin(row)) await ctx.db.patch(row._id, { showAt: now });
+  if (row?.state === "waiting" && row.showAt > now && !byHand(row)) await ctx.db.patch(row._id, { showAt: now });
 }
 
 /** The member's waiting emails, latest first: up to `until`, or also those not due yet. */
 export const waitingRows = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, now: number, until = Infinity) => ctx.db.query("unansweredEmails")
   .withIndex("by_orgId_and_userId_and_state_and_showAt", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("state", "waiting").gt("showAt", now - LISTED_DAYS * DAY).lte("showAt", until)).order("desc");
 
-export type SentEmail = { row: Doc<"unansweredEmails">; channel: "email" | "linkedin"; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
+export type SentEmail = { row: Doc<"unansweredEmails">; channel: WriteBy; /** The app a text went out of. */ app?: TextApp; contactId: string; to: string; subject: string; body: string; own: boolean; silence: Silence; /** Mail Canon has not read that could hold an answer. */ unread: Unread | null };
 
-/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself, a LinkedIn message has no `subject` or `to`, and follow-ups Canon saw no email of have none of them. */
+/** One row's email with what came of it, under the person it is about now; null when its text was erased. `body` is "" for one sent from the mailbox itself, a LinkedIn message or a text has no `subject` or `to`, and follow-ups Canon saw no email of have none of them. */
 export async function sentEmail(ctx: QueryCtx, row: Doc<"unansweredEmails">, unread?: Awaited<ReturnType<typeof unreadMail>>): Promise<SentEmail | null> {
   if (namesNoEmail(row.key)) return { row, channel: "email", to: "", subject: "", body: "", own: false, ...await silenceOf(ctx, { ...row, subject: "" }, unread) };
   const line = await ctx.db.query("observations")
     .withIndex("by_orgId_subjectContactId_bodyKey", (q) => q.eq("orgId", row.orgId).eq("subject.contactId", row.contactId).eq("body.key", row.key)).first();
-  if (line?.body.type === "linkedin" && line.body.event.kind === "sent") {
+  if ((line?.body.type === "linkedin" || line?.body.type === "text") && line.body.event.kind === "sent") {
+    const { type: channel, event } = line.body;
     const { contactId, silence } = await silenceOf(ctx, { ...row, subject: "" }, unread);
-    // An email of theirs that bounced, or a mailbox Canon couldn't read, says nothing about their LinkedIn.
-    return { row, channel: "linkedin", to: "", subject: "", body: line.body.event.body, own: true, contactId, unread: null, silence: { ...silence, failed: false, returned: false } };
+    // An email of theirs that bounced, or a mailbox Canon couldn't read, says nothing about their LinkedIn or their phone.
+    return { row, channel, ...("app" in event && { app: event.app }), to: "", subject: "", body: event.body, own: true, contactId, unread: null, silence: { ...silence, failed: false, returned: false } };
   }
   const event = line?.body.type === "email" ? line.body.event : null;
   const out = event?.kind === "sent" || ((event?.kind === "logged" || event?.kind === "message") && (event.direction === "outbound" || event.direction === "out"));
@@ -162,7 +167,7 @@ export function moduleFollowUps(ctx: QueryCtx, orgId: Id<"organizations">): (con
 }
 
 /** Whether a sequence, a LinkedIn cadence, a deal's plan or a module's follow-ups write to them next. The step the message or call itself did is not next (plays/model.ts touchDoing). */
-export async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, sent: { channel: "email" | "linkedin" | "call"; at: number }, followUps: (contactId: string) => Promise<boolean>): Promise<boolean> {
+export async function writtenByPlan(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string, sent: { channel: WriteBy | "call"; at: number }, followUps: (contactId: string) => Promise<boolean>): Promise<boolean> {
   const enrolled = (state: "pending" | "active") => ctx.db.query("sequenceEnrollments")
     .withIndex("by_orgId_and_contactId_and_state", (q) => q.eq("orgId", orgId).eq("contactId", contactId).eq("state", state)).first();
   const [pending, active, steps, cadences] = await Promise.all([

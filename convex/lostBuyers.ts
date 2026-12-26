@@ -21,7 +21,7 @@ import { saidEntries, writtenEntries } from "./emailHistory";
 import { getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { accessOf, hiddenFields, may, type Access } from "./lib/access";
 import { HANDLED_MS, overdueFrom } from "./lib/callList";
-import { callRules, toLeaveAlone, waysToWrite, type WriteBy } from "./lib/contactRules";
+import { callRules, reachOf, toLeaveAlone, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import { sourceOf, type DraftSource } from "./lib/email/history";
 import { backOn, isQuiet, isReasonField, isTime, lostWindow, reasonOf, seesLosses, waitOf, type LostDeal, type ReasonField, type TryAgain } from "./lib/lostDeals";
 import { LIST_LIMIT_MAX, type ListFilter, type ListRow, type RegisterListRow } from "./lib/objects/listSpec";
@@ -56,7 +56,7 @@ export type LostBuyer = {
   person: { id: string; name: string; title: string | null } | null;
   /** Everyone the caller sees on the deal; none when it names nobody and `person` is from the company. */
   people: Array<{ id: string; name: string; title: string | null }>;
-  phone: { number: string; of: "person" | "company" } | null;
+  phone: Reachable | null;
   /** The caller is an agent and only its person may call. */
   personMayCall?: true;
   doNotCall?: true;
@@ -253,13 +253,13 @@ export const forHome = action({
       const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), true)).map((by, i) => [toWrite[i]!, by]));
       const whom = (id: string) => { const person = contacts.get(id)!; return { id, name: person.title || id, title: text(person.values.title) }; };
       return left.map((d): Found => {
-        const { personId, phone, personMayCall, doNotCall } = d.reach, { company } = d, write = personId && ways.get(personId);
+        const { personId, phone, personMayCall, doNotCall } = d.reach, { company } = d, by = ways.get(personId ?? ""), write = by?.write;
         return {
           id: d.row.id, deal: { id: d.row.id, name: d.row.title, amount: d.amount, currency: d.currency, lostOn: d.closeDate, about: text(d.row.values.description) ?? text(d.row.values.nextStep) },
           reason: d.reason, ...(!d.reason && whyHidden && { reasonHidden: true as const }), back: backOn(d)!,
           company: company ? { id: company.id, name: company.title || company.id } : null,
           person: personId ? whom(personId) : null, people: d.named ? d.everyone.filter((id) => !rules.alone.has(id)).map(whom) : [],
-          phone: personMayCall ? null : phone, ...(personMayCall && { personMayCall }), ...(doNotCall && { doNotCall }), ...(write && { write }),
+          ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, by)), ...(doNotCall && { doNotCall }), ...(write && !(phone && write === "text") && { write }),
           mayAnswer: d.mayAnswer, reachable: Boolean(phone || write),
         };
       });

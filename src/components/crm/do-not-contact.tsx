@@ -14,8 +14,8 @@ import { cn } from "@/lib/utils";
 import { announceContactRules, useContactRulesChanged } from "./use-may-write";
 
 const ALL: SuppressionChannel[] = ["email", "voice", "linkedin"];
-const CHANNEL: Record<SuppressionChannel, string> = { email: "By email", voice: "By phone", linkedin: "On LinkedIn" };
-const WAY: Record<SuppressionChannel, string> = { email: "by email", voice: "by phone", linkedin: "on LinkedIn" };
+const CHANNEL: Record<SuppressionChannel, string> = { email: "By email", voice: "By phone or text", linkedin: "On LinkedIn" };
+const WAY: Record<SuppressionChannel, string> = { email: "by email", voice: "by phone or text", linkedin: "on LinkedIn" };
 const listed = (channels: readonly SuppressionChannel[]) => channels.length === ALL.length ? "at all"
   : channels.map((c) => WAY[c]).join(channels.length > 1 ? " or " : "");
 const onDay = (at: number) => dayOf(localDay(new Date(at)));

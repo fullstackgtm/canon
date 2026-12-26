@@ -11,7 +11,7 @@ import { currentContact } from "./dealCommittee";
 import { getCurrentUser, requireUser } from "./lib";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { finishReply, waitingNotices, waitingReplies } from "./lib/buyerReplies";
-import { contactRules } from "./lib/contactRules";
+import { contactRules, waysToWrite } from "./lib/contactRules";
 import { emailMessageKey, emailReceivedKey } from "./lib/conversations/intake";
 import { ownerThreadWith } from "./lib/conversations/store";
 import { colleagueName, sameColleague, writerOf, type Colleague } from "./lib/email/colleagues";
@@ -58,6 +58,8 @@ export type HomeReply = Omit<WaitingReply, "colleagues"> & {
   company: { id: string; name: string; customer?: true } | null;
   /** Their number, unless the workspace may not call it. */
   phone: string | null;
+  /** Their number may be texted. */
+  mayText?: true;
   /** The caller is an agent and only its person may call their number, which is on Home. */
   personMayCall?: true;
   /** Open deals they are on, else their company's. */
@@ -183,7 +185,7 @@ export const toAnswer = internalQuery({
 });
 
 /** What Home says of a person it lists, as the caller may see it. */
-export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "personMayCall" | "deals"> & {
+export type HomePerson = Pick<HomeReply, "person" | "company" | "phone" | "mayText" | "personMayCall" | "deals"> & {
   /** Open deals they are on themselves. */
   onDeals: string[];
   /** Their company, for another read of its deals. */
@@ -201,7 +203,10 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
   const textOf = (contactId: string, field: string) => { const x = contacts.get(contactId)!.values[field]; return typeof x === "string" && x.trim() ? x.trim() : null; };
   const phones = seen.map((id) => textOf(id, "phone"));
   // The same check as the rest of Home's call list (callList.forHome).
-  const rules = await contactRules(ctx, orgId, "phone", phones, seen);
+  const [rules, ways] = await Promise.all([
+    contactRules(ctx, orgId, "phone", phones, seen),
+    phones.some(Boolean) ? waysToWrite(ctx, orgId, seen.map((id) => ({ id, values: contacts.get(id)!.values })), false) : [],
+  ]);
   return new Map(await Promise.all(seen.map(async (contactId, i): Promise<[string, HomePerson]> => {
     const company = companyOf(contactId);
     const { own, deals } = await openDealsOf(ctx, caller, contactId, company);
@@ -209,6 +214,7 @@ export async function homePeople(ctx: ActionCtx, caller: Awaited<ReturnType<type
       person: { name: contacts.get(contactId)!.title || "This person", title: textOf(contactId, "title") },
       company: company ? { id: company.id, name: company.title || company.id, ...(company.values.isCustomer === true && { customer: true as const }) } : null,
       phone: rules[i] === "open" ? phones[i] : null,
+      ...(phones[i] && rules[i] === "open" && ways[i]!.text ? { mayText: true } : {}),
       ...(phones[i] && rules[i] === "person" ? { personMayCall: true } : {}),
       deals: deals.slice(0, DEALS_MAX),
       onDeals: own ? deals.map((d) => d.id) : [],
@@ -240,7 +246,7 @@ export const forHome = action({
     const colleagues = await knownColleagues(ctx, caller, rows.flatMap((r) => (people.has(r.contactId) ? r.colleagues : [])));
     return { projectedThrough, rows: rows.flatMap((r) => {
       const p = people.get(r.contactId);
-      return p ? [{ ...r, colleagues: colleagues.splice(0, r.colleagues.length), person: p.person, company: p.company, phone: p.phone, ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
+      return p ? [{ ...r, colleagues: colleagues.splice(0, r.colleagues.length), person: p.person, company: p.company, phone: p.phone, ...(p.mayText && { mayText: true as const }), ...(p.personMayCall && { personMayCall: true as const }), deals: p.deals, meetingAt: meetings.get(r.contactId) ?? null }] : [];
     }) };
   },
 });

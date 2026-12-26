@@ -16,7 +16,7 @@ import { dealsOfCompany } from "./deals";
 import { hiddenFields, may, type Access } from "./lib/access";
 import { HANDLED_MS } from "./lib/callList";
 import { winningFact } from "./lib/canon/personHold";
-import { callRules, waysToWrite, type WriteBy } from "./lib/contactRules";
+import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from "./lib/contactRules";
 import { CUSTOMERS, seesCustomers } from "./lib/customers";
 import { LIST_LIMIT_MAX, type ListFilter, type RegisterListRow } from "./lib/objects/listSpec";
 import { materialize } from "./lib/objects/write";
@@ -51,7 +51,7 @@ export type Renewal = {
   /** What they bought: the deal whose contract ends, else the latest they won that the caller sees. */
   bought: { id: string | null; name: string; amount: number | null; currency: string | null; closeDate: string | null } | null;
   person: { id: string; name: string; title: string | null } | null;
-  phone: { number: string; of: "person" | "company" } | null;
+  phone: Reachable | null;
   /** The caller is an agent and only its person may call. */
   personMayCall?: true;
   doNotCall?: true;
@@ -212,15 +212,15 @@ export const forHome = action({
         const last = latestOf(history.last, [...about])?.at ?? 0;
         return !(last > since && now - last < HANDLED_MS);
       });
-      const toWrite = [...new Set(open.flatMap(({ reach }) => (reach.personId && !reach.phone ? [reach.personId] : [])))];
+      const toWrite = [...new Set(open.flatMap(({ reach }) => reach.personId ?? []))];
       const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
       return open.map(({ company, next, bought, reach: { personId, phone, personMayCall, doNotCall } }): Renewal => {
-        const person = personId ? contacts.get(personId)! : null, write = personId && ways.get(personId);
+        const person = personId ? contacts.get(personId)! : null;
         return {
           id: company.id, company: { id: company.id, name: company.title || company.id, customer: true }, date: next.date, from: next.contract ? "contract" : "said",
           bought: bought && { id: bought.stream, name: bought.name, amount: bought.amount, currency: bought.currency, closeDate: bought.closeDate },
           person: person && { id: person.id, name: person.title || person.id, title: text(person.values.title) },
-          phone: personMayCall ? null : phone, ...(personMayCall && { personMayCall }), ...(doNotCall && { doNotCall }), ...(write && { write }),
+          ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), ...(doNotCall && { doNotCall }),
         };
       });
     }
