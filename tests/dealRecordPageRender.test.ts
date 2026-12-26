@@ -51,7 +51,7 @@ function element(object: string, status = "active", inDialog = false, recipe: re
       useQuery: (q: string) => q in reads ? reads[q as keyof typeof reads] : q === "describe" ? { label: object, fields: [], readOnlyFields: [] }
         : q === "dealPage" ? dealPage : [],
     },
-    "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, dealPlays: {}, recipeViews: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
+    "../../../convex/_generated/api": { api: { objects: { describe: "describe", get: "get" }, crmDeals: {}, dealPlays: {}, recipeViews: { dealPage: "dealPage" }, workspaceRecipes: {}, users: {}, automations: {}, fieldClaims: {}, crmDisagreements: {}, pipelines: { list: "pipelines:list" } } },
     ...recipeModules,
     "./record-summary": recordSummary,
     "./record-blocks": { RecordBlocks: ({ children }: { children: (renderers: object) => ReactNode }) => children({}) },
@@ -63,6 +63,8 @@ function element(object: string, status = "active", inDialog = false, recipe: re
     "@/components/crm/signals-ui": { DealFollowUp: () => createElement("section", null, "Follow up sentinel"), DealTimeline: empty, LeadTimeline: empty },
     "@/components/crm/deal-gaps": { DealGaps: empty },
     "@/components/crm/lost-buyers": { LostDealAgain: empty },
+    "@/components/crm/deal-in-crm": { DealCrmStatus: empty, isDealField: () => false },
+    "@/lib/use-optional-query": { useOptionalQuery: () => null },
     "@/components/crm/enquiries": { RecordEnquiries: empty },
     "@/components/crm/meeting-brief-part": { MeetingPageBrief: empty },
     // The play draws the record's sections where the page puts them, here a deal building the case.

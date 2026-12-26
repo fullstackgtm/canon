@@ -48,7 +48,8 @@ import { mirrorAppended, type MirrorJob } from "./lib/canon/streamLedger";
 import { groupOf, isPersonFact, winningFact, type HeldObject } from "./lib/canon/personHold";
 import { compareDeal, crmGroupValues, ensureDealStream, isHistoricalSource, mirrorDecisions, mirrorProposal, writeDeal, writeDealLifecycle, type DealMismatch, type DealSource, type DealStores, type DealValues, type DealWriteResult } from "./lib/canon/dealLedger";
 import type { OwnershipOverride } from "./lib/canon/gate";
-import { fieldClaimStore } from "./lib/fieldClaimStore";
+import { trackDeal } from "./lib/crmDealQueue";
+import { fieldClaimsOf, fieldClaimStore } from "./lib/fieldClaimStore";
 import { resolveAttribute, type FactValue, type Resolution } from "./lib/canon/policy";
 import { project } from "./lib/objects/fold";
 import { coerce, customFieldType, resolveObjectDef, STANDARD_OBJECTS, withCustomField, matchPicklistOption, withPicklistOption, type CoerceError, type OrgObjectExtension, type ResolvedObjectDef } from "./lib/objects/registry";
@@ -305,7 +306,7 @@ export async function saveDealValues(
   deal: Doc<"deals">,
   source: DealSource,
   values: DealValues,
-  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown>; asOf?: number; reread?: readonly string[] } = {},
+  opts: { now?: number; evidence?: string; creates?: true; deferMirror?: true; columns?: Record<string, unknown>; asOf?: number; reread?: readonly string[]; sent?: true } = {},
 ): Promise<DealWriteResult & { entityId: string }> {
   const entityId = await dealEntity(ctx, deal, source);
   // A stage a CRM names in its own words ("Closed Won") is the stage Canon already has ("closed_won"), not a second column.
@@ -317,10 +318,13 @@ export async function saveDealValues(
   const before = "stage" in values ? await projectedStage(ctx, deal.orgId, entityId) : null;
   // A CRM's own write (not a person taking its value) always wins the fields an admin set to follow it.
   const follows = (source.kind === "salesforce" || source.kind === "hubspot") && !source.takenBy ? await transactionFollows(ctx, deal.orgId, source.kind) : null;
+  // What waits to be written to HubSpot follows from any write but HubSpot's own (lib/crmDealQueue.ts).
+  const tracked = deal.crmProvider === "hubspot" && !opts.sent && !(source.kind === "hubspot" && !source.takenBy);
+  const claims = tracked && source.kind === "user" && source.byHand ? await fieldClaimsOf(ctx, deal.orgId, entityId) : [];
   const out = await writeDeal(dealStores(ctx), {
     orgId: deal.orgId, def: await dealDef(ctx, deal.orgId, values.stage, isHistoricalSource(source)), dealId: deal._id, streamId: entityId,
     source, values, now: opts.now ?? Date.now(), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.creates ? { creates: opts.creates } : {}),
-    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}), ...(opts.asOf !== undefined ? { asOf: opts.asOf } : {}), ...(opts.reread ? { reread: opts.reread } : {}),
+    ...(opts.deferMirror ? { deferMirror: opts.deferMirror } : {}), ...(opts.columns ? { columns: opts.columns } : {}), ...(opts.asOf !== undefined ? { asOf: opts.asOf } : {}), ...(opts.reread ? { reread: opts.reread } : {}), ...(opts.sent ? { sent: opts.sent } : {}),
     ...(follows?.size ? { crmFollows: (group: string) => follows.has(group) } : {}),
   });
   // A person's edit of a field that follows the deal's CRM lasts until that CRM's next sync: the deal's fingerprint is
@@ -329,6 +333,7 @@ export async function saveDealValues(
     const followed = await transactionFollows(ctx, deal.orgId, deal.crmProvider);
     if (Object.keys(values).some((f) => followed.has(groupOf("deal", f)))) await ctx.db.patch(deal._id, { syncHash: undefined });
   }
+  if (tracked) await trackDeal(ctx, deal, entityId, source, claims, await transactionFollows(ctx, deal.orgId, "hubspot"));
   // A CRM or a file reopened a deal closed in Canon: what that close kept to put back (lib/dealClosing.ts) is over.
   if (deal.closing && source.kind !== "user" && !(await ctx.db.get(deal._id))?.isClosed) await ctx.db.patch(deal._id, { closing: undefined });
   // A stage change wakes event agents listening for it (lib/agents/crmEvents.ts). A dated past value from an import is

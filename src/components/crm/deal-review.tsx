@@ -12,7 +12,7 @@ import { stageOf, stageOutcome } from "../../../convex/lib/pipelines";
 import { LoadingRows } from "@/components/dashboard";
 import { useObjectLabels } from "@/components/records/object-labels";
 import { undoClosing } from "@/components/records/deal-closed";
-import { announceDealStage, announceRecordsSaved, RecordLink } from "@/components/records/record-context";
+import { announceDealStage, announceRecordsSaved, RecordLink, STAGE_FIELDS } from "@/components/records/record-context";
 import { useProjectedRead, useReadAgain } from "@/components/records/use-projected-read";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
@@ -122,7 +122,7 @@ export function DealReviewList() {
         setVersions((was) => new Map(was).set(row.id, r.version));
         then(r.version);
         announceRecordsSaved(session, [{ shard: r.shard, seq: r.seq }]);
-        if ("stage" in values) announceDealStage(session, row.id, r.version);
+        if (Object.keys(values).some((f) => STAGE_FIELDS.includes(f))) announceDealStage(session, row.id, r.version);
       } else {
         problem(`${row.name} changed elsewhere. Reloaded.`);
         void load();

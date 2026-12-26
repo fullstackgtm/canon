@@ -9,7 +9,8 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
 import { crmConnection, crmProvider } from "./lib/crmHistory";
-import { ENTRY_KINDS, entryKind, entryTarget, FINAL, REASON_TEXT, roleKeeping, type EntryKind } from "./lib/crmEntries";
+import { entryTarget, FINAL, GRANT_KINDS, grantKind, REASON_TEXT, roleKeeping, type GrantKind } from "./lib/crmEntries";
+import { dealField, mappedDealFields } from "./lib/crmDeals";
 import { grantStop, latestGrant, roleRulesOf } from "./lib/crmEntryGrants";
 import { accessFor, requireUnrestricted, sightJudge } from "./permissions";
 import { rerun } from "./lib/crmEntryQueue";
@@ -17,7 +18,7 @@ import { rerun } from "./lib/crmEntryQueue";
 /** The connected CRMs, with the kinds of entry each gets a copy of. */
 export const keptFrom = query({
   args: {},
-  returns: v.array(v.object({ crm: crmProvider, writes: v.array(entryKind) })),
+  returns: v.array(v.object({ crm: crmProvider, writes: v.array(grantKind) })),
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
@@ -29,7 +30,7 @@ export const keptFrom = query({
   },
 });
 
-async function kindsOn(ctx: QueryCtx, orgId: Id<"organizations">): Promise<EntryKind[]> {
+async function kindsOn(ctx: QueryCtx, orgId: Id<"organizations">): Promise<GrantKind[]> {
   const grant = await latestGrant(ctx, orgId);
   if (!grant || await grantStop(ctx, grant)) return [];
   const roles = await roleRulesOf(ctx, orgId);
@@ -42,23 +43,26 @@ const nullableString = v.union(v.string(), v.null());
 export const writing = query({
   args: {},
   returns: v.union(v.null(), v.object({
-    kinds: v.array(entryKind), by: nullableString, at: v.union(v.number(), v.null()),
+    kinds: v.array(grantKind), by: nullableString, at: v.union(v.number(), v.null()),
     /** Why nothing is written although it is on. */
     stopped: nullableString,
     /** The role that keeps all of a kind here. */
-    keptBy: v.object({ call: nullableString, note: nullableString, meeting: nullableString }),
+    keptBy: v.object({ call: nullableString, note: nullableString, meeting: nullableString, deal: nullableString }),
+    /** The deal fields this workspace reads from another HubSpot property, which stay here. */
+    mapped: v.array(dealField),
     salesforce: v.boolean(), mayChange: v.boolean(), viewer: v.string(),
   })),
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !(await crmConnection(ctx, user.orgId, "hubspot"))?.isActive) return null;
+    const connection = user && await crmConnection(ctx, user.orgId, "hubspot");
+    if (!user || !connection?.isActive) return null;
     const grant = await latestGrant(ctx, user.orgId);
     const stop = grant && await grantStop(ctx, grant);
     const roles = await roleRulesOf(ctx, user.orgId);
-    const [call, note, meeting] = ENTRY_KINDS.map((kind) => roleKeeping(roles, kind));
+    const [call, note, meeting, deal] = GRANT_KINDS.map((kind) => roleKeeping(roles, kind));
     return {
       kinds: grant?.kinds ?? [], by: grant ? (await ctx.db.get(grant.createdBy))?.name ?? null : null, at: grant?.createdAt ?? null,
-      stopped: stop ? REASON_TEXT[stop] : null, keptBy: { call, note, meeting },
+      stopped: stop ? REASON_TEXT[stop] : null, keptBy: { call, note, meeting, deal }, mapped: mappedDealFields(connection.fieldMappings),
       salesforce: Boolean((await crmConnection(ctx, user.orgId, "salesforce"))?.isActive), mayChange: user.role === "admin", viewer: user.name,
     };
   },
@@ -73,7 +77,7 @@ async function requireApprover(ctx: QueryCtx): Promise<Doc<"users">> {
 
 /** Whether the caller may turn these kinds on, before HubSpot is asked about the connection. Also checked as it is saved. */
 export const approver = internalQuery({
-  args: { kinds: v.array(entryKind) },
+  args: { kinds: v.array(grantKind) },
   returns: v.object({ orgId: v.id("organizations"), userId: v.id("users") }),
   handler: async (ctx, { kinds }) => {
     const user = await requireApprover(ctx);
@@ -81,7 +85,7 @@ export const approver = internalQuery({
     const roles = await roleRulesOf(ctx, user.orgId);
     for (const kind of kinds) {
       const role = roleKeeping(roles, kind);
-      if (role) throw new ConvexError(`The role ${role} can’t see every ${kind} here, and HubSpot shows them to its own users. Change that in Settings, Permissions, or leave this off.`);
+      if (role) throw new ConvexError(`The role ${role} can’t see ${kind === "deal" ? "every deal with its stage, amount and close date" : `every ${kind}`} here, and HubSpot shows them to its own users. Change that in Settings, Permissions, or leave this off.`);
     }
     return { orgId: user.orgId, userId: user._id };
   },
@@ -116,7 +120,7 @@ export const statuses = query({
     const rows = await Promise.all(ids.slice(0, IDS_MAX).map(async (id) => {
       const streamId = ctx.db.normalizeId("canonEntities", id);
       const row = streamId && await ctx.db.query("crmEntryWrites").withIndex("by_streamId", (q) => q.eq("streamId", streamId)).unique();
-      if (!row || row.orgId !== user.orgId || !(await judge.entity(await ctx.db.get(row.streamId)))) return [];
+      if (!row || row.kind === "deal" || row.orgId !== user.orgId || !(await judge.entity(await ctx.db.get(row.streamId)))) return [];
       const state = row.state === "refused" ? "out" as const : row.state === "written" || row.state === "unsure" ? row.state : "waiting" as const;
       const later = row.state === "written" && row.sentAt !== undefined
         ? await ctx.db.query("ledgerEntries").withIndex("by_streamId_version", (q) => q.eq("streamId", row.streamId)).order("desc").first() : null;
@@ -139,7 +143,7 @@ export const tryAgain = mutation({
     const streamId = ctx.db.normalizeId("canonEntities", id);
     const row = streamId && await ctx.db.query("crmEntryWrites").withIndex("by_streamId", (q) => q.eq("streamId", streamId)).unique();
     const seen = row?.orgId === user.orgId && await sightJudge(ctx, [await accessFor(ctx, user)]).entity(await ctx.db.get(row.streamId));
-    if (!row || !seen) throw new ConvexError("Entry not found");
+    if (!row || !seen || row.kind === "deal") throw new ConvexError("Entry not found");
     if (await agentClientOf(ctx) || (row.by !== user._id && user.role !== "admin")) throw new ConvexError("Only the person who logged it, or an admin, can try again.");
     await rerun(ctx, row);
     return null;

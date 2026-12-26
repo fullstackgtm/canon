@@ -61,6 +61,7 @@ const stubs: Record<string, unknown> = {
   "@/components/shell/ask-canon": { AskCanon: empty },
   "@/components/crm/add-person": { AddPerson: empty },
   "@/components/records/deal-closed": { DealClosed: empty },
+  "@/components/crm/deal-in-crm": { DealStays: empty },
   "@/components/crm/bring-call": { BringCallProvider: childrenOnly },
   "@/components/shell/onboarding-checklist": { OnboardingChecklist: empty },
   "@/components/shell/notifications-bell": { NotificationsBell: empty },

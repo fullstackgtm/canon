@@ -43,6 +43,8 @@ export type HubspotSyncRecord = { companies: CanonicalAccount; contacts: Canonic
 export type HubspotSyncPage<T extends HubspotSyncObject> = { rows: HubspotSyncRecord[T][]; next: string | null };
 /** Open deals with the companies they name, and the cursor of the next page. */
 export type HubspotOpenDealPage = { deals: CanonicalDeal[]; companies: CanonicalAccount[]; next: string | null };
+/** One deal, and the past values of the properties asked for, newest first. */
+export type HubspotDealRead = { deal: CanonicalDeal; history: Record<string, Array<{ value: string; timestamp: string }>> };
 /** Records last modified in [since, until), epoch milliseconds. */
 export type HubspotModifiedWindow = { since: number; until: number };
 
@@ -63,6 +65,8 @@ export type HubspotWritableConnector = GtmConnector & Required<Pick<GtmConnector
    * does not return is left out). Empty when the pipelines cannot be read.
    */
   readOpenDeals(after: string | null): Promise<HubspotOpenDealPage>;
+  /** One deal as a sync reads it, with the past values of some properties; null when HubSpot has none under this id. */
+  readDeal(id: string, history?: readonly string[]): Promise<HubspotDealRead | null>;
   /** How many records there are, or were modified in `window`: progress totals only. */
   countRecords(object: HubspotSyncObject, window?: HubspotModifiedWindow): Promise<number | undefined>;
   /**
@@ -475,6 +479,19 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
       : null;
     const next = data.paging?.next?.after;
     return { deals, companies: await canonicalRows("companies", companies?.results ?? []), next: next ? String(next) : null };
+  }
+
+  async function readDeal(id: string, history: readonly string[] = []): Promise<HubspotDealRead | null> {
+    const data = await request("/crm/v3/objects/deals/batch/read", {
+      method: "POST",
+      body: JSON.stringify({ properties: hubspotProperties("deals", mappings).split(","), propertiesWithHistory: history, inputs: [{ id }] }),
+    });
+    // A deal merged into another answers under the other's id: this one is gone.
+    const found = (data?.results ?? []).find((r: any) => String(r.id) === id);
+    if (!found) return null;
+    const { propertiesWithHistory, ...record } = found;
+    const [deal] = await canonicalRows("deals", await withCompanies("deals", [record]));
+    return { deal, history: propertiesWithHistory ?? {} };
   }
 
   async function countRecords(object: HubspotSyncObject, window?: HubspotModifiedWindow): Promise<number | undefined> {
@@ -1704,6 +1721,7 @@ export function createHubspotConnector(options: HubspotConnectorOptions): Hubspo
     readPage,
     readModifiedPage,
     readOpenDeals,
+    readDeal,
     countRecords,
     idsAtRanks,
     firstIdFrom,

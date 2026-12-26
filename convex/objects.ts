@@ -541,6 +541,8 @@ export async function streamVersion(ctx: QueryCtx, orgId: Id<"organizations">, s
  */
 export async function saveDealAsCaller(
   ctx: MutationCtx, user: Caller, streamId: Id<"canonEntities"> | undefined, values: Record<string, unknown>, expectedVersion?: number, automation?: AutomationMark, references?: ReadonlySet<string>, access?: Access,
+  /** The person does it there and then, so an admin may have it written to their CRM (lib/crmDealQueue.ts). */
+  byHand?: true,
 ): Promise<SaveResult> {
   if (!can(user, "deals.write")) throw new ConvexError(refusal("deals.write"));
   if (streamId === undefined) {
@@ -595,7 +597,7 @@ export async function saveDealAsCaller(
       if (!member || member.isHidden || !(await roleIn(ctx, member, user.orgId))) return { status: "invalid", errors: [{ field: "splitAllocations", message: "Choose active members of this workspace for credit splits" }] };
     }
   }
-  const { result, rejected } = await saveDealEdit(ctx, deal, { kind: "user", userId: user._id, ...(automation ? { automation } : {}) }, edited);
+  const { result, rejected } = await saveDealEdit(ctx, deal, { kind: "user", userId: user._id, ...(automation ? { automation } : {}), ...(byHand ? { byHand } : {}) }, edited);
   if (rejected.length && result.status !== "applied") return { status: "invalid", errors: rejected };
   if (result.status !== "deferred") return result;
   // Written to `facts` only: this deal's history waits for a later transaction to convert. Nothing for the projector to pass.
@@ -846,7 +848,7 @@ export async function writeAs(ctx: MutationCtx, args: WriteArgs, admitted: Reado
   if (args.object === "deal") {
     if (!args.streamId) throw new ConvexError("Create deals with deals.create");
     if (args.sourceKind && args.sourceKind !== "user") throw new ConvexError("Agents propose deal values through the fact gate");
-    return saveDealAsCaller(ctx, user, args.streamId, args.values, args.expectedVersion, undefined, admitted);
+    return saveDealAsCaller(ctx, user, args.streamId, args.values, args.expectedVersion, undefined, admitted, undefined, true);
   }
   const opts: SaveOpts = { ...args, references: admitted, byHand: true };
   if (args.streamId) {
@@ -1847,7 +1849,7 @@ async function bulkAs(
       for (const streamId of new Set(args.streamIds)) {
         // Each changed field re-resolves from up to 200 facts: stop at the shared facts-read budget and hand the rest back.
         if (results.length > 0 && !partySyncHasBudget(ctx)) unprocessed.push(streamId);
-        else results.push({ streamId, result: args.op === "update" ? await saveDealAsCaller(ctx, user, streamId, args.values!, undefined, undefined, admitted) : await archiveDealAsCaller(ctx, user, streamId, args.op) });
+        else results.push({ streamId, result: args.op === "update" ? await saveDealAsCaller(ctx, user, streamId, args.values!, undefined, undefined, admitted, undefined, true) : await archiveDealAsCaller(ctx, user, streamId, args.op) });
       }
       return { results, unprocessed };
     }

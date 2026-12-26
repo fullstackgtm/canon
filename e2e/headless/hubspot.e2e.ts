@@ -263,6 +263,54 @@ test("A note logged in Canon is in HubSpot once when an admin allowed it, also a
   assert.equal(await creates(), 2);
 });
 
+test("A deal moved in Canon is moved in HubSpot once an admin allowed it, and follows HubSpot again", { timeout: 420_000 }, async () => {
+  const canon = createDriver();
+  const id = runId();
+  const [saleId, wonId] = [`95${id}`, `96${id}`];
+  await canon.twins.reset({ hubspot: { portalId: Number(id.slice(-9)), deals: [
+    { id: saleId, properties: { dealname: `Moving Deal ${id}`, amount: "1000", closedate: "2027-03-01T00:00:00.000Z", pipeline: "default", dealstage: "qualifiedtobuy" } },
+    { id: wonId, properties: { dealname: `Other Deal ${id}`, amount: "10", closedate: "2027-03-01T00:00:00.000Z", pipeline: "default", dealstage: "contractsent" } },
+  ] } });
+  if ((await canon.salesforce.connection())?.isActive) await canon.salesforce.disconnect();
+  const connectedAt = Date.now();
+  await canon.hubspot.connectWithToken(`twin:${id}`);
+  await canon.syncsSettled("hubspot", connectedAt);
+  const streamId = (await canon.eventually("the deal", async () => (await canon.crm.dealWithPeople(`Moving Deal ${id}`))?.id, 90_000)) as string;
+  const edit = async (values: Record<string, unknown>) => assert.equal((await canon.client.action(api.objects.writeScoped, { object: "deal", streamId, values })).status, "applied");
+  const status = () => canon.client.query(api.crmDeals.status, { streamId });
+  const settled = (state: string) => canon.eventually(`the deal ${state}`, async () => { const s = await status(); return s?.state === state && s; }, 150_000);
+  const there = async () => (await canon.twins.state("hubspot")).deals.find((d: { id: string }) => d.id === saleId).properties;
+  const here = async () => (await canon.client.query(api.objects.get, { streamId })).values;
+  const writes = async () => (await canon.twins.calls("hubspot")).filter((c) => c.method === "PATCH").length;
+
+  assert.equal((await canon.client.query(api.crmDeals.staysHere, { streamId }))?.crm, "hubspot");
+  await canon.client.action(api.crmEntryActions.save, { kinds: ["deal"] });
+  try {
+    assert.equal(await canon.client.query(api.crmDeals.staysHere, { streamId }), null);
+    await edit({ stage: "contractsent", amount: 250_050 });
+    await settled("in");
+    assert.deepEqual([(await there()).dealstage, (await there()).amount, await writes()], ["contractsent", "2500.5", 1]);
+    await canon.hubspot.syncAll();
+    assert.deepEqual([(await status())?.state, await writes()], ["in", 1], "a sync brings nothing back and sends nothing");
+
+    await canon.twins.hubspotUpsert("deals", [{ id: saleId, properties: { dealstage: "presentationscheduled" } }]);
+    await canon.hubspot.syncAll();
+    await canon.eventually("the colleague's stage", async () => (await here()).stage === "presentationscheduled");
+
+    // Both at once: nothing is overwritten until someone chooses.
+    await canon.twins.hubspotUpsert("deals", [{ id: saleId, properties: { amount: "3000" } }]);
+    await edit({ amount: 400_000 });
+    const out = await settled("out");
+    assert.deepEqual([(await there()).amount, (await here()).amount, out.apart], ["3000", 400_000, [{ field: "amount", value: 300_000 }]]);
+    await canon.client.mutation(api.crmDeals.send, { streamId, over: [{ field: "amount", seen: 300_000 }] });
+    await settled("in");
+    assert.equal((await there()).amount, "4000");
+    assert.deepEqual(await canon.client.query(api.fieldClaims.forRecord, { streamId }), []);
+  } finally {
+    await canon.client.mutation(api.crmEntries.turnOff, {});
+  }
+});
+
 test("HubSpot OAuth 2.0 connect flow exchanges code against twin and rejects reused state/code", { timeout: 120_000 }, async () => {
   const canon = createDriver();
   const id = runId();

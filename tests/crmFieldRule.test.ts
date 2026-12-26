@@ -527,6 +527,8 @@ const FIELD_WRITERS: Record<string, "integration" | "person" | "import" | "canon
   "convex/lib/canon/partyLedger.ts": "writer",
   "convex/canon.ts": "writer",
   "convex/hubspot.ts": "integration",
+  // HubSpot's own word on what Canon wrote there, read back.
+  "convex/crmDealWrites.ts": "integration",
   "convex/salesforce.ts": "integration",
   "convex/crmCompanies.ts": "integration",
   "convex/salesforceImportCanon.ts": "integration",

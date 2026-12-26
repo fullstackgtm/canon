@@ -13,23 +13,20 @@ import { requireUser } from "./lib";
 import { targetObjectOf } from "./lib/activities";
 import { ID } from "./lib/canon/identity";
 import { crmConnection } from "./lib/crmHistory";
-import { BODY_MAX, entryKind, entryRequest, entryTarget, HUBSPOT_BODY, requestDigest, roleKeeping, signEntryGrant, WORDING, type EntryReason, type EntryTarget } from "./lib/crmEntries";
+import { BODY_MAX, entryKind, entryRequest, entryTarget, grantKind, HUBSPOT_BODY, requestDigest, roleKeeping, signEntryGrant, WORDING, type EntryKind, type EntryReason, type EntryTarget } from "./lib/crmEntries";
 import { allowedSince, entryGrantKey, entryGrantTerms, grantStop, latestGrant, roleRulesOf } from "./lib/crmEntryGrants";
-import { arrived, dueAt, LOOK_AFTER, LOOK_MS, settle, step } from "./lib/crmEntryQueue";
+import { again, AGAIN_AFTER, arrived, dueAt, LEASE_MS, LOOK_AFTER, LOOK_MS, settle, step } from "./lib/crmEntryQueue";
 import { convexObjectStore, view } from "./objects";
 
-const MINUTE = 60_000;
-/** Longer than an action may run, so a claim this old has no worker left. */
-const LEASE_MS = 15 * MINUTE;
-/** Waits between tries that sent nothing. */
-const AGAIN_AFTER = [MINUTE, 5 * MINUTE, 30 * MINUTE, 2 * 60 * MINUTE, 12 * 60 * MINUTE] as const;
+type EntryRow = Doc<"crmEntryWrites"> & { kind: EntryKind };
+const isEntry = (row: Doc<"crmEntryWrites">): row is EntryRow => row.kind !== "deal";
 const EDGES_MAX = 50;
 const MERGED_MAX = 20;
 const ENTRY_VERSIONS_MAX = 200;
 
 /** The approval, given by the admin who calls crmEntryActions.save. It is checked again here, where it is signed. */
 export const approve = internalMutation({
-  args: { kinds: v.array(entryKind), portal: v.string() },
+  args: { kinds: v.array(grantKind), portal: v.string() },
   returns: v.null(),
   handler: async (ctx, { kinds, portal }) => {
     await requireUser(ctx); // Refuses while they view as another member.
@@ -116,7 +113,7 @@ export const unbound = internalQuery({
   returns: v.union(v.null(), v.object({ orgId: v.id("organizations"), account: v.array(v.string()), contact: v.array(v.string()) })),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
-    if (row?.state !== "waiting") return null;
+    if (row?.state !== "waiting" || !isEntry(row)) return null;
     const entry = await view(ctx, row.orgId, row.streamId, ENTRY_VERSIONS_MAX, new Map());
     const out = { orgId: row.orgId, account: [] as string[], contact: [] as string[] };
     for (const about of entry ? await aboutOf(ctx, row, entry.values as Record<string, unknown>) : []) {
@@ -127,7 +124,7 @@ export const unbound = internalQuery({
 });
 
 /** What would be written for an entry as everything stands now, or why nothing is. */
-async function planOf(ctx: QueryCtx, row: Doc<"crmEntryWrites">, streams: Record<string, string>): Promise<Plan> {
+async function planOf(ctx: QueryCtx, row: EntryRow, streams: Record<string, string>): Promise<Plan> {
   const { orgId, kind } = row;
   const grant = await latestGrant(ctx, orgId);
   if (!grant?.kinds.includes(kind)) return { stop: "off" };
@@ -175,7 +172,7 @@ export const toRead = internalQuery({
   returns: v.union(v.null(), v.object({ orgId: v.id("organizations"), portal: v.string(), targets: v.array(target), owner: v.union(v.null(), v.object({ id: v.string(), email: v.string() })) })),
   handler: async (ctx, { id, streams }) => {
     const row = await ctx.db.get(id);
-    if (row?.state !== "waiting") return null;
+    if (row?.state !== "waiting" || !isEntry(row)) return null;
     const plan = await planOf(ctx, row, streams);
     return "grant" in plan ? { orgId: row.orgId, portal: plan.grant.portal, targets: plan.targets, owner: plan.owner } : null;
   },
@@ -196,7 +193,7 @@ export const claim = internalMutation({
   })),
   handler: async (ctx, a) => {
     const row = await ctx.db.get(a.id);
-    if (row?.state !== "waiting") return null;
+    if (row?.state !== "waiting" || !isEntry(row)) return null;
     const plan = await planOf(ctx, row, a.streams);
     const now = Date.now();
     if ("later" in plan) { await step(ctx, row, { dueAt: plan.later, tries: 0 }, plan.later); return null; }
@@ -238,16 +235,10 @@ export const answered = internalMutation({
       return null;
     }
     if (row.state !== "sending") return null;
-    if (a.answer === "later") await again(row);
+    if (a.answer === "later") await again(ctx, row);
     else if (a.answer === "refused" || a.answer === "not_allowed") await settle(ctx, row, a.answer);
     else await step(ctx, row, { state: "checking", tries: 0 }, Date.now() + LOOK_AFTER[0]);
     return null;
-
-    async function again(own: Doc<"crmEntryWrites">) {
-      const wait = AGAIN_AFTER[own.tries];
-      if (wait === undefined) return settle(ctx, own, "unreachable");
-      await step(ctx, own, { state: "waiting", tries: own.tries + 1, dueAt: Date.now() + wait }, Date.now() + wait);
-    }
   },
 });
 
@@ -264,7 +255,11 @@ export const advance = internalMutation({
       const wait = AGAIN_AFTER[row.tries];
       if (wait === undefined) { await settle(ctx, row, "unreachable"); return null; }
       await step(ctx, row, { tries: row.tries + 1 }, now + LEASE_MS + wait);
-      await ctx.scheduler.runAfter(0, internal.crmEntryActions.send, { id });
+      if (row.kind === "deal") await ctx.scheduler.runAfter(0, internal.crmDealActions.send, { id, tick: row.tick + 1 });
+      else await ctx.scheduler.runAfter(0, internal.crmEntryActions.send, { id });
+    } else if (row.state === "sending" && row.kind === "deal") {
+      // Setting a value twice is harmless, so a deal is compared again and nothing has to be found.
+      await again(ctx, row);
     } else if (row.state === "sending") {
       // The worker died, before or after HubSpot got it.
       await step(ctx, row, { state: "checking", tries: 0 }, now);
@@ -284,6 +279,6 @@ export const toFind = internalQuery({
   returns: v.union(v.null(), v.object({ orgId: v.id("organizations"), portal: v.string(), kind: entryKind, ref: v.string(), sentAt: v.number() })),
   handler: async (ctx, { id }) => {
     const row = await ctx.db.get(id);
-    return row?.state === "checking" && row.sentAt !== undefined && row.portal ? { orgId: row.orgId, portal: row.portal, kind: row.kind, ref: row.ref, sentAt: row.sentAt } : null;
+    return row?.state === "checking" && isEntry(row) && row.sentAt !== undefined && row.portal ? { orgId: row.orgId, portal: row.portal, kind: row.kind, ref: row.ref, sentAt: row.sentAt } : null;
   },
 });

@@ -8,7 +8,7 @@ import { api } from "../../../../convex/_generated/api";
 import { DataTable, EmptyState, LoadingRows, ProgressChip, StageTimeline } from "@/components/dashboard";
 import { CrmHistory } from "@/components/crm/crm-history";
 import { Panel } from "@/components/salesforce-sync/ui";
-import { HUBSPOT_OPTIONAL_SCOPES, HUBSPOT_SYNC_SCOPES } from "../../../../engine/src/connectors/hubspotScopes";
+import { HUBSPOT_OPTIONAL_SCOPES, HUBSPOT_SYNC_SCOPES, HUBSPOT_WRITE_SCOPES } from "../../../../engine/src/connectors/hubspotScopes";
 import { CRM_SYNC_STAGES } from "../../../../engine/src/progress";
 import { CopyButton } from "@/components/shell/copy-button";
 import { toast } from "@/lib/toast";
@@ -271,6 +271,10 @@ function HubspotKeySteps() {
       <li>
         If you want more than that, tick these too:
         <ul className="mt-1 space-y-1">{HUBSPOT_OPTIONAL_SCOPES.map(({ scope, adds }) => <Scope key={scope} name={scope} note={`adds ${adds}`} />)}</ul>
+      </li>
+      <li>
+        If an admin here may later turn on writing to HubSpot, which is off until then, tick what it is for:
+        <ul className="mt-1 space-y-1">{Object.values(HUBSPOT_WRITE_SCOPES).map(({ scope, lets }) => <Scope key={scope} name={scope} note={`lets Canon ${lets}`} />)}</ul>
       </li>
       <li>Choose Update, then Create. Open the key, choose Show, then Copy, and paste it here.</li>
     </ol>

@@ -42,7 +42,8 @@ export type DealSource =
    */
   | { kind: "salesforce" | "hubspot"; crmId: string; rawData?: unknown; history?: true; takenBy?: string }
   /** `automation`: a rule wrote it as its creator (convex/automations.ts); its own source record, so rules can tell their writes apart. */
-  | { kind: "user"; userId: string; automation?: AutomationMark }
+  /** `byHand`: a signed-in person's own act on a deal, which may be written to their CRM (lib/crmDealQueue.ts). */
+  | { kind: "user"; userId: string; automation?: AutomationMark; byHand?: true }
   | { kind: "import" }
   /** A CSV row (`csv:<importId>:<row>`) or a CRM's dated past value (`hubspot-history:…`, as of `validFrom`), imported by `actorId`. */
   | { kind: "csv"; ref: string; actorId: string; validFrom?: number };
@@ -184,6 +185,8 @@ export type DealWrite = {
   asOf?: number;
   /** Fields this CRM's last seen snapshot may still say (lib/objects/write.ts SaveCommand `reread`). */
   reread?: readonly string[];
+  /** The CRM saying back what Canon wrote there (SaveCommand `sent`). */
+  sent?: true;
   /** For a CRM's write: the field groups it always wins, an admin's "always follow this CRM" (lib/canon/personHold.ts). */
   crmFollows?: (group: string) => boolean;
 };
@@ -287,7 +290,7 @@ export async function writeDeal(s: DealStores, w: DealWrite): Promise<DealWriteR
     orgId: w.orgId, def: w.def, streamId: w.streamId, entityType: "opportunity", source, actor, values: w.values, now: w.now,
     ...(validFrom !== undefined ? { validFrom } : {}), ...(w.evidence !== undefined ? { evidence: w.evidence } : {}),
     ...(w.asOf !== undefined ? { validFromOf: Object.fromEntries(Object.keys(w.values).map((f) => [f, w.asOf!])) } : {}),
-    ...(w.deferMirror ? { deferMirror: true as const } : {}), ...(taken ? { reassert: true as const } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}), ...(w.reread ? { reread: w.reread } : {}),
+    ...(w.deferMirror ? { deferMirror: true as const } : {}), ...(taken ? { reassert: true as const } : {}), ...(w.crmFollows ? { crmFollows: w.crmFollows } : {}), ...(w.reread ? { reread: w.reread } : {}), ...(w.sent ? { sent: w.sent } : {}),
   });
 
   const held = result.status === "applied" || result.status === "unchanged" ? result.held ?? [] : [];

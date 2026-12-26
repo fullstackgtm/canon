@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import {
   action,
   internalMutation,
@@ -6,6 +6,7 @@ import {
   mutation,
   query,
   type DatabaseReader,
+  type MutationCtx,
 } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -16,6 +17,7 @@ import { shardOf } from "./lib/objects/write";
 import { clearCrmCompany } from "./crmCompanies";
 import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { crmDealValues, type DealValues } from "./lib/canon/dealLedger";
+import { providerModifiedAt } from "./lib/canon/ledger";
 import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { moneyIn } from "./lib/pipelines";
 
@@ -912,6 +914,84 @@ export const prepareDeals = internalMutation({
   },
 });
 
+type DealSync = { now: number; follows: string; accountOf: ReturnType<typeof accountResolver>; repOrg: Map<string, string | undefined>; results: { created: number; updated: number; skipped: number; skippedNames: string[] } };
+/** What the deals one transaction saves have in common. */
+export const dealSync = async (ctx: MutationCtx, orgId: Id<"organizations">): Promise<DealSync> => ({
+  now: Date.now(),
+  results: { created: 0, updated: 0, skipped: 0, skippedNames: [] },
+  // The fields this workspace set to always follow HubSpot: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
+  follows: await crmFollowsKey(ctx, orgId, "hubspot"),
+  accountOf: accountResolver(ctx, orgId),
+  repOrg: new Map(),
+});
+
+/** Save one deal as HubSpot has it. `sent`: it is read back after a write of Canon's. */
+export async function upsertDeal(ctx: MutationCtx, orgId: Id<"organizations">, deal: Infer<typeof syncDealRow>, { now, follows, accountOf, repOrg, results }: DealSync, sent?: true): Promise<void> {
+  // Ownerless deals sync into the mirror (the audit flags them and the
+  // deal.assign_owners plan proposes owners); only a rep from ANOTHER org
+  // is rejected.
+  if (deal.primaryRepId) {
+    if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
+    if (repOrg.get(deal.primaryRepId) !== orgId) {
+      results.skipped++;
+      if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
+      return;
+    }
+  }
+
+  const existing = await ctx.db
+    .query("deals")
+    .withIndex("by_orgId_crmId", (q) =>
+      q.eq("orgId", orgId).eq("crmId", deal.crmId),
+    )
+    .first();
+
+  // Read before the record the row has was: a sync's page can land after Canon wrote to the deal and read it back
+  // (docs/crm-deal-writeback.md), and must not put the old record beside the new values.
+  if (existing && (providerModifiedAt(deal.rawData) ?? Infinity) < (providerModifiedAt(existing.rawData) ?? -Infinity)) {
+    results.updated++;
+    return;
+  }
+
+  const value = dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), now);
+
+  // A deal the sync wrote with these values before writes nothing to its ledger stream; its sync time is stamped
+  // at most daily.
+  const syncHash = dealSyncHash(deal, value, follows);
+  if (existing && dealUnchanged(existing, deal, value, deal.extra, follows)) {
+    if (now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
+    results.updated++;
+    return;
+  }
+  // An archived copy of a Salesforce deal (dealCopies.ts) takes no ledger writes, so what HubSpot's totals need of
+  // it is kept beside its values. The mark on the hash makes the next sync after a restore write it in full.
+  if (existing?.archivedAt !== undefined && existing.copyOf !== undefined) {
+    const copyHash = `copy:${syncHash}`;
+    const crmTotals = { amount: deal.amount, isClosed: deal.isClosed, isWon: deal.isWon, owned: Boolean(deal.primaryRepId) };
+    if (existing.syncHash !== copyHash || existing.crmGoneAt !== undefined || now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { ...value, crmTotals, crmGoneAt: undefined, syncHash: copyHash });
+    results.updated++;
+    return;
+  }
+  // A new deal's row starts from what HubSpot says; an existing one's values reach it through the ledger, which
+  // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along.
+  const prepared = existing?.lastSyncAt === NOT_WRITTEN;
+  const starting = !existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, orgId) } : {};
+  const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: starting.currency!, syncHash })));
+  if (existing && !prepared) results.updated++;
+  else results.created++;
+  // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
+  const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
+  if (row) {
+    await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(lossReasonGone(existing, deal) ? { lossReason: null } : {}), ...starting, ownerId: deal.primaryRepId ?? null }, {
+      // A deal synced before Canon read currencies holds a guess, and one from before it read loss reasons none, from a snapshot HubSpot may not have changed since.
+      now, deferMirror: true, reread: ["currency", "lossReason"], ...(sent ? { sent } : {}), ...(existing ? { columns: { ...value, syncHash: savedDealHash(existing, syncHash), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+    });
+    if (moved) await clearCrmCompany(ctx, row, { kind: "hubspot", crmId: deal.crmId });
+  }
+  // Custom values carry no snapshot time, so the snapshot just written cannot refuse them (canon.ts saveCrmContact).
+  if (row && deal.extra && Object.keys(deal.extra).length) await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId }, deal.extra as DealValues, { now, deferMirror: true });
+}
+
 export const upsertDeals = internalMutation({
   args: {
     orgId: v.id("organizations"),
@@ -921,72 +1001,8 @@ export const upsertDeals = internalMutation({
   },
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
-    const now = Date.now();
-    const results = { created: 0, updated: 0, skipped: 0, skippedNames: [] as string[] };
-    // The fields this workspace set to always follow HubSpot: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
-    const follows = await crmFollowsKey(ctx, args.orgId, "hubspot");
-    const accountOf = accountResolver(ctx, args.orgId);
-    const repOrg = new Map<string, string | undefined>();
-
-    for (const deal of args.deals) {
-      // Ownerless deals sync into the mirror (the audit flags them and the
-      // deal.assign_owners plan proposes owners); only a rep from ANOTHER org
-      // is rejected.
-      if (deal.primaryRepId) {
-        if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
-        if (repOrg.get(deal.primaryRepId) !== args.orgId) {
-          results.skipped++;
-          if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
-          continue;
-        }
-      }
-
-      const existing = await ctx.db
-        .query("deals")
-        .withIndex("by_orgId_crmId", (q) =>
-          q.eq("orgId", args.orgId).eq("crmId", deal.crmId),
-        )
-        .first();
-
-      const value = dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), now);
-
-      // A deal the sync wrote with these values before writes nothing to its ledger stream; its sync time is stamped
-      // at most daily.
-      const syncHash = dealSyncHash(deal, value, follows);
-      if (existing && dealUnchanged(existing, deal, value, deal.extra, follows)) {
-        if (now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
-        results.updated++;
-        continue;
-      }
-      // An archived copy of a Salesforce deal (dealCopies.ts) takes no ledger writes, so what HubSpot's totals need of
-      // it is kept beside its values. The mark on the hash makes the next sync after a restore write it in full.
-      if (existing?.archivedAt !== undefined && existing.copyOf !== undefined) {
-        const copyHash = `copy:${syncHash}`;
-        const crmTotals = { amount: deal.amount, isClosed: deal.isClosed, isWon: deal.isWon, owned: Boolean(deal.primaryRepId) };
-        if (existing.syncHash !== copyHash || existing.crmGoneAt !== undefined || now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { ...value, crmTotals, crmGoneAt: undefined, syncHash: copyHash });
-        results.updated++;
-        continue;
-      }
-      // A new deal's row starts from what HubSpot says; an existing one's values reach it through the ledger, which
-      // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along.
-      const prepared = existing?.lastSyncAt === NOT_WRITTEN;
-      const starting = !existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId) } : {};
-      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: starting.currency!, syncHash })));
-      if (existing && !prepared) results.updated++;
-      else results.created++;
-      // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
-      const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
-      if (row) {
-        await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(lossReasonGone(existing, deal) ? { lossReason: null } : {}), ...starting, ownerId: deal.primaryRepId ?? null }, {
-          // A deal synced before Canon read currencies holds a guess, and one from before it read loss reasons none, from a snapshot HubSpot may not have changed since.
-          now, deferMirror: true, reread: ["currency", "lossReason"], ...(existing ? { columns: { ...value, syncHash: savedDealHash(existing, syncHash), ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
-        });
-        if (moved) await clearCrmCompany(ctx, row, { kind: "hubspot", crmId: deal.crmId });
-      }
-      // Custom values carry no snapshot time, so the snapshot just written cannot refuse them (canon.ts saveCrmContact).
-      if (row && deal.extra && Object.keys(deal.extra).length) await saveDealValues(ctx, row, { kind: "hubspot", crmId: deal.crmId }, deal.extra as DealValues, { now, deferMirror: true });
-    }
-
-    return results;
+    const sync = await dealSync(ctx, args.orgId);
+    for (const deal of args.deals) await upsertDeal(ctx, args.orgId, deal, sync);
+    return sync.results;
   },
 });

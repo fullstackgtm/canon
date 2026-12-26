@@ -48,13 +48,14 @@ export const handoverPendingMessage = (fields: readonly string[]) =>
 export const isRegisterCopy = (source: Pick<EntrySource, "kind" | "ref">): boolean => source.kind === "import" && source.ref.startsWith("register:");
 
 /**
- * An entry's body as a workspace sees it: null for a copy from the register, else without its changes to
+ * An entry's body as a workspace sees it: null for a copy from the register and for a CRM saying back what Canon wrote
+ * there (`sent`, docs/crm-deal-writeback.md), else without its changes to
  * register-kept fields, and null when those were all it changed. A body with no field changes (a create or delete, an
  * empty assert) passes through.
  */
 export function outwardBody(object: string, body: EntryBody, source: Pick<EntrySource, "kind" | "ref">): EntryBody | null {
   if (body.kind === "confirm" && body.createdAt !== undefined) return null;
-  if (isRegisterCopy(source)) return null;
+  if (isRegisterCopy(source) || ("sent" in body && body.sent)) return null;
   if (!REGISTER_KEPT[object]?.length) return body;
   return withoutFields(body, (field) => isRegisterKept(object, field));
 }

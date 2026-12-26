@@ -487,8 +487,8 @@ function Loaded({ desc }: { desc: ObjectDescription }) {
       if (failed) void viewerToast(session).error(`${verb} ${ok} of ${ids.length}. ${[...new Set([...problems, ...out.failed.values()])].slice(0, 3).join(" ")}`);
       else void viewerToast(session).success(`${verb} ${ok} ${ok === 1 ? desc.label.toLowerCase() : desc.pluralLabel.toLowerCase()}`);
       // One deal closed from the list is asked about as anywhere else; several are not, and hold today's date.
-      const [only] = ids.length === 1 ? out.results.values() : [];
-      if (object === "deal" && op === "update" && only?.status === "applied" && Object.keys(values ?? {}).some((f) => STAGE_FIELDS.includes(f))) announceDealStage(session, ids[0], only.version);
+      const saved = [...out.results].find(([, r]) => r.status === "applied");
+      if (object === "deal" && op === "update" && saved && Object.keys(values ?? {}).some((f) => STAGE_FIELDS.includes(f))) announceDealStage(session, saved[0], ids.length === 1 && "version" in saved[1] ? saved[1].version : 0);
       // Keep the ones that failed selected, so a retry is one click.
       setSelected(new Set([...out.failed.keys(), ...[...out.results].filter(([, r]) => saveProblem(r)).map(([id]) => id)]));
       refresh = reload(saves);

@@ -94,6 +94,7 @@ const RUNS_HOLDS: Record<string, string> = {
 const RECORDS_CLAIMS: Record<string, string> = {
   "convex/lib/objects/write.ts#save": "an update to a stream whose caller passes a claim store (lib/canon/streamLedger.ts appendWrite)",
   "convex/lib/canon/ledger.ts#ingestObservations": "a write to `facts` whose caller passes a claim store",
+  "convex/crmDealWrites.ts#recordClash": "a value HubSpot is found to have as Canon is about to write its own, also in a record read before, which the writer leaves alone",
 };
 
 test("a person's hold against a CRM is decided in lib/objects/write.ts, and the two writers run and record it", () => {

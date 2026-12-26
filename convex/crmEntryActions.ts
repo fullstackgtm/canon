@@ -7,29 +7,28 @@ import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { accessTokenForOrg, fetchHubSpotAccountInfo } from "./hubspotActions";
-import { answerOf, entryKind, HUBSPOT_BODY, HUBSPOT_ENTRY, HUBSPOT_TARGET, refIn, type EntryTarget } from "./lib/crmEntries";
+import { answerOf, grantKind, HUBSPOT_BODY, HUBSPOT_ENTRY, HUBSPOT_TARGET, refIn, type EntryTarget } from "./lib/crmEntries";
 import { fixtureFetch } from "./lib/hubspotFixture";
 import { twinFetch } from "./lib/twins";
 import { clientFor } from "./records";
 import { privateAppScopes } from "../engine/src/connectors/hubspotAuth.ts";
+import { HUBSPOT_WRITE_SCOPES } from "../engine/src/connectors/hubspotScopes.ts";
 
 const API = "https://api.hubapi.com";
 const REQUEST_MS = 30_000;
-/** What HubSpot's reference asks of a connection that creates calls, notes and meetings. */
-const WRITE_SCOPE = "crm.objects.contacts.write";
 
 type Asked = { status: number; body: Record<string, unknown> | null };
 /** One request, never repeated here. Throws when there is no answer. */
-async function ask(token: string, path: string, body?: unknown): Promise<Asked> {
+export async function ask(token: string, path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<Asked> {
   const res = await (fixtureFetch(token) ?? twinFetch)(`${API}${path}`, {
-    method: body === undefined ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(REQUEST_MS),
+    method, redirect: "manual", signal: AbortSignal.timeout(REQUEST_MS),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: res.status, body: await res.json().catch(() => null) as Record<string, unknown> | null };
 }
 
-const portalOf = async (token: string) => {
+export const portalOf = async (token: string) => {
   const id = (await fetchHubSpotAccountInfo(token))?.portalId;
   return id ? String(id) : null;
 };
@@ -44,7 +43,7 @@ async function liveScopes(token: string): Promise<{ scopes: string[]; key: boole
 
 /** Let the entries people log from now on be written to HubSpot: only these kinds, and only while the admin who calls this stays one. */
 export const save = action({
-  args: { kinds: v.array(entryKind) },
+  args: { kinds: v.array(grantKind) },
   returns: v.null(),
   handler: async (ctx, { kinds }): Promise<null> => {
     if (!kinds.length) throw new ConvexError("Pick what to write to HubSpot.");
@@ -52,10 +51,11 @@ export const save = action({
     const { accessToken } = await accessTokenForOrg(ctx, orgId);
     const [portal, live] = await Promise.all([portalOf(accessToken), liveScopes(accessToken)]);
     if (!portal || !live) throw new ConvexError("HubSpot didn’t say what this connection may do, so nothing was turned on. Try again in a minute. If it goes on and you connected with a service key, HubSpot may not list what that key may do: sign in with HubSpot instead.");
-    if (!live.scopes.includes(WRITE_SCOPE)) {
-      throw new ConvexError(`This connection may only read. HubSpot asks for ${WRITE_SCOPE} to add calls, notes and meetings. ${live.key
-        ? "Add it to the key in HubSpot, then connect again with that key."
-        : "Connect HubSpot again and allow it."}`);
+    const missing = [...new Set(kinds.map((k) => (k === "deal" ? HUBSPOT_WRITE_SCOPES.deal : HUBSPOT_WRITE_SCOPES.entry)))].filter(({ scope }) => !live.scopes.includes(scope));
+    if (missing.length) {
+      throw new ConvexError(`This connection may not do that. HubSpot asks for ${missing.map(({ scope, lets }) => `${scope} to ${lets}`).join(" and for ")}. ${live.key
+        ? `Add ${missing.length > 1 ? "them" : "it"} to the key in HubSpot, then connect again with that key.`
+        : `Connect HubSpot again and allow ${missing.length > 1 ? "them" : "it"}.`}`);
     }
     await ctx.runMutation(internal.crmEntryWrites.approve, { kinds, portal });
     return null;

@@ -111,13 +111,13 @@ const mergedRecord = v.object({
 });
 
 export const entryBody = v.union(
-  v.object({ kind: v.literal("assert"), status: v.union(v.literal("accepted"), v.literal("proposed")), assertions: v.array(assertion), createdAt: v.optional(v.number()), partial: v.optional(v.literal(true)) }),
+  v.object({ kind: v.literal("assert"), status: v.union(v.literal("accepted"), v.literal("proposed")), assertions: v.array(assertion), createdAt: v.optional(v.number()), partial: v.optional(v.literal(true)), sent: v.optional(v.literal(true)) }),
   v.object({ kind: v.literal("decide"), decisions: v.array(v.object({ fact, status: v.union(v.literal("accepted"), v.literal("rejected")) })) }),
   v.object({ kind: v.literal("lifecycle"), op: v.literal("create"), createdAt: v.optional(v.number()) }),
   v.object({ kind: v.literal("lifecycle"), op: v.union(v.literal("delete"), v.literal("restore"), v.literal("erase")) }),
   v.object({ kind: v.literal("lifecycle"), op: v.literal("merge"), into: v.string() }),
   v.object({ kind: v.literal("lifecycle"), op: v.literal("absorb"), mergeId: v.string(), from: v.array(mergedRecord) }),
-  v.object({ kind: v.literal("confirm"), fieldIds: v.array(v.string()), validFrom: v.optional(v.number()), createdAt: v.optional(v.number()) }),
+  v.object({ kind: v.literal("confirm"), fieldIds: v.array(v.string()), validFrom: v.optional(v.number()), createdAt: v.optional(v.number()), sent: v.optional(v.literal(true)) }),
   v.object({ kind: v.literal("revert"), mergeId: v.string(), fields: v.array(v.object({ fieldId: v.string(), fold: v.union(fieldFold, v.null()) })) }),
 );
 

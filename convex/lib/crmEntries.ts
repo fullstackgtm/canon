@@ -14,12 +14,18 @@ export const entryKind = v.union(v.literal("call"), v.literal("note"), v.literal
 export const isEntryKind = (object: string): object is EntryKind => (ENTRY_KINDS as readonly string[]).includes(object);
 export const KIND_PLURAL: Record<EntryKind, string> = { call: "calls", note: "notes", meeting: "meetings" };
 
-/** Raise it whenever `entryRequest` writes something else than before: an admin then sees the new example and approves again. */
+
+/** What an admin can allow: those, and the stage, amount and close date of deals (docs/crm-deal-writeback.md). */
+export const GRANT_KINDS = [...ENTRY_KINDS, "deal"] as const;
+export type GrantKind = (typeof GRANT_KINDS)[number];
+export const grantKind = v.union(entryKind, v.literal("deal"));
+
+/** Raise it whenever `entryRequest` or `dealRequest` writes something else than before: an admin then sees the new example and approves again. */
 export const WORDING = 1;
 
 // The approval -----------------------------------------------------------------
 
-export type EntryGrantTerms = { grantId: string; orgId: string; provider: "hubspot"; portal: string; kinds: readonly EntryKind[]; wording: number; createdBy: string; createdAt: number };
+export type EntryGrantTerms = { grantId: string; orgId: string; provider: "hubspot"; portal: string; kinds: readonly GrantKind[]; wording: number; createdBy: string; createdAt: number };
 
 export const signEntryGrant = (t: EntryGrantTerms, key: string) => hmacHex(key, JSON.stringify([
   "canon.crm_entry_grant.v1", t.grantId, t.orgId, t.provider, t.portal, [...t.kinds].sort(), t.wording, t.createdBy, t.createdAt,
@@ -43,6 +49,8 @@ export const entryReason = v.union(
   v.literal("off"), v.literal("approver_left"), v.literal("reapprove"), v.literal("portal"), v.literal("salesforce"),
   v.literal("role"), v.literal("agent"), v.literal("deleted"), v.literal("only_canon"), v.literal("no_match"), v.literal("too_long"),
   v.literal("not_allowed"), v.literal("refused"), v.literal("unreachable"),
+  // A deal's.
+  v.literal("changed_there"), v.literal("gone"), v.literal("no_stage"), v.literal("currency"), v.literal("mapped"), v.literal("needs"),
 );
 export type EntryReason = Infer<typeof entryReason>;
 
@@ -62,6 +70,12 @@ export const REASON_TEXT: Record<EntryReason, string> = {
   not_allowed: "HubSpot doesn’t let this connection write it. An admin can check its permissions on the HubSpot page",
   refused: "HubSpot refused it",
   unreachable: "HubSpot couldn’t be reached",
+  changed_there: "someone changed it in HubSpot too",
+  gone: "HubSpot has no such deal any more",
+  no_stage: "HubSpot doesn’t have this stage. Pick one of its stages, or add it there",
+  currency: "the deal is in another currency in HubSpot. Change the amount there",
+  mapped: "a field is read from another HubSpot property here, and Canon doesn’t write to that one",
+  needs: "HubSpot wants more filled in first",
 };
 
 /** Trying again changes nothing about these. */
@@ -70,10 +84,12 @@ export const FINAL: ReadonlySet<EntryReason> = new Set(["agent", "deleted"]);
 // Who may see it ----------------------------------------------------------------
 
 /** Everything of an entry that HubSpot gets or can tell from what it gets. */
-const SENT_FIELDS: Record<EntryKind, readonly string[]> = {
+export const SENT_FIELDS: Record<GrantKind, readonly string[]> = {
   call: ["subject", "callAt", "direction", "durationSeconds", "outcome", "notes"],
   meeting: ["title", "startAt", "endAt", "location", "outcome", "notes"],
   note: ["body"],
+  // A stage tells its outcome, and an amount its currency.
+  deal: ["stage", "forecastCategory", "probability", "isClosed", "isWon", "amount", "currency", "closeDate"],
 };
 const LINKS = ["accountId", "contactId", "dealId", "ownerId"] as const;
 export type RoleRules = { role: string; rules: readonly ObjectRule[] };
@@ -82,12 +98,12 @@ export type RoleRules = { role: string; rules: readonly ObjectRule[] };
  * The first role that may not see every entry of `kind` whole, or every record of an object the entry is about. HubSpot
  * knows nothing of Canon's roles, so what one of them may not see is not written there. Null when all may.
  */
-export function roleKeeping(roles: readonly RoleRules[], kind: EntryKind, about: readonly string[] = []): string | null {
+export function roleKeeping(roles: readonly RoleRules[], kind: GrantKind, about: readonly string[] = []): string | null {
   for (const { role, rules } of roles) {
     const access = accessOf({ userId: "", role, rules });
     const all = (object: string) => { const p = permissionOf(access, object); return p.read && p.visibility === "all"; };
     const { fields } = permissionOf(access, kind);
-    if (!all(kind) || [...SENT_FIELDS[kind], ...LINKS].some((f) => fields[f] === "hidden") || !about.every(all)) return role;
+    if (!all(kind) || [...SENT_FIELDS[kind], ...(kind === "deal" ? [] : LINKS)].some((f) => fields[f] === "hidden") || !about.every(all)) return role;
   }
   return null;
 }

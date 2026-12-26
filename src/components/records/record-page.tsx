@@ -32,7 +32,9 @@ import { LookupField } from "./lookup-field";
 import { useWorkspaceMoney } from "./money";
 import { DealRelations } from "./related-lists";
 import { DealGaps } from "@/components/crm/deal-gaps";
+import { DealCrmStatus, isDealField } from "@/components/crm/deal-in-crm";
 import { LostDealAgain } from "@/components/crm/lost-buyers";
+import { useOptionalQuery } from "@/lib/use-optional-query";
 import { RecordEnquiries } from "@/components/crm/enquiries";
 import { FieldGroups, Frame, History, SOURCE_LABEL, btn, type InDialog } from "./record-parts";
 import { RecordMissing, RecordOpening } from "./record-opening";
@@ -115,6 +117,8 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
   const crmClaims = useQuery(api.fieldClaims.forRecord, object === "deal" ? { streamId } : "skip");
   // Deal fields an admin set to always follow a CRM: a person's edit there lasts until the CRM's next write.
   const follows = useQuery(api.crmDisagreements.follows, object === "deal" ? {} : "skip");
+  // Whether the deal's stage, amount and close date are in HubSpot (convex/crmDeals.ts).
+  const inCrm = useOptionalQuery(api.crmDeals.status, object === "deal" ? { streamId } : "skip");
   const [busy, setBusy] = useState(false);
   const [playMembers, setPlayMembers] = useState<string>();
   const [peopleRevision, setPeopleRevision] = useState(0);
@@ -234,7 +238,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
             <InlineField field={f} picklistChoices={isDealStage ? stageChoices : undefined} value={(f.type === "formula" ? computed[f.fieldId] : shown.values[f.fieldId]) as CellValue | undefined} version={shown.version} team={f.type === "splits" ? splitTeam : team} money={money} readOnly={lockedField(f) || (isDealStage && !stageChoices)} onSave={(next, expected) => saveField(f, next, expected)} />
           )}
           {isDealStage && stageNote && <span className="block px-2 record-meta">{stageNote}</span>}
-          {crmClaims?.filter((c) => c.field === f.fieldId).map((c) => <CrmFieldNote key={c.id} claim={c} canTake={writable && !desc.readOnlyFields.includes(f.apiName)} fields={fields} team={team} money={money} />)}
+          {crmClaims?.filter((c) => c.field === f.fieldId).map((c) => <CrmFieldNote key={c.id} claim={c} canTake={writable && !desc.readOnlyFields.includes(f.apiName)} fields={fields} team={team} money={money} {...(inCrm?.maySend && isDealField(c.field) ? { sendTo: streamId } : {})} />)}
         </dd>
       </div>
     );
@@ -284,6 +288,7 @@ function LedgerRecordPage({ object, id, inDialog, layout }: { object: string; id
       const drawn = <>
         {header(sectionActions(section).flatMap((a) => offered([a], "header", [a.runs], { canEdit: writable, canDelete: canArchive, deleted, ...(stage ? { stage } : {}) }, {}, "deal").map((o) =>
           a.runs === "kernel.restore" ? restoreButton(o.label, o.disabled) : a.runs === "kernel.archive" ? archiveButton(o.label, o.disabled) : null)))}
+        {!loading && object === "deal" && active && <div className="mb-6 empty:hidden"><DealCrmStatus streamId={streamId} status={inCrm ?? null} fields={fields} money={money} /></div>}
         {!loading && object === "deal" && active && typeof record.values.closeDate === "string" && <div className="mb-6 empty:hidden"><LostDealAgain id={streamId} name={record.title} /></div>}
         {!loading && followUp(stage)}
         {/* The deal's missing company and people, up front: Canon's proposals to accept or dismiss (convex/dealGaps.ts). */}
