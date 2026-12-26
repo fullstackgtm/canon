@@ -11,17 +11,18 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { currentMemberInOrg, getCurrentUser, requireUser } from "./lib";
+import { currentMemberInOrg, getCurrentUser, memberInOrg, requireUser } from "./lib";
 import { callerClient, clientFor, requireCaller } from "./records";
 import { may, refuseLockedWrite, seesDealCompany, type Access } from "./lib/access";
-import { accessFor, dealVisible, requireWriteAccess } from "./permissions";
+import { accessFor, dealVisible, requireWriteAccess, type PendingSight } from "./permissions";
 import { edgeStore } from "./associations";
 import { createDealAsUser, saveDealEdit } from "./deals";
 import { orgPipelines } from "./pipelines";
 import { dealCloseDateError } from "./lib/pipelines";
 import { applyEdgeCommand } from "./lib/objects/associations";
 import { dealOfStream, mayEdit, setDealRoles } from "./dealCommittee";
-import { evidenceLink, linkToDeal } from "./dealGaps";
+import { evidenceOf, linkToDeal } from "./dealGaps";
+import { callReader, suggestsTo } from "./lib/modules/transcripts";
 import { candidateDeals } from "./granola";
 import { chatgptConnected } from "./chatgptAuth";
 import { conversationClosed } from "./conversations";
@@ -181,6 +182,7 @@ export const mine = query({
     const user = await getCurrentUser(ctx);
     if (!user) return { canCreateDeals: false, canResearch: false, groups: [] };
     const access = await accessFor(ctx, user);
+    const reader = callReader(ctx, user.orgId, access);
     const rows = await ctx.db.query("callSuggestions")
       .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", "pending"))
       .order("desc").take(PENDING_MAX);
@@ -197,14 +199,16 @@ export const mine = query({
         return {
           key, callId: null, conversationId: null, dealStreamId: dealStream, meetingUrl: null, source: "deal" as const,
           title: deal.name, at: Math.max(...open.map((s) => s.createdAt)),
-          suggestions: await Promise.all(open.sort((a, b) => Number(a.kind === "contact") - Number(b.kind === "contact")).map(async (s) => ({
-            id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null,
-            via: s.via ?? null, existing: Boolean(s.matchId), link: await evidenceLink(ctx, s),
-          }))),
+          suggestions: await Promise.all(open.sort((a, b) => Number(a.kind === "contact") - Number(b.kind === "contact")).map(async (s) => {
+            const { evidence, ...link } = await evidenceOf(ctx, reader, s);
+            return { id: s._id, kind: s.kind, values: s.values, evidence, research: s.research ?? null, via: s.via ?? null, existing: Boolean(s.matchId), link };
+          })),
         };
       }
       const callId = items[0]!.callId;
-      const call = callId ? await ctx.db.get(callId) : null;
+      const recorded = callId ? await ctx.db.get(callId) : null;
+      // Someone else's call, when its meeting is with someone they can't see, names nothing here.
+      const call = recorded && await suggestsTo(reader, recorded) ? recorded : null, unnamed = recorded !== null && !call;
       // The latest of the threads. One erased since ("Delete what was read") leaves its suggestions without a source.
       const threads = await Promise.all([...new Set(items.flatMap((s) => (s.conversationId ? [s.conversationId] : [])))].map((id) => ctx.db.get(id)));
       const conversation = threads.reduce((latest, c) => (c && (!latest || c.lastMessageAt > latest.lastMessageAt) ? c : latest), null);
@@ -220,7 +224,7 @@ export const mine = query({
         ...(call && isBroughtIn(call) ? { hasCompany: ((call.sourceMetadata as { accountIds?: unknown[] }).accountIds ?? []).length === 1 } : {}),
         title: call?.title ?? items[0]!.calendarEvent?.title ?? company ?? conversation?.counterpart.name ?? conversation?.counterpart.email ?? (callId || items[0]!.meetingStreamId ? "Meeting" : "Conversation"),
         at: listed.length ? Math.max(...listed.map((s) => s.spoke!.at)) : call?.callDate ? Date.parse(call.callDate) : (call?.createdAt ?? items[0]!.calendarEvent?.startAt ?? conversation?.lastMessageAt ?? Math.min(...items.map((s) => s.createdAt))),
-        suggestions: items.sort((a, b) => order[a.kind] - order[b.kind] || (b.spoke?.at ?? 0) - (a.spoke?.at ?? 0)).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: s.evidence ?? null, research: s.research ?? null, via: null, existing: false, ...(s.spoke ? { spoke: s.spoke } : {}),
+        suggestions: items.sort((a, b) => order[a.kind] - order[b.kind] || (b.spoke?.at ?? 0) - (a.spoke?.at ?? 0)).map((s) => ({ id: s._id, kind: s.kind, values: s.values, evidence: unnamed ? null : s.evidence ?? null, research: s.research ?? null, via: null, existing: false, ...(s.spoke ? { spoke: s.spoke } : {}),
           // Said in another of the threads than the one the group opens.
           link: s.conversationId && s.conversationId !== conversation?._id && threads.some((c) => c?._id === s.conversationId) ? { href: `/dashboard/conversations/${s.conversationId}`, external: false } : null })),
       };
@@ -231,19 +235,27 @@ export const mine = query({
 
 /** A pending person suggestion of the caller's, with what researching it needs: who, and their meeting. */
 export const forIdentify = internalQuery({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), id: v.id("callSuggestions") },
+  args: { orgId: v.id("organizations"), userId: v.id("users"), id: v.id("callSuggestions"), admitted: v.array(v.string()) },
   handler: async (ctx, args) => {
+    const found = <T,>(value: T, pending: readonly PendingSight[] = []) => ({ pending: [...pending], value });
     const s = await ctx.db.get(args.id);
-    if (!s || s.orgId !== args.orgId || s.userId !== args.userId || s.status !== "pending" || s.kind !== "contact") return null;
-    // Someone from LinkedIn has no address to research: what they said about where they work is the lead.
-    if (!s.values.email) return s.values.name && s.evidence ? { employer: { name: s.values.name, said: s.evidence } } : null;
-    const call = s.callId ? await ctx.db.get(s.callId) : null;
+    if (!s || s.orgId !== args.orgId || s.userId !== args.userId || s.status !== "pending" || s.kind !== "contact") return found(null);
+    const recorded = s.callId ? await ctx.db.get(s.callId) : null;
+    const user = await memberInOrg(ctx, args.userId, args.orgId);
+    const reader = user && callReader(ctx, args.orgId, await accessFor(ctx, user), new Set(args.admitted));
+    // Someone from LinkedIn has no address to research: what they said about where they work is the lead, when the suggestion shows its quote.
+    if (!s.values.email) {
+      const quoted = !recorded || (reader && await suggestsTo(reader, recorded));
+      return found(s.values.name && s.evidence && quoted ? { employer: { name: s.values.name, said: s.evidence } } : null, reader?.pending);
+    }
+    // The call's words are searched only for someone who may read them, whoever's call it is.
+    const call = recorded && reader && await reader.callSeen(recorded) ? recorded : null;
     const metadata = (call?.sourceMetadata ?? {}) as Record<string, unknown>;
     const participants = Array.isArray(call?.participants) ? (call.participants as Array<Record<string, unknown>>) : [];
     const owner = participants.find((p) => p.role === "owner");
-    return {
+    return found({
       // A call someone brought in is searched for on their own plan alone.
-      broughtIn: call !== null && isBroughtIn(call),
+      broughtIn: recorded !== null && isBroughtIn(recorded),
       person: { email: s.values.email, name: s.values.name ?? null },
       meeting: {
         title: call?.title ?? "Meeting",
@@ -254,7 +266,7 @@ export const forIdentify = internalQuery({
         oneOnOne: participants.filter((p) => p.role === "attendee").length === 1,
         webUrl: typeof metadata.webUrl === "string" ? metadata.webUrl : null,
       },
-    };
+    }, reader?.pending);
   },
 });
 

@@ -6,6 +6,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ArrowDown, ArrowUp, KeyRound, Loader2, RefreshCw, Search, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import { useScopedQuery } from "@/lib/use-scoped-query";
 import { GRANOLA_DEFAULT_LOOKBACK_DAYS, GRANOLA_LOOKBACK_DAYS } from "../../../../convex/lib/calls/granola";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
@@ -256,17 +257,17 @@ const SUGGESTION_REASON: Record<string, (count: number) => string> = {
 /** The meetings query's cap (convex/granola.ts MEETINGS_MAX). */
 const MEETINGS_SHOWN = 500;
 const OUTCOMES = { deal: "On a deal", logged: "No open deal", unmatched: "No matching contact" } as const;
-type Meeting = FunctionReturnType<typeof api.granola.meetings>[number];
+type Meeting = FunctionReturnType<typeof api.granola.meetingsScoped>[number];
 type SortKey = "title" | "at" | "owner" | "deal" | "people";
 const COLUMNS: Array<[SortKey, string]> = [["title", "Meeting"], ["at", "Date"], ["owner", "Owner"], ["people", "People"], ["deal", "Deal"]];
 
 /** Every imported Granola meeting: searchable, sortable, filtered by what the import did with it. */
 export function GranolaMeetings() {
-  const meetings = useQuery(api.granola.meetings);
+  const meetings = useScopedQuery(api.granola.meetingsLive, api.granola.meetingsScoped, {});
   const [search, setSearch] = useState("");
   const [outcome, setOutcome] = useState<"" | Meeting["outcome"]>("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "at", dir: "desc" });
-  if (meetings === undefined) return <p className="text-sm text-muted-foreground">Loading meetings…</p>;
+  if (!meetings) return <p className="text-sm text-muted-foreground">Loading meetings…</p>;
   if (meetings.length === 0) return <p className="text-sm text-muted-foreground">No meetings imported yet.</p>;
 
   const needle = search.trim().toLowerCase();

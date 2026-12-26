@@ -6,6 +6,7 @@ import { internal } from "./_generated/api";
 import { createUnipileClient } from "./lib/linkedin/unipile";
 import { unipileEnv } from "./lib/providers/linkedin";
 import { fakeModel } from "./lib/modules/ai";
+import { admittedOf } from "./lib/scopedRecordClient";
 import { callerClient } from "./records";
 
 const text = (x: unknown, max = 8000): string => typeof x === "string" ? x.slice(0, max) : "";
@@ -33,7 +34,10 @@ export const context = internalAction({
   args: { orgId: v.id("organizations"), userId: v.id("users"), section: v.string() },
   handler: async (ctx, a): Promise<Array<Record<string, unknown>>> => {
     if (!["all", "words", "counterparts", "sources"].includes(a.section)) throw new Error("Unknown personal context section.");
-    const snap = await ctx.runQuery(internal.moduleMe.snapshot, { orgId: a.orgId, userId: a.userId, counterparts: a.section === "all" || a.section === "counterparts" });
+    const read = (admitted: string[]) => ctx.runQuery(internal.moduleMe.snapshot, { orgId: a.orgId, userId: a.userId, counterparts: a.section === "all" || a.section === "counterparts", admitted });
+    let snap = await read([]);
+    // Meetings only the record service can judge for this member: read again with those whose calls they may read.
+    if (snap.pending.length) snap = await read(await admittedOf(callerClient(ctx, { orgId: a.orgId, access: snap.access }), a.orgId, snap.pending));
     if (a.section === "sources") return snap.sources;
     const out: Array<Record<string, unknown>> = a.section === "all" ? [...snap.sources] : [];
     if (a.section === "all" || a.section === "words") {

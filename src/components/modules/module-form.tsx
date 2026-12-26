@@ -1,6 +1,7 @@
 "use client";
 
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useScopedQuery } from "@/lib/use-scoped-query";
 import { uploadModuleFile } from "@/lib/module-files";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
@@ -547,7 +548,7 @@ function CallPicker({ id, value, onChange, required, label }: { id: string; valu
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   // The call it holds comes first, so its title shows before the picker opens.
-  const options = useQuery(api.modules.pickCall, { module: env.module, search: open ? search : "", ...(value ? { current: value } : {}) });
+  const options = useScopedQuery(api.modules.pickCall, api.modules.pickCallScoped, { module: env.module, search: open ? search : "", ...(value ? { current: value } : {}) });
   const shown = value ? options?.find((o) => o.id === value)?.label ?? (options ? "A call you can't see" : "…") : "";
   return (
     <Popover open={open} onOpenChange={setOpen}>

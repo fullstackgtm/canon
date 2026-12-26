@@ -12,6 +12,7 @@ import type { DayOrder } from "../../../convex/lib/region";
 import { useDayOrder } from "@/components/records/money";
 import { announceRecordsSaved, RecordLink } from "@/components/records/record-context";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useScopedQuery } from "@/lib/use-scoped-query";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { SelectField } from "@/components/ui/select";
@@ -239,7 +240,7 @@ function dueFrom(nextStep: string, saidAt: number, order: DayOrder | null): stri
 /** What Canon read in a saved call, for the person to accept or leave out, and then the follow-up. */
 function BroughtIn({ callId, already, onDone }: { callId: string; already: boolean; onDone: () => void }) {
   const session = useViewerSession();
-  const status = useQuery(api.callImports.status, { callId });
+  const status = useScopedQuery(api.callImports.status, api.callImports.statusScoped, { callId });
   const plan = useQuery(api.chatgptAuth.status)?.status === "connected";
   const [accepted, setAccepted] = useState<Accepted | null>(null);
   const [followUp, setFollowUp] = useState<string | null>(null);

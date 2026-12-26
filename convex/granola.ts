@@ -9,7 +9,7 @@ import { NO_CREDENTIAL } from "./lib/sealed";
 import { readBounded } from "./lib/boundedRead";
 import { can, refusal } from "./lib/capabilities";
 import { ConvexError, v } from "convex/values";
-import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser, memberInOrg } from "./lib";
 import { encryptForStorage } from "./lib/tokenHelpers";
@@ -18,7 +18,9 @@ import { requireWritable, saveAsCaller, view } from "./objects";
 import { calendarMeetingFor, meetingOnDay, recordedMeetingFor } from "./lib/calendar/links";
 import { attachTargets } from "./activityTargets";
 import { dealsOfCompany } from "./deals";
-import { accessFor, dealVisible } from "./permissions";
+import { accessFor, dealVisible, type PendingSight } from "./permissions";
+import { callerClient, requireCaller } from "./records";
+import { admitThenRead } from "./lib/scopedRecordClient";
 import { fieldLevel, type Access } from "./lib/access";
 import { DAY_MS, GRANOLA_DEFAULT_LOOKBACK_DAYS, GRANOLA_FOLDERS_MAX, GRANOLA_LOOKBACK_DAYS, pickDeal, TIMINGS_VERSION, type CandidateDeal } from "./lib/calls/granola";
 import { isOurSide, OUR_TEAM_MAX, teamEntry, teamOf } from "./lib/calls/suggestions";
@@ -121,18 +123,22 @@ export const status = query({
   },
 });
 
-/** Every imported meeting, newest first, for the meetings table on the Granola page (searched, sorted and filtered there). */
-export const meetings = query({
-  args: {},
-  handler: async (ctx) => {
+type ImportedMeeting = {
+  id: Id<"callRecordings">; title: string; at: number; owner: string | null; people: number; deal: string | null;
+  outcome: "deal" | "logged" | "unmatched"; suggestions: { reason: string; count: number } | null;
+};
+type ImportedMeetings = { pending: PendingSight[]; value: ImportedMeeting[] };
+
+/** The imported meetings the caller may read, newest first, for the meetings table on the Granola page (searched, sorted and filtered there). */
+async function meetingsAs(ctx: QueryCtx, seen: ReadonlySet<string>): Promise<ImportedMeetings> {
     const user = await getCurrentUser(ctx);
-    if (!user) return [];
+    if (!user) return { pending: [], value: [] };
     // By meeting date, not import order: a backfill imports old meetings after new ones.
     const imported = await readBounded(ctx.db.query("callRecordings")
       .withIndex("by_orgId_provider_callDate", (q) => q.eq("orgId", user.orgId).eq("provider", "granola")).order("desc"),
     MEETINGS_MAX, 5 * 1024 * 1024);
     const access = await accessFor(ctx, user);
-    const reader = callReader(ctx, user.orgId, access);
+    const reader = callReader(ctx, user.orgId, access, seen);
     const admitted = await Promise.all(imported.map((c) => reader.callSeen(c)));
     const calls = imported.filter((_, i) => admitted[i]);
     const deals = new Map<string, string | null>();
@@ -155,7 +161,20 @@ export const meetings = query({
         suggestions: check?.reason ? { reason: check.reason, count: check.count ?? 0 } : null,
       };
     }));
-    return rows.sort((a, b) => b.at - a.at);
+    return { pending: [...reader.pending], value: rows.sort((a, b) => b.at - a.at) };
+}
+
+/** For pages opened before `meetingsLive`, which can't take null: without the calls only an action can judge. Goes once production has served later pages. */
+export const meetings = query({ args: {}, handler: async (ctx): Promise<ImportedMeeting[]> => (await meetingsAs(ctx, new Set())).value });
+/** `meetingsAs` live: null when only an action can say which the caller may read. */
+export const meetingsLive = query({ args: {}, handler: async (ctx): Promise<ImportedMeeting[] | null> => { const read = await meetingsAs(ctx, new Set()); return read.pending.length ? null : read.value; } });
+export const meetingsFor = internalQuery({ args: { admitted: v.array(v.string()) }, handler: (ctx, args) => meetingsAs(ctx, new Set(args.admitted)) });
+/** `meetingsLive` for a role that sees only part of the workspace. */
+export const meetingsScoped = action({
+  args: {},
+  handler: async (ctx): Promise<ImportedMeeting[]> => {
+    const caller = await requireCaller(ctx, { read: true });
+    return admitThenRead<ImportedMeeting[]>(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.granola.meetingsFor, { admitted }));
   },
 });
 

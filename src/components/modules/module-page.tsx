@@ -1261,11 +1261,29 @@ function MarkedText({ text, marks }: { text: string; marks: readonly Mark[] }) {
   })}</>;
 }
 
-/** A Canon call's transcript, which Canon read as the caller: speakers by side, times, marked ranges and line actions. */
+type ShownTranscript = { state: string; title?: string; call?: { title: string; at: string | null; durationSeconds: number | null; timed: boolean }; lines?: TranscriptLine[] };
+
+/** A Canon call's transcript, which Canon read as the caller, asking an action when the page's own read couldn't tell whether it is theirs to read. */
 function Transcript({ n, ctx }: { n: Of<"transcript">; ctx: Ctx }) {
   const raw = ctx.formValue(n.call);
   const id = typeof raw === "string" ? raw : "";
-  const got = id ? (ctx.view.transcripts as Record<string, { state: string; title?: string; call?: { title: string; at: string | null; durationSeconds: number | null; timed: boolean }; lines?: TranscriptLine[] }>)[id] : undefined;
+  const got = id ? (ctx.view.transcripts as Record<string, ShownTranscript>)[id] : undefined;
+  return got?.state === "ask" ? <AskedTranscript key={id} n={n} ctx={ctx} id={id} /> : <TranscriptLines n={n} ctx={ctx} id={id} got={got} />;
+}
+
+function AskedTranscript({ n, ctx, id }: { n: Of<"transcript">; ctx: Ctx; id: string }) {
+  const session = useViewerSession();
+  const [got, setGot] = useState<ShownTranscript>();
+  useEffect(() => {
+    let on = true;
+    void session.run((client) => client.action(api.modules.transcriptScoped, { module: ctx.view.module.slug, call: id }), (read) => { if (on) setGot(read); }, () => { if (on) setGot({ state: "none" }); });
+    return () => { on = false; };
+  }, [session, ctx.view.module.slug, id]);
+  return got ? <TranscriptLines n={n} ctx={ctx} id={id} got={got} /> : <p role="status" className="text-sm text-muted-foreground">Loading the transcript…</p>;
+}
+
+/** Speakers by side, times, marked ranges and line actions. */
+function TranscriptLines({ n, ctx, id, got }: { n: Of<"transcript">; ctx: Ctx; id: string; got: ShownTranscript | undefined }) {
   if (!id || !got || got.state === "none") return <p className="text-sm text-muted-foreground">{renderText(n.empty ?? (id ? "No transcript you can read for this call." : "No call picked yet."), ctx.text)}</p>;
   if (got.state === "tooLong" || !got.call || !got.lines) return <p className="text-sm text-muted-foreground">{got.title}: the transcript runs past 5,000 lines, too long to show here.</p>;
   const lines = got.lines;

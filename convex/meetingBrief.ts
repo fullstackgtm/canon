@@ -17,6 +17,7 @@ import { lowestThrough } from "./lib/collections";
 import type { HistoryEntry } from "./lib/email/history";
 import { UNNAMED_MEETING } from "./lib/meetingWords";
 import { meetingEnd, meetingState, type MeetingState } from "./lib/meetings";
+import { admitThenRead } from "./lib/scopedRecordClient";
 import type { ListRow, ProjectedThrough, RegisterListRow } from "./lib/objects/listSpec";
 import type { DealRole } from "./lib/objects/registry";
 import { callerClient, requireCaller, type ActionCaller } from "./records";
@@ -114,7 +115,7 @@ export async function gatherBrief(ctx: ActionCtx, caller: ActionCaller, meetingI
   const entries: Array<HistoryEntry & { with?: string }> = [...logged.entries, ...written.flat()].filter((e) => e.id !== row.id && e.at <= now).sort((a, b) => b.at - a.at);
   const last = entries.find((e) => e.direction && (!person || !e.others));
   const shown = entries.slice(0, SAID_MAX);
-  const spoken = new Set((await wordsOn(ctx, shown, false)).map((w) => w.meetingId));
+  const spoken = new Set((await wordsOn(ctx, caller, shown, false)).map((w) => w.meetingId));
   const startAt = row.values.startAt;
   return {
     entries,
@@ -149,10 +150,10 @@ export async function gatherBrief(ctx: ActionCtx, caller: ActionCaller, meetingI
   };
 }
 
-/** The recorded words of the meetings among these entries that the caller may read (callImports.wordsOn): a meeting that withholds its notes withholds these. */
-export async function wordsOn(ctx: ActionCtx, entries: readonly HistoryEntry[], forPlan: boolean): Promise<Array<{ meetingId: string; text: string }>> {
+/** The recorded words of the meetings among these entries that the caller may read (callImports.wordsOn). */
+export async function wordsOn(ctx: ActionCtx, caller: ActionCaller, entries: readonly HistoryEntry[], forPlan: boolean): Promise<Array<{ meetingId: string; text: string }>> {
   const meetingIds = entries.flatMap((e) => (e.kind === "meeting" && e.id && !e.withheld ? [e.id] : []));
-  return meetingIds.length ? ctx.runQuery(internal.callImports.wordsOn, { meetingIds, forPlan }) : [];
+  return meetingIds.length ? admitThenRead(callerClient(ctx, caller), caller.orgId, (admitted) => ctx.runQuery(internal.callImports.wordsOn, { meetingIds, forPlan, admitted })) : [];
 }
 
 export const forMeeting = action({

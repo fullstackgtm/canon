@@ -8,8 +8,9 @@ import { memberInOrg } from "./lib";
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, type QueryCtx } from "./_generated/server";
-import { accessFor, dealVisible } from "./permissions";
-import { permissionOf } from "./lib/access";
+import { accessFor, dealVisible, type PendingSight } from "./permissions";
+import { permissionOf, type Access } from "./lib/access";
+import { callReader, meetingOf } from "./lib/modules/transcripts";
 import { membersOf } from "./dealCommittee";
 import { sourceInventoryOf } from "./dealGaps";
 import { sourceMatches } from "./lib/deals/gaps";
@@ -69,8 +70,8 @@ const INSIGHTS_MAX = 200;
 
 /** The activity a recording belongs to: a Granola meeting's stream, or the dialer call's activity. */
 async function activityOf(ctx: QueryCtx, r: Doc<"callRecordings">): Promise<string | null> {
-  const meta = (r.sourceMetadata ?? {}) as Record<string, unknown>;
-  if (typeof meta.meetingStreamId === "string") return meta.meetingStreamId;
+  const meta = (r.sourceMetadata ?? {}) as Record<string, unknown>, meeting = meetingOf(r);
+  if (meeting) return meeting;
   if (typeof meta.dialerCallId === "string") {
     const id = ctx.db.normalizeId("dialerCalls", meta.dialerCallId);
     const call = id ? await ctx.db.get(id) : null;
@@ -81,38 +82,49 @@ async function activityOf(ctx: QueryCtx, r: Doc<"callRecordings">): Promise<stri
 
 export type RecordingMeta = { id: string; activityId: string | null; dealId: string; title: string; at: number | null; ownerId: string | null; provider: string };
 
-/** The recordings filed on `dealIds` (deals the caller sees), since `since` (ms) when given. */
+/** Whoever reads the recordings, as lib/access.ts builds them, null as Canon, and the meetings an action admitted (transcripts.ts callReader). */
+const readerArgs = { access: v.union(v.any(), v.null()), admitted: v.array(v.string()) };
+/** Which recordings the reader may have the words of: as Canon, every one. */
+const recordingReader = (ctx: QueryCtx, a: { orgId: Id<"organizations">; access: Access | null; admitted: string[] }) => a.access && callReader(ctx, a.orgId, a.access, new Set(a.admitted));
+
+/** The recordings filed on `dealIds` (deals the caller sees) that the reader may read, since `since` (ms) when given. */
 export const recordingsOf = internalQuery({
-  args: { orgId: v.id("organizations"), dealIds: v.array(v.string()), since: v.union(v.number(), v.null()) },
-  handler: async (ctx, a): Promise<RecordingMeta[] | { over: true }> => {
+  args: { orgId: v.id("organizations"), dealIds: v.array(v.string()), since: v.union(v.number(), v.null()), ...readerArgs },
+  handler: async (ctx, a): Promise<{ pending: PendingSight[]; value: RecordingMeta[] | { over: true } }> => {
+    const reader = recordingReader(ctx, a);
+    const over = { pending: [], value: { over: true as const } };
     const out: RecordingMeta[] = [];
     for (const raw of a.dealIds) {
       const dealId = ctx.db.normalizeId("deals", raw);
       if (!dealId) continue;
       const recordings = await ctx.db.query("callRecordings").withIndex("by_dealId", (q) => q.eq("dealId", dealId)).take(RECORDINGS_MAX + 1);
       // Past the cap, before any date filter: a read never returns part of a deal's recordings as all of them.
-      if (recordings.length > RECORDINGS_MAX) return { over: true };
+      if (recordings.length > RECORDINGS_MAX) return over;
       for (const r of recordings) {
         if (r.orgId !== a.orgId) continue;
         const at = r.callDate ? Date.parse(r.callDate) : r._creationTime;
         if (a.since !== null && Number.isFinite(at) && at < a.since) continue;
+        if (reader && !await reader.callSeen(r)) continue;
         out.push({ id: r._id, activityId: await activityOf(ctx, r), dealId: raw, title: r.title, at: Number.isFinite(at) ? at : null, ownerId: r.ownerId ?? null, provider: r.provider });
-        if (out.length > RECORDINGS_MAX) return { over: true };
+        if (out.length > RECORDINGS_MAX) return over;
       }
     }
-    return out;
+    return { pending: [...reader?.pending ?? []], value: out };
   },
 });
 
 const SIDE = { rep: "Rep", customer: "Customer", unknown: "Speaker" } as const;
 
-/** One recording's transcript, a line per turn ("Customer (Sam Lee): ..."), and its insights. */
+/** One recording's transcript, a line per turn ("Customer (Sam Lee): ..."), and its insights. Judged again here: its meeting may be with someone else since it was listed. */
 export const recordingContent = internalQuery({
-  args: { orgId: v.id("organizations"), id: v.string(), /** Whoever reads it: what they do with it may run on their AI plan. Null as Canon. */ userId: v.union(v.string(), v.null()) },
+  args: { orgId: v.id("organizations"), id: v.string(), ...readerArgs },
   handler: async (ctx, a): Promise<{ transcript: string | null; insights: Array<{ type: string; text: string; evidence: string }> } | { over: true } | null> => {
     const id = ctx.db.normalizeId("callRecordings", a.id);
     const r = id ? await ctx.db.get(id) : null;
-    if (!r || r.orgId !== a.orgId || !readableOnPlanOf(r, a.userId)) return null;
+    // What the reader does with it may run on their AI plan.
+    if (!r || r.orgId !== a.orgId || !readableOnPlanOf(r, (a.access as Access | null)?.userId ?? null)) return null;
+    const reader = recordingReader(ctx, a);
+    if (reader && !await reader.callSeen(r)) return null;
     const segments = await ctx.db.query("callTranscriptSegments").withIndex("by_callId_segmentIndex", (q) => q.eq("callId", r._id as Id<"callRecordings">)).take(SEGMENTS_MAX + 1);
     const transcript = segments.length && segments.length <= SEGMENTS_MAX
       ? segments.map((s) => `${SIDE[s.speakerRole]}${s.speaker ? ` (${s.speaker})` : ""}: ${s.text}`).join("\n")

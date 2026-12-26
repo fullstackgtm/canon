@@ -23,13 +23,13 @@ export async function sourceStatus(ctx: QueryCtx, orgId: Id<"organizations">, us
   ];
 }
 export const snapshot = internalQuery({
-  args: { orgId: v.id("organizations"), userId: v.id("users"), counterparts: v.optional(v.boolean()) },
-  handler: async (ctx, { orgId, userId, counterparts }) => {
+  args: { orgId: v.id("organizations"), userId: v.id("users"), counterparts: v.optional(v.boolean()), admitted: v.optional(v.array(v.string())) },
+  handler: async (ctx, { orgId, userId, counterparts, admitted }) => {
     const access = (await principalAccess(ctx, orgId, [userId]))?.[0];
     if (!access) throw new Error("Personal context requires a current workspace member.");
     const accounts = await ownAccounts(ctx, orgId, userId);
     const sources = await sourceStatus(ctx, orgId, userId);
-    if (counterparts === false) return { sources, linkedinAccountId: accounts.linkedin.find((a) => a.status === "ok")?.unipileAccountId ?? null, rows: [], access, teamDomains: [] as string[] };
+    if (counterparts === false) return { sources, linkedinAccountId: accounts.linkedin.find((a) => a.status === "ok")?.unipileAccountId ?? null, rows: [], access, teamDomains: [] as string[], pending: [] };
     const members = await workspaceMembers(ctx, orgId);
     const granola = await ctx.db.query("integrations").withIndex("by_orgId_provider", (q) => q.eq("orgId", orgId).eq("provider", "granola")).first();
     const extra = granola?.syncConfig?.granolaOurTeam;
@@ -55,7 +55,7 @@ export const snapshot = internalQuery({
       }
     }
     const callerEmail = members.find((m) => m.id === userId)?.email?.toLowerCase();
-    const reader = callReader(ctx, orgId, access);
+    const reader = callReader(ctx, orgId, access, new Set(admitted));
     const calls = await ctx.db.query("callRecordings").withIndex("by_orgId_callDate", (q) => q.eq("orgId", orgId).gte("callDate", new Date(since).toISOString()).lte("callDate", new Date(now).toISOString())).take(5001);
     if (calls.length > 5000) throw new Error("Personal context exceeds 5,000 recent calls.");
     for (const c of calls) {
@@ -70,6 +70,6 @@ export const snapshot = internalQuery({
         add({ id: `email:${email}`, email, name: typeof p.name === "string" ? p.name : undefined }, "call", 1, Date.parse(c.callDate!));
       }
     }
-    return { sources, linkedinAccountId: accounts.linkedin.find((a) => a.status === "ok")?.unipileAccountId ?? null, rows, access, teamDomains: [...team.domains] };
+    return { sources, linkedinAccountId: accounts.linkedin.find((a) => a.status === "ok")?.unipileAccountId ?? null, rows, access, teamDomains: [...team.domains], pending: [...reader.pending] };
   },
 });

@@ -16,6 +16,8 @@ export const gtmParityBaseline: Readonly<Record<string, "read">> = {
   "api.icps.sizes": "read",
   "api.leadConversion.preview": "read",
   "api.marketSize.facets": "read",
+  // A module page's transcript for a role that sees part of the workspace; agents read a call with canon_conversations call_transcript.
+  "api.modules.transcriptScoped": "read",
   "api.records.chart": "read",
   "api.records.count": "read",
   "api.records.list": "read",

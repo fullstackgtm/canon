@@ -19,7 +19,7 @@ import { domainsOf, placePeople, recordsByAddress, type OnRecord, type Placed } 
 import { readPastedCall, type PastedCall, type PastedWhen } from "./lib/calls/pastedCall";
 import { teamOf } from "./lib/calls/suggestions";
 import type { RegisterListRow } from "./lib/objects/listSpec";
-import { meetingWordsSeen } from "./lib/scopedRecordClient";
+import { admitThenRead, meetingWordsSeen } from "./lib/scopedRecordClient";
 
 /** Names looked up at once: a call has a handful of speakers. */
 const NAMES_MAX = 50;
@@ -64,11 +64,11 @@ async function place(ctx: ActionCtx, caller: ActionCaller, args: { text: string;
   const userId = caller.userId as Id<"users">;
   const key = await keyOf(call.text);
   const own = `${key}:${userId}`;
-  const held = await ctx.runQuery(internal.callImports.before, { orgId, userId, keys: [own, key], ...(args.about?.object === "meeting" ? { meetingId: args.about.id } : {}) });
+  const client = callerClient(ctx, caller);
+  const held = await admitThenRead(client, orgId, (admitted) => ctx.runQuery(internal.callImports.before, { orgId, userId, keys: [own, key], ...(args.about?.object === "meeting" ? { meetingId: args.about.id } : {}), admitted }));
   if (!held) throw new ConvexError("Not authenticated");
   if (args.about?.object === "meeting" && !held.meeting) throw new ConvexError("That meeting is not in the workspace any more");
 
-  const client = callerClient(ctx, caller);
   const { access } = caller;
   // Its title, unless it names someone the caller can't see: a call brought in would carry it on.
   const readable = held.meeting && (await meetingWordsSeen(client, orgId, [held.meeting.id])).get(held.meeting.id);
@@ -234,8 +234,8 @@ export const bring = action({
       }),
     }).catch(async (cause: unknown) => {
       // Refused while it was being logged (a role that may not): the text does not stay behind.
-      const left = await ctx.runQuery(internal.callImports.before, { orgId, userId, keys: [p.key] });
-      return failed(cause instanceof ConvexError ? String(cause.data) : "The call could not be saved. Try again.", left?.call?.meetingGone ? left.call.id : undefined);
+      const left = await ctx.runQuery(internal.callImports.before, { orgId, userId, keys: [p.key], admitted: [] });
+      return failed(cause instanceof ConvexError ? String(cause.data) : "The call could not be saved. Try again.", left.value?.call?.meetingGone ? left.value.call.id : undefined);
     });
     if (logged?.status === "skipped") await failed(`The call could not be logged: ${logged.reason ?? "try again"}`, callId);
     return { ok: true, callId, already: false, save: logged?.save ?? null };
