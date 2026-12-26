@@ -4,7 +4,7 @@
  * leaves the list once the next deal is open, something is planned with them before the day, or a later day is set. It
  * reads only what the workspace recorded.
  */
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { action, internalQuery } from "./_generated/server";
@@ -155,10 +155,13 @@ export const forHome = action({
       filter: [CUSTOMERS, ...owner, ...which], sort: { field: "renewalDate", dir: "asc" }, limit,
     })))));
     const ending = await ctx.runQuery(internal.renewals.fromWonDeals, { orgId, today });
-    const [said, ...ended] = await Promise.all([
+    const found = await Promise.all([
       customers([{ field: "renewalDate", op: "gte", value: from }, { field: "renewalDate", op: "lte", value: to }], LIST_LIMIT_MAX),
       ...inBatches(ending, LIST_LIMIT_MAX).map((ids) => customers([{ field: "id", op: "in", value: ids }], ids.length)),
-    ]);
+      // In the first minute after the update that brought renewals, the register doesn't know the field yet.
+    ]).catch((e: unknown) => { if (e instanceof ConvexError && /^unknown (sort )?field renewalDate$/.test(String(e.data))) return null; throw e; });
+    if (!found) return null;
+    const [said, ...ended] = found;
     // By their own day, then in the order their contracts end.
     const companies = new Map<string, RegisterListRow>([...said.flatMap((p) => p.rows).sort((a, b) => String(a.values.renewalDate).localeCompare(String(b.values.renewalDate))), ...ended.flat().flatMap((p) => p.rows).sort((a, b) => ending.indexOf(a.id) - ending.indexOf(b.id))].map((r) => [r.id, r]));
 

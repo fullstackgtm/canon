@@ -4,7 +4,7 @@
  * sequences.ts.
  */
 import type { CallFunctions, FeedItem, Intent, ReadDoc, RecordChange } from "../../kernel/calls.ts";
-import { firstDay, localDate, MANUAL_STEPS, notToBeContacted, plan, stepChannels, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
+import { DAY_MS, firstDay, localDate, MANUAL_STEPS, notToBeContacted, plan, stepChannels, type Schedule, type Step, type StepKind } from "../../kernel/sequences.ts";
 import { hear, skipReasons, type Candidate, type Outcome, type OutcomeKind } from "./engine.ts";
 
 const scheduleOf = (doc: ReadDoc | null): Schedule => doc
@@ -322,6 +322,8 @@ export const calls: CallFunctions = {
       let lastDay = (e.data.lastDay as string | undefined) ?? null;
       // The first step counts its delay from the day the person started, kept, so a wake doesn't restart it.
       const startDay = (e.data.startDay as string | undefined) ?? firstDay(ctx.now, s);
+      // Before 0.8 only the day was kept: they started on it at the earliest, whatever the time zone, and never before they were added.
+      const startedAt = Number(e.data.startedAt ?? (e.data.startDay ? Math.max(e.createdAt, Date.parse(startDay) - DAY_MS) : ctx.now));
       const task = tasks.find((t) => t.data.contact === contact && Number(t.data.stepIndex) === stepIndex);
       if (task?.data.state === "open") {
         // They are back, or someone resumed them sooner: their task is one to do again.
@@ -333,7 +335,7 @@ export const calls: CallFunctions = {
         stepIndex += 1;
         lastDay = localDate(Number(task.data.doneAt ?? ctx.now), s.timeZone);
         if (stepIndex >= steps.length) {
-          out.push({ op: "patch", collection: "enrollments", key: e.key, data: { stepIndex, lastDay }, expect });
+          out.push({ op: "patch", collection: "enrollments", key: e.key, data: { stepIndex, startedAt, lastDay }, expect });
           out.push({ op: "transition", machine: "enrollment", name: "complete", key: e.key });
           continue;
         }
@@ -343,7 +345,7 @@ export const calls: CallFunctions = {
       const step = steps[stepIndex];
       const due = next.nextAt <= ctx.now;
       out.push({ op: "patch", collection: "enrollments", key: e.key, expect,
-        data: { stepIndex, startDay, startedAt: Number(e.data.startedAt ?? ctx.now), ...(lastDay ? { lastDay } : {}), ...(due ? {} : { nextAt: next.nextAt }) }, ...(due ? { unset: ["nextAt"] } : {}) });
+        data: { stepIndex, startDay, startedAt, ...(lastDay ? { lastDay } : {}), ...(due ? {} : { nextAt: next.nextAt }) }, ...(due ? { unset: ["nextAt"] } : {}) });
       if (due && MANUAL_STEPS.includes(step.kind)) {
         out.push({ op: "put", collection: "tasks", data: {
           sequence: sequence.key, contact, stepIndex, kind: step.kind, dueDay: next.day,

@@ -20,6 +20,9 @@ and verify releases.
 - Update with one command, `sh scripts/selfhost/update.sh`. It backs up your
   data first, and puts the old version and data back if the new one doesn't
   start. `--go-back` undoes the last update.
+- After an update, Home and a module's own pages tell an admin that the module
+  has a newer version and what it brings, with a button to update it. Follow-ups
+  already running in Sequences carry on, and stop when a buyer answers.
 - Settings tells an admin of a self-hosted install when a newer release is out
   and what it brings.
 - Home shows the follow-ups that are due and who to call first, with the reason

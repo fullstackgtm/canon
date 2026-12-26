@@ -1,1 +1,6 @@
-{"stage": "close"}
+{
+  "stage": "close",
+  "news": {
+    "0.7.0": "When someone closes a deal, Canon asks why with your own reasons to pick from."
+  }
+}

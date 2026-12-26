@@ -17,8 +17,14 @@ import type { PlannedObservation } from "./signals/observations";
 type Org = Id<"organizations">;
 export type BuyerEvent = { kind: BuyerEventKind; /** What names it: the same thing heard twice is one event. */ ref: string; at: number; returnOn?: string; member?: string; /** An `unsubscribe` from this way alone. */ channel?: "voice" | "linkedin" };
 
+/** What an email that landed in a linked mailbox says its sender did. A bounce counts for the address that failed: the caller asks whether the member has written elsewhere since. */
+export const receivedEvent = (e: { reply?: "reply" | "auto_reply" | "bounce"; class?: string; returnOn?: string; hardBounce?: boolean }): Pick<BuyerEvent, "kind" | "returnOn"> | null =>
+  e.reply === "auto_reply" ? { kind: "auto_reply", ...(e.returnOn ? { returnOn: e.returnOn } : {}) }
+  : e.reply === "bounce" ? (e.hardBounce ? { kind: "bounce" } : null)
+  : { kind: e.class === "unsubscribe" ? "unsubscribe" : "reply" };
+
 /** Older than this it can stop nothing that still runs: a mailbox or a CRM read for the first time says a lot of it. */
-const RECENT_MS = 90 * 86_400_000;
+export const RECENT_MS = 90 * 86_400_000;
 
 /**
  * Tell of one person, unless no installed module reads the feed. Written a moment later on its own: the whole workspace
@@ -30,11 +36,11 @@ export async function tellBuyerEvents(ctx: MutationCtx, orgId: Org, person: stri
 }
 
 /** Write what `tellBuyerEvents` was told, under each id the person had before a merge too: a module's docs keep the one they were made with. */
-export async function writeBuyerEvents(ctx: MutationCtx, orgId: Org, person: string, events: readonly BuyerEvent[]): Promise<void> {
+export async function writeBuyerEvents(ctx: MutationCtx, orgId: Org, person: string, events: readonly BuyerEvent[], wake = true): Promise<void> {
   const now = Date.now();
   const link = await canonLink(ctx, orgId, buyers.id);
   for (const id of await contactNames(ctx, orgId, await currentContact(ctx, orgId, person) ?? person)) {
-    for (const { ref, at, ...e } of events) await putFeedItem(ctx, link, BUYER_EVENTS, { id: `${e.kind}:${id}:${ref}`, data: { person: id, ...e, at: Math.min(at, now) } });
+    for (const { ref, at, ...e } of events) await putFeedItem(ctx, link, BUYER_EVENTS, { id: `${e.kind}:${id}:${ref}`, data: { person: id, ...e, at: Math.min(at, now) } }, wake);
   }
 }
 
@@ -60,6 +66,23 @@ export function buyerEventOf({ body, observedAt, occurredAt }: PlannedObservatio
     }
     case "received": return null;
   }
+}
+
+/** The lines that can say someone answered, by their event's kind. A hot lead from Explee is one too, found by its key. */
+export const ANSWER_LINES = ["received", "message", "logged", "reply_received", "answered"] as const;
+/** What a line already on a person's log says they answered, for a module that did not hear it then. What a member sent is left out: it could complete a task they still mean to do. A line conversation intake wrote is on everyone the email was to: it is this person's answer only where the reply path read it as theirs (emailAccounts.ts logReceived) and left what it read. */
+export function answerOf(line: PlannedObservation, order: DayOrder | null): BuyerEvent | null {
+  const { body, observedAt, occurredAt } = line;
+  const at = occurredAt ?? observedAt;
+  const email = body.type === "email" ? body.event : null;
+  if (email?.kind === "message" && email.direction === "in" && !email.reply && !email.class && !email.language) return null;
+  if (email?.kind === "received" || (email?.kind === "message" && email.direction === "in")) {
+    const away = loggedAway(body, at, order);
+    const said = away ? { kind: "auto_reply" as const, ...away } : receivedEvent(email);
+    return said && { ...said, ref: body.key, at };
+  }
+  const event = buyerEventOf(line, order);
+  return event?.kind === "sent" ? null : event;
 }
 
 /**

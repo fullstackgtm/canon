@@ -57,13 +57,14 @@ import { asDoc, renderTemplate, type Rendered } from "../../../modules/kernel/ou
 import { enqueueModuleMailboxEmail, previewModuleMailboxEmail, mailboxPeople } from "../outbound/moduleMailbox";
 import { outputProblems } from "../../../modules/kernel/calls.ts";
 import { digestAt, enqueue, noticeMode, type Enqueue } from "../outbound/queue";
+import { BUYER_EVENTS } from "../connectors/buyers.ts";
 import { appUrl } from "../runtimeConfig";
 import { secretsEqual, signedModuleFileUrl } from "./fileSecurity";
 import { migrationProblems, patched, type Expect, type Intent, type MigrationDoc, type MigrationResult, type ReadValue, type Workspace } from "../../../modules/kernel/calls.ts";
 import type { RecordReadSpec } from "./recordReads";
 import type { ListFilter } from "../objects/listSpec";
 import { canonRead, planRecordRead, dealFieldsOf, dealValues, memberFieldsOf, memberReportRows, DEAL_API_NAME, type PeopleQuery } from "./canonReads";
-import { BULK_JOB, REPORT_JOB, ensureActivityBaselines, invalidateActivatedJobLeases, bulkRow, dropKey, isFresh, markDirty, orderPartOf, retryFailed, sortText } from "./jobs";
+import { BULK_JOB, REPORT_JOB, ensureActivityBaselines, ensureConnectorCursors, invalidateActivatedJobLeases, bulkRow, dropKey, isFresh, markDirty, orderPartOf, retryFailed, sortText } from "./jobs";
 import { canonSourceFields, DEAL_ACCOUNT, isCanonSource, projectedCollections, recordObjectOf, reportFields, WEIGHTED_AMOUNT, type AggregateSpec, type ReportField } from "../../../modules/kernel/reports.ts";
 import { recordSourcePlan } from "./recordSources";
 import type { ModuleDocRow, ModuleDocScope, ModuleWhere } from "../objects/moduleReport";
@@ -1698,8 +1699,7 @@ function scopeOf(ctx: QueryCtx | MutationCtx, principal: Principal, pkg: Doc<"mo
       const t = renderText(c.title, { binds: { doc: { key: row.key, version: row.version, owner: row.ownerUserId ?? null, parentKey: row.parentKey ?? null, data: row.data } }, members: new Map(), currency: titleCurrency }).trim();
       return t || row.key;
     }
-    const f = c.title ?? Object.entries(c.schema.value).find(([, sp]) => !sp.optional && sp.fieldType.type === "string")?.[0];
-    const t = f ? row.data[f] : undefined;
+    const f = titleFieldOf(c), t = f ? row.data[f] : undefined;
     return typeof t === "string" && t ? t : row.key;
   };
   /** What a doc is named by in a message: its collection's declared `title`, else its key (a tally's key names its month and rep). */
@@ -3650,7 +3650,9 @@ export async function upgradeBatch(ctx: MutationCtx, pkg: Doc<"modulePackages">,
         const held = upgradeHeldRefs(manifestOf(pkg).collections[row.collection].schema, row.data);
         const problems = await fitProblems(nc.schema, row.data, upgradeResolver(ctx, pkg, held), new Map(), upgradeFiles(ctx, pkg));
         if (problems.length) {
-          await capturePackageState(ctx, source, () => ctx.db.patch(pkg._id, { pending: { ...p, error: `${item.collection} ${row.key} doesn't fit v${p.version}: ${problems.slice(0, 3).join("; ")}. Fix the doc, or cancel the upgrade.` } }));
+          // By its name where every manager reads the collection: a key says nothing to whoever has to change it.
+          const name = nc.access.manager === "all" ? row.data[titleFieldOf(nc) ?? ""] : null, named = typeof name === "string" && name ? `“${name.slice(0, 80)}”` : null;
+          await capturePackageState(ctx, source, () => ctx.db.patch(pkg._id, { pending: { ...p, error: `${item.collection} ${named ?? row.key} doesn't fit v${p.version}: ${problems.slice(0, 3).join("; ")}. Change it and try again, or cancel the update in Customization.` } }));
           return "failed";
         }
         // An owner field added by this version is stored per doc here (modules/kernel/upgrade.ts).
@@ -3712,6 +3714,11 @@ async function activate(ctx: MutationCtx, pkg: Doc<"modulePackages">) {
   await servesNewVersion(ctx, pkg.orgId, pkg.moduleId, JSON.parse(text) as ModuleManifest, previousManifest);
 }
 
+/** The field a collection's docs are called by: its `title`, else its first required text. */
+const titleFieldOf = (c: CollectionDecl) => c.title ?? Object.entries(c.schema.value).find(([, sp]) => !sp.optional && sp.fieldType.type === "string")?.[0];
+
+const readsFeed = (m: ModuleManifest, feed: string) => Object.values(m.feeds ?? {}).some((f) => f.feed === feed);
+
 /**
  * A version installed over an earlier one serves from now on: its docs (migrated, or its reports' collections) go to
  * the record service again, whole, and its `upgrade` job, if it declares one, is dirtied once (docs/modules.md,
@@ -3725,6 +3732,12 @@ export async function servesNewVersion(ctx: MutationCtx, orgId: Id<"organization
   // Keys that failed under the old version run again under this one.
   await retryFailed(ctx, orgId, moduleId, m);
   await startImports(ctx, orgId, moduleId, m, reinstalled);
+  // The first version to hear what buyers do: who answered the version before it is told now, and nothing after is missed.
+  if (previousManifest && readsFeed(m, BUYER_EVENTS) && !readsFeed(previousManifest, BUYER_EVENTS)) {
+    await ensureConnectorCursors(ctx, orgId, moduleId, m);
+    const pkg = await installedModule(ctx, orgId, moduleId);
+    if (pkg) await ctx.scheduler.runAfter(0, internal.buyerEvents.catchUp, { orgId, since: pkg._creationTime });
+  }
 }
 
 /**

@@ -10,10 +10,11 @@ import type { Doc } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
 import { agentClientOf, getCurrentUser, requireCap } from "./lib";
 import { refuseNarrowed } from "./lib/access";
+import { can } from "./lib/capabilities";
 import { isFillJob } from "./lib/jobPhases";
 import { moduleRuntimeAvailable } from "./lib/integrationsAvailable";
 import { autoUpgradeOf, linksOf, navOf, upgradeOf } from "./lib/modules/navRows";
-import { cardsForOrg } from "./lib/modules/cards";
+import { cardsForOrg, updateOf } from "./lib/modules/cards";
 import { enabledModules, neverHad } from "./lib/modules/packages";
 import { overnightItems } from "./lib/overnight";
 import { emptyOrganizationReadiness, organizationReadinessFromRow } from "./lib/organizationReadiness";
@@ -77,12 +78,14 @@ export const modules = query({
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
     if (!user) return [];
-    const on = (await enabledModules(ctx, user.orgId)).filter(({ manifest }) => moduleRuntimeAvailable(manifest)).map(({ pkg, manifest: m }) => ({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: upgradeOf(pkg), reportsTakeover: reportsTakeover(pkg), autoUpgrade: autoUpgradeOf(pkg) }));
+    // A newer version is news only for whoever may install it.
+    const updates = can(user, "recipes.decide");
+    const on = (await enabledModules(ctx, user.orgId)).filter(({ manifest }) => moduleRuntimeAvailable(manifest)).map(({ pkg, manifest: m }) => ({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), update: updates ? updateOf(pkg) : null, upgrade: upgradeOf(pkg, user), reportsTakeover: reportsTakeover(pkg), autoUpgrade: autoUpgradeOf(pkg) }));
     const waiting = [];
     for (const m of await cardsForOrg(ctx, user.orgId)) {
       if (!moduleRuntimeAvailable(m)) continue;
       if (!on.some((x) => x.moduleId === m.id) && (await neverHad(ctx, user.orgId, m.id))) {
-        waiting.push({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), upgrade: null, reportsTakeover: false, autoUpgrade: null });
+        waiting.push({ moduleId: m.id, slug: moduleSlug(m.id), title: m.title, description: m.description, version: m.version, nav: navOf(m), links: linksOf(m), update: null, upgrade: null, reportsTakeover: false, autoUpgrade: null });
       }
     }
     return [...on, ...waiting];

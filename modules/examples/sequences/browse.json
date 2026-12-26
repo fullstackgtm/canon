@@ -1,1 +1,8 @@
-{"stage": "prospect"}
+{
+  "stage": "prospect",
+  "news": {
+    "0.8.0": "Follow-ups stop by themselves when a buyer answers, plans a meeting or asks to be left alone. A new follow-up takes one form: who, a subject and your first email.",
+    "0.8.1": "If a buyer asks not to be called or messaged on LinkedIn, only the follow-ups that would do that stop.",
+    "0.8.2": "Follow-ups that were already running carry on from the step they had reached, and stop on an answer too."
+  }
+}

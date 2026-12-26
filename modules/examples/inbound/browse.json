@@ -1,1 +1,6 @@
-{"stage": "prospect"}
+{
+  "stage": "prospect",
+  "news": {
+    "0.2.0": "A new form starts with name, work email, company and a message, and whoever fills it in shows on Home until someone answers."
+  }
+}

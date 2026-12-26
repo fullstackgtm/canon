@@ -1,1 +1,6 @@
-{"stage": "prospect"}
+{
+  "stage": "prospect",
+  "news": {
+    "0.5.0": "Your call queue can take call tasks from any module that plans calls, not only Sequences."
+  }
+}

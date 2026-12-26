@@ -58,6 +58,13 @@ the last image if you may want to go back.
 The script stops, and points to the sections below, when you built the image
 yourself or your copy has commits of its own.
 
+The modules you installed keep their version, and everything in them, until an
+admin updates each one. Home and the module's own pages say when a newer version
+came with the release and what it brings. **Update** there shows what changes
+before anything does. If an update stops, the old version keeps working and the
+same place says what to change. Modules from your starting plan update by
+themselves within the hour, unless the new version would remove data.
+
 Settings shows an admin the version that runs and any newer signed release. Set
 `CANON_UPDATE_CHECK=off` in `.env` and run `docker compose up -d` to switch
 that check off. [What Canon runs](what-canon-runs.md#installation-and-updates)

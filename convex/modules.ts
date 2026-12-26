@@ -37,6 +37,7 @@ import { accessFor, roleBasesOf, workspaceMembers } from "./permissions";
 import { baseRole } from "./lib/roles";
 import { openSource, parseSource, resolveSource, sameRepo, sourceText, type Connection, type PinnedSource, type SourceBases } from "./lib/recipeSources";
 import { orgConnections } from "./lib/recipes";
+import { newsSince } from "./lib/modules/cards";
 import { autoUpgradeOf, linksOf, navOf, upgradeOf } from "./lib/modules/navRows";
 import { enabledModules, enablementRow, installedModule, isEnabled, manifestOf, packageRow, storePendingManifest, MODULE_CONTRIBUTION, MODULE_POINT } from "./lib/modules/packages";
 import { assertOwnedPackageChange } from "./lib/modules/interfaceOwnership";
@@ -298,7 +299,7 @@ export const installed = query({
         // Its background work: keys waiting, running and failed, and how far its deal feed is behind the ledger.
         jobs: await jobStatus(ctx.db, caller.user.orgId, m.id, m, Date.now()),
         // A newer version installing: how far its backfill is, or why it stopped.
-        upgrade: upgradeOf(pkg), autoUpgrade: autoUpgradeOf(pkg),
+        upgrade: upgradeOf(pkg, caller.user), autoUpgrade: autoUpgradeOf(pkg),
       };
     }));
     return { canEdit, developmentInstalls: developmentInstallsEnabled(), modules };
@@ -2909,6 +2910,8 @@ export async function previewOf(fetched: Fetched) {
   }
   return {
     upgrade,
+    /** What the versions since the installed one brought, in plain words, for a module Canon ships. */
+    news: base && pinned.kind === "canon" ? newsSince(pinned.id, base.version) : [],
     /** The stored version this plans over, installed or kept by an uninstall, or null for a first install: what a draft's publish is bound to. */
     over: base ? { epoch: base.epoch, installed: existing !== null } : null,
     imports: importsOf(m),

@@ -75,8 +75,8 @@ const canonical = (x: unknown): string =>
   : JSON.stringify(x) ?? "null";
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
-/** Write one item of `feed` through `link`. The link must belong to the feed's connector and be live. */
-export async function putFeedItem(ctx: MutationCtx, link: Doc<"connectorLinks">, feed: string, item: FeedItemIn): Promise<PutResult> {
+/** Write one item of `feed` through `link`. The link must belong to the feed's connector and be live. With `wake` false, the caller wakes the modules that read it, once for all it writes. */
+export async function putFeedItem(ctx: MutationCtx, link: Doc<"connectorLinks">, feed: string, item: FeedItemIn, wake = true): Promise<PutResult> {
   const owner = feedOf(feed);
   if (!owner || owner.connector.id !== link.connector) throw new Error(`${link.connector} doesn't write ${feed}.`);
   if (link.status === "revoked") return { status: "refused", error: "This link was removed." };
@@ -107,6 +107,6 @@ export async function putFeedItem(ctx: MutationCtx, link: Doc<"connectorLinks">,
     before, after: deleted ? null : data, at: now,
   });
   await ctx.db.patch(link._id, { lastItemAt: now });
-  if (await feedIsRead(ctx, link.orgId, feed)) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId: link.orgId });
+  if (wake && await feedIsRead(ctx, link.orgId, feed)) await ctx.scheduler.runAfter(0, internal.moduleJobs.feedItems, { orgId: link.orgId });
   return { status: "written", seq };
 }
