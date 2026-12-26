@@ -29,6 +29,7 @@ import { conversationClosed } from "./conversations";
 import { calendarReadV, openRead, readSoon } from "./lib/calendar/feeds";
 import { pickDeal } from "./lib/calls/granola";
 import { callNotes, isBroughtIn } from "./lib/calls/broughtIn";
+import { waitingSuggestions } from "./lib/calls/waiting";
 import { nameFromDomain, type PlannedSuggestion, type SuggestionReason } from "./lib/calls/suggestions";
 import type { Spoke } from "./lib/conversations/extract";
 import { companyDomainOf } from "./lib/calls/whoIs";
@@ -49,7 +50,7 @@ type ListedGroup = {
   source: "call" | "email" | "linkedin" | "deal" | "calendar" | null; title: string; at: number; suggestions: ListedSuggestion[];
 };
 
-/** Pending suggestions one person's list shows: a busy inbox leaves a few hundred. */
+/** Pending suggestions looked through for a deal that already waits with a company: the latest, a mailbox's list aside. */
 const PENDING_MAX = 500;
 /** Members waiting on one company or person, at most. */
 const SAME_KEY_MAX = 50;
@@ -156,7 +157,7 @@ export async function recordSuggestions(ctx: MutationCtx, args: Recorded): Promi
     if (seen.some((x) => !withDeal || x.userId === args.userId || x.status !== "pending")) continue;
     if (s.kind === "deal" && conversation && counterpart) {
       const waiting = await ctx.db.query("callSuggestions")
-        .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending")).take(PENDING_MAX);
+        .withIndex("by_orgId_and_userId_and_status_and_spoke_at", (q) => q.eq("orgId", args.orgId).eq("userId", args.userId).eq("status", "pending").eq("spoke.at", undefined)).order("desc").take(PENDING_MAX);
       const other = waiting.find((w) => w.kind === "deal" && w.counterpart === counterpart);
       const others = other?.conversationId ? await ctx.db.get(other.conversationId) : null;
       if (other && others && others.lastMessageAt > conversation.lastMessageAt) continue;
@@ -183,10 +184,7 @@ export const mine = query({
     if (!user) return { canCreateDeals: false, canResearch: false, groups: [] };
     const access = await accessFor(ctx, user);
     const reader = callReader(ctx, user.orgId, access);
-    const rows = await ctx.db.query("callSuggestions")
-      .withIndex("by_orgId_and_userId_and_status", (q) => q.eq("orgId", user.orgId).eq("userId", user._id).eq("status", "pending"))
-      .order("desc").take(PENDING_MAX);
-    rows.reverse();
+    const { rows } = await waitingSuggestions(ctx, user);
     const bySource = new Map<string, Doc<"callSuggestions">[]>();
     for (const r of rows) bySource.set(sourceOf(r), [...(bySource.get(sourceOf(r)) ?? []), r]);
     const groups = (await Promise.all([...bySource].map(async ([key, items]): Promise<ListedGroup | null> => {
