@@ -16,6 +16,7 @@ import { activeRoleIn } from "./lib/membership";
 import type { OwnerScope } from "./lib/objects/listSpec";
 import { accessOf, canSeeRecord, CONFIGURABLE_ROLES, hasOwnerField, hiddenFields, intersectScopes, narrowsReads, ownerScope, permissionOf, refuseNarrowed, unhideableFields, viewerAccessHash, type Access, type ObjectRule, type RoleKey } from "./lib/access";
 import { loadOrgObject } from "./lib/objects/orgDefs";
+import { mayWithholdWords } from "./lib/meetingWords";
 import { ID } from "./lib/canon/identity";
 import { STANDARD_OBJECTS } from "./lib/objects/registry";
 import { roleLayers, teamKey } from "./lib/sharedPageLayers";
@@ -161,6 +162,13 @@ export async function entitySight(ctx: QueryCtx, accesses: readonly Access[], en
 /** Whether a sight admits its entity: seen, or a record-service id an action admitted through a scoped client. */
 export const sightAdmits = (sight: EntitySight, admitted: ReadonlySet<string>) => ("seen" in sight ? sight.seen : admitted.has(sightKey(sight)));
 
+/** Whether an action admitted a meeting's words for all it is linked to now (lib/meetingWords.ts meetingKey): the key is read only for a meeting that was admitted. */
+export async function wordsAdmitted(admitted: ReadonlySet<string>, meetingId: string, keyNow: () => Promise<string | null>): Promise<boolean> {
+  if (![...admitted].some((k) => k.startsWith(`${meetingId}:`))) return false;
+  const key = await keyNow();
+  return key !== null && admitted.has(key);
+}
+
 /**
  * Whether every one of `accesses` sees an entity, judged by a query alone: a
  * company or person only the record service can judge is not admitted, so a
@@ -183,9 +191,10 @@ export function recordSight(accesses: readonly Access[], object: "account" | "co
 /**
  * A company or person a query could not judge, for an action to admit
  * (lib/scopedRecordClient.ts admitThenRead): its record-service id, or a
- * company's domain (signals and heat are keyed by it).
+ * company's domain (signals and heat are keyed by it). A meeting: whether the
+ * caller may have its words (lib/meetingWords.ts), which hides no record.
  */
-export type PendingSight = { object: "account" | "contact"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };
+export type PendingSight = { object: "account" | "contact" | "meeting"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };
 
 /**
  * The judge for a read keyed by many records (a review queue, a batch, a
@@ -207,6 +216,12 @@ export function sightJudge(ctx: QueryCtx, accesses: readonly Access[], admitted:
     pending,
     entity: async (entity: Doc<"canonEntities"> | null) => entity !== null && admits(await entitySight(ctx, accesses, entity)),
     record: (object: "account" | "contact", recordId: string) => admits(recordSight(accesses, object, recordId)),
+    /** A meeting's title, notes and location, once the meeting itself is seen (lib/meetingWords.ts). `keyNow` reads its key (objects.ts meetingKeyNow). */
+    words: async (meetingId: string, keyNow: () => Promise<string | null>) => {
+      if (!accesses.some(mayWithholdWords) || await wordsAdmitted(admitted, meetingId, keyNow)) return true;
+      pending.push({ object: "meeting", recordId: meetingId });
+      return false;
+    },
     /** A company by its domain (lowercased): admitted as the domain itself. */
     domain: (domain: string) => {
       const d = domain.toLowerCase();

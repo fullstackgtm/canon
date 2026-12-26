@@ -128,7 +128,7 @@ export async function contactHistory(ctx: ActionCtx, caller: ActionCaller, clien
   const history = async () => {
     let reads = [...past, ...past.filter((r) => r.object === "meeting").map((r) => ({ ...r, ahead: true }))];
     for (let page = 0; reads.length && page < PAGES; page++) {
-      const pages = await asListError(() => client.listBatch(orgId, reads.map((r): ListBatchItem => ({ kind: "projection", object: r.object, body: {
+      const pages = await asListError(() => (client.wordless ?? client).listBatch(orgId, reads.map((r): ListBatchItem => ({ kind: "projection", object: r.object, body: {
         fields: [...new Set([r.field, r.at, "outcome", ...(r.ahead && !names.has("dealId") ? ["dealId"] : [])])], skipCount: true,
         filter: [{ field: r.field, op: "in", value: [...r.on] }, { field: r.at, op: r.ahead ? "gt" : "lte", value: r.from }], sort: { field: r.at, dir: r.ahead ? "asc" : "desc" }, limit: LIST_LIMIT_MAX,
       } }))));

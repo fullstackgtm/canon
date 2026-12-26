@@ -5,7 +5,7 @@
 import { overContactRow } from "../../../convex/lib/canon/policy.ts";
 import { statusListed, type ListRow } from "../../../convex/lib/objects/listSpec.ts";
 
-export type HotRow = { streamId: string; version: number; title: string; values: Record<string, unknown>; updatedAt: number; lifecycle: { status: ListRow["status"] } };
+export type HotRow = { streamId: string; version: number; title: string; values: Record<string, unknown>; updatedAt: number; lifecycle: { status: ListRow["status"] }; /** A meeting without its words, which a list read has if the viewer may read them (convex/lib/meetingWords.ts): a newer one asks for that read (use-object-list.ts). */ withheld?: true };
 
 /** The field that titles a company or person: its hot row's `title` is empty when the stream never resolved it. */
 const REGISTER_TITLE: Record<string, string> = { account: "name", contact: "fullName" };
@@ -24,7 +24,7 @@ export function overlaid<R extends ListRow>(row: R, hot: HotRow | null | undefin
   if (hot === null && titled === undefined) return null;
   if (!hot || hot.version < row.version) return row;
   if (!statusListed(hot.lifecycle.status, deleted)) return null;
-  const title = titled === undefined ? hot.title : Object.hasOwn(hot.values, titled) ? String(hot.values[titled] ?? "") : row.title;
+  const title = titled === undefined ? hot.withheld ? row.title : hot.title : Object.hasOwn(hot.values, titled) ? String(hot.values[titled] ?? "") : row.title;
   const values = row.object === "contact" ? overContactRow(row.values, hot.values) : hot.values;
   return { ...row, version: hot.version, title, values: { ...row.values, ...(values as ListRow["values"]) }, updatedAt: hot.updatedAt, status: hot.lifecycle.status };
 }

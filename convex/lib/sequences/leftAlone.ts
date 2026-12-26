@@ -31,7 +31,7 @@ function taskOf(manifest: ModuleManifest, it: AppliedIntent) {
 export async function onFileFor(ctx: ActionCtx, orgId: Id<"organizations">, manifest: ModuleManifest, intents: readonly AppliedIntent[]): Promise<OnFile[]> {
   const contactIds = [...new Set(intents.flatMap((it) => taskOf(manifest, it)?.contact ?? []))];
   if (!contactIds.length) return [];
-  const became: Map<string, string> = new Map(await ctx.runQuery(internal.outreach.survivors, { orgId, contactIds }));
+  const became: Map<string, string> = new Map(await ctx.runQuery(internal.dealCommittee.survivors, { orgId, object: "contact", ids: contactIds }));
   return Promise.all(contactIds.map(async (contactId) => ({ ...identifiersOf(((await clientFor(ctx).getContact(orgId, became.get(contactId) ?? contactId)) ?? {}) as Record<string, unknown>), contactId })));
 }
 

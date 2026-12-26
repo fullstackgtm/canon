@@ -39,7 +39,7 @@ async function ask({ sent, received = [], calls = [], meetings = [], theirs = []
     ...createFakeRecordClient({ store }),
     listBatch: async (_ws, queries) => queries.map((q) => ({ rows: (rows[q.object] ?? []).filter((r) => q.body.filter!.every((f) => !("op" in f) || inside((r as { values: Values }).values[f.field], f))), total: 0, nextCursor: null, projectedThrough: {} })) as never,
   }, [access], async () => null);
-  const M = loadConvex(["outreach.ts", "activityTargets.ts", "suppressions.ts"], {
+  const M = loadConvex(["outreach.ts", "dealCommittee.ts", "activityTargets.ts", "suppressions.ts"], {
     "lib.ts": (real) => ({ ...real, agentClientOf: async () => null }),
     "records.ts": (real) => ({ ...real, requireCaller: async () => ({ orgId: ORG, userId: "users:ada", role, access }), callerClient: () => client, clientFor: () => client }),
   });

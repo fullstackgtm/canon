@@ -64,6 +64,7 @@ const READ_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "objects:historyScoped",
   "objects:job",
   "objects:list",
+  "objects:read",
   "objects:search",
   "objects:searchText",
   "recordMerges:preview",

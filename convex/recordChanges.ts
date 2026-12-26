@@ -9,6 +9,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { orgObjectDefs } from "./ledgerFeed";
 import { agentClientOf, getCurrentUser } from "./lib";
+import { MEETING_WORDS, mayWithholdWords } from "./lib/meetingWords";
 import { hiddenFields, narrowsReads, ownerScope, permissionOf, viewerAccessHash } from "./lib/access";
 import { agentVia, PAIRED_CLIENT_PREFIX } from "./lib/agents/attribution";
 import type { EntryBody } from "./lib/objects/fold";
@@ -114,11 +115,13 @@ export const page = internalQuery({
     const named = new Map(args.named?.map((n) => [n.stream, n.id]));
     const unnamed: Read["unnamed"] = [];
     const changes: Answer["changes"] = [];
+    // What a meeting used to say was said of links it may no longer have (lib/meetingWords.ts): the record has what it says now.
+    const meetingHidden = [...hiddenFields(access, "meeting"), ...(mayWithholdWords(access) ? MEETING_WORDS : [])];
     for (const row of rows) {
       if ((args.objects && !args.objects.includes(row.object)) || (row.object === ASSOCIATION && !links)) continue;
       const event = eventOf({ ...row, body: fromStored<EntryBody>(row.body) }, defs.get(row.object), "");
       if (!event || (args.events && !args.events.includes(event.event))) continue;
-      const visible = withoutHidden(event, row.object === "contact" ? contactHidden : hiddenFields(access, row.object));
+      const visible = withoutHidden(event, row.object === "contact" ? contactHidden : row.object === "meeting" ? meetingHidden : hiddenFields(access, row.object));
       if (!visible) continue;
       if (!seen.has(row.streamId)) {
         const entity = await ctx.db.get(row.streamId);

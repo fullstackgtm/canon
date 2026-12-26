@@ -19,6 +19,7 @@ import { domainsOf, placePeople, recordsByAddress, type OnRecord, type Placed } 
 import { readPastedCall, type PastedCall, type PastedWhen } from "./lib/calls/pastedCall";
 import { teamOf } from "./lib/calls/suggestions";
 import type { RegisterListRow } from "./lib/objects/listSpec";
+import { meetingWordsSeen } from "./lib/scopedRecordClient";
 
 /** Names looked up at once: a call has a handful of speakers. */
 const NAMES_MAX = 50;
@@ -69,6 +70,9 @@ async function place(ctx: ActionCtx, caller: ActionCaller, args: { text: string;
 
   const client = callerClient(ctx, caller);
   const { access } = caller;
+  // Its title, unless it names someone the caller can't see: a call brought in would carry it on.
+  const readable = held.meeting && (await meetingWordsSeen(client, orgId, [held.meeting.id])).get(held.meeting.id);
+  const meeting = held.meeting && { ...held.meeting, title: readable ? (readable.says ?? held.meeting).title : null };
   const near: OnRecord[] = [];
   const contactIds = new Set<string>();
   const accountIds = new Set<string>();
@@ -107,7 +111,7 @@ async function place(ctx: ActionCtx, caller: ActionCaller, args: { text: string;
     speakers: call.speakers, emails: call.emails, me: held.me, members: held.members, team: teamOf(held.members.map((m) => m.email), held.ourTeam),
     known: [...addressed.contacts, ...named.rows].map(onRecord), near,
   });
-  return { ok: true as const, call, key: held.taken.includes(key) ? own : key, held, client, orgId, userId, people, from: { contactIds: [...contactIds], accountIds: [...accountIds], dealId } };
+  return { ok: true as const, call, key: held.taken.includes(key) ? own : key, held: { ...held, meeting }, client, orgId, userId, people, from: { contactIds: [...contactIds], accountIds: [...accountIds], dealId } };
 }
 
 export type CallLook =

@@ -91,13 +91,21 @@ export async function membersOf(ctx: QueryCtx, orgId: Id<"organizations">, deal:
 }
 
 /** Null when the merge chain or the survivor's register id is beyond the lookup limit. */
-export async function currentContact(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) {
-  const merged = await mergedAwayEntity(ctx, orgId, "contact", contactId);
-  if (!merged) return contactId;
+export async function currentRecord(ctx: QueryCtx, orgId: Id<"organizations">, object: "account" | "contact", id: string) {
+  const merged = await mergedAwayEntity(ctx, orgId, object, id);
+  if (!merged) return id;
   const survivor = await ctx.db.get(await survivorOf(ctx, merged._id));
-  return survivor && !survivor.mergedInto && survivor.orgId === orgId && survivor.entityType === "contact"
-    ? await registerIdOf(ctx, survivor, "contact") : null;
+  return survivor && !survivor.mergedInto && survivor.orgId === orgId && survivor.entityType === object
+    ? await registerIdOf(ctx, survivor, object) : null;
 }
+export const currentContact = (ctx: QueryCtx, orgId: Id<"organizations">, contactId: string) => currentRecord(ctx, orgId, "contact", contactId);
+
+/** The company or person each of these ids is now, for those merged into another. */
+export const survivors = internalQuery({
+  args: { orgId: v.id("organizations"), object: v.union(v.literal("account"), v.literal("contact")), ids: v.array(v.string()) },
+  handler: async (ctx, { orgId, object, ids }): Promise<Array<[string, string]>> =>
+    (await Promise.all(ids.map(async (id): Promise<[string, string]> => [id, await currentRecord(ctx, orgId, object, id) ?? id]))).filter(([id, now]) => id !== now),
+});
 
 /** Every register id that names this person: their own, and those of the people merged into them. */
 export async function contactNames(ctx: QueryCtx, orgId: Id<"organizations">, contactId: string): Promise<string[]> {

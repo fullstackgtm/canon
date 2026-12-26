@@ -154,7 +154,9 @@ async function fetchRecord(client: V1Client, def: Described, object: string, id:
     if (!row) throw new V1Error("not_found", `No ${object} ${id}`);
     return toApiRecord(def, row);
   }
-  const rec = await byId(object, id, () => client.query(api.objects.get, { streamId: id as Id<"canonEntities"> }));
+  const live = await byId(object, id, () => client.query(api.objects.get, { streamId: id as Id<"canonEntities"> }));
+  // The query can't tell whether the caller may have a meeting's words; this read can.
+  const rec = live?.withheld ? await client.action(api.objects.read, { id }) as typeof live | null : live;
   if (!rec || rec.object !== object) throw new V1Error("not_found", `No ${object} ${id}`);
   // Formula and rollup fields (CP7c) are computed by the list read, not held on the record.
   const computed = def.fields.filter((f) => f.type === "formula");

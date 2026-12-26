@@ -11,10 +11,11 @@ import { action, type ActionCtx } from "./_generated/server";
 import { rowsById } from "./associations";
 import { openDealsOf } from "./buyerReplies";
 import { saidEntries, writtenEntries } from "./emailHistory";
-import { alsoWithUnseen, dealsById, partiesOf, personOf, type MeetingPerson } from "./meetings";
+import { dealsById, partiesOf, personOf, type MeetingPerson } from "./meetings";
 import { canReadDealMoney, fieldLevel, hiddenFields, may } from "./lib/access";
 import { lowestThrough } from "./lib/collections";
 import type { HistoryEntry } from "./lib/email/history";
+import { UNNAMED_MEETING } from "./lib/meetingWords";
 import { meetingEnd, meetingState, type MeetingState } from "./lib/meetings";
 import type { ListRow, ProjectedThrough, RegisterListRow } from "./lib/objects/listSpec";
 import type { DealRole } from "./lib/objects/registry";
@@ -79,14 +80,13 @@ export async function gatherBrief(ctx: ActionCtx, caller: ActionCaller, meetingI
 
   const seesPeople = may(access, "contact", "read"), seesCompanies = may(access, "account", "read");
   const link = (field: string) => { const id = text(row.values[field]); return id ? [id] : []; };
-  const [people, own, alsoUnseen] = await Promise.all([
+  const [people, own] = await Promise.all([
     seesPeople ? rowsById(client, orgId, "contact", link("contactId")) : new Map<string, RegisterListRow>(),
     may(access, "deal", "read") ? dealsById(client, orgId, link("dealId")) : new Map<string, ListRow>(),
-    alsoWithUnseen(ctx, client, orgId, [row]),
   ]);
   const companyIds = [...link("accountId"), ...[...people.values()].flatMap((p) => p.accountId ?? []), ...[...own.values()].flatMap((d) => text(d.values.companyId) ?? [])];
   const companies = seesCompanies ? await rowsById(client, orgId, "account", companyIds) : new Map<string, RegisterListRow>();
-  const { person, deal, withheld, company = companies.get(text(deal?.values.companyId) ?? "") } = partiesOf(access, row, { people, companies, deals: own, alsoUnseen });
+  const { person, deal, company = companies.get(text(deal?.values.companyId) ?? "") } = partiesOf(row, { people, companies, deals: own });
 
   // Its own deal unseen reads like a meeting that names none: `dealOfMeeting` says whether these are its own or what is open with them.
   const deals = deal ? [deal] : person || company
@@ -120,8 +120,8 @@ export async function gatherBrief(ctx: ActionCtx, caller: ActionCaller, meetingI
     entries,
     brief: {
       meeting: {
-        id: row.id, version: row.version, title: (!withheld && text(row.values.title)) || "Meeting", startAt, endAt: meetingEnd(startAt, row.values.endAt), state: meetingState(row, now),
-        location: withheld ? null : text(row.values.location), notes: withheld ? null : text(row.values.notes),
+        id: row.id, version: row.version, title: text(row.values.title) ?? UNNAMED_MEETING, startAt, endAt: meetingEnd(startAt, row.values.endAt), state: meetingState(row, now),
+        location: text(row.values.location), notes: text(row.values.notes),
       },
       person: person ? { ...withRole(personOf(person)), linkedinUrl: text(person.values.linkedinUrl) } : null,
       company: company ? {
@@ -142,8 +142,8 @@ export async function gatherBrief(ctx: ActionCtx, caller: ActionCaller, meetingI
         ...((e === last && e.direction === "in") || e.waiting ? { unanswered: true as const } : {}), ...(e.id && spoken.has(e.id) ? { transcript: e.id } : {}),
       })),
       more: entries.length - shown.length,
-      mayNote: !withheld && may(access, "meeting", "edit") && fieldLevel(access, "meeting", "notes") === "editable",
-      maySayWho: !withheld && !person && may(access, "meeting", "edit") && fieldLevel(access, "meeting", "contactId") === "editable",
+      mayNote: !row.withheld && may(access, "meeting", "edit") && fieldLevel(access, "meeting", "notes") === "editable",
+      maySayWho: !row.withheld && !person && may(access, "meeting", "edit") && fieldLevel(access, "meeting", "contactId") === "editable",
       projectedThrough: lowestThrough([page.projectedThrough, logged.projectedThrough].filter((p) => Object.keys(p).length > 0)),
     },
   };

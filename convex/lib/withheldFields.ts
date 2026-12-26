@@ -1,4 +1,5 @@
 import { canSeeRecord, hiddenFields, intersectScopes, isRestricted, scopeFor, type Access } from "./access.ts";
+import { MEETING_WORDS, mayWithholdWords } from "./meetingWords.ts";
 import { FormulaError, parseFormula, type Expr } from "./objects/formula.ts";
 import { indexObjectDef, type ObjectDef } from "./objects/registry.ts";
 import { listViewDef, type OwnerScope } from "./objects/listSpec.ts";
@@ -15,6 +16,9 @@ export async function withheldFields(accesses: readonly Access[], definitions: r
     if (object === "account" && fields.has("annualRevenue")) fields.add("revenue");
     return fields;
   };
+  // A computed field made of a meeting's words would say them on every meeting: a role some are withheld from gets none.
+  const words = accesses.some(mayWithholdWords);
+  const saysWords = (object: string, refs: readonly string[]) => words && object === "meeting" && refs.some((r) => MEETING_WORDS.includes(r));
   const formulaRefs: { object: string; name: string; refs: string[] }[] = [];
   const defs = new Map(definitions.map((d) => [d.apiName, indexObjectDef(d)]));
   const references = (e: Expr): string[] => {
@@ -49,8 +53,9 @@ export async function withheldFields(accesses: readonly Access[], definitions: r
         const via = source.byFieldId.get(f.rollup.via as never);
         const field = source.byFieldId.get(f.rollup.field as never);
         refs.push(...[via, field].flatMap((x) => x ? [x.apiName] : []));
-        if (await scopeOf(source.apiName) || accesses.some((a) => refs.some((r) => hiddenFields(a, source.apiName).includes(r)))) h.add(f.apiName);
+        if (saysWords(source.apiName, refs) || await scopeOf(source.apiName) || accesses.some((a) => refs.some((r) => hiddenFields(a, source.apiName).includes(r)))) h.add(f.apiName);
       } else {
+        if (saysWords(object, refs)) h.add(f.apiName);
         // Formulas can read rollups; propagate after all direct dependencies have been classified.
         formulaRefs.push({ object, name: f.apiName, refs });
       }

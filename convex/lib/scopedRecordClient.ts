@@ -20,10 +20,12 @@ import {
   canSeeRecord, hasOwnerField, hiddenFields, intersectScopes, isRestricted, may, narrowsReads, ownerScope, refuseHiddenUse, scopeFor,
   type Access,
 } from "./access.ts";
+import { chunk } from "./collections.ts";
 import { withheldFields } from "./withheldFields.ts";
+import { WORD_COLUMNS, mayWithholdWords, meetingKey, neverSaysWords, withoutWords, withSaid, type MeetingParties, type ReadableMeeting } from "./meetingWords.ts";
 import type { ObjectDef } from "./objects/registry.ts";
-import { TEXT_OBJECTS, TEXT_TARGETS } from "./objects/textSearch.ts";
-import { LIST_LIMIT_MAX, type CompanyPredicate, type ListRequest, SCOPE_IDS_MAX, type OwnerScope, type WonDeals } from "./objects/listSpec.ts";
+import { compileTextSearch, matching, mergeTextHits, TEXT_FIELDS, TEXT_LIMIT_MAX, TEXT_OBJECTS, TEXT_TARGETS, textAround } from "./objects/textSearch.ts";
+import { compileSearch, LIST_LIMIT_MAX, rankSearchHits, SEARCH_LIMIT_MAX, type CompanyPredicate, type ListRequest, type ListResponse, type ListRow, SCOPE_IDS_MAX, type OwnerScope, type WonDeals } from "./objects/listSpec.ts";
 import { accountCriterionFields, personCriterionFields } from "./icpCriteria.ts";
 import type { AccountsFilter } from "./recordContract.ts";
 import { atLeastVersion, type RecordClient } from "./recordClient.ts";
@@ -83,13 +85,25 @@ export async function visibleValues(client: RecordClient, ws: string, object: "a
 /** Which of `domains` name a company `client` sees (lowercased): signals and heat are keyed by a company's domain. */
 export const visibleDomains = (client: RecordClient, ws: string, domains: readonly string[]) => visibleValues(client, ws, "account", "domain", domains);
 
-/** A company or person a Convex query could not judge (permissions.ts sightJudge): its record-service id, or a company's domain. */
-export type Pending = { object: "account" | "contact"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };
+/** The meetings among `ids` whose words `client`'s caller may have, each with the key that admits them and what it says (lib/meetingWords.ts). A bare client has no caller, so it admits none. */
+export const meetingWordsSeen = async (client: RecordClient, ws: string, ids: readonly string[]): Promise<ReadonlyMap<string, ReadableMeeting>> =>
+  ids.length && client.meetingWords ? client.meetingWords(ws, ids) : new Map();
+
+/** Meetings listed by `client.wordless`, read again for the few whose words are used. */
+export async function withWords(client: RecordClient, ws: string, rows: readonly ListRow[], fields: readonly string[]): Promise<ListRow[]> {
+  if (!client.wordless || !rows.length) return [...rows];
+  const read = await Promise.all(chunk(rows.map((r) => r.id), LIST_LIMIT_MAX).map((ids) => client.listObjects(ws, "meeting", { fields, skipCount: true, filter: [{ field: "id", op: "in", value: ids }], limit: ids.length })));
+  const byId = new Map(read.flatMap((page) => page.rows).map((r) => [r.id, r]));
+  return rows.map((r) => byId.get(r.id) ?? r);
+}
+
+/** A company or person a Convex query could not judge (permissions.ts sightJudge): its record-service id, or a company's domain. A meeting: whether the caller may have its words. */
+export type Pending = { object: "account" | "contact" | "meeting"; recordId: string } | { object: "account"; domain: string } | { object: "contact"; email: string };
 
 /**
  * The action twin of a query a narrowed role cannot be judged by (CP14):
- * `read` once with nothing admitted; when it names companies or people only
- * the record service can judge, admit them through `client` (the caller's or
+ * `read` once with nothing admitted; when it names companies, people or
+ * meetings only the record service can judge, admit them through `client` (the caller's or
  * the agent's scoped client: visibleIds, visibleDomains) and read again with
  * them admitted.
  */
@@ -98,24 +112,36 @@ export async function admitThenRead<T>(client: RecordClient, ws: string, read: (
   return first.pending.length ? (await read(await admittedOf(client, ws, first.pending))).value : first.value;
 }
 
-/** The keys of the `pending` companies and people `client` sees. */
+/** The keys of the `pending` companies and people `client` sees, and those of the meetings whose words it may have. */
 export async function admittedOf(client: RecordClient, ws: string, pending: readonly Pending[]): Promise<string[]> {
-  const ids = (object: "account" | "contact") => pending.flatMap((p) => ("recordId" in p && p.object === object ? [p.recordId] : []));
+  const ids = (object: "account" | "contact" | "meeting") => pending.flatMap((p) => ("recordId" in p && p.object === object ? [p.recordId] : []));
   const domains = pending.flatMap((p) => ("domain" in p ? [p.domain] : []));
   const emails = pending.flatMap((p) => ("email" in p ? [p.email] : []));
   return [
-    ...await visibleIds(client, ws, "account", ids("account")), ...await visibleIds(client, ws, "contact", ids("contact")),
+    ...await visibleIds(client, ws, "account", ids("account")), ...await visibleIds(client, ws, "contact", ids("contact")), ...[...(await meetingWordsSeen(client, ws, ids("meeting"))).values()].map((m) => m.key),
     ...(domains.length ? await visibleDomains(client, ws, domains) : []),
     ...(emails.length ? await visibleValues(client, ws, "contact", "email", emails) : []),
   ];
 }
 
-export function scopedRecordClient(base: RecordClient, accesses: readonly Access[], dealScope: () => Promise<OwnerScope | null>, definitions: () => Promise<readonly ObjectDef[]> = async () => []): RecordClient {
+/** No record at all. */
+const NOBODYS: OwnerScope = { field: "id", owners: [], unowned: false };
+
+/** Meetings judged in one Convex read (activityTargets.partiesOfMeetings). */
+export const MEETINGS_JUDGED = 50;
+
+/** What the judging of meetings asks Convex, for at most MEETINGS_JUDGED ids at a time: whom they are with, and what each company or person merged into another became. */
+type JudgeMeetings = { parties: (ids: string[]) => Promise<MeetingParties[]>; survivors: (object: "account" | "contact", ids: string[]) => Promise<Array<[string, string]>> };
+
+/** The caller's client. Without `meetings` no narrowed role has any meeting's words. */
+export function scopedRecordClient(base: RecordClient, accesses: readonly Access[], dealScope: () => Promise<OwnerScope | null>, definitions: () => Promise<readonly ObjectDef[]> = async () => [], meetings?: JudgeMeetings): RecordClient {
   if (!accesses.length) throw new ConvexError("A scoped read needs at least one principal");
   const matchInbound: RecordClient["matchInbound"] = async () => { throw new ConvexError("Inbound matching runs only as Canon."); };
   const csvCompanyContacts: RecordClient["csvCompanyContacts"] = async () => { throw new ConvexError("Only a CSV import can read previous Company links."); };
   const registerIds: RecordClient["registerIds"] = async () => { throw new ConvexError("Naming a stream's record runs only as Canon."); };
-  if (!accesses.some(isRestricted)) return { ...base, matchInbound, csvCompanyContacts, registerIds };
+  // A role that sees them all is never asked for a key.
+  const everyMeeting = async (_: string, ids: readonly string[]) => new Map(ids.map((id): [string, ReadableMeeting] => [id, { key: meetingKey(id, []) }]));
+  if (!accesses.some(isRestricted)) return { ...base, matchInbound, csvCompanyContacts, registerIds, meetingWords: everyMeeting };
   let dealIds: Promise<OwnerScope | null> | undefined;
   const scopeOf = (object: string): Promise<OwnerScope | null> => {
     if (object === "lineItem") return scopeOf("deal").then((parent) => {
@@ -152,7 +178,11 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     Boolean(row) && accesses.every((a) => canSeeRecord(a, object, true, row!.ownerId ?? null));
   const narrows = accesses.some(narrowsReads);
   const derivedField = (field: string | undefined) => field === "accountFit" ? "fit" : field === "accountIcpIds" ? "icpIds" : undefined;
+  const withholds = accesses.some(mayWithholdWords);
   const refuse = (object: string, fields: ReadonlyArray<string | undefined>) => {
+    // Which meetings match, and in what order, would tell the words withheld from some of them.
+    const word = withholds && object === "meeting" ? fields.find((f) => f !== undefined && WORD_COLUMNS.includes(f)) : undefined;
+    if (word) throw new ConvexError(`Your role doesn't show every meeting's ${word === "recordTitle" ? "title" : word}, so meetings can't be filtered, sorted or grouped by it`);
     const used = fields.find((f) => f !== undefined && hidden(object).has(f));
     if (used) throw new ConvexError(`${used} is hidden for your role`);
     for (const a of accesses) {
@@ -246,8 +276,54 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
     return scopes;
   };
 
-  return {
+  const meetingWords = async (ws: string, ids: readonly string[]): Promise<ReadonlyMap<string, ReadableMeeting>> => {
+    const asked = [...new Set(ids)];
+    if (!withholds) return everyMeeting(ws, asked);
+    if (!asked.length || !meetings || accesses.some(neverSaysWords)) return new Map();
+    const judged = await Promise.all(chunk(asked, MEETINGS_JUDGED).map((batch) => meetings.parties(batch)));
+    const met = judged.flat().filter((m) => !m.unseen);
+    /** The live or archived rows among these the caller sees, with each person's company, whether or not their role shows which it is. */
+    const listed = async (object: "account" | "contact", wanted: readonly string[]) => {
+      const found = new Map<string, string | undefined>();
+      for (const deleted of [false, true]) {
+        for (const some of chunk([...new Set(wanted)].filter((id) => !found.has(id)), LIST_LIMIT_MAX)) {
+          const page = await base.listRegister(ws, object, await prepareList("register", object, { fields: [], skipCount: true, filter: [{ field: "id", op: "in", value: some }], limit: some.length, deleted }));
+          for (const r of page.rows) found.set(r.id, r.accountId);
+        }
+      }
+      return found;
+    };
+    /** The same, one merged into another going by the record it became: the register lists it nowhere. */
+    const seen = async (object: "account" | "contact", wanted: string[]) => {
+      const found = await listed(object, wanted);
+      const missing = [...new Set(wanted)].filter((id) => !found.has(id));
+      const now = (await Promise.all(chunk(missing, MEETINGS_JUDGED).map((batch) => meetings.survivors(object, batch)))).flat();
+      if (!now.length) return found;
+      const became = await listed(object, now.map(([, id]) => id));
+      for (const [id, survivor] of now) if (became.has(survivor)) found.set(id, became.get(survivor));
+      return found;
+    };
+    const people = await seen("contact", met.flatMap((m) => m.contacts));
+    const companiesOf = (m: MeetingParties) => [...m.accounts, ...m.contacts.flatMap((id) => people.get(id) || [])];
+    const named = met.filter((m) => m.contacts.every((id) => people.has(id)));
+    const companies = await seen("account", named.flatMap(companiesOf));
+    return new Map(named.filter((m) => companiesOf(m).every((id) => companies.has(id))).map((m) => [m.id, { key: m.key, says: m.says }]));
+  };
+  /** Pages of rows as the caller may read them: without hidden fields, and a meeting's words as they were judged, or not at all. */
+  const shownPages = async (ws: string, pages: ListResponse[], objects: readonly string[]): Promise<ListResponse[]> => {
+    const readable = await meetingWords(ws, pages.flatMap((page, i) => (objects[i] === "meeting" ? page.rows.map((r) => r.id) : [])));
+    return pages.map((page, i) => ({ ...page, rows: page.rows.map((r) => {
+      const row = stripRow(objects[i], r);
+      if (objects[i] !== "meeting") return row;
+      const meeting = readable.get(r.id);
+      return meeting ? withSaid(row, meeting.says) : withoutWords(row);
+    }) }));
+  };
+
+  const client: RecordClient = {
     ...base,
+    meetingWords,
+    ...(withholds && meetings ? { wordless: scopedRecordClient(base, accesses, dealScope, definitions) } : {}),
     async checkReadFields(object, fields) { await loadHidden(); refuse(object, fields); },
     async list(ws, req) {
       await loadHidden();
@@ -300,16 +376,14 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       const prepared = await Promise.all(queries.map(async (q) => ({
         ...q, body: await prepareList(q.kind, q.object, q.body),
       })));
-      const pages = await base.listBatch(ws, prepared);
-      return pages.map((page, i) => ({ ...page, rows: page.rows.map((r) => stripRow(queries[i].object, r)) }));
+      return shownPages(ws, await base.listBatch(ws, prepared), queries.map((q) => q.object));
     },
     async listRegister(ws, object, req) {
       const page = await base.listRegister(ws, object, await prepareList("register", object, req));
       return { ...page, rows: page.rows.map((r) => stripRow(object, r)) };
     },
     async listObjects(ws, object, req) {
-      const page = await base.listObjects(ws, object, await prepareList("projection", object, req));
-      return { ...page, rows: page.rows.map((r) => stripRow(object, r)) };
+      return (await shownPages(ws, [await base.listObjects(ws, object, await prepareList("projection", object, req))], [object]))[0];
     },
     async aggregate(ws, object, req) {
       return base.aggregate(ws, object, await prepareAggregate(object, req));
@@ -328,7 +402,20 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
         await searchCompanySupport;
         request = { ...request, company: { ...(companyScope ? { scope: companyScope } : {}), fields: searchCompanyFields } };
       }
-      const found = await base.searchObjects(ws, request);
+      // A meeting found by a word withheld from the caller is not found. Meetings are searched on their own, so those take no other hit's place.
+      const some = withholds && (!req.objects?.length || req.objects.includes("meeting"));
+      let found: Awaited<ReturnType<RecordClient["searchObjects"]>>;
+      if (!some) found = await base.searchObjects(ws, request);
+      else {
+        const [rest, met] = await Promise.all([
+          base.searchObjects(ws, { ...request, scopes: { ...request.scopes, meeting: NOBODYS } }),
+          base.searchObjects(ws, { q: req.q, objects: ["meeting"], limit: SEARCH_LIMIT_MAX, perObject: SEARCH_LIMIT_MAX, ...(scopes.meeting ? { scopes: { meeting: scopes.meeting } } : {}) }),
+        ]);
+        const readable = await meetingWords(ws, met.hits.map((h) => h.id));
+        const s = compileSearch(req);
+        const theirs = met.hits.flatMap((h) => { const title = readable.get(h.id)?.says?.title; return title?.toLowerCase().includes(s.q) ? [{ ...h, title }] : []; });
+        found = { ...rest, hits: rankSearchHits([...rest.hits, ...theirs], s) };
+      }
       // A hit's detail (a company's domain, a person's email, a deal's amount) leaves out hidden fields; a hidden title field hides the hit.
       const titleField: Record<string, string[]> = { account: ["name", "domain"], contact: ["fullName", "email"], deal: ["name"], lineItem: ["name"] };
       const hits = found.hits
@@ -343,7 +430,25 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
         const fields = [...hidden(object)];
         return fields.length ? [[object, fields]] : [];
       }));
-      return base.searchText(ws, { q, limit, objects, scopes: await searchScopes(), hidden: hiddenByObject });
+      const scopes = await searchScopes();
+      if (!withholds) return base.searchText(ws, { q, limit, objects, scopes, hidden: hiddenByObject });
+      // Meetings apart, as in searchObjects. Deals stay in both: they are also what an entry opens.
+      const others = Object.fromEntries(TEXT_OBJECTS.filter((object) => object !== "deal" && object !== "meeting").map((object) => [object, NOBODYS]));
+      const [rest, met] = await Promise.all([
+        base.searchText(ws, { q, limit, objects, scopes: { ...scopes, meeting: NOBODYS }, hidden: hiddenByObject }),
+        base.searchText(ws, { q, limit: TEXT_LIMIT_MAX, objects, scopes: { ...scopes, ...others }, hidden: hiddenByObject }),
+      ]);
+      if (!rest || !met) return rest;
+      const said = met.hits.filter((h) => h.match.object === "meeting");
+      const readable = await meetingWords(ws, said.map((h) => h.match.id));
+      const s = compileTextSearch({ q, limit });
+      const theirs = said.flatMap((h) => {
+        const says = readable.get(h.match.id)?.says;
+        // Found by what it says now, in the fields the caller may read.
+        const found = says && matching(TEXT_FIELDS.meeting.flatMap((field) => { const text = says.values[field]; return text && !hidden("meeting").has(field) ? [{ field, text }] : []; }), s);
+        return found ? [{ ...h, ...(h.object === "meeting" ? { title: says.title } : {}), match: { ...h.match, field: found.field, text: textAround(found.text, s) } }] : [];
+      });
+      return { ...rest, hits: mergeTextHits(rest.hits, theirs, s) };
     },
     matchInbound, csvCompanyContacts, registerIds,
     automaticDuplicates: undefined,
@@ -376,4 +481,5 @@ export function scopedRecordClient(base: RecordClient, accesses: readonly Access
       return base.territoryTreeCounts(ws, { ...req, ...(accountScope ? { accountScope } : {}) });
     },
   };
+  return client;
 }

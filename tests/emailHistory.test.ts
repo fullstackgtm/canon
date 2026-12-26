@@ -50,14 +50,14 @@ test("a draft reads a fixed amount, and always the entry it is about", () => {
 });
 
 /** The prompt a draft sends to the person's plan, and what comes back to the page. */
-async function draft(action: "firstEmail" | "answer", args: object, on: { rules?: ObjectRule[]; activities?: Activity[]; log?: LoggedLine[]; texts?: object; reply?: object; meeting?: object; deal?: object; atCompany?: object[] }) {
+async function draft(action: "firstEmail" | "answer", args: object, on: { rules?: ObjectRule[]; activities?: Activity[]; log?: LoggedLine[]; texts?: object; reply?: object; meeting?: object; withheld?: true; deal?: object; atCompany?: object[] }) {
   const access = accessOf({ userId: "u", role: "rep", rules: on.rules ?? [] });
   const caller = { orgId: "org", userId: "u", name: "Ada", role: "rep", access };
   let prompt = "";
   const client = {
     ...createFakeRecordClient({ store: createMemoryRecordStore() }),
     getContact: async () => ({ id: dana.id, fullName: "Dana Reyes" }),
-    listObjects: async () => ({ rows: [{ id: "met", version: 1, title: "", values: on.meeting ?? {} }], total: 1, nextCursor: null, projectedThrough: {} }),
+    listObjects: async () => ({ rows: [{ id: "met", version: 1, title: "", values: on.meeting ?? {}, ...(on.withheld ? { withheld: true } : {}) }], total: 1, nextCursor: null, projectedThrough: {} }),
   };
   const M = loadConvex(["emailDraftActions.ts"], {
     "records.ts": (real) => ({ ...real, requireCaller: async () => caller, callerClient: () => client, waitForProjector: async () => { throw new Error("late"); } }),
@@ -83,12 +83,10 @@ test("a draft reads only what the person asking may read, and names what it came
   assert.match(seen.prompt, /follows up on entry 1/);
   assert.match(seen.prompt, /They pay Oakline 40k/);
   assert.deepEqual([seen.made.kind, seen.made.sources.length, seen.made.sources[0].words], ["recap", 1, "They pay Oakline 40k"]);
-  // About a deal the timeline doesn't name to them, or with the link hidden: the meeting stays, its words don't, its title among them.
-  for (const on of [{ meeting: { ...meeting, dealId: deal.id } }, { meeting, rules: [{ object: "meeting", fields: [{ apiName: "dealId", level: "hidden" as const }] }] }]) {
-    const { prompt, made } = await draft("firstEmail", {}, { activities: [met], ...on });
-    assert.match(prompt, /Meeting/);
-    assert.doesNotMatch(prompt + JSON.stringify(made), /Oakline|Pilot/);
-  }
+  // A meeting whose words the record client withheld (convex/lib/meetingWords.ts) stays; its words don't, its title among them.
+  const { prompt, made } = await draft("firstEmail", {}, { activities: [met], meeting: { contactId: dana.id }, withheld: true });
+  assert.match(prompt, /Meeting/);
+  assert.doesNotMatch(prompt + JSON.stringify(made), /Oakline|Pilot/);
   const line = { observedAt: Date.now() - DAY, body: { type: "email", key: "email:msg:1", event: { kind: "message", direction: "in", userId: "peer", from: "", to: "", subject: "Seats" } } } as unknown as LoggedLine;
   const hidden = await draft("firstEmail", {}, { log: [line], texts: { "email:msg:1": { hidden: { by: "peer" } } } });
   assert.match(hidden.prompt, /Email from them: Seats[^\n]*\nNo text was kept/);

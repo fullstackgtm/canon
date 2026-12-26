@@ -527,7 +527,8 @@
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.record-dialog [data-slot="dialog-close"] { position: absolute; z-index: 40; }
+/* Its own button only: dialogs opened from the record render inside it and place theirs. */
+.record-dialog > [data-slot="dialog-close"] { position: absolute; z-index: 40; }
 @media (max-width: 639px) {
   .view-frame { --view-gutter: 1rem; }
   .view-frame-title-row { flex-wrap: wrap; gap: .75rem; }

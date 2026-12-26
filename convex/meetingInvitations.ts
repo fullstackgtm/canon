@@ -6,7 +6,7 @@
  */
 import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { rowsById } from "./associations";
 import { contactNames, currentContact } from "./dealCommittee";
@@ -18,6 +18,7 @@ import { accepts, guestOf, invitationDue, invitationText, type Due, type SentInv
 import { timeLine, zoneOfNumbers } from "./lib/calendar/offers";
 import { composeProblem, signed } from "./lib/email/compose";
 import { meetingEnd, meetingStands } from "./lib/meetings";
+import { admitThenRead } from "./lib/scopedRecordClient";
 import { validTimezone } from "./lib/timeZone";
 import { callerClient, clientFor, requireCaller } from "./records";
 
@@ -65,16 +66,18 @@ export const told = internalQuery({
 
 const lookArgs = { meetingId: v.id("canonEntities"), /** The caller's time zone. */ zone: v.string(), /** The mailbox to invite from, of several. */ accountId: v.optional(v.id("emailAccounts")) };
 
+const NOT_ALL_SHOWN = "Your role doesn't show all of this meeting, so you can't invite anyone to it.";
+
 async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof requireCaller>>, { meetingId, zone, accountId }: ObjectType<typeof lookArgs>) {
   if (!validTimezone(zone)) throw new ConvexError("That time zone isn't one Canon knows.");
   const { access } = caller;
   const orgId = caller.orgId as Id<"organizations">, userId = caller.userId as Id<"users">;
   const hidden = hiddenFields(access, "meeting");
-  if (!may(access, "meeting", "read") || ["title", "startAt", "endAt", "location", "outcome", "contactId"].some((f) => hidden.includes(f))) throw new ConvexError("Your role doesn't show all of this meeting, so you can't invite anyone to it.");
+  if (!may(access, "meeting", "read") || ["title", "startAt", "endAt", "location", "outcome", "contactId"].some((f) => hidden.includes(f))) throw new ConvexError(NOT_ALL_SHOWN);
   const client = callerClient(ctx, caller);
   const now = Date.now();
   // From its own ledger: a list is still behind when the meeting was planned or moved a moment ago.
-  const row = await ctx.runQuery(api.objects.get, { streamId: meetingId });
+  const [{ record: row }] = await admitThenRead(client, orgId, (admitted) => ctx.runQuery(internal.objects.readStreams, { ids: [meetingId], admitted }));
   if (row?.object !== "meeting" || typeof row.values.startAt !== "number") throw new ConvexError("Meeting not found");
   const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : null);
   const startAt = row.values.startAt;
@@ -89,6 +92,7 @@ async function lookFor(ctx: ActionCtx, caller: Awaited<ReturnType<typeof require
   if (!may(access, "contact", "read") || hiddenFields(access, "contact").includes("email") || hiddenOnes.size) {
     throw new ConvexError("Your role doesn't show you everyone this meeting is or was with, so what they were told isn't shown either.");
   }
+  if (row.withheld) throw new ConvexError(NOT_ALL_SHOWN);
   // Of someone archived or erased since, only whoever wrote to them hears what they were told, and can still call it off.
   const sent = all.filter((s) => people.has(s.contactId) || s.userId === userId);
   const person = people.get(contactId ?? "");

@@ -10,14 +10,15 @@
  */
 import { ConvexError, v, type ObjectType } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
-import { accessFor, sightJudge } from "./permissions";
-import { visibleIds } from "./lib/scopedRecordClient";
+import { accessFor, entitySight, sightJudge } from "./permissions";
+import { MEETINGS_JUDGED, visibleIds } from "./lib/scopedRecordClient";
+import { meetingKey, type MeetingParties } from "./lib/meetingWords";
 import { mergedAwayEntity, mergedAwayMessage } from "./lib/mergedAway";
 import { admitRegisterIds } from "./lib/recordReferences";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib";
-import { asListError, requireWritable, saveAsCaller } from "./objects";
+import { asListError, linkedMeeting, requireWritable, saveAsCaller } from "./objects";
 import { callerClient, requireCaller } from "./records";
 import { edgeStore, rowsById } from "./associations";
 import { applyEdgeCommand } from "./lib/objects/associations";
@@ -227,6 +228,35 @@ export const targetsOf = internalQuery({
       .withIndex("by_orgId_association_fromId_toId", (q) => q.eq("orgId", args.orgId).eq("association", "activity_target").eq("fromId", fromId))
       .take(ACTIVITY_TARGETS_READ)));
     return Object.fromEntries(args.activityIds.map((id, i) => [id, rows[i].filter((e) => e.active).map((e) => e.toId)]));
+  },
+});
+
+/**
+ * Whom each meeting is with and what it is about, by its own links and its edges, for the caller's record client to
+ * judge (lib/meetingWords.ts): the companies and people only the record service can, and whether every one of
+ * `accesses` sees the rest. One that can't be read here, or names a record that isn't there, has something unseen.
+ */
+export const partiesOfMeetings = internalQuery({
+  // Access objects as lib/access.ts accessOf builds them; internal callers only.
+  args: { orgId: v.id("organizations"), accesses: v.array(v.any()), ids: v.array(v.string()) },
+  handler: async (ctx, { orgId, accesses, ids }): Promise<MeetingParties[]> => {
+    if (ids.length > MEETINGS_JUDGED) throw new ConvexError(`Judge at most ${MEETINGS_JUDGED} meetings at a time`);
+    const defs = new Map(), judged = new Map<string, Promise<boolean>>();
+    /** A deal, a lead or one of the workspace's own objects, by its stream. */
+    const sees = async (raw: string) => {
+      const id = ctx.db.normalizeId("canonEntities", raw), entity = id && await ctx.db.get(id);
+      if (!entity || entity.orgId !== orgId) return false;
+      const sight = await entitySight(ctx, accesses as Access[], entity);
+      return "seen" in sight && sight.seen;
+    };
+    return Promise.all(ids.map(async (id): Promise<MeetingParties> => {
+      const meeting = await linkedMeeting(ctx, orgId, id, defs);
+      if (!meeting) return { id, key: "", accounts: [], contacts: [], unseen: true, says: { title: "", values: {} } };
+      const { links, says } = meeting;
+      const of = (object: string) => links.filter((to) => targetObjectOf(to) === object);
+      const seen = await Promise.all(of("deal").map((to) => { const known = judged.get(to) ?? sees(to); judged.set(to, known); return known; }));
+      return { id, key: meetingKey(id, links), unseen: seen.includes(false), accounts: of("account"), contacts: of("contact"), says };
+    }));
   },
 });
 

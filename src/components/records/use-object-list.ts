@@ -383,6 +383,8 @@ export function useObjectList(
       const hot = byStream.get(streamOf(row) ?? "");
       if (hot === null && overlaid(row, hot) === null) return isDealList && !firstPageOnly ? [] : [`${row.id}@missing`];
       if (!hot || hot.version <= row.version) return [];
+      // A newer meeting without its words: only another read can say them, or that they are no longer the viewer's to read.
+      if ("withheld" in hot) return [`${row.id}@${hot.version}`];
       const now = overlaid(row, hot, row.status === "deleted");
       // Deleted or restored elsewhere: the total and the page's fill change, whatever the sort.
       if (!now || now.status !== row.status) return [`${row.id}@${hot.version}`];

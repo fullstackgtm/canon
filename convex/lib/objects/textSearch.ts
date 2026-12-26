@@ -102,6 +102,17 @@ export function textAround(text: string, s: CompiledTextSearch): string {
   return `${from > 0 ? "…" : ""}${line.slice(from, to).trim()}${to < line.length ? "…" : ""}`;
 }
 
+/** The text that says most of the words the caller looks for, when together the texts say them all. */
+export function matching<T extends { text: string }>(texts: readonly T[], s: CompiledTextSearch): T | null {
+  if (!s.words.length || !s.words.every((w) => texts.some((t) => has(t.text, w)))) return null;
+  return fullest(texts, s);
+}
+/** The one of `texts` that says most of the words, the first of equals. */
+function fullest<T extends { text: string }>(texts: readonly T[], s: CompiledTextSearch): T {
+  const words = (text: string) => s.words.filter((w) => has(text, w)).length;
+  return texts.reduce((a, b) => (words(b.text) > words(a.text) ? b : a));
+}
+
 /** An entry whose words matched. `refs` are the records it is about, by object; a deal's own entry names its company in `companyId`. */
 export type TextEntry = { object: string; id: string; title: string; updatedAt: number; at: number; texts: Array<{ field: string; text: string }>; refs: Partial<Record<TextTarget, readonly string[]>>; companyId?: string | null };
 /** A record the caller sees, by id: `companyId` is a deal's or a person's company, when they may read that link. */
@@ -123,8 +134,7 @@ export function textHits(entries: readonly TextEntry[], records: TextRecords, s:
     const [deal, contact, account, lead] = TEXT_TARGETS.map(([object]) => about(object));
     const open = [deal, contact, account, lead].find((r) => r && s.objects?.includes(r.object)) ?? deal ?? contact ?? account ?? lead ?? { object: e.object, id: e.id, title: e.title, updatedAt: e.updatedAt };
     const company = account?.title ?? [e.companyId, deal?.companyId, contact?.companyId].flatMap((id) => (id && records.account.get(id)?.title) || [])[0] ?? null;
-    const words = (text: string) => s.words.filter((w) => has(text, w)).length;
-    const best = e.texts.reduce((a, b) => (words(b.text) > words(a.text) ? b : a));
+    const best = fullest(e.texts, s);
     return {
       object: open.object, id: open.id, title: open.title, updatedAt: open.updatedAt, detail: { person: contact?.title ?? null, company },
       match: { object: e.object, id: e.id, field: best.field, text: textAround(best.text, s), at: e.at },
@@ -143,7 +153,7 @@ export function searchTextInMemory(rows: readonly ListRow[], defs: ReadonlyMap<s
     const scope = s.scopes[r.object];
     if (!def || r.status !== "active" || (scope && !ownerAdmitted(scope, scope.field === "id" ? r.id : r.values[scope.field] ?? null))) return [];
     const texts = textFields(def, s).flatMap(({ apiName, fieldId }) => { const text = r.values[fieldId]; return typeof text === "string" && text ? [{ field: apiName, text }] : []; });
-    if (!s.words.every((w) => texts.some((t) => has(t.text, w)))) return [];
+    if (!matching(texts, s)) return [];
     const at = TEXT_AT[r.object] && !s.hides(r.object, TEXT_AT[r.object]) ? r.values[TEXT_AT[r.object]] : undefined;
     const link = (field: string) => { const id = s.hides(r.object, field) ? null : r.values[field]; return typeof id === "string" && id ? [id] : []; };
     const refs: TextEntry["refs"] = r.object === "deal" ? { deal: [r.id] } : Object.fromEntries(TEXT_TARGETS.map(([object, field]) => [object, field ? link(field) : []]));

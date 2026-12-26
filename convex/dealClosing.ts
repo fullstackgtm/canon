@@ -5,6 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { can } from "./lib/capabilities";
 import { fieldLevel, hiddenFields, mayWriteField } from "./lib/access";
 import { CLOSING_FIELDS, heldOf } from "./lib/dealClosing";
+import { mayWithholdWords } from "./lib/meetingWords";
 import { getCurrentUser, requireUser } from "./lib";
 import { createOnce } from "./lib/idempotency";
 import { localTime, zoneOf } from "./lib/timeZone";
@@ -196,7 +197,8 @@ export const undo = mutation({
       const out = !may ? null : was ? await writeAs(ctx, { object, streamId: id, values: was, expectedVersion }, new Set()) : await lifecycle(ctx, { object, streamId: id, expectedVersion }, "delete");
       if (out?.status === "applied" || out?.status === "unchanged") return void saves.push(...saveOf(out));
       const seen = await recordVisibleTo(ctx, access, user.orgId, id);
-      const named = seen && fieldLevel(access, object, object === "task" ? "subject" : "title") !== "hidden";
+      // Whom a meeting is with can't be judged here (lib/meetingWords.ts): a role some records are hidden from is told of it without its title.
+      const named = seen && fieldLevel(access, object, object === "task" ? "subject" : "title") !== "hidden" && !(object === "meeting" && mayWithholdWords(access));
       left.push({ object, why: may ? "changed" : "role", ...(seen ? { id } : {}), ...(named ? { name: record.title } : {}) });
     };
     for (const { object, id, version, was } of done?.items ?? []) await back(object, id, version, { [FINISHED[object][0]]: was });
