@@ -103,7 +103,7 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
       : gmail.accounts.length === 0 ? { tone: "off", label: "Not linked" }
       : {
           tone: gmailNeedsSignIn ? "attention" : "connected",
-          label: gmailNeedsSignIn ? "Needs sign-in" : `${gmail.accounts.length} linked`,
+          label: gmailNeedsSignIn ? (gmail.accounts.some((account) => account.status !== "ok" && !account.fix) ? "Needs sign-in" : "Stopped") : `${gmail.accounts.length} linked`,
           detail: `${gmail.accounts.map((account) => account.address).join(", ")} · ${readingLabel("messages", gmail.accounts.map((account) => readStateOf(account.intake)))}`,
         },
     calendar:

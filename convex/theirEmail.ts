@@ -15,7 +15,7 @@ import { isOurSide } from "./lib/calls/suggestions";
 import { ownerMessage } from "./lib/conversations/store";
 import { withDeadline } from "./lib/deadline";
 import { writerOf } from "./lib/email/colleagues";
-import { MailboxError, needsPerson } from "./lib/email/ownMailbox";
+import { adminFixOf, MailboxError, needsPerson } from "./lib/email/ownMailbox";
 import { answerTo, languageIn, PEOPLE_READ, writtenBy, type InCopy, type LeftOut, type TheirEmail } from "./lib/email/theirEmail";
 import { mailTransport } from "./lib/email/transport";
 import { addressesOf } from "./lib/emailLog/mime";
@@ -52,7 +52,7 @@ export const source = internalQuery({
     return {
       messageId, inbox, /** The address it came from, null on a notice from before Canon kept it. */ from: (notice.reply.from ?? writerOf(notice.reply)?.address)?.toLowerCase() ?? null,
       /** Written by the person themselves, not a colleague of theirs. */ byThem: !writerOf(notice.reply), contactId: await currentContact(ctx, user.orgId, contactId) ?? contactId,
-      account: account ? { ref: account.unipileAccountId, works: account.status === "ok" } : null,
+      account: account ? { ref: account.unipileAccountId, works: account.status === "ok", waits: account.adminFix ? account.statusReason ?? null : null } : null,
       mine: [user.email, ...own.map((a) => a.address)].map((a) => a.toLowerCase()),
       stored: await ownerMessage(ctx, user.orgId, user._id, messageId),
     };
@@ -74,7 +74,7 @@ export const read = action({
     let found: TheirEmail | null = null;
     let problem: string | null = null;
     if (!at.account) problem = `${at.inbox} isn’t linked to Canon any more, so Canon can’t open this email.`;
-    else if (!at.account.works) problem = `${at.inbox} needs you to link it again before Canon can open this email.`;
+    else if (!at.account.works) problem = at.account.waits ? `Canon can’t open this email. ${at.account.waits}` : `${at.inbox} needs you to link it again before Canon can open this email.`;
     else if (at.account.ref.startsWith("local-")) problem = "This is a stand-in mailbox, so there is no email to open.";
     else {
       try {
@@ -87,7 +87,7 @@ export const read = action({
         if (!found) problem = `Canon can’t find this email in ${at.inbox}. It may have been deleted.`;
       } catch (cause) {
         // What a mail service answers may hold the email, so none of it is passed on.
-        problem = cause instanceof MailboxError && (cause.problem === "app" || cause.problem === "blocked") ? `Canon can’t open this email. ${cause.message}` : cause instanceof MailboxError && needsPerson(cause.problem) ? `${at.inbox} needs you to link it again before Canon can open this email.` : `${at.inbox} didn’t answer, so Canon can’t open this email right now.`;
+        problem = cause instanceof MailboxError && adminFixOf(cause.problem) ? `Canon can’t open this email. ${cause.message}` : cause instanceof MailboxError && needsPerson(cause.problem) ? `${at.inbox} needs you to link it again before Canon can open this email.` : `${at.inbox} didn’t answer, so Canon can’t open this email right now.`;
       }
     }
     // The owner has reading on, so Canon keeps the text: that is what they see, also once the email itself is gone.

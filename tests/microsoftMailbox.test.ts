@@ -68,7 +68,7 @@ test("a sign-in links the mailbox of whoever started it, once, and nothing about
 });
 
 test("a token that ran out is renewed and kept, also by two reads at once, and a refusal says who can fix it", async () => {
-  const { microsoft, call, setUp, link, db, credentials, account } = install();
+  const { microsoft, ctx, riley, call, setUp, link, db, credentials, account } = install();
   await setUp();
   await call("microsoftMailboxActions.finishLink", await link());
   const read = () => call("ownMailboxActions.fresh", { accountId: account().unipileAccountId });
@@ -107,14 +107,16 @@ test("a token that ran out is renewed and kept, also by two reads at once, and a
   const stops = async () => {
     const { problem, host } = await read();
     await call("ownMailbox.checked", { accountId: account().unipileAccountId, linkedAt: credentials().linkedAt, problem, host });
-    return [problem, account().status];
+    // What a screen asks of its owner: null is to link it again.
+    const fix = async (role: string) => { ctx.user = { ...riley, role }; return (await call("emailAccounts.mine")).accounts[0].fix; };
+    return [problem, account().status, await fix("rep"), await fix("admin")];
   };
-  assert.deepEqual(await stops(), ["app", "credentials"]);
+  assert.deepEqual(await stops(), ["app", "credentials", "admin", "app"]);
   const { statusReason } = account(), signedIn = [...microsoft.refresh];
   await setUp();
   await expire();
   microsoft.refresh.clear();
-  assert.deepEqual(await stops(), ["signin", "credentials"]);
+  assert.deepEqual(await stops(), ["signin", "credentials", null, null]);
   assert.notEqual(account().statusReason, statusReason);
   signedIn.forEach((t) => microsoft.refresh.add(t));
   assert.equal((await read()).ok, true);

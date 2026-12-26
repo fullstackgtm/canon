@@ -20,7 +20,7 @@ import { writerOf } from "./lib/email/colleagues";
 import { DAILY_SEND_CAP, SIGNATURE_MAX } from "./lib/email/compose";
 import { currentContact } from "./dealCommittee";
 import { dealPart, giveBackFiles, openToPerson, readFiles, takeFiles, writableDeal } from "./lib/email/dealMail";
-import { isOwnMailbox } from "./lib/email/ownMailbox";
+import { fixFor, isOwnMailbox, type AdminFix } from "./lib/email/ownMailbox";
 import { answerSubject } from "./lib/email/replies";
 import { readMailboxDailyCapacity } from "./lib/outbound/mailboxCapacity";
 import { sha256Hex } from "./lib/webCrypto";
@@ -72,6 +72,8 @@ export const mine = query({
       signature: r.signature ?? null,
       status: r.status,
       statusReason: r.statusReason ?? null,
+      /** Who has to act where linking again can't help. */
+      fix: fixFor(r, can(user, "integrations.manage")),
       connectedAt: r.connectedAt,
       sentLastDay: (await readMailboxDailyCapacity(ctx, r._id, now)).count,
       // Conversation intake (convex/conversations.ts): whether Canon reads this inbox, and whether any mail is stored.
@@ -165,6 +167,7 @@ export async function bindAccount(ctx: MutationCtx, args: {
     ...(args.displayName ? { displayName: args.displayName } : {}),
     status: statusFromUnipile(args.status, "ok"),
     statusReason: undefined,
+    adminFix: undefined,
     updatedAt: now,
   };
   const existing = bound ?? (await ownAccounts(ctx, args.userId, args.orgId)).find((r) => r.address === args.address);
@@ -227,8 +230,8 @@ export const applyStatus = internalMutation({
 });
 
 /** A linked mailbox stopped or works again, whoever has word of it: its owner hears of a stop, and what it missed is read. */
-export async function setStatus(ctx: MutationCtx, id: Id<"emailAccounts">, status: Doc<"emailAccounts">["status"], statusReason?: string): Promise<void> {
-  await ctx.db.patch(id, { status, statusReason, updatedAt: Date.now() });
+export async function setStatus(ctx: MutationCtx, id: Id<"emailAccounts">, status: Doc<"emailAccounts">["status"], statusReason?: string, adminFix?: AdminFix): Promise<void> {
+  await ctx.db.patch(id, { status, statusReason, adminFix, updatedAt: Date.now() });
   await noteStatus(ctx, (await ctx.db.get(id))!);
   if (status === "ok") await ctx.scheduler.runAfter(0, internal.conversations.reread, { accountId: id });
 }

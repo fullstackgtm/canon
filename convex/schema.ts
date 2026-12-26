@@ -6356,6 +6356,8 @@ export default defineSchema({
     displayName: v.optional(v.string()),
     status: v.union(v.literal("ok"), v.literal("credentials"), v.literal("paused"), v.literal("disconnected")),
     statusReason: v.optional(v.string()),
+    // Set while only an admin can end the stop, of Canon or of Microsoft 365 (lib/email/ownMailbox.ts adminFixOf).
+    adminFix: v.optional(v.union(v.literal("app"), v.literal("blocked"))),
     connectedAt: v.number(),
     updatedAt: v.number(),
     // The owner's own sign-off, which the message box shows and puts under each email (emailAccounts.setSignature).

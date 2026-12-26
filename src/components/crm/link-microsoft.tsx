@@ -127,6 +127,7 @@ function AppForm({ app, ready, personal: wasPersonal, onDone }: { app: { returnT
   );
   return (
     <form className="space-y-4 border border-border p-4 text-sm" data-testid="microsoft-app" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      {ready && <p>If only the secret ran out, do step 6 with the app you have, and leave the rest as it is.</p>}
       <ol className="list-decimal space-y-2 pl-5">
         <Step>Open <a className="underline underline-offset-2" href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">App registrations in Microsoft Entra</a> with your organization&apos;s Microsoft account, and press <b>New registration</b>.</Step>
         <Step>Name it Canon. Under <b>Supported account types</b>, choose <b>Single tenant only</b>. If people here also use outlook.com or hotmail.com addresses, choose <b>Any Entra ID Tenant + Personal Microsoft accounts</b>. Press <b>Register</b>.</Step>

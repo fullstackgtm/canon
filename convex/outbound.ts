@@ -14,6 +14,7 @@ import { webhookUrlProblem } from "./lib/agents/slack";
 import { enabledModules } from "./lib/modules/packages";
 import { moduleScope } from "./lib/modules/scope";
 import { deliveryMode, providerReady } from "./lib/outbound/adapters";
+import { fixFor } from "./lib/email/ownMailbox";
 import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { APPROVAL_SOURCE, IMPORT_SOURCE } from "./lib/approvalNotice";
@@ -228,19 +229,21 @@ export const removeTarget = mutation({
 });
 
 /**
- * How the caller's own notices reach them by email: `through` the mailbox they linked, or why they don't. `link` or
- * `relink`: what they can do about it; `ask`: only whoever runs the install can. Null: nothing to say, which is always so
+ * How the caller's own notices reach them by email: `through` the mailbox they linked, or why they don't. `link`,
+ * `relink` or `app`: what they can do about it; `admin` or `blocked`: an admin has to, as `reason` says; `ask`: only
+ * whoever runs the install can. Null: nothing to say, which is always so
  * on the hosted app.
  */
 export const noticeEmail = query({
   args: {},
-  handler: async (ctx): Promise<{ through: string } | { through: null; fix: "link" | "relink" | "ask"; address: string | null } | null> => {
+  handler: async (ctx): Promise<{ through: string } | { through: null; fix: "link" | "relink" | "ask" | NonNullable<ReturnType<typeof fixFor>>; address: string | null; reason: string | null } | null> => {
     const user = await getCurrentUser(ctx);
     if (!user || !integrationEnabled("ownMailbox")) return null;
     const route = await noticeRoute(ctx, user.orgId, user._id);
     if (route.by === "canon") return null;
     if (route.by === "mailbox") return { through: route.account.address };
-    return { through: null, fix: route.stopped ? "relink" : route.may ? "link" : "ask", address: route.stopped };
+    const { stopped } = route;
+    return { through: null, fix: stopped ? fixFor(stopped, can(user, "integrations.manage")) ?? "relink" : route.may ? "link" : "ask", address: stopped?.address ?? null, reason: stopped?.statusReason ?? null };
   },
 });
 

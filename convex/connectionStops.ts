@@ -10,7 +10,7 @@ import { getCurrentUser, requireUser } from "./lib";
 import { CONNECTION_SOURCE } from "./lib/approvalNotice";
 import { can } from "./lib/capabilities";
 import { ownStops, QUIET_MS, stopOf, stopped } from "./lib/connectionStops";
-import { isOwnMailbox } from "./lib/email/ownMailbox";
+import { fixFor, isOwnMailbox } from "./lib/email/ownMailbox";
 import { integrationEnabled } from "./lib/integrationsAvailable";
 import { NOTIFY_MAX, noticeRecipient, writeNotice } from "./lib/notifications";
 import { zoneOf } from "./lib/timeZone";
@@ -26,10 +26,10 @@ export async function integrationManagers(ctx: QueryCtx, orgId: Id<"organization
 }
 
 /** What a stopped mailbox of a person's own says is wrong, where it is linked directly; the hosted sign-in has one answer for all. */
-async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null } | null> {
+async function ownReason(ctx: QueryCtx, row: Stop): Promise<{ reason: string | null; account: Doc<"emailAccounts"> } | null> {
   const id = row.kind === "mailbox" ? ctx.db.normalizeId("emailAccounts", row.ref) : null;
   const account = id && await ctx.db.get(id);
-  return account && isOwnMailbox(account.unipileAccountId) ? { reason: account.statusReason ?? null } : null;
+  return account && isOwnMailbox(account.unipileAccountId) ? { reason: account.statusReason ?? null, account } : null;
 }
 
 const mailName = (row: Stop) => ({ google: "Gmail", microsoft: "Outlook", imap: "Your mailbox" })[row.provider ?? "google"];
@@ -97,7 +97,8 @@ export const open = query({
     // Linked directly, so it is linked again on its page (convex/ownMailbox.ts), which says why it stopped too.
     const direct = new Map(await Promise.all(own.map(async (r) => [r.ref, await ownReason(ctx, r)] as const)));
     return rows.flatMap((r) => {
-      const said = { ownMailbox: Boolean(direct.get(r.ref)), reason: direct.get(r.ref)?.reason ?? null, id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
+      const mailbox = direct.get(r.ref);
+      const said = { ownMailbox: Boolean(mailbox), fix: mailbox ? fixFor(mailbox.account, can(user, "integrations.manage")) : null, reason: mailbox?.reason ?? null, id: r._id, kind: r.kind, address: r.address ?? null, provider: r.provider ?? null, since: r.since, canFix: r.userId ? true : manages, fixers: r.userId ? [] : fixers };
       return [
         ...(r.endedAt === undefined ? [{ ...said, shown: r.shownAt !== undefined, missed: null }] : []),
         ...(r.lost ?? []).filter((days) => !days.seen).map(({ from, to }) => ({ ...said, shown: true, missed: { from, to } })),
