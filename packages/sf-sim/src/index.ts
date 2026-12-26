@@ -8,7 +8,7 @@
 // mutating requests, so read-only mode can assert zero writes.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { buildSchema, SALES_PROCESSES, seedRecords, type ObjectDef, type SfObject } from "./schema.ts";
+import { buildSchema, SALES_PROCESSES, seedRecords, STAGE_NAMES, stageFields, type ObjectDef, type SfObject } from "./schema.ts";
 import { parseSoql, runQuery, SoqlError } from "./soql.ts";
 import { makeId, parseCsv, prng, sfDateTime, toCsv } from "./util.ts";
 
@@ -67,6 +67,10 @@ export type SfSim = {
   stop(): Promise<void>;
   /** A Salesforce-side edit (as a user in the Salesforce UI): updates the record and emits a change event. Not counted as an API write. */
   edit(object: string, id: string, fields: Record<string, unknown>): Record<string, unknown>;
+  /** The org's own metadata: a test locks a field by making it not `updateable`. */
+  object(name: string): SfObject;
+  /** What the org's admins set for opportunities changed over the API. A test sets it. */
+  rules: OpportunityRules;
   /** Direct record access for assertions. */
   get(object: string, id: string): Record<string, unknown> | undefined;
   records(object: string): Record<string, unknown>[];
@@ -77,6 +81,15 @@ export type SfSim = {
   /** Toggle CDC at runtime. */
   setCdc(on: boolean): void;
   cdcEvents(): CdcEvent[];
+};
+
+export type OpportunityRules = {
+  /** Fields a stage wants filled in. */
+  requiredAt: Record<string, string[]>;
+  /** A validation rule: its message where the changed record breaks it. */
+  validation?: (record: Record<string, unknown>) => string | null;
+  /** Records locked for an approval. */
+  locked: Set<string>;
 };
 
 const API_RE = /^\/services\/data\/(v\d+\.\d+)(\/.*)?$/;
@@ -91,15 +104,19 @@ export function isMutating(method: string, path: string): boolean {
 class ApiError extends Error {
   readonly status: number;
   readonly errorCode: string;
-  constructor(status: number, errorCode: string, message: string) {
+  readonly fields: string[];
+  constructor(status: number, errorCode: string, message: string, fields: string[] = []) {
     super(message);
     this.status = status;
     this.errorCode = errorCode;
+    this.fields = fields;
   }
 }
 
 export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
   const now = Date.now();
+  const clock = opts.clock ?? Date.now;
+  const rules: OpportunityRules = { requiredAt: {}, locked: new Set() };
   const schema = buildSchema(opts.customObjects ?? []);
   const data = seedRecords(schema, {
     seed: opts.seed ?? 1, accounts: opts.accounts ?? 50, contacts: opts.contacts ?? 150, leads: opts.leads ?? 20, opportunities: opts.opportunities ?? 20,
@@ -167,22 +184,46 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       const f = o.fields.find((x) => x.name.toLowerCase() === k.toLowerCase());
       if (!f) throw new ApiError(400, "INVALID_FIELD", `No such column '${k}' on sobject of type ${o.name}`);
       if (typeof v === "string" && f.length && v.length > f.length) throw new ApiError(400, "STRING_TOO_LONG", `${f.label}: data value too large (max length=${f.length})`);
-      if (creating ? !f.createable : !f.updateable) throw new ApiError(400, "INVALID_FIELD_FOR_INSERT_UPDATE", `Unable to create/update fields: ${f.name}.`);
+      if (creating ? !f.createable : !f.updateable) throw new ApiError(400, "INVALID_FIELD_FOR_INSERT_UPDATE", `Unable to create/update fields: ${f.name}. Please check the security settings of this field and verify that it is read/write for your profile or permission set.`, [f.name]);
       out[f.name] = v === "" ? null : f.type === "int" || f.type === "double" || f.type === "currency" || f.type === "percent" ? (v === null ? null : Number(v))
         : f.type === "boolean" ? v === true || v === "true" : v;
     }
     return out;
   };
 
-  /** Apply an update; returns the changed fields. */
-  const update = (o: SfObject, id: string, fields: Record<string, unknown>, origin: string) => {
+  /** What an opportunity's change sets beside it, and its row in the opportunity's history. */
+  const opportunityChanged = (rec: Record<string, unknown>, changed: Record<string, unknown>, ts: number) => {
+    if ("StageName" in changed) Object.assign(rec, stageFields(rec.StageName));
+    if (!["StageName", "Amount", "CloseDate", "Probability"].some((f) => f in changed)) return;
+    const n = counters.get("OpportunityHistory")! + 1;
+    counters.set("OpportunityHistory", n);
+    const Id = makeId("008", n), at = sfDateTime(ts);
+    data.get("OpportunityHistory")!.set(Id, {
+      Id, IsDeleted: false, CreatedDate: at, LastModifiedDate: at, SystemModstamp: at, OpportunityId: rec.Id,
+      ...Object.fromEntries(["StageName", "Amount", "CloseDate", "Probability", "ForecastCategory"].map((f) => [f, rec[f]])),
+    });
+  };
+  /** Apply an update; returns the changed fields. `since`: only if the record is no newer, by the second. */
+  const update = (o: SfObject, id: string, fields: Record<string, unknown>, origin: string, since?: string) => {
     const rec = store(o).get(id);
     if (!rec) throw new ApiError(404, "NOT_FOUND", "Provided external ID field does not exist or is not accessible: " + id);
+    if (since && Math.floor(timeOf(rec.SystemModstamp) / 1000) > Math.floor(Date.parse(since) / 1000)) throw new ApiError(412, "PRECONDITION_FAILED", "One or more preconditions are not met.");
     const vals = validateWrite(o, fields, false);
+    if (o.name === "Opportunity") {
+      // Its products make its amount: another one is ignored, without a word.
+      if (rec.HasOpportunityLineItem === true) delete vals.Amount;
+      const next = { ...rec, ...vals };
+      if (rules.locked.has(id)) throw new ApiError(400, "ENTITY_IS_LOCKED", "the entity is locked for editing");
+      const missing = (rules.requiredAt[String(next.StageName)] ?? []).filter((f) => next[f] === null || next[f] === undefined);
+      if (missing.length) throw new ApiError(400, "REQUIRED_FIELD_MISSING", `Required fields are missing: [${missing.join(", ")}]`, missing);
+      const broken = rules.validation?.(next);
+      if (broken) throw new ApiError(400, "FIELD_CUSTOM_VALIDATION_EXCEPTION", broken);
+    }
     const changed: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(vals)) if (JSON.stringify(rec[k] ?? null) !== JSON.stringify(v ?? null)) changed[k] = v;
-    const ts = Date.now();
+    const ts = clock();
     Object.assign(rec, vals, { LastModifiedDate: sfDateTime(ts), SystemModstamp: sfDateTime(ts) });
+    if (o.name === "Opportunity") opportunityChanged(rec, changed, ts);
     if (Object.keys(changed).length) emit(o.name, "UPDATE", id, { ...changed, LastModifiedDate: rec.LastModifiedDate }, origin, ts);
     return rec;
   };
@@ -213,7 +254,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     if (o.name === "Task" || o.name === "Event") checkActivity(o, vals);
     const n = counters.get(o.name)! + 1;
     counters.set(o.name, n);
-    const ts = (opts.clock ?? Date.now)();
+    const ts = clock();
     const id = makeId(o.keyPrefix!, n);
     const rec: Record<string, unknown> = { Id: id, IsDeleted: false, CreatedDate: sfDateTime(ts), LastModifiedDate: sfDateTime(ts), SystemModstamp: sfDateTime(ts), ...vals };
     if (o.name === "Task") Object.assign(rec, { Status: rec.Status ?? "Not Started", IsClosed: isClosed(rec.Status), CreatedById: API_USER(), OwnerId: rec.OwnerId ?? API_USER() });
@@ -247,6 +288,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     }
   };
 
+  const timeOf = (at: unknown) => Date.parse(String(at).replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
   const restOrigin = `com/salesforce/api/rest/${apiVersion.slice(1)}`;
 
   async function route(req: IncomingMessage, url: URL, res: ServerResponse): Promise<{ status: number; body?: unknown; text?: string; headers?: Record<string, string>; write: boolean }> {
@@ -316,7 +358,8 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
     }
     // UI API: the StageName values a record type's sales process allows.
     if ((mm = /^\/ui-api\/object-info\/Opportunity\/picklist-values\/([A-Za-z0-9]{15,18})\/StageName$/.exec(rest))) {
-      const process = SALES_PROCESSES.find((p) => p.recordTypeId === mm![1]);
+      // An opportunity without a record type can take every stage.
+      const process = mm[1] === "012000000000000AAA" ? { stages: STAGE_NAMES } : SALES_PROCESSES.find((p) => p.recordTypeId === mm![1]);
       if (!process) throw new ApiError(404, "NOT_FOUND", "The requested resource does not exist");
       return { status: 200, body: { defaultValue: null, url: rest, values: process.stages.map((s) => ({ label: s, value: s, validFor: [], attributes: null })) }, write: false };
     }
@@ -382,7 +425,7 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
         return { status: 200, body: restRecord(o, rec, fields), write: false };
       }
       if (method === "PATCH") {
-        update(o, id, json(await readBody(req)), restOrigin);
+        update(o, id, json(await readBody(req)), restOrigin, req.headers["if-unmodified-since"]);
         return { status: 204, write: true };
       }
       if (method === "DELETE") {
@@ -542,14 +585,14 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       const out = await route(req, url, res);
       status = out.status;
       write = out.write;
-      res.writeHead(out.status, { "content-type": "application/json", ...(out.headers ?? {}) });
+      res.writeHead(out.status, { "content-type": "application/json", date: new Date(clock()).toUTCString(), ...(out.headers ?? {}) });
       res.end(out.text ?? (out.body === undefined ? "" : JSON.stringify(out.body)));
     } catch (e) {
       const err = e instanceof ApiError ? e : e instanceof SoqlError ? new ApiError(400, e.errorCode, e.message) : new ApiError(500, "UNKNOWN_EXCEPTION", String((e as Error)?.message ?? e));
       status = err.status;
       write = isMutating(method, url.pathname);
-      res.writeHead(err.status, { "content-type": "application/json" });
-      res.end(JSON.stringify([{ message: err.message, errorCode: err.errorCode }]));
+      res.writeHead(err.status, { "content-type": "application/json", date: new Date(clock()).toUTCString() });
+      res.end(JSON.stringify([{ message: err.message, errorCode: err.errorCode, ...(err instanceof ApiError ? { fields: err.fields } : {}) }]));
     } finally {
       callLog.push({ method, path: url.pathname + url.search, status, at: Date.now(), write });
     }
@@ -572,16 +615,19 @@ export async function startSfSim(opts: SfSimOptions = {}): Promise<SfSim> {
       const o = sobj(object);
       const rec = store(o).get(id);
       if (!rec) throw new Error(`no ${object} ${id}`);
-      const ts = Date.now();
+      const ts = clock();
       const changed: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(fields)) {
         const f = canonical(o)(k);
         if (JSON.stringify(rec[f] ?? null) !== JSON.stringify(v ?? null)) changed[f] = v;
       }
       Object.assign(rec, changed, { LastModifiedDate: sfDateTime(ts), SystemModstamp: sfDateTime(ts) });
+      if (o.name === "Opportunity") opportunityChanged(rec, changed, ts);
       if (Object.keys(changed).length) emit(o.name, "UPDATE", id, { ...changed, LastModifiedDate: rec.LastModifiedDate }, "com/salesforce/ui", ts);
       return rec;
     },
+    object: sobj,
+    rules,
     get: (object, id) => data.get(sobj(object).name)?.get(id),
     records: (object) => [...(data.get(sobj(object).name)?.values() ?? [])],
     calls: () => [...callLog],

@@ -12,15 +12,17 @@ export const SALESFORCE_TARGET: Record<EntryTarget, "Account" | "Contact" | "Opp
 export const DESCRIPTION_MAX = 32_000;
 const STRING_MAX = 255;
 
-/** What the user Canon connects as has to be allowed to set. */
-const NEEDED: Record<"Task" | "Event", readonly string[]> = {
+export type Written = "Task" | "Event" | "Opportunity";
+/** What the user Canon connects as has to be allowed to set. Not an opportunity's amount: many orgs lock it because products make it, and a deal says so where it is changed. */
+const NEEDED: Record<Written, readonly string[]> = {
   Task: ["Subject", "Description", "Status", "ActivityDate", "TaskSubtype", "OwnerId", "WhoId", "WhatId"],
   Event: ["Subject", "Description", "StartDateTime", "EndDateTime", "Location", "OwnerId", "WhoId", "WhatId"],
+  Opportunity: ["StageName", "CloseDate"],
 };
 /** An org without a phone system connected has no use for these, and can refuse them: then the description says it. */
 const CALL_FIELDS = ["CallType", "CallDurationInSeconds", "CallDisposition"] as const;
 
-type Described = { createable?: boolean; fields?: Array<{ name: string; label?: string; createable?: boolean; picklistValues?: Array<{ value: string; active?: boolean }> }> };
+type Described = { createable?: boolean; updateable?: boolean; fields?: Array<{ name: string; label?: string; createable?: boolean; updateable?: boolean; picklistValues?: Array<{ value: string; active?: boolean }> }> };
 
 /** What an org takes, as its own description of the object says for the connected user. */
 export const salesforceTakes = v.object({
@@ -35,10 +37,11 @@ export const salesforceTakes = v.object({
 });
 export type SalesforceTakes = Infer<typeof salesforceTakes>;
 
-/** The fields of `object` the connected user may not set, or null when they may not make one at all. */
-export function missingIn(object: "Task" | "Event", described: Described): string[] | null {
-  if (!described.createable) return null;
-  const may = new Set(described.fields?.filter((f) => f.createable).map((f) => f.name));
+/** The fields of `object` the connected user may not set, or null when they may not make (change, for an opportunity) one at all. */
+export function missingIn(object: Written, described: Described): string[] | null {
+  const verb = object === "Opportunity" ? "updateable" : "createable";
+  if (!described[verb]) return null;
+  const may = new Set(described.fields?.filter((f) => f[verb]).map((f) => f.name));
   return NEEDED[object].filter((f) => !may.has(f));
 }
 
@@ -138,6 +141,8 @@ export function salesforceRequest(e: {
 export type SalesforceAnswer = { answer: "written"; id: string } | { answer: "later" | "unknown" } | { answer: "refused"; reason: EntryReason; said?: string; fields?: string[] };
 
 const SAID_MAX = 200;
+/** Those whose message names the fields when their list is empty. */
+const NAMES_FIELDS = new Set(["REQUIRED_FIELD_MISSING", "INVALID_FIELD_FOR_INSERT_UPDATE"]);
 const LATER = new Set(["INVALID_SESSION_ID", "REQUEST_LIMIT_EXCEEDED", "UNABLE_TO_LOCK_ROW"]);
 const REASONS: Record<string, EntryReason> = {
   REQUIRED_FIELD_MISSING: "required", STRING_TOO_LONG: "too_long",
@@ -146,10 +151,21 @@ const REASONS: Record<string, EntryReason> = {
   ENTITY_IS_DELETED: "no_match", INVALID_FIELD: "not_allowed", INVALID_FIELD_FOR_INSERT_UPDATE: "not_allowed", CANNOT_INSERT_UPDATE_ACTIVATE_ENTITY: "rule", INVALID_TYPE: "not_allowed",
   API_DISABLED_FOR_ORG: "not_allowed", FIELD_CUSTOM_VALIDATION_EXCEPTION: "rule", CANNOT_EXECUTE_FLOW_TRIGGER: "rule",
 };
+type SalesforceError = { answer: "later" | "unknown" } | { answer: "refused"; code: string; message: string; fields: string[] };
+/** What an answer that is no success says. Only a 4xx that carries Salesforce's own error list says that nothing was written. */
+export function errorOf(status: number | null, body: unknown): SalesforceError {
+  const error = Array.isArray(body) ? body[0] as { errorCode?: unknown; message?: unknown; fields?: unknown } | undefined : undefined;
+  const code = error?.errorCode;
+  if (status === null || status < 400 || status >= 500 || status === 408 || typeof code !== "string" || code === "UNKNOWN_EXCEPTION") return { answer: "unknown" };
+  if (LATER.has(code)) return { answer: "later" };
+  const message = typeof error?.message === "string" ? error.message.replace(/\s+/g, " ").trim() : "";
+  const fields = Array.isArray(error?.fields) ? error.fields.filter((f): f is string => typeof f === "string") : [];
+  // Some of them name the fields in the message only.
+  return { answer: "refused", code, message, fields: fields.length || !NAMES_FIELDS.has(code) ? fields : /(?:\[|fields?: )([\w, ]+)/.exec(message)?.[1].split(/,\s*/) ?? [] };
+}
 /**
- * What the answer to the one request says. Only a 4xx that carries Salesforce's own error list says nothing was made. A
- * server error, a proxy's page, an answer without an id or none at all (null) says nothing, and the entry is never sent
- * again after it.
+ * What the answer to the one request says. A server error, a proxy's page, an answer without an id or none at all (null)
+ * says nothing, and the entry is never sent again after it.
  */
 export function salesforceAnswer(status: number | null, body: unknown): SalesforceAnswer {
   if (status === 200 || status === 201) {
@@ -157,23 +173,38 @@ export function salesforceAnswer(status: number | null, body: unknown): Salesfor
     const id = typeof made?.id === "string" && made.success !== false ? normalizeSfId(made.id) : undefined;
     return id ? { answer: "written", id } : { answer: "unknown" };
   }
-  const error = Array.isArray(body) ? body[0] as { errorCode?: unknown; message?: unknown; fields?: unknown } | undefined : undefined;
-  const code = error?.errorCode;
-  if (status === null || status < 400 || status >= 500 || status === 408 || typeof code !== "string" || code === "UNKNOWN_EXCEPTION") return { answer: "unknown" };
-  if (LATER.has(code)) return { answer: "later" };
-  const reason = REASONS[code] ?? "refused";
-  const message = typeof error?.message === "string" ? error.message.replace(/\s+/g, " ").trim() : "";
-  const fields = Array.isArray(error?.fields) ? error.fields.filter((f): f is string => typeof f === "string") : [];
+  const error = errorOf(status, body);
+  if (error.answer !== "refused") return error;
+  const reason = REASONS[error.code] ?? "refused";
   return {
     answer: "refused", reason,
-    ...((reason === "rule" || reason === "refused") && message ? { said: cut(message, SAID_MAX) } : {}),
-    ...(reason === "required" ? { fields: fields.length ? fields : /\[([^\]]+)\]/.exec(message)?.[1].split(/,\s*/) ?? [] } : {}),
+    ...((reason === "rule" || reason === "refused") && error.message ? { said: cut(error.message, SAID_MAX) } : {}),
+    ...(reason === "required" ? { fields: error.fields } : {}),
+  };
+}
+
+const DEAL_REASONS: Record<string, EntryReason> = {
+  ...REASONS, REQUIRED_FIELD_MISSING: "needs", NOT_FOUND: "gone", ENTITY_IS_DELETED: "gone", ENTITY_IS_LOCKED: "locked", INVALID_OR_NULL_FOR_RESTRICTED_PICKLIST: "no_stage",
+};
+/**
+ * What the answer to a deal's PATCH says. Its own words are shown only where someone in the org wrote them for this: other
+ * messages can carry another record's data, so their code stands for them. 412: the record changed since it was read.
+ */
+export function salesforceDealAnswer(status: number | null, body: unknown): { answer: "written" | "later" | "unknown" } | { answer: EntryReason; said?: string; fields: string[] } {
+  if (status === 200 || status === 204) return { answer: "written" };
+  if (status === 412) return { answer: "later" };
+  const error = errorOf(status, body);
+  if (error.answer !== "refused") return error;
+  const reason = DEAL_REASONS[error.code] ?? "refused";
+  return {
+    answer: reason, fields: error.fields,
+    ...(reason === "rule" ? (error.code === "FIELD_CUSTOM_VALIDATION_EXCEPTION" && error.message ? { said: cut(error.message, SAID_MAX) } : {}) : reason === "refused" ? { said: cut(error.code, SAID_MAX) } : {}),
   };
 }
 
 /** Salesforce's own names of fields its description leaves out when the user may not see them. */
 const FIELD_NAME: Record<string, string> = {
-  Description: "Comments", ActivityDate: "Due Date", TaskSubtype: "Task Subtype", OwnerId: "Assigned To", WhoId: "Name", WhatId: "Related To", StartDateTime: "Start", EndDateTime: "End",
+  Description: "Comments", ActivityDate: "Due Date", TaskSubtype: "Task Subtype", OwnerId: "Assigned To", WhoId: "Name", WhatId: "Related To", StartDateTime: "Start", EndDateTime: "End", StageName: "Stage", CloseDate: "Close Date",
 };
 /** What the org calls these fields. */
 export const labelsOf = (described: Described, fields: readonly string[]): string =>

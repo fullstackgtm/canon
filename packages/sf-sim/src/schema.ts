@@ -102,7 +102,7 @@ const STANDARD: Record<string, { label: string; prefix: string; fields: F[] }> =
       ["Amount", "currency"], ["Probability", "percent"], ["CloseDate", "date"], ["Type", "picklist", { pick: ["New Business", "Existing Business", "Renewal"] }], ["NextStep", "string"],
       ["IsClosed", "boolean", { ro: true }], ["IsWon", "boolean", { ro: true }], ["ForecastCategoryName", "picklist", { pick: ["Omitted", "Pipeline", "Best Case", "Commit", "Closed"] }],
       ["ForecastCategory", "picklist", { ro: true, pick: ["Omitted", "Pipeline", "BestCase", "Forecast", "Closed"] }], ["LastActivityDate", "date", { ro: true }],
-      ["RecordTypeId", "reference", { ref: ["RecordType"] }], ["CurrencyIsoCode", "picklist", { pick: ["USD", "EUR", "GBP"] }],
+      ["HasOpportunityLineItem", "boolean", { ro: true }], ["RecordTypeId", "reference", { ref: ["RecordType"] }], ["CurrencyIsoCode", "picklist", { pick: ["USD", "EUR", "GBP"] }],
       ["Description", "textarea"], OWNER,
       ["Region__c", "picklist", { pick: ["AMER", "EMEA", "APAC"] }], ["Seats__c", "double"], ["Contract_Value__c", "currency"], ["Renewal_Date__c", "date"],
       ["Strategic__c", "boolean"], ["Competitor__c", "string"]],
@@ -231,6 +231,13 @@ const STAGES: Stage[] = [
   { name: "Renewal Signed", probability: 100, forecast: "Closed", closed: true, won: true },
   { name: "Renewal Lost", probability: 0, forecast: "Omitted", closed: true, won: false },
 ];
+
+const ofStage = (stage: Stage) => ({
+  IsClosed: stage.closed, IsWon: stage.won, Probability: stage.probability, ForecastCategoryName: stage.forecast, ForecastCategory: stage.forecast === "Best Case" ? "BestCase" : stage.forecast,
+});
+/** What Salesforce sets itself on an opportunity that gets this stage. */
+export const stageFields = (name: unknown) => { const stage = STAGES.find((s) => s.name === name); return stage ? ofStage(stage) : {}; };
+export const STAGE_NAMES = STAGES.map((s) => s.name);
 
 /**
  * Two Opportunity sales processes, each behind one record type. They share
@@ -488,8 +495,7 @@ function seedSalesProcesses(data: Map<string, Map<string, Record<string, unknown
     const stageName = pick(process.stages);
     const stage = STAGES.find((s) => s.name === stageName)!;
     Object.assign(opp, {
-      RecordTypeId: process.recordTypeId, StageName: stage.name, IsClosed: stage.closed, IsWon: stage.won, Probability: stage.probability,
-      ForecastCategoryName: stage.forecast, ForecastCategory: stage.forecast === "Best Case" ? "BestCase" : stage.forecast,
+      RecordTypeId: process.recordTypeId, StageName: stage.name, ...ofStage(stage), HasOpportunityLineItem: false,
       LastActivityDate: opp.LastActivityDate ?? null, CurrencyIsoCode: rnd() < 0.8 ? "USD" : pick(["EUR", "GBP"]),
       Type: process === SALES_PROCESSES[1] ? "Renewal" : pick(["New Business", "Existing Business"]),
     });

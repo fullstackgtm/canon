@@ -4,11 +4,13 @@
  */
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { createHubspotConnector } from "../engine/src/index.ts";
+import { createHubspotConnector, createSalesforceConnector } from "../engine/src/index.ts";
 import { startTwins } from "../packages/twins/src/index.ts";
+import { forecastCategoryOf } from "../engine/src/sync/salesforceImport/deals.ts";
 import { mapEvent, mapTask } from "../engine/src/sync/salesforceImport/activities.ts";
 import { mirrorDeal } from "../convex/lib/hubspotMirror.ts";
 import type { HubspotSyncPage } from "../engine/src/connectors/hubspot.ts";
+import { SALES_PROCESSES } from "../packages/sf-sim/src/schema.ts";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 process.env.TOKEN_ENCRYPTION_KEY ??= "0".repeat(64);
@@ -42,7 +44,7 @@ async function world(t: TestContext, crm: "hubspot" | "salesforce" = "hubspot") 
     static now() { return now; }
   }
   portal.twins.salesforce.now = Clock.now;
-  const party = (id: string, entityType: string, projectionId = "") => ({ _id: `canonEntities:${id}`, orgId, entityType, projectionId });
+  const party = (id: string, entityType: string, projectionId = "") => ({ _id: `canonEntities:${id}`, orgId, entityType, projectionId, ...(projectionId ? { projectionTable: "deals" } : {}) });
   const ext = (entity: string, provider: string, externalId: string) => ({ _id: `canonExternalIds:${provider}:${externalId}`, orgId, entityId: `canonEntities:${entity}`, provider, externalId });
   const rows = memoryDb({
     organizations: [{ _id: orgId }], users: [riley, kim],
@@ -58,7 +60,7 @@ async function world(t: TestContext, crm: "hubspot" | "salesforce" = "hubspot") 
   const who = { user: riley as typeof riley | typeof kim, agent: null as string | null, expired: false };
   const current = async () => who.user;
   /** What happens once between a request reaching HubSpot, a change unless `on` says which, and Canon hearing back. */
-  const meanwhile: { act?: () => Promise<unknown>; on?: RegExp } = {};
+  const meanwhile: { act?: () => Promise<unknown>; on?: RegExp; after?: true } = {};
   const toTwin = async (url: string, init?: RequestInit) => {
     const answer = await fetch(String(url).replace("https://api.hubapi.com", `${portal.baseUrl}/hubspot`), init);
     const act = (meanwhile.on ?? /^PATCH/).test(`${init?.method} ${url}`) ? meanwhile.act : undefined;
@@ -66,13 +68,22 @@ async function world(t: TestContext, crm: "hubspot" | "salesforce" = "hubspot") 
     return answer;
   };
   const connector = createHubspotConnector({ getAccessToken: () => "t", fetchImpl: toTwin as typeof fetch, maxRetries: 0 });
-  const files = ["activityTargets.ts", "crmDealActions.ts", "crmDealWrites.ts", "crmDeals.ts", "crmEntries.ts", "crmEntryActions.ts", "crmEntryWrites.ts", "fieldClaims.ts", "hubspot.ts", "hubspotImport.ts", "objects.ts", "salesforceActions.ts", "salesforceImportCanon.ts"];
+  const toOrg = async (url: string, init?: RequestInit) => {
+    // Just before the change reaches Salesforce, unless `on` says which request, and then once it answered.
+    const act = (meanwhile.on ?? /^PATCH/).test(`${init?.method} ${decodeURIComponent(url)}`) ? meanwhile.act : undefined;
+    if (act) { delete meanwhile.act; delete meanwhile.on; if (!meanwhile.after) await act(); }
+    const answer = await fetch(String(url).replace("https://twin.my.salesforce.com", `${portal.baseUrl}/salesforce`), init);
+    if (act && meanwhile.after) { delete meanwhile.after; await act(); }
+    return answer;
+  };
+  const opportunities = createSalesforceConnector({ getConnection: () => ({ accessToken: org.token, instanceUrl: "https://twin.my.salesforce.com" }), fetchImpl: toOrg as typeof fetch });
+  const files = ["activityTargets.ts", "crmDealActions.ts", "crmDealWrites.ts", "crmDeals.ts", "crmEntries.ts", "crmEntryActions.ts", "crmEntryWrites.ts", "fieldClaims.ts", "hubspot.ts", "hubspotImport.ts", "objects.ts", "salesforce.ts", "salesforceActions.ts", "salesforceImportCanon.ts"];
   const signedIn = () => ({ accessToken: org.token, instanceUrl: "https://twin.my.salesforce.com", key: true, connectedAt: db.rows("integrations").find((i) => i.provider === "salesforce")?.connectedAt });
   const modules = loadConvex(files, {
     "lib.ts": (real) => ({ ...real, getCurrentUser: current, requireUser: current, agentClientOf: async () => who.agent }),
     "hubspotActions.ts": (real) => ({ ...real, accessTokenForOrg: async () => ({ accessToken: "t" }), connectorForOrg: async () => connector }),
-    "salesforceActions.ts": (real) => ({ ...real, credentialsForOrg: async () => ({ ...signedIn(), ...(who.expired ? { accessToken: "expired" } : {}) }), refreshAccessToken: { handler: async () => { who.expired = false; return signedIn(); } } }),
-    "lib/twins.ts": (real) => ({ ...real, twinFetch: (url: string, init?: RequestInit) => fetch(String(url).replace("https://twin.my.salesforce.com", `${portal.baseUrl}/salesforce`), init) }),
+    "salesforceActions.ts": (real) => ({ ...real, connectorForOrg: async () => ({ connector: opportunities }), credentialsForOrg: async () => ({ ...signedIn(), ...(who.expired ? { accessToken: "expired" } : {}) }), refreshAccessToken: { handler: async () => { who.expired = false; return signedIn(); } } }),
+    "lib/twins.ts": (real) => ({ ...real, twinFetch: toOrg }),
     // Only the register knows which stream a company has that a sync made and nobody edited.
     "records.ts": (real) => ({ ...real, clientFor: () => ({ listRegister: async (_org: string, _object: string, q: { filter: Array<{ value: string[] }> }) => ({ rows: q.filter[0].value.filter((id) => id === "acc_s_acme").map((id) => ({ id, stream: "canonEntities:acme" })) }) }) }),
     "lib/hubspotFixture.ts": (real) => ({ ...real, fixtureFetch: () => toTwin }),
@@ -106,6 +117,11 @@ async function world(t: TestContext, crm: "hubspot" | "salesforce" = "hubspot") 
     db, twin, org, there: { ...there, other, grace }, who, call, ctx, modules, meanwhile, now: () => now,
     fault: (status: number, more: { after?: boolean; path?: string; remaining?: number } = {}) => portal.twins.addFault({ service: "hubspot", method: "POST", path: "/crm/v3/objects/notes", status, remaining: 1, ...more }),
     faultOn: (fault: { method: string; path: string; status: number; after?: boolean; body?: unknown }) => portal.twins.addFault({ service: "hubspot", remaining: 1, ...fault }),
+    /** The opportunities as a sync reads them, saved as it saves them. */
+    async syncOpportunities() {
+      const { rows } = await opportunities.readPage("deals", null);
+      await call("internal.salesforce.upsertDeals", { orgId, instanceUrl: "https://twin.my.salesforce.com", deals: rows.map((d) => (modules["salesforceActions.ts"] as any).mirrorDeal(d, {}, "2027-01-01")) }, true);
+    },
     allow: (kinds: Array<Kind | "deal">) => call("internal.crmEntryActions.save", { ...(crm === "salesforce" ? { provider: crm } : {}), kinds }),
     log: async (object: Kind, values: Record<string, unknown>, targets: Array<{ object: string; id: string }> = [{ object: "account", id: "acc_s_acme" }]): Promise<string> =>
       (await call("internal.activityTargets.logAdmitted", { object, values, targets, admitted: targets.map((x) => x.id) }, true)).streamId,
@@ -336,7 +352,6 @@ test("a call, a note and a meeting are in Salesforce once an admin allowed it th
   const hidden = [{ name: "Subject", label: "Subject", createable: true }, { name: "Description", label: "Comments", createable: false }];
   w.answer(200, { method: "GET", path: "/services/data/v60.0/sobjects/Task/describe", body: { createable: true, fields: hidden } });
   await assert.rejects(w.allow(["note"]), /“Run As” user[^]*may not set Comments, Status, Due Date/);
-  await assert.rejects(w.allow(["note", "deal"]), /doesn’t change deals in Salesforce/);
   await w.allow(["call", "note", "meeting"]);
   assert.equal(w.db.rows("integrations").find((i) => i.provider === "salesforce")!.externalOrgId, SALESFORCE_ORG);
 
@@ -414,8 +429,8 @@ test("an entry is in Salesforce once at most, whatever its answer was, and a ref
     assert.equal((await w.status(it.id)).reason, undefined);
   };
   await refused("A required field", error("REQUIRED_FIELD_MISSING", "Required fields are missing: [CallDisposition]", ["CallDisposition"]), /wants Call Disposition filled in/);
-  await refused("A rule", error("FIELD_CUSTOM_VALIDATION_EXCEPTION", "Say what was agreed."), /a rule in Salesforce refused it: “Say what was agreed”\. Change the entry here/);
-  await refused("No access", error("INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY"), /may not add to this record/);
+  await refused("A rule", error("FIELD_CUSTOM_VALIDATION_EXCEPTION", "Say what was agreed."), /a rule in Salesforce refused it: “Say what was agreed”\. Change it here/);
+  await refused("No access", error("INSUFFICIENT_ACCESS_ON_CROSS_REFERENCE_ENTITY"), /may not add to or change this record/);
 
   const owner = String(w.org.records("User").find((u) => u.Email === riley.email)!.Id);
   await w.log("note", { body: "Given to somebody else meanwhile" });
@@ -460,85 +475,274 @@ async function dealWorld(t: TestContext) {
   };
 }
 
-test("a deal a person moves reaches HubSpot, follows it again, and is in the history once", async (t) => {
+/** Either CRM's deal, in the CRM's own names for its stages and Canon's for the rest. */
+type There = { stage?: string; amount?: number; closeDate?: string };
+async function eitherWorld(t: TestContext, crm: "hubspot" | "salesforce") {
+  if (crm === "salesforce") {
+    const w = await opportunityWorld(t);
+    return { ...w, name: "Salesforce", colleague: ({ stage, amount, closeDate }: There) => w.colleague({ ...(stage ? { StageName: stage } : {}), ...(amount ? { Amount: amount } : {}), ...(closeDate ? { CloseDate: closeDate } : {}) }) };
+  }
   const w = await dealWorld(t);
+  return {
+    ...w, name: "HubSpot", sync: () => w.sync(),
+    stages: { first: ["qualifiedtobuy", "qualifiedtobuy"], next: ["contractsent", "contractsent"], other: ["presentationscheduled", "presentationscheduled"], won: ["closed_won", "closedwon"], lost: ["closed_lost", "closedlost"] } as Stages,
+    has: () => [w.there().dealstage, Number(w.there().amount), w.there().closedate!.slice(0, 10)],
+    colleague: async ({ stage, amount, closeDate }: There) => { w.colleague({ ...(stage ? { dealstage: stage } : {}), ...(amount ? { amount: String(amount) } : {}), ...(closeDate ? { closedate: `${closeDate}T00:00:00.000Z` } : {}) }); },
+  };
+}
+/** A stage in Canon, and in the CRM. */
+type Stages = Record<"first" | "next" | "other" | "won" | "lost", readonly [string, string]>;
+
+/** An opportunity of the org, brought in by a sync after its two sales processes, and what happens to it on both sides. */
+async function opportunityWorld(t: TestContext) {
+  const w = await world(t, "salesforce");
+  const id = w.there.deal;
+  // Salesforce dates a change by the second.
+  const colleague = async (fields: Record<string, unknown>) => { await w.pass(0.05); w.org.edit("Opportunity", id, fields); };
+  const stageOf = (s: Record<string, unknown>) => ({ name: String(s.ApiName), probability: Number(s.DefaultProbability), forecastCategory: forecastCategoryOf(String(s.ForecastCategoryName), s.IsClosed === true, s.IsWon === true) });
+  const processes = SALES_PROCESSES.map((p) => ({ name: p.name, recordTypeIds: [p.recordTypeId], stages: p.stages.map((name) => stageOf(w.org.records("OpportunityStage").find((s) => s.ApiName === name)!)) }));
+  const placed = await w.call("internal.salesforceImportCanon.preparePipelines", { orgId, processes }, true) as Array<{ recordTypeId: string; stageName: string; value: string }>;
+  const stageIn = (process: number, name: string) => placed.find((p) => p.recordTypeId === SALES_PROCESSES[process].recordTypeId && p.stageName === name)!.value;
+  await colleague({ RecordTypeId: SALES_PROCESSES[0].recordTypeId, StageName: "Prospecting", Amount: 1000, CloseDate: "2027-03-01", CurrencyIsoCode: "USD" });
+  await w.syncOpportunities();
+  const deal = () => w.db.rows("deals").find((d) => d.crmId === id)! as Record<string, unknown> & { _id: string };
+  const streamId = w.db.rows("canonEntities").filter((e) => e.projectionId === deal()._id).at(-1)!._id;
+  const edit = async (values: Record<string, unknown>) => {
+    const out = await w.call("internal.objects.write", { object: "deal", streamId, values }, true);
+    assert.equal(out.status, "applied", JSON.stringify(out));
+  };
+  const there = () => w.org.get("Opportunity", id)!;
+  return {
+    ...w, id, deal, streamId, edit, there, colleague, stageIn, sync: w.syncOpportunities,
+    stages: Object.fromEntries(Object.entries({ first: "Prospecting", next: "Negotiation", other: "Qualification", won: "Closed Won", lost: "Closed Lost" }).map(([k, name]) => [k, [stageIn(0, name), name]])) as unknown as Stages,
+    has: () => [there().StageName, there().Amount, there().CloseDate],
+    line: async () => plain(await w.call("internal.crmDeals.status", { streamId })),
+    send: (over?: Array<{ field: string; seen: unknown }>) => w.call("internal.crmDeals.send", { streamId, ...(over ? { over } : {}) }, true),
+    claims: async () => plain(await w.call("internal.fieldClaims.forRecord", { streamId })) as Array<{ id: string; field: string; value: unknown }>,
+    row: () => w.db.rows("crmEntryWrites").find((r) => r.streamId === streamId) as Record<string, any> | undefined,
+    history: () => w.db.rows("ledgerEntries").filter((e) => e.streamId === streamId && (e.body as { kind: string }).kind === "assert" && !(e.body as { sent?: true }).sent).length,
+    patches: () => w.org.calls().filter((c) => c.method === "PATCH"),
+    /** The next change is answered like this, after it was made if `after`. */
+    answerNext: (status: number, more: { after?: boolean; body?: unknown } = {}) => w.answer(status, { method: "PATCH", path: `/services/data/v60.0/sobjects/Opportunity/${id}`, ...more }),
+  };
+}
+
+for (const crm of ["hubspot", "salesforce"] as const) {
+test(`${crm}: a deal a person moves reaches it, follows it again, and is in the history once`, async (t) => {
+  const w = await eitherWorld(t, crm);
+  const { first, next, won, lost } = w.stages;
   await w.allow(["note"]);
   await w.edit({ amount: 110_000 });
   await w.pass(60);
   assert.deepEqual([w.patches().length, w.row(), await w.line()], [0, undefined, null], "allowing notes allows no deals");
-  w.faultOn({ method: "POST", path: "/oauth/v2/private-apps/get/access-token-info", status: 200, body: { scopes: ["crm.objects.deals.read", "crm.objects.contacts.write"] } });
-  await assert.rejects(w.allow(["note", "deal"]), /crm\.objects\.deals\.write to change deals\. Add it to the key/, "a key that may write notes only");
+  if (crm === "hubspot") {
+    w.faultOn({ method: "POST", path: "/oauth/v2/private-apps/get/access-token-info", status: 200, body: { scopes: ["crm.objects.deals.read", "crm.objects.contacts.write"] } });
+    await assert.rejects(w.allow(["note", "deal"]), /crm\.objects\.deals\.write to change deals\. Add it to the key/, "a key that may write notes only");
+  } else {
+    const stage = w.org.object("Opportunity").fields.find((f) => f.name === "StageName")!;
+    stage.updateable = false;
+    await assert.rejects(w.allow(["note", "deal"]), /Stage/, "a user who may not set a stage");
+    stage.updateable = true;
+  }
   await w.allow(["note", "deal"]);
-  assert.deepEqual(await w.line(), { state: "out", apart: [{ field: "amount", value: 100_000 }], replaced: [], unsent: true, choose: false, maySend: true }, "changed before it was allowed");
+  assert.deepEqual(await w.line(), { crm, state: "out", apart: [{ field: "amount", value: 100_000 }], replaced: [], unsent: true, choose: false, maySend: true }, "changed before it was allowed");
   await w.send([{ field: "amount", seen: 100_000 }]);
   await w.pass(1);
-  assert.equal(w.there().amount, "1100");
+  assert.deepEqual(w.has(), [first[1], 1100, "2027-03-01"]);
 
   const edits = w.history();
-  await w.edit({ stage: "contractsent", amount: 125_050, closeDate: "2027-02-10" });
+  await w.edit({ stage: next[0], amount: 125_050, closeDate: "2027-02-10" });
   assert.equal((await w.line()).state, "waiting");
   await w.pass(4);
   assert.equal(w.patches().length, 1, "there is time to correct a slip");
-  await w.edit({ stage: "closed_won" });
+  await w.edit({ stage: won[0] });
   await w.pass(6);
-  const { dealstage, pipeline, amount, closedate } = w.there();
-  assert.deepEqual([dealstage, pipeline, amount, closedate], ["closedwon", "default", "1250.5", `${w.deal().closeDate}T12:00:00.000Z`], "HubSpot's own stage ids, and the day it was won");
-  assert.deepEqual([w.patches().length, await w.line()], [2, { state: "in", apart: [], replaced: [], unsent: false, choose: false, maySend: false }]);
+  assert.deepEqual(w.has(), [won[1], 1250.5, w.deal().closeDate], "its own stages, and the day it was won");
+  if (crm === "hubspot") assert.match(String((w.there() as Record<string, unknown>).closedate), /T12:00:00/);
+  assert.deepEqual([w.patches().length, await w.line()], [2, { crm, state: "in", apart: [], replaced: [], unsent: false, choose: false, maySend: false }]);
 
   await w.sync();
   await w.pass(60);
   assert.deepEqual([w.history(), w.patches().length, await w.claims()], [edits + 2, 2, []], "reading it back is no second change and no loop");
 
-  w.colleague({ dealstage: "contractsent", amount: "900", closedate: "2027-05-01T00:00:00.000Z" });
+  await w.colleague({ stage: next[1], amount: 900, closeDate: "2027-05-01" });
   await w.sync();
   await w.pass(60);
   const { stage, amount: cents, closeDate, isWon } = w.deal();
-  assert.deepEqual([stage, cents, closeDate, isWon, await w.claims(), w.patches().length], ["contractsent", 90_000, "2027-05-01", false, [], 2], "each follows HubSpot again");
+  assert.deepEqual([stage, cents, closeDate, isWon, await w.claims(), w.patches().length], [next[0], 90_000, "2027-05-01", false, [], 2], "each follows it again");
 
   // Closed, and reopened before it went; then once it was there.
-  await w.edit({ stage: "closed_lost" });
-  await w.edit({ stage: "contractsent" });
+  await w.edit({ stage: lost[0] });
+  await w.edit({ stage: next[0] });
   await w.pass(60);
-  assert.deepEqual([w.patches().length, (await w.line()).state], [2, "in"], "changed back: nothing to send");
-  await w.edit({ stage: "closed_lost" });
+  assert.equal(w.has()[0], next[1]);
+  const sent = w.patches().length;
+  assert.equal((await w.line()).state, "in", "changed back");
+  await w.edit({ stage: lost[0] });
   await w.pass(10);
-  await w.edit({ stage: "contractsent" });
+  await w.edit({ stage: next[0] });
   await w.pass(10);
-  assert.deepEqual([w.patches().length, w.there().dealstage], [4, "contractsent"]);
+  assert.deepEqual([w.patches().length - sent, w.has()[0]], [2, next[1]]);
+  if (crm === "hubspot") assert.equal(sent, 2, "nothing to send");
 });
 
-test("a deal changed in HubSpot too is not overwritten until someone chooses", async (t) => {
-  const w = await dealWorld(t);
+test(`${crm}: a deal changed there too is not overwritten until someone chooses`, async (t) => {
+  const w = await eitherWorld(t, crm);
+  const { first, next, other, won, lost } = w.stages;
   await w.allow(["deal"]);
-  await w.edit({ stage: "contractsent" });
+  await w.edit({ stage: next[0] });
   await w.edit({ amount: 200_000 });
-  w.colleague({ dealstage: "presentationscheduled" });
+  await w.colleague({ stage: other[1] });
   await w.pass(4);
-  await w.edit({ stage: "closed_lost", closeDate: "2027-01-05" }); // Correcting it accepts nothing they haven't seen.
+  await w.edit({ stage: lost[0], closeDate: "2027-01-05" }); // Correcting it accepts nothing they haven't seen.
   await w.pass(10);
-  assert.deepEqual([w.there().dealstage, w.there().closedate!.slice(0, 10), w.there().amount], ["presentationscheduled", "2027-03-01", "2000"], "a loss goes whole or not at all, and the amount is its own");
+  assert.deepEqual(w.has(), [other[1], 2000, "2027-03-01"], "a loss goes whole or not at all, and the amount is its own");
   const line = await w.line();
   assert.deepEqual([line.state, line.maySend, line.apart.map((a: { field: string }) => a.field)], ["out", true, ["stage", "closeDate"]]);
-  assert.match(line.reason, /changed it in HubSpot too/);
-  assert.deepEqual((await w.claims()).map((c) => [c.field, c.value]).sort(), [["closeDate", "2027-03-01"], ["stage", "presentationscheduled"]]);
-  assert.equal(w.deal().stage, "closed_lost", "Canon keeps the person's");
+  assert.match(line.reason, new RegExp(`changed it in ${w.name} too`));
+  assert.deepEqual((await w.claims()).map((c) => [c.field, c.value]).sort(), [["closeDate", "2027-03-01"], ["stage", other[0]]]);
+  assert.equal(w.deal().stage, lost[0], "Canon keeps the person's");
 
-  // Again changes nothing; a choice made on what HubSpot no longer says is refused.
+  // Again changes nothing; a choice made on what the CRM no longer says is refused.
   await w.send();
   await w.pass(10);
   assert.equal((await w.line()).state, "out");
-  await assert.rejects(w.send([{ field: "stage", seen: "contractsent" }]), /changed since/);
-  await w.send([{ field: "stage", seen: "presentationscheduled" }]);
+  await assert.rejects(w.send([{ field: "stage", seen: next[0] }]), /changed since/);
+  await w.send([{ field: "stage", seen: other[0] }]);
   await w.pass(1);
-  assert.deepEqual([w.there().dealstage, w.there().closedate!.slice(0, 10), await w.claims(), (await w.line()).state], ["closedlost", "2027-01-05", [], "in"]);
+  assert.deepEqual([w.has()[0], w.has()[2], await w.claims(), (await w.line()).state], [lost[1], "2027-01-05", [], "in"]);
 
   // The other choice: the whole edit goes, not its close date alone.
-  await w.edit({ stage: "contractsent", closeDate: "2027-06-01" });
-  w.colleague({ dealstage: "qualifiedtobuy" });
+  await w.edit({ stage: next[0], closeDate: "2027-06-01" });
+  await w.colleague({ stage: first[1] });
   await w.pass(10);
   await w.call("internal.fieldClaims.useCrmValue", { id: (await w.claims()).find((c) => c.field === "stage")!.id }, true);
   await w.pass(60);
-  assert.deepEqual([w.deal().stage, w.there().dealstage, w.there().closedate!.slice(0, 10)], ["qualifiedtobuy", "qualifiedtobuy", "2027-01-05"]);
+  assert.deepEqual([w.deal().stage, w.has()[0], w.has()[2]], [first[0], first[1], "2027-01-05"]);
+
+  // An outcome corrected under a new approval doesn't go without the date it was set with, which waits under the old one.
+  await w.edit({ stage: lost[0], closeDate: "2027-01-09" });
+  await w.call("internal.crmEntries.turnOff", crm === "salesforce" ? { provider: crm } : {}, true);
+  await w.allow(["deal"]);
+  await w.edit({ stage: won[0] });
+  await w.pass(10);
+  assert.deepEqual([w.has()[0], w.has()[2]], [first[1], "2027-01-05"], "neither, and the person is asked");
+  const both = await w.line();
+  assert.deepEqual([both.state, both.apart.map((a: { field: string }) => a.field)], ["out", ["stage", "closeDate"]]);
+});
+}
+
+test("closing an opportunity sends no close date the person didn't set", async (t) => {
+  const w = await opportunityWorld(t);
+  await w.edit({ stage: w.stages.lost[0], closeDate: "2027-04-15" });
+  await w.allow(["deal"]);
+  await w.edit({ stage: w.stages.won[0] });
+  await w.pass(10);
+  assert.deepEqual([w.has()[0], w.has()[2]], ["Closed Won", "2027-03-01"], "the day Salesforce has stays");
+  const line = await w.line();
+  assert.deepEqual([line.state, line.apart], ["out", [{ field: "closeDate", value: "2027-03-01" }]], "and the deal says they differ");
+});
+
+test("Salesforce's stages, products, rules and locks decide what an opportunity takes, and its deal says which", async (t) => {
+  const w = await opportunityWorld(t);
+  await w.allow(["deal"]);
+  const { first, next, won, lost } = w.stages;
+  const refused = async (values: Record<string, unknown>, reason: RegExp, has = w.has()) => {
+    if (Object.keys(values).length) await w.edit(values); else await w.send();
+    await w.pass(10);
+    const line = await w.line();
+    assert.match(line.reason ?? "", reason);
+    assert.deepEqual([line.state, w.has()], ["out", has]);
+  };
+  // Another sales process's, one whose name this process has as well, and one of Canon's own.
+  await refused({ stage: w.stageIn(1, "Renewal Signed") }, /can’t take the stage Renewal Signed/);
+  assert.notEqual(w.stageIn(1, "Negotiation"), next[0]);
+  await refused({ stage: w.stageIn(1, "Negotiation") }, /can’t take the stage/);
+  assert.equal(w.patches().length, 0, "nothing is guessed");
+
+  w.org.rules.requiredAt = { "Closed Lost": ["Competitor__c"] };
+  await w.colleague({ Competitor__c: null });
+  await refused({ stage: lost[0] }, /wants Competitor filled in first/);
+  await w.colleague({ Competitor__c: "Price" });
+  await w.send();
+  await w.pass(1);
+  assert.deepEqual([w.has()[0], w.has()[2], w.there().IsClosed], ["Closed Lost", w.deal().closeDate, true]);
+  await w.edit({ stage: first[0] });
+  await w.pass(10);
+  assert.equal(w.has()[0], first[1]);
+
+  w.org.rules.validation = (r) => (Number(r.Amount) > 5000 ? "Discounts over 5,000 need a quote." : null);
+  await refused({ amount: 600_000 }, /“Discounts over 5,000 need a quote”/);
+  w.org.rules.validation = undefined;
+  w.org.rules.locked.add(w.id);
+  await refused({}, /locked in Salesforce/);
+  w.org.rules.locked.clear();
+  const amount = w.org.object("Opportunity").fields.find((f) => f.name === "Amount")!;
+  amount.updateable = false;
+  await w.allow(["deal"]); // It may still write the others.
+  await refused({}, /write the amount/);
+  amount.updateable = true;
+  await w.colleague({ HasOpportunityLineItem: true });
+  const sends = w.patches().length;
+  await refused({}, /adds this amount up from the opportunity’s products/);
+  await w.colleague({ HasOpportunityLineItem: false, CurrencyIsoCode: "EUR" });
+  await refused({}, /another currency in Salesforce/);
+  await w.colleague({ CurrencyIsoCode: "USD" });
+  assert.equal(w.patches().length, sends);
+  await w.send();
+  await w.pass(1);
+  assert.equal(w.has()[1], 6000);
+
+  // Someone changes it between Canon's last look and its request: Salesforce refuses that one, and both show.
+  w.meanwhile.act = async () => { await w.colleague({ StageName: "Qualification" }); };
+  await w.edit({ stage: won[0] });
+  await w.pass(30);
+  assert.deepEqual([w.has()[0], (await w.line()).choose, w.deal().stage], ["Qualification", true, won[0]]);
+  assert.equal((await w.line()).apart[0].value, w.stages.other[0]);
+  await w.send([{ field: "stage", seen: w.stages.other[0] }]);
+  await w.pass(1);
+  assert.deepEqual([w.has()[0], (await w.line()).state], ["Closed Won", "in"]);
+});
+
+test("Salesforce's answer to a deal's change can be lost: Canon looks before it sends again", async (t) => {
+  const w = await opportunityWorld(t);
+  await w.allow(["deal"]);
+  let sends = 0;
+  const since = () => { const n = w.posts() - sends; sends = w.posts(); return n; };
+  since();
+  w.answerNext(502, { after: true });
+  await w.edit({ amount: 300_000 });
+  await w.pass(10);
+  assert.deepEqual([w.has()[1], since(), (await w.line()).state], [3000, 1, "in"], "it was taken");
+  w.answerNext(502);
+  await w.edit({ amount: 400_000 });
+  await w.pass(10);
+  assert.deepEqual([w.has()[1], since(), (await w.line()).state], [4000, 2, "in"], "it wasn't");
+  w.answerNext(502);
+  await w.edit({ amount: 500_000 });
+  await w.pass(5);
+  await w.colleague({ Amount: 4500 });
+  await w.pass(10);
+  assert.deepEqual([w.has()[1], since(), (await w.line()).choose], [4500, 1, true], "a colleague was first");
+  await w.send([{ field: "amount", seen: 450_000 }]);
+  await w.pass(1);
+
+  // Connected to a copy of the org since: its ids and dates are the same, and nothing goes on an approval for the other.
+  await w.edit({ amount: 510_000 });
+  await w.db.patch("integrations:s", { connectedAt: w.now(), externalOrgId: undefined });
+  Object.assign(w.org.records("Organization")[0], { Id: "00DSm0000000099AAA" });
+  await w.pass(10);
+  assert.deepEqual([w.has()[1], w.row()!.state], [5000, "refused"]);
+  // Nor does what waited for the other go on, once an admin allows it here: only what a person picks after seeing this one.
+  await w.sync();
+  await w.allow(["deal"]);
+  await w.send();
+  await w.pass(10);
+  const line = await w.line();
+  assert.deepEqual([w.has()[1], line.unsent, line.apart], [5000, true, [{ field: "amount", value: 500_000 }]]);
+  await w.send([{ field: "amount", seen: 500_000 }]);
+  await w.pass(1);
+  assert.deepEqual([w.has()[1], (await w.line()).state], [5100, "in"]);
 });
 
 test("a deal HubSpot refuses says why, and an unclear answer is looked at, not repeated blindly", async (t) => {

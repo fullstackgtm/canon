@@ -1,22 +1,23 @@
 "use node";
 /**
- * The requests to Salesforce behind the entries written there (docs/crm-salesforce-writeback.md): who the connection is
+ * The requests to Salesforce behind the entries and deals written there (docs/crm-salesforce-writeback.md, docs/crm-deal-writeback.md): who the connection is
  * for, what its user may do, the records and the owner, the one create, and the look for an entry whose answer was lost.
- * Used by crmEntryActions.ts, which says when. Everything here but `create` only reads.
+ * Used by crmEntryActions.ts and crmDealActions.ts, which say when. Everything here but the create and the deal's PATCH only reads.
  */
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { credentialsForOrg } from "../salesforceActions";
-import { refIn, type EntryKind, type EntryReason, type EntryTarget } from "./crmEntries";
-import { labelsOf, missingIn, SALESFORCE_ENTRY, SALESFORCE_TARGET, salesforceAnswer, takesOf, type SalesforceTakes } from "./crmEntriesSalesforce";
+import { refIn, type EntryKind, type EntryReason, type EntryTarget, type GrantKind } from "./crmEntries";
+import type { DealRequest } from "./crmDeals";
+import { errorOf, labelsOf, missingIn, SALESFORCE_ENTRY, SALESFORCE_TARGET, salesforceAnswer, salesforceDealAnswer, takesOf, type SalesforceTakes, type Written } from "./crmEntriesSalesforce";
 import { twinFetch } from "./twins";
 import { normalizeSfId } from "../../engine/src/sync/salesforceImport/mapping.ts";
 
 const DATA = "/services/data/v60.0";
 const REQUEST_MS = 30_000;
 
-type Asked = { status: number; body: unknown };
+type Asked = { status: number; body: unknown; /** Salesforce's own clock as it answered. */ at: number };
 type Row = Record<string, unknown>;
 type Described = Parameters<typeof missingIn>[1];
 /** The connection's token, and the organization Salesforce says it is for. */
@@ -24,13 +25,14 @@ export type SalesforceSession = { accessToken: string; instanceUrl: string; port
 type Session = Pick<SalesforceSession, "accessToken" | "instanceUrl">;
 
 /** One request, never repeated here. Throws when there is no answer. */
-async function ask(s: Session, path: string, body?: unknown): Promise<Asked> {
+async function ask(s: Session, path: string, body?: unknown, more: { method?: string; headers?: Record<string, string> } = {}): Promise<Asked> {
   const res = await twinFetch(`${s.instanceUrl.replace(/\/$/, "")}${path}`, {
-    method: body === undefined ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(REQUEST_MS),
-    headers: { Authorization: `Bearer ${s.accessToken}`, "Content-Type": "application/json" },
+    method: more.method ?? (body === undefined ? "GET" : "POST"), redirect: "manual", signal: AbortSignal.timeout(REQUEST_MS),
+    headers: { Authorization: `Bearer ${s.accessToken}`, "Content-Type": "application/json", ...more.headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  return { status: res.status, body: await res.json().catch(() => null) };
+  const at = Date.parse(res.headers.get("date") ?? "");
+  return { status: res.status, body: await res.json().catch(() => null), at: Number.isFinite(at) ? at : Date.now() };
 }
 
 const quoted = (text: string) => `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
@@ -64,22 +66,22 @@ export async function salesforceSession(ctx: ActionCtx, orgId: Id<"organizations
   return portal ? { ...s, portal, timeZone: typeof org?.TimeZoneSidKey === "string" ? org.TimeZoneSidKey : "UTC", key: own.key, connectedAt: own.connectedAt } : null;
 }
 
-async function describe(s: Session, object: "Task" | "Event"): Promise<Described | null> {
+async function describe(s: Session, object: Written): Promise<Described | null> {
   const { status, body } = await ask(s, `${DATA}/sobjects/${object}/describe`);
   // Salesforce answers "not found" for an object the user may not see.
   return status === 200 ? body as Described : status === 404 ? { createable: false } : null;
 }
 
-const PLURAL = { Task: "tasks", Event: "events" } as const;
+const PLURAL: Record<Written, string> = { Task: "tasks", Event: "events", Opportunity: "opportunities" };
 /** What stands in the way of writing these kinds, in words for the admin, or null when nothing does. */
-export async function salesforceMissing(s: Pick<SalesforceSession, keyof Session | "key">, kinds: readonly EntryKind[]): Promise<string | null> {
-  for (const object of new Set(kinds.map((k) => SALESFORCE_ENTRY[k]))) {
+export async function salesforceMissing(s: Pick<SalesforceSession, keyof Session | "key">, kinds: readonly GrantKind[]): Promise<string | null> {
+  for (const object of new Set(kinds.map((k) => (k === "deal" ? "Opportunity" as const : SALESFORCE_ENTRY[k])))) {
     const described = await describe(s, object);
     if (!described) return "Salesforce didn’t say what this connection may do, so nothing was turned on. Try again in a minute.";
     const missing = missingIn(object, described);
     if (missing && !missing.length) continue;
-    return `In Salesforce, Canon is ${s.key ? "the “Run As” user of the app whose consumer key you entered" : "the user who signed in to connect it"}. That user may not ${missing ? `set ${labelsOf(described, missing)} on` : "add"} ${PLURAL[object]}. `
-      + `A Salesforce admin can give them ${missing ? "edit access to those fields" : `the “Edit ${object}s” permission`} in a permission set. Then try again here.`;
+    return `In Salesforce, Canon is ${s.key ? "the “Run As” user of the app whose consumer key you entered" : "the user who signed in to connect it"}. That user may not ${missing ? `set ${labelsOf(described, missing)} on` : object === "Opportunity" ? "edit" : "add"} ${PLURAL[object]}. `
+      + `A Salesforce admin can give them ${missing ? "edit access to those fields" : object === "Opportunity" ? "the “Edit” permission on opportunities" : `the “Edit ${object}s” permission`} in a permission set. Then try again here.`;
   }
   return null;
 }
@@ -146,4 +148,58 @@ export async function findInSalesforce(s: Session, e: { kind: EntryKind; ref: st
   const made = await rows(s, `SELECT Id, Description FROM ${SALESFORCE_ENTRY[e.kind]} WHERE CreatedDate >= ${at(e.sentAt - BEFORE_MS)} AND CreatedDate <= ${at(e.sentAt + AFTER_MS)} ORDER BY CreatedDate`, "queryAll");
   const hit = made?.find((r) => refIn(r.Description) === e.ref);
   return hit ? normalizeSfId(String(hit.Id)) ?? null : null;
+}
+
+// A deal's stage, amount and close date (docs/crm-deal-writeback.md) ---------------
+
+/** The record type of an opportunity that has none. */
+const MASTER = "012000000000000AAA";
+/** Salesforce dates a change by the second, so one is over only once the next has passed. */
+const SECOND_MS = 2_000;
+export type SalesforceDealRules = {
+  /** When the record these were read from last changed. */
+  stamp: string; stages: Array<{ id: string }> | null; process?: string; products: boolean;
+};
+/**
+ * What a sync doesn't read of an opportunity: the stages its record type lets it take, its sales process and whether
+ * products make its amount. "later" while a change in this very second could still look like the record read; null
+ * when Salesforce didn't answer; "gone" without the record.
+ */
+export async function readDealRules(s: Session, id: string, withStages: boolean): Promise<SalesforceDealRules | "later" | "gone" | null> {
+  const one = (fields: string) => ask(s, `${DATA}/query?q=${encodeURIComponent(`SELECT ${fields} FROM Opportunity WHERE Id = ${quoted(id)}`)}`);
+  let asked = await one("SystemModstamp, HasOpportunityLineItem, RecordTypeId");
+  // An org without record types doesn't have that field.
+  if (asked.status === 400) asked = await one("SystemModstamp, HasOpportunityLineItem");
+  const found = (asked.body as { records?: Row[] } | null)?.records;
+  if (asked.status !== 200 || !Array.isArray(found)) return null;
+  if (!found[0]) return "gone";
+  const stamp = String(found[0].SystemModstamp);
+  if (asked.at - Date.parse(stamp) < SECOND_MS) return "later";
+  const type = typeof found[0].RecordTypeId === "string" ? normalizeSfId(found[0].RecordTypeId) : undefined;
+  const rules = { stamp, stages: null, products: found[0].HasOpportunityLineItem === true };
+  if (!withStages) return rules;
+  const values = await ask(s, `${DATA}/ui-api/object-info/Opportunity/picklist-values/${type ?? MASTER}/StageName`);
+  const list = (values.body as { values?: Array<{ value?: unknown }> } | null)?.values;
+  // A user who may not use the record type isn't told. Any other answer, a used-up request limit (a 403 too) included, may be another one in a minute.
+  if (values.status !== 200 || !Array.isArray(list)) return [400, 403, 404].includes(values.status) && errorOf(values.status, values.body).answer !== "later" ? rules : null;
+  const kind = type ? (await rows(s, `SELECT BusinessProcessId FROM RecordType WHERE Id = ${quoted(type)}`))?.[0]?.BusinessProcessId : undefined;
+  const process = typeof kind === "string" ? (await rows(s, `SELECT Name FROM BusinessProcess WHERE Id = ${quoted(kind)}`))?.[0]?.Name : undefined;
+  return { ...rules, stages: list.flatMap((x) => (typeof x.value === "string" ? [{ id: x.value }] : [])), ...(typeof process === "string" ? { process } : {}) };
+}
+
+/** What the opportunity had before, newest first, by field: what a write replaced should its condition not have held. */
+export async function dealPast(s: Session, id: string): Promise<Record<string, string[]>> {
+  const before = await rows(s, `SELECT StageName, Amount, CloseDate FROM OpportunityHistory WHERE OpportunityId = ${quoted(id)} ORDER BY CreatedDate DESC LIMIT 10`).catch(() => null) ?? [];
+  // Each row has all three, so one that didn't change repeats.
+  return Object.fromEntries(["StageName", "Amount", "CloseDate"].map((f) => [f, before.map((r) => String(r[f] ?? "")).filter((x, i, all) => x !== all[i - 1])]));
+}
+
+/** The one PATCH for a claimed deal, on the condition that nothing changed since it was read. */
+export async function patchDeal(s: Session, request: DealRequest) {
+  const asked = await ask(s, request.path, request.properties, { method: "PATCH", ...(request.unmodifiedSince ? { headers: { "If-Unmodified-Since": request.unmodifiedSince } } : {}) }).catch(() => null);
+  const answer = salesforceDealAnswer(asked?.status ?? null, asked?.body);
+  if (!("fields" in answer) || !answer.fields.length || (answer.answer !== "needs" && answer.answer !== "not_allowed")) return { answer: answer.answer, asks: [], ..."said" in answer && answer.said ? { said: answer.said } : {} };
+  // By the names the people there know the fields by.
+  const labels = labelsOf(await describe(s, "Opportunity").catch(() => null) ?? {}, answer.fields);
+  return answer.answer === "needs" ? { answer: answer.answer, asks: labels.split(", ") } : { answer: answer.answer, asks: [], said: labels };
 }

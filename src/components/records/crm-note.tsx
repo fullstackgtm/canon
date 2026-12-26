@@ -93,9 +93,9 @@ export function CrmRoleNotes({ roles, roleLabel, personLink, onUsed }: {
   });
 }
 
-function SendDealField({ streamId, field, seen, noun }: { streamId: string; field: DealField; seen: SaidValue; noun: string }) {
+function SendDealField({ crm, streamId, field, seen, noun }: { crm: string; streamId: string; field: DealField; seen: SaidValue; noun: string }) {
   const { busy, send } = useSendDeal(streamId);
-  return <>{" "}<button type="button" disabled={busy} onClick={() => send([{ field, seen }])} className="text-left underline hover:text-foreground disabled:opacity-50">Send Canon&apos;s {noun} to HubSpot</button></>;
+  return <>{" "}<button type="button" disabled={busy} onClick={() => send([{ field, seen }])} className="text-left underline hover:text-foreground disabled:opacity-50">Send Canon&apos;s {noun} to {crm}</button></>;
 }
 
 const FIELD_NOUN: Record<string, string> = { ownerId: "owner", companyId: "company", employees: "employee count" };
@@ -116,7 +116,7 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   money?: Money;
   /** What the record is called: "deal", "company", "person". A company's or person's note waits for their row to show the CRM's value. */
   noun?: string;
-  /** The deal whose value in Canon may be sent to HubSpot over the one it says. */
+  /** The deal whose value in Canon may be sent to the CRM over the one it says. */
   sendTo?: string;
   onUsed?: () => void;
 }) {
@@ -147,7 +147,7 @@ export function CrmFieldNote({ claim, canTake, fields, team, money, noun: record
   if (!canTake) return <p className="mt-1 whitespace-normal text-xs text-muted-foreground">{says}</p>;
   return (
     <CrmNote action={`Use ${crm}'s ${noun}`} take={(client) => recordNoun === "deal" ? client.mutation(api.fieldClaims.useCrmValue, { id: claim.id }) : client.action(api.fieldClaims.useCrmRecordValue, { id: claim.id })} done={`The ${noun} now follows ${crm}`} {...(onUsed ? { onUsed } : {})}
-      {...(sendTo && claim.provider === "hubspot" ? { or: <SendDealField streamId={sendTo} field={claim.field as DealField} seen={claim.value as SaidValue} noun={noun} /> } : {})}>
+      {...(sendTo ? { or: <SendDealField crm={crm} streamId={sendTo} field={claim.field as DealField} seen={claim.value as SaidValue} noun={noun} /> } : {})}>
       {says}
     </CrmNote>
   );

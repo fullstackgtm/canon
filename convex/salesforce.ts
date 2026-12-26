@@ -7,6 +7,7 @@ import {
   mutation,
   query,
   type DatabaseReader,
+  type MutationCtx,
 } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -16,12 +17,13 @@ import { crmAccountEntity, crmContactEntity, crmFollowsKey, dealEntity, partySyn
 import { workspaceCurrency } from "./lib/workspaceCurrency";
 import { moneyIn } from "./lib/pipelines";
 import { crmDealValues } from "./lib/canon/dealLedger";
+import { providerModifiedAt } from "./lib/canon/ledger";
 import { shardOf } from "./lib/objects/write";
 import { clearCrmCompany } from "./crmCompanies";
 import { NAMED_MAX } from "./lib/crmSyncNotes";
 import { syncPartyBatch } from "./lib/canon/partyLedger";
 import { crmCreatedAt } from "./lib/crmCreatedAt";
-import { connectHistory } from "./lib/crmHistory";
+import { connectHistory, crmConnection } from "./lib/crmHistory";
 import { NOT_WRITTEN, SYNC_STAMP_MS, syncFingerprint, unchangedRow } from "./lib/syncUnchanged";
 import { forget, restored } from "./lib/connectionStops";
 import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
@@ -869,6 +871,83 @@ export const prepareDeals = internalMutation({
   },
 });
 
+type DealSync = {
+  now: number; instanceUrl: string; stampAll?: boolean; connectedAt: number; follows: string; accountOf: ReturnType<typeof accountResolver>; repOrg: Map<string, string | undefined>;
+  results: { created: number; updated: number; skipped: number; skippedNames: string[] };
+};
+/** What the deals one transaction saves have in common. */
+export const dealSync = async (ctx: MutationCtx, orgId: Id<"organizations">, instanceUrl: string, stampAll?: boolean): Promise<DealSync> => ({
+  now: Date.now(), instanceUrl, stampAll,
+  connectedAt: (await crmConnection(ctx, orgId, PROVIDER))?.connectedAt ?? 0,
+  results: { created: 0, updated: 0, skipped: 0, skippedNames: [] },
+  // The fields this workspace set to always follow Salesforce: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
+  follows: await crmFollowsKey(ctx, orgId, "salesforce"),
+  accountOf: accountResolver(ctx, orgId),
+  repOrg: new Map(),
+});
+
+/** Save one deal as Salesforce has it. `sent`: it is read back after a write of Canon's. */
+export async function upsertDeal(ctx: MutationCtx, orgId: Id<"organizations">, deal: Infer<typeof syncDealRow>, { now, instanceUrl, stampAll, connectedAt, follows, accountOf, repOrg, results }: DealSync, sent?: true): Promise<void> {
+  // Ownerless deals sync into the mirror (the audit flags them and the deal.assign_owners plan proposes owners);
+  // only a rep from ANOTHER org is rejected.
+  if (deal.primaryRepId) {
+    if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
+    if (repOrg.get(deal.primaryRepId) !== orgId) {
+      results.skipped++;
+      if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
+      return;
+    }
+  }
+
+  const existing = await ctx.db
+    .query("deals")
+    .withIndex("by_orgId_crmId", (q) => q.eq("orgId", orgId).eq("crmId", deal.crmId))
+    .first();
+  const value = dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), instanceUrl, now);
+
+  // Undo only the archive we wrote. A later manual archive has a different timestamp.
+  if (existing?.crmProvider === PROVIDER && existing.crmGoneAt !== undefined) {
+    if (existing.archivedAt === existing.crmGoneAt) {
+      const restored = await saveDealLifecycle(ctx, existing, "restore", { provider: PROVIDER, crmId: deal.crmId });
+      if (restored.status !== "applied" && restored.status !== "unchanged") throw new ConvexError("Could not restore Salesforce deal");
+    }
+    await ctx.db.patch(existing._id, { crmGoneAt: undefined, lastSyncAt: now });
+  }
+
+  // Read before the record the row has was, as in hubspot.ts upsertDeal: it must not put the old record beside new values.
+  // A sandbox connected since has the same ids with other dates, so only a record of this connection counts.
+  if (existing && existing.lastSyncAt !== NOT_WRITTEN && (existing.lastSyncAt ?? 0) >= connectedAt && (providerModifiedAt(deal.rawData) ?? Infinity) < (providerModifiedAt(existing.rawData) ?? -Infinity)) {
+    if (stampAll) await ctx.db.patch(existing._id, { lastSyncAt: now });
+    results.updated++;
+    return;
+  }
+
+  // A deal the sync wrote with these values before writes nothing to its ledger stream; its sync time is stamped
+  // at most daily.
+  const syncHash = dealSyncHash(deal, value, follows);
+  if (existing && existing.syncHash === syncHash) {
+    if (stampAll || now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
+    results.updated++;
+    return;
+  }
+  // A new deal's row starts from what Salesforce says; an existing one's values reach it through the ledger, which
+  // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along. A deal
+  // prepareDeals made goes live with its first write.
+  const prepared = existing?.lastSyncAt === NOT_WRITTEN;
+  const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: deal.currency ?? await workspaceCurrency(ctx, orgId), syncHash })));
+  if (!existing || prepared) results.created++;
+  else results.updated++;
+  // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
+  const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
+  if (row) {
+    await saveDealValues(ctx, row, { kind: "salesforce", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(!existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, orgId) } : {}), // Read back alone, the record has its owner's id without the member it is, which a sync matches by email.
+      ...(sent && !deal.primaryRepId && deal.crmOwnerId ? {} : { ownerId: deal.primaryRepId ?? null }) }, {
+      now, deferMirror: true, ...(sent ? { sent } : {}), ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
+    });
+    if (moved) await clearCrmCompany(ctx, row, { kind: "salesforce", crmId: deal.crmId });
+  }
+}
+
 export const upsertDeals = internalMutation({
   args: {
     hold: v.optional(v.boolean()),
@@ -880,66 +959,9 @@ export const upsertDeals = internalMutation({
   },
   handler: async (ctx, args) => {
     if (args.hold) holdWakes(ctx);
-    const now = Date.now();
-    const results = { created: 0, updated: 0, skipped: 0, skippedNames: [] as string[] };
-    // The fields this workspace set to always follow Salesforce: part of each deal's fingerprint (lib/hubspotSyncValue.ts dealSyncHash).
-    const follows = await crmFollowsKey(ctx, args.orgId, "salesforce");
-    const accountOf = accountResolver(ctx, args.orgId);
-    const repOrg = new Map<string, string | undefined>();
-
-    for (const deal of args.deals) {
-      // Ownerless deals sync into the mirror (the audit flags them and the deal.assign_owners plan proposes owners);
-      // only a rep from ANOTHER org is rejected.
-      if (deal.primaryRepId) {
-        if (!repOrg.has(deal.primaryRepId)) repOrg.set(deal.primaryRepId, (await ctx.db.get(deal.primaryRepId))?.orgId);
-        if (repOrg.get(deal.primaryRepId) !== args.orgId) {
-          results.skipped++;
-          if (results.skippedNames.length < NAMED_MAX) results.skippedNames.push(deal.name);
-          continue;
-        }
-      }
-
-      const existing = await ctx.db
-        .query("deals")
-        .withIndex("by_orgId_crmId", (q) => q.eq("orgId", args.orgId).eq("crmId", deal.crmId))
-        .first();
-      const value = dealSyncValue(deal, deal.accountId ?? (await accountOf(deal.accountCrmId)), args.instanceUrl, now);
-
-      // Undo only the archive we wrote. A later manual archive has a different timestamp.
-      if (existing?.crmProvider === PROVIDER && existing.crmGoneAt !== undefined) {
-        if (existing.archivedAt === existing.crmGoneAt) {
-          const restored = await saveDealLifecycle(ctx, existing, "restore", { provider: PROVIDER, crmId: deal.crmId });
-          if (restored.status !== "applied" && restored.status !== "unchanged") throw new ConvexError("Could not restore Salesforce deal");
-        }
-        await ctx.db.patch(existing._id, { crmGoneAt: undefined, lastSyncAt: now });
-      }
-
-      // A deal the sync wrote with these values before writes nothing to its ledger stream; its sync time is stamped
-      // at most daily.
-      const syncHash = dealSyncHash(deal, value, follows);
-      if (existing && existing.syncHash === syncHash) {
-        if (args.stampAll || now - (existing.lastSyncAt ?? 0) > SYNC_STAMP_MS) await ctx.db.patch(existing._id, { lastSyncAt: now });
-        results.updated++;
-        continue;
-      }
-      // A new deal's row starts from what Salesforce says; an existing one's values reach it through the ledger, which
-      // leaves those a person set as they are (lib/canon/personHold.ts), and the sync's own columns ride along. A deal
-      // prepareDeals made goes live with its first write.
-      const prepared = existing?.lastSyncAt === NOT_WRITTEN;
-      const row = existing ?? (await ctx.db.get(await ctx.db.insert("deals", { orgId: args.orgId, crmId: deal.crmId, createdAt: now, ...value, ...dealSyncValues(deal), currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId), syncHash })));
-      if (!existing || prepared) results.created++;
-      else results.updated++;
-      // The `facts` mirror follows from its queue, off this transaction (convex/canon.ts queuePartyMirror).
-      const moved = existing?.accountId !== undefined && existing.accountId !== value.accountId;
-      if (row) {
-        await saveDealValues(ctx, row, { kind: "salesforce", crmId: deal.crmId, rawData: deal.rawData }, { ...crmDealValues(dealSyncValues(deal)), ...(!existing || prepared ? { currency: deal.currency ?? await workspaceCurrency(ctx, args.orgId) } : {}), ownerId: deal.primaryRepId ?? null }, {
-          now, deferMirror: true, ...(existing ? { columns: { ...value, syncHash, ...(prepared ? { archivedAt: undefined } : {}) } } : {}),
-        });
-        if (moved) await clearCrmCompany(ctx, row, { kind: "salesforce", crmId: deal.crmId });
-      }
-    }
-
-    return results;
+    const sync = await dealSync(ctx, args.orgId, args.instanceUrl, args.stampAll);
+    for (const deal of args.deals) await upsertDeal(ctx, args.orgId, deal, sync);
+    return sync.results;
   },
 });
 

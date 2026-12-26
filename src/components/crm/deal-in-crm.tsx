@@ -21,7 +21,7 @@ type Said = { field: DealField; value: SaidValue };
 const NOUN: Record<DealField, string> = { stage: "stage", amount: "amount", closeDate: "close date" };
 export const isDealField = (field: string): field is DealField => field in NOUN;
 
-/** Put a deal in line for HubSpot: again as it waits, or with Canon's value over the one the person was shown (convex/crmDeals.ts). */
+/** Put a deal in line for its CRM: again as it waits, or with Canon's value over the one the person was shown (convex/crmDeals.ts). */
 export function useSendDeal(streamId: string) {
   const session = useViewerSession();
   const [busy, setBusy] = useState(false);
@@ -35,7 +35,7 @@ export function useSendDeal(streamId: string) {
   return { busy, send };
 }
 
-/** Where the deal's stage, amount and close date are with HubSpot. Nothing while none of them is written there. */
+/** Where the deal's stage, amount and close date are with the CRM it came from. Nothing while none of them is written there. */
 export function DealCrmStatus({ streamId, status, fields, money }: { streamId: string; status: DealInCrm | undefined; fields: readonly FieldDescription[]; money: Money }) {
   const { busy, send } = useSendDeal(streamId);
   if (!status) return null;
@@ -44,17 +44,18 @@ export function DealCrmStatus({ streamId, status, fields, money }: { streamId: s
     const text = value === null ? "" : known ? formatValue(known, value, undefined, money) : String(value);
     return text ? `the ${NOUN[field]} ${text}` : `no ${NOUN[field]}`;
   }));
+  const crm = CRM_NAME[status.crm];
   const { state, reason, apart, replaced, unsent, choose, maySend } = status;
   const over = unsent || choose;
   return (
     <div className="border-l-2 border-border pl-3 text-xs text-muted-foreground" data-testid="deal-crm-status" role="status">
-      {state === "in" ? "In HubSpot." : state === "waiting" ? "Waiting for HubSpot. A change goes there a few minutes after it is made."
-        : unsent ? `Not in HubSpot: it has ${said(apart)}.` : <>Not in HubSpot: {reason}.{apart.length > 0 && <> HubSpot has {said(apart)}.</>}</>}
+      {state === "in" ? `In ${crm}.` : state === "waiting" ? `Waiting for ${crm}. A change goes there a few minutes after it is made.`
+        : unsent ? `Not in ${crm}: it has ${said(apart)}.` : <>Not in {crm}: {reason}.{apart.length > 0 && <> {crm} has {said(apart)}.</>}</>}
       {maySend && <>{" "}
         <button type="button" className="underline hover:text-foreground disabled:opacity-50" disabled={busy} onClick={() => send(over ? apart.map(({ field, value }) => ({ field, seen: value })) : undefined)}>
-          {over ? "Send Canon’s to HubSpot" : "Try again"}
-        </button>{choose && apart.some((a) => a.value !== null) && ", or use HubSpot’s beside the field in the record details below."}</>}
-      {replaced.length > 0 && <span className="block">Someone changed it in HubSpot just before Canon’s was written. It had {said(replaced)}.</span>}
+          {over ? `Send Canon’s to ${crm}` : "Try again"}
+        </button>{choose && apart.some((a) => a.value !== null) && <>, or use {crm}’s beside the field in the record details below.</>}</>}
+      {replaced.length > 0 && <span className="block">Someone changed it in {crm} just before Canon’s was written. It had {said(replaced)}.</span>}
     </div>
   );
 }
@@ -78,9 +79,8 @@ export function DealStays() {
         id: "deal-stays", duration: Infinity, onDismiss: told, action: { label: "Got it", onClick: told },
         description: <span data-testid="deal-stays">
           The stage, amount and close date you change here stay in Canon, so colleagues who work in {crm} won’t see them.{" "}
-          {stays.crm === "salesforce" ? "Canon can’t write deals to Salesforce yet."
-            : stays.stopped ? `It is allowed, but not written now: ${stays.stopped}.`
-            : <>{stays.mayAllow ? "You can allow it on" : `${stays.admins.length ? `${new Intl.ListFormat("en", { type: "disjunction" }).format(stays.admins)}, as an admin,` : "An admin"} can allow it on`} <Link className="underline" href="/dashboard/integrations/hubspot">the HubSpot page</Link>.</>}
+          {stays.stopped ? `It is allowed, but not written now: ${stays.stopped}.`
+            : <>{stays.mayAllow ? "You can allow it on" : `${stays.admins.length ? `${new Intl.ListFormat("en", { type: "disjunction" }).format(stays.admins)}, as an admin,` : "An admin"} can allow it on`} <Link className="underline" href={`/dashboard/integrations/${stays.crm}`}>the {crm} page</Link>.</>}
         </span>,
       });
       // The change is saved either way.
