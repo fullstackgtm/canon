@@ -19,7 +19,8 @@ export const SENIORITY: ReadonlyArray<readonly [string, RegExp]> = [
   ["manager", /\bmanager\b|\blead\b/],
 ];
 
-/** Ordered: revenue operations before sales and operations; business development before sales. */
+/** Ordered: revenue operations before sales and operations; business development before sales.
+ * A change here needs a record service migration that refits every account (db.ts 24): stored fits are only recomputed on a write. */
 export const DEPARTMENT: ReadonlyArray<readonly [string, RegExp]> = [
   ["Revenue operations", /\brev(enue)?\s*ops\b|\brevenue operations\b|\bsales operations\b|\bsales ops\b|\bgtm operations\b/],
   ["Customer success", /\bcustomer success\b|\bcustomer experience\b|\bclient success\b/],
@@ -33,6 +34,11 @@ export const DEPARTMENT: ReadonlyArray<readonly [string, RegExp]> = [
   ["HR", /\bhr\b|\bhuman resources\b|\bpeople\b|\btalent\b|\brecruit|\bchro\b/],
   ["Legal", /\blegal\b|\bcounsel\b|\bcompliance\b|\bclo\b/],
   ["Operations", /\boperations\b|\bcoo\b|\bops\b/],
+  // Chief titles written out, where their letters already count above. Last, so a title that names a department keeps it.
+  ["Operations", /\bchief operating\b/],
+  ["IT", /\bchief information\b/],
+  ["Engineering", /\bchief technical\b/],
+  ["HR", /\bchief human\b/],
 ];
 
 /** The first key whose pattern matches `title`, or null. */

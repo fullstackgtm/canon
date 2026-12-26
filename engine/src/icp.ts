@@ -437,6 +437,8 @@ function inferredDepartment(title: string): string {
     ["engineering", /\b(engineering|developer|technical)\b/],
     ["product", /\bproduct\b/],
     ["finance", /\b(finance|financial)\b/],
+    // Last, so a title that names another department keeps it.
+    ["operations", /\b(coo|chief operating)\b/],
   ];
   return aliases.find(([, pattern]) => pattern.test(title))?.[0] ?? "";
 }

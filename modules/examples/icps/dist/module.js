@@ -10,7 +10,12 @@ var DEPARTMENT = [
   ["IT", /\bit\b|\binformation technology\b|\bcio\b|\binformation security\b|\bciso\b|\bsystems\b/],
   ["HR", /\bhr\b|\bhuman resources\b|\bpeople\b|\btalent\b|\brecruit|\bchro\b/],
   ["Legal", /\blegal\b|\bcounsel\b|\bcompliance\b|\bclo\b/],
-  ["Operations", /\boperations\b|\bcoo\b|\bops\b/]
+  ["Operations", /\boperations\b|\bcoo\b|\bops\b/],
+  // Chief titles written out, where their letters already count above. Last, so a title that names a department keeps it.
+  ["Operations", /\bchief operating\b/],
+  ["IT", /\bchief information\b/],
+  ["Engineering", /\bchief technical\b/],
+  ["HR", /\bchief human\b/]
 ];
 function classifyTitle(table, title) {
   const t = (title ?? "").toLowerCase();
