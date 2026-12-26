@@ -139,6 +139,16 @@ public page text.
   `CLAUDE_CODE_OAUTH_TOKEN`. It contacts Anthropic and returns text and usage
   through the service.
 
+- **Your own AI key** ([how it is kept](../convex/aiKey.ts)) runs when its
+  signed-in owner presses one of the same actions, except looking through
+  conversations, and no plan is connected. Saving it makes one small call
+  that holds no records. Convex then sends the prompt and the key to one
+  provider only: `api.openai.com/v1/responses` with `store: false`,
+  `api.anthropic.com/v1/messages`, or `openrouter.ai/api/v1/chat/completions`,
+  which passes the prompt on to a company that runs the model. No background
+  job, agent or teammate can use it. Canon stores the key encrypted with its
+  last four characters and doesn't log it or the provider's error text.
+
 The runner gives Claude Code a minimal environment. It uses a temporary
 directory for `HOME` and the working directory, then removes it. It disables
 tools, MCP servers, connectors, Chrome, session persistence, telemetry, and

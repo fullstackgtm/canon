@@ -1,6 +1,7 @@
 import { DEFAULT_MODELS, forcedToolCall, type LlmCallOptions } from "./llm.ts";
 import { publicHttpGet } from "./publicHttp.ts";
 import type { Icp } from "./icp.ts";
+import { OPENROUTER_API_BASE } from "./ownKey.ts";
 import {
   buildWebsiteIcpPrompt,
   buildWebsiteIcpQuotePrompt,
@@ -15,10 +16,10 @@ import {
 } from "./portable/icpDeriveContract.ts";
 
 export type { WebsiteIcpDerivation, WebsiteIcpEvidence, WebsiteSource } from "./portable/icpDeriveContract.ts";
+export { OPENROUTER_API_BASE };
 export { IcpEvidenceError } from "./portable/icpDeriveContract.ts";
 
 export const DEFAULT_ICP_DERIVATION_MODEL = "z-ai/glm-5.2";
-export const OPENROUTER_API_BASE = "https://openrouter.ai/api";
 
 export type IcpDerivationProgress = {
   stage: "fetch" | "model" | "verify";

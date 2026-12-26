@@ -8,7 +8,7 @@
  * the /mcp tools so it can change records as the user; that route calls
  * `begin`, `step` and `read` here for the model and the read tools below.
  *
- * Runs on the caller's connected plan (lib/llmResolver; there is no
+ * Runs on the caller's connected plan or own AI key (lib/llmResolver; there is no
  * server-key fallback, docs/pricing.md D4). The tools (lib/ask/tools.ts) read
  * through the same org-scoped record client and Convex queries the dashboard
  * uses, bound to the org the server resolves for the caller. Nothing in
@@ -21,7 +21,8 @@ import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
-import { claudeProblem, clickLlm } from "./lib/llmResolver";
+import { clickLlm, pressProblem } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 import { callerClient, requireCaller } from "./records";
 import { agentClientOf } from "./lib";
 import { admitThenRead } from "./lib/scopedRecordClient";
@@ -102,20 +103,20 @@ export const send = action({
   args: {
     question: v.string(),
     timeZone: v.optional(v.string()),
-    useClaude: v.optional(v.literal(true)),
+    ...pressArgs,
     streamId: v.optional(v.string()),
     chatId: v.optional(v.id("dealChats")),
     history: v.optional(v.array(v.object({ role: v.union(v.literal("user"), v.literal("assistant")), content: v.string() }))),
   },
   handler: async (ctx, args): Promise<AskReply> => {
     await requireWritableAgent(ctx);
-    const caller = await requireCaller(ctx, { read: !args.chatId && !args.useClaude });
+    const caller = await requireCaller(ctx, { read: !args.chatId && !args.useClaude && !args.useKey });
     const question = args.question.trim().slice(0, MAX_QUESTION_CHARS);
     if (!question) return { status: "error", message: "Ask a question first." };
     if (args.chatId && args.streamId) return { status: "error", message: "Choose a chat or a deal." };
-    // The caller's own plan pays. No plan, no answer: never a Canon key.
+    // The caller's own plan or key pays. Neither, no answer: never a Canon key.
     const userId = caller.userId as Id<"users">;
-    const llm = await clickLlm(ctx, userId, args.useClaude);
+    const llm = await clickLlm(ctx, userId, args);
     if (!llm) return { status: "not_connected" };
     const model = llm.model ?? DEFAULT_MODELS[llm.provider];
     const controller = new AbortController();
@@ -172,35 +173,35 @@ async function personCaller(ctx: ActionCtx, expected?: string) {
 }
 
 /**
- * Whether the caller can ask (a connected plan), how this workspace names its objects, and who the route's /mcp tools
+ * Whether the caller can ask (a connected plan or a saved key), how this workspace names its objects, and who the route's /mcp tools
  * act as: the caller's Clerk user in their active workspace, which the route signs as an agent connection
  * (src/lib/canonServiceJwt.ts), so those tools follow /mcp's rules (held automations, approvals), not a person's.
  * `agent` is null in a "view as" preview, where nothing may change. For src/app/api/ask/route.ts.
  */
 export const begin = action({
   /** The workspace the panel shows. A request whose session resolves elsewhere is refused, never run in another workspace. */
-  args: { orgId: v.optional(v.string()), scope: v.optional(v.string()), readOnly: v.optional(v.boolean()), useClaude: v.optional(v.literal(true)) },
+  args: { orgId: v.optional(v.string()), scope: v.optional(v.string()), readOnly: v.optional(v.boolean()), ...pressArgs },
   handler: async (ctx, args): Promise<
     | { status: "ok"; glossary: string; scope: string; agent: { clerkUserId: string; clerkOrgId: string | null } | null }
     | { status: "not_connected" }
   > => {
     const caller = await personCaller(ctx, args.scope);
     if (args.orgId !== undefined && args.orgId !== caller.orgId) throw new ConvexError("Ask Canon is signed in to another workspace than this page. Reload the page and ask again.");
-    if (!(await clickLlm(ctx, caller.userId as Id<"users">, args.useClaude))) return { status: "not_connected" };
+    if (!(await clickLlm(ctx, caller.userId as Id<"users">, args))) return { status: "not_connected" };
     const agent = args.readOnly || caller.access.preview ? null
       : await ctx.runQuery(internal.agentIdentityData.clerkIdentity, { userId: caller.userId as Id<"users">, orgId: caller.orgId as Id<"organizations"> });
     return { status: "ok", scope: caller.scope, glossary: glossaryOf(await ctx.runQuery(internal.dataModel.relabels, { orgId: caller.orgId as Id<"organizations"> })), agent };
   },
 });
 
-/** One Ask Canon model step on the caller's own plan (never a Canon key). For src/app/api/ask/route.ts. */
+/** One Ask Canon model step on the caller's own plan or key (never a Canon key). For src/app/api/ask/route.ts. */
 export const step = action({
-  args: { prompt: v.string(), schema: v.any(), scope: v.optional(v.string()), useClaude: v.optional(v.literal(true)) },
+  args: { prompt: v.string(), schema: v.any(), scope: v.optional(v.string()), ...pressArgs },
   handler: async (ctx, args): Promise<{ status: "ok"; value: unknown } | { status: "not_connected" }> => {
     const caller = await personCaller(ctx, args.scope);
     if (args.prompt.length > STEP_PROMPT_MAX) throw new ConvexError("That step is too long.");
     if (!args.schema || typeof args.schema !== "object" || Array.isArray(args.schema)) throw new ConvexError("A step needs its schema.");
-    const llm = await clickLlm(ctx, caller.userId as Id<"users">, args.useClaude);
+    const llm = await clickLlm(ctx, caller.userId as Id<"users">, args);
     if (!llm) return { status: "not_connected" };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TURN_MS);
@@ -210,7 +211,7 @@ export const step = action({
       });
       return { status: "ok", value };
     } catch (error) {
-      throw claudeProblem(error) ?? error;
+      throw pressProblem(error) ?? error;
     } finally {
       clearTimeout(timer);
     }

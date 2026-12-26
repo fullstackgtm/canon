@@ -6,7 +6,7 @@ import { ConnectPlan } from "@/components/connect-plan";
 export default function ChatgptIntegrationPage() {
   return (
     <IntegrationPage integration="chatgpt">
-      <ConnectPlan />
+      <ConnectPlan chatgptFirst />
     </IntegrationPage>
   );
 }

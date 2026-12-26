@@ -33,7 +33,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
   onAdd: () => void;
 }) {
   const viewer = useViewerSession();
-  const { plan, name: planName, useClaude, click } = useClickPlan();
+  const { plan, name: planName, runsOn, pressOnly, click } = useClickPlan();
   const lookup = useQuery(api.companyFill.status);
   const [gaps, setGaps] = useState<Gaps | null>(null);
   // Accounts read once here. One whose site didn't say isn't offered again.
@@ -84,7 +84,7 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
     setResult("");
     const found: Found[] = [];
     let failed = 0, stopped = "";
-    const atOnce = useClaude ? 1 : AT_ONCE;
+    const atOnce = plan === "claude" ? 1 : AT_ONCE;
     for (let i = 0; i < toRead.length && !stopped && viewer.isActive(); i += atOnce) {
       setProgress(`Reading ${Math.min(i + atOnce, toRead.length)} of ${toRead.length}…`);
       await viewer.run((client) => client.action(api.companyBasics.read, { accountIds: toRead.slice(i, i + atOnce), ...click }), (rows) => {
@@ -139,12 +139,13 @@ export function RankingGaps({ tick, onFilled, onAdd }: {
             : lookup?.finishedAt ? <p>Canon looked these companies up in its free company data and filled what it could. The rest needs you:</p> : null}
           <p>
             Add a spreadsheet with Website{missing.length > 1 ? "," : " and"} {oneOf(missing.map((key) => (key === "employees" ? "Employees" : key === "industry" ? "Industry" : "Country")), "").replace(" or ", " and ")} columns: a row with the website of an account you have updates that account.{missing.includes("country") && " Write the country out, as in United States."}
-            {toRead.length > 0 && (plan ? ` Or have ${planName} read their websites on your plan.${useClaude ? " Claude reads only their own pages; ChatGPT can also search the web." : ""}` : <> Or <ConnectPlanLink lead="connect" /> to read it from their websites.</>)}
+            {toRead.length > 0 && (plan === "key" ? ` Or have Canon read their websites on ${runsOn}, which you pay for. It reads only their own pages; ChatGPT can also search the web.`
+              : plan ? ` Or have ${planName} read their websites on your plan.${plan === "claude" ? " Claude reads only their own pages; ChatGPT can also search the web." : ""}` : <> Or <ConnectPlanLink lead="connect" /> to read it from their websites.</>)}
             {tried.size > 0 && !toRead.length && " Their websites have been read, so add what is left from a spreadsheet or on the account's page."}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {toRead.length > 0 && !found.length && !progress && plan && (
-              <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}{useClaude && " with Claude"}</button>
+              <button type="button" className={btn} onClick={() => void read()}>Read {plural(toRead.length, "website", "websites")}{pressOnly && ` with ${planName}`}</button>
             )}
             {progress && <span role="status" className="inline-flex items-center gap-1.5 text-xs"><Loader2 className="size-3 motion-safe:animate-spin" /> {progress}</span>}
             <button type="button" className={btn} onClick={onAdd}>Add a spreadsheet</button>

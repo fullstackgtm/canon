@@ -108,10 +108,11 @@ function useRun() {
 export function ReadingResults({ channel }: { channel: Channel }) {
   const available = useQuery(api.integrationsAvailable.status)?.chatgpt;
   const { plan, loading } = useClickPlan();
-  const names = usePlanNames();
+  const names = usePlanNames({ plansOnly: true });
   const findings = useFindings();
   if (available === undefined || loading || findings === undefined) return null;
-  const connect = available && !plan && <ConnectPlan />;
+  // What Canon reads here goes to the plans its consent names, never to an own AI key.
+  const connect = available && (!plan || plan === "key") && <ConnectPlan plansOnly />;
   if (!findings && (plan === "chatgpt" || (channel === "linkedin" && !available))) return null;
   return (
     <section data-testid="reading-results" aria-label="Suggestions from your messages" className="mb-6 border border-border bg-card p-5">

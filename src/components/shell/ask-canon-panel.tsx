@@ -94,7 +94,7 @@ export function ConnectPrompt({ expired }: { expired: boolean }) {
     <div className="space-y-3 p-4">
       <p className="text-sm text-muted-foreground">
         {expired ? "Reconnect your plan to continue." : `Connect your ${planNames} to ask a question.`}{" "}
-        When you send a question, the plan you use may receive relevant records, meetings and messages you can access.
+        When you send a question, the AI you connect may receive relevant records, meetings and messages you can access.
         You can review your draft before sending.
       </p>
       <ConnectPlan />

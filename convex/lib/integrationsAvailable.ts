@@ -2,6 +2,8 @@ export const INTEGRATIONS_AVAILABLE = {
   billing: { label: "Stripe billing", keys: ["STRIPE_BILLING_KEY"] },
   claude: { label: "Claude Code", keys: ["TOKEN_ENCRYPTION_KEY", "RECORD_SERVICE_URL", "RECORD_SERVICE_TOKEN"] },
   chatgpt: { label: "ChatGPT", keys: ["TOKEN_ENCRYPTION_KEY"] },
+  // A person's own OpenAI, Anthropic or OpenRouter key (convex/aiKey.ts).
+  aiKey: { label: "Your own AI key", keys: ["TOKEN_ENCRYPTION_KEY"] },
   openrouter: { label: "OpenRouter AI", keys: ["OPENROUTER_API_KEY"] },
   treg: { label: "treg data", keys: ["TREG_TOKEN"] },
   unipile: { label: "Gmail, Outlook and LinkedIn", keys: ["UNIPILE_API_KEY", "UNIPILE_DSN"] },

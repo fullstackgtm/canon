@@ -2,7 +2,7 @@
 /**
  * Derive an ICP from a company's website (the signup research's model call) and save it, inactive unless it
  * is the first. It runs on the caller's connected ChatGPT plan; without one, on the deployment's OpenRouter key; or,
- * when they press for it, on their Claude plan.
+ * when they press for it, on their Claude plan or their own AI key.
  */
 import { requireWritableAgent } from "./agentIdentityData";
 import { forcedToolCall, type LlmCallOptions } from "../engine/src/llm.ts";
@@ -16,20 +16,21 @@ import { memoFetcher } from "./researchSessionActions";
 import { icpFailureMessage, normalizeDomain } from "./lib/researchPipeline";
 import { isSelfHost } from "./lib/integrationsAvailable";
 import { specFromIcp } from "./lib/icps";
-import { claudeStopped, requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressStopped, requireClickLlm, resolveLlm } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 
 type Ctx = ActionCtx;
 
 /** The model call behind both a requested derivation and a suggestion; logs and throws a user-facing message on failure. */
-async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users">, domain: string, claude: LlmCallOptions | null = null) {
-  const llm = claude ?? await resolveLlm(ctx, userId);
+async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users">, domain: string, pressed: LlmCallOptions | null = null) {
+  const llm = pressed ?? await resolveLlm(ctx, userId);
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   const selfHost = isSelfHost();
   if (!llm && !apiKey) {
     throw new ConvexError(
       selfHost
-        ? "Connect your ChatGPT plan in Integrations → ChatGPT or set OPENROUTER_API_KEY to derive an ICP."
-        : "Connect your ChatGPT plan in Integrations → ChatGPT to derive an ICP.",
+        ? "Connect your ChatGPT plan or add an AI key in Integrations, or set OPENROUTER_API_KEY, to derive an ICP."
+        : "Connect your ChatGPT plan or add an AI key in Integrations to derive an ICP.",
     );
   }
   try {
@@ -45,7 +46,7 @@ async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users
         }
       } });
   } catch (error) {
-    const message = claudeStopped(error)?.data ?? icpFailureMessage(domain, error, { selfHost });
+    const message = pressStopped(error)?.data ?? icpFailureMessage(domain, error, { selfHost });
     await ctx.runMutation(internal.researchSessions.logFailure, {
       domain, stage: "deriving", message, detail: error instanceof Error ? error.message : String(error), orgId,
     });
@@ -54,7 +55,7 @@ async function deriveFor(ctx: Ctx, orgId: Id<"organizations">, userId: Id<"users
 }
 
 export const deriveFromWebsite = action({
-  args: { domain: v.string(), useClaude: v.optional(v.literal(true)) },
+  args: { domain: v.string(), ...pressArgs },
   handler: async (ctx, args): Promise<{ icpId: Id<"icps"> }> => {
     await requireWritableAgent(ctx);
     const { orgId, userId } = await ctx.runQuery(internal.icps.editor, {});
@@ -64,9 +65,9 @@ export const deriveFromWebsite = action({
     } catch (error) {
       throw new ConvexError(error instanceof Error ? error.message : "Invalid domain.");
     }
-    const claude = args.useClaude ? await requireClickLlm(ctx, userId, true, "derive an ICP") : null;
+    const pressed = args.useClaude || args.useKey ? await requireClickLlm(ctx, userId, args, "derive an ICP") : null;
     await ctx.runMutation(internal.icps.reserveDerivation, { orgId });
-    const derived = await deriveFor(ctx, orgId, userId, domain, claude);
+    const derived = await deriveFor(ctx, orgId, userId, domain, pressed);
     const name = `${derived.company.name || domain} (from website)`;
     const icpId: Id<"icps"> = await ctx.runMutation(internal.icps.insertDerived, { orgId, userId, name, domain, spec: specFromIcp(derived.icp) });
     return { icpId };
@@ -74,11 +75,11 @@ export const deriveFromWebsite = action({
 });
 
 /** Derive a claimed suggestion and settle its row. Claiming it reserved the daily allowance (icpSuggestions.claim). */
-async function fill(ctx: Ctx, suggestionId: Id<"icpSuggestions">, claude: LlmCallOptions | null = null): Promise<void> {
+async function fill(ctx: Ctx, suggestionId: Id<"icpSuggestions">, pressed: LlmCallOptions | null = null): Promise<void> {
   const row = await ctx.runQuery(internal.icpSuggestions.get, { suggestionId });
   if (!row || row.status !== "running") return;
   try {
-    const derived = await deriveFor(ctx, row.orgId, row.requestedBy, row.domain, claude);
+    const derived = await deriveFor(ctx, row.orgId, row.requestedBy, row.domain, pressed);
     await ctx.runMutation(internal.icpSuggestions.settle, {
       suggestionId, name: `${derived.company.name || row.domain}`, summary: derived.company.summary || undefined, spec: specFromIcp(derived.icp),
     });
@@ -94,17 +95,17 @@ export const deriveSuggestion = internalAction({
 });
 
 /**
- * The same suggestion on the Claude plan of the person pressing the button. The plan is checked before anything is
- * claimed, so a press without one spends nothing. The result, or why it failed, shows on the suggestion's row.
+ * The same suggestion on the Claude plan, or with `useKey` the own AI key, of the person pressing the button. It is
+ * checked before anything is claimed, so a press without one spends nothing. The result, or why it failed, shows on the suggestion's row.
  */
 export const suggestWithClaude = action({
-  args: { domain: v.optional(v.string()) },
-  handler: async (ctx, args): Promise<null> => {
+  args: { domain: v.optional(v.string()), ...pressArgs },
+  handler: async (ctx, { domain, ...press }): Promise<null> => {
     await requireWritableAgent(ctx);
     const { userId } = await ctx.runQuery(internal.icps.editor, {});
-    const claude = await requireClickLlm(ctx, userId, true, "suggest who you sell to");
-    const claimed: { suggestionId: Id<"icpSuggestions">; fresh: boolean } | null = await ctx.runMutation(internal.icpSuggestions.claimForClaude, args);
-    if (claimed?.fresh) await fill(ctx, claimed.suggestionId, claude);
+    const pressed = await requireClickLlm(ctx, userId, press.useKey ? press : { useClaude: true }, "suggest who you sell to");
+    const claimed: { suggestionId: Id<"icpSuggestions">; fresh: boolean } | null = await ctx.runMutation(internal.icpSuggestions.claimForClaude, { domain });
+    if (claimed?.fresh) await fill(ctx, claimed.suggestionId, pressed);
     return null;
   },
 });

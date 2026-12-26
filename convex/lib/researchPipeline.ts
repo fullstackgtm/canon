@@ -287,7 +287,7 @@ export class ResearchFailure extends Error {
 /** Message shown when website ICP research cannot run because no AI provider is configured. */
 export function researchMissingProviderMessage({ selfHost = false }: { selfHost?: boolean } = {}): string {
   return selfHost
-    ? "Website research needs OPENROUTER_API_KEY, and this install has none. Add it to .env.integrations next to docker-compose.yml, then run docker compose up -d. To derive an ICP on your own ChatGPT plan instead, connect ChatGPT in Integrations and use New ICP on the ICPs page. We stopped rather than guess."
+    ? "Website research needs OPENROUTER_API_KEY, and this install has none. Add it to .env.integrations next to docker-compose.yml, then run docker compose up -d. To derive an ICP on your own ChatGPT plan or AI key instead, add it in Integrations and use New ICP on the ICPs page. We stopped rather than guess."
     : "ICP research is unavailable right now. We stopped rather than guess, and logged it so we can fix it.";
 }
 

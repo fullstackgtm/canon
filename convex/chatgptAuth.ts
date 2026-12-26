@@ -2,7 +2,7 @@ import { sealedV } from "./lib/sealed";
 import { v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { getCurrentUser, requireUser } from "./lib";
 import { forget, restored, stopOf, stopped } from "./lib/connectionStops";
@@ -25,9 +25,17 @@ async function rowFor(ctx: QueryCtx | MutationCtx, userId: Id<"users">) {
 // Older polls stored this message as a permanent error when the code expired.
 const expiredCodeError = "The sign-in code expired before it was approved. Start again.";
 
+/** No plan, or only a sign-in whose code ran out before anyone used it. */
+const signedOut = (row: Doc<"chatgptAuth"> | null): row is null => !row || (row.status === "error" && row.error === expiredCodeError);
+
 /** The member's own ChatGPT plan is connected. */
 export async function chatgptConnected(ctx: QueryCtx, userId: Id<"users">) {
   return integrationEnabled("chatgpt") && (await rowFor(ctx, userId))?.status === "connected";
+}
+
+/** The member has a ChatGPT plan here, also one that waits for a sign-in: until they disconnect it, nothing else takes over by itself. */
+export async function chatgptComesFirst(ctx: QueryCtx, userId: Id<"users">) {
+  return integrationEnabled("chatgpt") && !signedOut(await rowFor(ctx, userId));
 }
 
 /** Nothing here can run a model for this member until they connect ChatGPT: the deployment has no key of its own. */
@@ -41,7 +49,7 @@ export const status = query({
     const user = await getCurrentUser(ctx);
     if (!user) return null;
     const row = await rowFor(ctx, user._id);
-    if (!row || (row.status === "error" && row.error === expiredCodeError)) return { status: "signed-out" as const };
+    if (signedOut(row)) return { status: "signed-out" as const };
     if (row.status === "pending") {
       return {
         status: "pending" as const,

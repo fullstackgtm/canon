@@ -1,6 +1,6 @@
 "use node";
 /**
- * Questions to ask in a meeting, on the ChatGPT or Claude plan of whoever presses for them. They come from what the
+ * Questions to ask in a meeting, on the ChatGPT or Claude plan, or the own AI key, of whoever presses for them. They come from what the
  * brief shows that person (meetingBrief.ts), the recorded words that may go to their plan, and their company's
  * homepage, and each says which. Nothing is saved: the person adds the ones they want to the meeting's notes.
  */
@@ -12,7 +12,8 @@ import { DEFAULT_MODELS, forcedToolCall } from "../engine/src/llm.ts";
 import { requireWritableAgent } from "./agentIdentityData";
 import { home } from "./emailDraftActions";
 import { dayIn } from "./lib/email/draft";
-import { claudeProblem, requireClickLlm } from "./lib/llmResolver";
+import { pressProblem, requireClickLlm } from "./lib/llmResolver";
+import { pressArgs } from "./lib/press";
 import { QUESTIONS_SCHEMA, QUESTIONS_TOOL, questionsFrom, questionsPrompt, sourcesFor, type SuggestedQuestion } from "./lib/meetingQuestions";
 import { twinFetch } from "./lib/twins";
 import { gatherBrief, wordsOn } from "./meetingBrief";
@@ -23,12 +24,12 @@ const SUGGEST_MS = 120_000;
 
 export const questions = action({
   /** `timeZone`: the caller's (IANA), for the days the sources are dated by; UTC without it. */
-  args: { meetingId: v.string(), useClaude: v.optional(v.literal(true)), timeZone: v.optional(v.string()) },
-  handler: async (ctx, { meetingId, useClaude, timeZone }): Promise<SuggestedQuestion[]> => {
+  args: { meetingId: v.string(), ...pressArgs, timeZone: v.optional(v.string()) },
+  handler: async (ctx, { meetingId, timeZone, ...press }): Promise<SuggestedQuestion[]> => {
     await requireWritableAgent(ctx);
     const caller = await requireCaller(ctx);
     const userId = caller.userId as Id<"users">, orgId = caller.orgId as Id<"organizations">;
-    const llm = await requireClickLlm(ctx, userId, useClaude, "suggest questions");
+    const llm = await requireClickLlm(ctx, userId, press, "suggest questions");
     const [gathered, seller] = await Promise.all([gatherBrief(ctx, caller, meetingId), ctx.runQuery(internal.icpSuggestions.sellerOf, { userId, orgId })]);
     if (!gathered) throw new ConvexError("Meeting not found");
     const { brief: { meeting, person, company, deals }, entries } = gathered;
@@ -44,7 +45,7 @@ export const questions = action({
         caller: caller.name ?? null, seller: seller?.name ?? "our company", person: person && [person.name, person.title].filter(Boolean).join(", "), company: company?.name ?? null, customer: company?.customer === true,
         now: Date.now(), toRaise: meeting.notes, sources, day: dayIn(timeZone),
       }), QUESTIONS_TOOL, QUESTIONS_SCHEMA, llm.model ?? DEFAULT_MODELS[llm.provider], { ...llm, fetchImpl: (input, init) => twinFetch(input, { ...init, signal }) })
-        .catch((error) => { throw claudeProblem(error) ?? error; });
+        .catch((error) => { throw pressProblem(error) ?? error; });
       return questionsFrom(raw, sources);
     });
   },

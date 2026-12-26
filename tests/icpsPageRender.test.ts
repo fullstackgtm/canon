@@ -40,7 +40,7 @@ function render(canEdit: boolean) {
     "@/components/icps/suggested-icp": { SuggestedIcp: empty },
     "@/components/icps/find-buyers": { FindBuyers: empty, useBuyerSearch: () => ({ on: true, mayRun: true }) },
     "@/components/connect-plan": { ConnectPlan: empty, usePlanNames: () => "ChatGPT plan" },
-    "@/lib/use-click-plan": { useClickPlan: () => ({ useClaude: false, click: {}, offersClaude: false }) },
+    "@/lib/use-click-plan": { useClickPlan: () => ({ pressOnly: false, click: {}, offersClaude: false, offersKey: false }) },
     "@/components/offerings/offerings-panel": { OfferingsPanel: empty },
     "@/components/icps/icp-sentence": { IcpSentence: empty },
     "@/components/icps/icp-viewer": { IcpViewer: empty },

@@ -38,7 +38,7 @@ function shape(p: Proposal): string {
  */
 export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const run = useQuery(api.icpChallenge.latest);
-  const { plan, loading, useClaude } = useClickPlan();
+  const { plan, loading, runsOn, pressOnly, click } = useClickPlan();
   // Without data search nothing can look for a market's companies: an accepted one is saved as an ICP instead.
   const search = useIntegrationAvailable("treg");
   const start = useMutation(api.icpChallenge.start);
@@ -100,12 +100,12 @@ export function ChallengeIcpDialog({ open, onOpenChange }: { open: boolean; onOp
         ) : (
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
-              {useClaude && <span className="block">Uses your Claude plan via Claude Code.</span>}
+              {pressOnly && <span className="block">Uses {runsOn}{plan === "claude" && " via Claude Code"}.</span>}
               {stale ? "The last run stopped before it finished." : run?.status === "done" ? `Last run ${new Date(run.createdAt).toLocaleString()}${run.model ? ` · ${run.model}` : ""}` : "Takes about a minute."}
             </p>
             <button
               type="button"
-              onClick={() => void act("start", () => useClaude ? startWithClaude({}) : start({}))}
+              onClick={() => void act("start", () => pressOnly ? startWithClaude(click) : start({}))}
               disabled={busy !== null}
               className="flex shrink-0 items-center gap-1.5 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-60"
             >

@@ -10,6 +10,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { ArrowLeft } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
+import { OWN_KEY_PROVIDERS } from "../../../../engine/src/ownKey";
 import { cn } from "@/lib/utils";
 import { ViewFrame } from "@/components/dashboard";
 import { formatRelativeTime } from "./call-provider-card";
@@ -88,6 +89,7 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
   const granola = useQuery(api.granola.status);
   const chatgpt = useQuery(api.chatgptAuth.status);
   const claude = useQuery(api.claudeAuth.status);
+  const aiKey = useQuery(api.aiKey.status);
 
   const linkedinAccount = linkedin?.account;
   const linkedinDetail = linkedinAccount ? [linkedinAccount.profileName, readingLabel("messages", [readStateOf(linkedinAccount.intake)])].filter(Boolean).join(" · ") : undefined;
@@ -161,6 +163,10 @@ export function useIntegrationStatuses(): Record<IntegrationKey, IntegrationStat
           label: granola.lastSyncStatus === "error" ? "Check failed" : `Checked ${formatRelativeTime(granola.lastSyncAt ?? undefined)}`,
           detail: readingLabel("meetings", [granolaReadState(granola)]),
         },
+    "ai-key":
+      aiKey === undefined ? LOADING
+      : aiKey?.saved ? { tone: "connected", label: "Key saved", detail: `${OWN_KEY_PROVIDERS[aiKey.saved.provider].name}, ending in ${aiKey.saved.last4}` }
+      : { tone: "off", label: "Not connected" },
     claude:
       claude === undefined ? LOADING
       : claude?.status === "connected" ? { tone: "connected", label: "Connected", detail: `Token ending in ${claude.last4}` }
