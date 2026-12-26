@@ -91,8 +91,12 @@ type AutomaticScan = {
 
 export type IncomingProfile = { key: string; fullName: string; accountId?: string };
 
+export type ProfileHolder = { key: string; id?: string; people?: number };
+
 export type RecordClient = {
   existingProfiles(ws: string, profiles: IncomingProfile[]): Promise<string[]>;
+  /** Which of these normalized LinkedIn profiles someone has: how many people, and one of them. A service older than 1.78.0 says only that someone does. */
+  profileHolders(ws: string, keys: string[]): Promise<ProfileHolder[]>;
   checkReadFields?(object: string, fields: readonly string[]): void | Promise<void>;
   mode: "http" | "fake";
   /** Returns the contract version or null. With requireHealthy=false it may be cached for 60s. Write gates needing live health must pass true. */
@@ -877,6 +881,11 @@ export function createFakeRecordClient(opts: {
         return names.length === 1 && !names[0].linkedinUrl;
       }).map(p => p.key);
     },
+    async profileHolders(ws, keys) {
+      const held = new Map<string, string[]>(keys.map(key => [key, []]));
+      for (const r of await liveContacts(ws)) held.get(linkedinKey(r.linkedinUrl, "contact"))?.push(r.id);
+      return [...held].flatMap(([key, ids]) => ids.length ? [{ key, id: ids[0], people: ids.length }] : []);
+    },
     async listDuplicates(ws, object, limit, scope) {
       const rows = object === "account"
         ? (await liveAccounts(ws)).filter((a) => !scope || ownerAdmitted(scope, a.ownerId)).map((a) => ({ id: a.id, name: a.name, domain: a.domain, linkedinUrl: a.linkedinUrl, detail: a.industry }))
@@ -1265,6 +1274,15 @@ export function createHttpRecordClient(opts: { baseUrl: string; token: string; f
       const matches = await call<string[]>(`${w(ws)}/register/contact/duplicates`, ws, { profiles });
       if (!Array.isArray(matches) || !matches.every(key => typeof key === "string")) throw new Error("Invalid contact matches");
       return matches;
+    },
+    async profileHolders(ws, keys) {
+      const known = atLeastVersion(await contractVersion(), "1.78.0"), size = known ? 1000 : 100, held: ProfileHolder[] = [];
+      for (let i = 0; i < keys.length; i += size) {
+        const some = keys.slice(i, i + size);
+        if (!known) held.push(...(await this.existingProfiles(ws, some.map(key => ({ key, fullName: "" })))).map(key => ({ key })));
+        else held.push(...(await call<ProfileHolder[]>(`${w(ws)}/register/contact/duplicates`, ws, { holders: some }))!);
+      }
+      return held;
     },
     listDuplicates: async (ws, object, limit, scope) => (await call<{ groups: DuplicateGroup[]; total: number }>(`${w(ws)}/register/${object}/duplicates`, ws, { limit, ...(scope ? { scope } : {}) }))!,
     nudgeProjector: async (ws, heads, source, opts) => {

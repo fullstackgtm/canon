@@ -30,7 +30,7 @@ import { aggregateModuleDocs, syncModuleDocs } from "./moduleDocs.ts";
 import { inboundMatchInput } from "./core/kernel/inboundMatchInput.ts";
 import { registerInboundMatch } from "./inboundMatch.ts";
 import { automaticDuplicates } from "./automaticDuplicates.ts";
-import { existingProfiles, registerDuplicates } from "./duplicates.ts";
+import { existingProfiles, profileHolders, registerDuplicates } from "./duplicates.ts";
 import { exportCounts, exportRows, importRows, type ExportTable } from "./export.ts";
 import type { RegisterObject } from "./core/objects/listSpec.ts";
 import { httpLedgerSource, projectedThrough, Projector, type ProjectorOptions } from "./projector.ts";
@@ -371,6 +371,10 @@ export function createApp(cfg: Config) {
     if (b.profiles) {
       if (params[0] !== "contact" || b.scope || b.automatic || b.limit) throw new HttpError(400, "Expected a workspace contact lookup");
       return registry.with(ws, w => existingProfiles(w, b.profiles!));
+    }
+    if (b.holders) {
+      if (params[0] !== "contact" || b.scope || b.automatic || b.limit) throw new HttpError(400, "Expected a workspace contact lookup");
+      return registry.with(ws, w => profileHolders(w, b.holders!));
     }
     if (b.automatic) {
       if (params[0] !== "contact" || b.scope) throw new HttpError(400, "Expected a workspace contact scan");

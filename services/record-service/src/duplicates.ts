@@ -57,6 +57,16 @@ export async function existingProfiles(w: Workspace, profiles: { key: string; fu
   });
 }
 
+/** Who has each profile, however their address is written: how many people, and one of them. */
+export async function profileHolders(w: Workspace, keys: string[]) {
+  return w.snapshot(async c => {
+    const held = await all(c, `SELECT dup_linkedin(linkedinUrl) AS key, min(id) AS id, count(*) AS people FROM contacts
+      WHERE deletedAt IS NULL AND linkedinUrl <> '' AND dup_linkedin(linkedinUrl) IN (SELECT unnest(from_json($keys, '["VARCHAR"]')))
+      GROUP BY 1`, { keys: JSON.stringify(keys) });
+    return held.map(row => ({ key: String(row.key), id: String(row.id), people: Number(row.people) }));
+  });
+}
+
 export async function registerDuplicates(w: Workspace, object: DuplicateObject, limit: number, scope?: { owners: readonly string[]; unowned: boolean }): Promise<DuplicatesResponse> {
   return w.snapshot(c => duplicatesIn(c, object, limit, scope));
 }

@@ -17,7 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { viewerToast } from "@/lib/viewer-toast";
 import { cn, getErrorMessage } from "@/lib/utils";
 import { SelectField } from "@/components/ui/select";
-import { isArchivedDealWarning, nameOrPerson, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
+import { isArchivedDealWarning, JOINED, nameOrPerson, type ValueMap } from "../../../convex/lib/objects/csvImport.ts";
 import { FIND_BUYERS_HREF, useBuyerSearch } from "@/components/icps/find-buyers";
 import { WHO_CAN_SEARCH } from "@/lib/fill-prefill";
 import { useObjectLabels } from "./object-labels";
@@ -38,7 +38,7 @@ type Request = Omit<FunctionArgs<typeof api.csvImports.preview>, "storageId" | "
 
 const MATCH_RULES: Record<string, string> = {
   account: "Companies match by domain.",
-  contact: "People match by email. A Companies column (separated by ;) links a person to several companies, the first primary.",
+  contact: "People match by email, then by LinkedIn profile. A Companies column (separated by ;) links a person to several companies, the first primary.",
   deal: "Deals match by name and company. A Contacts column (email:role, separated by ;) puts people on the deal; an Owner column (a member's email or name) sets who owns it. Amounts read as written: 48000, $48,000 or 48k (k, m and b).",
   activity: "Each row lands on the timelines of the company (domain or name), person (email) and deal (name or id) it names, with its own Date and Owner (member email or name).",
 };
@@ -224,7 +224,7 @@ function CsvImportOf({ object, label, kind, start, move, done: imported, kept: k
     if (!again) chosen.current.clear();
     const taken = new Set(chosen.current.values());
     found.current = preview.header.map((h, i) => (kept.current.has(h) ? kept.current.get(h)! : known.has(preview.mapping[i] ?? "") ? null : preview.mapping[i]));
-    setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) ? null : m)));
+    setMapping(found.current.map((m, i) => (chosen.current.has(i) ? chosen.current.get(i)! : m && taken.has(m) && !JOINED.has(m) ? null : m)));
   }, refused);
   const take = (sheet: Spreadsheet, choice: SheetChoice, next?: "map" | "review"): undefined => {
     let table: SheetTable;

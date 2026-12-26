@@ -305,7 +305,8 @@ const changedParty = "The register and ledger identify different records. Wait f
 const sharedAddress = "Different people in this file use the same email. Check Email and Additional Emails.";
 
 function partyKeyOf(object: PartyObject, row: { row: number; key: string | null; values: PartyValues; source?: ExternalId }, match?: Pick<ImportMatch, "recordId" | "stream">): PartyKey {
-  const aliases = object === "contact" ? allValuesOf(null, row.values.additionalEmails).map(normalizeEmail) : [];
+  // The email of a row with no key is one more address: something else says who the row is.
+  const aliases = object === "contact" ? allValuesOf(row.key ? null : row.values.email, row.values.additionalEmails).map(normalizeEmail) : [];
   return { row: row.row, key: row.key, aliases, ...(row.source && { source: row.source }), ...(match && { recordId: match.recordId }), ...(match?.stream && { stream: match.stream }) };
 }
 
@@ -510,6 +511,12 @@ function snapshotOf(object: PartyObject, r: RegisterListRow): RecordAccountSnaps
   };
 }
 
+/** The match a register row is, with every value it shows: an undo puts back those the ledger never held. */
+const matchOf = (object: PartyObject, r: RegisterListRow): ImportMatch => ({
+  recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r), shown: r.values,
+  ...(object === "contact" && r.accountId ? { priorAccountId: r.accountId } : {}),
+});
+
 /** One value can match several rows. Don't miss a conflicting alias or a company name on the next page. */
 async function matchingRows(client: RecordClient, ws: string, object: PartyObject, field: string, value: readonly string[]) {
   const rows: RegisterListRow[] = [];
@@ -560,10 +567,7 @@ async function lookupMatches(client: RecordClient, ws: string, object: PartyObje
           if (!exact || wasExact) continue;
           ambiguous.delete(key);
         } else if (previous) continue;
-        out.set(key, {
-          recordId: r.id, stream: r.stream, snapshot: snapshotOf(object, r), shown: r.values,
-          ...(object === "contact" && r.accountId ? { priorAccountId: r.accountId } : {}),
-        });
+        out.set(key, matchOf(object, r));
       }
     }
   }
@@ -1067,6 +1071,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   }
   const ambiguous = new Set<string>();
   let matches = new Map<string, ImportMatch>();
+  let profiled: ReadonlyMap<number, ImportMatch> = new Map();
   const resolved = new Map<number, string>();
   const again = new Set<number>();
   /** What a person archived and this file names, by record: the review step offers to restore it. */
@@ -1093,13 +1098,15 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     read = settleAddresses(object, read, move.claims, holders);
   }
   if (target.kind === "party") {
-    const keys = read.flatMap(r => r.kind === "read" ? [partyKeyOf(target.object, { ...r, source: sourceOf(r) })] : []);
-    const names = new Set(keys.flatMap(r => r.key ? [r.key, ...r.aliases] : r.aliases));
+    const keysOf = () => read.flatMap(r => r.kind === "read" ? [partyKeyOf(target.object, { ...r, source: sourceOf(r) })] : []);
+    const names = new Set(keysOf().flatMap(r => r.key ? [r.key, ...r.aliases] : r.aliases));
     matches = await lookupMatches(client, a.orgId, target.object, [...names], contact ? ambiguous : undefined);
+    if (contact) ({ rows: read, found: profiled } = await byProfile(client, a.orgId, read, matches, ambiguous, !move));
+    const keys = keysOf();
     const conflicts = new Set<number>();
     const archivedRows = new Map<number, string>();
     for (const row of keys) {
-      const match = row.key && matches.get(row.key);
+      const match = profiled.get(row.row) ?? (row.key && matches.get(row.key));
       if (match) {
         row.recordId = match.recordId;
         if (match.stream) row.stream = match.stream;
@@ -1196,7 +1203,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
   if (contact) {
     // Nothing but the file row identifies a person with no email, so an edited copy of the file would add them again.
     const unkeyed = read.flatMap(r => {
-      if (r.kind !== "read" || r.key || r.oldId || again.has(r.row) || typeof r.values.fullName !== "string") return [];
+      if (r.kind !== "read" || r.key || r.oldId || again.has(r.row) || profiled.has(r.row) || typeof r.values.fullName !== "string") return [];
       const at = r.links?.flatMap(l => l.targets.flatMap(cell => {
         const company = companies.get(cell);
         return company?.kind === "linked" ? [company.companyId] : [];
@@ -1206,16 +1213,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     const known = unkeyed.length ? (await lookupNamed(client, a.orgId, unkeyed.map(r => r.name))).at : new Set<string>();
     const repeats = new Set(unkeyed.flatMap(r => r.at.some(id => known.has(nameAt(r.name, id))) ? [r.row] : []));
     if (repeats.size) read = read.map((r): ReadRow => repeats.has(r.row)
-      ? { kind: "skip", row: r.row, reason: "Already at this company. Add an email to update them from a file." } : r);
-    // Their LinkedIn profile says who they are: a later export of the same connections adds only the new ones.
-    const profiles = new Map(read.flatMap(r => {
-      const key = r.kind === "read" && !r.key && !r.oldId && !r.identityError && !again.has(r.row) && typeof r.values.linkedinUrl === "string" && linkedinKey(r.values.linkedinUrl, "contact");
-      return key ? [[r.row, key] as const] : [];
-    }));
-    const asked = [...new Set(profiles.values())], held = new Set<string>();
-    for (let i = 0; i < asked.length; i += LOOKUP_BATCH) for (const key of await client.existingProfiles(a.orgId, asked.slice(i, i + LOOKUP_BATCH).map(key => ({ key, fullName: "" })))) held.add(key);
-    if (held.size) read = read.map((r): ReadRow => held.has(profiles.get(r.row) ?? "")
-      ? { kind: "skip", row: r.row, reason: "Already in Canon with this LinkedIn profile. Add an email to update them from a file." } : r);
+      ? { kind: "skip", row: r.row, reason: `Already at this company. ${CHANGE_IN_CANON}` } : r);
   }
   if (target.kind === "party" && target.object === "account") {
     // The same for a company with no website: its name is all an edited copy of the file has to find it by.
@@ -1224,7 +1222,7 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
     read = read.map((r): ReadRow => known.has(unkeyed.get(r.row) ?? "")
       ? { kind: "skip", row: r.row, reason: "Already in Canon. Add its website to update it from a file." } : r);
   }
-  const named = move && target.kind === "party" ? await sameNames(client, a.orgId, target.object, read.filter(r => !again.has(r.row)), companies, matches, move.claims) : new Map<number, ImportMatch>();
+  const named = move && target.kind === "party" ? await sameNames(client, a.orgId, target.object, read.filter(r => !again.has(r.row)), companies, matches, move.claims) : profiled;
   const base = { archived, ...(move ? { move: move.provider } : {}), records, fields, kept, nameOf: rowNames(mapping, records), encoding, columns, header, mapping, importId, formats, notes: moneyNotes(def, mapping, records, currency), def, companyStreams };
   if (target.kind === "deal") {
     const refs = ownerCells(read);
@@ -1238,6 +1236,96 @@ async function planFile(ctx: ActionCtx, a: PlanArgs, executing?: ImportScope): P
         ...(move ? { claimed: { of: move.deals, held: new Set([...move.deals.values()].map(d => d.dealId)) } } : {}) }, { currency, skipUnknownOwners: a.skipUnknownOwners, defaults: a.defaults }) };
   }
   return { ...base, object: target.object, legacyContacts, history, populated, outcomes: classify(target.object, def, read, matches, companies, again, named) };
+}
+
+const CHANGE_IN_CANON = "Open them in Canon to change them.";
+
+/**
+ * The people rows are by their LinkedIn profile, where no email finds them: LinkedIn's own export has none. One person
+ * with the profile is updated by one row, and every other row with it is left out and says why, so nobody comes in
+ * twice. With `update` off (a CRM move, whose ids say who is who), a row whose profile someone has is left out too.
+ */
+async function byProfile(client: RecordClient, ws: string, rows: ReadRow[], matches: ReadonlyMap<string, ImportMatch>, ambiguous: ReadonlySet<string>, update: boolean) {
+  type Read = Extract<ReadRow, { kind: "read" }>;
+  const groups = new Map<string, Read[]>();
+  const emailed = (r: Read) => (r.key ? matches.get(r.key) : undefined);
+  const profiled = (r: Read) => typeof r.values.linkedinUrl === "string";
+  /** The row that finds each person by email: the first by the one Canon writes to, else the first. */
+  const rowOf = new Map<string, Read>();
+  for (const r of rows) {
+    if (r.kind !== "read" || r.identityError || (r.key && ambiguous.has(r.key))) continue;
+    const person = emailed(r);
+    if (person) {
+      const first = rowOf.get(person.recordId), main = normalizeEmail("email" in person.snapshot ? person.snapshot.email ?? "" : "");
+      if (!first || (first.key !== main && r.key === main)) rowOf.set(person.recordId, r);
+    }
+    const profile = !r.oldId && typeof r.values.linkedinUrl === "string" && linkedinKey(r.values.linkedinUrl, "contact");
+    if (profile) groups.set(profile, [...groups.get(profile) ?? [], r]);
+  }
+  const found = new Map<number, ImportMatch>(), changed = new Map<number, ReadRow>();
+  const skip = (r: Read, reason: string) => changed.set(r.row, { kind: "skip", row: r.row, reason });
+  /** The latest day the repeats of a row say its person was last contacted, by that row. */
+  const contacted = new Map<number, string>();
+  const repeat = (r: Read, of: Read, what: string) => {
+    const day = r.values.lastContactedOn;
+    if (typeof day === "string" && day > (contacted.get(of.row) ?? "")) contacted.set(of.row, day);
+    skip(r, `Same ${what} as row ${of.row}`);
+  };
+  const holders = new Map((groups.size ? await client.profileHolders(ws, [...groups.keys()]) : []).map(h => [h.key, h]));
+  const ids = update ? [...holders.values()].flatMap(h => h.id && h.people === 1 && !groups.get(h.key)!.every(emailed) ? [h.id] : []) : [];
+  const people = new Map<string, RegisterListRow>();
+  for (let i = 0; i < ids.length; i += LOOKUP_BATCH) for (const p of await matchingRows(client, ws, "contact", "id", ids.slice(i, i + LOOKUP_BATCH))) people.set(p.id, p);
+  /** The rows matched here, by the file's email for them. */
+  const written = new Map<string, Read>();
+  for (const [profile, same] of groups) {
+    const holder = holders.get(profile), person = people.get(holder?.id ?? "");
+    const loose = same.filter(r => !emailed(r));
+    // Rows with two of someone's addresses are one person, written once. A repeated address is classify's to say.
+    for (const r of same) {
+      const main = rowOf.get(emailed(r)?.recordId ?? "");
+      if (main && main.key !== r.key && profiled(main)) repeat(r, main, "person");
+      else if (emailed(r) && holder?.id && holder.people === 1) {
+        // Someone's profile stays theirs, and as it is written.
+        const values = { ...r.values };
+        delete values.linkedinUrl;
+        const theirs = holder.id !== emailed(r)!.recordId;
+        changed.set(r.row, { ...r, values, ...(theirs ? { warnings: [...(r.warnings ?? []), "Someone else in Canon has this LinkedIn profile, so it was left out"] } : {}) });
+      }
+    }
+    if (holder && !person) {
+      for (const r of loose) skip(r, (holder.people ?? 1) > 1 ? `${holder.people} people in Canon have this LinkedIn profile. Merge them, then import this row again.` : `Already in Canon with this LinkedIn profile. ${CHANGE_IN_CANON}`);
+      continue;
+    }
+    const by = rowOf.get(person?.id ?? same.map(emailed).find(Boolean)?.recordId ?? "");
+    if (by && profiled(by) && !same.includes(by)) {
+      for (const r of loose) skip(r, `Row ${by.row} is this person by email, with another LinkedIn profile. Check both rows.`);
+      continue;
+    }
+    const lead = by ?? loose.find(r => r.key) ?? loose.find(r => r.values.fullName) ?? loose.at(0);
+    for (const r of loose) if (lead && r !== lead) repeat(r, lead, by && person ? "person" : "LinkedIn profile");
+    if (!lead || !person || by) continue;
+    // The profile says who this is, so the file's email is only one more address of theirs, beside any they have. The
+    // profile on record stays as it is written.
+    const values = { ...lead.values };
+    delete values.linkedinUrl;
+    if (lead.key) {
+      written.set(lead.key, lead);
+      if (person.values.email) {
+        delete values.email;
+        values.additionalEmails = [...new Set([...allValuesOf(null, person.values.additionalEmails), ...allValuesOf(null, values.additionalEmails), lead.key].map(normalizeEmail))];
+      }
+    }
+    found.set(lead.row, matchOf("contact", person));
+    changed.set(lead.row, { ...lead, key: null, values });
+  }
+  for (const r of rows) {
+    const lead = r.kind === "read" && !r.oldId && !r.identityError && !profiled(r) && r.key && !changed.has(r.row) ? written.get(r.key) : undefined;
+    if (lead) repeat(r as Read, lead, "email");
+  }
+  return { rows: rows.map((r): ReadRow => {
+    const now = changed.get(r.row) ?? r, day = contacted.get(r.row);
+    return now.kind === "read" && day && day > String(now.values.lastContactedOn ?? "") ? { ...now, values: { ...now.values, lastContactedOn: day } } : now;
+  }), found };
 }
 
 /**
@@ -1267,7 +1355,7 @@ async function sameNames(client: RecordClient, ws: string, object: PartyObject, 
     const [row] = same, [record] = held;
     if (same.length !== 1 || held.length !== 1 || theirs.has(record.id) || (record.stream && claims.held.has(record.stream))) continue;
     if (row.key && record.values[object === "account" ? "domain" : "email"]) continue;
-    out.set(row.row, { recordId: record.id, stream: record.stream, snapshot: snapshotOf(object, record), ...(object === "contact" && record.accountId ? { priorAccountId: record.accountId } : {}) });
+    out.set(row.row, matchOf(object, record));
   }
   return out;
 }
@@ -1912,7 +2000,7 @@ async function verifySeeds<T extends { row: number; contactId: string; seed?: st
 
 type PendingLink = SavedParty & { email: string | null; name: string; recordId?: string; original: PlannedParty };
 
-/** An email, or the name of someone with none, locates candidates. Only the stream the party writer accepted can receive the links. */
+/** An email, or the record or name of someone with none, locates candidates. Only the stream the party writer accepted can receive the links. */
 async function linkCompanies(
   ctx: ActionCtx, client: RecordClient, a: ImportRun, plan: PartyPlan,
   rows: PendingLink[], companies: Awaited<ReturnType<typeof createCompanies>> | null, fail: (row: number, message: string) => void,
@@ -1925,9 +2013,12 @@ async function linkCompanies(
     for (let i = 0; i < pending.length; i += LOOKUP_BATCH) {
       const batch = pending.slice(i, i + LOOKUP_BATCH);
       const emails = batch.flatMap(r => r.email ?? []);
-      const names = [...new Set(batch.flatMap(r => r.email ? [] : [r.name]))];
+      // Someone who was matched is found by their record: a CRM's name for them can stand over the file's.
+      const ids = batch.flatMap(r => !r.email && r.recordId ? [r.recordId] : []);
+      const names = [...new Set(batch.flatMap(r => r.email || r.recordId ? [] : [r.name]))];
       const rows = emails.length ? await matchingRows(client, a.orgId, "contact", "email", emails) : [];
       const namesakes = names.length ? await matchingRows(client, a.orgId, "contact", "fullName", names) : [];
+      if (ids.length) namesakes.push(...await matchingRows(client, a.orgId, "contact", "id", ids));
       const candidates = new Map<string, RegisterListRow[]>();
       for (const p of rows) for (const email of allValuesOf(p.values.email, p.values.additionalEmails)) {
         const key = normalizeEmail(email);
@@ -2411,8 +2502,8 @@ async function persistPartyBatch(ctx: MutationCtx, a: PartyBatch, access: Access
       // Remember the absence with the contact write so even an interrupted retry ignores that guess.
       const seed = row.link?.priorAccountId;
       let unlinked = false;
-      if (row.link && a.object === "contact" && row.key) {
-        const provider = `csv:${importId}:unlinked:${row.row}:${importIdOf("email", row.key)}`;
+      if (row.link && a.object === "contact" && (row.key || row.kind === "update")) {
+        const provider = `csv:${importId}:unlinked:${row.row}:${importIdOf("email", row.key ?? "")}`;
         const prior = await s.firstUnder(a.orgId, provider);
         if (prior?.entityId === res.entityId) unlinked = true;
         else if (!prior && !seed) {
@@ -2469,7 +2560,7 @@ export const writeBatch = internalMutation({
         for (const field of fields) {
           for (const cell of field.create) denied ??= autoError(rights, cell);
           denied ??= await unavailableParty(ctx, a.orgId, "account", [...field.targets, ...field.streams]);
-          if (a.object !== "contact" || (!row.key && !row.values.fullName) || field.targets.some(id => !id.startsWith("acc_"))) denied ??= "Invalid company link";
+          if (a.object !== "contact" || (row.kind === "create" && !row.key && !row.values.fullName) || field.targets.some(id => !id.startsWith("acc_"))) denied ??= "Invalid company link";
         }
       }
       if (denied) failed.push({ row: row.row, message: denied });

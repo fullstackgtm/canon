@@ -11,7 +11,8 @@ import { REGIONS, SIZE_BANDS, TRAIT_KEY_RE } from "./core/kernel/dimensions.ts";
 import { isFilterGroupId } from "./core/objects/listSpec.ts";
 import type { AggregateResponse } from "./core/objects/reportSpec.ts";
 
-export const CONTRACT_VERSION = "1.77.0"; // contacts carry `lastContactedOn` (YYYY-MM-DD), listed, filtered and sorted as a date.
+export const CONTRACT_VERSION = "1.78.0"; // register/contact/duplicates takes `holders`: who has these LinkedIn profiles.
+// 1.77.0: contacts carry `lastContactedOn` (YYYY-MM-DD), listed, filtered and sorted as a date.
 // 1.76.0: accounts carry `renewalDate` (YYYY-MM-DD), listed, filtered and sorted as a date.
 // 1.75.0: accounts carry `customerStatus` and the derived `isCustomer`; accounts/list, facets and segments/count filter by `customer`; reads take `wonDeals`, the won deals the caller may see.
 // 1.74.0: accounts/list and contacts/list filter by row ids; contacts/list sorts by its account's fit.
@@ -902,6 +903,8 @@ export const ModuleAggregateBody = AggregateBody.omit({ scope: true, company: tr
 export type ModuleAggregateBody = z.infer<typeof ModuleAggregateBody>;
 export const DuplicatesBody = z.object({
   profiles: z.array(z.object({ key: z.string().min(1), fullName: z.string(), accountId: z.string().optional() }).strict()).min(1).max(100).optional(),
+  /** 1.78.0: normalized LinkedIn profiles; answers who has each one that anyone has. */
+  holders: z.array(z.string().min(1)).min(1).max(1000).optional(),
   automatic: z.object({
     mode: z.literal("scan"), ids: z.array(z.string()).min(2).max(9).optional(),
     offset: z.number().int().nonnegative().optional(), listed: z.array(z.string()).min(1).max(50).optional(),

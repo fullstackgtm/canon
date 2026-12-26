@@ -191,7 +191,7 @@ type Line = FunctionReturnType<typeof api.users.importReportingLines>[number];
 const norm = (h: string) => h.toLowerCase().replace(/[^a-z]/g, "");
 
 /** The member and manager email columns of a reporting-lines file: `email` and `managerEmail` (or close: "Manager email", "Reports to"). */
-export function readReportingLines(text: string): { ok: true; rows: Array<{ email: string; managerEmail: string }>; lines: number[] } | { ok: false; message: string } {
+export function readReportingLines(text: string): { ok: true; rows: Array<{ email: string; managerEmail: string }>; lines: number[]; columns: number[] } | { ok: false; message: string } {
   const [header, ...body] = parseCsv(text);
   if (!header || !body.length) return { ok: false, message: "The file needs a header row and at least one row" };
   const cols = header.map(norm);
@@ -200,7 +200,7 @@ export function readReportingLines(text: string): { ok: true; rows: Array<{ emai
   if (email < 0 || manager < 0) return { ok: false, message: "The file needs an email column and a managerEmail column" };
   // Each row's number in the file, which the blank ones count in.
   const lines = body.flatMap((r, i) => (r.some((c) => c.trim()) ? [i + 2] : []));
-  return { ok: true, lines, rows: lines.map((at) => body[at - 2]).map((r) => ({ email: r[email] ?? "", managerEmail: r[manager] ?? "" })) };
+  return { ok: true, lines, columns: [email, manager], rows: lines.map((at) => body[at - 2]).map((r) => ({ email: r[email] ?? "", managerEmail: r[manager] ?? "" })) };
 }
 
 const STATUS: Record<Line["status"], string> = { set: "Set", cleared: "Cleared", unchanged: "No change", refused: "Refused" };
@@ -227,16 +227,19 @@ export function ReportingLinesImport({ onClose }: { onClose: () => void }) {
 
   function check(sheet: Spreadsheet, choice: SheetChoice): undefined {
     // Nothing read before can be set while this is read, or after it can't be. How it was read shows either way, to change.
-    setAsking(null);
     setRows(null);
     setPreview(null);
     void run(async (client) => {
       const table = tableOf(sheet, choice);
+      // A tab that can't be read leaves the others to choose from.
+      setAsking(null);
       setTable(table);
-      // A blank manager removes the person's, so a cell that only failed to calculate can't come in as one.
-      if (table.lost.length) throw new Error(`Cell ${table.lost[0]}${table.lost.length > 1 ? ` and ${table.lost.length - 1} more` : ""} in ${sheet.file.name} shows an error or was saved without its result. A blank manager would remove that person's manager, so nothing was read. Fix it in Excel, save it, and choose it again.`);
       const read = readReportingLines(decodeCsv(await client.step(() => table.file.arrayBuffer())));
       if (!read.ok) throw new Error(read.message);
+      // A blank manager removes the person's, so a cell that only failed to calculate can't come in as one.
+      const letters = table.lost.length ? read.columns.map((await import("@/lib/xlsx-read")).letterOf) : [];
+      const lost = table.lost.filter((cell) => letters.includes(cell.replace(/\d+$/, "")));
+      if (lost.length) throw new Error(`Cell ${lost[0]}${lost.length > 1 ? ` and ${lost.length - 1} more` : ""} in ${sheet.file.name} shows an error or was saved without its result. A blank manager would remove that person's manager, so nothing was read. Fix it in Excel, save it, and choose it again.`);
       const preview = await client.mutation(api.users.importReportingLines, { rows: read.rows, apply: false });
       return { rows: read.rows, preview: preview.map((l) => ({ ...l, row: read.lines[l.row - 2] })) };
     }, (result) => {

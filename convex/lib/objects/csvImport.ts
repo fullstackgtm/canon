@@ -272,7 +272,7 @@ const SYNONYMS: Readonly<Record<ImportObject, Readonly<Record<string, string>>>>
 };
 
 /** Columns that may share one field: their cells are joined with a space (a first and a last name). */
-const JOINED = new Set(["fullName", "contactName"]);
+export const JOINED: ReadonlySet<string> = new Set(["fullName", "contactName"]);
 
 /** A header as it is matched. One with no Latin letter or digit is matched as written, or every such header would be the same one. */
 const headerKey = (h: string) => norm(h) || h.trim().toLowerCase();
@@ -915,7 +915,7 @@ export function missingRequired(def: ResolvedObjectDef, values: PartyValues): Co
 export function classify(
   object: PartyObject, def: ResolvedObjectDef, rows: readonly ReadRow[], matches: ReadonlyMap<string, ImportMatch>,
   companies: ReadonlyMap<string, CompanyMatch> = new Map(), again: ReadonlySet<number> = new Set(),
-  /** The one record a row with an old CRM's id was matched to by name. */
+  /** The one record a row was matched to by name (a row with an old CRM's id) or by LinkedIn profile. */
   named: ReadonlyMap<number, ImportMatch> = new Map(),
 ): RowOutcome[] {
   const seen = new Map<string, number>();
@@ -951,8 +951,10 @@ export function classify(
     if (r.key && seen.has(r.key)) return repeats(r, seen.get(r.key)!, `Same ${keyName} as row ${seen.get(r.key)}`);
     if (r.key) seen.set(r.key, r.row);
     if (r.identityError) return { kind: "error", row: r.row, errors: [{ field: keyName, message: r.identityError }] };
-    const held = r.key || r.oldId ? undefined : holder.get(nameOf(r) ?? "");
-    if (held && held !== r) return repeats(r, held.row, `Same ${object === "account" ? "company" : "person"} as row ${held.row}`);
+    const held = r.key || r.oldId || named.has(r.row) ? undefined : holder.get(nameOf(r) ?? "");
+    // Two people of one company can have one name. Rows with one LinkedIn profile are one row by now (byProfile).
+    const others = !!held && typeof r.values.linkedinUrl === "string" && (named.has(held.row) || typeof held.values.linkedinUrl === "string");
+    if (held && held !== r && !others) return repeats(r, held.row, `Same ${object === "account" ? "company" : "person"} as row ${held.row}`);
     const extra = linksOf(r, companies);
     if (!extra.ok) return extra.outcome;
     const links = {
