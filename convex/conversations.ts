@@ -108,6 +108,11 @@ export const setIntake = mutation({
     if (!owner) throw new ConvexError("Only the account's owner can let Canon read their messages");
     if (row.status === "disconnected") throw new ConvexError("Link the account again first");
     if (args.textVersion !== INTAKE_CONSENT[found.channel].version) throw new ConvexError("What Canon reads has changed. Reload the page and read it again.");
+    if (row.ingest) {
+      // Already reading, and its owner agrees to a newer text (or did in another tab): nothing is read again.
+      await patchIntake(ctx, found, { ingestConsentAt: now, ingestTextVersion: args.textVersion, updatedAt: now });
+      return;
+    }
     const leased = (row.ingestLeaseUntil ?? 0) > now;
     await patchIntake(ctx, found, {
       ingest: true, ingestConsentAt: now, ingestTextVersion: args.textVersion,
