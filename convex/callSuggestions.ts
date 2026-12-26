@@ -29,6 +29,7 @@ import { conversationClosed } from "./conversations";
 import { calendarReadV, openRead, readSoon } from "./lib/calendar/feeds";
 import { pickDeal } from "./lib/calls/granola";
 import { callNotes, isBroughtIn } from "./lib/calls/broughtIn";
+import { firstEmailsFrom } from "./lib/buyerReplies";
 import { waitingSuggestions } from "./lib/calls/waiting";
 import { nameFromDomain, type PlannedSuggestion, type SuggestionReason } from "./lib/calls/suggestions";
 import type { Spoke } from "./lib/conversations/extract";
@@ -148,6 +149,8 @@ export async function recordSuggestions(ctx: MutationCtx, args: Recorded): Promi
   if (args.conversationId && (!conversation || (args.fromInbox && await conversationClosed(ctx, args.conversationId)))) return 0;
   const withDeal = conversation !== null && args.suggestions.some((s) => s.kind === "deal");
   const counterpart = conversation ? conversation.counterpart.domain ?? args.suggestions.find((s) => s.values.domain)?.values.domain ?? conversation.counterpart.email : undefined;
+  // Who wrote to its owner first and is no buyer to them (firstEmails.no) is not suggested as one.
+  if (args.fromInbox && conversation?.counterpart.email && (await firstEmailsFrom(ctx, args.orgId, args.userId, conversation.counterpart.email.toLowerCase())).some((n) => n.firstEmail?.state === "no")) return 0;
   let added = 0;
   for (const s of args.suggestions) {
     const seen = await ctx.db.query("callSuggestions").withIndex("by_orgId_and_kind_and_key", (q) => q.eq("orgId", args.orgId).eq("kind", s.kind).eq("key", s.key)).take(SAME_KEY_MAX);

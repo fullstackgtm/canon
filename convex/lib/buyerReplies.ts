@@ -35,38 +35,51 @@ export type ReceivedReply = {
   colleagues?: Colleague[];
   /** It waits on Home without a notice in the bell. */
   quiet?: true;
+  /** It reads as a person's own email and not a mailing (lib/email/firstEmails.ts), so it waits also when it answers nothing. */
+  personal?: true;
 };
 
-/** Whether this mail is a buyer's answer to the member, not mail that answers nothing or a teammate's. */
-export async function answersMember(ctx: QueryCtx, m: ReceivedReply & { inReplyTo?: string }): Promise<boolean> {
+/** What this mail from a buyer is to the member: an answer to them, or an email of the buyer's own accord (`first`). Null for a teammate's, and for mail that answers nothing and may be a mailing. */
+export async function writtenToMember(ctx: QueryCtx, m: ReceivedReply & { inReplyTo?: string }): Promise<"answer" | "first" | null> {
+  let is: "answer" | "first" = "answer";
   if (!answersAnEmail(m)) {
     const sends = await ctx.db.query("emailSends").withIndex("by_orgId_and_contactId", (q) => q.eq("orgId", m.orgId).eq("contactId", m.contactId)).order("desc").take(SENDS_READ);
-    if (!sends.some((s) => s.userId === m.userId && s.state === "sent")) return false;
+    if (!sends.some((s) => s.userId === m.userId && s.state === "sent")) {
+      if (!m.personal) return null;
+      is = "first";
+    }
   }
   const from = m.from.toLowerCase();
-  return !(await workspaceMembers(ctx, m.orgId)).some((u) => u.email.toLowerCase() === from);
+  return (await workspaceMembers(ctx, m.orgId)).some((u) => u.email.toLowerCase() === from) ? null : is;
 }
 
-/** Tell the inbox's owner of a reply, once per message. Mail that answers nothing, or comes from a teammate, tells no one. */
+/** Tell the inbox's owner of a reply, or of an email someone in Canon wrote them first, once per message. */
 export async function tellReply(ctx: MutationCtx, m: ReceivedReply): Promise<void> {
   const told = await ctx.db.query("notifications")
     .withIndex("by_orgId_and_userId_and_replyMessageId", (q) => q.eq("orgId", m.orgId).eq("userId", m.userId).eq("reply.messageId", m.messageId)).first();
   if (told || !(await noticeRecipient(ctx, m.orgId, m.userId))) return;
   const writer = writerOf(m);
   // A colleague's answer is known by the email it answers.
-  if (!writer && !await answersMember(ctx, m)) return;
-  const noticeId = await writeNotice(ctx, m.orgId, m.userId, {
-    source: { kind: "module", moduleId: "core:buyer-replies" },
-    subject: writer ? "Someone else at a buyer's company answered you" : "A buyer replied",
+  const is = writer ? "answer" : await writtenToMember(ctx, m);
+  if (!is) return;
+  // It was told of while they were not in Canon yet, and is delivered again as somebody adds them: one notice of it stays.
+  const before = (await firstEmailsFrom(ctx, m.orgId, m.userId, m.from.toLowerCase())).find((n) => n.firstEmail?.messageId === m.messageId);
+  if (before && before.firstEmail!.state !== "waiting") return;
+  const said = {
+    source: { kind: "module" as const, moduleId: "core:buyer-replies" },
+    subject: writer ? "Someone else at a buyer's company answered you" : is === "first" ? "A buyer wrote to you" : "A buyer replied",
     badge: "Reply",
     message: writer ? "See who, and write to them from Home." : "Answer, set a follow-up or start a deal from Home.",
     link: "/dashboard/home",
     reply: {
-      state: "waiting", contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()), from: m.from.toLowerCase(),
-      ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}), ...(m.language ? { language: m.language } : {}), ...(m.colleagues?.length ? { colleagues: m.colleagues } : {}),
+      state: "waiting" as const, contactId: m.contactId, messageId: m.messageId, subject: m.subject, inbox: m.to, receivedAt: Math.min(m.at, Date.now()), from: m.from.toLowerCase(),
+      ...(is === "first" ? { first: true as const } : {}), ...(m.class ? { class: m.class } : {}), ...(m.backOn ? { backOn: m.backOn } : {}), ...(m.language ? { language: m.language } : {}), ...(m.colleagues?.length ? { colleagues: m.colleagues } : {}),
     },
-  });
-  if (m.quiet) await ctx.db.patch(noticeId, { readAt: Date.now() });
+  };
+  // The same notice, so a page that is open on it still finds it.
+  if (before) await ctx.db.patch(before._id, { ...said, firstEmail: undefined, offBell: undefined });
+  const noticeId = before?._id ?? await writeNotice(ctx, m.orgId, m.userId, said);
+  if (m.quiet || before) await ctx.db.patch(noticeId, { readAt: Date.now() });
   // What the member wrote to the person emailed since is no answer to their colleague.
   if (writer) return;
   // They may have answered from the mailbox before Canon heard of the reply. An email they were only copied on answers nothing.
@@ -124,11 +137,26 @@ export async function answerReplies(ctx: MutationCtx, send: Pick<Doc<"emailSends
   await answerEnquiries(ctx, send);
 }
 
-/** The member's email went to these addresses: a colleague among them who had answered in someone's place has their answer, in Canon or not. */
-export async function answerColleagues(ctx: MutationCtx, { orgId, userId, at, to }: Pick<Doc<"emailSends">, "orgId" | "userId" | "at"> & { to: readonly string[] }): Promise<void> {
+/** Addresses of one email looked up among those who wrote first. */
+const ADDRESSES_READ = 50;
+/** One sender's first emails. */
+const FROM_READ = 20;
+/** The member's notices of first emails from this address. */
+export const firstEmailsFrom = (ctx: QueryCtx, orgId: Id<"organizations">, userId: Id<"users">, from: string) => ctx.db.query("notifications")
+  .withIndex("by_orgId_and_userId_and_firstEmailFrom", (q) => q.eq("orgId", orgId).eq("userId", userId).eq("firstEmail.from", from)).take(FROM_READ);
+
+/**
+ * The member's email went to these addresses: whoever among them had answered in someone's place has their answer, in
+ * Canon or not, and so has whoever had written first, unless they were only copied.
+ */
+export async function answerAddresses(ctx: MutationCtx, { orgId, userId, at, to, copied = [] }: Pick<Doc<"emailSends">, "orgId" | "userId" | "at"> & { to: readonly string[]; copied?: readonly string[] }): Promise<void> {
   const went = new Set(to.map((address) => address.toLowerCase()));
   for (const notice of await waitingNotices(ctx, orgId, userId)) {
     const writer = writerOf(notice.reply);
     if (writer?.address && went.has(writer.address) && notice.reply!.receivedAt <= at) await finishReply(ctx, notice, Date.now());
+  }
+  const only = new Set(copied.map((address) => address.toLowerCase()));
+  for (const address of [...went].filter((a) => !only.has(a)).slice(0, ADDRESSES_READ)) for (const notice of await firstEmailsFrom(ctx, orgId, userId, address)) {
+    if (notice.firstEmail?.state === "waiting" && notice.firstEmail.receivedAt <= at) await ctx.db.patch(notice._id, { firstEmail: { ...notice.firstEmail, state: "done" }, readAt: notice.readAt ?? Date.now() });
   }
 }

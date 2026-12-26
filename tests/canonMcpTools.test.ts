@@ -14,7 +14,7 @@ import { RETIRED_TOOLS, retiredToolAnswer } from "../convex/lib/objects/retiredT
 /** What canon_home reads, in an empty workspace. */
 const HOME: Record<string, unknown> = {
   "agentIdentityData:whoami": { _id: "u1", orgId: "o1", workspaceName: "Acme" }, "organizations:readiness": { signals: {} }, "permissions:mine": { objects: {} },
-  "icps:list": { icps: [], canEdit: true }, "icpSuggestions:current": null, "emailAccounts:mine": { configured: false, accounts: [] }, "chatgptAuth:status": null,
+  "icps:list": { icps: [], canEdit: true }, "icpSuggestions:current": null, "emailAccounts:mine": { configured: false, accounts: [] }, "chatgptAuth:status": null, "firstEmails:forHome": { rows: [], projectedThrough: null },
   "integrations:readiness": { signals: {} }, "integrationsAvailable:status": {}, "addRecords:recentFills": [], "onboarding:getSteps": [], "unanswered:everSent": false, "addRecords:context": null, "integrations:listSyncRuns": [], "dealReview:list": null, "icps:rankingGaps": { hasIcp: false },
 };
 function fakeConvex(recordRefs?: boolean) {
@@ -56,7 +56,7 @@ const READ_ACTIONS = new Set([
   "recordChanges:list",
   "csvImports:preview", "importUndo:preview", "linkedinCadences:previewEnroll",
   "prospectResearch:fitPreview", "companyWebFacts:cachedForAccount", "companySystems:cachedForAccount",
-  "activityTargets:forRecord", "buyerReplies:forHome", "renewals:forHome", "lostBuyers:forHome", "enquiries:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "failedEmails:instead", "suppressions:mayContact", "suppressions:forPerson", "callList:forHome", "followUps:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
+  "activityTargets:forRecord", "buyerReplies:forHome", "firstEmails:forHome", "renewals:forHome", "lostBuyers:forHome", "enquiries:forHome", "buyerReplies:named", "unanswered:forHome", "unanswered:last", "failedEmails:instead", "suppressions:mayContact", "suppressions:forPerson", "callList:forHome", "followUps:forHome", "associations:related", "audienceActions:campaigns", "audienceActions:exportViewCsv",
   "audienceActions:preview", "audienceActions:previewDefinition", "automations:preview", "canonEntities:findScoped",
   "canonGate:entityReceiptsScoped", "canonGate:myBatchStatusScoped", "canonGate:reviewQueueScoped", "companyPeople:read",
   "conversationsApi:list", "conversationsApi:thread", "dealCommittee:forCompany", "dealCommittee:forDeal", "dealEmails:forDealScoped", "dealEmails:openFile", "dealEmails:unconfirmedScoped",

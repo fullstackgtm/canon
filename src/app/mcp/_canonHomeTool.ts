@@ -215,13 +215,13 @@ const at = (ms: number, zone: string) => new Date(ms).toLocaleString("en-US", { 
 type Read<F extends FunctionReference<"query" | "action">> = FunctionReturnType<F> | null;
 type Home = {
   day: string; zone: string;
-  enquiries: Read<typeof api.enquiries.forHome>; replies: Read<typeof api.buyerReplies.forHome>; meetings: Read<typeof api.meetings.forHome>; tasks: Read<typeof api.followUps.forHome>;
+  enquiries: Read<typeof api.enquiries.forHome>; replies: Read<typeof api.buyerReplies.forHome>; firstEmails?: Read<typeof api.firstEmails.forHome>; meetings: Read<typeof api.meetings.forHome>; tasks: Read<typeof api.followUps.forHome>;
   unanswered: Read<typeof api.unanswered.forHome>; accounts: Read<typeof api.accountHandovers.toStart>; calls: Read<typeof api.callList.forHome>; deals: Read<typeof api.dealReview.list>; renewals?: Read<typeof api.renewals.forHome>; lost?: Read<typeof api.lostBuyers.forHome>;
 };
-type Row<K extends "enquiries" | "replies" | "tasks" | "unanswered" | "accounts" | "calls" | "deals" | "renewals" | "lost"> = NonNullable<Home[K]>["rows"][number];
+type Row<K extends "enquiries" | "replies" | "firstEmails" | "tasks" | "unanswered" | "accounts" | "calls" | "deals" | "renewals" | "lost"> = NonNullable<Home[K]>["rows"][number];
 type Meeting = NonNullable<Home["meetings"]>["ask"][number];
-type HomeRow = HomeItem<Row<"enquiries">, Row<"replies">, Meeting, Row<"tasks">, Row<"unanswered">, Row<"accounts">, Row<"calls">, Row<"deals">, Row<"renewals">, Row<"lost">>;
-type Item = { kind: HomeRow["kind"] | "deals_to_settle"; what: string; record: unknown; also?: { tasks?: unknown[]; meetings?: unknown[]; calls?: unknown[]; dealsToSettle?: unknown[]; renewals?: unknown[]; lost?: unknown[] } };
+type HomeRow = HomeItem<Row<"enquiries">, Row<"replies">, Row<"firstEmails">, Meeting, Row<"tasks">, Row<"unanswered">, Row<"accounts">, Row<"calls">, Row<"deals">, Row<"renewals">, Row<"lost">>;
+type Item = { kind: HomeRow["kind"] | "deals_to_settle" | "others_who_wrote"; what: string; record: unknown; also?: { tasks?: unknown[]; meetings?: unknown[]; calls?: unknown[]; dealsToSettle?: unknown[]; renewals?: unknown[]; lost?: unknown[] } };
 
 const dueOn = (due: string, day: string) => (due < day ? `due ${due}` : "due today");
 
@@ -238,7 +238,11 @@ function said(item: HomeRow, day: string, zone: string): string {
       if (writer) return writer.barred ? `${short(writer.name)} answered your email to ${who} and may not be written to: decide what is next there` : `Write to ${short(writer.name)}, who answered your email to ${who}`;
       const other = r.colleagues.find((c) => !c.barred), to = other ? `, and write to ${short(other.name)}, whom they ${other.how === "copied" ? "copied in" : "pointed to"}` : "";
       return r.class === "unsubscribe" ? `Say whether ${who} asked to be left alone, as Canon read their reply (on Home): nobody contacts them until then`
-        : r.class === "not_now" ? `Pick a day to get back to ${who}, who said not now${r.backOn ? ` (they named ${r.backOn})` : ""}${to}` : `Answer ${who}, who replied${r.class === null ? "; Canon can't tell what they said" : ""}${to}`;
+        : r.class === "not_now" ? `Pick a day to get back to ${who}, who said not now${r.backOn ? ` (they named ${r.backOn})` : ""}${to}` : r.first ? `Answer ${who}, who wrote to you${to}` : `Answer ${who}, who replied${r.class === null ? "; Canon can't tell what they said" : ""}${to}`;
+    }
+    case "first_email": {
+      const r = item.row, who = r.company && r.name !== r.from ? `${short(r.name)} (${short(r.company.name)})` : short(r.name);
+      return r.barred ? `Say whether to add ${who}, who wrote to you first and may not be written to` : r.contactId ? `Answer ${who}, who wrote to you first` : `Add and answer ${who}, who wrote to you first and is not in Canon, or say they are not a buyer`;
     }
     case "meeting": return `Meeting with ${whoIs(item.row.person, item.row.company)}, ${at(item.row.startAt, zone)}`;
     case "meeting_over": return `Say how the meeting with ${whoIs(item.row.person, item.row.company)} went (${at(item.row.startAt, zone)})`;
@@ -269,8 +273,10 @@ function said(item: HomeRow, day: string, zone: string): string {
 export function todayItems({ day, zone, meetings, ...lists }: Home): { items: Item[]; comingUp: Meeting[] } {
   const met = meetingsOn(meetings, day, (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: zone }));
   const { items, deals } = homeOrder({
-    enquiries: lists.enquiries?.rows, replies: lists.replies?.rows, meetings: met, tasks: lists.tasks?.rows, unanswered: lists.unanswered?.rows, accounts: lists.accounts?.rows, calls: lists.calls?.rows, deals: lists.deals?.rows, renewals: lists.renewals?.rows, lost: lists.lost?.rows,
+    enquiries: lists.enquiries?.rows, replies: lists.replies?.rows, firstEmails: lists.firstEmails?.rows.filter((r) => r.likely), meetings: met, tasks: lists.tasks?.rows, unanswered: lists.unanswered?.rows, accounts: lists.accounts?.rows, calls: lists.calls?.rows, deals: lists.deals?.rows, renewals: lists.renewals?.rows, lost: lists.lost?.rows,
   });
+  // Whom the words of their email didn't place.
+  const others = lists.firstEmails?.rows.filter((r) => !r.likely) ?? [];
   const some = <T,>(rows: T[]) => (rows.length ? rows : undefined);
   return {
     comingUp: met.later,
@@ -280,6 +286,7 @@ export function todayItems({ day, zone, meetings, ...lists }: Home): { items: It
         return { kind: item.kind, what: said(item, day, zone), record: item.row, ...(Object.values(also).some(Boolean) && { also }) };
       }),
       ...(deals.length ? [{ kind: "deals_to_settle", what: `Settle ${deals.length}${items.some((i) => i.settle.length) ? " more" : ""} open ${deals.length === 1 ? "deal that needs" : "deals that need"} a decision`, record: { deals: deals.map(({ id, reasons }) => ({ id, reasons })), read: "canon_activities deals_to_settle" } } satisfies Item] : []),
+      ...(others.length ? [{ kind: "others_who_wrote" as const, what: `Say which of ${others.length} other${others.length === 1 ? " sender" : "s"} who wrote to you first ${others.length === 1 ? "is a buyer" : "are buyers"}, if any: Canon can't tell`, record: { count: others.length, read: "canon_activities first_emails" } }] : []),
     ],
   };
 }
@@ -292,7 +299,7 @@ async function today(convex: ToolClient, given: unknown, theirZone: unknown) {
   const failed: Failed = [];
   // Without a workspace there is nothing to read.
   await member(convex);
-  const [org, enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls, renewals, lost] = await Promise.all([
+  const [org, enquiries, meetings, tasks, deals, accounts, replies, firstEmails, unanswered, calls, renewals, lost] = await Promise.all([
     attempt(failed, "time zone", convex.query(api.organizations.readiness, {})),
     attempt(failed, "website enquiries", convex.action(api.enquiries.forHome, {})),
     attempt(failed, "meetings", convex.action(api.meetings.forHome, {})),
@@ -300,6 +307,7 @@ async function today(convex: ToolClient, given: unknown, theirZone: unknown) {
     attempt(failed, "deals to settle", convex.action(api.dealReview.list, { today: day })),
     attempt(failed, "accounts to start", convex.action(api.accountHandovers.toStart, {})),
     attempt(failed, "replies", convex.action(api.buyerReplies.forHome, {})),
+    attempt(failed, "who wrote first", convex.action(api.firstEmails.forHome, {})),
     attempt(failed, "emails with no reply", convex.action(api.unanswered.forHome, {})),
     attempt(failed, "calls", convex.action(api.callList.forHome, { today: day })),
     attempt(failed, "customers to renew", convex.action(api.renewals.forHome, { today: day })),
@@ -307,7 +315,7 @@ async function today(convex: ToolClient, given: unknown, theirZone: unknown) {
   ]);
   // Home splits meetings by the reader's own clock. The workspace's zone stands in when an agent does not say.
   const zone = theirZone ?? zoneOf({ timezone: org?.signals.timezone ?? undefined });
-  const { items, comingUp } = todayItems({ day, zone, enquiries, meetings, tasks, deals, accounts, replies, unanswered, calls, renewals, lost });
+  const { items, comingUp } = todayItems({ day, zone, enquiries, meetings, tasks, deals, accounts, replies, firstEmails, unanswered, calls, renewals, lost });
   const first = items[0]?.what ?? null;
   const unlisted = tasks && tasks.more + tasks.old;
   return {
@@ -330,6 +338,6 @@ export const canonHomeTool: CanonTool = groupTool(
   {
     start: local((_args, convex) => start(convex), "{} -> { workspace, state, next: { step, do, ways?, link? } }. state is what Canon already knows, so don't ask the person for it. couldNotRead names what is missing from the answer"),
     may_contact: readAction(api.suppressions.mayContact, "{ contactId } -> { email: { to, may, why? }, phone: { to, may, why? }, linkedin: { to, may, why? }, text: { to, may, why?, problem? } }. linkedin is their profile, text their number for a text or WhatsApp message: Canon sends nothing to either from this, your person does it themselves. A text's to is null with a problem when it can't be told where one would go: country (ask your person which country the number is in, and save it with its country code), line (it takes calls only) or company (the company's own number); don't offer a text to the last two. may: open | person (that person unsubscribed or replied before, as why says: tell your person, who may still decide to write or call themselves with this address or number; you may not do it for them) | barred (nobody here may, as why says: when the address failed find another one, otherwise suggest someone else) | none (no address, number or profile on record that they can see)"),
-    today: local((args, convex) => today(convex, args.today, args.timeZone), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are), timeZone?: IANA name (theirs, e.g. Europe/Berlin; without it meetings are sorted by the workspace's) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record, also? }], comingUp?, moreTasksDue?, next? }. Answers \"what should I do today?\" with each buyer once: enquiries from the website form (canon_activities enquiries_waiting says how to answer one), buyers who replied, today's meetings, meetings to say the outcome of, follow-ups due (record.planned: a module planned it, so its id is not a Canon task's: for a manual_email, canon_module task_email { module: record.planned.module, task: record.planned.key } is the message, and sending it from Canon finishes the task, and record.planned.done names the canon_module transition that marks it done another way, with record.version as expect), customers whose next sale comes up (kind renewal: record says what they bought and when it ends; open the next deal there with dealType renewal or expansion, set the account's renewalDate to a later day, or customerStatus not_customer with status disqualified when they aren't coming back, and it is gone), people who never answered an email, LinkedIn message or text, accounts to start, calls, buyers who were lost and may be tried again (kind lost: record says what they were going to buy, when and why it was lost as recorded, and what was said last; a null reason was never recorded, so say that and don't guess one; open a new deal there with canon_records create to start again, or answer with canon_activities lost_try_again), then other deals that need a decision. Keep that order. \"(customer)\" and company.customer mark a company that buys already: don't pitch it as a stranger. Customers are left out of accounts to start, and of people to call unless something is planned with them. record holds the ids, and the number where you may use it. also: more follow-ups, meetings, calls, renewals, lost deals and deals to settle about the same buyer, so do them together. comingUp: meetings after today. moreTasksDue: follow-ups due that are only in My work. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
+    today: local((args, convex) => today(convex, args.today, args.timeZone), "{ today: \"YYYY-MM-DD\" (your person's calendar day, where they are), timeZone?: IANA name (theirs, e.g. Europe/Berlin; without it meetings are sorted by the workspace's) } -> { day, timeZone (of the meeting times), first (the first thing to do; null: nothing waits, so follow next), items: [{ kind, what, record, also? }], comingUp?, moreTasksDue?, next? }. Answers \"what should I do today?\" with each buyer once: enquiries from the website form (canon_activities enquiries_waiting says how to answer one), buyers who replied or wrote to your person first, people not in Canon who wrote first and read like a buyer (kind first_email: canon_activities first_email_add adds them once your person wants to answer, first_email_no says they are no buyer), today's meetings, meetings to say the outcome of, follow-ups due (record.planned: a module planned it, so its id is not a Canon task's: for a manual_email, canon_module task_email { module: record.planned.module, task: record.planned.key } is the message, and sending it from Canon finishes the task, and record.planned.done names the canon_module transition that marks it done another way, with record.version as expect), customers whose next sale comes up (kind renewal: record says what they bought and when it ends; open the next deal there with dealType renewal or expansion, set the account's renewalDate to a later day, or customerStatus not_customer with status disqualified when they aren't coming back, and it is gone), people who never answered an email, LinkedIn message or text, accounts to start, calls, buyers who were lost and may be tried again (kind lost: record says what they were going to buy, when and why it was lost as recorded, and what was said last; a null reason was never recorded, so say that and don't guess one; open a new deal there with canon_records create to start again, or answer with canon_activities lost_try_again), then other deals that need a decision, and last others_who_wrote: how many others wrote first, whom Canon can't place (canon_activities first_emails lists them). Keep that order. \"(customer)\" and company.customer mark a company that buys already: don't pitch it as a stranger. Customers are left out of accounts to start, and of people to call unless something is planned with them. record holds the ids, and the number where you may use it. also: more follow-ups, meetings, calls, renewals, lost deals and deals to settle about the same buyer, so do them together. comingUp: meetings after today. moreTasksDue: follow-ups due that are only in My work. personMayCall: only your person may call them, the number is on Home. Home also shows findings and imports to review, which are not listed here. next is there when nothing is waiting"),
   },
 );

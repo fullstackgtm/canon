@@ -156,6 +156,9 @@ export function mayUpsertPeople(access: Access): boolean {
   return may(access, "contact", "create") && edit && visibility === "all";
 }
 
+/** Whether the caller may add someone from the email they wrote (convex/firstEmails.ts). */
+export const mayAddWriter = (access: Access): boolean => may(access, "contact", "read") && mayUpsertPeople(access) && (["email", "fullName"] as const).every((field) => mayWriteField(access, "contact", field));
+
 /** How the caller may use one field of `object`. */
 export function fieldLevel(access: Access, object: string, apiName: string): FieldLevel | "editable" {
   return permissionOf(access, object).fields[apiName] ?? "editable";

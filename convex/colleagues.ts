@@ -38,7 +38,7 @@ export const offered = internalQuery({
 });
 
 /** Someone of that name at that company, as the caller sees them; null when more than one is. */
-async function namedAt(client: RecordClient, orgId: string, name: string, accountId: string): Promise<string | null> {
+export async function namedAt(client: RecordClient, orgId: string, name: string, accountId: string): Promise<string | null> {
   const { rows } = await client.listRegister(orgId, "contact", { filter: [{ field: "fullName", op: "startsWith", value: name }], limit: 50 });
   const same = rows.filter((r) => r.accountId === accountId && r.title.trim().toLowerCase() === name.toLowerCase());
   return same.length === 1 ? same[0].id : null;

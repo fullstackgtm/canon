@@ -903,16 +903,31 @@ export default defineSchema({
       colleagues: v.optional(v.array(observations.colleagueValidator)),
       // When it was done with: the buyer's call leaves Home with it (convex/callList.ts).
       doneAt: v.optional(v.number()),
+      // It answers nothing of the member's: they wrote first.
+      first: v.optional(v.literal(true)),
     })),
+    // Someone not in Canon wrote to this member's linked inbox first (convex/firstEmails.ts). Never the text. `likely`: it
+    // says what a buyer says; the others are listed together. `no`: not a buyer, and never asked about again. Added to
+    // Canon, it becomes a `reply` above.
+    firstEmail: v.optional(v.object({
+      state: v.union(v.literal("waiting"), v.literal("done"), v.literal("no")), likely: v.boolean(),
+      from: v.string(), name: v.optional(v.string()), messageId: v.string(), subject: v.string(), inbox: v.string(), receivedAt: v.number(),
+      language: v.optional(v.string()),
+    })),
+    // Home lists it and the bell doesn't: a first email that doesn't read like a buyer's.
+    offBell: v.optional(v.literal(true)),
     // Accounts a teammate gave this member (convex/accountHandovers.ts): who by and which, so the count stays right.
     handover: v.optional(v.object({ by: v.id("users"), accountIds: v.array(v.string()) })),
   })
     .index("by_orgId_userId_at", ["orgId", "userId", "at"])
     .index("by_orgId_userId_readAt", ["orgId", "userId", "readAt"])
+    .index("by_orgId_and_userId_and_offBell_and_at", ["orgId", "userId", "offBell", "at"])
     .index("by_orgId_and_userId_and_replyState", ["orgId", "userId", "reply.state"])
     .index("by_orgId_and_userId_and_replyDoneAt", ["orgId", "userId", "reply.doneAt"])
     .index("by_orgId_and_userId_and_replyMessageId", ["orgId", "userId", "reply.messageId"])
-    .index("by_orgId_and_replyContactId", ["orgId", "reply.contactId"]),
+    .index("by_orgId_and_replyContactId", ["orgId", "reply.contactId"])
+    .index("by_orgId_and_userId_and_firstEmailState_and_likely", ["orgId", "userId", "firstEmail.state", "firstEmail.likely"])
+    .index("by_orgId_and_userId_and_firstEmailFrom", ["orgId", "userId", "firstEmail.from"]),
 
   // How a member wants a module's emailed notices (docs/modules.md, "Outbound"): each one as it happens, one email a
   // day, or none. No row: each one as it happens.

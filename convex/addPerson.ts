@@ -41,7 +41,7 @@ const EMAIL_HELD = "That email is or was on another record in Canon, maybe an ar
 
 const hash20 = async (value: string) => (await sha256Hex(value)).slice(0, 20);
 /** The id the register gives a new person with this email (services/record-service/src/register.ts idFor). */
-const idOfEmail = async (email: string) => `con_${await hash20(`e:${email.toLowerCase()}`)}`;
+export const idOfEmail = async (email: string) => `con_${await hash20(`e:${email.toLowerCase()}`)}`;
 const addedId = (userId: string, key: string) => `added:${userId}:${key}`;
 
 /** Whether the ledger knows that email as someone's, now or before, other than the person `key` made. */

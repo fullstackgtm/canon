@@ -573,7 +573,7 @@ function ContactSections(p: Page) {
   return <>
     {!p.deleted && <ContactRules person={{ id, name: row.title || "This person" }} onChange={() => void replies.reload()} />}
     {noAddress && <WriteLead reach={reaching.reach} contactId={id} name={row.title || "this person"} linkedinUrl={linkedinUrl} phone={phoneOf(fields, row.values)} version={row.version} actions={p.page.filter((s) => s.component === "composeEmail").flatMap(sectionActions)} ctx={p.ctx} />}
-    {!p.deleted && <BuyerReplies askedAbove replies={replies} heading={replies.rows[0]?.wrote === false ? "Someone else answered" : "They replied"} className="mb-6" />}
+    {!p.deleted && <BuyerReplies askedAbove replies={replies} heading={replies.rows[0]?.wrote === false ? "Someone else answered" : replies.rows[0]?.first ? "They wrote to you" : "They replied"} className="mb-6" />}
     {/* A reply that waits has them in its row. */}
     {!p.deleted && replies.ready && !replies.rows.some((r) => r.wrote) && <div className="mb-6 empty:hidden"><OfferedTimes to={{ person: { id, name: row.title || "This person" } }} /></div>}
     {!p.deleted && <EnquiryList enquiries={enquiries} heading="From your website form" className="mb-6" />}

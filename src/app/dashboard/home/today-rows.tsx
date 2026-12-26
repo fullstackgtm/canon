@@ -9,6 +9,7 @@ import type { HomeReply } from "../../../../convex/buyerReplies";
 import type { CallRow as Call } from "../../../../convex/callList";
 import type { ReviewRow } from "../../../../convex/dealReview";
 import type { Enquiry } from "../../../../convex/enquiries";
+import type { HomeFirstEmail } from "../../../../convex/firstEmails";
 import type { FollowUp } from "../../../../convex/followUps";
 import type { WriteBy } from "../../../../convex/lib/contactRules";
 import { companyWords } from "../../../../convex/lib/customers";
@@ -21,6 +22,7 @@ import { IntegrationGate } from "@/components/integration-gate";
 import { askToWrite, TextThem, WRITE_HASH } from "@/components/crm/write-to";
 import { LOG, ReplyRow } from "@/components/crm/buyer-replies";
 import { EnquiryRow } from "@/components/crm/enquiries";
+import { FirstEmailRow } from "@/components/crm/first-emails";
 import { LogActivity } from "@/components/crm/log-activity";
 import { LostActions, LostReason } from "@/components/crm/lost-buyers";
 import { meetingTime } from "@/components/crm/meeting-plan";
@@ -40,7 +42,7 @@ import { cn } from "@/lib/utils";
 import { MeetingBody, type SayHow } from "./meetings";
 import { AccountRow } from "./your-accounts";
 
-export type Item = HomeItem<Enquiry, HomeReply, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow, Renewal, LostBuyer>;
+export type Item = HomeItem<Enquiry, HomeReply, HomeFirstEmail, HomeMeeting, FollowUp, HomeUnanswered, AccountsToStart["rows"][number], Call, ReviewRow, Renewal, LostBuyer>;
 /** What every row needs of the page. */
 export type Day = {
   today: string;
@@ -71,6 +73,7 @@ export function TodayRow({ item, place, day, onBusy }: { item: Item; place: numb
   switch (item.kind) {
     case "enquiry": return <EnquiryRow row={item.row} place={place} also={also} asked={item.row.said.some((s) => s.id === day.asked)} reload={day.reload.enquiries} onBusy={onBusy} />;
     case "reply": return <ReplyRow row={item.row} place={place} also={also} reload={day.reload.replies} onBusy={onBusy} />;
+    case "first_email": return <FirstEmailRow row={item.row} place={place} also={also} />;
     case "no_reply": return <UnansweredRow row={item.row} place={place} also={also} onBusy={onBusy} />;
     case "account": return <AccountRow row={item.row} place={place} also={also} reload={day.reload.accounts} onBusy={onBusy} />;
     case "meeting": case "meeting_over": {
@@ -167,7 +170,7 @@ function Facts({ row, day: { today, stageOf }, settled }: { row: Call; day: Day;
 }
 
 /** The deals a row says itself. */
-const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" || kind === "lost" ? [row.id] : kind === "renewal" ? (row.bought?.id ? [row.bought.id] : []) : kind === "account" ? [] : row.deal ? [row.deal.id] : []);
+const dealsIn = ({ kind, row }: Item): string[] => (kind === "enquiry" || kind === "reply" || kind === "no_reply" ? row.deals.map((d) => d.id) : kind === "call" || kind === "lost" ? [row.id] : kind === "renewal" ? (row.bought?.id ? [row.bought.id] : []) : kind === "account" || kind === "first_email" ? [] : row.deal ? [row.deal.id] : []);
 
 /** What else is due about the buyer a row is about. */
 function Also({ item, day, onBusy }: { item: Item; day: Day; onBusy: (open: boolean) => void }) {

@@ -8,10 +8,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, mutation, query } from "./_generated/server";
 import { APPROVAL_SOURCE } from "./lib/approvalNotice";
 import { agentClientOf, getCurrentUser, requireUser } from "./lib";
+import { mayAddWriter } from "./lib/access";
 import { accessFor } from "./permissions";
 
 const SHOWN = 30;
 const UNREAD_COUNTED = 99;
+const READ_MAX = 200;
 
 function shape(n: Doc<"notifications">) {
   // Old Inspect notices contain deal evidence but no deal id to check against the recipient's current access.
@@ -38,10 +40,17 @@ export const list = query({
     const access = await accessFor(ctx, user);
     const userId = access.userId as Id<"users">;
     const take = Math.max(1, Math.min(100, Math.round(args.limit ?? SHOWN)));
-    const rows = await ctx.db.query("notifications").withIndex("by_orgId_userId_at", (q) => q.eq("orgId", user.orgId).eq("userId", userId)).order("desc").take(args.module ? 200 : take);
+    const rows: Doc<"notifications">[] = [];
+    // Who wrote first is for the member alone, while their role may add people (firstEmails.ts).
+    const shows = (n: Doc<"notifications">) => !n.firstEmail || (!access.preview && mayAddWriter(access));
+    let read = 0;
+    for await (const n of ctx.db.query("notifications").withIndex("by_orgId_and_userId_and_offBell_and_at", (q) => q.eq("orgId", user.orgId).eq("userId", userId).eq("offBell", undefined)).order("desc")) {
+      if (shows(n)) rows.push(n);
+      if (++read >= READ_MAX || rows.length >= (args.module ? READ_MAX : take)) break;
+    }
     const mine = args.module ? rows.filter((n) => n.source.moduleId === args.module || n.source.moduleId?.endsWith(`/${args.module}`)).slice(0, take) : rows;
     const unread = await ctx.db.query("notifications").withIndex("by_orgId_userId_readAt", (q) => q.eq("orgId", user.orgId).eq("userId", userId).eq("readAt", undefined)).take(UNREAD_COUNTED);
-    return { unread: unread.length, items: mine.map(shape), preview: access.preview?.asName ?? null };
+    return { unread: unread.filter(shows).length, items: mine.map(shape), preview: access.preview?.asName ?? null };
   },
 });
 
