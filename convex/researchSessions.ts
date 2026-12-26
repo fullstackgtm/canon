@@ -30,6 +30,7 @@ import { createFromResearch } from "./offerings";
 import { accessFor } from "./permissions";
 import { may, refuseNarrowed } from "./lib/access";
 import { researchAvailable, waitlistInput } from "./lib/researchAccess";
+import { inboxOf, waitlistEmailOn, WAITLIST_EMAILS_PER_DAY } from "./lib/waitlistEmail";
 import { resolvedPublicView } from "./researchView";
 
 /** Read where the lists load it, under api.researchView; here for the callers of this path. */
@@ -432,6 +433,11 @@ export const joinWaitlist = mutation({
     if (session.invitedEmail && session.invitedEmail !== parsed.data.email)
       throw new ConvexError("This research already has an invitation. Open it from the address it was sent to.");
     const entry = { ...parsed.data, updatedAt: now };
+    // Whether Canon emails the link to a new signup. It never depends on the address, so it can't say which are known.
+    const emailed = !existing && waitlistEmailOn() && await consume(ctx, "waitlist:email", WAITLIST_EMAILS_PER_DAY, now);
+    if (emailed && await consume(ctx, `waitlist:emailed:${inboxOf(parsed.data.email)}`, { limit: 1, windowMs: Infinity }, now)) {
+      await ctx.scheduler.runAfter(0, internal.waitlistEmail.send, { to: parsed.data.email, token: session.token, attempt: 1 });
+    }
     if (existing) await ctx.db.patch(existing._id, entry);
     else {
       await ctx.db.insert("researchWaitlist", {
@@ -449,7 +455,7 @@ export const joinWaitlist = mutation({
     await ctx.db.patch(session._id, {
       waitlistedAt: session.waitlistedAt ?? now,
     });
-    return { saved: true };
+    return { saved: true, emailed };
   },
 });
 

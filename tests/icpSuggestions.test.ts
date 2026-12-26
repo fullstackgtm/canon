@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadConvex, memoryDb } from "./convexHandlers.ts";
+import { findingsText, readFindings } from "../convex/lib/researchFindings.ts";
+import { cleanResearchSpec, specFromIcp } from "../modules/kernel/icpResearchSpec.ts";
 
 const admin = { _id: "u1", orgId: "org", role: "admin", email: "ryan@acme.com" };
 const rep = { ...admin, _id: "u2", role: "rep" };
@@ -82,4 +84,30 @@ test("an accepted suggestion whose ICP was deleted gives way to a new one", asyn
   const id = await db.insert("icpSuggestions", { orgId: "org", domain: "acme.com", status: "accepted", icpId: "gone", requestedBy: "u1", createdAt: 1, updatedAt: 1 });
   assert.notEqual(await mod.request.handler(ctx, {}), id);
   assert.equal(scheduled.length, 1);
+});
+
+test("research copied from the waitlist page reads back as what a claim would save, word for word", () => {
+  const icp = { firmographics: { industries: ["hospitals and health care"], employeeBands: ["11-50"], geos: ["United States"] }, persona: { titleKeywords: ['Head of "Care" (Ops)', "COO, Clinics\u2028\\"], departments: ["operations", "Clinical (Care)"], jobLevels: ["director"] } };
+  const text = findingsText({ domain: "acme.com", icp, icpSource: "model", companyFinding: { name: "Acme", summary: "Books visits.\nIdeal customer: nobody in the U.S. yet" } });
+  const found = readFindings(`> ${text!.replaceAll("\n", "\n> ")}`);
+  assert.deepEqual(found, { name: "Acme", website: "acme.com", summary: "Books visits. Ideal customer: nobody in the U.S. yet", spec: cleanResearchSpec(specFromIcp(icp)) });
+  assert.equal(findingsText({ domain: "acme.com", icp, icpSource: "heuristic" }), null);
+  for (const broken of ["null", "[]", '{"market":3}', '{"market":{"industries":[1]}}', "size:11-50"]) assert.ok("problem" in readFindings(`Ideal customer: ${broken}`), broken);
+});
+
+test("pasted research saves once, and replaces no website the workspace has except one guessed from an email", async () => {
+  const text = 'Company: Beta\nWebsite: beta.com\nIdeal customer: {"market":{"employeeBands":["11-50"]},"persona":{"titles":["Head of Care (Ops)"]}}';
+  for (const [org, domain] of [[{}, "beta.com"], [{ domain: "gamma.com", domainSource: "email" }, "beta.com"], [{ domain: "acme.com", domainSource: "research" }, "acme.com"], [{ domain: "acme.com" }, "acme.com"]] as const) {
+    const db = memoryDb({ organizations: [{ _id: "org", name: "Acme", ...org }], users: [admin] });
+    const mod = loadConvex(["icps.ts"], {
+      "lib.ts": (real) => ({ ...real, getCurrentUser: async () => admin, requireUser: async () => admin, requireCap: async () => admin }),
+      "lib/modules/interfaceOwnership.ts": (real) => ({ ...real, interfaceOwner: async () => null, assertLegacyIcpsWritable: async () => {} }),
+      "offerings.ts": (real) => ({ ...real, createFromResearch: async () => null }),
+    })["icps.ts"];
+    const ctx = { db, scheduler: { runAfter: async () => null } };
+    const id = await mod.createFromFindings.handler(ctx, { text });
+    assert.equal(await mod.createFromFindings.handler(ctx, { text }), id);
+    assert.equal(db.rows("icps").map((icp) => (icp.spec as typeof spec).persona.titles.join()).join(), "Head of Care (Ops)");
+    assert.equal((await db.get("org"))?.domain, domain);
+  }
 });

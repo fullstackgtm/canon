@@ -19,11 +19,15 @@ import { INDUSTRIES } from "../../../modules/kernel/industries";
 import { bandsLabel } from "../../../modules/kernel/icpSentence";
 import type { IcpSpec } from "../../../modules/kernel/icpSpec";
 import { toast } from "@/lib/toast";
+import { FINDINGS_MAX, readFindings } from "../../../convex/lib/researchFindings";
+import { CONVEX_AUTH, LOCAL_AUTH } from "@/lib/authMode";
 import { STALE_RUNNING_MS } from "../../../convex/lib/icpSuggestionLimits";
 import { cn, getErrorMessage } from "@/lib/utils";
 
 const btn = "inline-flex items-center gap-1 border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50";
 const primary = cn(btn, "border-primary bg-primary text-primary-foreground hover:bg-primary/85");
+/** On canoncrm.com the invitation brings the research over by itself. */
+const OWN_INSTALL = process.env.NEXT_PUBLIC_CANON_SELFHOST === "true" || LOCAL_AUTH || CONVEX_AUTH;
 const industryLabel = (key: string) => INDUSTRIES.find((i) => i.key === key)?.label ?? key;
 
 /** The parts of a spec worth reading at a glance: who the companies are, and who buys there. */
@@ -72,6 +76,47 @@ function DescribeIcp({ start, submit, onSaved, onCancel }: { start?: IcpSpec; su
   );
 }
 
+/** Research someone copied from canoncrm.com while waiting for an invitation, read back before it is saved. */
+function PasteFindings({ submit, onSaved, onCancel }: { submit: string; onSaved: (icpId: Id<"icps">) => void; onCancel: () => void }) {
+  const create = useMutation(api.icps.createFromFindings);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const found = text.trim() ? readFindings(text) : null;
+  const problem = found && "problem" in found ? found.problem : error;
+  const ready = found && !("problem" in found) ? found : null;
+  async function save() {
+    setBusy(true);
+    setError("");
+    try { onSaved(await create({ text })); } catch (cause) { setError(getErrorMessage(cause)); setBusy(false); }
+  }
+  return (
+    <div className="mt-3" data-testid="paste-findings">
+      <label className="grid gap-1 text-sm">Paste the research you copied from canoncrm.com
+        <textarea value={text} onChange={(event) => { setText(event.target.value); setError(""); }} rows={ready ? 3 : 6} maxLength={FINDINGS_MAX} spellCheck={false} className="w-full border border-input bg-background px-2 py-1.5 text-base sm:text-sm" />
+      </label>
+      {problem && <p role="alert" className="mt-2 text-sm text-destructive">{problem}</p>}
+      {ready && <>
+        <p className="mt-3 text-base font-medium">{ready.name}</p>
+        {ready.summary && <p className="mt-1 text-sm text-muted-foreground">{ready.summary}</p>}
+        <SpecFacts spec={ready.spec} />
+      </>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" className={primary} disabled={busy || !ready} onClick={() => void save()}>{busy && <Loader2 className="size-3 animate-spin" />}{submit}</button>
+        <button type="button" className={btn} disabled={busy} onClick={onCancel}>Back</button>
+      </div>
+    </div>
+  );
+}
+
+function SpecFacts({ spec }: { spec: IcpSpec }) {
+  return (
+    <dl className="mt-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+      {specLines(spec).map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd>{value}</dd></div>)}
+    </dl>
+  );
+}
+
 /**
  * "Who do you sell to?": shown where a workspace with no ICP would otherwise see an empty page. It starts a suggestion
  * from the workspace's domain on its own (once per domain), or when pressed if it would run on a Claude plan, and saves
@@ -92,6 +137,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
   const search = useBuyerSearch();
   const [busy, setBusy] = useState(false);
   const [describing, setDescribing] = useState(false);
+  const [pasting, setPasting] = useState(false);
   const [website, setWebsite] = useState("");
   const [requestError, setRequestError] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -143,9 +189,10 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
       <h2 className="flex items-center gap-2 text-sm font-semibold"><Target className="size-4 text-primary" /> Who do you sell to?</h2>
       {search.mayRun && <p className="mt-1 text-sm text-muted-foreground">Say it once and Canon finds companies and buyers that fit. You choose who to keep.</p>}
       {search.on && !search.mayRun && <p className="mt-1 text-sm text-muted-foreground">{WHO_CAN_SEARCH}</p>}
-      {describing ? <DescribeIcp start={suggestion?.status === "ready" ? suggestion.spec ?? undefined : undefined} submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} onCancel={() => setDescribing(false)} /> : <>
+      {describing ? <DescribeIcp start={suggestion?.status === "ready" ? suggestion.spec ?? undefined : undefined} submit={search.mayRun ? "Save and find buyers" : "Save this ICP"} onSaved={saved} onCancel={() => setDescribing(false)} /> : pasting ? <PasteFindings submit={next} onSaved={saved} onCancel={() => setPasting(false)} /> : <>
         {children}
         {describe && <p className="mt-4 text-sm"><button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDescribing(true)}>{suggestion?.status === "ready" ? "Change it first" : "Describe who you sell to instead"}</button></p>}
+        {OWN_INSTALL && <p className="mt-2 text-sm"><button type="button" className="text-left underline underline-offset-2 hover:text-foreground" onClick={() => setPasting(true)}>Paste your research from canoncrm.com</button></p>}
       </>}
     </section>
   );
@@ -237,9 +284,7 @@ export function SuggestedIcp({ onAccepted, className }: { onAccepted?: (icpId: I
     <p className="mt-2 text-sm">From {suggestion.domain}, we think you sell to:</p>
     <p className="mt-1 text-base font-medium">{suggestion.name}</p>
     {suggestion.summary && <p className="mt-1 text-sm text-muted-foreground">{suggestion.summary}</p>}
-    <dl className="mt-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-      {specLines(suggestion.spec).map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd>{value}</dd></div>)}
-    </dl>
+    <SpecFacts spec={suggestion.spec} />
     <div className="mt-4 flex flex-wrap gap-2">
       <button type="button" className={primary} disabled={busy} onClick={() => void run(async () => saved(await accept({ suggestionId: suggestion._id })))}>{next}</button>
       <button type="button" className={btn} disabled={busy} onClick={() => void run(() => dismiss({ suggestionId: suggestion._id }))}>Dismiss</button>

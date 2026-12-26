@@ -12,7 +12,7 @@ import { accessFor, principalAccess, recordVisible, requireWriteAccess } from ".
 import { may, withoutHidden, type Access } from "./lib/access";
 import { fromStored } from "./lib/objects/validators";
 import { GET_FOLD_CAP, requireWritable, saveAsCaller, view } from "./objects";
-import { offeringFromResearch, websiteRefreshArgs, websiteRefreshPatch } from "./lib/offerings";
+import { offeringFromResearch, websiteRefreshArgs, websiteRefreshPatch, type ResearchFindings } from "./lib/offerings";
 import { admitMethod, CORE_METHODS, type MethodResult } from "./lib/objects/methods";
 import type { IcpRow } from "./lib/icpsInterface";
 import type { AutomationMark } from "./lib/automations";
@@ -99,7 +99,7 @@ export const list = query({
  * nothing to save or the caller's role may not create offerings; `refused` says why the save itself was refused.
  */
 export async function createFromResearch(
-  ctx: MutationCtx, user: Doc<"users">, access: Access, session: Doc<"researchSessions">,
+  ctx: MutationCtx, user: Doc<"users">, access: Access, session: ResearchFindings,
 ): Promise<{ streamId: Id<"canonEntities"> } | { refused: string } | null> {
   if (!may(access, "offering", "create")) return null;
   if ((await activeOfferings(ctx, user.orgId, 1)).length > 0) return null;

@@ -29,6 +29,7 @@ import { crmHeadline } from "../../../convex/lib/crmFingerprints";
 import { personaTitles, shortList } from "./research-scene-model";
 import type { ScreenId } from "./research-reveal-state";
 import { safeHttpUrl } from "@/lib/safeUrl";
+import { AfterWaitlist } from "./after-waitlist";
 
 /** Whether this draft already typed itself out this session. Storage can be off (private mode, blocked site data). */
 function readDraft(id: string): boolean {
@@ -987,6 +988,7 @@ export function WaitlistForm({ session }: { session: ResearchSession }) {
     "idle" | "saving" | "saved" | "detailed"
   >("idle");
   const [error, setError] = useState("");
+  const [emailed, setEmailed] = useState(false);
   async function save(details: boolean) {
     setStatus("saving");
     setError("");
@@ -1002,11 +1004,12 @@ export function WaitlistForm({ session }: { session: ResearchSession }) {
           website,
         }),
       });
-      const result: { error?: string } = await response.json();
+      const result: { error?: string; emailed?: boolean } = await response.json();
       if (!response.ok)
         throw new Error(
           result.error ?? "Could not save your place. Try again.",
         );
+      if (!details) setEmailed(result.emailed === true);
       setStatus(details ? "detailed" : "saved");
     } catch (cause) {
       setError(
@@ -1031,14 +1034,18 @@ export function WaitlistForm({ session }: { session: ResearchSession }) {
   return (
     <section className="research-waitlist" aria-label="Join the waitlist">
       {saved ? (
-        <div role="status" className="research-confirmation">
+        <div className="research-confirmation">
           <Check aria-hidden size={18} />
           <div>
-            <p className="research-strong">You’re on the waitlist.</p>
-            <p>
-              We saved this research. We’ll open your workspace with it when we
-              let you in.
-            </p>
+            <div role="status">
+              <p className="research-strong">You’re on the waitlist.</p>
+              <p>
+                We saved this research. Access is by invitation, and we can’t
+                give you a date. When it’s your turn, we’ll email you, and your
+                workspace opens with it.
+              </p>
+            </div>
+            <AfterWaitlist session={session} emailed={emailed} />
             {status === "saved" && email && (
               <form
                 className="research-details"

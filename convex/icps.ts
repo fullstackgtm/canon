@@ -32,7 +32,8 @@ import { modelSettings } from "./lib/recipes";
 import { assertLegacyIcpsWritable, interfaceOwner } from "./lib/modules/interfaceOwnership";
 import { systemScope } from "./lib/modules/scope";
 import { specToQuery } from "../modules/kernel/icpQuery";
-import { requireOffering, resolveIcpOfferings } from "./offerings";
+import { createFromResearch, requireOffering, resolveIcpOfferings } from "./offerings";
+import { readFindings } from "./lib/researchFindings";
 import { mayWriteField } from "./lib/access";
 import { accessFor } from "./permissions";
 import { readIcps } from "./lib/icpsInterface";
@@ -265,6 +266,39 @@ export const importFromResearch = mutation({
       source: "research", sourceDomain: session.domain, createdBy: user._id,
     });
     await insertResearchNodes(ctx, user.orgId, icpId, spec, user._id);
+    return icpId;
+  },
+});
+
+/**
+ * Start from signup research done on another Canon, pasted as text (lib/researchFindings.ts): the ICP, and where this
+ * workspace has none yet, its website (one guessed from an email address gives way) and its first offering. Pasting the
+ * same research twice saves it once.
+ */
+export const createFromFindings = mutation({
+  args: { text: v.string() },
+  handler: async (ctx, { text }) => {
+    const user = await requireCap(ctx, "strategy.edit");
+    await assertLegacyIcpsWritable(ctx, user.orgId);
+    const found = readFindings(text);
+    if ("problem" in found) throw new ConvexError(found.problem);
+    const { name, website, summary } = found;
+    const saved = website && (await forOrg(ctx, user.orgId)).find((i) => i.source === "research" && i.sourceDomain === website);
+    if (saved) return saved._id;
+    const org = await ctx.db.get(user.orgId);
+    if (website && (!org?.domain || org.domainSource === "email") && can(user, "workspace.edit")) await ctx.db.patch(user.orgId, { domain: website, domainSource: "research" });
+    const spec = await cleanSpec(ctx, user.orgId, found.spec);
+    const icpId = await insertIcp(ctx, {
+      orgId: user.orgId, name: `${website ?? name} (signup research)`, spec, source: "research", createdBy: user._id,
+      ...(website ? { sourceDomain: website } : {}), ...(summary ? { description: summary } : {}),
+    });
+    let nodes: ResearchTreeNode[] = [];
+    try { nodes = researchTree(spec); } catch { /* As at a claim: a title no query line can write leaves the ICP without its tree. */ }
+    await insertResearchNodes(ctx, user.orgId, icpId, spec, user._id, nodes);
+    // As at a claim: a role that may not create offerings, or a locked field, skips it.
+    await createFromResearch(ctx, user, await accessFor(ctx, user), {
+      ...(website ? { domain: website } : {}), companyFinding: { name, summary, evidence: [] },
+    }).catch((error: unknown) => { if (!(error instanceof ConvexError)) throw error; });
     return icpId;
   },
 });
