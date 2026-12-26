@@ -15,16 +15,16 @@ import type { MailCalendar } from "../linkedin/unipile.ts";
 import { parseMime } from "../emailLog/mime.ts";
 import { bodyHtml } from "./compose.ts";
 import { bareMessageId } from "./messageIds.ts";
-import { allowedPrivateHosts, canonMessageId, imapUserOf, MailboxError, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
+import { allowedPrivateHosts, canonMessageId, imapUserOf, isCanonNotice, MailboxError, NOTICE_HEADER, problemOf, rawMailOf, type MailRole } from "./ownMailbox.ts";
 
 export type SmtpPort = 465 | 587;
 export type Mailbox = { accountId: string; address: string; name: string | null; imapHost: string; smtpHost: string; smtpPort: SmtpPort; password: string };
-export type Outgoing = { messageId: string; to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null; cc?: readonly string[]; files?: ReadonlyArray<{ name: string; content: Buffer }>; calendar?: MailCalendar };
+export type Outgoing = { messageId: string; to: { address: string; name?: string }; subject: string; html: string; replyTo?: string | null; cc?: readonly string[]; files?: ReadonlyArray<{ name: string; content: Buffer }>; calendar?: MailCalendar; /** Canon's notice to the mailbox's owner. */ notice?: true };
 
-/** What a mailbox sends its owner to show that it can. */
-export const testEmail = (address: string): Outgoing => ({
+/** What a mailbox sends its owner to show that it can. `reminders`: Canon will send their own notices through it too. */
+export const testEmail = (address: string, reminders: boolean): Outgoing => ({
   messageId: canonMessageId(`test-${crypto.randomUUID()}`, address), to: { address }, subject: "Canon can send from this mailbox",
-  html: bodyHtml("Canon sent this from your mailbox to check that it can. You can delete it.\n\nCanon now sends the emails you write in it from here, and reads this inbox to tell you who answered. To stop, unlink the mailbox under Integrations."),
+  html: bodyHtml(`Canon sent this from your mailbox to check that it can. You can delete it.\n\nCanon now sends the emails you write in it from here, and reads this inbox to tell you who answered.${reminders ? " It also sends you your own reminders from here, such as tasks due that day. You can turn those off in My work." : ""} To stop, unlink the mailbox under Integrations.`),
 });
 
 /** What Canon does with a linked mailbox, however it reaches it: these servers, or Microsoft (lib/email/graphWire.ts). */
@@ -82,6 +82,8 @@ export const compose = (box: Pick<Mailbox, "address" | "name">, mail: Outgoing):
   html: mail.html,
   text: parseMime(`Content-Type: text/html; charset=utf-8\r\n\r\n${mail.html}`).text,
   messageId: `<${mail.messageId}>`,
+  // Marked as a machine's, so no out-of-office note answers it.
+  ...(mail.notice ? { headers: { [NOTICE_HEADER]: "1", "auto-submitted": "auto-generated" } } : {}),
   // A calendar part beside the text, which mail programs show as an invitation, and the same as a file.
   ...(mail.calendar ? { icalEvent: { method: mail.calendar.method, content: mail.calendar.text, filename: "invite.ics" } } : {}),
   attachments: (mail.files ?? []).map((f) => ({ filename: f.name, content: f.content, contentType: "application/pdf" })),
@@ -186,6 +188,7 @@ async function mailsAt(imap: ImapFlow, box: Mailbox, uids: number[], role: MailR
     const at = Number.isFinite(date) ? date : Date.now();
     if (!m.source || m.flags?.has("\\Draft") || (files && m.flags?.has("\\Deleted"))) { out.push({ uid: m.uid, at, mail: null }); continue; }
     const parsed = parseMime(new Uint8Array(m.source), { quotes: true });
+    if (isCanonNotice(parsed, box.address)) { out.push({ uid: m.uid, at, mail: null }); continue; }
     out.push({ uid: m.uid, at, mail: rawMailOf(parsed, {
       accountId: box.accountId, inbox: box.address, id: `${role}:${uidValidity}:${m.uid}`, at,
       role: parsed.from?.email === box.address ? "sent" : role, source: m.source.toString("latin1"), ...(files ? { attachments: filesIn(m.bodyStructure) } : {}),

@@ -6,6 +6,7 @@ import { api } from "../../../../convex/_generated/api";
 import type { ApprovalMode } from "../../../../convex/lib/mcpApproval";
 import { actionLabel, ApprovalReview } from "@/components/approval-review";
 import { SelectField } from "@/components/ui/select";
+import { NoEmailYet, useNoticeEmail } from "@/components/shell/email-switch";
 import { useOutboundAvailable } from "@/hooks/use-outbound-available";
 import { useOptionalQuery } from "@/lib/use-optional-query";
 import { toast } from "@/lib/toast";
@@ -70,7 +71,9 @@ function ApprovalEmails() {
   const choice = useOptionalQuery(api.outbound.approvalEmailChoice, available ? {} : "skip");
   const save = useMutation(api.outbound.setEmailChoice);
   const [busy, setBusy] = useState(false);
+  const blocked = useNoticeEmail()?.through === null;
   if (!choice) return null;
+  if (blocked) return <NoEmailYet about="about calls waiting for approval" />;
   return <section className="space-y-2 text-sm">
     <label className="flex flex-wrap items-center justify-between gap-2 font-medium">Email me about calls waiting for approval
       <SelectField disabled={busy} value={choice.mode} options={[

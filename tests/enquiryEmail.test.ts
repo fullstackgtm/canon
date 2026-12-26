@@ -5,13 +5,14 @@ import { loadConvex, memoryDb } from "./convexHandlers.ts";
 
 const ORG = "organizations:org", AVERY = "users:avery", MO = "users:mo", RILEY = "users:riley", KIM = "users:kim";
 const MINUTE = 60_000;
-let now = 0, provider = true, inbound = "on";
+let now = 0, provider = true, ownInstall = false, inbound = "on";
 class Clock extends Date {
   constructor(...args: unknown[]) { super(...((args.length ? args : [now]) as [number])); }
   static now() { return now; }
 }
 const M = loadConvex(["lib/enquiries.ts", "enquiryEmail.ts", "outboundDispatch.ts"], {
   "lib/outbound/adapters.ts": (real) => ({ ...real, providerReady: () => provider }),
+  "lib/integrationsAvailable.ts": (real) => ({ ...real, integrationEnabled: (id: string) => id === "ownMailbox" && ownInstall }),
   "lib/modules/intake.ts": (real) => ({ ...real, formsSetup: async () => ({ module: inbound }) }),
   "lib/runtimeConfig.ts": (real) => ({ ...real, appUrl: () => "https://crm.test" }),
 }, { Date: Clock });
@@ -19,6 +20,7 @@ const M = loadConvex(["lib/enquiries.ts", "enquiryEmail.ts", "outboundDispatch.t
 function workspace() {
   now = Date.parse("2026-03-02T09:00:00Z");
   provider = true;
+  ownInstall = false;
   inbound = "on";
   const user = (id: string, name: string, role: string, more = {}) => ({ _id: id, orgId: ORG, role, isActive: true, name, email: `${name}@acme.test`, clerkUserId: `user_${name}`, ...more });
   const users = [user(AVERY, "Avery", "admin"), user(MO, "Mo", "manager"), user(RILEY, "Riley", "rep"), user(KIM, "Kim", "admin", { clerkUserId: "member:kim" })];
@@ -123,4 +125,18 @@ test("many enquiries make few emails, and one answered, set aside or turned off 
   await db.delete(db.rows("notificationEmail").find((r) => r.userId === AVERY)!._id);
   await open();
   assert.equal(db.rows("outboundMessages").length, held, "nothing is queued where no email can be sent");
+});
+
+test("without a mail service on an own install, only who linked a mailbox is emailed", async () => {
+  const { db, ctx, open } = workspace();
+  provider = false;
+  await open();
+  assert.equal(db.rows("outboundMessages").length, 0, "the hosted app sends nothing without its mail service");
+  ownInstall = true;
+  await db.insert("emailAccounts", { _id: "emailAccounts:mo", orgId: ORG, userId: MO, address: "mo@acme.test", unipileAccountId: "own-1", status: "ok", connectedAt: now });
+  await open();
+  assert.deepEqual(db.rows("outboundMessages").map((m) => [(m.to as { member: string }).member, m.state]), [[MO, "queued"]]);
+  const [job] = await M["outboundDispatch.ts"]!.claim!.handler(ctx, {});
+  const ready = await M["outboundDispatch.ts"]!.prepareApproval!.handler(ctx, { id: job.id });
+  assert.deepEqual([ready.channel, ready.accountId], ["own", "own-1"]);
 });

@@ -110,7 +110,7 @@ export function MyTasks() {
       {tab === "open" && <PlannedTasks today={today} writable={!viewer.mine.preview} empty={groups && visibleGroups.length === 0
         && <EmptyState icon={CheckSquare} title="No open tasks" description="Log a task from an account page, or add one above." />} />}
       {content}
-      {ready && !request.preview && emailChoice && <EmailSwitch choice={emailChoice} className="mt-6" label="Email me in the morning when tasks are due that day" />}
+      {ready && !request.preview && <EmailSwitch choice={emailChoice} about="when tasks are due" className="mt-6" label="Email me in the morning when tasks are due that day" />}
     </ViewFrame>
   );
 }

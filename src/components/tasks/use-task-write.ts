@@ -7,7 +7,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { dispatchSaveEvent } from "@/components/records/record-context";
 import type { Save } from "@/components/records/use-object-list";
-import { TASKS_CHANGED } from "@/components/tasks/due-count";
+import { TASKS_CHANGED, type TaskSave } from "@/components/tasks/due-count";
 import { getErrorMessage } from "@/lib/utils";
 import { viewerToast } from "@/lib/viewer-toast";
 
@@ -45,7 +45,7 @@ export function useTaskSave(reload: (saves?: Save[]) => unknown) {
       }
       const saved: Save = { shard: r.shard, seq: r.seq };
       void reload([saved]);
-      dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: saved }));
+      dispatchSaveEvent(session, new CustomEvent(TASKS_CHANGED, { detail: { ...saved, planned: Boolean(values.dueDate) } satisfies TaskSave }));
       if (r.status === "proposed") void viewerToast(session).success("Task change proposed for review");
       else if (task && values.status === "completed") void viewerToast(session).success("Task completed", {
         action: { label: "Undo", onClick: () => void save({ id: task.id, version: r.version }, { status: task.status ?? "not_started" }) },

@@ -16,8 +16,9 @@ import { narrowsReads } from "./lib/access";
 import { awaitsLogin } from "./lib/clerkRoles";
 import { ENQUIRIES_READ, enquiriesOf, enquiriesOfLead, enquiriesTo, managerIds, waitingEnquiries } from "./lib/enquiries";
 import { formsSetup } from "./lib/modules/intake";
-import { providerReady } from "./lib/outbound/adapters";
+import { integrationEnabled } from "./lib/integrationsAvailable";
 import type { Verdict } from "./lib/outbound/gate";
+import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { noticeMode, queueWorkspaceEmail } from "./lib/outbound/queue";
 import { baseRole } from "./lib/roles";
 import { appUrl } from "./lib/runtimeConfig";
@@ -54,11 +55,11 @@ export const tell = internalMutation({
   handler: async (ctx, { id }): Promise<null> => {
     const row = await ctx.db.get(id);
     const org = row && await ctx.db.get(row.orgId);
-    if (row?.state !== "waiting" || !org || org.clerkDeletedAt || !providerReady("email") || !(await formsOn(ctx, row.orgId))) return null;
+    if (row?.state !== "waiting" || !org || org.clerkDeletedAt || !(await formsOn(ctx, row.orgId))) return null;
     const owned = row.assignee && await sees(ctx, row, row.assignee);
     const emailed = [...row.emailed ?? []];
     for (const member of owned ? [row.assignee!] : await managerIds(ctx, row.orgId)) {
-      if (emailed.some((e) => e.to === member) || await noticeMode(ctx, row.orgId, member, ENQUIRY_SOURCE) === "off" || !(await sees(ctx, row, member))) continue;
+      if (emailed.some((e) => e.to === member) || await noticeMode(ctx, row.orgId, member, ENQUIRY_SOURCE) === "off" || !(await sees(ctx, row, member)) || (await noticeRoute(ctx, row.orgId, member)).by === null) continue;
       const joined = await unsent(ctx, await waitingFor(ctx, row.orgId, member), member);
       if (!joined && await justTold(ctx, row, member)) continue;
       const email = joined ?? (await queueWorkspaceEmail(ctx, { orgId: row.orgId, to: { member }, ...compose(org.name, [row]), cause: CAUSE + id })).id;
@@ -139,12 +140,13 @@ async function nextAt(ctx: QueryCtx, email: Doc<"outboundMessages">, now: number
   return sent.length ? sent[0].claimedAt! + gapAfter(sent.length) : now;
 }
 
-/** Whether the caller gets these emails; null where there is nothing to choose: no website forms here, or no way to send email. */
+/** Whether the caller gets these emails; null where there is nothing to choose: no website forms here, or no way to send email. On an own install the screen says why none can go yet. */
 export const emailChoice = query({
   args: {},
   handler: async (ctx) => {
     const user = await getCurrentUser(ctx);
-    if (!user || !providerReady("email") || !(await formsOn(ctx, user.orgId))) return null;
+    if (!user || !(await formsOn(ctx, user.orgId))) return null;
+    if (!integrationEnabled("ownMailbox") && (await noticeRoute(ctx, user.orgId, user._id)).by === null) return null;
     return { moduleId: ENQUIRY_SOURCE, on: await noticeMode(ctx, user.orgId, user._id, ENQUIRY_SOURCE) !== "off" };
   },
 });

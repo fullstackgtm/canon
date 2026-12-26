@@ -14,7 +14,7 @@ import { decryptFromStorage, encryptForStorage } from "./lib/tokenHelpers";
 import type { Sealed } from "./lib/sealed";
 import { siteUrl } from "./lib/siteUrl";
 
-type Linker = { orgId: Id<"organizations">; userId: Id<"users">; name: string | null };
+type Linker = { orgId: Id<"organizations">; userId: Id<"users">; name: string | null; reminders: boolean };
 type StoredApp = MicrosoftApp & { clientSecret: Sealed };
 
 export type AppResult = { ok: true } | { ok: false; field: "tenant" | "client" | "secret"; message: string };
@@ -103,7 +103,7 @@ async function linkWith(ctx: ActionCtx, who: Linker, code: string, { codeVerifie
   if (mailbox.address && mailbox.address.trim().toLowerCase() !== address) return "other_mailbox";
   const wire = graphWire({ accountId: "", address, name: who.name ?? name, token: async () => given.access });
   const places = await wire.places();
-  await wire.send(testEmail(address));
+  await wire.send(testEmail(address, who.reminders));
   const kept = await ctx.runMutation(internal.ownMailbox.save, {
     orgId: who.orgId, userId: who.userId, startedAt, address, name: who.name ?? name, google: false,
     password: await encryptForStorage(given.refresh), access: { token: await encryptForStorage(given.access), until: given.until, clientId: app.clientId }, place: places.inbox, ...(places.sent ? { sent: places.sent } : {}),

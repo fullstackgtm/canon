@@ -56,7 +56,7 @@ function SharedOutboundSettings() {
           This is a local stack: nothing leaves it. Email goes nowhere, and Slack and webhook posts reach only loopback receivers. Every message lands sent with provider id &quot;local&quot;.
         </p>
       )}
-      {!data.local && !data.emailReady && <p className="border-l-2 border-destructive px-3 py-2 text-xs">Email isn&apos;t set up on this deployment: emailed notices are refused until it is.</p>}
+      {!data.local && !data.emailReady && <p className="border-l-2 border-destructive px-3 py-2 text-xs">{data.ownMailboxes ? "This install has no mail service of its own. Each person gets their own notices through the mailbox they linked under Integrations, and nobody else gets any by email." : <>Email isn&apos;t set up on this deployment: emailed notices are refused until it is.</>}</p>}
 
       <section className="space-y-2">
         <h2 className="font-medium">Modules</h2>

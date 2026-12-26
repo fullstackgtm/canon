@@ -145,6 +145,12 @@ export function linkProblem(form: { address: string; password: string }): { fiel
   return null;
 }
 
+/** The header on a notice Canon sends a person from their own mailbox (ownMailboxActions.sendNotice). */
+export const NOTICE_HEADER = "x-canon-notice";
+
+/** Canon's own notice to the mailbox's owner: no email of theirs, so nothing that reads the mailbox sees it. A server may drop the header, so its Message-ID counts too. Anyone can write either, so only the mailbox's own mail counts. */
+export const isCanonNotice = (mail: ParsedMail, inbox: string) => (mail.headers.has(NOTICE_HEADER) || /^canon-notice-/.test(mail.messageId ?? "")) && mail.from?.email === inbox.toLowerCase();
+
 export type MailRole = "inbox" | "sent" | "drafts" | "trash" | "spam";
 const attendee = (a: MailAddress) => ({ identifier: a.email, ...(a.name ? { display_name: a.name } : {}) });
 

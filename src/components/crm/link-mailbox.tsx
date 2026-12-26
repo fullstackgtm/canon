@@ -6,6 +6,7 @@ import { Loader2, Mail } from "lucide-react";
 import { api } from "../../../convex/_generated/api";
 import { MAIL_PRESETS, serversFor } from "../../../convex/lib/email/ownMailbox";
 import { useViewerSession } from "@/components/shell/viewer-session";
+import { useNoticeEmail } from "@/components/shell/email-switch";
 import { useViewerTask } from "@/components/shell/use-viewer-task";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,6 +80,7 @@ function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLink
   const [imapHost, setImapHost] = useState("");
   const [smtpHost, setSmtpHost] = useState("");
   const [wrong, setWrong] = useState<{ field: "address" | "password" | "servers"; message: string } | null>(null);
+  const reminders = useNoticeEmail()?.through === null;
   const found = serversFor(address.trim(), []);
   const error = (field: "address" | "password" | "servers") => wrong?.field === field && <p id={`own-mailbox-${field}-error`} role="alert" className="text-sm text-destructive">{wrong.message}</p>;
   const described = (field: "address" | "password" | "servers") => (wrong?.field === field ? { "aria-invalid": true, "aria-describedby": `own-mailbox-${field}-error` } : {});
@@ -133,7 +135,7 @@ function LinkOwnMailbox({ address: again, onLinked }: { address?: string; onLink
         <button type="button" className="text-sm underline underline-offset-2" onClick={() => setServers(true)}>Enter the mail servers myself</button>
       )}
       <p className="text-xs text-muted-foreground">
-        Canon signs in and sends you one test email before it links the mailbox. It keeps the password encrypted on this install, reads new mail in your inbox to tell you who answered, and forgets the password when you unlink.
+        Canon signs in and sends you one test email before it links the mailbox. It keeps the password encrypted on this install, reads new mail in your inbox to tell you who answered, {reminders && <>sends you your own reminders from it, such as tasks due that day, which you can turn off in My work, </>}and forgets the password when you unlink.
       </p>
       <Button type="submit" size="sm" disabled={busy}>
         {busy ? <Loader2 className="animate-spin" /> : <Mail />} {busy ? "Testing the mailbox…" : "Test and link"}

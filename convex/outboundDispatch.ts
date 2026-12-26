@@ -13,6 +13,7 @@ import { installedModule, isEnabled, manifestOf } from "./lib/modules/packages";
 import { sendPostmark, sendSlack, sendWebhook, type Delivery } from "./lib/outbound/adapters";
 import { judge, type Draft, type Verdict } from "./lib/outbound/gate";
 import { digestAt, gateReads, noticeMode, wake } from "./lib/outbound/queue";
+import { noticeRoute } from "./lib/outbound/noticeRoute";
 import { decryptFromStorage } from "./lib/tokenHelpers";
 import { isMailboxRow } from "./lib/outbound/mailboxBinding";
 import { claimMailboxEmail, settleMailboxEmail, type P4MailboxJob } from "./lib/outbound/mailboxQueue";
@@ -23,6 +24,7 @@ import { queuedByAutomation } from "./lib/automationOutbound";
 import { approvalEmailVerdict, isApprovalEmail } from "./approvalNotices";
 import { enquiryEmailVerdict, isEnquiryEmail } from "./enquiryEmail";
 import { isOvernightEmail, overnightEmailVerdict } from "./overnightEmail";
+import { problemText } from "./lib/email/ownMailbox";
 import { activeRoleIn } from "./lib/membership";
 
 /** Rows claimed per mutation, and claim rounds per dispatch before it hands on to a fresh one. */
@@ -42,7 +44,9 @@ type Job =
   | P4MailboxJob
   | { ids: Id<"outboundMessages">[]; channel: "slack"; url: string; text: string }
   | { ids: Id<"outboundMessages">[]; channel: "webhook"; url: string; secret: string; id: string; body: string }
-  | { ids: Id<"outboundMessages">[]; channel: "email"; to: string; subject: string; text: string };
+  | { ids: Id<"outboundMessages">[]; channel: "email"; to: string; subject: string; text: string }
+  /** Through the recipient's own mailbox, which knows its own address. */
+  | { ids: Id<"outboundMessages">[]; channel: "own"; accountId: string; key: string; subject: string; text: string };
 
 /** The draft the gate judges a stored row by: its module as it is installed now, and whether a person approved it. */
 async function draftOf(ctx: MutationCtx, row: Doc<"outboundMessages">): Promise<Draft | string> {
@@ -101,11 +105,13 @@ async function jobOf(ctx: MutationCtx, row: Doc<"outboundMessages">, ids: Id<"ou
     const body = JSON.stringify({ id: row._id, event: row.to.event, module: row.module ?? null, at: row.at, data });
     return { ids, channel: "webhook", url: t.url, secret: t.secret, id: row._id, body };
   }
+  const email = digest.length
+    ? { subject: `Your Canon digest: ${digest.length} ${digest.length === 1 ? "notice" : "notices"}`, text: digest.map((r) => `${r.rendered.subject ?? ""}\n${r.rendered.text}`.trim()).join("\n\n---\n\n") }
+    : { subject: row.rendered.subject ?? "A notice from Canon", text: row.rendered.text };
+  const route = "member" in row.to ? await noticeRoute(ctx, row.orgId, row.to.member) : null;
+  if (route?.by === "mailbox") return { ids, channel: "own", accountId: route.account.unipileAccountId, key: row._id, ...email };
   const address = "address" in row.to ? row.to.address : (await ctx.db.get(row.to.member))?.email;
-  if (!address) return "The member has no email address.";
-  if (!digest.length) return { ids, channel: "email", to: address, subject: row.rendered.subject ?? "A notice from Canon", text: row.rendered.text };
-  const text = digest.map((r) => `${r.rendered.subject ?? ""}\n${r.rendered.text}`.trim()).join("\n\n---\n\n");
-  return { ids, channel: "email", to: address, subject: `Your Canon digest: ${digest.length} ${digest.length === 1 ? "notice" : "notices"}`, text };
+  return address ? { ids, channel: "email", to: address, ...email } : "The member has no email address.";
 }
 
 /** Claim due rows: each judged again, then `sending` (a digest's rows together, as one email). */
@@ -225,6 +231,12 @@ async function deliver(ctx: ActionCtx, job: Job): Promise<Delivery> {
         (req) => ctx.runAction(internal.moduleWebActions.postWebhook, req),
       );
     }
+    if (job.channel === "own") {
+      const sent = await ctx.runAction(internal.ownMailboxActions.sendNotice, { accountId: job.accountId, key: job.key, subject: job.subject, text: job.text });
+      if (sent.ok) return { ok: true, providerId: sent.value.providerId };
+      const error = problemText(sent.problem, sent.host);
+      return sent.problem === "unconfirmed" ? { ok: false, error, retry: false, unknown: true } : { ok: false, error, retry: sent.problem === "unreachable" || sent.problem === "busy" || sent.problem === "limit" };
+    }
     return await sendPostmark({ to: job.to, subject: job.subject, text: job.text });
   } catch {
     return { ok: false, error: "Sending failed.", retry: job.channel === "webhook", ...(job.channel !== "webhook" ? { unknown: true as const } : {}) };
@@ -238,15 +250,22 @@ export const dispatch = internalAction({
     for (let round = 0; round < ROUNDS; round++) {
       const jobs: Claimed[] = await ctx.runMutation(internal.outboundDispatch.claim, {});
       if (!jobs.length) return null;
+      const settled = async (job: Job) => {
+        const result = await deliver(ctx, job);
+        if (job.channel === "mailbox") await ctx.runMutation(internal.outboundDispatch.settleMailbox, { expected: job.expected, result });
+        else await ctx.runMutation(internal.outboundDispatch.settle, { ids: job.ids, result });
+      };
+      const own: Promise<void>[] = [];
       for (const claimed of jobs) {
         const job: Job | null = claimed.channel === "approval"
           ? await ctx.runMutation(internal.outboundDispatch.prepareApproval, { id: claimed.id })
           : claimed;
         if (!job) continue;
-        const result = await deliver(ctx, job);
-        if (job.channel === "mailbox") await ctx.runMutation(internal.outboundDispatch.settleMailbox, { expected: job.expected, result });
-        else await ctx.runMutation(internal.outboundDispatch.settle, { ids: job.ids, result });
+        // Each person's mail server at once, so a slow one keeps no other message waiting.
+        if (job.channel === "own") own.push(settled(job));
+        else await settled(job);
       }
+      await Promise.all(own);
     }
     await ctx.scheduler.runAfter(0, internal.outboundDispatch.dispatch, {});
     return null;

@@ -172,7 +172,7 @@ export function DealClosedDialog({ streamId, deal, onClose }: { streamId: Id<"ca
     await session.run((client) => client.mutation(api.dealClosing.finish, { ...args, key: sent.current.key }), (out) => {
       setSaving(false);
       if (!out) { setProblem(changedSince(deal.name)); return; }
-      announceClosing(session, out.saves);
+      announceClosing(session, out.saves, Boolean(nextOn));
       close(out.done);
     }, (cause) => {
       setSaving(false);

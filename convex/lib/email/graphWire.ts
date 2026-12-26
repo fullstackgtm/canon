@@ -8,7 +8,7 @@ import { parseMime } from "../emailLog/mime.ts";
 import { bareMessageId } from "./messageIds.ts";
 import { compose, SOURCE_MAX, type InboxPlace, type MailWire, type NewMail, type Outgoing, type RawMail } from "./mailboxWire.ts";
 import { GRAPH, GRAPH_PLACE, MICROSOFT } from "./microsoft.ts";
-import { MailboxError, needsPerson, rawMailOf, type MailProblem, type MailRole } from "./ownMailbox.ts";
+import { isCanonNotice, MailboxError, needsPerson, rawMailOf, type MailProblem, type MailRole } from "./ownMailbox.ts";
 
 const REPLY_MS = 30_000;
 /** Longer where files go up, or where an answer missed leaves the sender guessing. */
@@ -212,6 +212,7 @@ async function mailOf(box: GraphBox, item: Listed, role: MailRole, attachments?:
   const source = item.draft ? null : await sourceOf(box, item.id);
   if (!source) return null;
   const parsed = parseMime(source, { quotes: true });
+  if (isCanonNotice({ ...parsed, messageId: parsed.messageId ?? item.messageId }, box.address)) return null;
   return rawMailOf({ ...parsed, messageId: parsed.messageId ?? item.messageId }, {
     accountId: box.accountId, inbox: box.address, id: item.id, at: item.at, role: parsed.from?.email === box.address ? "sent" : role,
     source: Buffer.from(source).toString("latin1"), ...(attachments ? { attachments } : {}),

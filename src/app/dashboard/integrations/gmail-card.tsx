@@ -6,6 +6,7 @@ import { Mail, RefreshCw, Unplug } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import { LinkMailbox, mailProgram, useLinkMailbox, type MailboxProvider } from "@/components/crm/link-mailbox";
 import { ChangeMicrosoftApp, NotLinked, useMicrosoftSignIn } from "@/components/crm/link-microsoft";
+import { useNoticeEmail } from "@/components/shell/email-switch";
 import { toast } from "@/lib/toast";
 import { getErrorMessage } from "@/lib/utils";
 
@@ -14,6 +15,7 @@ const STATUS_LABEL = { ok: "Linked", credentials: "Needs sign-in", paused: "Paus
 /** The user's own mailboxes, to send email to contacts from: linked through Unipile's hosted login, or directly on a self-hosted install. `why`: what kept the sign-in they just came back from from linking one. */
 export function GmailControls({ why }: { why: string | null }) {
   const mine = useQuery(api.emailAccounts.mine);
+  const reminders = useNoticeEmail()?.through;
   const disconnect = useMutation(api.emailAccounts.disconnect);
   const [working, setBusy] = useState(false);
   const { busy: linking, link } = useLinkMailbox();
@@ -53,6 +55,7 @@ export function GmailControls({ why }: { why: string | null }) {
                 <div className="text-xs text-muted-foreground">
                   {account.provider === "imap" ? "Your own mail server" : mailProgram(account.provider)} · {STATUS_LABEL[account.status]} · {account.sentLastDay} of {mine.dailyCap} sent in the last 24 hours
                 </div>
+                {account.own && account.address === reminders && <div className="text-xs text-muted-foreground">Canon also sends you your own reminders through it, such as tasks due that day. Turn them off in My work.</div>}
                 {account.statusReason && <div className="text-xs text-amber-600 dark:text-amber-400">{account.statusReason}</div>}
               </div>
               <div className="flex gap-2">
