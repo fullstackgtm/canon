@@ -98,7 +98,11 @@ it("keeps Unicode, domain families, secondary emails and same-company names with
       ('t','b','Deleted','extra@test',NULL,'u',1,'test',1)`);
   }));
   const companies = await ws.post("register/account/duplicates", { limit: 10 });
-  assert.deepEqual(companies.json.groups[0].matches, [{ reason: "name", value: "straße and i nc" }, { reason: "domain_family", value: "acme" }]);
+  // The family is a group of its own: who shares a name with one of its companies is not one of it.
+  assert.deepEqual(companies.json.groups.map((g: { members: Array<{ id: string }>; matches: unknown }) => [g.members.map((m) => m.id), g.matches]), [
+    [["a", "c"], [{ reason: "name", value: "straße and i nc" }]],
+    [["a", "b"], [{ reason: "domain_family", value: "acme" }]],
+  ]);
   const contacts = await ws.post("register/contact/duplicates", { limit: 10, scope: { field: "ownerId", owners: ["u"], unowned: false } });
   assert.equal(contacts.status, 200, JSON.stringify(contacts.json));
   assert.deepEqual(contacts.json.groups[0].members.map((m: { id: string }) => m.id), ["p", "q", "r"]);

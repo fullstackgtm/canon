@@ -105,6 +105,9 @@ function moduleForDashboardPage(pagePath: string) {
 // The dashboard's unscoped batch create and the hosted action use the same save path.
 const reviewedAliases: Record<string, string> = {
   "api.objects.createMany": "api.objects.createManyScoped",
+  // Many companies in one press: an agent adds the parent and moves each with account.setParent, the same write.
+  "api.duplicates.group": "api.objects.callScoped",
+  "api.duplicates.ungroup": "api.objects.callScoped",
   // canon_call dispatches only the reviewed methods. methodCoverGaps also checks their object coverage.
   ...Object.fromEntries(Object.values(METHOD_COVERS).map((ref) => [`api.${getFunctionName(ref).replace(":", ".")}`, "api.objects.callScoped"])),
 };

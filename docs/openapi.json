@@ -6574,7 +6574,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "2 to 8 record ids that are not duplicates"
+                    "description": "2 to 50 record ids that are not duplicates"
                   }
                 },
                 "required": [
@@ -6650,7 +6650,7 @@
                     "items": {
                       "type": "string"
                     },
-                    "description": "2 to 8 record ids that are not duplicates"
+                    "description": "2 to 50 record ids that are not duplicates"
                   }
                 },
                 "required": [

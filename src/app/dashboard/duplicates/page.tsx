@@ -6,6 +6,7 @@ import { useAction, useMutation, usePaginatedQuery, useQuery } from "convex/reac
 import { Copy, GitMerge, X } from "lucide-react";
 import { api } from "../../../../convex/_generated/api";
 import type { DuplicateCard, DuplicatesView } from "../../../../convex/duplicates";
+import { FamiliesBar, FamilyChoice, useFamilies } from "@/components/crm/company-families";
 import { DealTwins } from "@/components/crm/deal-twins";
 import { EmptyState, LoadingRows, ViewFrame } from "@/components/dashboard";
 import { MergeDialog } from "@/components/records/merge-dialog";
@@ -28,6 +29,9 @@ const REASON_LABEL: Record<string, string> = {
   name: "Same name",
   domain_family: "Related websites",
 };
+
+/** Most records one merge takes (convex/lib/objects/duplicates.ts, GROUP_IDS_MAX). */
+const MERGE_RECORDS_MAX = 9;
 
 const TABS: ReadonlyArray<{ object: PartyObject | "deal"; label: string }> = [
   { object: "account", label: "Companies" },
@@ -131,7 +135,7 @@ function DuplicatesPage() {
       title="Duplicates"
       actions={[{ id: "data-health", label: "Data health", href: "/dashboard/data-health" }]}
       description={object === "deal" ? "What you already had next to what your CRM brought. Join the two when they are one, or say they are different and Canon won't ask again."
-        : "Records that look like the same company or person, strongest match first. Merge a group into one record, or mark it as not duplicates and it stays out of this list."}
+        : "Records that look like the same company or person, strongest match first. Merge a group into one record, put one company's regional sites and brands under a parent, or mark a group as separate and it stays out of this list."}
       controls={
         <div role="tablist" aria-label="Duplicates of" className="flex">
           {tabs.map((t) => (
@@ -149,7 +153,7 @@ function DuplicatesPage() {
         </div>
       }
     >
-      {object === "deal" ? <DealTwins key={mine.scope} /> : <PartyDuplicates object={object} />}
+      {object === "deal" ? <DealTwins key={mine.scope} /> : <PartyDuplicates key={object} object={object} />}
     </ViewFrame>
   );
 }
@@ -192,12 +196,14 @@ function PartyDuplicates({ object }: { object: PartyObject }) {
   const cards = (held.shown ?? []).map((c) => c.card);
   const count = Math.max(0, (view?.count ?? 0) - held.removed);
 
+  const families = useFamilies({ gone: (gone) => held.remove(gone.map((card) => card.ids.join("|"))), reload: load });
+
   async function dismissGroup(card: DuplicateCard) {
     const key = card.ids.join("|");
     setBusy(key);
     try {
       await dismiss({ object, ids: card.ids });
-      void toast.success("Marked as not duplicates. It will not come back.");
+      void toast.success(card.family ? "Marked as not related. It will not come back." : "Marked as not duplicates. It will not come back.");
       await load();
     } catch (cause) {
       void toast.error(getErrorMessage(cause));
@@ -221,6 +227,7 @@ function PartyDuplicates({ object }: { object: PartyObject }) {
           <p className="mb-4 text-xs font-medium text-muted-foreground" aria-live="polite">
             {count.toLocaleString()}{view.exact ? "" : "+"} {count === 1 ? "group" : "groups"} to review
           </p>
+          {view.canAct && <FamiliesBar cards={cards} families={families} />}
           <ul className="space-y-3">
             {cards.map((card) => {
               const key = card.ids.join("|");
@@ -243,12 +250,13 @@ function PartyDuplicates({ object }: { object: PartyObject }) {
                     ))}
                   </ul>
                   {card.size > card.members.length && (
-                    <p className="mb-3 text-xs text-muted-foreground">{card.size} records match; this merge takes the first {card.members.length}.</p>
+                    <p className="mb-3 text-xs text-muted-foreground">{card.size} records match; this {card.family ? "takes" : "merge takes"} the first {card.members.length}.</p>
                   )}
+                  {view.canAct && card.family && <FamilyChoice card={card} families={families} />}
                   {view.canAct ? (
                     <div className="flex gap-2">
-                      <button type="button" className={btn} disabled={busy === key} onClick={() => setMerging(card.ids)}><GitMerge className="h-3 w-3" /> Merge</button>
-                      <button type="button" className={btn} disabled={busy === key} onClick={() => void dismissGroup(card)}><X className="h-3 w-3" /> Not duplicates</button>
+                      {card.ids.length <= MERGE_RECORDS_MAX && <button type="button" className={btn} disabled={busy === key || families.done !== null} onClick={() => setMerging(card.ids)}><GitMerge className="h-3 w-3" /> {card.family ? "Merge into one" : "Merge"}</button>}
+                      <button type="button" className={btn} disabled={busy === key || families.done !== null} onClick={() => void dismissGroup(card)}><X className="h-3 w-3" /> {card.family ? "Not related" : "Not duplicates"}</button>
                     </div>
                   ) : (
                     <p className="text-xs text-muted-foreground">Only admins and managers can merge or dismiss.</p>

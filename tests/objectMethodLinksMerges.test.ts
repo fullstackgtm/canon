@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CORE_METHODS, methodOf } from "../convex/lib/objects/methods.ts";
-import { GROUP_IDS_MAX } from "../convex/lib/objects/duplicates.ts";
+import { BUCKET_MAX, GROUP_IDS_MAX } from "../convex/lib/objects/duplicates.ts";
 import { MERGE_RECORDS_MAX } from "../convex/lib/canon/partyMerge.ts";
 import { METHOD_COVERS, methodCoverGaps } from "../src/app/mcp/_canonCallTool.ts";
 import { newObject } from "../convex/lib/objects/customObjects.ts";
@@ -273,7 +273,7 @@ test("a records method's ids and a merge's losers are counted and named once bef
   };
   for (const method of ["previewMerge", "dismissDuplicates"]) {
     await refused({ object: "account", ids: ["acc_1"], method }, "ids");
-    await refused({ object: "account", ids: ids(GROUP_IDS_MAX + 1), method }, "ids");
+    await refused({ object: "account", ids: ids((method === "previewMerge" ? GROUP_IDS_MAX : BUCKET_MAX) + 1), method }, "ids");
     await refused({ object: "account", ids: ids(150), method }, "ids");
     await refused({ object: "account", ids: ["acc_1", "acc_1"], method }, "ids");
     await refused({ object: "account", ids: ["acc_1", " acc_1 "], method }, "ids");

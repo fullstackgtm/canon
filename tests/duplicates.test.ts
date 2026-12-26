@@ -48,6 +48,22 @@ test("a website's ending, a site many companies share and a parked domain's name
   ]);
 });
 
+test("a company that only shares a name with a family is its main website's possible duplicate, never one of the family", () => {
+  const groups = findDuplicates("account", [["Acme", "acme.com"], ["Acme", "us.acme.com"], ["Acme", "ACME.com"], ["Acme", "elsewhere.org"], ["Acme Co", ""]].map(([name, domain], i) => ({ id: `a${i}`, name: name!, domain })));
+  assert.deepEqual(groups.map((g) => [g.members.map((m) => m.id), g.matches.map((m) => m.reason)]), [
+    [["a0", "a2", "a3", "a4"], ["domain", "name"]],
+    [["a0", "a1", "a2"], ["name", "domain_family"]],
+  ]);
+});
+
+test("a record that matches two websites of a family joins the one it matches best, and never brings them together", () => {
+  const usa = "linkedin.com/company/acme-usa";
+  const groups = findDuplicates("account", [
+    { id: "a", name: "Acme", domain: "acme.com" }, { id: "b", name: "Acme USA", domain: "us.acme.com", linkedinUrl: usa }, { id: "c", name: "Acme", domain: null, linkedinUrl: usa },
+  ]);
+  assert.deepEqual(groups.map((g) => [g.members.map((m) => m.id), g.matches.map((m) => m.reason)]), [[["b", "c"], ["linkedin"]], [["a", "b"], ["domain_family"]]]);
+});
+
 test("people group by email, LinkedIn URL and the same name at the same company, not the same name elsewhere", () => {
   const groups = findDuplicates("contact", [
     { id: "p1", name: "Dana Whitfield", email: "Dana@contoso.com", accountId: "a1" },

@@ -545,6 +545,32 @@ test("duplicates, previewMerge and dismissDuplicates answer as the duplicates vi
   assert.deepEqual((await w.callScoped({ object: "account", method: "duplicates" })).value.cards, []);
 });
 
+test("related companies go under one parent and back, by an admin or manager and among the companies they see", async () => {
+  const w = world([ADMIN, { id: "users:narrow", role: "admin", hides: ["acc_3"] }]);
+  const family = { ids: ["acc_1", "acc_2", "acc_3"], parent: { id: "acc_1" }, idempotencyKey: "k" };
+  w.as(OWNER);
+  await assert.rejects(w.fn("duplicates.group", family), /admins and managers/);
+  w.as("users:narrow");
+  await assert.rejects(w.fn("duplicates.group", family), /Company not found/);
+  w.as(ADMIN.id);
+  assert.deepEqual(plain(await w.fn("duplicates.group", { ...family, ids: ["acc_1", "acc_2"] })), { parentId: "acc_1", placed: [{ id: "acc_2", was: null }], added: false });
+  // One that has a parent keeps it, and undoing takes out only those this press placed.
+  assert.deepEqual(plain(await w.fn("duplicates.group", family)), { parentId: "acc_1", placed: [{ id: "acc_3", was: null }], added: false });
+  await assert.rejects(w.fn("duplicates.group", family), /has a parent already/);
+  await w.fn("duplicates.ungroup", { parentId: "acc_1", placed: [{ id: "acc_3", was: null }] });
+  const parents = () => w.links().filter((l: string) => l.startsWith("account_parent"));
+  assert.deepEqual(parents(), ["account_parent:acc_2>acc_1"]);
+  // A parent in the archive is none, as on the company's page.
+  await w.fn("duplicates.ungroup", { parentId: "acc_1", placed: [{ id: "acc_2", was: null }] });
+  await w.fn("duplicates.group", { ...family, ids: ["acc_1", "acc_3"], parent: { id: "acc_3" } });
+  await w.db.delete("fakeRecordAccounts:3");
+  const { placed } = plain(await w.fn("duplicates.group", { ...family, ids: ["acc_1", "acc_2"], parent: { id: "acc_2" } }));
+  assert.deepEqual([placed, parents()], [[{ id: "acc_1", was: "acc_3" }], ["account_parent:acc_1>acc_2"]]);
+  // Undoing gives it the archived one back, should that come out of the archive; never a parent it did not have.
+  await w.fn("duplicates.ungroup", { parentId: "acc_2", placed });
+  assert.deepEqual(parents(), ["account_parent:acc_1>acc_3"]);
+});
+
 test("a method's target is the one its declaration names: an object method takes no id, a records method takes ids", async () => {
   const w = world([ADMIN]);
   w.as(ADMIN.id);
