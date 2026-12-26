@@ -1,9 +1,11 @@
 /**
- * The caller's own follow-ups that are due, for Home's Today and canon_home: each with who it is about, the deal or
- * company it is on and how to reach them, as the caller sees them now. It reads only what the workspace recorded.
+ * The caller's own follow-ups that are due, for Home's Today, My work and canon_home: their tasks, and the ones a module
+ * planned for them (moduleTasks.ts). Each has who it is about, the deal or company it is on and how to reach them, as
+ * the caller sees them now. It reads only what the workspace recorded.
  */
 import { v } from "convex/values";
 import { action } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { rowsById } from "./associations";
 import { companiesSeen, peopleOnDeals, whoToCall } from "./contactHistory";
@@ -15,6 +17,7 @@ import { callRules, reachOf, waysToWrite, type Reachable, type WriteBy } from ".
 import type { ListFilter, ListRow, ProjectedThrough } from "./lib/objects/listSpec";
 import type { ListBatchItem } from "./lib/recordClient";
 import { asListError } from "./objects";
+import type { ModuleTask, ModuleTasks } from "./moduleTasks";
 import { callerClient, requireCaller } from "./records";
 
 /** Follow-ups Home lists. The rest are in My work. */
@@ -35,24 +38,38 @@ export type FollowUp = {
   doNotCall?: true;
   /** With no number to call, how they can be written to. */
   write?: WriteBy;
+  /** A module planned it: `id` is that task's (moduleTasks.ts), not a Canon task's. */
+  planned?: Pick<ModuleTask, "module" | "key" | "kind" | "plan" | "drafted" | "done">;
 };
 export type FollowUps = {
   /** The longest overdue first. */
   rows: FollowUp[];
   /** Due and not listed, and left so long ago that nobody planned them for today (lib/callList.ts). */
   more: number; old: number;
-  projectedThrough: ProjectedThrough;
+  /** Null where it holds none of the caller's own tasks: a task saved can't change it. */
+  projectedThrough: ProjectedThrough | null;
 };
 
+/** What a planned follow-up asks for, in one line. */
+function asks({ kind, note }: ModuleTask, name: string): string {
+  const ask = kind === "manual_email" ? `Send ${name} the next email` : kind === "linkedin_task" ? `Write to ${name} on LinkedIn` : kind === "call" ? `Call ${name}` : null;
+  return ask && note ? `${ask}: ${note}` : ask ?? note ?? `Follow up with ${name}`;
+}
+
 export const forHome = action({
-  /** The caller's calendar day (YYYY-MM-DD). */
-  args: { today: v.string() },
+  args: {
+    /** The caller's calendar day (YYYY-MM-DD). */
+    today: v.string(),
+    /** Also the ones modules planned, or nothing but those. Left out: a page open since before Canon listed them, which can't show them. */
+    planned: v.optional(v.union(v.literal("too"), v.literal("only"))),
+  },
   handler: async (ctx, args): Promise<FollowUps | null> => {
     const today = calendarDay(args.today);
     const caller = await requireCaller(ctx, { read: true });
     const { access } = caller;
     const hidden = new Set(hiddenFields(access, "task"));
-    if (!may(access, "task", "read") || ["ownerId", "status", "dueDate"].some((f) => hidden.has(f))) return null;
+    const own = args.planned !== "only" && may(access, "task", "read") && !["ownerId", "status", "dueDate"].some((f) => hidden.has(f));
+    if (!own && !args.planned) return null;
     const orgId = caller.orgId as Id<"organizations">;
     const client = callerClient(ctx, caller);
     const from = overdueFrom(Date.parse(today));
@@ -60,22 +77,39 @@ export const forHome = action({
       // Under "View as", the tasks of the member being viewed.
       filter: [{ field: "ownerId", op: "eq", value: access.userId }, { field: "status", op: "neq", value: "completed" }, ...range], sort: { field: "dueDate", dir: "asc" }, limit,
     } });
-    const [page, older] = await asListError(() => client.listBatch(orgId, [
-      due([{ field: "dueDate", op: "gte", value: from }, { field: "dueDate", op: "lte", value: today }], LISTED), due([{ field: "dueDate", op: "lt", value: from }], 1),
-    ]));
-    const { rows } = page!;
+    const [[page, older], tasks] = await Promise.all([
+      own ? asListError(() => client.listBatch(orgId, [
+        due([{ field: "dueDate", op: "gte", value: from }, { field: "dueDate", op: "lte", value: today }], LISTED), due([{ field: "dueDate", op: "lt", value: from }], 1),
+      ])) : [],
+      args.planned && may(access, "contact", "read") ? ctx.runQuery(internal.moduleTasks.list, { today }) : { rows: [], more: 0 } satisfies ModuleTasks,
+    ]);
+    const rows = page?.rows ?? [];
     const link = (row: ListRow, field: "contactId" | "dealId" | "accountId") => (hidden.has(field) ? null : text(row.values[field]));
     const ids = (field: "contactId" | "dealId") => [...new Set(rows.flatMap((r) => link(r, field) ?? []))];
 
     const [named, dealRows] = await Promise.all([
-      may(access, "contact", "read") && ids("contactId").length ? rowsById(client, orgId, "contact", ids("contactId")) : new Map<string, ListRow & { accountId?: string | null }>(),
+      may(access, "contact", "read") && ids("contactId").length + tasks.rows.length ? rowsById(client, orgId, "contact", [...ids("contactId"), ...tasks.rows.map((t) => t.contactId)]) : new Map<string, ListRow & { accountId?: string | null }>(),
       may(access, "deal", "read") && ids("dealId").length ? client.listObjects(orgId, "deal", { filter: [{ field: "id", op: "in", value: ids("dealId") }], limit: ids("dealId").length, skipCount: true }).then((p) => p.rows) : [],
     ]);
+    // One about somebody the caller can't see is not listed: there is nothing they could do about it here.
+    const seen = tasks.rows.filter((t) => named.has(t.contactId)), planned = args.planned === "only" ? seen : seen.slice(0, LISTED);
     const deals = new Map(dealRows.map((d) => [d.id, d]));
-    const about = rows.map((row) => {
-      const deal = deals.get(link(row, "dealId") ?? ""), contactId = link(row, "contactId");
-      return { row, deal, contactId, person: named.get(contactId ?? ""), companyId: link(row, "accountId") ?? (deal && text(deal.values.companyId)) ?? named.get(contactId ?? "")?.accountId ?? null };
-    });
+    const about = [
+      ...rows.map((row) => {
+        const deal = deals.get(link(row, "dealId") ?? ""), contactId = link(row, "contactId"), dueDate = text(row.values.dueDate)!;
+        return {
+          task: { id: row.id, version: row.version, subject: text(row.values.subject) ?? row.title, dueDate, status: text(row.values.status), named: contactId !== null },
+          deal, contactId, person: named.get(contactId ?? ""), companyId: link(row, "accountId") ?? (deal && text(deal.values.companyId)) ?? named.get(contactId ?? "")?.accountId ?? null,
+        };
+      }),
+      ...planned.map((t) => {
+        const person = named.get(t.contactId)!, { id, version, dueDate, module, key, kind, plan, drafted, done } = t;
+        return {
+          task: { id, version, subject: asks(t, person.title || person.id), dueDate, status: null, named: true, planned: { module, key, kind, plan, drafted, done } },
+          deal: undefined, contactId: t.contactId, person, companyId: person.accountId ?? null,
+        };
+      }),
+    ];
     // Who to reach where the follow-up names nobody.
     const asked = about.filter((a) => !a.contactId && (a.deal || a.companyId));
     const [found, companies] = await Promise.all([
@@ -97,12 +131,13 @@ export const forHome = action({
     const ways = new Map((await waysToWrite(ctx, orgId, toWrite.map((id) => ({ id, values: contacts.get(id)!.values })), false)).map((by, i) => [toWrite[i]!, by]));
 
     return {
-      more: page!.total - rows.length, old: older!.total, projectedThrough: lowestThrough([page!.projectedThrough, older!.projectedThrough]),
-      rows: about.map(({ row, deal, contactId, companyId }, i): FollowUp => {
+      more: (page?.total ?? 0) - rows.length + seen.length - planned.length + tasks.more, old: older?.total ?? 0,
+      projectedThrough: page && older ? lowestThrough([page.projectedThrough, older.projectedThrough]) : null,
+      rows: about.map(({ task, deal, companyId }, i): FollowUp => {
         const { personId, phone, personMayCall, doNotCall } = reach[i]!;
         const person = personId ? contacts.get(personId)! : null, company = companies.get(companyId ?? "");
         return {
-          id: row.id, version: row.version, subject: text(row.values.subject) ?? row.title, dueDate: text(row.values.dueDate)!, status: text(row.values.status), named: contactId !== null,
+          ...task,
           person: person && { id: person.id, name: person.title || person.id, title: text(person.values.title) },
           company: company ? { id: company.id, name: company.title || company.id } : null, deal: deal ? { id: deal.id, name: deal.title } : null,
           ...(personMayCall ? { phone: null, personMayCall } : reachOf(phone, ways.get(personId ?? ""))), ...(doNotCall && { doNotCall }),

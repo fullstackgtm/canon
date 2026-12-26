@@ -27,6 +27,7 @@ import { recordHref } from "@/components/records/record-target";
 import { useProjectedRead } from "@/components/records/use-projected-read";
 import { useHandover } from "@/components/shell/use-handover";
 import { useViewerSnapshot } from "@/components/shell/viewer-snapshot";
+import { usePlannedDone, usePlannedOpen } from "@/components/modules/planned-tasks";
 import { useTasksChanged } from "@/components/tasks/due-count";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 import { useTaskSave } from "@/components/tasks/use-task-write";
@@ -40,6 +41,8 @@ import { useYourAccounts } from "./your-accounts";
 /** Shown before "Show more". What is due, and whoever wrote, always shows. */
 const FIRST_CALLS = 5;
 const FIRST_SILENT = 3;
+/** Follow-ups planned for many people at once come due on one day. */
+const FIRST_PLANNED = 5;
 /** A calendar just connected brings two weeks of meetings to ask about. */
 const FIRST_ASKED = 4;
 
@@ -78,12 +81,15 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   const unanswered = useUnanswered();
   const yours = useYourAccounts(asks.accounts), accounts = sees.accounts ? yours : { ...yours, list: null, failed: false };
   const review = kept(useDealReview({ on: asks.deals }), sees.deals);
-  const tasks = kept(useProjectedRead<FollowUps>(useCallback(async (client: ViewerClient) => (asks.tasks ? client.action(api.followUps.forHome, { today }) : null), [asks.tasks, today])), sees.tasks);
+  // The ones a module planned are its own, listed also where My work is hidden or the role has no tasks.
+  const tasks = useProjectedRead<FollowUps>(useCallback((client: ViewerClient) => client.action(api.followUps.forHome, { today, planned: asks.tasks ? "too" : "only" }), [asks.tasks, today]));
   const calls = kept(useProjectedRead<Calls>(useCallback(async (client: ViewerClient) => (asks.calls ? client.action(api.callList.forHome, { today }) : null), [asks.calls, today])), sees.calls);
   const renewals = useProjectedRead<Renewals>(useMemo(() => settling((client, settle) => client.action(api.renewals.forHome, { today, settle })), [today]));
   const lost = kept(useProjectedRead<LostBuyers>(useMemo(() => settling(async (client, settle) => (asks.deals ? client.action(api.lostBuyers.forHome, { today, settle }) : null)), [asks.deals, today])), sees.deals);
   const { load: loadTasks } = tasks, { load: loadCalls } = calls, { load: loadRenewals } = renewals, { load: loadLost } = lost;
   useTasksChanged(loadTasks);
+  const readTasks = useCallback(() => loadTasks(), [loadTasks]);
+  const isOpen = usePlannedOpen(today, readTasks), finishPlanned = usePlannedDone(readTasks);
   useTasksChanged(loadRenewals);
   useTasksChanged(loadCalls);
   useTasksChanged(loadLost);
@@ -109,10 +115,13 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   // A follow-up ticked off here goes at once, and its buyer's call with it, until each list is read again.
   const save = useTaskSave((saves) => { if (!saves) void loadTasks(); });
   const [finished, setFinished] = useState<{ tasks: unknown; calls: unknown; ids: readonly string[] }>({ tasks: null, calls: null, ids: [] });
-  const finish = !mine.preview && mine.objects.task?.edit && !mine.objects.task.fields.status ? (task: FollowUp) => save(task, { status: "completed" }, () => setFinished((was) => ({
+  const ticked = (task: FollowUp) => () => setFinished((was) => ({
     tasks: tasks.value, calls: calls.value, ids: [...(was.tasks === tasks.value || was.calls === calls.value ? was.ids : []), task.id, ...(task.person ? [task.person.id] : []), ...(task.deal ? [task.deal.id] : [])],
-  }))) : null;
-  const dueTasks = tasks.value?.rows.filter((t) => finished.tasks !== tasks.value || !finished.ids.includes(t.id));
+  }));
+  const mayFinish = !mine.preview && mine.objects.task?.edit && !mine.objects.task.fields.status;
+  const finish = (task: FollowUp) => (task.planned ? !mine.preview && task.planned.done ? () => finishPlanned(task, ticked(task)) : null
+    : mayFinish ? () => save(task, { status: "completed" }, ticked(task)) : null);
+  const dueTasks = tasks.value?.rows.filter((t) => (t.planned ? isOpen(t) : sees.tasks) && (finished.tasks !== tasks.value || !finished.ids.includes(t.id)));
   const dealt = new Set([...gone, ...(finished.calls === calls.value ? finished.ids : [])]);
   const toCall = calls.value?.rows.filter((r) => !dealt.has(r.id) && !(r.person && dealt.has(r.person.id)));
 
@@ -139,8 +148,8 @@ export function Today({ pages: known, setup, ways, onSettled }: { pages: Pages |
   // A call half written up on a row further down is in sight again on coming back.
   const [all, setAll] = useState(useKeptCall("call-list:", "unanswered:"));
   const held = useHeld<Item>((kept, row) => { const person = personIn(kept); return person !== undefined && person === personIn(row); });
-  let silent = 0, asked = 0, others = 0;
-  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind !== "call" || i.row.reason === "due" || ++others <= FIRST_CALLS));
+  let silent = 0, asked = 0, planned = 0, others = 0;
+  const first = items.filter((i) => all || (i.kind === "no_reply" ? ++silent <= FIRST_SILENT : i.kind === "meeting_over" ? ++asked <= FIRST_ASKED : i.kind === "task" && i.row.planned ? ++planned <= FIRST_PLANNED : i.kind !== "call" || i.row.reason === "due" || ++others <= FIRST_CALLS));
   const shown = held.keep(first);
   const unsettled = left.filter((d) => !shown.some((i) => i.settle.some((s) => s.id === d.id)));
   const failures = [

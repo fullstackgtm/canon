@@ -3522,7 +3522,7 @@ contact scopes. Canon independently validates the exact scope shape. Map filters
 remain available through the platform operation. Definition dialogs, list
 integrations, default installation and the built-in page cutover belong to later units.
 
-**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.8.2, beta) plans a few follow-ups for the people a
+**Sequences** (`modules/examples/sequences/`, `@canon/sequences` 0.9.0, beta) plans a few follow-ups for the people a
 rep chooses. The rep reads and sends each one: launch never sends a message, and there is no automatic sending.
 
 What a buyer does stops their follow-ups, soon after Canon sees it and whichever member's mailbox saw it:
@@ -3555,7 +3555,8 @@ while the old version ran. Reps can then open **Sequences** under **Work**.
 4. The first emails are in **Tasks** at once if the schedule is open. The default schedule runs on weekdays from 8 AM to
    5 PM New York time. **Write the email** opens the person's page with the message ready to read and edit. Sending it
    from Canon, or from the member's own linked mailbox, completes the task. Without a linked mailbox, the member copies
-   it and chooses **I sent it**, or chooses **Done** on the task.
+   it and chooses **I sent it**, or chooses **Done** on the task. What is due is on the member's Home and in **My work**
+   too, with the same **Write the email**; done in one place, it is gone from the others.
 5. **Coming up** lists who is next and when, and **Stopped lately** who finished and why. A **Call** needs a logged
    outbound call with an outcome. **Skip** advances without completing the task. Each delay counts from the day the rep
    completes or skips the previous step.
@@ -4187,6 +4188,7 @@ A module asks for the interface and Canon finds the provider:
 |---|---|---|
 | `callTasks.v1` | A person's open calls, each with the day it is due | `contact`, `dueDay`, `sequence`, and optionally `contactName` |
 | `followUps.v1` | The follow-ups that still run for the people asked for (`contacts`). Canon itself reads it: Home doesn't bring up someone it returns. Canon also reads these fields from each doc of the view's collection as it changes: when `finishReason` becomes `completed`, Home brings the person up to `rep`, unless they answered since `startedAt`; when it becomes `replied`, Home stops asking `rep` about them | `contact`, and optionally `rep`, `finishReason` and `startedAt` (ms) |
+| `dueTasks.v1` | What the caller has to do in the module, each about one person and due on a day of `from` to `to`. Only docs whose `owner` is the caller are listed. Canon itself reads it, from **every** module that is on, for Home, **My work** and `canon_home`. A `manual_email` opens the message box on the person's page, with the email ready in it when the module has the `sequence.variables.v1` review. A `linkedin_task` opens the LinkedIn box, a `call` shows the number, and anything else shows its `note`. A transition named `done` on the docs' machine, one that asks for nothing and sends nothing, ticks a task off there | `contact`, `dueDay`, `kind`, and optionally `note` and `sequence` |
 | `dealReasons.v1` | The reasons a deal is won or lost, in order. Canon itself reads it, for what marking a deal lost offers | `label`, `applies` (`win`, `loss` or `both`) |
 
 - **Providing one** is a normal `provides` entry under that name. Install refuses one that isn't the contract: a

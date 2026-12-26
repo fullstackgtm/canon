@@ -29,6 +29,7 @@ import { UnansweredRow } from "@/components/crm/unanswered";
 import { PhoneLink } from "@/components/records/fields";
 import { RecordLink } from "@/components/records/record-context";
 import { recordHref } from "@/components/records/record-target";
+import { PlannedAction } from "@/components/modules/planned-tasks";
 import { useViewerSession } from "@/components/shell/viewer-session";
 import { ago, dayOf } from "@/lib/day-words";
 import { formatDealAmount } from "@/lib/deal-money";
@@ -49,8 +50,8 @@ export type Day = {
   seesPhones: boolean;
   /** A CRM's history is not all in, so nobody can say someone was never contacted. */
   noHistory: boolean;
-  /** Finishes a follow-up; null when the viewer may not. */
-  finish: ((task: FollowUp) => Promise<void>) | null;
+  /** Finishes this follow-up; null when the viewer may not. */
+  finish: (task: FollowUp) => (() => Promise<void>) | null;
   say: SayHow;
   /** A customer whose next sale was taken care of here. */
   renewed: (id: string) => void;
@@ -127,15 +128,18 @@ function Who({ person, company }: Pick<Call, "person" | "company">) {
 const dueWords = (due: string, today: string) => `Follow-up due ${due === today ? "today" : dayOf(due)}: `;
 
 /** A follow-up of the viewer's own, to tick off right here. */
-function Due({ task, day: { today, finish } }: { task: FollowUp; day: Day }) {
+function Due({ task, day: { today, finish: finishOf } }: { task: FollowUp; day: Day }) {
   const [saving, setSaving] = useState(false);
+  const finish = finishOf(task), { planned } = task;
   return (
     <div className="flex items-start gap-2">
       {finish && <input type="checkbox" className="mt-1 shrink-0 accent-primary" aria-label={`Complete ${task.subject}`} checked={saving} disabled={saving}
-        onChange={() => { setSaving(true); void finish(task).finally(() => setSaving(false)); }} />}
+        onChange={() => { setSaving(true); void finish().finally(() => setSaving(false)); }} />}
       <p className={cn("min-w-0 break-words", task.dueDate < today && "text-destructive", saving && "line-through")}>
-        {dueWords(task.dueDate, today)}<RecordLink object="task" id={task.id} recordName={task.subject} className="hover:underline">{task.subject}</RecordLink>
+        {dueWords(task.dueDate, today)}{planned ? task.subject : <RecordLink object="task" id={task.id} recordName={task.subject} className="hover:underline">{task.subject}</RecordLink>}
+        {planned?.plan && <span className="text-muted-foreground"> · {planned.plan}</span>}
       </p>
+      <PlannedAction task={task} />
     </div>
   );
 }
@@ -213,13 +217,15 @@ function TaskRow({ item, place, day, also, onBusy }: { item: Extract<Item, { kin
   // One that names nobody is about whoever is called there.
   const other = row.person ? undefined : calls.find((c) => c.person);
   const person = row.person ?? other?.person ?? null, reach = other ?? row;
+  const writes = row.planned?.kind === "manual_email" || row.planned?.kind === "linkedin_task";
   const call = calls.find((c) => c.id === deal?.id);
   const targets = [...(deal ? [{ object: "deal", id: deal.id }] : []), ...(person ? [{ object: "contact", id: person.id }] : []), ...(company ? [{ object: "account", id: company.id }] : [])];
   // A task about nobody is a line of its own.
   if (!targets.length) return <Row place={place} aside={null}><Due task={row} day={day} /></Row>;
   return (
     <Row place={place} aside={<>
-      <Reach day={day} phone={reach.phone} write={reach.write} person={person} doNotCall={row.doNotCall} />
+      {/* A planned message has its own button, so only a number is left to offer. */}
+      {writes ? reach.phone && <Reach day={day} phone={reach.phone} person={person} /> : <Reach day={day} phone={reach.phone} write={reach.write} person={person} doNotCall={row.doNotCall} />}
       {deal ? <Brief about={{ object: "deal", id: deal.id }} title={deal.name} place={place} /> : person && <Brief about={{ object: "contact", id: person.id }} title={person.name} place={place} />}
     </>}>
       <Who person={person} company={company} />

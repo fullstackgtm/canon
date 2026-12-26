@@ -10,6 +10,7 @@ import { ConvexError, v } from "convex/values";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { moduleScope } from "./lib/modules/scope";
+import { currentContact } from "./dealCommittee";
 import { callerClient, requireCaller, handedOverFor, lookupPreflight, registerReadOf, clientFor } from "./records";
 import type { Id } from "./_generated/dataModel";
 import { namesReview } from "../modules/kernel/reviews.ts";
@@ -108,13 +109,13 @@ export const taskDraft = internalQuery({
     if (!scope || !namesReview(scope.manifest, "sequence.variables.v1")) return null;
     const task = await scope.peek("tasks", a.task);
     if (task?.data.kind !== "manual_email") return null;
-    const contactId = String(task.data.contact), back = `/dashboard/m/${encodeURIComponent(scope.slug)}/tasks`;
+    const stored = String(task.data.contact), contactId = await currentContact(ctx, scope.orgId, stored) ?? stored, back = `/dashboard/m/${encodeURIComponent(scope.slug)}/tasks`;
     const own = task.data.rep === user._id;
     if (task.data.state !== "open") return { contactId, back, own, open: false, thread: false, first: "", template: { subject: "", body: "" } };
     const steps = await scope.view("steps.forSequence", { sequence: String(task.data.sequence) });
     const ordered = (Array.isArray(steps) ? steps : []).map((s) => s.data).sort((x, y) => Number(x.position) - Number(y.position));
     const draftOf = (i: number): VariableTemplate => {
-      const live = Array.isArray(ordered[i]?.variants) ? arm(contactId, i, ordered[i].variants as Variant[]) : null;
+      const live = Array.isArray(ordered[i]?.variants) ? arm(stored, i, ordered[i].variants as Variant[]) : null;
       return { subject: live?.subject ?? "", body: live?.body ?? "" };
     };
     const at = Number(task.data.stepIndex), firstEmail = ordered.findIndex((s) => s.kind === "manual_email");
@@ -134,9 +135,10 @@ export const draft = action({
     const plan: TaskDraft | null = await ctx.runQuery(internal.sequenceVariables.taskDraft, a);
     if (!plan) return null;
     const { template, first, ...task } = plan;
-    if (!plan.open) return { ...task, subject: "", body: "" };
+    // Before anything is handed over: the person may be a merge survivor the caller can't see.
     const client = callerClient(ctx, caller), contact = await client.getContact(caller.orgId, plan.contactId);
     if (!contact) return null;
+    if (!plan.open) return { ...task, subject: "", body: "" };
     const company = contact.accountId ? await client.get(caller.orgId, contact.accountId) : null;
     const me: { name: string; address: string } = await ctx.runQuery(internal.sequenceVariables.writer, {});
     const { subject, body } = renderVariables({ subject: plan.thread ? answerSubject(first) : template.subject || first, body: template.body }, {

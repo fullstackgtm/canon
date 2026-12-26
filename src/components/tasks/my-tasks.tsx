@@ -17,6 +17,7 @@ import { useOptionalQuery } from "@/lib/use-optional-query";
 import { RecordPicker, useLookupTitles, type PickedRecord } from "@/components/records/lookup-field";
 import { RecordLink } from "@/components/records/record-context";
 import { useObjectList } from "@/components/records/use-object-list";
+import { PlannedTasks } from "@/components/modules/planned-tasks";
 import { useTaskSave } from "@/components/tasks/use-task-write";
 import { useLocalDay } from "@/components/tasks/use-local-day";
 import { Button } from "@/components/ui/button";
@@ -79,8 +80,6 @@ export function MyTasks() {
         error ? null : <LoadingRows />
       ) : tab === "done" ? (
         tasks.length ? <ul>{tasks.map((t) => renderRow(t.task))}</ul> : <EmptyState icon={CheckSquare} title="Nothing completed yet" description="Tasks you finish show up here." />
-      ) : visibleGroups.length === 0 ? (
-        <EmptyState icon={CheckSquare} title="No open tasks" description="Log a task from an account page, or add one above." />
       ) : (
         visibleGroups.map((key) => (
           <section key={key} id={key} className="mb-6 scroll-mt-4" aria-label={GROUP_LABELS[key]}>
@@ -108,6 +107,8 @@ export function MyTasks() {
       </div>}>
       {canCreate && <NewTask inputRef={subjectInput} meId={request.ownerId} team={team} onCreate={(values, done) => save(null, values, done)} />}
 
+      {tab === "open" && <PlannedTasks today={today} writable={!viewer.mine.preview} empty={groups && visibleGroups.length === 0
+        && <EmptyState icon={CheckSquare} title="No open tasks" description="Log a task from an account page, or add one above." />} />}
       {content}
       {ready && !request.preview && emailChoice && <EmailSwitch choice={emailChoice} className="mt-6" label="Email me in the morning when tasks are due that day" />}
     </ViewFrame>
