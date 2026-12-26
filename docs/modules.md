@@ -3123,7 +3123,8 @@ two minutes old, the transition refuses, whoever or whatever runs it.
 - `sequence.variables.v1` renders every recipient's message variables and refuses while one
   fails. It reads the module's `steps.forSequence` and `enrollments.forSequence` views and
   the `bySequenceState` index of `enrollments`, so a module that names it declares them, and
-  its machine is over `sequences`.
+  its machine is over `sequences`. A job of such a module makes no `tasks` doc for someone who is not to be contacted
+  (see "Workspace suppression").
 - It needs `agent: "human"` and at least one role. The transition takes no `args` or
   `evidence`, and can't be a page's `onOpen`.
 - `modules/kernel/reviews.ts` lists the reviews. Launching a sequence of `@canon/sequences`
@@ -3235,6 +3236,14 @@ contacts are omitted. Hidden identifiers contribute no matches. The result is a 
 `{ id, createdAt, email, linkedin, voice }`; no identifiers or suppression rows are returned. There is no privileged
 system fallback. A system call cannot read `suppression.check`. Other caller-scoped people reads include the
 `suppression` field when granted; system reads omit it.
+
+**A sequence's tasks.** A job that makes a task in a module that names the `sequence.variables.v1` review can't ask
+who is barred. It can only see later that the follow-ups it already holds for that person ended. Canon checks the task's `contact` in the transaction that would write it, against every
+way the sequence's steps reach a person, and leaves the task out (`convex/lib/sequences/leftAlone.ts`). If the module
+has a system transition `enrollment.answered`, Canon runs it with `why: "unsubscribed"` in place of the task. This
+relies on the shape Sequences has: `tasks` docs with `contact`, `sequence` and `kind`, `enrollments` keyed
+`sequence|contact`, and a job call that writes both. Writes outside a job are not checked here. An
+address that only failed bars nobody here, as in the review.
 
 The people ref picker uses the same derived grant and scoped resolution through `modules.records`. It adds
 `doNotContact` to its existing visible options and shows "Do not contact" beside blocked people. It does not hide
@@ -3577,7 +3586,9 @@ The person panel uses `enrollOne` (agents can propose). **Add from an audience**
 The `snap` job copies pages of 500 from `audiences.members`, `check` records who to skip, and `enroll` adds people
 after confirmation. Both paths skip people already in this sequence or active in another. People added by name are
 also skipped when they are not to be contacted in a way the steps use. A job can't read that, so for an audience the
-review before a launch finds them, and asks you to exclude them. A missing email
+review before a launch finds them, and asks you to exclude them. In a sequence that already runs, Canon checks each
+person as their task is about to be made: whoever is not to be contacted gets no task, and their follow-ups end as
+**Not to be contacted** (before version 0.8 they get no task, but stay active). That also covers a stop recorded between the review and its approval. A missing email
 address or a missing value in an email draft can also prevent enrollment.
 The `launch` job starts the first 100 pending enrollments itself and makes the rest due. Timed transitions (`start` and `wake` at `nextAt`) trigger `advance`,
 which schedules the next task or finishes the enrollment. The **Report** tab shows enrollment and task counts.
